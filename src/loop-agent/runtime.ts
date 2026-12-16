@@ -644,6 +644,7 @@ export interface VoiceMessage { readonly id: number | string; readonly from: str
 export interface VoiceResult { readonly msg: VoiceMessage; readonly folded: boolean; readonly reply: string; readonly refs: string[]; readonly actions: string[]; readonly model: string | null; readonly escalated: boolean; readonly withheld?: boolean }
 
 export type VoiceCmd =
+  | { cmd: 'write'; path: string; content: string; why?: string }
   | { cmd: 'act'; action: string; target: string; why?: string }
   | { cmd: 'escalate'; why: string; to?: string }
   | { cmd: 'set-level'; to: string; why?: string }
@@ -703,15 +704,44 @@ export function buildPrompt(card: AgentCard, body: AgentBody, msg: VoiceMessage,
   return { system, user };
 }
 
-export function parseVoice(text: string): { reply: string; actions: VoiceCmd[] } {
+export function parseVoice(text: string): { reply: string; actions: VoiceCmd[]; invalidReply?: true; unreadableWrites?: number } {
   const m = /\{[\s\S]*\}/u.exec(text);
   if (m) {
     try {
       const j = JSON.parse(m[0]) as { reply?: unknown; actions?: unknown };
-      const actions = Array.isArray(j.actions) ? j.actions.filter((a): a is VoiceCmd => !!a && typeof a === 'object' && typeof (a as { cmd?: unknown }).cmd === 'string') : [];
+      const isAction = (a: unknown): a is VoiceCmd => !!a && typeof a === 'object' && typeof (a as { cmd?: unknown }).cmd === 'string';
+      const actions = Array.isArray(j.actions) ? j.actions.filter(isAction) : [];
+      if (isAction(j.actions) && j.actions.cmd === 'write') return { reply: '', actions: [j.actions], invalidReply: true };
       if (typeof j.reply === 'string') return { reply: j.reply.trim(), actions };
+      const writes = actions.filter((action) => action.cmd === 'write');
+      if (writes.length) return { reply: '', actions: writes, invalidReply: true };
     } catch { /* fall through */ }
   }
+  // Recognize write tokens in a broken action array without interpreting or executing it.
+  // Consume other JSON strings as a unit so quoted examples cannot count as actions.
+  let depth = 0;
+  let actionDepth = 0;
+  let unreadableWrites = 0;
+  const tokens = /("(?:[^"\\]|\\[\s\S])*")\s*:\s*("(?:[^"\\]|\\[\s\S])*"|[\[{])|"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/gu;
+  for (const [token, key, value] of text.matchAll(tokens)) {
+    if (!depth) {
+      try {
+        if ((value === '[' || value === '{') && key && JSON.parse(key) === 'actions') {
+          depth = 1;
+          actionDepth = value === '[' ? 2 : 1;
+        }
+      } catch { /* damaged property */ }
+    } else if (value === '[' || value === '{' || token === '[' || token === '{') {
+      depth++;
+    } else if (token === ']' || token === '}') {
+      depth--;
+    } else if (depth === actionDepth && key && value) {
+      try {
+        if (JSON.parse(key) === 'cmd' && JSON.parse(value) === 'write') unreadableWrites++;
+      } catch { /* damaged property */ }
+    }
+  }
+  if (unreadableWrites) return { reply: '', actions: [], unreadableWrites };
   return { reply: text.trim(), actions: [] };
 }
 
@@ -919,7 +949,14 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
     const id = ports.post(`voice-esc:${card.id}:${msg.channel}:${msg.id}`, to, `[${card.name} → ${label}] ${msg.from} ${msg.channel}#${msg.id}: ${why2.slice(0, 300)}`, 'request');
     lines.push(`→ ${label}${id !== null ? ` #${id}` : ' (이미 올림)'}`); if (id !== null) refs.push(`msg:${id}`); tokens.push(actionToken('escalate', to)); escalated = true;
   };
-  for (const a of parsed.actions.slice(0, 6)) {
+  // A proposed write is incomplete until the rights runner confirms it.
+  // This includes writes that fall beyond the per-reply action limit.
+  const pendingWrites = new Map<number, Extract<VoiceCmd, { cmd: 'write' }>>();
+  for (const [index, action] of parsed.actions.entries()) {
+    if (action.cmd === 'write') pendingWrites.set(index, action);
+  }
+  const executableActions = parsed.invalidReply ? [] : parsed.actions.slice(0, 6);
+  for (const [index, a] of executableActions.entries()) {
     switch (a.cmd) {
       case 'act': {
         if (!obs) { lines.push(`${a.action}: 관측 실패라 행동하지 않는다`); tokens.push(actionToken('act-refused', a.action)); break; }
@@ -997,6 +1034,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
           let d: Awaited<ReturnType<typeof runProfileCommand>> = null;
           try { d = await runProfileCommand(profile, a as unknown as Record<string, unknown>, profilePorts, { agent: card.address, by: from, why: `${msg.channel}#${msg.id}` }, tablePorts); } catch { d = null; }
           if (d) {
+            if (d.status === 'done') pendingWrites.delete(index);
             lines.push(d.line); refs.push(...d.refs);
             if (d.status === 'denied') {
               // DENY-TO-DECIDER: ONE card to the deny category's decider (OP · CROWN rows) ⊕ the L0 as I when it is not the decider
@@ -1028,6 +1066,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
         try { bd = body.rights ? await body.rights.run(a as unknown as Record<string, unknown>, from) : null; } catch { bd = null; }
         if (bd) {
           const cmd = String((a as { cmd?: unknown }).cmd);
+          if (bd.status === 'done') pendingWrites.delete(index);
           lines.push(bd.line); refs.push(...bd.refs);
           tokens.push(actionToken(bd.status === 'done' ? cmd : bd.status, cmd)); if (bd.status === 'denied') escalated = true;
           mem.appendCase({ at, kind: bd.status === 'done' ? 'act' : `act-${bd.status}`, subject: cmd, why: `${bd.line.slice(0, 300)} · voice ${msg.channel}#${msg.id}`, decidedBy: `${card.address}<-${from}`, supervisedBy: card.supervisor });
@@ -1038,6 +1077,14 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
       }
     }
   }
+  let reply = parsed.reply || '(빈 답)';
+  const unexecutedWrites = pendingWrites.size + (parsed.unreadableWrites ?? 0);
+  if (unexecutedWrites) {
+    const paths = [...pendingWrites.values()].slice(0, 6).map((action) =>
+      typeof action.path === 'string' && action.path ? JSON.stringify(action.path.slice(0, 80)) : '(missing path)');
+    reply = `Write actions not executed: ${unexecutedWrites}.${paths.length ? ` ${paths.join(', ')}` : ''}`;
+    tokens.unshift(actionToken('unexecuted', `write:${unexecutedWrites}`));
+  }
   mem.writeState(state);
-  return finish({ folded: false, reply: [parsed.reply || '(빈 답)', ...(lines.length ? [`— 행동: ${lines.join(' · ')}`] : [])].join('\n'), refs, actions: tokens, model: out.model, escalated });
+  return finish({ folded: false, reply: [reply, ...(lines.length ? [`— 행동: ${lines.join(' · ')}`] : [])].join('\n'), refs, actions: tokens, model: out.model, escalated });
 }

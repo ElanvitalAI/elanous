@@ -7,7 +7,8 @@
 // Lease records (V2 OAuth mirror lease · V3 static lease) hang off `itemId` from their
 // own stores; this index is the item's identity and policy, not its lease state.
 
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { openForFlush, syncDirectory } from '../../../../platform/durable-dir.js';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { acquireLockSync } from '../../../../storage/file-lock.js';
@@ -123,11 +124,10 @@ export function writeFileAtomic0600(path: string, dir: string, contents: string)
   try {
     writeFileSync(temporary, contents, { mode: 0o600, flag: 'wx' });
     chmodSync(temporary, 0o600);
-    const fd = openSync(temporary, 'r');
+    const fd = openForFlush(temporary);
     try { fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary, path);
-    const dirFd = openSync(dir, 'r');
-    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+    syncDirectory(dir);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
 

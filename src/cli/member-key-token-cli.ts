@@ -1,6 +1,6 @@
 import type { Command } from 'commander';
 import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { createMemberStore, type IssuedMemberKey } from '../nexus/members/member-store.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { readTuiMemberSession, tuiMemberSessionPath } from '../tui/member-session-contract.js';
@@ -16,8 +16,7 @@ function privateFile(path: string): string {
 export function issueToPrivateFile(path: string, issue: (deliver: (issued: IssuedMemberKey) => void) => IssuedMemberKey,
   sync: (fd: number, path: string) => void = (fd, path) => {
     fsyncSync(fd);
-    const dirFd = openSync(dirname(path), 'r');
-    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+    syncParentDirectory(path);
   }): IssuedMemberKey {
   const fd = openSync(path, 'wx', 0o600);
   try {

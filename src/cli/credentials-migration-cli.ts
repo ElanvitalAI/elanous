@@ -1,6 +1,7 @@
+import { openForFlush, syncParentDirectory } from '../platform/durable-dir.js';
 import type { Command } from 'commander';
 import { hostname } from 'node:os';
-import { existsSync, readFileSync, linkSync, unlinkSync, writeFileSync, chmodSync, mkdirSync, openSync, closeSync, fsyncSync } from 'node:fs';
+import { existsSync, readFileSync, linkSync, unlinkSync, writeFileSync, chmodSync, mkdirSync, closeSync, fsyncSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { getUserConfig } from '../user-config.js';
@@ -53,12 +54,11 @@ export function writeBundleNoReplace(path: string, contents: string): void {
   try {
     writeFileSync(temporary, contents, { mode: 0o600, flag: 'wx' });
     chmodSync(temporary, 0o600);
-    const fd = openSync(temporary, 'r');
+    const fd = openForFlush(temporary);
     try { fsyncSync(fd); } finally { closeSync(fd); }
     if (existsSync(path)) throw new Error('BACKUP_EXISTS');
     linkSync(temporary, path);
-    const dirFd = openSync(dirname(path), 'r');
-    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+    syncParentDirectory(path);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
 

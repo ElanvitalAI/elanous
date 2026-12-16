@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-DELEGATION-RULE-PROOF": {
+      "expect": "green",
+      "reason": "GUARDIAN-DELEGATION-RULE: routes 4 U1 domain findings to matching subs with owner/due/verify, keeps cross-domain/reserved classes on guardian body, takes over overdue/2x-failed subs with missing-organ rows, and raises delegation ratio when body queue exceeds budget.",
+      "greenSince": "2026-12-09"
+    }
+  }
+}

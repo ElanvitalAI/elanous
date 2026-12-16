@@ -18,6 +18,10 @@ import { LLM_USAGE_REFRESH_MS, llmUsageSnapshotFromReport } from '../../statusli
 import { capOf } from '../resource-facts/index.js';
 import { loadReviewMixPolicy } from './index.js';
 import { grokReviewUsable, liveReviewDecision, resetReviewSignalsMemo, type GrokQuotaIo } from './live.js';
+import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 // This file's own state root: the phase ledger and the review ledgers live under it — never the process's shared state root
 // (a scene must not overwrite a ledger it did not create) · the env is restored after the file.

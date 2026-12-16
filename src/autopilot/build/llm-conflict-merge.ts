@@ -572,6 +572,13 @@ export async function defaultLlmResolve(
     inflightLookup?: (filePath: string) => readonly InflightEntry[];
     /** SMART-MERGE-ONE — both features' intents (kit/feature-map block): quoted into the ours-intent line of every intent prompt. */
     featureContext?: string;
+    /**
+     * SMART-MERGE-HUNK-FIRST — a conflicted file at or over this many chars goes straight to the per-block resolver
+     * (`resolveConflictByHunks`): the LLM writes only the conflict blocks, every byte outside them stays as git left it.
+     * Before (12-10~12-17 smart-merge.jsonl): whole-file rewrites of 10–60k-char TS files came back «one-side» · «invalid» ·
+     * «dropped N main line(s)» for every brain — LLM step ok 0 of 30+. Absent = the old order (whole file under the input cap).
+     */
+    hunkFirstMinChars?: number;
   } = {},
 ): Promise<string> {
   let rawConfig: { mergeConflictInputMaxChars?: unknown; mergeIntent?: unknown; siblingIntent?: unknown } | undefined;
@@ -617,6 +624,20 @@ export async function defaultLlmResolve(
         const out = await ask(plain);
         return `${out.replace(/^```[\w.-]*\n?/, '').replace(/\n?```\s*$/, '').trimEnd()}\n`;
       }
+    }
+    const hunkFirst = options.hunkFirstMinChars !== undefined && conflicted.length >= options.hunkFirstMinChars
+      && (options.mergeConflictAuto ?? mergeConflictAutoEnabled(rawRoot));
+    if (hunkFirst) {
+      const stitched = await resolveConflictByHunks(filePath, conflicted, mergeTarget, maxChars, ask, DEFAULT_CONFLICT_HUNK_CONTEXT_LINES, intent, inflight);
+      const left = stitched !== null && hasConflictMarkers(stitched);
+      if (stitched !== null) {
+        debug.log('self-dev.merge', 'merge-conflict-resolve', {
+          attempt: 'hunk-first', result: left ? 'unresolved' : 'stitched', files: [filePath], model: conflictModel,
+          inputChars: conflicted.length, hunks: findConflictHunks(conflicted)?.length ?? 0,
+        });
+      }
+      if (stitched !== null && !left) return stitched;
+      // unbalanced markers, or a block answer that still holds markers → the whole-file path below decides as before (r1 m1)
     }
     if (prompt.length > maxChars) {
       // MERGE-CONFLICT-AUTO — 전체 파일이 상한을 넘으면 충돌 hunk 와 앞뒤 문맥만 잘라 푼다(노브 off 면 종전 그대로).

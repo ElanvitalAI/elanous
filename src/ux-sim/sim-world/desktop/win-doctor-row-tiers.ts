@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { declaredPythonVersion, managedPythonRoot } from '../../../python/resolve-python.js';
+import { Command } from 'commander';
+import { registerDoctorCommand, runDoctor, formatDoctorReport, type DoctorCliDeps } from '../../../cli/doctor-cli.js';
+import { windowsDoctorProbe, type OnboardingReport } from '../../../cli/doctor-onboarding.js';
+import type { ReadinessDeps } from '../../../cli/doctor-readiness.js';
+import { loadWinNativeNodePolicy } from '../../../platform/win-node-install.js';
+import type { SimWorldScenario } from '../types.js';
+
+async function doctor(deps: DoctorCliDeps, ...args: string[]) {
+  const lines: string[] = [];
+  const program = new Command().exitOverride();
+  registerDoctorCommand(program, { ...deps, out: { log: line => { lines.push(line); } },
+    err: { error: message => assert.fail(message) }, setExitCode: deps.setExitCode ?? (code => assert.equal(code, 0, lines.join('\n'))) });
+  await windowsDoctorProbe.run(deps.onboardingDeps!.run, () => program.parseAsync(['doctor', ...args], { from: 'user' }));
+  return lines.join('\n');
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'WIN-DOCTOR-ROW-TIERS',
+  title: 'Windows first run installs rg for the user and folds optional tools',
+  async run(ctx) {
+    const home = mkdtempSync(join(tmpdir(), 'win-doctor-'));
+    try {
+      const versionDir = join(home, 'current');
+      const packageDir = join(versionDir, 'node_modules', 'elanous');
+      const manifest = join(packageDir, 'package.json');
+      const addon = join(versionDir, 'node_modules', 'node-pty');
+      const brokenMarker = join(addon, 'broken');
+      const metadata = join(addon, 'package.json');
+      const prebuild = join(addon, 'prebuilds', 'win32-x64', 'conpty.node');
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(manifest, JSON.stringify({ elanousOptionalIntegrations: { 'node-pty': '^1.1.0' } }));
+      mkdirSync(addon);
+      writeFileSync(brokenMarker, 'broken');
+      const restored = () => !existsSync(brokenMarker) && existsSync(metadata) && existsSync(prebuild);
+      const steps: string[] = [];
+      const receipts: string[][] = [];
+      writeFileSync(join(home, 'git.exe'), '', { mode: 0o755 });
+      const winget = join(home, 'winget.exe');
+      const links = join(home, 'Microsoft', 'WinGet', 'Links');
+      const rg = join(links, 'rg.exe');
+      writeFileSync(winget, '');
+      const nodePolicy = loadWinNativeNodePolicy();
+      const node = join(home, 'node.exe');
+      writeFileSync(node, '');
+      let savedPath = links;
+      const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ProgramFiles: 'C:\\Program Files', HOME: home, USERPROFILE: home, PATH: home, LOCALAPPDATA: home, APPDATA: home };
+      const readiness: ReadinessDeps = {
+        platform: 'win32', pathEntries: [home, join(home, 'bin')], installPrefix: home, provider: 'auto',
+        usableLlm: { usable: false, via: 'none', why: 'no usable LLM route selected' },
+        ghOnPath: false, nodeOnPath: true, codexOnPath: true,
+        pythonEnv: { status: 'ok', evidence: 'Python ready' }, buildToolchain: { make: false, cxx20: false },
+        docker: { onPath: true, info: { kind: 'no-response' } },
+        claudeDesktop: { home, env, platform: 'win32', exec: () => ({ status: 1 }) },
+      };
+      const deps: DoctorCliDeps = {
+        exists: path => path.endsWith('python.exe') || existsSync(path),
+        runWindowsPython: (_, args, env) => ({ code: 0, stdout: args[0] === '--version' ? 'Python ' + declaredPythonVersion() : managedPythonRoot(env, home) }),
+        platform: 'win32', home, env, readiness, repositoryRoot: home, cacheDir: home,
+        userConfig: {} as DoctorCliDeps['userConfig'], configPath: join(home, 'config.yaml'),
+        readFile: path => path === manifest ? readFileSync(path, 'utf8') : path.endsWith('.env.example') ? 'EXAMPLE_KEY='
+          : path.endsWith('external-commands.yaml') ? 'commands: [{name: git, tier: required}, {name: rg, tier: harness}, {name: node-pty, tier: capability, probe: native-module, fix: build-essential}]' : '',
+        loadNativeModule: name => name === 'node-pty' && restored(),
+        runCommand: (cmd, args, opts) => {
+          if (cmd === winget) {
+            receipts.push([...args]);
+            mkdirSync(links, { recursive: true });
+            writeFileSync(rg, '', { mode: 0o755 });
+            return { status: 0, stderr: '' };
+          }
+          assert.deepEqual([cmd, ...args], ['bun', 'add', '--ignore-scripts', '--no-save', 'node-pty@^1.1.0']);
+          assert.equal(opts.cwd, versionDir);
+          assert.ok(!existsSync(addon));
+          steps.push('removed');
+          mkdirSync(dirname(prebuild), { recursive: true });
+          writeFileSync(metadata, JSON.stringify({ name: 'node-pty', version: '1.1.0' }));
+          writeFileSync(prebuild, 'fixture');
+          steps.push('installed');
+          return { status: 0, stderr: '' };
+        },
+        verifyNodePty: dir => {
+          steps.push('verified');
+          return dir === packageDir && restored();
+        },
+        localLlmInventory: async () => ({ nodes: [], models: [], at: 0, cached: false, warnings: [] }),
+        probeSubscriptionBrains: async () => [],
+        probeNodeLts: async () => ({ installed: nodePolicy.version, latestLts: null, minimumMajor: nodePolicy.minMajor, outdated: false, install: null }),
+        onboardingDeps: { platform: 'win32', env, home, exists: existsSync,
+          run: (cmd, args) => cmd.endsWith('pwsh.exe') && args.at(-1)?.includes('$PSVersionTable')
+            ? { code: 0, stdout: '7.5.2' }
+            : cmd.endsWith('pwsh.exe') && args.at(-1)?.includes("'Path','User'")
+            ? { code: 0, stdout: savedPath + '\r\n' }
+            : cmd === node && args[0] === '-v' ? { code: 0, stdout: nodePolicy.version }
+            : cmd === 'where' && existsSync(join(home, args[0] + '.exe'))
+            ? { code: 0, stdout: join(home, args[0] + '.exe') } : null },
+      };
+      assert.ok(existsSync(brokenMarker));
+      const fix = await doctor(deps, '--fix', '--yes');
+      assert.equal(receipts.length, 1, fix);
+      const argv = receipts[0]!;
+      assert.deepEqual(argv.slice(0, 4), ['install', 'BurntSushi.ripgrep.MSVC', '--scope', 'user']);
+      assert.ok(existsSync(rg));
+      assert.match(fix, /rg: fixed/);
+      assert.doesNotMatch(fix, /install\.ps1/);
+      assert.deepEqual(steps, ['removed', 'installed', 'verified']);
+      assert.ok(restored());
+      assert.match(fix, /node-pty-rebuild: fixed/);
+      const second = await doctor(deps, '--fix', '--yes');
+      assert.doesNotMatch(second, /winget install|rg: fixable/);
+      assert.match(second, /rg: info/);
+      assert.doesNotMatch(second, /node-pty-rebuild/);
+      const installs = receipts.length;
+      assert.equal(installs, 1);
+      const onboarding = await doctor(deps, '--onboarding');
+      assert.match(onboarding, /(?:선택 도구|Optional tools) \(3\)/);
+      assert.doesNotMatch(onboarding, /manual|Anthropic\.Claude|Claude Desktop/);
+      const report: OnboardingReport = JSON.parse(await doctor(deps, '--onboarding', '--json'));
+      const excluded = /\brust\b|build[- ]toolchain|build[- ]?tools/i;
+      const readinessReport = runDoctor(deps);
+      assert.doesNotMatch(formatDoctorReport(readinessReport), excluded);
+      assert.doesNotMatch(JSON.stringify(readinessReport.readiness), excluded);
+      assert.doesNotMatch(onboarding, excluded);
+      assert.doesNotMatch(JSON.stringify(report), excluded);
+      assert.doesNotMatch(fix, excluded);
+      const optional = report.tools.filter(row => row.guide);
+      assert.deepEqual(optional.map(row => row.tool).sort(), ['claude-desktop', 'docker', 'gh-auth']);
+      for (const row of optional) {
+        assert.equal(row.tier, 'optional');
+        assert.match(row.guide!, /^https:\/\//);
+      }
+      savedPath = links + '-old';
+      const repair = JSON.parse(await doctor({ ...deps, setExitCode: code => assert.equal(code, 1) }, '--fix', '--yes', '--json'));
+      const failed = repair.results.items.find((row: { id: string }) => row.id === 'rg');
+      assert.equal(failed?.result, 'failed');
+      assert.match(failed.reason, /PATH.*(재설치|reinstall)/i);
+      assert.equal(repair.report.readiness.items.find((row: { id: string }) => row.id === 'rg').status, 'fixable');
+      savedPath = links;
+      rmSync(winget);
+      assert.match(await doctor(deps, '--onboarding'), /(?:선택 도구|Optional tools) \(3\)/);
+      rmSync(rg);
+      const fallback = JSON.parse(await doctor(deps, '--fix', '--yes', '--json'));
+      assert.equal(fallback.results.exitCode, 0);
+      const rows = fallback.report.readiness.items;
+      assert.doesNotMatch(JSON.stringify(fallback), excluded);
+      for (const id of ['gh-auth', 'docker', 'claude-desktop', 'rg']) {
+        const row = rows.find((entry: { id: string }) => entry.id === id);
+        assert.equal(row.tier, 'optional');
+        assert.match(row.guide, /^https:\/\//);
+      }
+      assert.equal(rows.find((row: { id: string }) => row.id === 'python-env').tier, 'required');
+      const noWinget = await doctor(deps, '--fix');
+      assert.doesNotMatch(noWinget, /: manual\b|no install line|harness-tools: unknown/);
+      assert.match(noWinget, /(?:선택 도구|Optional tools) \(4\)/);
+      assert.ok(fallback.plan.guidance.some((r: { id: string; tier: string }) => r.id === 'rg' && r.tier === 'optional'));
+      assert.match(await doctor(deps, '--onboarding'), /(?:선택 도구|Optional tools) \(4\)/);
+      ctx.recorder.event('doctor.windows.tiers', { argv, optional: optional.length, installs });
+      assert.deepEqual(fallback.plan.manual, []);
+      assert.ok(fallback.plan.guidance.some((r: { id: string; evidence: string }) =>
+        r.id === 'provider-decision' && r.evidence.includes('elanous login openai-codex')));
+      const broken = runDoctor({ ...deps, commandExists: () => false,
+        readiness: { ...readiness, nodeOnPath: false, pythonEnv: { status: 'fixable', evidence: 'broken venv' } } });
+      assert.deepEqual(broken.requiredMissing, ['git']);
+      assert.match(formatDoctorReport(broken), /node missing/);
+      assert.match(formatDoctorReport(broken), /python-env: fixable/);
+      for (const platform of ['darwin', 'linux'] as const) {
+        const posix = await doctor({ ...deps, platform, onboardingDeps: { ...deps.onboardingDeps!, platform } }, '--onboarding');
+        assert.doesNotMatch(posix, /선택 도구|Optional tools/);
+      }
+      const remaining = fix.split('\n').filter(line => /: manual\b|no install line/.test(line)).map(line => line.trim().split(':')[0]);
+      assert.equal(remaining.length, 0, 'Windows --fix manual rows: ' + remaining.join(', '));
+      assert.match(fix, /provider-decision: info .*elanous login openai-codex/);
+      assert.match(fix, /(?:선택 도구|Optional tools) \(3\).*elanous doctor --fix --json$/);
+      assert.doesNotMatch(fix, /(?:gh-auth|docker|claude-desktop): /);
+      return { ok: true };
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+}];

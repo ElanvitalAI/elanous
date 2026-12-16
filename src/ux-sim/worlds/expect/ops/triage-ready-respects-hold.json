@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRIAGE-READY-RESPECTS-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Production triage holds marked and review-blocked drafts and readies cleared drafts."
+    }
+  }
+}

@@ -270,6 +270,11 @@ export async function railLedgerRun(
         err(`rail run: pinned SHA ${normalized} does not match expected ${expectedSha}`);
         return 2;
       }
+      // Check under the run lock before overwriting DESIRED or starting a scoped install.
+      if (readDesiredRecord(join(railDir, DESIRED_FILENAME))?.rolledBackFrom === normalized) {
+        err(`rail run: rolled-back-sha ${normalized}, waiting for a new revision`);
+        return 2;
+      }
       const hosts = (opts.hosts ?? env.RAIL_HOSTS ?? '').trim() || 'all';
       const schema = tryHostTagSchema();
       const selector = schema?.topics['rail-global-pin']?.select;

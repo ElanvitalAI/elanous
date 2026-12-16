@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, realpathSync, renameSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTuiMemberSession } from '../src/tui/member-session-contract.js';
@@ -35,4 +35,33 @@ test('private Nexus app session is the only accepted TUI owner credential source
   expect(readTuiMemberSession(file, now)).toBeUndefined();
   put({ ...valid, nexusUrl: 'http://127.0.0.1:3000' });
   expect(readTuiMemberSession(file, now)?.nexusUrl).toBe('http://127.0.0.1:3000');
+});
+
+test('r4 Windows session must resolve under profile or config', () => {
+  const root = mkdtempSync(join(tmpdir(), 'session-win-')); roots.push(root);
+  const path = join(root, 'session');
+  writeFileSync(path, JSON.stringify({ nexusUrl: 'https://example.test', sessionToken: 'aps_fixture',
+    expiresAt: '2030-01-01T00:00:00Z' }), { mode: 0o600 });
+  const outside = { platform: 'win32', profile: tmpdir() + '/other', configDir: join(root, 'config') } as const;
+  expect(!!readTuiMemberSession(path, 0, outside)).toBe(false);
+  expect(!!readTuiMemberSession(path, 0, { ...outside, profile: root })).toBe(true);
+  expect(!!readTuiMemberSession(path, 0, { ...outside, configDir: root })).toBe(true);
+});
+
+test.each(['swap', 'grow'])('r6 session rejects %s after lstat', change => {
+  const root = mkdtempSync(join(tmpdir(), 'session-race-')); roots.push(root);
+  const path = join(root, 'session');
+  const data = JSON.stringify({ nexusUrl: 'https://example.test', sessionToken: 'aps_fixture', expiresAt: '2030-01-01' });
+  writeFileSync(path, data, { mode: 0o600 });
+  writeFileSync(path + '.next', data, { mode: 0o600 });
+  const session = readTuiMemberSession(path, 0, { platform: 'win32', profile: root, configDir: root,
+    realpath(file) {
+      const canonical = realpathSync(file);
+      if (file === path) {
+        if (change === 'swap') renameSync(path + '.next', path);
+        else appendFileSync(path, ' '.repeat(4096));
+      }
+      return canonical;
+    } });
+  expect(!!session).toBe(false);
 });

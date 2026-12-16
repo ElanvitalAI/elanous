@@ -15,6 +15,7 @@
 // factory orthogonal so we can validate PTY lifetime + re-use
 // semantics without VW coupling first.
 
+import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
 import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { PreviewTerminal } from '../preview/terminal.js';
 import { shellChildEnv } from './child-env.js';
@@ -106,7 +107,7 @@ export function createRunnerHostFactory(opts: RunnerHostFactoryOpts): RunnerHost
       cwd,
       shell,
       shellArgs,
-      env,
+      env: windowsPowerShellEnv(shell, env),
     };
 
     try {

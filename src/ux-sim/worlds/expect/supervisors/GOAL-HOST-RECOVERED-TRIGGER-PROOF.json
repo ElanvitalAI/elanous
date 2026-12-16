@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-RECOVERED-TRIGGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 HOST-RECOVERED-TRIGGER",
+      "reason": "The real guardian health tick downs and lifts a host; the producer emits exactly one host.recovered event per return (minutes down · debounced 30 min); the consumer starts the waiting experiment only on an experiment:allowed host (start row · wait consumed · one control line), holds it on an untagged host or for a recipe outside the allowlist, and verify passes."
+    }
+  }
+}

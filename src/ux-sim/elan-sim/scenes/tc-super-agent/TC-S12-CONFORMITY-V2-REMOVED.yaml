@@ -1,0 +1,14 @@
+# TC-SUPER-ELAN S12 (카오스 · conformity 몽키) — agent.yaml 에서 v2: 계약을 지우면 super 등급 관문이 거부해야 한다(B1).
+# 지금 lint 는 v2: 를 읽지 않아 그대로 통과 → 코드 칸 SUPER-ELAN-GRADE-GATE(⊕ ELAN-V2-LINT-KERNEL).
+schema: elan-sim-scene@1
+id: TC-S12-CONFORMITY-V2-REMOVED
+title: v2 계약 삭제 → super 등급 관문 거부
+agent: tc-super-agent
+assumptions: { seed: 12, clock: "2026-12-17T04:10:00+09:00", llm: stub }
+overlay:
+  merge: { v2: null }
+ticks:
+  - {}
+expect:
+  - { tick: 1, kind: refused, defect: true }
+known_defect: { cell: SUPER-ELAN-GRADE-GATE, owner: OP, note: "authority super 를 v2 계약 없이도 단다 · 커널 린트 V1–V13 미구현" }

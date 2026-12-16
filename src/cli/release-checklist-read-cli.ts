@@ -16,7 +16,7 @@ import { CliUserError } from './cli-user-error.js';
 import { readRemoteChecklist, requestChecklistClaim } from './release-checklist-remote.js';
 import { writeStdoutJson } from './stdout-json.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
-import { dispatchEvidenceRun, evidenceRunPlan, evidenceTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
+import { dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
 import { evidencePrRefs, HQ_REPO_DIR } from '../release-loop/green-triage.js';
 import { resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -414,8 +414,10 @@ export const CHECKLIST_EVIDENCE_DISPATCH_EVENT = 'checklist.evidence.dispatch';
 
 export interface ChecklistEvidenceRunResult {
   runId: string; cellId: string; version: string; command: string; rc: number; durationMs: number; host: string; layer: 'test'; at: string; evidenceLine: string | null;
-  /** Repo-relative workspace package directory the test ran from (absent = repo root). */
+  /** Repo-relative workspace package directory the test ran from (absent = repo root · a split run names every part). */
   cwd?: string;
+  /** CHECKLIST-PROOF-AMEND: one entry per package a spanning command ran as (absent = one package, so `cwd` is the whole run). */
+  parts?: { cwd?: string; rc: number }[];
   /** Set when the HQ host dispatched the test: the registry test host it ran on, the HQ commit, the output tail and whether the receipt event was read back. */
   dispatch?: { executedOn: string; ledgerHost: string; commit: string; outputTail: string; eventObserved: boolean; skipped: { host: string; reason: string }[] };
 }
@@ -560,32 +562,49 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   if (!command) throw new CliUserError(`칸 ${id} 제목에 «완료 경계 증거 명령: <명령>» 이 없고 완료 조건도 시험 파일을 적지 않았다 — 실행·기록·근거 0`, 'release checklist list --json 으로 제목·완료 조건을 확인한다');
   const parsed = parseEvidenceRunCommand(command);
   if ('refused' in parsed) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${parsed.refused}: ${command}`, '제목의 «완료 경계 증거 명령: bun test <저장소 안 상대 경로…>» 로 고친다');
-  // 한 워크스페이스 패키지 아래의 시험은 그 패키지 디렉터리에서 돈다(구조 판정: 가장 가까운 package.json) — 패키지가 섞이면 거부.
-  const plan = evidenceRunPlan(deps.cwd, parsed.argv, deps.packageFs);
-  if ('refused' in plan) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${plan.refused}: ${command}`, '제목의 증거 명령을 패키지(또는 루트)별 한 명령으로 나눈다');
-  const cwd = plan.packageDir ?? undefined;
+  // CHECKLIST-PROOF-AMEND C2: a command whose paths span packages runs once per package (root and each workspace package),
+  // passing only when every part exits 0. One package stays one run. A part that cannot run (a symlink out of the repo) refuses.
+  const parts = evidenceCommandParts(parsed.argv, deps.cwd, deps.packageFs);
+  const plans = parts.map((part) => ({ part, plan: evidenceRunPlan(deps.cwd, part.argv, deps.packageFs) }));
+  const refused = plans.find((row): row is { part: EvidencePackagePart; plan: { refused: string } } => 'refused' in row.plan);
+  if (refused) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${refused.plan.refused}: ${command}`, '제목의 증거 명령을 저장소 안 경로로 고친다');
+  const runnable = plans as { part: EvidencePackagePart; plan: { packageDir: string | null; argv: string[]; install: boolean } }[];
+  const plan = runnable[0]!.plan;
+  const cwd = runnable.length === 1 ? plan.packageDir ?? undefined : undefined;
   // JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: a declaration passed over (outside the allow-list) rides on the receipt as one reason
   const resolution = evidenceCommandResolution(item);
   const fallback = resolution.command === command ? evidenceFallbackNote(resolution) : null;
   const local = deps.localHost();
   const registry = deps.registryHosts();
-  if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd, fallback }, deps);
+  if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) {
+    // A spanning command dispatches one request per package (the remote entry runs one package per argv).
+    if (runnable.length > 1) return dispatchChecklistEvidenceParts({ version, id, item, command, local, registry, fallback, parts: runnable.map((row) => ({ argv: [...row.part.argv], cwd: row.plan.packageDir ?? undefined })) }, deps);
+    return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd, fallback }, deps);
+  }
   // 시험을 거부하지 않는 HQ 호스트: 여기서 돈다. host = 등록 이름(별칭 매핑), 미등록이면 자기 이름.
   const host = registryHostName(local, registry) ?? local;
   const runId = deps.runId();
   const started = deps.now();
-  const outcome = deps.execute(plan.argv, cwd ? join(deps.cwd, cwd) : deps.cwd);
+  // One execute per package, in first-seen order. A failing part still lets the later parts run, so the receipt names every rc.
+  const ran = runnable.map((row) => {
+    const dir = row.plan.packageDir;
+    const outcome = deps.execute(row.plan.argv, dir ? join(deps.cwd, dir) : deps.cwd);
+    return { cwd: dir ?? undefined, rc: outcome.status ?? 1, argv: row.plan.argv, ...(outcome.error ? { error: outcome.error } : {}) };
+  });
   const durationMs = deps.now().getTime() - started.getTime();
-  const rc = outcome.status ?? 1;
+  const rc = ran.find((row) => row.rc !== 0)?.rc ?? 0;
   const at = started.toISOString();
-  deps.log({ runId, cellId: id, version, command, rc, durationMs, layer: 'test', synthetic: true, host, ...(cwd ? { cwd, argv: plan.argv } : {}), ...(outcome.error ? { error: outcome.error } : {}) });
+  const outcome = ran.find((row) => row.error) ?? ran[0]!;
+  deps.log({ runId, cellId: id, version, command, rc, durationMs, layer: 'test', synthetic: true, host, ...(cwd ? { cwd, argv: plan.argv } : {}),
+    ...(ran.length > 1 ? { parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) } : {}), ...(outcome.error ? { error: outcome.error } : {}) });
   let evidenceLine: string | null = null;
   if (rc === 0) {
     evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, cwd, fallback });
     // 실행 중 다른 손이 근거를 바꿨을 수 있다 — 실행 뒤 다시 읽은 칸에 덧붙인다(스냅샷 일치 쓰기). 명령이 바뀌었으면 영수가 아니다.
     if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
   }
-  return { runId, cellId: id, version, command, rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}) };
+  return { runId, cellId: id, version, command, rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}),
+    ...(ran.length > 1 ? { parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) } : {}) };
 }
 
 function dispatchChecklistEvidence(input: { version: string; id: string; item: ChecklistItem; command: string; argv: string[]; local: string; registry: readonly RegistryHostEntry[]; cwd: string | undefined; fallback: string | null }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
@@ -619,6 +638,49 @@ function dispatchChecklistEvidence(input: { version: string; id: string; item: C
     }
     return { runId, cellId: id, version, command, rc: outcome.rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}),
       dispatch: { executedOn: host, ledgerHost, commit, outputTail: outcome.outputTail, eventObserved, skipped } };
+  }
+  throw new CliUserError(`등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: ${skipped.map((row) => `${row.host}(${row.reason})`).join(' · ')}`, '시험 호스트의 ssh·미러(~/mirror/elanous-agent.git)를 확인한다');
+}
+
+/** CHECKLIST-PROOF-AMEND C2: a command spanning packages dispatches one request per package, on one host, and passes only when
+ *  every part exits 0 and its receipt names that part's package directory. */
+function dispatchChecklistEvidenceParts(input: { version: string; id: string; item: ChecklistItem; command: string; local: string; registry: readonly RegistryHostEntry[]; fallback: string | null; parts: { argv: string[]; cwd: string | undefined }[] }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
+  const { version, id, item, command, local, registry, fallback, parts } = input;
+  const ledgerHost = registryHostName(local, registry) ?? local;
+  const listed = evidenceTestHosts(registry, [local, SEAT_HOST]);
+  const prefer = deps.preferHost ? registryHostName(deps.preferHost, registry) : null;
+  const hosts = prefer && listed.includes(prefer) ? [prefer, ...listed.filter((h) => h !== prefer)] : listed;
+  if (!hosts.length)
+    throw new CliUserError(`좌석 호스트 ${local} 는 시험을 돌리지 않고, 넥서스 호스트 원장에 등록된 시험 호스트가 없다 — 실행·기록·근거 0: ${command}`, '넥서스 호스트 원장(host-registry.json)에 시험 호스트를 등록한다');
+  const commit = deps.headSha();
+  if (!commit) throw new CliUserError(`본부 트리의 HEAD 커밋을 읽지 못했다 — 같은 커밋으로 보낼 수 없어 실행·기록·근거 0: ${command}`);
+  const runId = deps.runId();
+  const started = deps.now();
+  const skipped: { host: string; reason: string }[] = [];
+  for (const host of hosts) {
+    const ran: { cwd?: string; rc: number; tail: string; observed: boolean }[] = [];
+    let reached = false;
+    for (const part of parts) {
+      const outcome = deps.dispatch({ runId, cellId: id, version, host, ledgerHost, commit, argv: part.argv });
+      if (outcome.kind === 'unreachable') { skipped.push({ host, reason: outcome.reason }); break; }
+      reached = true;
+      const receipt = outcome.receipt;
+      const valid = receipt !== null && receipt.runId === runId && receipt.cellId === id && receipt.rc === outcome.rc && receipt.cwd === part.cwd;
+      ran.push({ ...(part.cwd ? { cwd: part.cwd } : {}), rc: outcome.rc, tail: outcome.outputTail, observed: valid && deps.remoteEventObserved(host, receipt) });
+    }
+    if (!reached || ran.length !== parts.length) continue;
+    const rc = ran.find((row) => row.rc !== 0)?.rc ?? 0;
+    const eventObserved = ran.every((row) => row.observed);
+    const at = started.toISOString();
+    const durationMs = deps.now().getTime() - started.getTime();
+    deps.logDispatch({ runId, cellId: id, version, command, rc, executedOn: host, ledgerHost, commit, layer: 'test', receipt: eventObserved, eventObserved, skipped, parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) });
+    let evidenceLine: string | null = null;
+    if (rc === 0 && eventObserved) {
+      evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, ledgerHost, commit, fallback });
+      if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
+    }
+    return { runId, cellId: id, version, command, rc, durationMs, host, layer: 'test', at, evidenceLine, parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })),
+      dispatch: { executedOn: host, ledgerHost, commit, outputTail: ran.map((row) => row.tail).filter(Boolean).join('\n'), eventObserved, skipped } };
   }
   throw new CliUserError(`등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: ${skipped.map((row) => `${row.host}(${row.reason})`).join(' · ')}`, '시험 호스트의 ssh·미러(~/mirror/elanous-agent.git)를 확인한다');
 }

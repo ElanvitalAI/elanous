@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { debug } from '../debug/log.js';
 import { CliUserError } from '../cli/cli-user-error.js';
-import { addItem, assignItem, cellsReferencingDoc, claimItem, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, checklistGate, checklistHistory, cutChecklistGate, devVersion, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseChecklistTargetPaths, parseOwner, parityGap, refRoots, postP0StallAlerts, removeItem, renderRefsStatus, seedFromRoadmap, setItem, setItems, setMust, summarize, summarizeChecklist } from './checklist.js';
+import { addItem, assignItem, cellsReferencingDoc, claimItem, checklistEvidenceChain, checklistEvidenceRunLine, evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, checklistGate, checklistHistory, cutChecklistGate, devVersion, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseChecklistTargetPaths, parseOwner, parityGap, refRoots, postP0StallAlerts, removeItem, renderRefsStatus, seedFromRoadmap, setItem, setItemIfSnapshot, setItems, setMust, summarize, summarizeChecklist } from './checklist.js';
 import { registerReleaseCommands } from '../cli/release-cli.js';
 import { e4ReceiptOf } from '../kit/requirement-judge/contract-evidence.js';
 import { EVIDENCE_COMMAND_POLICY_FLOOR, loadEvidenceCommandPolicy, parseEvidenceRunCommand } from './checklist-evidence-run.js';
@@ -415,6 +415,49 @@ describe('release checklist ledger', () => {
     }
   });
 
+  test('CHECKLIST-PROOF-AMEND: set replaces a stored proof and contract, keeps the old value in history, and reopens a green cell', () => {
+    root();
+    const oldProof = { universe: 'test', command: 'bun test src/old.test.ts apps/desktop/src/old.test.ts' } as const;
+    const proof = { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } as const;
+    const stored: GoalContract = {
+      contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'The claim written at registration', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof }],
+    };
+    addItem('9.9.9', { id: 'AMEND', title: 'Registered cell', doneCriterion: 'Registered criterion', doneProof: oldProof, contract: stored });
+    const signed = listChecklist('9.9.9').items.find((row) => row.id === 'AMEND')!;
+    setItemIfSnapshot('9.9.9', 'AMEND', { status: 'green', evidence: 'signed' }, 'JUDGE-BUTLER', { title: signed.title, status: signed.status, evidence: signed.evidence, contract: signed.contract, doneProof: signed.doneProof, doneCriterion: signed.doneCriterion });
+    // a contract write on a signed cell is still the judge's door — the proof amendment below is what reopens it
+    expect(() => setItem('9.9.9', 'AMEND', { contract: stored }, 'OP')).toThrow('judge-butler signature');
+    const added: GoalContract = {
+      ...stored,
+      core: [...stored.core, { id: 'C2', claim: 'A claim added after registration', security4: 'none', proof }],
+    };
+    const nextProof = { universe: 'test', command: 'bun test src/new.test.ts' };
+    setItem('9.9.9', 'AMEND', { status: 'yellow' }, 'OP');
+    setItem('9.9.9', 'AMEND', { contract: added, reason: 'a claim added after registration' }, 'OP');
+    const resigned = listChecklist('9.9.9').items.find((row) => row.id === 'AMEND')!;
+    setItemIfSnapshot('9.9.9', 'AMEND', { status: 'green', evidence: 'signed again' }, 'JUDGE-BUTLER', { title: resigned.title, status: resigned.status, evidence: resigned.evidence, contract: resigned.contract, doneProof: resigned.doneProof, doneCriterion: resigned.doneCriterion });
+    setItem('9.9.9', 'AMEND', { doneProof: nextProof, reason: 'the stored command spans two packages' }, 'OP');
+    const board = listChecklist('9.9.9');
+    const item = board.items.find((row) => row.id === 'AMEND')!;
+    expect(item.doneProof).toEqual(nextProof);
+    expect(item.contract?.core.map((row) => row.id)).toEqual(['C1', 'C2']);
+    expect(item.status).toBe('yellow');
+    const proofRow = board.history.filter((row) => row.id === 'AMEND' && row.field === 'doneProof').at(-1)!;
+    const contractRow = board.history.filter((row) => row.id === 'AMEND' && row.field === 'contract').at(-1)!;
+    const statusRow = board.history.filter((row) => row.id === 'AMEND' && row.field === 'status').at(-1)!;
+    expect(proofRow.from).toEqual(oldProof);
+    expect(proofRow.to).toEqual(nextProof);
+    expect(proofRow.by).toBe('OP');
+    expect(proofRow.reason).toBe('the stored command spans two packages');
+    expect((contractRow.from as GoalContract).core.map((row) => row.id)).toEqual(['C1']);
+    expect(contractRow.by).toBe('OP');
+    expect(contractRow.reason).toBe('a claim added after registration');
+    expect(statusRow).toMatchObject({ from: 'green', to: 'yellow', by: 'OP', reason: 'the stored command spans two packages' });
+  }, 20_000);
+
   test('contract-only patches preserve saved completion fields', () => {
     root();
     const doneProof = { universe: 'test', command: 'bun test first.test.ts second.test.ts' } as const;
@@ -567,7 +610,12 @@ describe('release checklist ledger', () => {
       edges: [{ id: 'E1', case: 'Repeat the cell write', expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
       universe: [{ id: 'U1', universe: 'test', event: 'Write a test cell', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }] } });
     setItem('9.9.9', 'SCREEN', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
-    setItem('9.9.9', 'CODE', { status: 'green' }, 'JUD-3'); // 출처: #134310 ② — green 씨앗은 판정자 by
+    expect(() => setItem('9.9.9', 'CODE', { status: 'green' }, 'JUD-3')).toThrow('Contract cell green = judge-butler signature');
+    const code = listChecklist('9.9.9').items.find((item) => item.id === 'CODE')!;
+    setItemIfSnapshot('9.9.9', 'CODE', { status: 'green', evidence: 'signed' }, 'JUDGE-BUTLER', {
+      title: code.title, status: code.status, evidence: code.evidence,
+      contract: code.contract, doneProof: code.doneProof, doneCriterion: code.doneCriterion,
+    });
     const rows = listChecklist('9.9.9').items;
     expect(rows.find((item) => item.id === 'SCREEN')).toMatchObject({ kind: 'screen', dispatchKind: 'ops' });
     expect(rows.find((item) => item.id === 'POST')).toMatchObject({ kind: 'postpub', dispatchKind: 'measure' });

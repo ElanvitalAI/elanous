@@ -1,3 +1,4 @@
+import { isJobOverrun } from '../../nexus/supervisor/reaper.js';
 // kit/gate-desk — GATE-DESK (게이트 접수처 · 수호자 산하 · LOOP-AGENT-V4-FANOUT 2a · 내부 문서 `GATE-INTAKE`).
 //
 // S: the judge butler ran its own evidence (E4 · sim scenes) inside its tick and WAITED on it — 12-01 06:44Z..10:30Z every tick
@@ -57,6 +58,9 @@ export interface JobKind {
   /** LAND-REHOME-NO-REGATE-GREEN: a requester's most share (0–1] of this kind's lane while another requester's job of the kind waits
    *  (`requester_share_max: { land-graph-rehome: 0.5 }`) — work-conserving: alone in the queue it takes every slot · absent = none. */
   readonly requesterShareMax?: Readonly<Record<string, number>>;
+  /** PREGATE-REREQUEST-INTENT-TOKEN: the params that say WHY a requester wants a new run of a job it asked before
+   *  (`reask_tokens: [regate, infra_retry]`). A re-ask carrying none of them has no stated intent — a same-head GREEN answers it. */
+  readonly reaskTokens?: readonly string[];
   /** LAND-REHOME-NO-REGATE-GREEN: a queued job older than this (minutes since queuedAt) is expired by the desk (cancelled by GATE-DESK
    *  · the requester asks again if it still needs it) — a phase-held job never expires · absent = no age bound. */
   readonly queuedMaxMin?: number;
@@ -67,7 +71,7 @@ export interface JobKind {
   readonly workspace: 'none' | 'scratch';
 }
 export interface DeskPolicy {
-  readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number;
+  readonly overrunMultiplier: number; readonly lostGraceMin: number; readonly keepDoneMin: number; readonly submitPerTickMax: number;
   /** GATE-DESK-LAUNCH-ZERO: a lane with room > 0 and launchable jobs queued that launches 0 for this many desk passes in a
    *  row is one incident (run doctor card) · null (absent in the yaml) = no incident. */
   readonly launchZeroTicksMax: number | null;
@@ -133,24 +137,58 @@ const shareMap = (v: unknown, at: string): Record<string, number> => {
 
 /** A same-head receipt as the desk's answer check reads it (kit/receipt findSameHeadPregateReceipt · newest first). */
 export interface SameHeadReceipt { readonly dir: string; readonly mtimeMs: number | null; readonly localRaw: boolean }
+/** PREGATE-REREQUEST-INTENT-TOKEN: does the ask carry a reason token the kind declares (a new run on purpose)? Pure. */
+export const carriesReaskToken = (params: Readonly<Record<string, string>>, tokens: readonly string[]): boolean => tokens.some((t) => !!params[t]);
+/** The job was asked before: its queue time moved past the first ask (submit requeue · infra requeue) or it is past attempt 1. */
+const isReAsk = (job: { readonly submittedAt: string; readonly queuedAt?: string; readonly attempt?: number }): boolean => {
+  const first = Date.parse(job.submittedAt); const queued = job.queuedAt === undefined ? NaN : Date.parse(job.queuedAt);
+  return (job.attempt ?? 1) > 1 || (Number.isFinite(first) && Number.isFinite(queued) && queued > first);
+};
+const sameHeadOf = (params: Readonly<Record<string, string>>, find: (pr: number, head: string) => SameHeadReceipt | null): SameHeadReceipt | null => {
+  const pr = Number(params.pr); const head = params.head ?? '';
+  if (!Number.isSafeInteger(pr) || pr <= 0 || !/^[0-9a-f]{40}$/u.test(head)) return null;
+  const r = find(pr, head);
+  return r && r.localRaw ? r : null; // a GREEN whose raw is not readable here (stranded twin · LAND-RECEIPT-REHOME) answers nothing
+};
+const receiptFile = (r: SameHeadReceipt): string => `${r.dir.replace(/\/+$/u, '')}/receipt.json`;
 /**
  * LAND-REHOME-NO-REGATE-GREEN (12-15 03:18 KST: a supply re-gate for #46485 asked at 02:17 «no same-head receipt» launched on msb1
  * 23 min after a GREEN for that head landed by another path — the desk never looked again). Pure: the receipt that already answers a
- * queued pregate-light — a same-head GREEN written AFTER the job was asked (an explicit re-ask of a head that had one stays a run)
- * with its focused raw beside it (readable here, not a stranded twin LAND-RECEIPT-REHOME re-gates). The security re-gate always runs
- * (RECEIPT-SOURCE-REGATE wants a new receipt with its digest). null = launch.
+ * queued pregate-light, with its focused raw beside it (readable here, not a stranded twin LAND-RECEIPT-REHOME re-gates). The security
+ * re-gate always runs (RECEIPT-SOURCE-REGATE wants a new receipt with its digest). null = launch.
+ *  - PREGATE-REREQUEST-INTENT-TOKEN: a RE-ASK (the job was asked before) that carries none of the kind's `reaskTokens` states no
+ *    reason for a new run → a same-head GREEN answers it whatever its time, for every requester (no requester branch). A token re-ask
+ *    (regate · infra_retry) keeps the r1 rule below.
+ *  - r1 (first ask · token re-ask): the CURRENT ask — a GREEN written AFTER it answers it; one written before it is not an answer
+ *    (the requester asked again after it, on purpose).
  */
-export function answeredBySameHead(job: Pick<Job, 'kind' | 'params' | 'submittedAt'> & { readonly queuedAt?: string }, find: (pr: number, head: string) => SameHeadReceipt | null): { receipt: string; why: string } | null {
+export function answeredBySameHead(job: Pick<Job, 'kind' | 'params' | 'submittedAt'> & { readonly queuedAt?: string; readonly attempt?: number }, find: (pr: number, head: string) => SameHeadReceipt | null, reaskTokens: readonly string[] = []): { receipt: string; why: string } | null {
   if (job.kind !== 'pregate-light' || job.params.regate === 'security') return null;
-  const pr = Number(job.params.pr); const head = job.params.head ?? '';
-  if (!Number.isSafeInteger(pr) || pr <= 0 || !/^[0-9a-f]{40}$/u.test(head)) return null;
-  const r = find(pr, head);
-  // r1: the CURRENT ask — a re-ask (submit requeue · infra requeue) keeps the first submittedAt but moves queuedAt; a GREEN written
-  // between the first ask and the re-ask does not answer the re-ask (the requester asked again after it)
+  const r = sameHeadOf(job.params, find);
+  if (!r) return null;
+  const name = r.dir.split('/').pop();
+  if (isReAsk(job) && !carriesReaskToken(job.params, reaskTokens)) {
+    return { receipt: receiptFile(r), why: `same-head GREEN ${name} answers a re-ask with no reason token (${reaskTokens.join(' · ') || 'none declared'})` };
+  }
   const askedAt = job.queuedAt ?? job.submittedAt;
   const asked = Date.parse(askedAt);
-  if (!r || !r.localRaw || r.mtimeMs === null || !Number.isFinite(asked) || r.mtimeMs <= asked) return null;
-  return { receipt: `${r.dir.replace(/\/+$/u, '')}/receipt.json`, why: `same-head GREEN ${r.dir.split('/').pop()} written ${new Date(r.mtimeMs).toISOString()} after the ask ${askedAt}` };
+  if (r.mtimeMs === null || !Number.isFinite(asked) || r.mtimeMs <= asked) return null;
+  return { receipt: receiptFile(r), why: `same-head GREEN ${name} written ${new Date(r.mtimeMs).toISOString()} after the ask ${askedAt}` };
+}
+
+/**
+ * PREGATE-REREQUEST-INTENT-TOKEN (C3 · 12-16 #46480 head 2c8efc16: OP cancelled the rehome duplicate at 04:13 → COS asked the same key
+ * again at 04:3x with no token → a second run of a head that already had a GREEN): the REQUESTER reads the same-head receipt before it
+ * asks. A tokenless ask for a job the desk already knows (cancelled · done · lost — a re-ask) whose head has a GREEN readable here is
+ * answered by that GREEN — nothing is queued. A token ask · a first ask · a head without a readable GREEN is a normal submit. Pure over the store.
+ */
+export function receiptAnswersAsk(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, find: (pr: number, head: string) => SameHeadReceipt | null): { receipt: string; why: string; job: Job } | null {
+  const kind = kinds.kinds.get(input.kind);
+  if (!kind?.reaskTokens?.length) return null;
+  const cur = store.read(launchKey(kind, input.params));
+  if (!cur || !TERMINAL.has(cur.status)) return null;
+  const a = answeredBySameHead({ kind: kind.id, params: input.params, submittedAt: cur.submittedAt, queuedAt: cur.queuedAt ?? cur.submittedAt, attempt: cur.attempt + 1 }, find, kind.reaskTokens);
+  return a ? { ...a, job: cur } : null;
 }
 
 // ── kinds (YAML) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -167,6 +205,10 @@ const boolFlag = (v: unknown, at: string): boolean => {
   if (v === undefined) return false;
   if (typeof v !== 'boolean') throw new Error(`job-kinds.yaml: ${at} must be true or false`);
   return v;
+};
+const reaskTokens = (v: unknown, at: string): readonly string[] => {
+  if (!Array.isArray(v) || !v.length || !v.every((t) => typeof t === 'string' && /^[a-z][a-z0-9_]*$/u.test(t))) throw new Error(`job-kinds.yaml: ${at} must list param names`);
+  return [...new Set(v as string[])];
 };
 /** DESK-SCENE-INSTALL-PWA: does a remote run of this job kind install apps/pwa deps? Read from the kinds pack only. Pure. */
 export const remoteInstallPwa = (kinds: JobKinds, kind: string): boolean => kinds.kinds.get(kind)?.installPwa === true;
@@ -189,6 +231,7 @@ export function parseJobKinds(text: string): JobKinds {
       maxAttempts: Math.max(1, posInt(raw.max_attempts, `${id}.max_attempts`)), hostRegistry: raw.host_registry === true, wired: raw.wired !== false, installPwa: boolFlag(raw.install_pwa, `${id}.install_pwa`), infraRequeue: boolFlag(raw.infra_requeue, `${id}.infra_requeue`),
       staggerSec: raw.stagger_sec === undefined ? 0 : posInt(raw.stagger_sec, `${id}.stagger_sec`),
       ...(raw.requester_share_max === undefined ? {} : { requesterShareMax: shareMap(raw.requester_share_max, `${id}.requester_share_max`) }),
+      ...(raw.reask_tokens === undefined ? {} : { reaskTokens: reaskTokens(raw.reask_tokens, `${id}.reask_tokens`) }),
       ...(raw.queued_max_min === undefined ? {} : { queuedMaxMin: Math.max(1, intOf(raw.queued_max_min, `${id}.queued_max_min`)) }),
       room: raw.room === undefined || raw.room === 'lane' ? 'lane' : raw.room === 'requester' ? 'requester' : (() => { throw new Error(`job-kinds.yaml: ${id}.room must be lane | requester`); })(),
       workspace: raw.workspace === undefined || raw.workspace === 'none' ? 'none' : raw.workspace === 'scratch' ? 'scratch' : (() => { throw new Error(`job-kinds.yaml: ${id}.workspace must be none | scratch`); })() });
@@ -204,7 +247,8 @@ export function parseJobKinds(text: string): JobKinds {
     }
     zeroSuccess = { windowMin, minRuns, ownerDomain };
   }
-  return { kinds, desk: { ...(zeroSuccess ? { zeroSuccess } : {}), lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
+  if (typeof d.overrun_multiplier !== 'number' || !Number.isFinite(d.overrun_multiplier) || d.overrun_multiplier < 1) throw new Error('job-kinds.yaml: desk.overrun_multiplier must be a finite number >= 1');
+  return { kinds, desk: { overrunMultiplier: d.overrun_multiplier, ...(zeroSuccess ? { zeroSuccess } : {}), lostGraceMin: posInt(d.lost_grace_min, 'desk.lost_grace_min'), keepDoneMin: posInt(d.keep_done_min, 'desk.keep_done_min'), submitPerTickMax: posInt(d.submit_per_tick_max, 'desk.submit_per_tick_max'),
     launchZeroTicksMax: d.launch_zero_ticks_max === undefined ? null : Math.max(1, posInt(d.launch_zero_ticks_max, 'desk.launch_zero_ticks_max')),
     infraRequeueMax: d.infra_requeue_max === undefined ? 0 : intOf(d.infra_requeue_max, 'desk.infra_requeue_max'),
     infraRequeueWindowMin: d.infra_requeue_window_min === undefined ? 0 : intOf(d.infra_requeue_window_min, 'desk.infra_requeue_window_min'),
@@ -300,6 +344,14 @@ export function hardAvoidHosts(log: string | undefined, strikes: number): Set<st
   return new Set([...n].filter(([, c]) => c >= strikes).map(([h]) => h));
 }
 const avoidHosts = (...lists: (string | undefined)[]): string[] => [...new Set(lists.flatMap((list) => (list ?? '').split(',').map((h) => h.trim()).filter(Boolean)))];
+/** GATE-DESK-AVOID-SOFT ⊕ DESK-ROOM-AVOID-HONEST: the hosts one queued job may not take now — its avoid_hosts until the soft
+ *  window, after it only the hosts it failed on avoid_hard_strikes times. Pure · the one rule dispatch (take) and the scale tick read. */
+export function jobAvoidNow(job: Pick<Job, 'params' | 'queuedAt'>, desk: Pick<JobKinds['desk'], 'avoidSoftAfterMin' | 'avoidHardStrikes'>, nowMs: number): { avoid: Set<string>; soft: boolean } {
+  const listed = new Set(avoidHosts(job.params.avoid_hosts));
+  const softAfter = desk.avoidSoftAfterMin;
+  const soft = listed.size > 0 && typeof softAfter === 'number' && nowMs - Date.parse(job.queuedAt) >= minutes(softAfter);
+  return { avoid: soft ? new Set([...listed].filter((h) => hardAvoidHosts(job.params.avoid_log, desk.avoidHardStrikes ?? 2).has(h))) : listed, soft };
+}
 
 export interface SubmitOutcome { readonly job: Job; readonly reused: boolean; readonly requeued: boolean; readonly reason?: string }
 /** Submit (idempotent by launchKey): an open job → that job · a done rc 0 job → its receipt · a done rc ≠ 0 job → again after
@@ -575,9 +627,9 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const gone = j.runner?.host === deps.runnerHost && j.runner.pid !== null && !deps.alive(j.runner.pid);
     // an unknown kind whose runner this desk can see alive (same host · pid answers) is never reaped by time — only its death
     const seenAlive = !kind && j.runner?.host === deps.runnerHost && j.runner.pid !== null && deps.alive(j.runner.pid);
-    const over = !seenAlive && now - started > minutes(ceilingMin + kinds.desk.lostGraceMin);
+    const over = !seenAlive && (kind ? isJobOverrun(now, started, ceilingMin, kinds.desk.overrunMultiplier) : now - started > minutes(ceilingMin + kinds.desk.lostGraceMin));
     if (!over && !gone) continue;
-    const why = gone ? `runner pid ${j.runner?.pid} gone` : `past timeout ${ceilingMin}m${kind ? '' : j.timeoutMin !== undefined ? ' (kind unknown here · its own)' : ' (kind unknown here · desk keep window)'} + grace`;
+    const why = gone ? `runner pid ${j.runner?.pid} gone` : `past timeout ${ceilingMin}m${kind ? ` × ${kinds.desk.overrunMultiplier}` : j.timeoutMin !== undefined ? ' (kind unknown here · its own) + grace' : ' (kind unknown here · desk keep window) + grace'}`;
     store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'running' || cur.attempt !== j.attempt) return;
@@ -674,12 +726,9 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const avoidRelaxed = new Set<string>();
   const take = (job: Job): string | null => {
     const kind = kinds.kinds.get(job.kind)!;
-    const listed = new Set(avoidHosts(job.params.avoid_hosts));
     // GATE-DESK-AVOID-SOFT (OP 12-10 08:1x · 9 pregate-light «avoid-only-room» while the lane had room): past the soft window the
     // avoid list is a preference — only a host this job failed on avoid_hard_strikes times stays out.
-    const softAfter = kinds.desk.avoidSoftAfterMin;
-    const soft = listed.size > 0 && typeof softAfter === 'number' && now - Date.parse(job.queuedAt) >= minutes(softAfter);
-    const avoid = soft ? new Set([...listed].filter((h) => hardAvoidHosts(job.params.avoid_log, kinds.desk.avoidHardStrikes ?? 2).has(h))) : listed;
+    const { avoid, soft } = jobAvoidNow(job, kinds.desk, now);
     if (soft) avoidRelaxed.add(job.key);
     if (kind.room === 'requester') {
       if (avoid.has(deps.runnerHost)) avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });

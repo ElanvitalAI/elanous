@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SIM-HQ-MOVE-DATE-SPAWN
+    module: src/ux-sim/sim-world/ops/sim-hq-move-date-spawn.ts

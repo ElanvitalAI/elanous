@@ -461,10 +461,22 @@ echo "version=$ver"
     # app following the log after the restart reads this stop, not the restart line before it); the URL only without one.
     $run = "irm '$kitUrl' | iex"
     if ($kitFile -and (Test-Path -LiteralPath $kitFile)) {
-      $hash = (Get-FileHash -LiteralPath $kitFile -Algorithm SHA256).Hash
+      # The logon task runs in a fresh 5.1 process, so carry the same fallback with it.
+      $sha256 = {
+        param([string] $Path)
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+          $sha = [Security.Cryptography.SHA256]::Create()
+          try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+          finally { $sha.Dispose() }
+        } finally { $stream.Dispose() }
+      }
+      if ($PSVersionTable.PSEdition -eq 'Core') {
+        $hash = (Get-FileHash -LiteralPath $kitFile -Algorithm SHA256).Hash
+      } else { $hash = & $sha256 $kitFile }
       $pathWord = "'" + ($kitFile -replace "'", "''") + "'"
       $logWord = "'" + ($logPath -replace "'", "''") + "'"
-      $run = "`$k = $pathWord; if ((Test-Path -LiteralPath `$k) -and (Get-FileHash -LiteralPath `$k -Algorithm SHA256).Hash -eq '$hash') { & `$k } else { `$t = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'; Add-Content -LiteralPath $logWord -Value @((`$t + ' Elanous lab setup - resume'), (`$t + ' The local setup kit changed after the restart was scheduled - stopping here. Open Elanous to run setup again.')) }"
+      $run = "`$k = $pathWord; `$exists = Test-Path -LiteralPath `$k; `$cmdlet = `$PSVersionTable.PSEdition -eq 'Core'; if (`$exists -and !`$cmdlet -and ((& { $sha256 } `$k) -eq '$hash')) { & `$k } elseif (`$exists -and `$cmdlet -and (Get-FileHash -LiteralPath `$k -Algorithm SHA256).Hash -eq '$hash') { & `$k } else { `$t = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'; Add-Content -LiteralPath $logWord -Value @((`$t + ' Elanous lab setup - resume'), (`$t + ' The local setup kit changed after the restart was scheduled - stopping here. Open Elanous to run setup again.')) }"
       Log ('resume runs the local kit ' + $kitFile + ' sha256 ' + $hash)
     }
     $command = "`$env:ELANOUS_KIT_FROM_TASK='1'; $apps`$env:ELANOUS_KIT_URL='$kitUrl'; `$env:ELANOUS_WSL_DISTRO='$distro'; $run"

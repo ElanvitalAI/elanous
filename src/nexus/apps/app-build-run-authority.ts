@@ -1,3 +1,5 @@
+import { syncParentDirectory } from '../../platform/durable-dir.js';
+import { readBoundedFd } from '../../platform/read-bounded-fd.js';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { openToOthers } from '../../platform/private-mode.js';
 import { closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
@@ -42,7 +44,7 @@ export function relayMemberKeyFingerprint(configDir: string): string | undefined
     const keyFile = config.nexus?.relay?.memberKeyFile;
     if (typeof keyFile !== 'string' || !keyFile) return undefined;
     const path = isAbsolute(keyFile) ? keyFile : resolve(configDir, keyFile);
-    return sha(path + '\0' + readRelayMemberKeyFile(path));
+    return sha(path + '\0' + readRelayMemberKeyFile(path, { configDir }));
   } catch { return undefined; }
 }
 
@@ -55,6 +57,8 @@ type KeyOptions = {
 
 const keyHeader = Buffer.from('NEXUS-DPAPI-v1\0');
 const keyBytes = 32;
+// 16 KiB leaves ample room for DPAPI metadata around the 64-byte binding and key.
+const maxEnvelopeBytes = 16 * 1024;
 
 function windowsAuthorityKey(path: string, options: KeyOptions): string | undefined {
   const { root, dpapi = currentUser, warn = console.warn } = options;
@@ -88,14 +92,19 @@ function windowsAuthorityKey(path: string, options: KeyOptions): string | undefi
       const fd = openSync(path, 'r');
       try {
         const opened = fstatSync(fd);
+        if (!opened.isFile() || opened.size > maxEnvelopeBytes) refuse();
         if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.nlink !== 1) refuse();
-        return readFileSync(fd);
+        return readBoundedFd(fd, maxEnvelopeBytes);
       } finally { closeSync(fd); }
     };
     if (!lstatSync(path, { throwIfNoEntry: false })) {
       const envelope = wrap(randomBytes(keyBytes));
       reason = 'key creation failed';
-      writeFileSync(path, envelope, { flag: 'wx' });
+      try { writeFileSync(path, envelope, { flag: 'wx' }); }
+      catch (error) {
+        // A concurrent creator won. Validate its file through the same read below.
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
     }
     let stored = read();
     if (stored.length === keyBytes && !stored.subarray(0, keyHeader.length).equals(keyHeader)) {
@@ -109,6 +118,7 @@ function windowsAuthorityKey(path: string, options: KeyOptions): string | undefi
         renameSync(temp, path);
       } finally { rmSync(temp, { force: true }); }
       stored = read();
+      warn('[nexus] migrated plaintext build run authority key to DPAPI for current-user protection');
     }
     reason = 'invalid DPAPI envelope';
     if (!stored.subarray(0, keyHeader.length).equals(keyHeader)) refuse();
@@ -338,7 +348,7 @@ export function createAppDeploymentGrantProvider(options: {
   const privateRoot = () => {
     mkdirSync(root, { recursive: true, mode: 0o700 });
     const stat = lstatSync(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o077) !== 0
+    if (!stat.isDirectory() || stat.isSymbolicLink() || openToOthers(stat.mode)
       || process.getuid && stat.uid !== process.getuid() || realpathSync(root) !== root) denied();
   };
   const pathFor = (grantId: string) => {
@@ -358,8 +368,7 @@ export function createAppDeploymentGrantProvider(options: {
         offset += count;
       }
       fsyncSync(file); closeSync(file); file = undefined;
-      const directory = openSync(root, 'r');
-      try { fsyncSync(directory); } finally { closeSync(directory); }
+      syncParentDirectory(path);
     } catch {
       if (file !== undefined) { try { closeSync(file); } catch { /* preserve denial */ } }
       if (created) { try { unlinkSync(path); } catch { /* no activation receipt was written */ } }
@@ -401,7 +410,7 @@ export function createAppDeploymentGrantProvider(options: {
       const path = pathFor(grantId);
       const stat = lstatSync(path);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 8192
-        || (stat.mode & 0o077) !== 0 || process.getuid && stat.uid !== process.getuid()
+        || openToOthers(stat.mode) || process.getuid && stat.uid !== process.getuid()
         || realpathSync(path) !== path) return null;
       const row = JSON.parse(readFileSync(path, 'utf8')) as { binding?: DeploymentGrantBinding; credential?: unknown };
       if (!row.binding || row.binding.grantId !== grantId

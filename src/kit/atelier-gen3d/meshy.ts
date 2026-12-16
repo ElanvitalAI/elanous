@@ -112,9 +112,10 @@ export function meshyEngine(opts: MeshyOptions): Gen3dEngine<MeshyContext> {
         if (route.kind !== 'grant') return { ok: false, reason: 'connect' };
         const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(policy.timeout_s * millisPerSecond)]);
         requestSignal.throwIfAborted();
-        const run = await runOnSeat(route.seat, policy.seat_job, { image: photo.toString('base64') },
+        const run = await runOnSeat(route.seat, policy.seat_job, { image_b64: photo.toString('base64') },
           (url, init) => doFetch(url, { ...init, signal: requestSignal, redirect: 'error' }));
         signal.throwIfAborted();
+        if (!run.ok && run.code === 'provider-credit-out') return { ok: false, reason: 'budget', line: 'status.gen3dProviderCreditOut' };
         if (!run.ok) return { ok: false, reason: ['seat-cap-reached', 'budget-exhausted'].includes(run.code) ? 'budget' : 'provider' };
         const cost = Math.round(Number(String(run.cost ?? '').replace(/^\$/, '')) * unitsPerMega);
         if (Number.isSafeInteger(cost) && cost >= 0) costMicros = cost;

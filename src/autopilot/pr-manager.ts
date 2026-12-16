@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { githubAutomationToken } from '../auth/github-app-token.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import { POD_GITHUB_CREDENTIAL_TOKEN_ENV, POD_GITHUB_CREDENTIAL_URL_ENV } from '../nexus/api/pod-credential-api.js';
+import { prepareHandPr } from '../git-fs/ratchet-preflight.js';
 import { gitPushTimeoutMs } from '../git-fs/push-policy.js';
 import { runGitWithRetry } from '../git-fs/retry.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE } from '../git-fs/worktree.js';
@@ -993,6 +994,16 @@ export function makePrManager(
         .filter((path) => path.length > 0)
         .filter(isElanousRuntimeArtifactPath);
       if (stagedRuntimeArtifacts.length > 0) runGitWrite(['-C', cwd, 'reset', '-q', '--', ...stagedRuntimeArtifacts]);
+      try {
+        const light = prepareHandPr(cwd, input.branch, comparisonBase);
+        if (light.notes.length) input.body += '\n\nrules-and-ratchets light\n' + sanitizeCredentialText(light.notes.join('\n'));
+        if (light.edits.length) {
+          const staged = runGitWrite(['-C', cwd, '--literal-pathspecs', 'add', '--', ...light.edits.map(e => e.file)]);
+          if (!staged.ok) return { ok: false, reason: 'add', detail: detailOf(staged) };
+        }
+      } catch (error) {
+        return { ok: false, reason: 'add', detail: sanitizeCredentialText(String(error)) };
+      }
       const commitR = runGitWrite(['-C', cwd, 'commit', '-m', input.commitMessage]);
       if (!commitR.ok) {
         // ★ "nothing to commit" = 실패가 아니라 정직한 no-op(대표 2026-07-21·705308 근본). git commit 은

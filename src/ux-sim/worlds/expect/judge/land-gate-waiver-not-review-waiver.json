@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LAND-GATE-WAIVER-NOT-REVIEW-WAIVER": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "The land incident proof holds open core musts despite a bundled gate stamp, accepts an explicit review signature, and holds again after a later FAIL."
+    }
+  }
+}

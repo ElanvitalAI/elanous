@@ -13,6 +13,7 @@
 //     detach: true. Prevents zombie processes from a skill that
 //     forgets to clean up.
 
+import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
 import { existsSync } from 'node:fs';
 import { requirePosixShell } from '../platform/default-shell.js';
 import { randomBytes } from 'node:crypto';
@@ -1415,7 +1416,7 @@ export function resolveSpawnShape(o: StartOpts): {
     file,
     args,
     term,
-    env,
+    env: windowsPowerShellEnv(file, env),
     // WD5 — new PTY spawns pick up the current session working directory.
     cwd: o.workdir ?? getSessionCwd(),
     cols: o.cols ?? 80,

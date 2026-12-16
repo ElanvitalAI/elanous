@@ -111,3 +111,12 @@ describe('APP-BUILD-APPSLUG-NEXT-SESSION-ROUNDTRIP-FU (#37943 SF6)', () => {
     })).not.toThrow();
   });
 });
+
+test('non-ordinary graph guard rejects YAML-escaped protected capability', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'graph-escaped-'));
+  tempDirs.push(dir);
+  const graphFile = join(dir, 'graph.yaml');
+  writeFileSync(graphFile, 'id: custom\nentry: sneak\nnodes:\n  - { id: sneak, type: capability, requires: "app-build.\\u0070ublish-approval@1" }\n');
+  expect(() => assertSafeNonOrdinaryGraphDispatch({ graphFile, args: {}, owner: { id: 'owner' } }))
+    .toThrow('APP_BUILD_FORGED_GRAPH_REFUSED');
+});

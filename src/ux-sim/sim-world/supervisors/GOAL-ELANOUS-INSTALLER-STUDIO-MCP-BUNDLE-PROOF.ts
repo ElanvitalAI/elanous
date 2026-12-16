@@ -12,6 +12,7 @@ import { codexConfigPath, type CodexSetupDeps } from '../../../kit/compute-grant
 import { studioServerKey } from '../../../kit/studio-mcp/connect.js';
 import { createDesktopStudioMcpPort } from '../../../kit/studio-mcp/desktop-port.js';
 import { resolveStudioMcpServer } from '../../../kit/studio-mcp/locate.js';
+import { assertStudioMcpResources, type InstallerResources } from '../desktop/atelier-installer-studio-mcp.js';
 import type { SimWorldScenario } from '../types.js';
 
 const repoRoot = resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
@@ -25,17 +26,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // Verify electron-builder extraResources packages dist/studio-mcp/entry.cjs -> resources/studio-mcp/entry.cjs for win & mac.
     const builderConfigPath = join(desktopDir, 'electron-builder.config.cjs');
     delete require.cache[require.resolve(builderConfigPath)];
-    const builderConfig = require(builderConfigPath) as {
-      extraResources?: Array<{ from?: string; to?: string; filter?: string[] }>;
-      win?: { extraResources?: unknown };
-      mac?: { extraResources?: unknown };
-    };
-    const resource = (builderConfig.extraResources ?? []).find(
-      (item) => item.from === 'dist/studio-mcp' && item.to === 'studio-mcp' && item.filter?.includes('entry.cjs'),
-    );
-    assert.ok(resource, 'electron-builder.config.cjs must ship dist/studio-mcp/entry.cjs in extraResources');
-    assert.equal(builderConfig.win?.extraResources, undefined, 'win target must inherit top-level extraResources');
-    assert.equal(builderConfig.mac?.extraResources, undefined, 'mac target must inherit top-level extraResources');
+    const builderConfig = require(builderConfigPath) as InstallerResources;
+    assertStudioMcpResources(builderConfig);
 
     const nodeExec = execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim();
     const sandbox = mkdtempSync(join(tmpdir(), 'elanous-studio-mcp-proof-'));

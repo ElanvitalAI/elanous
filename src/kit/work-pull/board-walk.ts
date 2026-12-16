@@ -109,15 +109,17 @@ export function workNextAcrossBoards(seatRaw: string, boards: WorkNextBoards, op
     }
   }
   let first: WorkNextResult | undefined;
+  const emptyBoards: string[] = [];
   for (let i = 0; i < versions.length; i++) {
     const r = opts.peek && probes[i] ? probes[i]! : workNext(seatRaw, depsAt(i), pullOptions);
     if (r.code !== 3 || r.blocked === 'host-disk') return tag(r, i);
     first ??= r;
+    if (r.breakdown) emptyBoards.push(`${versions[i]}: ${r.breakdown}`);
   }
   if (versions.length === 1) return tag(first!, 0);
   const empty = first as Extract<WorkNextResult, { code: 3 }>;
   const d0 = depsAt(0);
   return { code: 3, line: empty.line.replace(/\(([^()]*)\)$/u, `(${versions.join(' → ')})`),
-    ...(empty.breakdown ? { breakdown: `${empty.breakdown} · next boards ${versions.slice(1).join(' · ')} claimable 0` } : {}),
+    ...(emptyBoards.length ? { breakdown: `${emptyBoards.join(' · ')} · next boards ${versions.slice(1).join(' · ')} claimable 0` } : {}),
     version: versions[0]!, ...(d0.versionReason ? { versionReason: d0.versionReason } : {}), ...(d0.versionLine ? { versionLine: d0.versionLine } : {}), tried: versions };
 }

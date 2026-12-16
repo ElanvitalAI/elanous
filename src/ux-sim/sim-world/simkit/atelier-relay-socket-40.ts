@@ -1,9 +1,10 @@
+import { legacyPowerShell, spawnWindowsPowerShell } from '../../../platform/win-powershell-child.cjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { readSeats, redeemCode, runGen3dOnSeat, runImageOnSeat, runVideoOnSeat } from '../../../kit/compute-grant/client.js';
 import { REFUSAL_TEXT } from '../../../kit/compute-grant/relay.js';
@@ -98,14 +99,13 @@ export function countOpenFds(deps: CountOpenFdsDeps = {}): number | null {
     const timeout = Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
       ? Math.floor(rawTimeoutMs)
       : WIN32_HANDLE_COUNT_TIMEOUT_MS;
-    const args = ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).HandleCount`] as const;
-    const options = { encoding: 'utf8' as const, windowsHide: true, timeout };
-    const systemRoot = (deps.env ?? process.env).SystemRoot;
-    const file = systemRoot ? win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : 'powershell.exe';
+    const args = ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).HandleCount`];
+    const parent = deps.env ?? process.env;
     try {
-      const out = deps.execFileSync
-        ? deps.execFileSync(file, args, options)
-        : execFileSync(file, args, options);
+      const out = spawnWindowsPowerShell((file, argv, env) => {
+        const options = { encoding: 'utf8' as const, windowsHide: true, timeout, env };
+        return deps.execFileSync ? deps.execFileSync(file, argv, options) : execFileSync(file, argv, options);
+      }, args, parent, legacyPowerShell(parent));
       const trimmed = out.trim();
       if (!/^\d+$/.test(trimmed)) return null;
       const count = Number(trimmed);

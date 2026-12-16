@@ -3,6 +3,7 @@ import { createReadStream, copyFileSync, lstatSync, mkdirSync, mkdtempSync, read
 import { isAbsolute, join } from 'node:path';
 import { stringify, parse } from 'yaml';
 import type { ReleaseManifest } from '../../src/cli/release-cli.js';
+import { macBuildEnv, resolveMacSigning, runWithInput, unlockMacKeychain, verifyMacRelease, withMacNoticeLine, type InputRunner, type MacSignPolicy } from './desktop-mac-sign.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type CommandRunner, type GraphContext } from './node-verdict.js';
 
 interface DesktopReleasePolicy {
@@ -26,6 +27,7 @@ interface DesktopReleasePolicy {
   feed_channel: 'dev';
   feed_signing_key_env: string;
   feed_signing_kid_env: string;
+  mac_sign: MacSignPolicy;
 }
 
 export function desktopReleasePolicy(): DesktopReleasePolicy {
@@ -67,7 +69,13 @@ function singleArtifact(dir: string, extension: string): string {
   return name;
 }
 
-export async function runDesktopBuild(context: GraphContext, run = runCommand) {
+export interface DesktopBuildDeps {
+  /** stdin runner for the keychain unlock (the password never goes to argv). */
+  readonly runInput?: InputRunner;
+  readonly elnBin?: string;
+}
+
+export async function runDesktopBuild(context: GraphContext, run = runCommand, deps: DesktopBuildDeps = {}) {
   if (context.nodeId !== 'desktop-build') throw new Error('Wrong desktop-build graph visit');
   const policy = desktopReleasePolicy();
   const manifest = desktopReleaseManifest(context, policy);
@@ -85,13 +93,17 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand) {
     copyFileSync(join(manifest.distDir, policy.cli_package), join(tree, policy.cli_dir, policy.cli_package));
     const buildEnv = ['-u', policy.feed_signing_key_env, '-u', policy.feed_signing_kid_env];
     desktopCommand(run, 'env', [...buildEnv, 'bun', 'install', '--no-save'], app, policy.install_timeout_ms);
-    // Developer ID approval is pending. The existing afterPack hook verifies the ad-hoc app signature.
+    // MAC-SIGN-NOTARIZE-DESKTOP — Developer ID sign + notarize + staple (electron-builder hooks) or fail: no ad-hoc release build.
+    const signing = resolveMacSigning(policy.mac_sign, run, deps.elnBin ?? 'eln', policy.command_timeout_ms);
+    unlockMacKeychain(signing, deps.runInput ?? runWithInput, policy.command_timeout_ms);
     for (const target of ['mac', 'win']) {
       desktopCommand(run, 'env', [...buildEnv, '-u', 'CSC_LINK', '-u', 'CSC_NAME', '-u', 'WIN_CSC_LINK', '-u', 'ELANOUS_NOTARY_PROFILE',
-        'CSC_IDENTITY_AUTO_DISCOVERY=false', `ELANOUS_RELEASE_VERSION=${manifest.version}`,
-        'bun', 'run', `dist:${target}`, '--publish', 'never', ...(target === 'mac' ? ['--config.dmg.sign=false'] : [])],
+        '-u', 'ELANOUS_NOTARY_KEYCHAIN', '-u', 'CSC_KEYCHAIN', 'CSC_IDENTITY_AUTO_DISCOVERY=false', `ELANOUS_RELEASE_VERSION=${manifest.version}`,
+        ...(target === 'mac' ? macBuildEnv(signing, policy.mac_sign) : []),
+        'bun', 'run', `dist:${target}`, '--publish', 'never'],
       app, policy.build_timeout_ms);
     }
+    const macSign = verifyMacRelease(output, signing, policy.mac_sign, run, policy.command_timeout_ms);
     // DESKTOP-MAIN-BOOT-NODE-SAFE — the main bundle the installers carry must load under Node (Electron's runtime) before any
     // installer is staged: a load-time throw is an app that never opens a window (12-15 · join(import.meta.dir) under Node).
     desktopCommand(run, 'bun', ['scripts/boot-smoke.ts', 'dist/main.js'], app, policy.command_timeout_ms);
@@ -99,7 +111,7 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand) {
     mkdirSync(assetsDir);
     const installers = ['.dmg', '.exe'].map(ext => singleArtifact(output, ext));
     for (const name of installers) copyFileSync(join(output, name), join(assetsDir, name));
-    writeFileSync(join(assetsDir, policy.notice_file), policy.notice);
+    writeFileSync(join(assetsDir, policy.notice_file), withMacNoticeLine(policy.notice, policy.mac_sign.notice_line));
     const assets = await Promise.all([...installers, policy.notice_file].map(async name => ({
       name, sha256: await desktopDigest(join(assetsDir, name), 'sha256', 'hex'),
     })));
@@ -114,7 +126,7 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand) {
       version: manifest.version, files: [{ url: zip, sha512, size: lstatSync(zipPath).size }], path: zip, sha512,
     }));
     return { outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version,
-      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-ad-hoc/windows-unsigned',
+      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-developer-id-notarized/windows-unsigned', macSign,
       summary: 'Desktop installers and macOS update staged with signing notice' };
   } catch (error) {
     rmSync(work, { recursive: true, force: true });

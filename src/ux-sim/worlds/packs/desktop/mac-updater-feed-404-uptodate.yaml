@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MAC-UPDATER-FEED-404-UPTODATE
+    module: src/ux-sim/sim-world/desktop/mac-updater-feed-404-uptodate.ts

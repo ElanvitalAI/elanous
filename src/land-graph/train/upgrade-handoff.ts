@@ -56,6 +56,33 @@ export function liveReservations(transfer: HandoffId & { reserved: TrainReservat
   return { files: transfer.reserved.files.filter((f) => files.has(f)), prs: transfer.reserved.prs.filter((p) => prs.has(p)) };
 }
 
+export type TrainMergeLockResult<T> = { ok: true; value: T } | { ok: false; reason: 'deadline' | 'aborted' };
+
+/** Serialize landing across workers using the same kernel lock as the other landing lanes. */
+export async function withTrainMergeLock<T>(file: string, run: () => Promise<T>, options: {
+  retryMs: number; timeoutMs: number; signal?: AbortSignal;
+  now?: () => number; sleep?: (ms: number) => Promise<void>;
+}): Promise<TrainMergeLockResult<T>> {
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const deadline = now() + options.timeoutMs;
+  for (;;) {
+    if (options.signal?.aborted) return { ok: false, reason: 'aborted' };
+    const unlock = tryAdvisoryFileLock(file);
+    if (unlock) {
+      // A late acquire is not a grant: the deadline may have passed while this attempt was waiting.
+      if (now() >= deadline) {
+        unlock();
+        return { ok: false, reason: 'deadline' };
+      }
+      try { return { ok: true, value: await run() }; } finally { unlock(); }
+    }
+    const remaining = deadline - now();
+    if (remaining <= 0) return { ok: false, reason: 'deadline' };
+    await sleep(Math.min(options.retryMs, remaining));
+  }
+}
+
 /** One supervisor owns the scheduling baton. A warming worker cannot access the
  * queue. A retiring worker only finishes its existing trains and repairs. */
 export async function superviseTrainServe(o: {

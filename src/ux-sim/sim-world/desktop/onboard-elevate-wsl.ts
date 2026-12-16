@@ -40,7 +40,7 @@ async function doctor(args: string[], probe: OnboardingDeps, extra: Record<strin
   const program = new Command().exitOverride();
   registerDoctorCommand(program, { out: { log: async (v: string) => { lines.push(v); } }, err: { error: () => {} }, setExitCode: () => {}, onboardingDeps: probe,
     onboardingFixRunner: () => ({ code: 0, output: '' }), ...extra } as never);
-  await program.parseAsync(['node', 'eln', 'doctor', ...args]);
+  await program.parseAsync(['node', 'eln', 'doctor', '--wsl', ...args]);
   return lines;
 }
 type Row = { id: string; status: string; value: string; fix?: string; human?: string; admin?: boolean; precheck?: { ok: boolean; items: { id: string; ok: boolean | null; open?: string }[] } };

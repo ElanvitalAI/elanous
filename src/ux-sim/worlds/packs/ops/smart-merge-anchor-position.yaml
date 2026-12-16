@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SMART-MERGE-ANCHOR-POSITION
+    module: src/ux-sim/sim-world/ops/smart-merge-anchor-position.ts

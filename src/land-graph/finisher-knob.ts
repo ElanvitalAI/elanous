@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { activeFreeze, appendKnob, knobPath, loadElanLedgerPolicy, readKnobs, type KnobRow } from '../kit/elan-ledger/index.js';
+import { activeFreeze, appendKnob, appendRxOnce, knobChange, knobPath, loadElanLedgerPolicy, parsePredicate, readKnobs, rxPath, sweepKnobs, type KnobRow } from '../kit/elan-ledger/index.js';
+import { KPI_BUSY, KPI_DONE, kpiOf, kpiWindowMin, readBatchKpi } from './finisher-kpi.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 
 export const FINISHER_KNOB = 'land.finisher.concurrency';
@@ -65,15 +66,23 @@ export function readFinisherResolve(stateRoot?: string): number {
   return readKnobValue(FINISHER_RESOLVE_KNOB, stateRoot);
 }
 
-export function setFinisherConcurrency(stateRoot: string, requested: number, reason: string, now = new Date()): KnobRow {
-  return setFinisherKnob(stateRoot, FINISHER_KNOB, requested, reason, now);
+export function setFinisherConcurrency(stateRoot: string, requested: number, reason: string, now = new Date(), verify?: VerifyOptions): KnobRow {
+  return setFinisherKnob(stateRoot, FINISHER_KNOB, requested, reason, now, verify);
 }
 
-/** The one write door of the finisher knobs (`eln elan knob set`): one `kept` row (who asked is the reason line) · clamped into the
+type VerifyOptions = { afterMin?: number; revertIf?: string };
+
+/** The one write door of the finisher knobs (`eln elan knob set`): one `applied` row (who asked is the reason line) · clamped into the
  *  knob's land-finisher.yaml range · refused while the knob is frozen. */
-export function setFinisherKnob(stateRoot: string, knob: string, requested: number, reason: string, now = new Date()): KnobRow {
+export function setFinisherKnob(stateRoot: string, knob: string, requested: number, reason: string, now = new Date(), verify: VerifyOptions = {}): KnobRow {
   reason = reason.trim();
   if (!Number.isSafeInteger(requested) || !reason) throw new Error(`Finisher knob ${knob} requires an integer and a reason`);
+  const defaults = readPolicyFile().knob_verify as { after_min: number; revert_if: string; parent: string };
+  const after = verify.afterMin ?? defaults.after_min;
+  const revertIf = verify.revertIf ?? defaults.revert_if;
+  if (!Number.isFinite(after) || after <= 0) throw new Error('verify-after must be a positive number of minutes');
+  const pred = parsePredicate(revertIf);
+  if (!pred || ![KPI_DONE, KPI_BUSY].includes(pred.kpi)) throw new Error(`revert-if must name a readable KPI: ${KPI_DONE}, ${KPI_BUSY}`);
   const ledgerPolicy = loadElanLedgerPolicy();
   const policy = policyOf(knob);
   const file = knobPath(stateRoot, GUARDIAN, ledgerPolicy);
@@ -83,15 +92,25 @@ export function setFinisherKnob(stateRoot: string, knob: string, requested: numb
     if (activeFreeze(rows, GUARDIAN, knob, now, ledgerPolicy.knob.freezeTtlMin)) {
       throw new Error(`Knob ${knob} is frozen. Ask the parent to unfreeze it.`);
     }
-    const [min, max] = policy.clamp;
-    const to = Math.min(max, Math.max(min, requested));
-    const at = now.toISOString();
-    const row: KnobRow = {
-      kind: 'knob', id: `${GUARDIAN}:${knob}:${at}`, elan: GUARDIAN, knob,
-      from: effectiveValue(rows, knob, policy), to, clamp: policy.clamp, reason,
-      status: 'kept', at, verify_at: at, revert_if: '', ...(to !== requested ? { clamped: true } : {}),
-    };
+    if (rows.some(r => r.elan === GUARDIAN && r.knob === knob && r.status === 'applied' && !rows.some(c => c.id === r.id && c.status !== 'applied'))) throw new Error(`Knob ${knob} has a pending verification`);
+    const row = knobChange({ elan: GUARDIAN, knob, from: effectiveValue(rows, knob, policy), to: requested, clamp: policy.clamp, reason,
+      verify_at: new Date(now.getTime() + after * 60_000).toISOString(), revert_if: revertIf }, rows, now, ledgerPolicy.knob.freezeTtlMin);
     appendKnob(file, [row]);
     return row;
+  }, { breakDeadHolder: true });
+}
+
+/** Only the finisher owns these rows and can interpret their KPI predicates. */
+export function sweepFinisherKnobs(stateRoot: string, now: Date): void {
+  const policy = loadElanLedgerPolicy();
+  const file = knobPath(stateRoot, GUARDIAN, policy);
+  const defaults = readPolicyFile().knob_verify as { parent: string };
+  mkdirSync(dirname(file), { recursive: true });
+  withFileLockSync(`${file}.finisher.lock`, () => {
+    const rows = readKnobs(file).filter(r => r.elan === GUARDIAN && !!FINISHER_KNOBS[r.knob]);
+    const kpis = kpiOf(readBatchKpi(stateRoot), now.getTime(), kpiWindowMin());
+    const swept = sweepKnobs(rows, now, k => kpis[k as keyof typeof kpis] ?? null, policy, () => defaults.parent);
+    appendRxOnce(rxPath(stateRoot, 'default', { elan: GUARDIAN }, policy), swept.escalations);
+    appendKnob(file, swept.rows);
   }, { breakDeadHolder: true });
 }

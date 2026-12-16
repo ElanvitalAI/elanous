@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string] $KitPath)
+﻿param([Parameter(Mandatory)][string] $KitPath)
 # DESKTOP-WIN-ENV-AUTOSETUP: runs the real kit (its normal entry point) with only the outside world mocked - winget, wsl.exe,
 # the MSIX package list, PATH lookups and the registry - and reads what it wrote: the winget install count (one retry),
 # the outside-cause stop (disk) and check.json rows / blocked codes. Disk space is real (DriveInfo) and made «too small»

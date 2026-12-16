@@ -64,10 +64,10 @@ capabilities:
     scene: WIN-GIT-WORKTREE-SCENE
     unlock: "0.4.18"
   - id: remote-federation
-    status: needs-wsl
-    evidence: "docs/conductor/WINDOWS-NATIVE.md:42 (native remote hand and federation unmeasured)"
+    status: ok
+    evidence: "장면 WIN-NATIVE-REMOTE-FEDERATION GREEN · 클라이언트 HTTP·ssh.exe 경로 실측 · c(WSL 필요): 로컬 els.sock/ctl.sock 서버, 이 PC 를 손 호스트로(sshd·tmux), SSH ControlMaster, federation up/machine join"
     scene: WIN-NATIVE-REMOTE-FEDERATION
-    unlock: out-of-scope
+    unlock: "0.4.20"
   - id: automations
     status: limited
     evidence: "장면 WIN-AUTOMATIONS-LOGON GREEN · PR #46672 · User logon task verified, POSIX recipes unmeasured"

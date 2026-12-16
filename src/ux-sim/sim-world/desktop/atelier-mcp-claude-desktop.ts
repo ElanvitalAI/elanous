@@ -1,9 +1,10 @@
-import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   claudeDesktopConfigPath,
   claudeDesktopPolicy,
   claudeRefusalMessage,
+  resolveClaudeDesktop,
   type ClaudeDesktopDeps,
 } from '../../../kit/studio-mcp/claude-desktop.js';
 import { createEngineSettings } from '../../../../apps/desktop/src/atelier-app/settings-window.js';
@@ -176,6 +177,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('msix both servers', Object.keys(msixParsed.mcpServers), ['msix-other', studioServerKey]);
     await msixPort.disconnect();
     check('msix exact restore', readFileSync(msixCfg).equals(msixOriginal), true);
+
+    // 6. Edge ③: Windows with no config file anywhere + leftover MSIX LocalCache dir + installed standard Claude -> writes to standard
+    const remHome = join(ctx.universeRoot, 'win-remnant');
+    const remAppData = join(remHome, 'AppData', 'Roaming');
+    const remLocalAppData = join(remHome, 'AppData', 'Local');
+    const remStdDir = join(remAppData, 'Claude');
+    const remMsixDir = join(remLocalAppData, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming', 'Claude');
+    const remStdExeDir = join(remLocalAppData, 'AnthropicClaude');
+    mkdirSync(remStdDir, { recursive: true });
+    mkdirSync(remMsixDir, { recursive: true });
+    mkdirSync(remStdExeDir, { recursive: true });
+    writeFileSync(join(remStdExeDir, 'claude.exe'), '');
+    const remStdCfg = join(remStdDir, claudeDesktopPolicy.config_filename);
+    const remMsixCfg = join(remMsixDir, claudeDesktopPolicy.config_filename);
+    const remDeps: ClaudeDesktopDeps = {
+      home: remHome,
+      systemRoot: remHome,
+      platform: 'win32',
+      env: {
+        USERPROFILE: remHome,
+        APPDATA: remAppData,
+        LOCALAPPDATA: remLocalAppData,
+        ProgramFiles: join(remHome, 'Program Files'),
+      },
+    };
+    const remResolved = resolveClaudeDesktop(remDeps);
+    check('remnant chooses standard flavor', remResolved.flavor, 'win32');
+    check('remnant chooses standard step', remResolved.step, 'standard-config-dir');
+    check('remnant chooses standard path', remResolved.configPath, remStdCfg);
+    const remPort = createClaudeStudioMcpPort('atelier', { located, claude: remDeps, seatsPath, locale: 'ko' });
+    check('remnant connect ok', await remPort.connect(), { ok: true });
+    check('remnant wrote standard config', existsSync(remStdCfg), true);
+    check('remnant left msix dir empty', existsSync(remMsixCfg), false);
+    await remPort.disconnect();
+    check('remnant disconnect cleans created config', existsSync(remStdCfg), false);
 
     return failures.length ? { ok: false, diff: failures.join('\n') } : { ok: true };
   },

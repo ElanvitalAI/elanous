@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-SOLO-TSC-ANY-CODE-ERROR": {
+      "expect": "green",
+      "reason": "A one-car train red on its own TS7053 type ripple goes through the green-main probe to culprit after one build (no classify-red hold, no re-ride); a TS5xxx option error does not take that route.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

@@ -47,6 +47,53 @@ observations:
   down_from: [ready, degraded, onboarding, sanitizing]
   probe_timeout_sec: 10
   self_probe_max_per_tick: 4        # the pulse budget (GUARDIAN-PULSE-BUDGET): down hosts first, then the longest-silent · ≤ 40 s of ssh
+  # GUARDIAN-HOST-HEAL (CEO 12-17 03:0x «수호자의 로컬 머신 수리가 구멍이 있는 것은 아닌가요»): a failed self-probe is CLASSIFIED,
+  # a second path is tried (the LAN address tailscale itself reaches the peer on — no host literal), and every down host gets one
+  # repair Rx per class per day (owner below · the Rx chain hands an unverified one on to OP → DIRECTOR). 12-16 11:14Z an office gate host: tailnet
+  # ping ok · tailnet :22 timeout · LAN :22 open (the Tailscale extension had lost its 100.64/10 route) — down for 7 h, repair 0.
+  silent_down_red_min: 60           # a registry-down host older than this is RED in the tick report (no quiet down)
+  alt_path_timeout_sec: 6           # the second ssh (LAN) path's ConnectTimeout
+  failure_classes:                  # class → who repairs · what the Rx asks (read by classifyProbeFailure ⊕ hostHealthTick)
+    tailnet-tcp-blocked:            # tailnet says online, tailnet TCP times out (LAN path ok = the machine is up)
+      owner: GUARDIAN
+      action: 'reach the host on its LAN path and re-apply its tailnet route (tailscale down → up · no reboot) · then two ok ticks lift the down'
+    tailnet-offline:
+      owner: GUARDIAN
+      action: 'tailnet says offline — powered off · asleep · logged out: power/login is a person (an owner device) or the cloud console (VM: census)'
+    timeout:
+      owner: GUARDIAN
+      action: 'ssh timed out and tailnet presence is unknown — re-probe through MagicDNS · check the cloud census for a stopped/deleted VM'
+    ssh-refused:
+      owner: GUARDIAN
+      action: 'the machine answers but sshd refuses — Remote Login / sshd off: re-enable on the host (LAN path) or ask its owner'
+    auth:
+      owner: OP
+      action: 'host key or key auth refused — key rotation / reinstall: re-key through the onboard door (never disable StrictHostKeyChecking)'
+    net-unreachable:
+      owner: GUARDIAN
+      action: 'no route / name — the alias does not resolve or routes nowhere: fix the ssh alias in the onboard door or retire the row'
+    unknown:
+      owner: OP
+      action: 'unclassified probe failure — read the ssh detail on the observation row and name the class'
+# HOST-RECOVERED-TRIGGER (0.4.18 P1 · 대표 12-16 «기기(mbpo 등)가 돌아오면 통합관제에 트리거되는 것 구현돼 있나?») — the guardian's
+# health tick lifts a host down → ready (observations above) → one `host.recovered` trigger event per host (debounced) →
+# graphs/triggers/host-liveness-recovered.yaml starts the host's waiting experiments (world ledger `world-host-experiment` rows ·
+# `eln world host experiment`) and posts one control line. Rules only here: which recipes may run, the debounce, the run tag.
+# Which host waits for which experiment is a ledger value (the guardian writes it) — never a list in this file.
+recovered:
+  topic: host.recovered
+  debounce_min: 30                  # the same host recovering again within this window emits no second event
+  run_tag: experiment:allowed       # experiments start only on a host carrying this registry tag · otherwise notice only
+  max_experiments_per_event: 4      # the rest stay waiting for the next recovery (named in the notice)
+  notify: { from: GUARDIAN, to: OP, kind: alert, intent: info }
+  # The recipes a waiting experiment may name (ledger rows carry only the id). Args are `eln` arguments and must name the
+  # recovered host (`{host}` · refused at load otherwise). Safety (snapshot · revert · clean-up) is the recipe's own; the
+  # trigger only starts it. A new experiment kind (a VM probe · a clean install) adds its recipe here once its command exists.
+  recipes:
+    world-sweep-host:
+      args: [world, sweep, --host, '{host}', --by, 'loop:guardian']
+      purpose: one discovery sweep of the recovered host (launchd · crontab · processes) into the world ledger — LLM 0 · read-only on the host
+
 # GUARDIAN-FLEET-HEALTH-SANITIZE: live policy SSOT (no shadow mode) for fleet heartbeat, sanitize-to-ready, and self-heal ladder.
 fleet_health_sanitize:
   actor: GUARDIAN

@@ -378,3 +378,6 @@ export function quoteFor(kind: ShellKind, arg: string): string {
     : arg.replace(/'/g, "'\\''");
   return `'${escaped}'`;
 }
+
+// Also consumed directly by plain Node lifecycle scripts before TypeScript is available.
+export { spawnWindowsPowerShell, windowsPowerShellEnv } from './win-powershell-child.cjs';

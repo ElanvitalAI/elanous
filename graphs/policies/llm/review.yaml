@@ -19,6 +19,13 @@ review:
     claude-acp: { engine: claude-acp, acp_backend: claude, channels: [acp] }
     gemini-acp: { engine: gemini-neon-acp, acp_backend: agy, channels: [acp] }   # 대표 12-10 08:5x review = agy neon medium (hands stay hydrogen)
     grok: { engine: grok, acp_backend: grok, channels: [native, acp] }
+  # LAND-REVIEWER-ONE-SOURCE (대표 12-09 08:0x «리뷰어에 agy neon · agy Claude 추가» · 12-16 #47005: the land door refused a clear
+  # gemini-acp verdict and the same head was re-reviewed by terra). The land door (seat tool land-enqueue.sh) accepts a saved review
+  # whose reviewer is a key of `reviewers` above or one of `judges` · `legacy_models` only for an old result with no reviewer field ·
+  # forbid (GLM) is refused first · anything else is refused. ONE reader: src/kit/review-mix/land-accept.ts.
+  land_accept:
+    judges: [OP-waiver, JUD, JUD-B]
+    legacy_models: [terra, opus, claude]
   # REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): each subscription is reached by every
   # sanctioned channel — native = our provider call on the subscription (terra: codex OAuth · grok: the CLI-session proxy) ·
   # acp = the vendor CLI over ACP (terra: `codex app-server` · grok: `grok agent stdio` · claude: claude-agent-acp · gemini: agy).
@@ -52,6 +59,21 @@ review:
     non_reviewer_reasons_after_heal:
       - delta-assessment-incomplete
       - delta-assessment-invalid
+  # REVIEW-SUPPLY-ADAPTIVE (대표 12-17): the review split is not a fixed ratio — roles.yaml review mix = the allowed set ⊕ base, and on every
+  # reading each reviewer gets base × Σ over its live accounts of (stop line − used) ÷ hours to reset, then [floor, ceiling] percent.
+  # supply.<reviewer>: pace = a usage pace id or provider (the `eln usage` rows: every `<provider>:<account>`) · pool: claude = the
+  # Claude review accounts of accounts.yaml (fuel samples · fuel.stop_at · five_hour_hold) · cap_percent = a lower stop line for reviews.
+  # No row / no sample / rejected / overage = 0 (fail-closed). A new login = one more account row on the next reading.
+  adaptive:
+    floor_percent: 5
+    ceiling_percent: 60
+    min_hours: 1
+    unknown_reset_hours: 168
+    supply:
+      terra: { pace: openai-codex }
+      claude-acp: { pool: claude }
+      gemini-acp: { pace: 'agy:Gemini Models' }
+      grok: { pace: grok, cap_percent: 70 }
   # Claude account pool (accounts from accounts.yaml claude · no second list): reset-nearest first · a sample older than
   # probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding.
   claude_pool:

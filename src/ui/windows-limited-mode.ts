@@ -39,6 +39,9 @@ export function limitedModeFromHealth(body: unknown): LimitedMode | null {
   if (!lm || typeof lm !== 'object' || !Array.isArray(lm.reasons)) return null;
   const reasons = lm.reasons.filter((r): r is string => typeof r === 'string' && REASON.test(r));
   const routes = lm.needsWslRoutes;
+  // Only a verified empty set can remove the gate. Keep legacy and unreadable ledgers guarded.
+  if (Array.isArray(routes) && !routes.length && Array.isArray(lm.winNativeCaps)
+    && lm.winNativeCaps.length > 0 && lm.winNativeCaps.every(row => row?.status === 'ok' || row?.status === 'limited')) return null;
   return {
     reasons: reasons.length ? reasons : ['native'],
     ...(Array.isArray(lm.winNativeCaps) ? {
@@ -132,4 +135,44 @@ export function limitedModeUnreachableText(locale: string | null | undefined): {
   return limitedModeLocale(locale) === 'ko'
     ? { body: '엘라누스가 응답하지 않아 이 화면을 열 수 있는지 아직 모릅니다.', retry: '다시 시도' }
     : { body: 'Elanous is not answering, so it is not known yet whether this screen can open.', retry: 'Try again' };
+}
+
+const WINDOWS_SETUP = {
+  en: {
+    incomplete: 'WSL setup is incomplete.', resume: 'Continue WSL setup',
+    install: 'Install Elanous on Windows', ready: 'Ready on Windows', optional: 'WSL is optional',
+    message: 'This feature requires WSL.', detail: 'Installation is optional. Windows may ask for administrator approval and restart. Other features will keep working.',
+    accept: 'Set up WSL', decline: 'Not now',
+  },
+  ko: {
+    incomplete: 'WSL 설치가 끝나지 않았습니다.', resume: 'WSL 설치 이어서',
+    install: 'Windows에 엘라누스 설치', ready: 'Windows에서 사용 준비 완료', optional: 'WSL은 선택 사항입니다',
+    message: '이 기능은 WSL이 필요합니다.', detail: '설치는 선택 사항입니다. 관리자 승인과 재부팅이 필요할 수 있습니다. 나머지 기능은 계속 사용할 수 있습니다.',
+    accept: 'WSL 설치 설정', decline: '나중에',
+  },
+};
+
+export function windowsSetupText(locale?: string) {
+  return WINDOWS_SETUP[limitedModeLocale(locale)];
+}
+
+export async function chooseIncompleteWslSetup(locale: string | undefined, ask: (options: {
+  type: 'info'; title: string; message: string; detail: string; buttons: string[]; defaultId: number; cancelId: number;
+}) => Promise<{ response: number }>) {
+  const t = windowsSetupText(locale);
+  const { response } = await ask({
+    type: 'info', title: 'Elanous', message: t.incomplete, detail: t.optional,
+    buttons: [t.resume, t.install, t.decline], defaultId: 0, cancelId: 2,
+  });
+  return response === 0 ? 'resume' : response === 1 ? 'native' : 'later';
+}
+
+export type WindowsSetupDialog = Parameters<typeof chooseIncompleteWslSetup>[1];
+
+export async function offerWslAddition(text: { title: string; detail: string; now: string; later: string }, ask: WindowsSetupDialog) {
+  const { response } = await ask({
+    type: 'info', title: 'Elanous', message: text.title, detail: text.detail,
+    buttons: [text.now, text.later], defaultId: 1, cancelId: 1,
+  });
+  return response === 0;
 }

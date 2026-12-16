@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { autofillAppBuildArgs, classifyAppBuildIntent, inferAppBuildDataNeeds } from './app-build-autofill.js';
+import { APP_BUILD_MEMBER_CONNECTION_ERROR, APP_BUILD_PUBLISH_NEEDS_CONNECTION, autofillAppBuildArgs, classifyAppBuildIntent, inferAppBuildDataNeeds } from './app-build-autofill.js';
 import { createPluginRouteAdapter } from './route-adapter.js';
 import { runAppBuild } from '../../agent/app-build-plugin.js';
 import { createBuildExecution } from '../../graph-runner/app-build/build-execution.js';
@@ -209,4 +209,11 @@ test('APP-BUILD-APPSLUG-FROM-MEMBER-BINDING (UX #77466): model-invented appSlug 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('APP-BUILD-START-WITHOUT-MEMBER-BINDING: the publish gate and the route gate share one needs_connection text, 회원 연결 필요 for the publish step', () => {
+  const gate = autofillAppBuildArgs({ ask: '용평 스키 강습 예약 앱 만들어줘' }, {});
+  expect(gate).toMatchObject({ status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED', error: APP_BUILD_MEMBER_CONNECTION_ERROR });
+  expect(APP_BUILD_PUBLISH_NEEDS_CONNECTION).toMatchObject({ status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED', error: APP_BUILD_MEMBER_CONNECTION_ERROR });
+  expect(APP_BUILD_PUBLISH_NEEDS_CONNECTION.message).toContain('회원 연결 필요');
 });

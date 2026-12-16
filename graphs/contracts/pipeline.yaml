@@ -85,6 +85,9 @@ stages:
     exceptions: { first: JUDGE-BUTLER, capacity: COS, resource: GUARDIAN, agent_down: loop-exception, first_class: OP }
 
 # 파이프라인 용량(COS) · 공급(수호자) — 단계 밖 두 영역의 KPI 와 결정 종류.
+# TC-ORG-REPARENT (대표 12-17 «TC 밑에 조율자» · 내부 문서 `TC-SUPER-ELAN` §4.9): 단계 A 의 liaison-map up(지휘선) = TC ·
+# COS 는 용량 «수요» 예보·우편·요약만(capacity_owner 그대로) — lint pipeline-up 은 stage_parent 를 본다(없으면 capacity_owner).
+stage_parent: TC
 capacity_owner: { A: COS, liaison_stage: 파이프라인 용량, kpi: stage_balance_breaches, decision_kind: stage-capacity }
 supply_owner:   { A: GUARDIAN, kpi: supply_lag_min }
 

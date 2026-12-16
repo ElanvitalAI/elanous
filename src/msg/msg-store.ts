@@ -1152,9 +1152,10 @@ export class MsgStore {
     if (this.readerProbeOption) return this.readerProbeOption;
     return (address: string) => {
       try {
+        // TC-ORG-REPARENT: a live pane ⊕ a ticking loop body (kit/mail-door/loop-liveness · deputy_when_silent rows)
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const dr = require('./dormant-reroute.js') as typeof import('./dormant-reroute.js');
-        return dr.liveByWake()(address);
+        const ll = require('../kit/mail-door/loop-liveness.js') as typeof import('../kit/mail-door/loop-liveness.js');
+        return ll.readerLiveProbe()(address);
       } catch { return false; }
     };
   }

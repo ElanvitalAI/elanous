@@ -67,7 +67,7 @@ test('only a server-exchanged app session with a verified owner becomes a privat
   expect(readFileSync(file, 'utf8')).not.toContain('member-server-verified');
   expect(readFileSync(file, 'utf8')).not.toContain('untrusted-exchange-body');
   expect(readTuiMemberSession(file, input.now!())?.appSlug).toBe('demo-app');
-  expect(readdirSync(input.configDir).filter(name => name === 'member-session.json' || name === 'config.json')).toEqual(['config.json', 'member-session.json']);
+  expect(readdirSync(input.configDir).filter(name => name === 'member-session.json' || name === 'config.json').sort()).toEqual(['config.json', 'member-session.json']);
 });
 
 test('unconfigured issuer, denied owner, and untrusted origin never create a session file', async () => {
@@ -432,4 +432,22 @@ test('APP-BUILD-SESSION-REFRESH: concurrent disconnect of an expired file during
   expect(await connectApprovedMemberSession(input)).toEqual({ expiresAt, relayKeyUnavailable: true });
   expect(readTuiMemberSession(file, clock)?.sessionToken).toBe(token);
   expect(readdirSync(configDir)).toEqual(['member-session.json']);
+});
+
+test('a stale file rewritten in place during exchange is not overwritten', async () => {
+  let path = '';
+  const fresh = JSON.stringify({ nexusUrl: 'https://api.elanous.ai', sessionToken: 'aps_other', expiresAt, appSlug: 'demo-app' });
+  const fetchImpl = (async (url: RequestInfo | URL) => {
+    if (String(url).endsWith('/exchange')) {
+      writeFileSync(path, fresh, { mode: 0o600 });
+      return Response.json({ sessionToken: token, expiresAt, appSlot: { appSlug: 'demo-app' } });
+    }
+    return Response.json({ memberId: 'synthetic-owner' });
+  }) as typeof fetch;
+  const input = handoff(fetchImpl);
+  path = join(input.configDir, 'member-session.json');
+  writeFileSync(path, JSON.stringify({ nexusUrl: input.nexusUrl, sessionToken: 'aps_old',
+    expiresAt: '2020-01-01T00:00:00.000Z', appSlug: 'demo-app' }), { mode: 0o600 });
+  await expect(connectApprovedMemberSession(input)).rejects.toThrow();
+  expect(readFileSync(path, 'utf8')).toBe(fresh);
 });

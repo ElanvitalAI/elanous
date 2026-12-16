@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: MAC-SIGN-NOTARIZE-DESKTOP
+    module: src/ux-sim/sim-world/release/mac-sign-notarize-desktop.ts

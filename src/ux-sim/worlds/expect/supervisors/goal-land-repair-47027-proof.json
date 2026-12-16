@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47027-PROOF": {
+      "expect": "green",
+      "reason": "The review loop separates capped and slot-only waits and only a green receipt for the repaired head permits landing.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

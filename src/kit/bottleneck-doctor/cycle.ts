@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { evalSignal } from '../pipeline-council/index.js';
@@ -11,7 +11,8 @@ export interface Episode extends Draft {
   checked: number | null;
   notified?: boolean;
   rung?: number;
-  exhausted_notice_day?: string;
+  /** Set once the exhausted ladder has raised its one request — a later exhausted tick adds no mail. */
+  exhausted_requested?: boolean;
   state: 'open' | 'ongoing' | 'verified' | 'failed';
   hosts: string[];
 }
@@ -25,7 +26,7 @@ interface State {
 export interface Ports {
   prescribe(row: Episode): string | void;
   settle(row: Episode): void;
-  notice(key: string, to: string, body: string): void;
+  notice(key: string, to: string, body: string, note?: { intent?: 'request' | 'info'; deadlineAt?: string; doneWhen?: string }): void;
   /** the due passed and the owner did not close it: the same tick hands it to the stand-in (absent = no succession port) */
   succeed?(row: Episode): void;
 }
@@ -123,11 +124,20 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
             outcome = 'escalated';
           } else {
             outcome = 'ladder-exhausted';
-            escalation = { rung, previous_owner: existing.owner, new_owner: existing.owner, deadline_at: existing.due_at };
-            if (existing.exhausted_notice_day !== day) {
-              ports.notice(`doctor:ladder-exhausted:${existing.cause_key}:${day}`, ladder.exhausted_notice_owner,
-                `OP card · Bottleneck Doctor exhausted rung ${rung} for ${existing.cause_key}. ${existing.owner}: ${existing.action}. Verify ${existing.verify}. Due ${existing.due_at}.`);
-              existing.exhausted_notice_day = day;
+            // One request for the life of the case: the metric's liaison-map primary_kpi owner (when one exists) and OP.
+            // A later exhausted tick — the 54 ladder-exhausted rows of 12-15 — adds no mail and never parks the case at COS.
+            const deadlineAt = new Date(at + policy.due_min * MINUTE).toISOString();
+            escalation = { rung, previous_owner: existing.owner, new_owner: ladder.exhausted_request_owner, deadline_at: deadlineAt };
+            if (!existing.exhausted_requested) {
+              const kpiOwner = policy.kpi_owners?.[existing.metric];
+              const backedUp = kpiOwner ? mailboxBackedUp(root, kpiOwner, at) : null;
+              const gap = kpiOwner ? '' : ` Gap: ${existing.metric} has no primary_kpi owner in liaison-map — this request goes to ${ladder.exhausted_request_owner} alone.`;
+              const sla = backedUp ? ` ${kpiOwner!.address}'s mailbox is backed up past its SLA (${kpiOwner!.sla_min} min): ${backedUp}.` : '';
+              const body = `Ladder exhausted at rung ${rung} for ${existing.cause_key} (${existing.metric}). ${existing.owner}: ${existing.action}. Verify ${existing.verify}.${gap}${sla}`;
+              const note = { intent: 'request' as const, deadlineAt, doneWhen: existing.verify };
+              if (kpiOwner) ports.notice(`doctor:exhausted:${existing.cause_key}:${kpiOwner.address}`, kpiOwner.address, body, note);
+              ports.notice(`doctor:exhausted:${existing.cause_key}:${ladder.exhausted_request_owner}`, ladder.exhausted_request_owner, body, note);
+              existing.exhausted_requested = true;
             }
           }
         }
@@ -178,7 +188,10 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
     if (outcome === 'clear' && missing.length) outcome = 'unmeasured';
     const trouble = probeTrouble(facts, policy);
     const causeReason = selected?.cause_reason ?? unresolved?.reason ?? testRunQueueReason(facts.metrics, policy, facts.at);
+    const open = state.episodes.filter(row => row.exhausted_requested && row.state !== 'verified')
+      .map(row => ({ cause: row.cause_key, age_min: Math.max(0, Math.floor((at - row.opened) / MINUTE)) }));
     const report = { at: new Date(at).toISOString(), outcome, cause: selected?.cause_key ?? unresolved?.cause ?? null,
+      ...(open.length ? { open } : {}),
       ...(rx ? { rx } : {}),
       ...escalation,
       ...(causeReason ? { cause_reason: causeReason } : {}),
@@ -189,6 +202,36 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
       ...(facts.probes ? { probes: facts.probes } : {}) }) + '\n');
     return report;
   } finally { lock.release(); }
+}
+
+
+/** Unacked mail to the owner older than its liaison-map SLA — named in the escalation, never a reason to skip it. */
+function mailboxBackedUp(root: string, owner: { address: string; sla_min: number }, at: number): string | null {
+  const path = join(root, 'msg', 'messages.db');
+  if (!existsSync(path)) return null;
+  try {
+    const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+    const db = new Database(path, { readonly: true });
+    try {
+      const row = db.query(`SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM msg_messages m
+        WHERE m.recipient = ? AND m.needs_ack = 1
+        AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = m.recipient)`).get(owner.address) as { n: number; oldest: string | null } | null;
+      if (!row?.n || !row.oldest) return null;
+      const ageMin = (at - Date.parse(row.oldest)) / MINUTE;
+      return ageMin > owner.sla_min ? `${row.n} unacked, oldest ${Math.floor(ageMin)} min` : null;
+    } finally { db.close(); }
+  } catch { return null; }
+}
+
+/** The owner recorded an action row for this cause (one JSON line {at, cause, action} in the policy ledger). */
+function ownerActed(root: string, ledger: string, cause: string): boolean {
+  const path = join(root, ledger);
+  if (!existsSync(path)) return false;
+  return readFileSync(path, 'utf8').split('\n').some(line => {
+    if (!line.trim()) return false;
+    try { const row = JSON.parse(line) as { cause?: unknown; action?: unknown }; return row.cause === cause && typeof row.action === 'string' && row.action.trim() !== ''; }
+    catch { return false; }
+  });
 }
 
 export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: Ports) {
@@ -202,7 +245,8 @@ export function verify(root: string, facts: Facts, policy: DoctorPolicy, ports: 
       const signal = policy.checks[row.metric]?.signal;
       const verdict = signal ? evalSignal(signal, doctorReadings(facts), facts.at).red : undefined;
       if (verdict === null || (!signal && facts.metrics[row.metric] == null)) continue;
-      if (signal ? verdict === false : recovered(row, facts)) {
+      const acted = row.exhausted_requested === true && policy.escalation ? ownerActed(root, policy.escalation.action_ledger, row.cause_key) : false;
+      if (signal ? verdict === false : recovered(row, facts) || acted) {
         ports.settle({ ...row, state: 'verified' });
         row.state = 'verified';
         continue;

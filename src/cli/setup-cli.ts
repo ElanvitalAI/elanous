@@ -23,6 +23,8 @@ import { importServiceKeys, renderServiceKeyStatus, runSetupKeys } from './setup
 import { SERVICE_KEY_CATALOG, type ServiceKeyCatalogEntry } from '../setup/llm-env-detect.js';
 import { serviceKeyStatus } from '../setup/service-keys.js';
 import { detectProviders } from '../llm/provider-detect.js';
+import { isCodexStoreKey } from '../oauth/codex-account.js';
+import { inspectCodexHomePath } from '../oauth/store.js';
 import { DEFAULT_PLUGIN_GROUP, defaultPluginStatuses } from '../plugins/install/plugin-install.js';
 import type { DefaultPluginStatus } from '../plugins/install/plugin-install.js';
 
@@ -91,6 +93,29 @@ function readJson(path: string, exists: (path: string) => boolean, readFile: (pa
   try { return JSON.parse(readFile(path)); } catch { return undefined; }
 }
 
+interface CodexHomeIssue {
+  readonly storeKey: string;
+  readonly reason: 'temp-path' | 'missing-path';
+  readonly home: string;
+}
+
+function findInvalidCodexHomes(value: unknown, exists: (path: string) => boolean): CodexHomeIssue[] {
+  if (typeof value !== 'object' || value === null) return [];
+  const providers = (value as { providers?: Record<string, unknown> }).providers;
+  if (typeof providers !== 'object' || providers === null) return [];
+  const issues: CodexHomeIssue[] = [];
+  for (const [storeKey, entry] of Object.entries(providers)) {
+    if (!isCodexStoreKey(storeKey) || typeof entry !== 'object' || entry === null) continue;
+    const rawHome = (entry as { codexHome?: unknown }).codexHome;
+    if (typeof rawHome !== 'string' || !rawHome.trim()) continue;
+    const health = inspectCodexHomePath(rawHome, { exists });
+    if (health.status === 'red') {
+      issues.push({ storeKey, reason: health.reason, home: health.home });
+    }
+  }
+  return issues;
+}
+
 function hasElanousCodexAuth(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false;
   const provider = (value as { providers?: Record<string, unknown> }).providers?.['openai-codex'];
@@ -107,17 +132,35 @@ function hasCodexCliAuth(value: unknown): boolean {
     && hasNonEmptyString(tokens.access_token) && hasNonEmptyString(tokens.refresh_token);
 }
 
-function setupSteps(deps: SetupCliDeps): SetupStep[] {
+function formatCodexHomeIssueSymptom(issues: readonly CodexHomeIssue[]): string {
+  const details = issues.map((issue) => issue.reason === 'temp-path'
+    ? `${issue.storeKey} codexHome points to temporary directory (${issue.home})`
+    : `${issue.storeKey} codexHome path does not exist (${issue.home})`);
+  return `⛔ RED: auth.json invalid codexHome — ${details.join('; ')}. Re-run \`${ELANOUS_LOGIN_COMMAND}\` to restore a persistent account home.`;
+}
+
+function readElanousAuthJson(home: string, exists: (path: string) => boolean, readFile: (path: string) => string): unknown {
+  const primary = join(home, '.elanous', 'auth.json');
+  if (exists(primary)) return readJson(primary, exists, readFile);
+  return readJson(join(home, '.config', 'elanous', 'auth.json'), exists, readFile);
+}
+
+function setupStepsWithIssues(deps: SetupCliDeps): { steps: SetupStep[]; codexHomeIssues: CodexHomeIssue[] } {
   const exists = deps.exists ?? existsSync;
   const readFile = deps.readFile ?? ((path: string) => readFileSync(path, 'utf8'));
   const home = (deps.homeDir ?? homedir)();
   const config = (deps.getUserConfig ?? getUserConfig)();
-  return [
+  const authJson = readElanousAuthJson(home, exists, readFile);
+  const codexHomeIssues = findInvalidCodexHomes(authJson, exists);
+  const elanousAuthComplete = hasElanousCodexAuth(authJson) && codexHomeIssues.length === 0;
+  const steps: SetupStep[] = [
     {
       name: 'elanous OpenAI Codex login',
-      complete: hasElanousCodexAuth(readJson(join(home, '.elanous', 'auth.json'), exists, readFile)),
+      complete: elanousAuthComplete,
       command: ELANOUS_LOGIN_COMMAND,
-      symptom: 'No LLM provider available can be caused by a missing elanous OpenAI Codex login or provider configuration; check both named steps.',
+      symptom: codexHomeIssues.length > 0
+        ? formatCodexHomeIssueSymptom(codexHomeIssues)
+        : 'No LLM provider available can be caused by a missing elanous OpenAI Codex login or provider configuration; check both named steps.',
     },
     {
       name: 'LLM provider configuration',
@@ -136,6 +179,11 @@ function setupSteps(deps: SetupCliDeps): SetupStep[] {
       symptom: 'codex app-server stdin drain timeout can be caused by this missing Codex CLI login step; it is not quota exhaustion.',
     },
   ];
+  return { steps, codexHomeIssues };
+}
+
+function setupSteps(deps: SetupCliDeps): SetupStep[] {
+  return setupStepsWithIssues(deps).steps;
 }
 
 function missingRequiredCommands(doctor: DoctorReport): boolean {
@@ -341,11 +389,12 @@ export function registerSetupCommand(program: Command, deps: SetupCliDeps = {}):
     .action(async (opts: { nonInteractive?: boolean; yes?: boolean }) => {
       const doctor = doctorRunner(deps);
       if (opts.nonInteractive) {
-        out.log(formatSetupReport(doctor, setupSteps(deps), true));
+        const { steps, codexHomeIssues } = setupStepsWithIssues(deps);
+        out.log(formatSetupReport(doctor, steps, true));
         showCliSkills(false);
         if (isFirstRunSetup()) await showDefaultBundleProposal();
         for (const line of recommendedSetup((deps.getUserConfig ?? getUserConfig)())) out.log(line);
-        setExitCode(0);
+        setExitCode(codexHomeIssues.length > 0 ? 1 : 0);
         return;
       }
       if (!isStdinTty() && !opts.yes) {

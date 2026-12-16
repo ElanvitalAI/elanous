@@ -7,17 +7,30 @@
 //   tools — per tool on this side: installed (command on PATH or a known path) · on PATH · version · signed in (a credential file
 //           exists — presence only, never read) · fix (a command `--fix --yes` runs) · human (one line a person does) · notes
 // Pure: every probe is injected (tests and the desktop pass their own); `liveOnboardingDeps()` is the real machine.
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { legacyPowerShell, resolvePowerShell, spawnWindowsPowerShell, windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
+import { writePs1File } from '../platform/win-ps1-write.js';
+import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
+import { existsSync, statSync, readdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import nodePath, { join, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { buildTools, prependUserPath } from '../platform/win-rust.js';
+import { windowsPython, pythonFixLine } from '../platform/windows-uv.js';
 import { SHELL_PATH_AT_START } from '../shell-path.js';
+import windowsPolicy from '../../graphs/policies/desktop-win-native-fallback.yaml';
+import { declaredPythonVersion, resolvePython, type PythonProbe } from '../python/resolve-python.js';
+import { nodeInstallCommand } from './doctor-node-lts.js';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { limitedModeLocale, windowsSetupText } from '../ui/windows-limited-mode.js';
+import { serviceFromScExit, wslPresenceFrom } from '../desktop/wsl-first-run.js';
+import { detectLocale } from '../expression/locale.js';
+import { verifyWinNodePaths, type WinNodeInstallDeps, detectWinNativeNode, loadWinNativeNodePolicy } from '../platform/win-node-install.js';
 import { addLaterLine, wslPrecheck, type WslPrecheck } from './onboarding-wsl.js';
 
 export type OnboardingSide = 'native' | 'wsl';
-export type OnboardingStatus = 'ok' | 'fixable' | 'human' | 'missing' | 'info';
+export type OnboardingStatus = 'ok' | 'fixable' | 'human' | 'missing' | 'manual' | 'info';
 type PlatformKey = 'win32' | 'darwin' | 'linux';
 
 export interface OnboardingToolSpec {
@@ -28,17 +41,20 @@ export interface OnboardingToolSpec {
   versionArgs?: string[];
   paths?: Partial<Record<PlatformKey | 'posix', string[]>>;
   signedInFiles?: Partial<Record<PlatformKey | 'posix', string[]>>;
+  signedInOverrideEnv?: string;
+  signedInOverrideFile?: string;
   install?: Partial<Record<PlatformKey | 'posix', string>>;
-  /** Used when the install line's installer (winget) is missing, and chained after it with `||` when it is present. */
+  /** Used when the install line's installer (winget) is missing, or when installation or version verification fails. */
   installFallback?: Partial<Record<PlatformKey | 'posix', string>>;
-  /** Nice to have, never blocking: not counted as a to-do (PowerShell 7 — 5.1 keeps working). */
+  /** Nice to have, never blocking: not counted as a to-do. */
   optional?: boolean;
   signIn?: string;
   human?: string;
+  humanKo?: string;
   /** Where a person downloads it when the install line cannot run (e.g. no winget on this Windows). */
   download?: string;
   /** Desktop update feed pointer — the download link comes from it (graphs/policies/onboarding-tools.yaml `feed`). */
-  feed?: { pointer: string; channel: string };
+  feed?: { pointer: string; channel: string; maxAgeDays?: number; installGuideUrl?: string };
   /** A list applies on every platform · a map (`win32`/`darwin`/`linux`/`posix`) applies only there (12-10 minih: Windows notes showed on macOS). */
   notes?: string[] | Partial<Record<PlatformKey | 'posix', string[]>>;
 }
@@ -53,33 +69,107 @@ export interface OnboardingEnvRow {
   /** A PATH fix: the directories its line adds (MAC-ONBOARD-FIX-CONVERGE — once the line ran they count as on PATH). */
   pathDirs?: string[];
 }
+type DoctorTier = 'required' | 'optional';
+interface WindowsDoctorPolicy {
+  rows: Record<string, { tier: DoctorTier; command?: string; guide?: string; without_winget?: DoctorTier }>;
+  rg_install: [string, string, string, ...string[]];
+  rg_reinstall_args: string[];
+  rg_links: string[];
+  rg_packages: string[];
+  pty_fix: string;
+  pty_install: [string, ...string[]];
+  timeout_ms: number;
+  i18n: Record<'en' | 'ko', { tools: string; expand: string; provider: string; pty_restore: string; pty_reinstall: string; pty_ok: string; rg_repair: string; rg_recheck: string; rg_installed: string; missing: string }>;
+}
+
 export interface OnboardingToolRow {
+  tier?: DoctorTier;
+  guide?: string;
+  summary?: string; admin?: boolean;
   tool: string; label: string; side: OnboardingSide;
   installed: boolean; onPath: boolean | null; path: string | null; version: string | null; signedIn: boolean | null;
-  status: OnboardingStatus; fix?: string; human?: string; notes?: string[];
+  status: OnboardingStatus; fix?: string; fallback?: string; human?: string; notes?: string[];
   /** Not counted as a to-do (policy `optional`). */
   optional?: boolean;
   /** A PATH fix: the directory its line adds (MAC-ONBOARD-FIX-CONVERGE). */
   pathDirs?: string[];
+  /** Node.js installation source on Windows native (`system` · `nvm-windows` · `elanous`). */
+  source?: 'system' | 'nvm-windows' | 'elanous';
+  requiredMajor?: number;
+  nodePaths?: ReturnType<typeof verifyWinNodePaths>;
   /** The same tool on the other side (Windows native ↔ WSL) when both report a version and they differ. */
   versionSkew?: { otherSide: OnboardingSide; otherVersion: string; older: OnboardingSide; align?: string };
 }
 export interface OnboardingReport { side: OnboardingSide; platform: PlatformKey; env: OnboardingEnvRow[]; tools: OnboardingToolRow[]; todo: number }
 
 export interface OnboardingDeps {
+  /** Host path API. A probe may target another platform (e.g. WSL on Windows). */
+  hostPath?: typeof nodePath;
+  /** Explicit WSL setup, including an accepted feature request. */
+  wsl?: boolean;
   platform: PlatformKey;
   env: Readonly<Record<string, string | undefined>>;
   home: string;
   exists: (path: string) => boolean;
+  isDirectory?: (path: string) => boolean;
   /** `{ code, stdout }` of a short command (timeout inside) — null when it could not start. */
-  run: (cmd: string, args: string[]) => { code: number; stdout: string } | null;
+  run: (cmd: string, args: string[], env?: WinNodeInstallDeps['env']) => { code: number; stdout: string; stderr?: string } | null;
   /** /proc/version (Linux) — WSL kernels say «microsoft». */
   procVersion?: () => string | null;
   /** Directories a PATH fix line already added in this run — the person's next terminal has them (MAC-ONBOARD-FIX-CONVERGE). */
   pathAdded?: string[];
+  /** Optional en/ko locale override for localized onboarding rows. */
+  locale?: 'en' | 'ko';
 }
 
 const POLICY_PATH = join(import.meta.dir, '../../graphs/policies/onboarding-tools.yaml');
+
+let cachedDoctorPolicy: WindowsDoctorPolicy | undefined;
+export function windowsDoctorPolicy(): WindowsDoctorPolicy {
+  return cachedDoctorPolicy ??= parseYaml(readFileSync(POLICY_PATH, 'utf8')).windows_doctor;
+}
+
+export function windowsDoctorText() {
+  return windowsDoctorPolicy().i18n[/^ko/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en'];
+}
+
+export function windowsRgLinkPresent(env: OnboardingDeps['env'], exists: OnboardingDeps['exists']): boolean {
+  return !!env.LOCALAPPDATA && exists(join(env.LOCALAPPDATA, ...windowsDoctorPolicy().rg_links));
+}
+
+// Scope the OS probe to one doctor invocation, including nested readiness and repair checks.
+export const windowsDoctorProbe = new AsyncLocalStorage<OnboardingDeps['run']>();
+
+export function windowsRgInstalled(env: OnboardingDeps['env'], exists: OnboardingDeps['exists'], run = windowsDoctorProbe.getStore() ?? liveProbe(env)): boolean {
+  if (!windowsRgLinkPresent(env, exists)) return false;
+  const links = win32.dirname(win32.join(env.LOCALAPPDATA!, ...windowsDoctorPolicy().rg_links));
+  // rg verification is outside the PowerShell bootstrap and must not start 5.1.
+  const shell = doctorShell({ env, run });
+  return !!shell.version && savedUserPathContains({ env, run }, links, shell.file);
+}
+
+// WinGet portable packages may have a versioned extraction folder below the package ID.
+export function windowsRgPackagePresent(env: OnboardingDeps['env'], exists: OnboardingDeps['exists'],
+  list: (path: string) => string[] = readdirSync): boolean {
+  const local = env.LOCALAPPDATA;
+  if (!local) return false;
+  const { rg_links, rg_packages, rg_install: [, , id] } = windowsDoctorPolicy();
+  const packages = join(local, ...rg_packages);
+  const exe = rg_links.at(-1)!;
+  function entries(dir: string) {
+    try { return list(dir); } catch { return []; }
+  }
+  return entries(packages).some(name => {
+    if (name !== id && !name.startsWith(id + '_')) return false;
+    const dir = join(packages, name);
+    return exists(join(dir, exe)) || entries(dir).some(child => exists(join(dir, child, exe)));
+  });
+}
+
+export function optionalToolsLine(count: number, command: string): string {
+  const text = windowsDoctorText();
+  return `  ▸ ${text.tools} (${count}) · ${text.expand}: ${command}`;
+}
 
 export function loadOnboardingPolicy(text = readFileSync(POLICY_PATH, 'utf8')): OnboardingPolicy {
   const doc = (parseYaml(text) ?? {}) as { tools?: unknown; path_dirs?: { posix?: unknown } };
@@ -93,20 +183,27 @@ export function loadOnboardingPolicy(text = readFileSync(POLICY_PATH, 'utf8')): 
   const tools = doc.tools.map((raw, i): OnboardingToolSpec => {
     const t = (raw ?? {}) as Record<string, unknown>;
     if (typeof t.id !== 'string' || !t.id) throw new Error(`onboarding-tools.yaml: tools[${i}].id missing`);
+    const feed = t.feed as Record<string, unknown> | undefined;
     return {
       id: t.id, label: typeof t.label === 'string' ? t.label : t.id,
       platforms: strs(t.platforms).filter((p): p is PlatformKey => p === 'win32' || p === 'darwin' || p === 'linux'),
       ...(typeof t.command === 'string' ? { command: t.command } : {}),
       ...(Array.isArray(t.version_args) ? { versionArgs: strs(t.version_args) } : {}),
       paths: map(t.paths, strs), signedInFiles: map(t.signed_in_files, strs),
+      ...(typeof t.signed_in_override_env === 'string' ? { signedInOverrideEnv: t.signed_in_override_env } : {}),
+      ...(typeof t.signed_in_override_file === 'string' ? { signedInOverrideFile: t.signed_in_override_file } : {}),
       install: map(t.install, (x) => (typeof x === 'string' ? x : undefined)),
       installFallback: map(t.install_fallback, (x) => (typeof x === 'string' ? x : undefined)),
       ...(t.optional === true ? { optional: true } : {}),
       ...(typeof t.sign_in === 'string' ? { signIn: t.sign_in } : {}),
+      ...(typeof t.human_ko === 'string' ? { humanKo: t.human_ko } : {}),
       ...(typeof t.human === 'string' ? { human: t.human } : {}),
       ...(typeof t.download === 'string' ? { download: t.download } : {}),
-      ...(t.feed && typeof (t.feed as { pointer?: unknown }).pointer === 'string'
-        ? { feed: { pointer: (t.feed as { pointer: string }).pointer, channel: typeof (t.feed as { channel?: unknown }).channel === 'string' ? (t.feed as { channel: string }).channel : 'stable' } } : {}),
+      ...(typeof feed?.pointer === 'string' ? { feed: {
+        pointer: feed.pointer, channel: typeof feed.channel === 'string' ? feed.channel : 'stable',
+        ...(typeof feed.max_age_days === 'number' && Number.isFinite(feed.max_age_days) ? { maxAgeDays: feed.max_age_days } : {}),
+        ...(typeof feed.install_guide_url === 'string' ? { installGuideUrl: feed.install_guide_url.trim() } : {}),
+      } } : {}),
       ...(Array.isArray(t.notes) ? { notes: strs(t.notes) } : t.notes && typeof t.notes === 'object' ? { notes: map(t.notes, strs) } : {}),
     };
   });
@@ -171,7 +268,56 @@ const pathFixLine = (dir: string, deps: Pick<OnboardingDeps, 'platform' | 'env'>
 
 function onPathDirs(deps: OnboardingDeps): string[] {
   const raw = deps.env.PATH ?? deps.env.Path ?? '';
-  return [...raw.split(deps.platform === 'win32' ? ';' : delimiter).filter(Boolean), ...(deps.pathAdded ?? [])];
+  return [...raw.split(deps.platform === 'win32' ? ';' : (deps.hostPath ?? nodePath).posix.delimiter).filter(Boolean), ...(deps.pathAdded ?? [])];
+}
+
+const updateMessages = {
+  en: { label: 'Update', checked: 'last check', failed: 'failed', retry: 'check connectivity and retry next cycle',
+    network: 'network', 'feed-missing': 'feed missing', error: 'update error', ok: 'feed reachable' },
+  ko: { label: '업데이트', checked: '마지막 확인', failed: '실패', retry: '연결 확인 후 다음 주기에 재시도',
+    network: '네트워크', 'feed-missing': '피드 없음', error: '업데이트 오류', ok: '피드 연결됨' },
+};
+
+export function windowsUpdateRow(deps: Pick<OnboardingDeps, 'env' | 'exists' | 'run'>,
+  locale = Intl.DateTimeFormat().resolvedOptions().locale): OnboardingEnvRow {
+  const t = updateMessages[/^ko/i.test(locale) ? 'ko' : 'en'];
+  const policy = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/desktop-update-feed.yaml'), 'utf8'));
+  const file = join(deps.env.APPDATA ?? '', policy.windows_update_state);
+  let state: { fromVersion?: string; lastApplied?: { toVersion?: string }; lastCheck?: {
+    ok: boolean; at: string; kind?: string } } = {};
+  if (deps.env.APPDATA && deps.exists(file)) {
+    try { state = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { /* interrupted write: probe below */ }
+  }
+  const current = state.fromVersion ?? state.lastApplied?.toVersion;
+  const version = typeof current === 'string' && /^\d+\.\d+\.\d+[-.\w]*$/.test(current) ? current :
+    'CLI ' + JSON.parse(readFileSync(join(import.meta.dir, '../../package.json'), 'utf8')).version;
+  // Older desktop builds keep failed checks in memory only. Label a fresh diagnostic probe explicitly.
+  let check = state.lastCheck;
+  let probe = false;
+  if (!check || typeof check.at !== 'string' || !Number.isFinite(Date.parse(check.at)) || typeof check.ok !== 'boolean') {
+    probe = true;
+    const url = new URL(policy.windows_stable_path + policy.windows_manifest, policy.public_feed_base);
+    const result = deps.run('curl.exe', ['-fsS', '--max-time', String(Math.max(1, Math.ceil(policy.verify.request_timeout_ms / 1000))), url.href]);
+    check = { at: new Date().toISOString(), ok: result?.code === 0, kind: result?.code === 22 ? 'feed-missing' : 'network' };
+  }
+  const reason = check?.kind === 'network' || check?.kind === 'feed-missing' ? t[check.kind] : t.error;
+  const detail = check?.ok ? t.ok : `${t.failed} ${reason} → ${t.retry}`;
+  return { id: 'update', status: 'info', value: `${t.label}: ${version} · ${t.checked} ${probe ? '(doctor) ' : ''}${new Date(check.at).toISOString()} · ${detail}` };
+}
+
+function windowsDefaultFlow() {
+  const policy = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/desktop-win-native-fallback.yaml'), 'utf8'));
+  return policy.windows.default_flow;
+}
+
+// Share the desktop's locale-independent presence verdict. Never run the inbox installation stub on a clean PC.
+function wslAbsent(deps: OnboardingDeps): boolean {
+  const policy = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/policies/desktop-daemon-probe.yaml'), 'utf8')).desktop_daemon_probe.wsl_presence;
+  const root = deps.env.ProgramFiles ?? deps.env.PROGRAMFILES;
+  return wslPresenceFrom({
+    services: policy.services.map((name: string) => serviceFromScExit(deps.run('sc.exe', ['query', name])?.code ?? null)),
+    storeExe: root ? deps.exists(win32.join(root, ...policy.store_exe_under_program_files)) : null,
+  }) === 'missing';
 }
 
 function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingPolicy): OnboardingEnvRow[] {
@@ -179,10 +325,16 @@ function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingP
   if (deps.platform === 'win32') {
     const ver = deps.run('cmd', ['/c', 'ver']);
     rows.push({ id: 'os', status: 'info', value: ver?.stdout.trim() || 'Windows (version unread)' });
-    const wsl = deps.run('wsl.exe', ['-l', '-v']);
+    rows.push(windowsUpdateRow(deps));
+    const python = windowsPython(deps as OnboardingDeps & { env: NodeJS.ProcessEnv }).inspect();
+    rows.push({ id: 'python', status: python.manual ? 'manual' : python.ok ? 'ok' : 'fixable', value: python.value, admin: false,
+      ...(!python.ok && !python.manual ? { fix: pythonFixLine } : {}) });
+    const requested = deps.wsl || windowsDefaultFlow() === 'wsl';
+    const optional: OnboardingEnvRow = { id: 'wsl', status: 'info', value: windowsSetupText(deps.env.LANG).optional };
+    const wsl = requested || !wslAbsent(deps) ? deps.run('wsl.exe', ['-l', '-v']) : null;
     const distros = wsl && wsl.code === 0 ? parseWslList(wsl.stdout) : [];
-    if (!wsl || wsl.code !== 0) {
-      // WSL is part of the default onboarding (대표 12-10 21:1x) — but only when this PC can take it now; otherwise it is added later
+    if (!requested && !distros.length) rows.push(optional);
+    else if (!wsl || wsl.code !== 0) {
       const precheck = wslPrecheck(deps.run, deps.env);
       rows.push(precheck.ok
         ? { id: 'wsl', status: 'fixable', value: 'WSL is not installed', fix: 'wsl --install --no-distribution', admin: true, precheck,
@@ -195,7 +347,7 @@ function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingP
       // `wsl --install` sets WSL 2 as the default; an older setup may still default to WSL 1 (new distributions would land on WSL 1)
       const st = deps.run('wsl.exe', ['--status']);
       const v1 = !!st && /default version:\s*1\b/i.test(decodeWslText(st.stdout));
-      rows.push(v1
+      rows.push(!requested && (v1 || distros.every(d => d.version === '1')) ? optional : v1
         ? { id: 'wsl', status: 'fixable', value: `${distros.map((d) => `${d.name} (WSL${d.version})`).join(', ')} · default version is WSL 1`, fix: 'wsl --set-default-version 2' }
         : { id: 'wsl', status: 'ok', value: distros.map((d) => `${d.name} (WSL${d.version} · ${d.state})`).join(', '), human: 'the WSL side is checked by `wsl -e eln doctor --onboarding` inside the distribution' });
     }
@@ -222,13 +374,29 @@ function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingP
   return rows;
 }
 
+const feedMessages = {
+  en: { pending: 'update feed in preparation', guide: 'get the installer from the guide', host: 'ask the session host for the installer' },
+  ko: { pending: '업데이트 피드 준비 중', guide: '설치본은 안내 링크로', host: '세션 호스트에게 설치본을 요청하세요' },
+};
+
 /** The download step for a desktop app from its update feed pointer (fetched with curl — present on Windows 10+, macOS, Linux).
  *  A platform build on the channel → its link · none / test-only / unreadable → the row says exactly that. */
-export function feedDownloadLine(feed: { pointer: string; channel: string }, platform: PlatformKey, deps: Pick<OnboardingDeps, 'run'>): string {
+export function feedDownloadLine(feed: NonNullable<OnboardingToolSpec['feed']>, platform: PlatformKey, deps: Pick<OnboardingDeps, 'run'> & Partial<Pick<OnboardingDeps, 'env'>>): string {
   const r = deps.run(platform === 'win32' ? 'curl.exe' : 'curl', ['-fsSL', '-m', '10', feed.pointer]);
   if (!r || r.code !== 0) return `the update feed could not be read (${feed.pointer}) — ask the session host for the installer`;
   let doc: { test_only?: unknown; published_at?: unknown; channels?: Record<string, Record<string, unknown>> };
   try { doc = JSON.parse(r.stdout) as typeof doc; } catch { return `the update feed is not valid JSON (${feed.pointer}) — ask the session host for the installer`; }
+  // Only the Windows policy opts into freshness checks. Check before trusting even a matching URL.
+  if (platform === 'win32' && feed.maxAgeDays !== undefined) {
+    const published = typeof doc?.published_at === 'string' ? Date.parse(doc.published_at) : NaN;
+    const maxAgeMs = Math.max(0, feed.maxAgeDays) * 86_400_000;
+    if (doc?.test_only === true || !Number.isFinite(published) || Date.now() - published > maxAgeMs) {
+      const locale = deps.env?.LC_ALL || deps.env?.LANG || Intl.DateTimeFormat().resolvedOptions().locale;
+      const msg = feedMessages[/^ko/i.test(locale) ? 'ko' : 'en'];
+      const step = feed.installGuideUrl ? `${msg.guide}: ${feed.installGuideUrl}` : msg.host;
+      return `${msg.pending} · ${step}`;
+    }
+  }
   const ch = doc.channels?.[feed.channel];
   const keys = platform === 'win32' ? ['win32', 'windows', 'win'] : platform === 'darwin' ? ['darwin', 'mac', 'macos'] : ['linux'];
   for (const k of keys) {
@@ -245,30 +413,74 @@ function pathlessStatus(signedIn: boolean | null, t: OnboardingToolSpec): { stat
   return signedIn === false ? { status: 'human', human: t.signIn ?? t.human ?? 'sign in once' } : { status: 'ok' };
 }
 
+function doctorShell(deps: Pick<OnboardingDeps, 'env' | 'run'>, discovered?: string) {
+  return resolvePowerShell(deps.env, { discovered, probe(file, args) {
+    const r = deps.run(file, args, deps.env);
+    return r && { status: r.code, stdout: r.stdout };
+  } });
+}
+
+function runPowerShellProbe(deps: Pick<OnboardingDeps, 'env' | 'run'>, args: string[], file = doctorShell(deps).file) {
+  return spawnWindowsPowerShell(deps.run, args, deps.env, file);
+}
+
+function savedUserPathContains(deps: Pick<OnboardingDeps, 'env' | 'run'>, dir: string, file?: string): boolean {
+  const userPath = runPowerShellProbe(deps, ['-NoProfile', '-Command', "[Environment]::GetEnvironmentVariable('Path','User')"], file);
+  if (userPath?.code !== 0) return false;
+  const normalize = (path: string) => win32.normalize(path).replace(/\\$/, '').toLowerCase();
+  const target = normalize(dir);
+  return userPath.stdout.split(';').some(entry => {
+    const path = entry.trim().replace(/^"(.*)"$/, '$1').replace(/%LOCALAPPDATA%/gi, () => deps.env.LOCALAPPDATA ?? '%LOCALAPPDATA%');
+    return path && normalize(path) === target;
+  });
+}
+
+// A Store package can be registered for this user with its execution alias disabled.
+// Only request the package version. Desktop sign-in cannot be inferred from CLI credentials.
+function codexAppxVersion(deps: OnboardingDeps): string | null {
+  const pkg = runPowerShellProbe(deps, ['-NoProfile', '-NonInteractive', '-Command',
+    'Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty Version']);
+  const version = pkg?.code === 0 ? pkg.stdout.trim() : '';
+  return /^\d+\.\d+\.\d+\.\d+$/.test(version) ? version : null;
+}
+
+function codexVersion(line: string | null): string | null {
+  return line && /^(?:codex-cli\s+)?\d+\.\d+\.\d+(?:-alpha\.\d+)?$/.test(line) ? line : null;
+}
+
 function toolRow(t: OnboardingToolSpec, deps: OnboardingDeps, side: OnboardingSide): OnboardingToolRow {
   const p = deps.platform;
   const which = t.command ? deps.run(p === 'win32' ? 'where' : 'sh', p === 'win32' ? [t.command] : ['-c', `command -v ${t.command}`]) : null;
   const onPathAt = which && which.code === 0 ? which.stdout.split(/\r?\n/)[0]!.trim() || null : null;
   const known = (pick(t.paths, p) ?? []).map((x) => expandPath(x, deps)).find((x): x is string => !!x && deps.exists(x)) ?? null;
-  const path = onPathAt ?? known;
-  const installed = !!path;
+  const shell = p === 'win32' && t.id === 'powershell-7' ? doctorShell(deps, onPathAt ?? undefined) : undefined;
+  const path = shell ? (shell.version ? shell.file : null) : onPathAt ?? known;
+  const appx = p === 'win32' && t.id === 'codex-desktop' ? codexAppxVersion(deps) : null;
+  const installed = !!path || !!appx;
   // a known path whose directory a PATH fix already added in this run counts as on PATH (MAC-ONBOARD-FIX-CONVERGE)
   const addedDir = !onPathAt && known && p !== 'win32' && (deps.pathAdded ?? []).includes(known.replace(/\/[^/]+$/, ''));
   const onPath = t.command ? !!onPathAt || !!addedDir : null;
-  let version: string | null = null;
+  if (shell?.version) return { tool: t.id, label: t.label, side, installed, onPath, path, version: shell.version, signedIn: null, status: 'ok' };
+  let version: string | null = appx;
   if (installed && t.command && t.versionArgs) {
     // a .cmd/.bat shim cannot be spawned without a shell on Windows — run it through cmd
     const v = /\.(cmd|bat)$/i.test(path!) ? deps.run('cmd', ['/d', '/c', path!, ...t.versionArgs]) : deps.run(path!, t.versionArgs);
     version = v && v.code === 0 ? v.stdout.split(/\r?\n/)[0]!.trim() || null : null;
   }
-  const creds = (pick(t.signedInFiles, p) ?? []).map((x) => expandPath(x, deps)).filter((x): x is string => !!x);
+  if (t.id === 'codex-cli' && (p === 'win32' || side === 'wsl')) version = codexVersion(version);
+  const override = t.signedInOverrideEnv && deps.env[t.signedInOverrideEnv]?.trim();
+  const hostPath = deps.hostPath ?? nodePath;
+  const creds = override && t.signedInOverrideFile
+    ? [(p === 'win32' ? hostPath.win32.join : hostPath.posix.join)(override, t.signedInOverrideFile)]
+    : (pick(t.signedInFiles, p) ?? []).map((x) => expandPath(x, deps)).filter((x): x is string => !!x);
   const signedIn = creds.length ? creds.some((c) => deps.exists(c)) : null;
   const install = pick(t.install, p);
   const notes = Array.isArray(t.notes) ? t.notes : pick(t.notes, p);
   const base = { tool: t.id, label: t.label, side, installed, onPath, path, version, signedIn, ...(notes?.length ? { notes } : {}), ...(t.optional ? { optional: true } : {}) };
   const fallback = pick(t.installFallback, p);
+  const human = t.humanKo && onboardingLocale(deps.env, deps.locale) === 'ko' ? t.humanKo : t.human;
   if (!installed && install && fallback && /^winget\s/.test(install))
-    return { ...base, status: 'fixable', fix: wingetOk(deps) ? `${install} || ${fallback}` : fallback, ...(t.human ? { human: t.human } : {}) };
+    return { ...base, status: 'fixable', ...(wingetOk(deps) ? { fix: install, fallback } : { fix: fallback }), ...(human ? { human } : {}) };
   if (!installed && install && /^brew\s/.test(install) && !brewOk(deps))
     return { ...base, status: 'human', human: [t.download ? `download and install: ${t.download}` : 'install it by hand (Homebrew is not installed)', t.human].filter(Boolean).join(' · ') };
   if (!installed && install && /^winget\s/.test(install) && !wingetOk(deps))
@@ -286,11 +498,9 @@ function toolRow(t: OnboardingToolSpec, deps: OnboardingDeps, side: OnboardingSi
     // 12-10 clean W10: Claude Code lands in %USERPROFILE%\.local\bin and its installer does not add it to PATH. A directory already in
     // the saved user PATH only needs a new terminal (this process holds the old PATH) — otherwise append it to the user PATH.
     const dir = path!.replace(/\\[^\\]+$/, '');
-    const userPath = deps.run('powershell', ['-NoProfile', '-Command', "[Environment]::GetEnvironmentVariable('Path','User')"]);
-    const saved = (userPath?.stdout ?? '').split(';').map((x) => x.trim().replace(/\\$/, '').toLowerCase());
-    if (saved.includes(dir.toLowerCase())) return { ...base, onPath: true, ...pathlessStatus(signedIn, t) };
+    if (savedUserPathContains(deps, dir)) return { ...base, onPath: true, ...pathlessStatus(signedIn, t) };
     return { ...base, status: 'fixable',
-      fix: `powershell -NoProfile -Command "[Environment]::SetEnvironmentVariable('Path', '${dir};' + [Environment]::GetEnvironmentVariable('Path','User'), 'User')"`,
+      fix: `powershell -NoProfile -Command "${prependUserPath(`'${dir.replace(/'/g, "''")};'`)}"`,
       human: 'open a new terminal after the fix' };
   }
   if (signedIn === false) return { ...base, status: 'human', human: t.signIn ?? t.human ?? 'sign in once' };
@@ -298,7 +508,7 @@ function toolRow(t: OnboardingToolSpec, deps: OnboardingDeps, side: OnboardingSi
 }
 
 /** x.y.z out of a version line («codex-cli 0.175.0» → [0,175,0]) — null when none. */
-export function versionTriple(line: string | null): number[] | null {
+export function versionTriple(line: string | null): [number, number, number] | null {
   const m = line ? /(\d+)\.(\d+)\.(\d+)/.exec(line) : null;
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
@@ -314,7 +524,7 @@ function withVersionSkew(row: OnboardingToolRow, t: OnboardingToolSpec, deps: On
     ? deps.run('cmd.exe', ['/d', '/c', ver])
     : deps.run('wsl.exe', ['-e', 'bash', '-lc', `command -v ${t.command} >/dev/null && ${ver}`]);
   const otherVersion = other && other.code === 0 ? other.stdout.replace(/\u0000/g, '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? null : null;
-  const a = versionTriple(row.version); const b = versionTriple(otherVersion);
+  const a = versionTriple(row.version); const b = versionTriple(t.id === 'codex-cli' ? codexVersion(otherVersion) : otherVersion);
   if (!a || !b || cmpTriple(a, b) === 0) return row;
   const otherSide: OnboardingSide = side === 'wsl' ? 'native' : 'wsl';
   const older: OnboardingSide = cmpTriple(a, b) < 0 ? side : otherSide;
@@ -327,6 +537,174 @@ function withVersionSkew(row: OnboardingToolRow, t: OnboardingToolSpec, deps: On
     ...(row.status === 'ok' && align ? { status: 'fixable' as const, fix: align, human: 'open a new terminal on that side after the fix' } : {}) };
 }
 
+const upgrade = windowsPolicy.windows.upgrade;
+
+// Use the same Windows interpreter selection as python check (including uv and the Elanous venv).
+function nativePython(deps: OnboardingDeps): OnboardingToolRow {
+  const pin = declaredPythonVersion();
+  const probes = new Map<string, PythonProbe>();
+  const probe = (path: string): PythonProbe => {
+    const cached = probes.get(path);
+    if (cached) return cached;
+    const result = deps.run(path, ['--version']);
+    const measured = { version: versionTriple(result?.code === 0 ? result.stdout : null), missing: [] };
+    probes.set(path, measured);
+    return measured;
+  };
+  const selected = resolvePython({
+    platform: 'win32', home: deps.home, env: { ...process.env, ...deps.env, ELANOUS_PYTHON: deps.env.ELANOUS_PYTHON, PATH: deps.env.PATH },
+    exists: deps.exists, declared: pin,
+    probePath: probe, probeUv: probe, runUv: floor => {
+      const found = deps.run('uv', ['python', 'find', floor]);
+      return { status: found?.code ?? null, stdout: found?.stdout ?? '' };
+    },
+  });
+  const version = selected && probe(selected.path).version;
+  const minimum = versionTriple(pin);
+  const ok = version && minimum && cmpTriple(version, minimum) >= 0;
+  return { tool: 'python', label: pin ? `Python ${pin}+` : 'Python', side: 'native', installed: !!selected,
+    path: selected?.path ?? null, onPath: selected?.source === 'path' ? true : null,
+    version: version?.join('.') ?? null, signedIn: null, status: ok ? 'ok' : pin ? 'fixable' : 'missing',
+    ...(!ok && pin && { fix: upgrade.python_install.replace('{version}', pin) }) };
+}
+
+function nativeReadiness(deps: OnboardingDeps, side: OnboardingSide, env: OnboardingEnvRow[], tools: OnboardingToolRow[]) {
+  if (side !== 'wsl' && deps.platform !== 'win32') return;
+  const words = upgrade[limitedModeLocale(deps.env.ELANOUS_LANG ?? deps.env.LANG ?? Intl.DateTimeFormat().resolvedOptions().locale)];
+  if (side === 'wsl') {
+    let value = words.check;
+    try {
+      const result = deps.run('cmd.exe', upgrade.check_args);
+      const report = result?.code === 0 && JSON.parse(result.stdout);
+      // Only translate the status. Never relay text, paths or diagnostics across the boundary.
+      const status = report?.platform === 'win32' && report.env.find((e: OnboardingEnvRow) => e.id === 'native-ready')?.status;
+      if (status === 'ok' || status === 'fixable') value = [status === 'ok' ? words.ready : words.attention, words.check].join(' · ');
+    } catch { /* interop unavailable or older Windows CLI */ }
+    env.unshift({ id: 'native-ready', status: 'info', value });
+    return;
+  }
+  const local = deps.env.LOCALAPPDATA ?? win32.join(deps.home, ...windowsPolicy.windows.local_app_data_under_home);
+  const state = win32.join(local, windowsPolicy.desktop_win_native_fallback.state_dir);
+  if (!deps.exists(win32.join(state, upgrade.saved_marker)) || deps.exists(win32.join(state, windowsPolicy.desktop_win_native_fallback.marker_file))) return;
+
+  const missing: string[] = [];
+  for (const spec of upgrade.native_tools) {
+    const install = (installed: boolean) => spec.id === 'node'
+      ? nodeInstallCommand(spec.major, 'win32', 'unknown', false, undefined, installed) ?? undefined : spec.install;
+    const row = toolRow({ id: spec.id, label: spec.label, platforms: ['win32'], command: spec.id,
+      versionArgs: ['--version'], install: { win32: install(false) } }, deps, side);
+    const version = versionTriple(row.version);
+    if (row.installed && (!version || (spec.major && version[0] !== spec.major))) {
+      row.status = 'fixable';
+      row.fix = install(true);
+    }
+    tools.push(row);
+    if (row.status !== 'ok') missing.push(row.label);
+  }
+  const python = nativePython(deps);
+  tools.push(python);
+  if (python.status !== 'ok') missing.push(python.label);
+  const desktop = tools.find(t => t.tool === 'codex-desktop');
+  const cli = tools.find(t => t.tool === 'codex-cli');
+  if (!desktop?.installed || !cli?.onPath || !cli.signedIn) missing.push(words.codex);
+  const configured = (deps.isDirectory ?? deps.exists)(getElanousConfigDir({ ...process.env, ...deps.env }, deps.home));
+  env.push({ id: 'native-config', value: words.config, status: configured ? 'ok' : 'fixable',
+    ...(!configured && { fix: upgrade.config_fix }) });
+  if (!configured) missing.push(words.config);
+  // Display the prescription only. The individual rows own execution and the to-do count.
+  env.unshift({ id: 'native-ready', status: missing.length ? 'fixable' : 'ok',
+    value: missing.length ? words.repair.replace('{tools}', missing.join(', ')) : words.ready });
+}
+
+const nodeMessages = {
+  en: {
+    practice: (source: string, version: string, major: number) =>
+      `${source === 'system' ? 'System' : source} Node ${version} (too old) · exercises use Node ${major}`,
+    userServers: (n: number) => `${n} user MCP ${n === 1 ? 'server uses' : 'servers use'} system Node`,
+    retry: 'Check the Elanous shell and Codex MCP PATH settings, then retry doctor --fix.',
+    missing: 'not installed',
+    low: (version: string, major: number) => `installed · too old (${version} → ${major} required)`,
+    present: 'installed',
+    offPath: 'off PATH',
+    sources: { system: 'system', 'nvm-windows': 'nvm-windows', elanous: 'elanous-managed' },
+    nextStep: 'open a new terminal so Codex and npx see node on PATH',
+  },
+  ko: {
+    practice: (source: string, version: string, major: number) =>
+      `${source} Node ${version} (낮음) · 실습은 ${major}`,
+    userServers: (n: number) => `사용자 MCP 서버 ${n}개는 시스템 Node 사용`,
+    retry: 'Elanous 셸과 Codex MCP PATH 설정을 확인한 뒤 doctor --fix 를 다시 실행하세요.',
+    missing: '없음',
+    low: (version: string, major: number) => `있음 · 낮음(${version} → ${major} 필요)`,
+    present: '있음',
+    offPath: 'PATH 에 없음',
+    sources: { system: '시스템', 'nvm-windows': 'nvm-windows', elanous: 'elanous 관리' },
+    nextStep: '설치 뒤 새 터미널을 열면 Codex·npx 에서 node 가 잡힙니다',
+  },
+} as const;
+
+function onboardingLocale(env?: Readonly<Record<string, string | undefined>>, explicit?: 'en' | 'ko'): 'en' | 'ko' {
+  if (explicit === 'ko' || explicit === 'en') return explicit;
+  if (env && (env.ELANOUS_LANG || env.LC_ALL || env.LC_MESSAGES || env.LANG)) {
+    return detectLocale(env as NodeJS.ProcessEnv) === 'ko' ? 'ko' : 'en';
+  }
+  if (detectLocale() === 'ko') return 'ko';
+  return /^ko/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en';
+}
+
+function winNativeNodeRow(deps: OnboardingDeps, side: OnboardingSide): OnboardingToolRow {
+  const msg = nodeMessages[onboardingLocale(deps.env, deps.locale)];
+  const policy = loadWinNativeNodePolicy();
+  const nodeDeps: WinNodeInstallDeps = {
+    env: deps.env,
+    exists: deps.exists,
+    run: (cmd, args, env) => deps.run(cmd, [...args], env),
+    pathAdded: deps.pathAdded,
+  };
+  const probe = detectWinNativeNode(nodeDeps, policy);
+  if (!probe.installed) {
+    return {
+      tool: 'node',
+      label: 'Node.js',
+      side,
+      installed: false,
+      onPath: false,
+      path: null,
+      version: null,
+      signedIn: null,
+      status: 'fixable',
+      fix: 'elanous doctor --fix --yes',
+      human: msg.nextStep,
+    };
+  }
+  const source = probe.source === 'none' ? undefined : probe.source;
+  if (!probe.belowMinimum && (source === 'system' || source === 'nvm-windows')) {
+    return {
+      tool: 'node',
+      label: 'Node.js',
+      side,
+      installed: true,
+      onPath: probe.onPath,
+      path: probe.path,
+      version: probe.version,
+      signedIn: null,
+      source,
+      status: 'ok',
+    };
+  }
+  const nodePaths = verifyWinNodePaths(probe, nodeDeps, policy);
+  return {
+    tool: 'node', label: 'Node.js', side, installed: true, onPath: probe.onPath,
+    path: probe.path, version: probe.version, source, signedIn: null, nodePaths,
+    ...(probe.belowMinimum ? { requiredMajor: policy.minMajor } : {}),
+    ...(nodePaths.ok ? { status: 'ok' as const } : {
+      status: 'fixable' as const, fix: 'elanous doctor --fix --yes',
+      ...(source === 'elanous' && probe.dir && !probe.inUserPath ? { pathDirs: [probe.dir] } : {}),
+      human: probe.managedInUserPath ? msg.retry : msg.nextStep,
+    }),
+  };
+}
+
 export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPolicy = loadOnboardingPolicy()): OnboardingReport {
   const side = sideOf(deps);
   const env = envRows(deps, side, policy);
@@ -336,49 +714,102 @@ export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPo
     const row = toolRow(t, deps, side);
     return otherSide ? withVersionSkew(row, t, deps, side) : row;
   });
-  const todo = [...env, ...tools].filter((r) => !('optional' in r && r.optional) && (r.status === 'fixable' || r.status === 'human' || r.status === 'missing')).length;
+  nativeReadiness(deps, side, env, tools);
+  if (deps.platform === 'win32') {
+    if (!tools.some(t => t.tool === 'node')) tools.push(winNativeNodeRow(deps, side));
+    const { rows } = windowsDoctorPolicy();
+    for (const [id, rule] of Object.entries(rows)) {
+      if (!rule.command) continue;
+      tools.push(toolRow({ id, label: rule.command, command: rule.command, platforms: ['win32'],
+        download: rule.guide }, deps, side));
+    }
+    if (env.find(row => row.id === 'winget')?.status !== 'ok' && deps.run('where', ['rg'])?.code !== 0
+      && !windowsRgInstalled(deps.env, deps.exists, deps.run)) {
+      tools.push({ tool: 'rg', label: 'rg', side, status: 'info', installed: false, onPath: false,
+        path: null, version: null, signedIn: null, tier: rows.rg!.without_winget });
+    }
+    for (const row of tools) {
+      const rule = rows[row.tool];
+      row.tier ??= rule?.tier ?? (row.optional ? 'optional' : 'required');
+      if (row.tier === 'optional' && rule?.guide) {
+        row.optional = true;
+        row.guide = rule.guide;
+      }
+    }
+  }
+  const todo = [...env.filter(e => e.id !== 'native-ready'), ...tools].filter((r) => !('optional' in r && r.optional) && (r.status === 'fixable' || r.status === 'human' || r.status === 'manual' || r.status === 'missing')).length;
   return { side, platform: deps.platform, env, tools, todo };
 }
 
-const MARK: Record<OnboardingStatus, string> = { ok: '✓', fixable: '✗ fix', human: '✗ you', missing: '✗', info: '·' };
-export function formatOnboardingReport(r: OnboardingReport): string[] {
+const codexMessages = {
+  en: { versionUnknown: 'version unknown' },
+  ko: { versionUnknown: '판을 알 수 없음' },
+};
+
+const MARK: Record<OnboardingStatus, string> = { ok: '✓', fixable: '✗ fix', human: '✗ you', manual: '✗ you', missing: '✗', info: '·' };
+export function formatOnboardingReport(r: OnboardingReport, opts?: { locale?: 'en' | 'ko' }): string[] {
   const lines = [`Onboarding check · ${r.platform} · ${r.side} side`];
-  for (const e of r.env) lines.push(`  ${MARK[e.status]} ${e.id}: ${e.value}${e.fix ? ` — fix: ${e.fix}` : ''}${e.human ? ` — ${e.human}` : ''}`);
+  for (const e of r.env) lines.push(`  ${MARK[e.status]} ${e.id === 'update' ? '' : e.id + ': '}${e.value}${e.fix ? ` — fix: ${e.fix}` : ''}${e.human ? ` — ${e.human}` : ''}`);
   for (const t of r.tools) {
-    const facts = t.installed ? [t.version ?? 'installed', t.onPath === false ? 'off PATH' : '', t.signedIn === true ? 'signed in' : t.signedIn === false ? 'not signed in' : 'sign-in not checked'].filter(Boolean).join(' · ') : 'not installed';
+    if (t.guide) continue;
+    if (t.summary) {
+      lines.push(`  ${MARK[t.status]} ${t.summary}${t.human ? ' — ' + t.human : ''}`);
+      continue;
+    }
+    if (t.tool === 'node') {
+      const msg = nodeMessages[opts?.locale ?? onboardingLocale()];
+      const version = t.requiredMajor && t.version ? msg.low(t.version, t.requiredMajor) : t.version ?? msg.present;
+      const facts = t.nodePaths?.ok && !t.nodePaths.fresh && t.requiredMajor && t.version && t.source
+        ? msg.practice(msg.sources[t.source], t.version.slice(1).split('.')[0]!, t.requiredMajor)
+        : t.installed
+        ? [version, t.source ? msg.sources[t.source] : '', t.onPath === false ? msg.offPath : ''].filter(Boolean).join(' · ')
+        : msg.missing;
+      lines.push(`  ${MARK[t.status]} ${t.label}: ${facts}${t.fix ? ` — fix: ${t.fix}` : ''}${t.human ? ` — ${t.human}` : ''}`);
+      if (t.nodePaths?.userServers) lines.push(`      ${msg.userServers(t.nodePaths.userServers)}`);
+      for (const n of t.notes ?? []) if (t.status !== 'ok') lines.push(`      note: ${n}`);
+      continue;
+    }
+    const unknown = t.tool === 'codex-cli' && (r.platform === 'win32' || r.side === 'wsl') && !t.version;
+    const fallback = unknown ? codexMessages[/^ko/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en'].versionUnknown : 'installed';
+    const facts = t.installed ? [t.version ?? fallback, t.onPath === false ? 'off PATH' : '', t.signedIn === true ? 'signed in' : t.signedIn === false ? 'not signed in' : 'sign-in not checked'].filter(Boolean).join(' · ') : 'not installed';
     lines.push(`  ${MARK[t.status]} ${t.label}: ${facts}${t.fix ? ` — fix: ${t.fix}` : ''}${t.human ? ` — ${t.human}` : ''}`);
     for (const n of t.notes ?? []) if (t.status !== 'ok') lines.push(`      note: ${n}`);
   }
+  const optional = r.tools.filter(t => t.guide);
+  if (optional.length) lines.push(optionalToolsLine(optional.length, 'elanous doctor --onboarding --json'));
   lines.push(r.todo ? `To do: ${r.todo} · run \`eln doctor --onboarding --fix --yes\` for the fix lines · «you» lines need a person` : 'All set — every tool on this side is ready');
   return lines;
 }
 
 /** One progress event for the screens (desktop approval guide · installer page · `--events`). */
 export type OnboardingEvent =
-  | { t: 'step'; id: string; status: 'running' | 'done' | 'failed'; line?: string }
+  | { t: 'step'; id: string; status: 'running' | 'done' | 'failed'; line?: string; shellPath?: string }
   | { t: 'approval'; status: 'waiting' | 'approved' | 'declined' | 'unavailable'; steps: string[]; reason?: string }
   | { t: 'restart'; resume: boolean };
 /** The one elevated run: every admin line together, one approval. `approved` false = the person said No (nothing changed). */
-export type AdminRunner = (lines: string[]) => { approved: boolean; codes: number[]; restartNeeded: boolean; reason?: string };
+export type AdminRunner = (lines: string[]) => { approved: boolean; codes: number[]; restartNeeded: boolean; reason?: string; stderr?: string };
 
 /** `--fix --yes`: user-level fix lines first (each once, through the platform shell), then every line that needs an administrator in
  *  ONE elevated run (ONBOARD-ELEVATE-ONCE) — without an admin runner (not Windows, or a remote session) those lines are reported, not
  *  run. Person-only rows are listed, never run. */
-export function applyOnboardingFixes(r: OnboardingReport, run: (line: string) => { code: number; output: string },
+export function applyOnboardingFixes(r: OnboardingReport, run: (line: string, step?: { id: string; pwsh?: string; fallback?: string }) => { code: number; output: string; shellPath?: string },
   opts: { runAdmin?: AdminRunner; onEvent?: (e: OnboardingEvent) => void; adminUnavailable?: string; skip?: ReadonlySet<string> } = {}):
   { ran: { id: string; line: string; code: number; admin?: boolean }[]; approval?: 'approved' | 'declined' | 'unavailable'; restartNeeded?: boolean } {
   const ran: { id: string; line: string; code: number; admin?: boolean }[] = [];
   const seen = new Set<string>(opts.skip ?? []);
   const admin: { id: string; line: string }[] = [];
   const emit = opts.onEvent ?? (() => {});
-  for (const row of [...r.env.map((e) => ({ id: e.id, fix: e.fix, admin: e.admin })), ...r.tools.map((t) => ({ id: t.tool, fix: t.fix, admin: false }))]) {
+  const tools = r.tools.filter(t => !t.guide).map(t => ({ id: t.tool, fix: t.fix, admin: t.admin ?? false, path: t.path, fallback: t.fallback }));
+  const first = r.platform === 'win32' ? tools.find(t => t.id === 'powershell-7') : undefined;
+  const pwsh = first?.path ?? undefined;
+  for (const row of [...(first ? [first] : []), ...r.env, ...tools.filter(t => t !== first)]) {
     if (!row.fix || seen.has(row.fix)) continue;
     seen.add(row.fix);
     if (row.admin) { admin.push({ id: row.id, line: row.fix }); continue; }
     emit({ t: 'step', id: row.id, status: 'running', line: row.fix });
-    const res = run(row.fix);
+    const res = run(row.fix, { id: row.id, pwsh, fallback: row === first ? first.fallback : undefined });
     ran.push({ id: row.id, line: row.fix, code: res.code });
-    emit({ t: 'step', id: row.id, status: res.code === 0 ? 'done' : 'failed' });
+    emit({ t: 'step', id: row.id, status: res.code === 0 ? 'done' : 'failed', ...(res.shellPath && { shellPath: res.shellPath }) });
   }
   if (!admin.length) return { ran };
   const steps = admin.map((a) => a.id);
@@ -399,7 +830,7 @@ export function applyOnboardingFixes(r: OnboardingReport, run: (line: string) =>
  *  ~/.local/bin off PATH — a new fix line the same run never ran, so the to-do went 4 → 5 and a second `--fix` was needed).
  *  Each pass re-checks; a fix line runs at most once; the administrator approval is asked at most once; a PATH line that ran
  *  counts its directories as on PATH for the re-check (the person's next terminal reads the startup file). */
-export function settleOnboardingFixes(deps: OnboardingDeps, run: (line: string) => { code: number; output: string },
+export function settleOnboardingFixes(deps: OnboardingDeps, run: Parameters<typeof applyOnboardingFixes>[1],
   opts: { runAdmin?: AdminRunner; onEvent?: (e: OnboardingEvent) => void; adminUnavailable?: string; maxPasses?: number; policy?: OnboardingPolicy } = {}):
   { report: OnboardingReport; ran: { id: string; line: string; code: number; admin?: boolean }[]; approval?: 'approved' | 'declined' | 'unavailable'; restartNeeded?: boolean; passes: number } {
   const { maxPasses = 3, policy = loadOnboardingPolicy(), ...applyOpts } = opts;
@@ -419,12 +850,20 @@ export function settleOnboardingFixes(deps: OnboardingDeps, run: (line: string) 
     const res = applyOnboardingFixes(report, run, { ...rest, skip: done, ...(runAdmin && !approval ? { runAdmin } : {}) });
     for (const x of rows(report)) if (x.fix) done.add(x.fix);
     for (const r of res.ran) if (r.code === 0) for (const d of pathDirsOf.get(r.line) ?? []) if (!added.includes(d)) added.push(d);
+    for (const step of res.ran) done.add(step.line);
     ran.push(...res.ran);
     approval ??= res.approval;
     restartNeeded ||= res.restartNeeded;
     report = buildOnboardingReport({ ...deps, pathAdded: added }, policy);
   }
   return { report, ran, ...(approval ? { approval } : {}), ...(restartNeeded ? { restartNeeded } : {}), passes };
+}
+
+function liveProbe(env: OnboardingDeps['env']): OnboardingDeps['run'] {
+  return (cmd, args, override) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 15_000, windowsHide: true, env: (override ?? env) as NodeJS.ProcessEnv });
+    return r.error ? null : { code: r.status ?? 1, stdout: `${r.stdout ?? ''}`, stderr: r.stderr ?? '' };
+  };
 }
 
 export function liveOnboardingDeps(): OnboardingDeps {
@@ -435,60 +874,117 @@ export function liveOnboardingDeps(): OnboardingDeps {
   const env = shellPath === undefined ? process.env : { ...process.env, PATH: shellPath };
   return {
     platform, env, home: homedir(), exists: (p) => existsSync(p),
-    run: (cmd, args) => {
-      const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 15_000, windowsHide: true, env });
-      return r.error ? null : { code: r.status ?? 1, stdout: `${r.stdout ?? ''}` };
-    },
+    isDirectory: p => { try { return statSync(p).isDirectory(); } catch { return false; } },
+    run: liveProbe(env),
     procVersion: () => { try { return readFileSync('/proc/version', 'utf8'); } catch { return null; } },
   };
 }
 
-export function liveOnboardingFixRunner(platform: PlatformKey): (line: string) => { code: number; output: string } {
-  return (line) => {
-    const r = platform === 'win32'
-      // verbatim: Node would otherwise re-escape the quotes inside the line («irm … | iex») and cmd runs a broken command (12-10 Azure W11:
-      // the Claude Code and agy installers «exit 0» and installed nothing)
-      ? spawnSync('cmd', ['/d', '/s', '/c', `"${line}"`], { encoding: 'utf8', timeout: 600_000, windowsHide: true, windowsVerbatimArguments: true })
-      : spawnSync('sh', ['-c', line], { encoding: 'utf8', timeout: 600_000 });
-    return { code: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.slice(-2000) };
+export function liveOnboardingFixRunner(platform: PlatformKey, parent = process.env,
+  execute: (file: string, args: string[], opts: import('node:child_process').SpawnSyncOptionsWithStringEncoding) =>
+    { status: number | null; stdout?: string; stderr?: string } = spawnSync): Parameters<typeof applyOnboardingFixes>[1] {
+  let shell: ReturnType<typeof resolvePowerShell> | undefined;
+  const resolve = (discovered?: string) => resolvePowerShell(parent, { discovered, probe: execute });
+  const windows = platform === 'win32';
+  return (line, step) => {
+    // Only repair Python here. Running the full doctor again would also apply unrelated fixes.
+    if (platform === 'win32' && line === pythonFixLine) {
+      const state = windowsPython({ env: parent, home: homedir(), exists: existsSync }).repair();
+      return { code: state.ok ? 0 : 1, output: state.value };
+    }
+    const installing = windows && step?.id === 'powershell-7';
+    const attempt = (command: string) => {
+      let env = parent;
+      let shellPath: string | undefined;
+      // Qualify only the executable, leaving the PowerShell payload intact.
+      if (windows) command = command.replace(/^(\s*)powershell(?:\.exe)?(?=\s)/i, (_, prefix) => {
+        shellPath = installing ? legacyPowerShell(parent) : (shell ??= resolve(step?.pwsh)).file;
+        env = windowsPowerShellEnv(shellPath, parent);
+        return prefix + '"' + shellPath + '"';
+      });
+      if (windows && command === upgrade.config_fix) env = { ...env, ELANOUS_NATIVE_CONFIG: getElanousConfigDir() };
+      const r = windows
+        // cmd /s strips the outer quotes. Keep the inner quotes around the absolute executable.
+        ? execute('cmd', ['/d', '/s', '/c', `"${command}"`], { encoding: 'utf8', timeout: 600_000, windowsHide: true, windowsVerbatimArguments: true, env })
+        : execute('sh', ['-c', command], { encoding: 'utf8', timeout: 600_000 });
+      let code = r.status ?? 1;
+      if (installing) {
+        shell = resolve();
+        if (!shell.version && !code) code = 1;
+        // Winget runs no PowerShell script itself. Report the verified probe in that case.
+        if (!shellPath && shell.version) shellPath = shell.file;
+      }
+      return { code, output: `${r.stdout ?? ''}${r.stderr ?? ''}`.slice(-2000), shellPath };
+    };
+    const result = attempt(line);
+    return installing && result.code !== 0 && step.fallback ? attempt(step.fallback) : result;
   };
+}
+
+export function adminScriptText(lines: readonly string[], result: string): string {
+  const errors = join(nodePath.dirname(result), 'build-tools.err');
+  return [
+    '[Environment]::SetEnvironmentVariable("PSModulePath", $null, "Process")',
+    '$ErrorActionPreference = "Continue"', '$codes = @()',
+    // Keep winget --override a single PowerShell argument through elevation.
+    ...lines.map((l) => l === buildTools ? `${buildTools} 2> '${errors.replace(/'/g, "''")}'; $codes += $LASTEXITCODE` : `cmd /d /s /c "${l.replace(/"/g, '""')}"; $codes += $LASTEXITCODE`),
+    `Set-Content -LiteralPath '${result.replace(/'/g, "''")}' -Value ($codes -join ',')`,
+  ].join('\r\n');
+}
+
+export function writeAdminScript(script: string, lines: readonly string[], result: string): void {
+  writePs1File(script, adminScriptText(lines, result));
 }
 
 /** Windows: the one elevated run. The admin lines go into one script; `Start-Process -Verb RunAs` asks Windows once (the person sees
  *  the approval guide meanwhile). Declined → nothing ran. A pending restart registers a per-user RunOnce that resumes setup at the
  *  next sign-in (HKCU — no administrator needed for that). A remote (ssh) session never tries: elevation needs the person at the PC. */
-export function liveAdminRunner(env: Readonly<Record<string, string | undefined>>, resumeCommand: string): { runner?: AdminRunner; unavailable?: string } {
-  if (process.platform !== 'win32') return { unavailable: 'not Windows' };
+export function liveAdminRunner(env: Readonly<Record<string, string | undefined>>, resumeCommand: string,
+  host: {
+    platform: NodeJS.Platform;
+    tmpdir: () => string;
+    spawnSync: (command: string, args: string[], options: SpawnSyncOptions) => { status: number | null; stderr?: string | Buffer | null };
+  } = { platform: process.platform, tmpdir, spawnSync }): { runner?: AdminRunner; unavailable?: string } {
+  if (host.platform !== 'win32') return { unavailable: 'not Windows' };
   if (env.SSH_CONNECTION || env.SSH_CLIENT) return { unavailable: 'a remote (ssh) session — the approval needs the person at this PC' };
   return { runner: (lines) => {
-    const dir = mkdtempSync(join(tmpdir(), 'eln-elevate-'));
+    const dir = mkdtempSync(join(host.tmpdir(), 'eln-elevate-'));
     const script = join(dir, 'elevated.ps1');
     const result = join(dir, 'result.txt');
-    writeFileSync(script, [
-      '$ErrorActionPreference = "Continue"', '$codes = @()',
-      ...lines.map((l) => `cmd /d /s /c "${l.replace(/"/g, '""')}"; $codes += $LASTEXITCODE`),
-      `Set-Content -LiteralPath '${result.replace(/'/g, "''")}' -Value ($codes -join ',')`,
-    ].join('\r\n'));
+    const errors = join(dir, 'build-tools.err');
+    const legacy = legacyPowerShell(env);
+    writeAdminScript(script, lines, result);
     // the approval guide page (Figma 78-2 F2b · src/onboarding/setup-guide/approve.html) opens in the system browser just before
     // Windows asks — the same design as the desktop guide · Korean when this PC's language is Korean
     const guide = join(import.meta.dir, '../onboarding/setup-guide/approve.html');
     if (!env.ELANOUS_NO_GUIDE_PAGE && existsSync(guide)) {
       const lang = /^ko/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en';
       const page = `${pathToFileURL(guide).href}#${lang}`;
-      spawnSync('powershell', ['-NoProfile', '-Command', `Start-Process '${page.replace(/'/g, "''")}'`], { windowsHide: true, timeout: 15_000 });
+      spawnWindowsPowerShell((file, args, env) => host.spawnSync(file, args, { env, windowsHide: true, timeout: 15_000 }), ['-NoProfile', '-Command', `Start-Process '${page.replace(/'/g, "''")}'`], env);
     }
-    const r = spawnSync('powershell', ['-NoProfile', '-Command',
-      `try { Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${script.replace(/'/g, "''")}'; exit 0 } catch { exit 5 }`],
-    { encoding: 'utf8', timeout: 1_800_000, windowsHide: true });
+    const r = spawnWindowsPowerShell((file, args, env) => host.spawnSync(file, args, { env, encoding: 'utf8', timeout: 1_800_000, windowsHide: true }), ['-NoProfile', '-Command',
+      `try { Start-Process '${legacy.replace(/'/g, "''")}' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${script.replace(/'/g, "''")}'; exit 0 } catch { exit 5 }`], env, legacy);
     let codes: number[] = [];
     try { codes = readFileSync(result, 'utf8').trim().split(',').filter(Boolean).map(Number); } catch { codes = []; }
+    let stderr = r.stderr?.toString() ?? '';
+    if (lines.includes(buildTools)) {
+      try { stderr = readFileSync(errors, 'utf16le').trim(); } catch { /* no elevated stderr */ }
+    }
     rmSync(dir, { recursive: true, force: true });
-    if (r.status !== 0 || !codes.length) return { approved: false, codes: [], restartNeeded: false, reason: r.status === 5 ? 'the approval was declined' : 'the elevated run did not report back' };
+    if (r.status !== 0 || !codes.length) return { approved: false, codes: [], restartNeeded: false, stderr, reason: r.status === 5 ? 'the approval was declined' : 'the elevated run did not report back' };
     const pending = [
       ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending'],
       ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired'],
-    ].some((args) => spawnSync('reg', args, { windowsHide: true }).status === 0);
-    if (pending) spawnSync('reg', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', '/v', 'ElanousSetupResume', '/t', 'REG_SZ', '/d', resumeCommand, '/f'], { windowsHide: true });
-    return { approved: true, codes, restartNeeded: pending };
+    ].some((args) => host.spawnSync('reg', args, { windowsHide: true }).status === 0);
+    if (pending) host.spawnSync('reg', ['add', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce', '/v', 'ElanousSetupResume', '/t', 'REG_SZ', '/d', resumeCommand, '/f'], { windowsHide: true });
+    return { approved: true, codes, restartNeeded: pending, stderr };
   } };
+}
+
+// WIN-WSL-UPGRADE-PATH. --onboarding --wsl stays a read-only probe.
+export function windowsModeRequest(options: { onboarding?: boolean; classroom?: boolean; wsl?: boolean; native?: boolean }) {
+  if (options.native && (options.wsl || options.onboarding || options.classroom)) return 'invalid';
+  if (options.native) return 'native';
+  if (options.wsl && !options.onboarding && !options.classroom) return 'wsl';
+  return undefined;
 }

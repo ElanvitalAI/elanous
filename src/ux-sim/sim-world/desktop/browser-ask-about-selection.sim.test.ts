@@ -15,8 +15,16 @@ test('registered scene exercises real page-menu action and stale guard', async (
     expect(checks).toEqual([
       { name: 'ask item exists', pass: true },
       { name: 'selection reaches composer script, preferred over link', pass: true },
+      { name: 'chip metadata contains only origin, never URL secrets', pass: true },
       { name: 'empty selection falls back to link', pass: true },
       { name: 'stale menu after navigation cannot write', pass: true },
+      { name: 'long selection is bounded', pass: true },
+      { name: 'password field selection is not sent', pass: true },
+      { name: 'no chat: one chip attempt, no text append', pass: true },
+      { name: 'cross-origin frame selection is refused', pass: true },
+      { name: 'changed selection cannot send the old snapshot', pass: true },
+      { name: 'navigation during the guard cancels the chip', pass: true },
+      { name: 'same-url reload invalidates the menu', pass: true },
     ]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

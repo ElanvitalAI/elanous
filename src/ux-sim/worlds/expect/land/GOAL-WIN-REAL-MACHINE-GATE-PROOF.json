@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-WIN-REAL-MACHINE-GATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-REAL-MACHINE-GATE",
+      "reason": "A Windows change stays queued even in the review lane until a matching real-machine pass or an OP waiver. A changed patch needs fresh evidence. A failed review request leaves only that PR queued while the next unrelated PR boards."
+    }
+  }
+}

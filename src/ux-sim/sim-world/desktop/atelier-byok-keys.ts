@@ -26,6 +26,16 @@ function cleanFiles(dir: string, secrets: readonly string[]): boolean {
   });
 }
 
+// SIM-RUNNER-WALL-CAP: the settings renderer reads `state.codex` since #46616; a fixture without it threw inside
+// render(), the rows observer never fired and the scene awaited forever (12-16 · 4 runners spinning 1h+ per gate slot).
+const codexFixture = { state: 'disconnected', message: '', commands: [] as string[] };
+/** A DOM wait that cannot hang the scene: past `ms` it rejects with the step name, so the check turns RED instead. */
+async function within<T>(promise: Promise<T>, step: string, ms = 10_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${step} did not settle in ${ms}ms`)), ms); });
+  try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
+}
+
 async function switchTabsVisibility(): Promise<boolean> {
   const html = readFileSync(new URL('../../../../apps/desktop/src/atelier-app/settings.html', import.meta.url), 'utf8');
   const { window } = new JSDOM(html, { runScripts: 'outside-only' });
@@ -35,6 +45,7 @@ async function switchTabsVisibility(): Promise<boolean> {
       engines: [],
       rows: [{ provider: 'meshy', status: 'disconnected', editable: true }],
       codes: [],
+      codex: codexFixture,
       fallback: { own_key: true, wall_photo: true, render_png: true, offline: true },
     };
     Object.assign(window, { elanousGrant: { async accept() { return { state }; } } });
@@ -42,7 +53,7 @@ async function switchTabsVisibility(): Promise<boolean> {
     const observer = new window.MutationObserver(() => { observer.disconnect(); mounted.resolve(); });
     observer.observe(doc.getElementById('rows')!, { childList: true });
     window.eval(`(${mountSettings.toString()})({"settings.engines":"Engines","settings.credits":"Credits"}, "", "")`);
-    await mounted.promise;
+    await within(mounted.promise, 'settings mount');
 
     const isHidden = (id: string): boolean => Boolean(doc.getElementById(id)!.hidden);
     const onEngines = (): boolean => !isHidden('description')
@@ -102,7 +113,7 @@ async function seatBadgesAcrossRefreshMutation(
     from: 'Class B', jobs: [...jobs], until, redeemedAt: new Date(now()).toISOString(),
   }, raceCodes.seatsPath);
   const refreshing = raceSettings.refreshSeats();
-  await entered.promise;
+  await within(entered.promise, 'two badge refreshes in flight');
   const removed = await raceCodes.remove('race-seat-a');
   await adoptSeat({
     relay: 'https://relay.example.invalid', grant: 'race-grant-c', seat: 'race-seat-c', token: 'race-token-c',
@@ -130,7 +141,7 @@ export async function saveWhileBusy(): Promise<boolean> {
     const doc = window.document;
     let phase: 'init' | 'busy' | 'drain' = 'init';
     let saveSeen = false;
-    const state = { engines: [], rows: [{ provider: 'meshy', status: 'disconnected', editable: true }], codes: [], fallback: {} };
+    const state = { engines: [], rows: [{ provider: 'meshy', status: 'disconnected', editable: true }], codes: [], codex: codexFixture, fallback: {} };
     Object.assign(window.HTMLDialogElement.prototype, {
       showModal() {},
       close(this: HTMLDialogElement) { this.dispatchEvent(new window.Event('close')); },
@@ -159,10 +170,10 @@ export async function saveWhileBusy(): Promise<boolean> {
     const observer = new window.MutationObserver(() => { observer.disconnect(); mounted.resolve(); });
     observer.observe(doc.getElementById('rows')!, { childList: true });
     window.eval(`(${mountSettings.toString()})({"settings.save":"Add","settings.saving":"Saving…","settings.saved":"Saved"}, "", "")`);
-    await mounted.promise;
+    await within(mounted.promise, 'settings mount');
 
     window.dispatchEvent(new window.Event('focus'));
-    await refreshStarted.promise;
+    await within(refreshStarted.promise, 'refresh start');
 
     doc.querySelector<HTMLButtonElement>('#rows button')!.click();
     doc.querySelector<HTMLInputElement>('#secret')!.value = 'queue-fixture';
@@ -173,8 +184,8 @@ export async function saveWhileBusy(): Promise<boolean> {
     // Queue a trailing refresh behind the save; it enters accept only after save finishes updating the DOM.
     window.dispatchEvent(new window.Event('focus'));
     refresh.resolve();
-    await drained.promise;
-    const value = saveSeen ? await saved.promise : null;
+    await within(drained.promise, 'trailing refresh');
+    const value = saveSeen ? await within(saved.promise, 'save') : null;
     return saving && queuedWhileBusy && value === 'queue-fixture' && doc.getElementById('message')!.textContent === 'Saved';
   } finally {
     window.close();

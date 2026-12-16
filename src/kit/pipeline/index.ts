@@ -40,6 +40,8 @@ export interface PipelineContract {
   readonly capsule: { readonly successWindow: number; readonly failStreakIncident: number; readonly incidentOwner: string; readonly successMaxAgeMin?: number };
   readonly stages: ReadonlyMap<string, StageContract>;
   readonly capacityOwner: { readonly A: string; readonly liaisonStage: string; readonly kpi: string; readonly decisionKind: string };
+  /** TC-ORG-REPARENT (대표 12-17): the stage A's liaison-map `up` (the command line) · absent = the capacity owner (the 12-03 rule). */
+  readonly stageParent?: string;
   readonly supplyOwner: { readonly A: string; readonly kpi: string };
   readonly landable: readonly { readonly id: string; readonly refuse: readonly string[]; readonly owner: string }[];
   readonly landTime: readonly string[];
@@ -119,8 +121,10 @@ export function parsePipelineContract(text: string): { contract: PipelineContrac
   const seen = new Map<string, string>();
   for (const c of landable) for (const cls of c.refuse) { if (seen.has(cls)) errors.push(`landable: ${cls} in ${seen.get(cls)} and ${c.id}`); seen.set(cls, c.id); }
   for (const cls of landTime) if (seen.has(cls)) errors.push(`land_time: ${cls} is also landable clause ${seen.get(cls)}`);
+  const stageParent = up(raw.stage_parent);
+  if (raw.stage_parent !== undefined && !ADDR.test(stageParent)) errors.push('stage_parent: an address (the stage A\'s liaison-map up)');
   const ok = errors.length === 0;
-  return { contract: ok ? { order, balance, capsule, stages, capacityOwner, supplyOwner, landable, landTime } : null, errors };
+  return { contract: ok ? { order, balance, capsule, stages, capacityOwner, ...(stageParent ? { stageParent } : {}), supplyOwner, landable, landTime } : null, errors };
 }
 
 // ── lint: the contract against the facts the caller reads (liaison map · decision routing · agents · stage-slots · op-phase) ──
@@ -185,7 +189,8 @@ export function lintPipelineContract(c: PipelineContract, f: PipelineLintFacts):
     }
     for (const [k, v] of Object.entries(s.exceptions)) if (k !== 'agent_down' && !f.actor(v) && v !== 'OP') err('pipeline-exception', `${at}: exceptions.${k} ${v} is not an actor`);
     if (s.exceptions.agent_down && f.decisionOwner(s.exceptions.agent_down) === null) err('pipeline-exception', `${at}: exceptions.agent_down ${s.exceptions.agent_down} is not a decision-routing.yaml kind`);
-    if (actor && actor.up !== c.capacityOwner.A && s.A !== c.capacityOwner.A) warn('pipeline-up', `${at}: ${s.A} up ${actor.up ?? '—'} — the stage A's second step is the capacity owner ${c.capacityOwner.A} (OP only first-class)`);
+    const parent = c.stageParent ?? c.capacityOwner.A;
+    if (actor && actor.up !== parent && s.A !== parent) warn('pipeline-up', `${at}: ${s.A} up ${actor.up ?? '—'} — the stage A's second step is ${parent} (${c.stageParent ? 'stage_parent' : 'the capacity owner'} · OP only first-class)`);
   }
   for (const [who, kpi, stage] of [[c.capacityOwner.A, c.capacityOwner.kpi, c.capacityOwner.liaisonStage]] as const) {
     if (f.rnrA(stage) !== who) err('pipeline-rnr-a', `capacity_owner: liaison-map rnr ${stage} A ≠ ${who}`);

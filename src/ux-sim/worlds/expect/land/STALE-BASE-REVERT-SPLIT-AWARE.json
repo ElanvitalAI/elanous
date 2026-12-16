@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STALE-BASE-REVERT-SPLIT-AWARE": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Preserve main key paths and values across shards, refuse omissions and stale values with blame."
+    }
+  }
+}

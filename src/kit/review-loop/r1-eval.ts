@@ -223,6 +223,11 @@ export function gateLaterRound(r1: R1Eval, mustFix: readonly string[], same: Sam
 
 // ── saved rows → r1 · open cores ─────────────────────────────────────────────────────────────────────────────────
 
+export function isLateFindingConfirmation(row: Record<string, unknown>): boolean {
+  return row.verdict === 'warn' && row.modelVerdict === 'fail' && isObj(row.r1Gate)
+    && Array.isArray(row.r1Gate.late) && row.r1Gate.late.some(f => isObj(f) && typeof f.text === 'string' && f.text.trim());
+}
+
 export interface SavedRow { readonly file: string; readonly head: string; readonly at: string; readonly row: Record<string, unknown> }
 
 /** The PR's saved review rows (review-results · one per head, the latest result of a head wins) oldest first. */

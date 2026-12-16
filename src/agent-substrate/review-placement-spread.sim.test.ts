@@ -8,7 +8,7 @@ import { decideReviewPlacement, placedReviewsByHost, type PlacementHost } from '
 const base = { localHost: 'mshq', localCap: 0, env: {}, hostsTriedMax: 3 };
 // 01:0x HQ resource facts (POOL-CAPS review_cap · load1 · ncpu)
 const hosts = (inflight: Record<string, number>): PlacementHost[] => [
-  { host: 'msb1', cap: 16, load1: 19.2, ncpu: 32, inflight: inflight.msb1 ?? 0 }, // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
+  { host: 'msb1', cap: 16, load1: 19.2, ncpu: 32, inflight: inflight['msb1'] ?? 0 }, // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
   { host: 'minim5', cap: 8, load1: 9.0, ncpu: 18, inflight: inflight.minim5 ?? 0 }, // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
   { host: 'mbp', cap: 9, load1: 21.8, ncpu: 18, inflight: inflight.mbp ?? 0 }, // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
   { host: 'spot-aws-12062350-t7ah', cap: null, load1: 1.45, ncpu: 8 },
@@ -44,6 +44,6 @@ describe('placedReviewsByHost — this HQ\'s own ssh review bodies', () => {
       'ssh -T msb1 uptime',
       '/bin/bash -c ssh minim5 ELANOUS_REVIEW_PLACED=1 self review 1',
     ].join('\n');
-    expect(Object.fromEntries(placedReviewsByHost(ps))).toEqual({ minim5: 2, msb1: 1 }); // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
+    expect(Object.fromEntries(placedReviewsByHost(ps))).toEqual({ minim5: 2, ['msb1']: 1 }); // 출처: #43218 12-07 01:0x HQ resource facts scene (POOL-CAPS review_cap · load1 · ncpu)
   });
 });

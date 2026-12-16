@@ -18,7 +18,7 @@ test('video validates workspace and duration before using the second file and tr
     symlinkSync(root, join(cwd, 'escape'), 'junction');
     const seatsPaths = ['first', 'second'].map(name => join(root, name));
     for (const [i, path] of seatsPaths.entries()) writeFileSync(path, JSON.stringify({ seats: [
-      { jobs: [videoJob], until: i ? '2099-01-01' : '2000-01-01', relay: 'https://relay.test', token: 'fixture' },
+      { grant: 'grant_0123456789ab', jobs: [videoJob], until: i ? '2099-01-01' : '2000-01-01', relay: 'https://relay.test', token: 'fixture' },
     ] }));
     const requests: unknown[] = [];
     const ctx: StudioContext = { cwd, locale: 'ko', runner: { run: async () => ({ refused: 'no-credit' }) },

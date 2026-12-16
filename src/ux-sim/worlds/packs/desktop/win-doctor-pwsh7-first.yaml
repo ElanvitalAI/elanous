@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DOCTOR-PWSH7-FIRST
+    module: src/ux-sim/sim-world/desktop/win-doctor-pwsh7-first.ts

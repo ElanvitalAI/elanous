@@ -12,6 +12,7 @@ async function observe() {
   try {
     const packageRoot = join(prefix, 'versions', 'old', 'node_modules', 'elanous');
     mkdirSync(packageRoot, { recursive: true });
+    // ps1-encoding: not-ps1 install metadata JSON fixture
     writeFileSync(join(prefix, 'install.json'), '{"version":"0.4.17"}');
     const script = readFileSync(new URL('../../../../scripts/install.ps1', import.meta.url), 'utf8');
     let calls = 0;

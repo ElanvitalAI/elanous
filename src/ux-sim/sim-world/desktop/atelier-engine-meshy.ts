@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pack from '../../../../graphs/policies/booth-studio-gen3d.yaml';
-import strings from '../../../../graphs/policies/booth-studio-strings.yaml';
+import { boothStrings as strings } from '../../../../apps/desktop/src/booth-studio/booth-strings.js';
 import { engineAvailability } from '../../../kit/atelier-gen3d/registry.js';
 import gpuPolicy from '../../../../graphs/policies/runpod-mcp-gpu.yaml';
 import { generateWithEngine } from '../../../../apps/desktop/src/booth-studio/gen3d-main.js';
@@ -48,7 +48,7 @@ async function exercise(mode: Mode, root: string, seed: number, check: Check) {
         submitted++;
         const body = await req.json();
         check('granted job', body.job, job);
-        check('one photo', body.input[mode === 'runpod' ? 'image_b64' : 'image'], photo.toString('base64'));
+        check('one photo', body.input.image_b64, photo.toString('base64'));
         if (mode === 'seat-cap-reached' || mode === 'run-failed') {
           return Response.json({ error: { code: mode, message: key } }, { status: mode === 'seat-cap-reached' ? 402 : 502 });
         }

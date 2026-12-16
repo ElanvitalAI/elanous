@@ -44,6 +44,7 @@ import { stageLedgerPath } from '../../kit/stage-ledger/index.js';
 import { REVIEW_PLACEMENT_FAILED } from '../../agent-substrate/review-placement.js';
 import { LAND_TRAIN_GRAPH, LAND_TRAIN_SITUATIONS, type ReviewResult, type ShardResult, type TrainPorts, type TrainPredictor, type TrainAutopsyCard, type TrainClassifyMemory } from './body.js';
 import { landTrainQueuePath } from './queue.js';
+import { withTrainMergeLock } from './upgrade-handoff.js';
 import { stackHeadInMain, type StackDeps } from './stacks.js';
 
 import { liveGreenDir } from '../../commitment/pregate-receipt-dir.js';
@@ -280,7 +281,7 @@ function boardingBlock(d: LandDeps, pr: PrInfo, diverted: ReadonlyMap<string, nu
 }
 
 /** Both readers validate the current receipt and review lane. Only the Git-derived own diff can be reused. */
-function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, selection = selectTrainReceipt(d, pr.number, pr.head, paths), boarded?: TrainBoardingEnvelope): TrainBoardingEnvelope {
+function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, selection = selectTrainReceipt(d, pr.number, pr.head, paths), boarded?: TrainBoardingEnvelope): TrainBoardingEnvelope & { askReview?: true } {
   const { repo } = paths;
   const { receipt } = selection;
   const green = receipt && !('red' in receipt && receipt.red) ? receipt.dir : null;
@@ -307,6 +308,7 @@ function boardingEnvelope(d: LandDeps, paths: LivePaths, pr: PrInfo, selection =
   const measured = { fingerprint, receipt: green, ownDiff: { mergeBase, changedLines } };
   if (!review) return { ...measured, lane: 'held', why: 'Receipt review information could not be verified' };
   if (review.admit) return { ...measured, lane: 'board', reviewCleared: review.via === 'clear' || review.via === 'carried' };
+  if (review.boardingHold) return { ...measured, lane: 'held', why: review.boardingHold, askReview: true };
   if (review.cls === 'review-required') return { ...measured, lane: 'review', reviewCleared: false, reviewWhy: review.why };
   // LAND-REVIEW-FAIL-BLOCKS-AT-MERGE: a review FAIL is named as such — the land verify parks the car with its own reason.
   return { ...measured, lane: 'held', why: review.why, ...(review.cls === 'review-fail' ? { reviewFail: true as const } : {}) };
@@ -359,7 +361,7 @@ function releaseOrphanLandingClaim(stateRoot: string, prs: readonly number[], no
 
 export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths(), d = defaultLandDeps(), _refresh?: (prs: readonly number[]) => unknown,
   stateDirect: (pr: number) => string | null = (pr) => readPrStateDirect(paths.repo, pr),
-  effects?: { ledger(event: Record<string, unknown>): void; rehome?: ReceiptRehome | null }): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
+  effects?: { ledger(event: Record<string, unknown>): void; rehome?: ReceiptRehome | null; reviewAskAhead?: ReturnType<typeof liveReviewAskAhead> }): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
   void _refresh; // GIT-OCCAM-TRAIN-SERVE: a caller-supplied refresher is not run. The shared snapshot is the only head source.
   const refusals = new Map<number, number>();
   // TRAIN-LANE-DOUBLE-CLAIM: a PR the single-PR land graph is landing right now (its open `landing` row) is that lane's — the train
@@ -416,6 +418,22 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
     if (selection.carry && !('why' in verdict)) effects?.ledger({ event: 'train.receipt-carried', pr: n,
       head: pr.head, from: selection.from, via: selection.carry.kind, why: selection.carry.why });
     if ('why' in verdict) {
+      // Held cars never reach pickTrain's reviewAskAhead loop. Keep its ask on the live resolve path.
+      if (verdict.askReview && effects) {
+        const request = { pr: n, head: pr.head };
+        let dispatch;
+        try {
+          const ask = effects.reviewAskAhead ?? liveReviewAskAhead(parseLandTrainPolicyText(loadLandTrainPolicyFile()), paths);
+          dispatch = await ask(request, new Date());
+        } catch {
+          // Policy and dispatcher errors can contain sensitive details. Park only this head.
+          const why = 'review-request-failed';
+          effects.ledger({ event: 'train.review-ask-ahead', ...request, state: 'failed', why });
+          skipped.push({ pr: n, why, hold: { head: pr.head } });
+          continue;
+        }
+        effects.ledger({ event: 'train.review-ask-ahead', ...request, state: dispatch.state });
+      }
       skipped.push({ pr: n, why: verdict.why,
         ...(verdict.lane === 'repair' || verdict.lane === 'unreadable' ? { transient: true } : {}),
         ...(verdict.lane === 'held' ? { hold: { head: pr.head } } : {}) });
@@ -1047,7 +1065,6 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
   const tscHosts = policy.check.tscHosts;
   let postLandState: ReturnType<typeof liveSecurityReviewState> | undefined;
   const skippedReviews = new Map<number, string>();
-  const hasFlock = spawnSync('flock', ['--version'], { encoding: 'utf8' }).status === 0;
   const landDir = join(paths.stateRoot, 'land-graph');
   const repairResolution = liveRepair(policy.check.timeoutSec * 1000, { stateRoot: paths.stateRoot, cwd: paths.repo });
   const patchFor = (car: Pick<Car, 'pr' | 'head'>, main: string) => {
@@ -1213,28 +1230,36 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       writeFileSync(extra, '{}\n');
       const why = `land-train (12-04 05:57 bundled landing) — combined ${receipt.checks} passed on main ${receipt.main.slice(0, 12)} ⊕ train ${receipt.commit.slice(0, 12)} · GREEN ${car.receipt}`;
       // Single writer: every lane that lands (this graph · other trains · the land graph) takes the same lock around the land command.
-      // (flock missing — macOS without util-linux — = this run is the only writer it can see; it lands unlocked and says so.)
       const skipLine = skippedReviews.get(car.pr);
       const skipWhy = skipLine ? `${skipLine} · land-train` : null;
       if (skipWhy) appendLedger(paths.stateRoot, {
         at: new Date().toISOString(), pr: car.pr, head: car.head, mode: 'live', event: 'post-land-review-intent', why: skipWhy,
       });
       const landArgv = ['zsh', join(paths.tools, 'op-direct-land-v2.sh'), String(car.pr), car.head, skipLine ? `${why} · ${skipLine}` : why, extra];
-      if (!hasFlock) log('LAND_TRAIN flock unavailable — landing without the shared single-writer lock');
       if (beforeLand && !beforeLand()) return { landed: false, held: true, detail: 'DR train admission expired before landing' };
       let guarded = drillAdmission
         ? ['sh', '-c', 'bun "$1" guard >/dev/null || exit 75; shift; exec "$@"', 'train-land',
           fileURLToPath(new URL('./serve-fence.ts', import.meta.url)), ...landArgv]
         : landArgv;
-      if (hasFlock) guarded = ['flock', paths.landLock, ...guarded];
       if (drillAdmission?.drillLockPath) {
         const watchdog = fileURLToPath(new URL('../../../scripts/train/train-serve-watchdog.py', import.meta.url));
         guarded = ['python3', watchdog, 'assigned-child', drillAdmission.drillLockPath.replace(/\.worker\.lock$/, ''), ...guarded];
       }
-      const r = await sh(guarded[0]!, guarded.slice(1),
-        { env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
-          ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) },
-        timeoutMs: policy.check.timeoutSec * 1000, signal });
+      let locked: Awaited<ReturnType<typeof withTrainMergeLock<{ rc: number; out: string }>>>;
+      try {
+        locked = await withTrainMergeLock(paths.landLock, () => {
+          if (beforeLand && !beforeLand()) throw new Error('DR train admission expired while waiting for merge lock');
+          return sh(guarded[0]!, guarded.slice(1),
+          { env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
+            ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) },
+          timeoutMs: policy.check.timeoutSec * 1000, signal });
+        },
+          { retryMs: policy.intake.idleSec * 1000, timeoutMs: policy.check.timeoutSec * 1000, signal });
+      } catch (error) {
+        return { landed: false, held: true, detail: `merge lock: ${String(error)}` };
+      }
+      if (!locked.ok) return { landed: false, held: true, detail: `merge lock: ${locked.reason}` };
+      const r = locked.value;
       const last = r.out.split('\n').filter((l) => /STOP|REFUSE|OK batch-preflight/.test(l)).slice(-1)[0] ?? r.out.split('\n').filter(Boolean).slice(-1)[0] ?? '';
       // The merge API failing (GitHub transport · rate limit) or our timeout is not a verdict on the car → HOLD and requeue.
       if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), refLock: isOriginMainRefLock(r.out), detail: `rc=${r.rc} ${last}` };
@@ -1438,7 +1463,7 @@ export function loadLandTrainPolicyFile(path = process.env.ELANOUS_LAND_TRAIN_PO
 function liveReviewDispatcher(policy: LandTrainPolicy, paths: LivePaths) {
   return async () => {
     const { liveReviewIo } = await import('../../kit/stage-ledger/review-live.js');
-    return (car: Car, now: Date) => dispatchTrainReview(liveReviewIo(paths.stateRoot), car.pr, car.head, now,
+    return (car: Pick<Car, 'pr' | 'head'>, now: Date) => dispatchTrainReview(liveReviewIo(paths.stateRoot), car.pr, car.head, now,
       // HOST-PATH-LITERALS-TO-CFG: the ledger stores the checkout as a token (`${hq.root}/latest`), never this host's literal.
       { refreshAfterMs: policy.intake.holdBackoffSec * 1000, trainRepo: portableHostPathLive(paths.repo) });
   };
@@ -1447,7 +1472,7 @@ function liveReviewDispatcher(policy: LandTrainPolicy, paths: LivePaths) {
 /** Queue intake sends asks through the same door as the train's review node. */
 export function liveReviewAskAhead(policy: LandTrainPolicy, paths: LivePaths) {
   const dispatcher = liveReviewDispatcher(policy, paths);
-  return async (car: Car, now: Date) => (await dispatcher())(car, now);
+  return async (car: Pick<Car, 'pr' | 'head'>, now: Date) => (await dispatcher())(car, now);
 }
 
 /** TRAIN-REVIEW-READBACK-EARLY: the live «review settled on this head» port for serveQueue — the ONE review ledger, re-projected only

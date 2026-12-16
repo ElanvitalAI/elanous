@@ -11,7 +11,7 @@ import type { BoardCell } from '../../steward/space/work-next.js';
 import { loadPullPolicy, parsePullPolicy } from './index.js';
 import { cellAreaOf, cellStimulus, evaluateStimulus, handThreshold } from './stimulus.js';
 import { fileLearningStore, inMemoryLearningStore, seedLearningFromFacts } from './stimulus-learning.js';
-import { detectSupplyHoles, syncSupplyHoleIncidents } from './stimulus-incident.js';
+import { detectSupplyHoles, syncSupplyHoleIncidents, syncSupplyHoleIncidentsWithResolveGuard } from './stimulus-incident.js';
 
 const NOW = Date.parse('2026-11-30T14:00:00.000Z');
 const ONE_MINUTE = 60_000;
@@ -256,5 +256,23 @@ describe('stimulus scoring, skill reinforcement, and supply-hole incidents', () 
   test('edge path: empty board produces zero supply holes', () => {
     const stim = loadPullPolicy().stimulus!;
     expect(detectSupplyHoles([], { nowMs: NOW, policy: stim })).toEqual([]);
+  });
+});
+
+describe('WORK-STIMULUS-FLOOD-CAP — the supply-hole flood roll-up counts repeats in place', () => {
+  test('hole 13 repeating 2,000× keeps flood:<detector> one open case · count 2000 · a handful of ledger rows', () => {
+    const stim = loadPullPolicy().stimulus!;
+    const { policy } = loadIncidentPolicy();
+    const io = { stateRoot: tempDir('stimulus-flood-cap-'), policy: policy! };
+    const cap = policy!.flood.openPerDetectorMax;
+    const hole = (i: number) => ({ key: `supply-hole:CELL-${i}`, cellId: `CELL-${i}`, area: 'GENERAL', owner: stim.supplyHole.ownerFallback, stimulus: 9, ageMin: 90, detail: `hole ${i}` });
+    const filled = syncSupplyHoleIncidents(io, Array.from({ length: cap }, (_, i) => hole(i)), new Date(NOW), stim);
+    expect(filled.opened.length).toBe(cap);
+    const last = hole(cap);
+    for (let i = 0; i < 2_000; i++) syncSupplyHoleIncidentsWithResolveGuard(io, [last], new Date(NOW + (i + 1) * 1_000), stim, false);
+    const flood = readIncidents(io).filter((c) => c.key === `flood:${stim.supplyHole.detector}` && c.state !== 'resolved');
+    expect(flood.length).toBe(1);
+    expect(flood[0]!.meta.count).toBe(2_000);
+    expect(flood[0]!.history.length).toBeLessThanOrEqual(8);
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-PYTHON": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-PYTHON-NATIVE",
+      "reason": "Native Windows repairs the pinned venv without WSL, elevation or PATH changes and keeps an offline retry actionable."
+    }
+  }
+}

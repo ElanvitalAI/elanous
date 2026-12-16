@@ -22,7 +22,7 @@ export const REPLY_OWNER_REF = 'reply-owner:';
 /** Ref on an owner digest line: the address whose held mail it folds. */
 export const READER_DIGEST_REF = 'reader-digest:';
 
-export type ReaderSource = 'policy' | 'liaison' | 'dormant';
+export type ReaderSource = 'policy' | 'liaison' | 'dormant' | 'deputy';
 export interface ReaderRow {
   readonly address: string;
   readonly owner: string;
@@ -74,7 +74,7 @@ export interface ReaderSources {
   /** graphs/policies/mail-readers.yaml (parsed). */
   readonly policy: unknown;
   /** liaison-map actors: address → { answerable, up, kind }. */
-  readonly actors: ReadonlyMap<string, { readonly answerable: boolean | 'budget'; readonly up: string | null; readonly kind: string }>;
+  readonly actors: ReadonlyMap<string, { readonly answerable: boolean | 'budget'; readonly up: string | null; readonly kind: string; readonly deputy?: string | null }>;
   /** hand-routes.yaml dormant.routes. */
   readonly dormantRoutes: Readonly<Record<string, string>>;
 }
@@ -98,6 +98,17 @@ export function readerRegistryFrom(s: ReaderSources): ReaderRegistry {
     const address = up(from); const owner = up(to);
     if (rows.has(address) || !ADDRESS.test(address) || !ADDRESS.test(owner) || owner === address) continue;
     rows.set(address, { address, owner, why: `hand-routes dormant.routes ${address} → ${owner}`, source: 'dormant', probe: true });
+  }
+  // TC-ORG-REPARENT (대표 12-17 «TC 몸 무응답이면 COS 로 상향 흘림» · TC-SUPER-ELAN §4.9 R1): an address listed in `deputy_when_silent`
+  // is read by its own body while that body lives (probe: true — the store's probe asks the loop body's last tick) · silent →
+  // its liaison-map `deputy` owns the mail (forward / hold ⊕ digest). Who = liaison-map deputy (one source) · which = this list.
+  const silentList = Array.isArray(p.deputy_when_silent) ? p.deputy_when_silent.map(up).filter(Boolean) : [];
+  for (const address of silentList) {
+    const deputy = up(s.actors.get(address)?.deputy ?? '');
+    if (!s.actors.has(address)) { if (s.actors.size > 0) problems.push(`deputy_when_silent.${address}: not a liaison-map actor`); continue; }
+    if (!deputy || deputy === address || !ADDRESS.test(deputy)) { problems.push(`deputy_when_silent.${address}: liaison-map declares no deputy (another address)`); continue; }
+    if (rows.has(address)) continue;
+    rows.set(address, { address, owner: deputy, why: `liaison-map deputy ${deputy} — ${address} 몸이 응답 없을 때만(살아 있으면 직접 배달 · deputy_when_silent)`, source: 'deputy', probe: true });
   }
   const readers = new Set<string>();
   const machineActors = new Set<string>();
@@ -200,8 +211,8 @@ export function readReaderRegistry(policyFile: string = MAIL_READERS_FILE): Read
   let policy: unknown = null;
   try { policy = parseYaml(readFileSync(policyFile, 'utf8')); } catch { policy = null; }
   const map = liaison.loadLiaisonMap();
-  const actors = new Map<string, { answerable: boolean | 'budget'; up: string | null; kind: string }>();
-  for (const [k, a] of map?.actors ?? []) actors.set(k, { answerable: a.answerable, up: a.up, kind: a.kind });
+  const actors = new Map<string, { answerable: boolean | 'budget'; up: string | null; kind: string; deputy: string | null }>();
+  for (const [k, a] of map?.actors ?? []) actors.set(k, { answerable: a.answerable, up: a.up, kind: a.kind, deputy: a.deputy ?? null });
   let dormantRoutes: Readonly<Record<string, string>> = {};
   try { dormantRoutes = routes.readHandRoutes().dormant.routes; } catch { dormantRoutes = {}; }
   const reg = readerRegistryFrom({ policy, actors, dormantRoutes });

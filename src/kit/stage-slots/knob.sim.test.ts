@@ -181,3 +181,8 @@ describe('KNOB-FREEZE-HOST-LOSS parent decision door', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+test('foreign finisher applied row is not swept by stage slots', () => {
+  const foreign: KnobRow = { kind: 'knob', id: 'foreign', elan: 'GUARDIAN', knob: 'land.finisher.concurrency', from: 3, to: 6, clamp: [1, 6], reason: 'test', status: 'applied', at: T0.toISOString(), verify_at: at(1).toISOString(), revert_if: 'finisher_batch_done_per_h <= 6' };
+  expect(gate(snap(1, 1, 6), [foreign], 60).rows).toEqual([]);
+});

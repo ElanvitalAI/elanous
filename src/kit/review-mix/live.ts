@@ -3,9 +3,10 @@ import { LLM_USAGE_REFRESH_MS } from '../../statusline/sources/llm-usage.js';
 import { accountHome, loadClaudeHandsPolicy, type ClaudeHandsPolicy } from '../claude-hands/index.js';
 import { liveClaudeAccounts, type ClaudeSignalDeps } from './claude-fuel.js';
 import { liveGeminiBlocked } from './gemini-availability.js';
-import { decideReviewer, loadReviewMixPolicy, REVIEWERS, pickClaudeAccount, reviewFailureStreaks, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer, type StickyReview } from './index.js';
+import { adaptiveReviewPolicy, decideReviewer, loadReviewMixPolicy, REVIEWERS, pickClaudeAccount, reviewFailureStreaks, type CodexLevel, type ReviewDecision, type ReviewMixPolicy, type ReviewSignals, type Reviewer, type StickyReview } from './index.js';
 
 import type { StageRow } from '../stage-ledger/index.js';
+import type { AdaptiveMix, PaceFact } from './supply.js';
 
 export { claudeFuelPath, claudeProbePath, homeLoggedIn, liveClaudeAccounts, probeClaudeFuel } from './claude-fuel.js';
 export { agyInstalled, geminiBlockPath, liveGeminiBlocked, recordReviewerFailure } from './gemini-availability.js';
@@ -22,6 +23,30 @@ export interface LiveSignalDeps extends ClaudeSignalDeps {
   readonly geminiBlocked?: () => string | null;
   /** LAND-CAPACITY-AUTOSCALE ⑤: reviewers out on a failure streak · default = the review stage ledger's results. */
   readonly failing?: () => Partial<Record<Reviewer, string>>;
+  /** REVIEW-SUPPLY-ADAPTIVE: the usage pace rows (kit/resource-facts/llm-mix livePacing) · null = no snapshot (fail-closed). */
+  readonly paceRows?: () => readonly PaceFact[] | null;
+}
+
+/** REVIEW-SUPPLY-ADAPTIVE 세 얼굴 — the split's decision basis as one ledger row whenever it changes (per reviewer: percent · pace ·
+ *  account · per-account headroom ÷ hours · why) — `<stateRoot>/review-mix/supply.jsonl` (aliases only, never an e-mail). */
+export const reviewSupplyLedgerPath = (stateRoot: string): string => `${stateRoot}/review-mix/supply.jsonl`;
+let lastSupplyLine: { root: string; line: string } | null = null;
+function recordSupplySplit(stateRoot: string, supply: AdaptiveMix, now: number): void {
+  if (lastSupplyLine?.root === stateRoot && lastSupplyLine.line === supply.line) return;
+  try {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = reviewSupplyLedgerPath(stateRoot);
+    fs.mkdirSync(`${stateRoot}/review-mix`, { recursive: true });
+    fs.appendFileSync(path, `${JSON.stringify({ at: new Date(now).toISOString(), kind: 'review-supply-split', line: supply.line, mix: supply.mix,
+      rows: supply.rows.map((r) => ({ reviewer: r.member, percent: r.percent, pace: r.pace, account: r.account, why: r.why,
+        accounts: r.accounts.map((a) => ({ account: a.account, headroom: a.headroom, hours: a.hours, why: a.why })) })) })}\n`);
+    lastSupplyLine = { root: stateRoot, line: supply.line };
+  } catch { /* observation only — the decision stands */ }
+}
+
+/** The live usage pace rows (the same rows `eln usage` paces) · unreadable = null. */
+export function livePaceFacts(now = Date.now()): readonly PaceFact[] | null {
+  try { return (require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js')).livePacing(now)?.rows ?? null; } catch { return null; }
 }
 
 /** LAND-CAPACITY-AUTOSCALE ⑤: the review stage ledger's result rows (`stage-ledger/review.jsonl` · REVIEW-STAGE-ONE-LEDGER) → the
@@ -352,13 +377,14 @@ export function grokPlacementBlock(policy: Pick<ReviewMixPolicy, 'grokCapPercent
  *  the same process for SIGNALS_TTL_MS (the resource-facts cache window — the same «facts are this fresh» bound) · injected deps
  *  (sims · tests) never read the memo. */
 export const SIGNALS_TTL_MS = 30_000; // 출처: #43181 the resource-facts FACTS_TTL_MS window (kit/resource-facts/facts.ts)
-type Signals = { readonly policy: ReviewMixPolicy; readonly hands: ClaudeHandsPolicy; readonly signals: ReviewSignals };
+type Signals = { readonly policy: ReviewMixPolicy; readonly hands: ClaudeHandsPolicy; readonly signals: ReviewSignals; readonly supply: AdaptiveMix | null };
 let signalsMemo: { key: string; at: number; v: Signals } | null = null;
-export function resetReviewSignalsMemo(): void { signalsMemo = null; }
+export function resetReviewSignalsMemo(): void { signalsMemo = null; lastSupplyLine = null; }
 
 function liveSignals(deps: LiveSignalDeps, now: number): Signals {
   const injected = deps.now !== undefined || deps.policy !== undefined || deps.hands !== undefined || deps.probe !== undefined || deps.loggedIn !== undefined
-    || deps.codexLevel !== undefined || deps.grokUsable !== undefined || deps.grokQuota !== undefined || deps.geminiBlocked !== undefined || deps.failing !== undefined;
+    || deps.codexLevel !== undefined || deps.grokUsable !== undefined || deps.grokQuota !== undefined || deps.geminiBlocked !== undefined || deps.failing !== undefined
+    || deps.paceRows !== undefined;
   const key = deps.stateRoot;
   const wall = Date.now();
   if (!injected && signalsMemo && signalsMemo.key === key && wall >= signalsMemo.at && wall - signalsMemo.at < SIGNALS_TTL_MS) return signalsMemo.v;
@@ -366,16 +392,31 @@ function liveSignals(deps: LiveSignalDeps, now: number): Signals {
   const hands = deps.hands ?? loadClaudeHandsPolicy();
   const accounts = liveClaudeAccounts(deps, policy, hands, now);
   const claude = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: hands.fuel.sampleMaxAgeMin, now });
-  const v: Signals = { policy, hands, signals: { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? (() => liveGrokUsable(policy.grokCapPercent, deps.grokQuota ?? liveGrokQuotaIo(), now)))(),
+  const signals: ReviewSignals = { codexLevel: (deps.codexLevel ?? liveCodexLevel)(), claude, grokUsable: (deps.grokUsable ?? (() => liveGrokUsable(policy.grokCapPercent, deps.grokQuota ?? liveGrokQuotaIo(), now)))(),
     geminiBlocked: (deps.geminiBlocked ?? (() => liveGeminiBlocked(deps.stateRoot, now)))(),
-    failing: (deps.failing ?? (() => liveReviewFailureBlocks(deps.stateRoot, policy, now)))() } };
+    failing: (deps.failing ?? (() => liveReviewFailureBlocks(deps.stateRoot, policy, now)))() };
+  // REVIEW-SUPPLY-ADAPTIVE: the split of this reading — the same function the Guardian allocation snapshot uses.
+  const adapted = adaptiveReviewPolicy({ policy, signals, claudeAccounts: accounts, stopAt: hands.fuel.stopAt,
+    paceRows: policy.adaptive ? (deps.paceRows ?? (() => livePaceFacts(now)))() : null, now });
+  const v: Signals = { policy: adapted.policy, hands, signals, supply: adapted.supply };
+  if (!injected && adapted.supply) recordSupplySplit(deps.stateRoot, adapted.supply, now);
   if (!injected) signalsMemo = { key, at: Date.now(), v }; // the window starts when the reading is done (a slow probe never expires it at once)
   return v;
+}
+
+/** REVIEW-SUPPLY-ADAPTIVE: `policy` with this reading's adaptive split (the same liveSignals the decision uses) — for callers that decide
+ *  the primary themselves (review placement). No `adaptive` in the policy = the policy as is. */
+export function liveAdaptivePolicy(policy: ReviewMixPolicy, stateRoot: string, now = Date.now()): ReviewMixPolicy {
+  if (!policy.adaptive) return policy;
+  const v = liveSignals({ stateRoot, policy, now }, now);
+  if (v.supply) recordSupplySplit(stateRoot, v.supply, now); // an injected policy skips the memo — the basis row is still written
+  return v.policy;
 }
 
 /** The ONE live review decision every caller uses. */
 export function liveReviewDecision(pr: number, deps: LiveSignalDeps & { readonly authorFamilies?: readonly string[] }): ReviewDecision {
   const now = deps.now ?? Date.now();
-  const { policy, hands, signals } = liveSignals(deps, now);
-  return decideReviewer({ pr, policy, defaultHome: accountHome('default', hands), ...(deps.authorFamilies !== undefined ? { authorFamilies: deps.authorFamilies } : {}), signals, stickyReview: liveStickyReview(deps.stateRoot, pr, policy, now) });
+  const { policy, hands, signals, supply } = liveSignals(deps, now);
+  const d = decideReviewer({ pr, policy, defaultHome: accountHome('default', hands), ...(deps.authorFamilies !== undefined ? { authorFamilies: deps.authorFamilies } : {}), signals, stickyReview: liveStickyReview(deps.stateRoot, pr, policy, now) });
+  return supply ? { ...d, supply: supply.rows, line: `${d.line} · supply ${supply.line}` } : d;
 }

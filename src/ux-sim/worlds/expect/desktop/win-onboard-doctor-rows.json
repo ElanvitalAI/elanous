@@ -4,7 +4,7 @@
     "desktop/WIN-ONBOARD-DOCTOR-ROWS": {
       "expect": "green",
       "greenSince": "2026-12-10 WIN-ONBOARD-DOCTOR-NATIVE-WSL",
-      "reason": "eln doctor --onboarding on a clean synthetic Windows gives env rows and one row per tool, each with a fix or a person step; WSL without a distribution is a distribution install, not «WSL missing»."
+      "reason": "eln doctor --onboarding on a clean synthetic Windows gives env rows and one row per tool, each with a fix or a person step; WSL is informational by default and --wsl offers Ubuntu when no distribution exists."
     },
     "desktop/WIN-ONBOARD-DOCTOR-ROWS-2": {
       "expect": "green",

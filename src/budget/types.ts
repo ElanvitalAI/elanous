@@ -184,6 +184,8 @@ export interface AccountUsageRow {
   /** KEYS-PROACTIVE-REFRESH (대표 11-28): the login's OWN expiry — the access JWT `exp` and `last_refresh` of the CODEX_HOME this row
    *  read (times only). Distinct from `resetCredits` (the expiry of the account's rate-limit reset credits). codex rows only. */
   readonly token?: { readonly home: string; readonly accessExpiresAt: string | null; readonly lastRefresh: string | null };
+  /** OPS-AUTH-TEST-ISOLATION: present only when a Codex account's codexHome is poisoned (/tmp) or missing on disk. */
+  readonly codexHomeHealth?: { readonly status: 'red'; readonly reason: 'temp-path' | 'missing-path'; readonly home: string };
   /** GUARDIAN-STATE-STALE-CREDITS (대표 12-02): every CODEX_HOME of this account (same account tag) with a quota signal on disk —
    *  its used % and AGE · `stale` (older than the signal window) / `reset-passed` (its window already reset) = unknown, never
    *  «full». codex rows on a live read only (absent = byte-identical to before). */

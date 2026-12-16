@@ -14,6 +14,16 @@ import type { ToolRuntimeContext } from '../../tool-runtime/types.js';
 export const APP_BUILD_PLUGIN_ID = 'elanous-app-build';
 export const APP_BUILD_TOOL_NAME = 'app_build';
 
+/** The member binding is asked for at publish time only (APP-BUILD-START-WITHOUT-MEMBER-BINDING, OP 11-17):
+ *  the start, plan, choice card and local build run without it. One text for the publish gate and the route gate. */
+export const APP_BUILD_MEMBER_CONNECTION_ERROR = 'needs_connection: verified member connection required before app_build (eln member connect)';
+export const APP_BUILD_PUBLISH_NEEDS_CONNECTION = {
+  status: 'needs_connection' as const,
+  code: 'VERIFIED_OWNER_REQUIRED' as const,
+  error: APP_BUILD_MEMBER_CONNECTION_ERROR,
+  message: '회원 연결 필요: 공개 게시는 회원 연결(eln member connect) 뒤에만 됩니다. 계획·확인 카드·로컬 빌드는 연결 없이 끝났습니다.',
+};
+
 // 출처: #37905 — same member app-slot shape the child runtime trusts for the ordinary app-build entry.
 const MEMBER_APP_SLOT = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/;
 const DEFAULT_ENTRY = 'backend/entry.ts';
@@ -93,7 +103,7 @@ function validRuntime(value: unknown): boolean {
 export function autofillAppBuildArgs(args: Record<string, unknown>, context?: Pick<ToolRuntimeContext, 'verifiedOwner'>): AppBuildAutofillResult {
   const owner = context?.verifiedOwner;
   if (!owner?.id) return { status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED',
-    error: 'needs_connection: verified member connection required before app_build (eln member connect)' };
+    error: APP_BUILD_MEMBER_CONNECTION_ERROR };
   if (typeof owner.appSlug !== 'string' || !MEMBER_APP_SLOT.test(owner.appSlug)) return { status: 'needs_connection',
     code: 'MEMBER_APP_SLOT_REQUIRED',
     error: 'APP_BUILD_TRUSTED_ENTRY_REQUIRED: needs_connection — verified member app slot is missing or unsafe' };

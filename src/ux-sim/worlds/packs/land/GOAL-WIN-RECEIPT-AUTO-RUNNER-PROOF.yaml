@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-WIN-RECEIPT-AUTO-RUNNER-PROOF
+    module: src/ux-sim/sim-world/land/win-receipt-auto-runner.ts

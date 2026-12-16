@@ -1,4 +1,6 @@
 /// <reference path="./powershell-text.d.ts" />
+import { spawnWindowsPowerShell } from '../../../src/platform/win-powershell-child.cjs';
+import { writePs1File } from '../../../src/platform/win-ps1-write.js';
 import { wslInstallKitMode } from '../../../src/desktop/wsl-first-run.js';
 // DESKTOP-ZERO-SETUP-DAEMON (Windows · 대표 12-03 22:40 «윈도우즈 데스크톱 쪽도 마찬가지 · 제로 셋업 doctor»):
 // the Windows side of first-run-setup.ts. Today's page asked for an admin terminal, a pasted line and «Check again» after the
@@ -13,11 +15,13 @@ import { execFile, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import daemonProbePolicyPack from '../../../graphs/policies/desktop-daemon-probe.yaml';
 import kitScript from '../../../scripts/windows-setup.ps1' with { type: 'text' };
 import {
-  connectDaemon, decodeWslOutput, defaultWslExec, parseWslDistros, pickWslDistro, type DaemonConnection, type WslExec,
+  connectDaemon, decodeWslOutput, defaultWslExec, parseWslList, pickWslDistro, type DaemonConnection, type WslExec,
 } from './daemon-probe.js';
 import type { Detected, FirstRunPolicy, HealthAnswer, KitCliPackage, KitResult, KitRun, RunResult, SignInProcess } from './first-run-setup.js';
+import { runAdminTask, setupTaskName, type SchedulerProcess } from './win-schtask-elevate.js';
 import { windowsToWslPath } from './wsl-path.js';
 
 /** Windows environment variable names that may hold an API key (the CLI inside WSL keeps only catalogued ones). */
@@ -109,6 +113,13 @@ export function windowsKitArgs(scriptPath: string, elevate: boolean): string[] {
 
 export const windowsKitCommand = (path: string, elevate: boolean) => ['powershell.exe', windowsKitArgs(path, elevate)] as const;
 
+/** Resolve the elevated launch here so the UAC fallback always uses the original kit command. */
+export async function launchAdminKit(scriptPath: string, scheduler?: SchedulerProcess) {
+  const result = await runAdminTask(setupTaskName, [], scheduler);
+  if (result === 'uac') return { route: 'uac', command: windowsKitCommand(scriptPath, true) } as const;
+  return { route: 'scheduled-task', code: result === 'completed' ? 0 : null } as const;
+}
+
 // DESKTOP-WIN-BUNDLED-CLI (12-11): the kit installed «elanous-ready 0.4.10» (releases/latest) from a 0.4.11-dev app that
 // carries its own CLI package — no `eln ai`, the old subscription list. The app stages its own release beside the kit's log
 // (cli-source.txt: WSL paths), and the kit's step 6 installs that package with `install.sh --source`.
@@ -170,6 +181,8 @@ export interface WindowsHostDeps {
   log?: (line: string) => void;
   env?: NodeJS.ProcessEnv;
   wslExec?: WslExec;
+  wslRegistration?: () => Promise<'empty' | 'nonempty' | 'unknown'>;
+  lxssDirectory?: () => boolean | null;
   /** Is the kit's resume task running right now (after the WSL restart)? */
   resumeRunning?: () => Promise<boolean>;
   /** Start the kit (elevated through UAC, or as the person); resolves when that process ends. */
@@ -186,30 +199,69 @@ export function createWindowsHost(deps: WindowsHostDeps) {
   const logPath = join(kitDir, deps.policy.windowsKit.logFile);
   let distro: string | null = null;
 
-  const findDistro = async (): Promise<string | null> => {
-    if (distro) return distro;
-    const list = await exec(['-l', '-v'], 10_000);
-    if (list.code !== 0) return null;
-    distro = pickWslDistro(parseWslDistros(list.stdout))?.name ?? null;
-    return distro;
+  const probe = daemonProbePolicyPack.desktop_daemon_probe;
+  const lxssDirectory = deps.lxssDirectory ?? (() => {
+    if (!env.SystemRoot) return null;
+    try {
+      const entry = statSync(join(env.SystemRoot, ...probe.lxss_under_system_root));
+      return entry.isDirectory() ? true : null;
+    } catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null; }
+  });
+  // OpenSubKey returns null for a missing key. Access failures must never count as zero registrations.
+  const registration = deps.wslRegistration ?? (() => new Promise<'empty' | 'nonempty' | 'unknown'>(resolve => {
+    const script = `$ErrorActionPreference='Stop'
+      $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($env:ELN_LXSS_KEY)
+      if ($null -eq $key -or $key.SubKeyCount -eq 0) { 'empty' } else { 'nonempty' }`;
+    spawnWindowsPowerShell((file, args, childEnv) => execFile(file, args, {
+      env: childEnv,
+      windowsHide: true, timeout: Math.max(1, probe.nexus_show_timeout_ms),
+    }, (error, stdout) => resolve(!error && stdout.trim() === 'empty' ? 'empty'
+      : !error && stdout.trim() === 'nonempty' ? 'nonempty' : 'unknown')),
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { ...env, ELN_LXSS_KEY: probe.wsl_registry_key.slice('HKEY_CURRENT_USER\\'.length) }, 'powershell.exe');
+  }));
+
+  type DistroLookup = { kind: 'present'; name: string } | { kind: 'absent'; name?: never } | { kind: 'unknown'; name?: never };
+  const findDistro = async (): Promise<DistroLookup> => {
+    if (distro) return { kind: 'present', name: distro };
+    const list = await exec(['-l', '-v'], 10_000).catch(() => undefined);
+    if (!list || list.executionFailed) return { kind: 'unknown' };
+    // createWslExec reserves null for ENOENT and maps timeouts/signals to a nonzero exit.
+    if (list.code === null) return { kind: 'absent' };
+    if (list.code !== 0) {
+      try {
+        if (lxssDirectory() === false && await registration() === 'empty') return { kind: 'absent' };
+      } catch { /* Unreadable feature state cannot prove absence. */ }
+      return { kind: 'unknown' };
+    }
+    const parsed = parseWslList(list.stdout);
+    distro = pickWslDistro(parsed.distros)?.name ?? null;
+    if (distro) return { kind: 'present', name: distro };
+    // A rejected row or ambiguous selection cannot establish that the list was empty.
+    return { kind: parsed.empty ? 'absent' : 'unknown' };
   };
 
   // The task's State enum, not `schtasks` text: schtasks prints the status in the Windows language («실행 중» on a Korean
   // Windows — measured 12-03 on the Azure VM, where the app started a second kit beside the resumed one).
   const taskState = `(Get-ScheduledTask -TaskName '${deps.policy.windowsKit.resumeTask}' -ErrorAction SilentlyContinue).State`;
   const resumeRunning = deps.resumeRunning ?? (() => new Promise<boolean>((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', taskState], { windowsHide: true, timeout: 15_000 }, (error, stdout) => { // 출처: #42315 — Get-ScheduledTask answers in ~1-2 s; 15 s for a loaded PC
+    spawnWindowsPowerShell((file, args, env) => execFile(file, args, { env, windowsHide: true, timeout: 15_000 }, (error, stdout) => { // 출처: #42315 — Get-ScheduledTask answers in ~1-2 s; 15 s for a loaded PC
       resolve(!error && parseTaskRunning(String(stdout)));
-    });
+    }), ['-NoProfile', '-NonInteractive', '-Command', taskState], env, 'powershell.exe');
   }));
 
-  const launchKit = deps.launchKit ?? ((scriptPath: string, elevate: boolean) => new Promise<{ code: number | null; declined: boolean }>((resolve) => {
-    let out = '';
-    const child = spawn(...windowsKitCommand(scriptPath, elevate), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout?.on('data', (d: Buffer) => { out += d.toString('utf8'); });
-    child.once('error', () => resolve({ code: null, declined: false }));
-    child.once('close', (code) => resolve({ code, declined: /UAC-DECLINED/.test(out) || code === 1223 }));
-  }));
+  const launchKit = deps.launchKit ?? (async (scriptPath: string, elevate: boolean) => {
+    const admin = elevate ? await launchAdminKit(scriptPath) : undefined;
+    if (admin?.route === 'scheduled-task') return { code: admin.code, declined: false };
+    const [file, args] = admin?.command ?? windowsKitCommand(scriptPath, false);
+    return new Promise<{ code: number | null; declined: boolean }>((resolve) => {
+      let out = '';
+      const child = spawnWindowsPowerShell((cmd, argv, env) => spawn(cmd, argv, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }), args, env, file);
+      child.stdout?.on('data', (d: Buffer) => { out += d.toString('utf8'); });
+      child.once('error', () => resolve({ code: null, declined: false }));
+      child.once('close', (code) => resolve({ code, declined: /UAC-DECLINED/.test(out) || code === 1223 }));
+    });
+  });
 
   // The app's release, copied beside the kit (a fixed path that survives an app update and the WSL restart); no package →
   // no file, so the kit falls back to the latest public release.
@@ -223,6 +275,7 @@ export function createWindowsHost(deps: WindowsHostDeps) {
     copyFileSync(pkg.installer, staged.installer);
     copyFileSync(pkg.tarball, staged.tarball);
     const text = cliSourceText(staged);
+    // ps1-encoding: not-ps1 CLI source descriptor
     if (text) writeFileSync(sourceFile, text);
   };
 
@@ -246,6 +299,7 @@ export function createWindowsHost(deps: WindowsHostDeps) {
     let reopens = false;
     if (deps.appExe && !/["\r\n]/.test(deps.appExe)) reopens = await reg(reopenRegArgs(deps.appExe));
     try {
+      // ps1-encoding: not-ps1 restart prompt text
       writeFileSync(join(kitDir, RESTART_PROMPT_FILE), `${restartPromptFor(deps.locale ?? Intl.DateTimeFormat().resolvedOptions().locale, reopens)}\n`, 'utf8');
     } catch (error) {
       // No question file: the kit asks in English and promises nothing — undo the reopen rather than leave it unexplained.
@@ -263,7 +317,7 @@ export function createWindowsHost(deps: WindowsHostDeps) {
 
   // The CLI inside WSL (install.json under install.sh's default prefix) — an older one is raised to the app's release.
   const installedVersion = async (d: string | undefined): Promise<string | null> => {
-    const name = d ?? await findDistro();
+    const name = d ?? (await findDistro()).name;
     if (!name) return null;
     const r = await exec(['-d', name, '--exec', 'bash', '-lc', 'cat "${XDG_DATA_HOME:-$HOME/.local/share}/elanous/install.json"'], 10_000);
     return r.code === 0 ? parseInstallJsonVersion(decodeWslOutput(r.stdout)) : null;
@@ -333,7 +387,7 @@ export function createWindowsHost(deps: WindowsHostDeps) {
         }
       } else {
         const scriptPath = join(kitDir, 'windows-setup.ps1');
-        writeFileSync(scriptPath, kitScript);
+        writePs1File(scriptPath, kitScript);
         stageCli(run.cliPackage);
         reopenLeft = false;
         reopens = await stageResume();
@@ -368,14 +422,16 @@ export function createWindowsHost(deps: WindowsHostDeps) {
 
     /** eln inside WSL; Windows env keys are visible to it through WSLENV (for `secret shell-keys`). */
     async runCli(args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void; input?: string }): Promise<RunResult> {
-      const d = await findDistro();
+      const d = (await findDistro()).name;
       if (!d) return { code: null, stdout: '' };
       return runWsl(['-d', d, '--exec', 'bash', '-lc', elnLine(args)], opts, env);
     },
 
-    async runDaemonHost(command: string, args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void }): Promise<RunResult> {
-      const d = await findDistro();
-      if (!d) return { code: null, stdout: '' };
+    async runDaemonHost(command: string, args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void }): Promise<RunResult & { noDistro?: boolean; distroUnknown?: boolean }> {
+      const lookup = await findDistro();
+      if (lookup.kind === 'absent') return { code: null, stdout: '', noDistro: true };
+      if (lookup.kind === 'unknown') return { code: null, stdout: '', distroUnknown: true };
+      const d = lookup.name;
       return runWsl(['-d', d, '--exec', 'bash', '-lc', [command, ...args].map(shQuote).join(' ')], opts, env);
     },
 

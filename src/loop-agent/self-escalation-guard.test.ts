@@ -7,9 +7,9 @@ import { escalationTo } from './live.js';
 import { lintAgentYaml, supervisorSeat } from './v3/agent-yaml.js';
 
 describe('escalationTo (the shared mail port guard)', () => {
-  test('a request / alert to its own sender goes one step up graphs/policies/liaison-map.yaml (TRAIN-MANAGER → COS)', () => {
-    expect(escalationTo('TRAIN-MANAGER', 'TRAIN-MANAGER', 'request')).toBe('COS');
-    expect(escalationTo('train-manager', 'TRAIN-MANAGER', 'alert')).toBe('COS');
+  test('a request / alert to its own sender goes one step up graphs/policies/liaison-map.yaml (TRAIN-MANAGER → TC · TC-ORG-REPARENT 12-17)', () => {
+    expect(escalationTo('TRAIN-MANAGER', 'TRAIN-MANAGER', 'request')).toBe('TC');
+    expect(escalationTo('train-manager', 'TRAIN-MANAGER', 'alert')).toBe('TC');
   });
   test('information to oneself and mail to someone else are left alone', () => {
     expect(escalationTo('TRAIN-MANAGER', 'TRAIN-MANAGER', 'info')).toBe('TRAIN-MANAGER');
@@ -19,8 +19,8 @@ describe('escalationTo (the shared mail port guard)', () => {
 
 describe('supervisorSeat (the L0 every runtime card carries)', () => {
   test('liaison: up → the map\'s up · a seat that is the agent itself → the map\'s up · another seat stays', () => {
-    expect(supervisorSeat({ liaison: 'up' }, 'TC', {}, 'TRAIN-MANAGER')).toBe('COS');
-    expect(supervisorSeat({ seat: 'TRAIN-MANAGER' }, 'TC', {}, 'TRAIN-MANAGER')).toBe('COS');
+    expect(supervisorSeat({ liaison: 'up' }, 'COS', {}, 'TRAIN-MANAGER')).toBe('TC');   // TC-ORG-REPARENT: the map's up = TC
+    expect(supervisorSeat({ seat: 'TRAIN-MANAGER' }, 'COS', {}, 'TRAIN-MANAGER')).toBe('TC');
     expect(supervisorSeat({ seat: 'OP' }, 'TC', {}, 'TRAIN-MANAGER')).toBe('OP');
   });
   test('the real train-manager and release-rocket agent.yaml declare liaison: up and lint clean of supervisor errors', () => {

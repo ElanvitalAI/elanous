@@ -66,9 +66,9 @@ test('shipped roles.yaml: lint clean with every live actor · the CEO table, bot
     const m = modelForIn(p, { use: u }, ph)!;
     expect([...m.order, ...m.fallback].filter(x => /glm|zai|z-ai/iu.test(`${x.alias} ${x.provider} ${x.model}`)).map(x => x.alias)).toEqual([]);
   }
-  expect(modelForIn(p, { use: 'review' }, 'no-subscription')!.mix).toEqual({ 'gemini-acp': 100 });   // CLAUDE-OFF-PAID-CREDITS 12-13: agy alone ⇢ grok
-  expect(modelForIn(p, { use: 'review' }, 'subscription')!.mix).toEqual({ terra: 50, 'gemini-acp': 50 });   // CLAUDE-OFF-PAID-CREDITS 12-13 (CEO 14:0x · claude-acp 0)
-  expect(aliases(p, { use: 'review' }, 'subscription')).toEqual(['terra', 'gemini-acp', '|', 'grok']);
+  expect(modelForIn(p, { use: 'review' }, 'no-subscription')!.mix).toEqual({ 'claude-acp': 34, 'gemini-acp': 33, grok: 33 });   // CLAUDE-OFF-PAID-CREDITS 12-13: agy alone ⇢ grok
+  expect(modelForIn(p, { use: 'review' }, 'subscription')!.mix).toEqual({ terra: 25, 'claude-acp': 25, 'gemini-acp': 25, grok: 25 });   // REVIEW-SUPPLY-ADAPTIVE 12-17 (allowed set ⊕ base) ·   // CLAUDE-OFF-PAID-CREDITS 12-13 (CEO 14:0x · claude-acp 0)
+  expect(aliases(p, { use: 'review' }, 'subscription')).toEqual(['terra', 'claude-acp', 'gemini-acp', 'grok']);
   // author (CEO 12-01 18:3x «저작은 codex 가 있으면 sol 로, 없으면 acp claude opus 로 · acp 채널»)
   expect(aliases(p, { use: 'author' }, 'subscription')).toEqual(['sol', '|', 'acp-claude-opus']);
   expect(aliases(p, { use: 'author' }, 'no-subscription')).toEqual(['acp-claude-opus']);
@@ -123,8 +123,8 @@ test('synthetic phase change: the codex subscription comes back → coordinator 
   const tiers = (ph: SubscriptionPhase) => (composeLlmAccounts(p, ph).hand_models as { tiers: Record<string, string[]> }).tiers;
   expect(tiers('no-subscription')).toEqual({ hard: ['glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen'], easy: ['glm-flash', 'glm', 'grok', 'or-glm-flash', 'or-glm', 'or-luna'] });
   expect(tiers(now.phase)).toEqual({ hard: ['terra', 'luna', 'glm', 'grok', 'or-glm', 'or-luna', 'or-hydrogen'], medium: ['terra', 'luna', 'glm', 'glm-flash', 'grok', 'or-glm', 'or-glm-flash', 'or-luna', 'or-hydrogen'], easy: ['luna', 'glm-flash', 'grok', 'or-glm-flash', 'or-glm', 'or-luna'] });
-  expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'gemini-acp': 100 });
-  expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 50, 'gemini-acp': 50 });   // CLAUDE-OFF-PAID-CREDITS 12-13
+  expect(composeReviewMix(p, 'no-subscription').review_mix).toEqual({ 'claude-acp': 34, 'gemini-acp': 33, grok: 33 });
+  expect(composeReviewMix(p, now.phase).review_mix).toEqual({ terra: 25, 'claude-acp': 25, 'gemini-acp': 25, grok: 25 });   // CLAUDE-OFF-PAID-CREDITS 12-13
   expect(aliases(p, { address: 'UX' }, now.phase)).toEqual(['terra']);
   expect(aliases(p, { address: 'OP' }, now.phase)).toEqual(['sol']);
   // authoring: codex back → the role path pinned to sol (then the ACP chain) · codex out → ACP Claude opus only

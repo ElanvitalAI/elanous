@@ -17,6 +17,18 @@ const seatsAt = (jobs: string[][], until = '2099-01-01T00:00:00.000Z') => {
 const empty = () => seatsAt([]);
 
 describe('PROVIDER-PICK — resolve(capability) → handle or guidance (never a value)', () => {
+
+  test('exclude skips a failed (provider, source) pair so the next call is the fallback', async () => {
+    const keys = memoryKeyStore({ MESHY_API_KEY: 'k' });
+    const subs = { runpod: async () => true };
+    const f = seatsAt([['image-to-3d']]);
+    const first = await resolve('gen3d', { policy, keys, seatsFile: f, subscriptions: subs });
+    expect(first).toMatchObject({ provider: 'meshy', source: 'own-key' });
+    const next = await resolve('gen3d', { policy, keys, seatsFile: f, exclude: [{ provider: 'meshy', source: 'own-key' }] });
+    expect(next).toMatchObject({ provider: 'runpod', source: 'seat' });
+    const none = await resolve('gen3d', { policy, keys, seatsFile: f, exclude: [{ provider: 'meshy', source: 'own-key' }, { provider: 'runpod', source: 'seat' }] });
+    expect('none' in none).toBe(true);
+  });
   test('the shipped policy names the four capabilities and their sources', () => {
     expect(Object.keys(policy.capabilities).sort()).toEqual(['gen3d', 'image', 'llm', 'video']);
     expect(policy.order).toEqual(['own-key', 'seat', 'subscription']);

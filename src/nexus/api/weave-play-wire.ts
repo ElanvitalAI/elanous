@@ -52,7 +52,10 @@ export interface PlayOverride {
   readonly why?: string;
 }
 
+export interface ChaosCard { readonly node: string; readonly monkey: string }
+
 export interface PlayRequest {
+  readonly chaosCards?: readonly ChaosCard[];
   /** A draft text to play (unsaved canvas). Absent = the stored active version of the graph id in the path. */
   readonly yaml?: string;
   readonly universe?: PlayUniverse;
@@ -104,6 +107,10 @@ export interface PlayIntervention {
 }
 
 export interface PlayResult {
+  readonly chaos?: {
+    readonly cards: readonly (ChaosCard & { readonly drill: string; readonly verdict: 'PASS' | 'FAIL' })[];
+    readonly selfHealPct: number;
+  };
   readonly playId: string;
   readonly runId: string;
   readonly graphId: string;

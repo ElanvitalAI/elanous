@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PREGATE-INFRA-ERROR-NOT-RED": {
+      "expect": "green",
+      "reason": "A slot-refused pregate (no TS diagnostic) is an infra outcome: no RED lane dir sealed on the broken host, the desk re-queues it away from that host, and the re-run lands GREEN on a healthy host.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import product from '../../../../graphs/policies/atelier-product.yaml';
 import policy from '../../../../graphs/policies/studio-mcp.yaml';
 import { studioMcpPolicy, type Gen3dQuality, type Gen3dRefusal, type StudioText } from '../connect.js';
 import type { StudioCommand } from '../registry.js';
@@ -57,6 +58,7 @@ export const gen3d: StudioCommand = {
   },
   async run(ctx, args) {
     const refuse = (reason: string, id?: string) => {
+      if (reason === 'provider-credit-out') return { code: reason, message: product.code_entry.refusals[ctx.locale ?? 'en'][reason] };
       const code = Object.hasOwn(config.refusals, reason) ? reason : 'engine-unavailable';
       return {
         code,

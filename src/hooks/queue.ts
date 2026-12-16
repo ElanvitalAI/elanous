@@ -1,6 +1,7 @@
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { ExternalTask } from './providers.js';
 
@@ -53,8 +54,7 @@ export class HookQueue {
       const fd = openSync(temp, 'wx', 0o600);
       try { writeSync(fd, content); fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temp, path);
-      const dir = openSync(dirname(path), 'r');
-      try { fsyncSync(dir); } finally { closeSync(dir); }
+      syncParentDirectory(path);
     } finally { rmSync(temp, { force: true }); }
   }
 

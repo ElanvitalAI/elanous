@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-INFRA-ERROR-NOT-RED": {
+      "expect": "green",
+      "reason": "Unmeasured runs retry elsewhere without sealing RED or spending a measured attempt. Actual failures retain RED receipts.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

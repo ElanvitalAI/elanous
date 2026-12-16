@@ -8,6 +8,7 @@ import {
   accessSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -31,6 +32,13 @@ import {
 export type ClaudeConnectRefusal = 'not-installed' | 'server-key-taken' | 'server-edited' | 'config-error';
 export type ClaudeDesktopFlavor = 'darwin' | 'win32' | 'msix' | 'none';
 export type ClaudeWin32ResolutionStep = 'msix-config-file' | 'standard-config-file' | 'msix-config-dir' | 'standard-config-dir';
+export type ClaudeResolutionStep =
+  | ClaudeWin32ResolutionStep
+  | 'standard-install'
+  | 'msix-install'
+  | 'darwin-install'
+  | 'darwin-config-dir'
+  | 'none';
 
 export interface ClaudeDesktopPolicy {
   config_filename: string;
@@ -44,6 +52,7 @@ export interface ClaudeDesktopPolicy {
   msix_packages_dir: string;
   msix_package_prefix: string;
   msix_config_subpath: string;
+  msix_install_paths: string[];
   install_paths: Record<'darwin' | 'win32', string[]>;
   refusals: Record<ClaudeConnectRefusal, StudioText>;
 }
@@ -52,6 +61,8 @@ export const claudeDesktopPolicy = (studioPolicy as { claude_desktop: ClaudeDesk
 
 export interface ClaudeDesktopFs {
   existsSync(path: string): boolean;
+  statSync(path: string): { isDirectory(): boolean };
+  lstatSync(path: string): { isSymbolicLink(): boolean };
   isDirectory(path: string): boolean;
   readdirSync(path: string): string[];
   readFileSync(path: string, encoding: 'utf8'): string;
@@ -76,6 +87,7 @@ export interface ClaudeDesktopDeps {
 export interface ClaudeDesktopResolution {
   installed: boolean;
   flavor: ClaudeDesktopFlavor;
+  step: ClaudeResolutionStep;
   configDir: string | null;
   configPath: string | null;
   statePath: string | null;
@@ -151,6 +163,8 @@ const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 const DEFAULT_FS: ClaudeDesktopFs = {
   existsSync: (p) => existsSync(p),
+  statSync: (p) => statSync(p),
+  lstatSync: (p) => lstatSync(p),
   isDirectory: (p) => {
     try { return statSync(p).isDirectory(); } catch { return false; }
   },
@@ -167,8 +181,53 @@ function defaultWait(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function missingFsEntry(path: string): never {
+  const err = new Error(`ENOENT: no such file or directory, lstat '${path}'`) as NodeJS.ErrnoException;
+  err.code = 'ENOENT';
+  throw err;
+}
+
 function getFs(deps?: ClaudeDesktopDeps): ClaudeDesktopFs {
-  return deps?.fs ? { ...DEFAULT_FS, ...deps.fs } : DEFAULT_FS;
+  if (!deps?.fs) return DEFAULT_FS;
+  const injected = deps.fs;
+  const statFn = injected.statSync ?? (injected.existsSync ? missingFsEntry : DEFAULT_FS.statSync);
+  const lstatFn = injected.lstatSync ?? (injected.existsSync ? missingFsEntry : DEFAULT_FS.lstatSync);
+  const isDirFn = injected.isDirectory ?? ((p: string) => {
+    try { return statFn(p).isDirectory(); } catch { return false; }
+  });
+  return {
+    ...DEFAULT_FS,
+    ...injected,
+    statSync: statFn,
+    lstatSync: lstatFn,
+    isDirectory: isDirFn,
+  };
+}
+
+/** A Windows App Execution Alias (WindowsApps\*.exe) is a reparse point: existsSync/statSync fail with EACCES while
+ *  lstatSync reports a link (elangram 12-16 실측). Only that exact shape counts — a broken symlink (stat ENOENT) does not. */
+export function isWindowsAppExecutionAlias(fs: Pick<ClaudeDesktopFs, 'statSync' | 'lstatSync'>, path: string): boolean {
+  try {
+    fs.statSync(path);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EACCES') return false;
+  }
+  try {
+    return fs.lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** An installed executable exists on disk; only MSIX alias candidates may also match as an App Execution Alias. */
+export function hasClaudeInstallPath(
+  fs: Pick<ClaudeDesktopFs, 'existsSync' | 'statSync' | 'lstatSync'>,
+  path: string,
+  options: { appExecutionAlias?: boolean } = {},
+): boolean {
+  if (fs.existsSync(path)) return true;
+  return options.appExecutionAlias === true && isWindowsAppExecutionAlias(fs, path);
 }
 
 function sha(text: string): string {
@@ -272,12 +331,14 @@ export function resolveClaudeDesktop(deps: ClaudeDesktopDeps = {}): ClaudeDeskto
     const installCandidates = claudeDesktopPolicy.install_paths.darwin
       .map((tpl) => expandPolicyPath(tpl, vars, ops, deps.systemRoot))
       .filter((p): p is string => p !== null);
-    const installPath = installCandidates.find((p) => fs.existsSync(p)) ?? null;
+    const installPath = installCandidates.find((p) => hasClaudeInstallPath(fs, p)) ?? null;
     const hasConfigDir = configDir !== null && safeIsDir(fs, configDir);
     const installed = installPath !== null || hasConfigDir;
+    const step: ClaudeResolutionStep = installPath !== null ? 'darwin-install' : hasConfigDir ? 'darwin-config-dir' : 'none';
     return {
       installed,
       flavor: installed ? 'darwin' : 'none',
+      step,
       configDir,
       configPath,
       statePath,
@@ -309,69 +370,93 @@ export function resolveClaudeDesktop(deps: ClaudeDesktopDeps = {}): ClaudeDeskto
     const stdStatePath = stdConfigDir
       ? ops.join(stdConfigDir, `${claudeDesktopPolicy.state_file_prefix}${studioServerKey}.json`)
       : null;
+    const msixInstallCandidates = (claudeDesktopPolicy.msix_install_paths ?? [])
+      .map((tpl) => expandPolicyPath(tpl, vars, ops, deps.systemRoot))
+      .filter((p): p is string => p !== null);
+    const msixInstallSet = new Set(msixInstallCandidates.map((p) => p.toLowerCase()));
     const installCandidates = claudeDesktopPolicy.install_paths.win32
       .map((tpl) => expandPolicyPath(tpl, vars, ops, deps.systemRoot))
       .filter((p): p is string => p !== null);
-    const stdInstallPath = installCandidates.find((p) => fs.existsSync(p)) ?? null;
+    const stdInstallPath = installCandidates.find((p) => !msixInstallSet.has(p.toLowerCase()) && hasClaudeInstallPath(fs, p)) ?? null;
+    const msixInstallPath = msixInstallCandidates.find((p) => hasClaudeInstallPath(fs, p, { appExecutionAlias: true })) ?? null;
 
-    const msixResolution = (pkg: string): ClaudeDesktopResolution => {
+    const stdResolution = (step: ClaudeResolutionStep, installPath: string | null = stdInstallPath ?? msixInstallPath): ClaudeDesktopResolution => ({
+      installed: true,
+      flavor: 'win32',
+      step,
+      configDir: stdConfigDir,
+      configPath: stdConfigPath,
+      statePath: stdStatePath,
+      installPath,
+    });
+
+    const msixResolution = (pkg: string, step: ClaudeResolutionStep, installPath: string = pkg): ClaudeDesktopResolution => {
       const dir = ops.join(pkg, ...subpathSegs);
       return {
         installed: true,
         flavor: 'msix',
+        step,
         configDir: dir,
         configPath: ops.join(dir, claudeDesktopPolicy.config_filename),
         statePath: ops.join(dir, `${claudeDesktopPolicy.state_file_prefix}${studioServerKey}.json`),
-        installPath: pkg,
+        installPath,
       };
     };
 
     for (const step of claudeDesktopPolicy.win32_resolution_order) {
       if (step === 'msix-config-file') {
         const pkg = msixPackages.find((p) => safeIsFile(fs, ops.join(p, ...subpathSegs, claudeDesktopPolicy.config_filename)));
-        if (pkg) return msixResolution(pkg);
+        if (pkg) return msixResolution(pkg, 'msix-config-file');
       } else if (step === 'standard-config-file') {
         if (stdConfigPath && safeIsFile(fs, stdConfigPath)) {
-          return {
-            installed: true,
-            flavor: 'win32',
-            configDir: stdConfigDir,
-            configPath: stdConfigPath,
-            statePath: stdStatePath,
-            installPath: stdInstallPath,
-          };
+          return stdResolution('standard-config-file');
         }
       } else if (step === 'msix-config-dir') {
         const pkg = msixPackages.find((p) => safeIsDir(fs, ops.join(p, ...subpathSegs)));
-        if (pkg) return msixResolution(pkg);
+        // When no config file exists anywhere, a leftover MSIX LocalCache dir yields to an installed standard Claude.
+        if (pkg && !(stdInstallPath !== null && msixInstallPath === null)) {
+          return msixResolution(pkg, 'msix-config-dir');
+        }
       } else if (step === 'standard-config-dir') {
         if (stdConfigDir && safeIsDir(fs, stdConfigDir)) {
-          return {
-            installed: true,
-            flavor: 'win32',
-            configDir: stdConfigDir,
-            configPath: stdConfigPath,
-            statePath: stdStatePath,
-            installPath: stdInstallPath,
-          };
+          return stdResolution('standard-config-dir');
         }
       }
     }
 
-    const installed = stdInstallPath !== null;
+    if (stdInstallPath) {
+      return stdResolution('standard-install', stdInstallPath);
+    }
+    if (msixInstallPath) {
+      const msixPkg = msixPackages[0];
+      if (msixPkg) {
+        return msixResolution(msixPkg, 'msix-install', msixInstallPath);
+      }
+      return {
+        installed: true,
+        flavor: 'msix',
+        step: 'msix-install',
+        configDir: null,
+        configPath: null,
+        statePath: null,
+        installPath: msixInstallPath,
+      };
+    }
     return {
-      installed,
-      flavor: installed ? 'win32' : 'none',
+      installed: false,
+      flavor: 'none',
+      step: 'none',
       configDir: stdConfigDir,
       configPath: stdConfigPath,
       statePath: stdStatePath,
-      installPath: stdInstallPath,
+      installPath: null,
     };
   }
 
   return {
     installed: false,
     flavor: 'none',
+    step: 'none',
     configDir: null,
     configPath: null,
     statePath: null,

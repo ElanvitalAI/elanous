@@ -1,13 +1,23 @@
 import { describe, expect, test, spyOn } from 'bun:test';
 import { resolve, join, dirname } from 'node:path';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, readFileSync, lstatSync, readlinkSync, symlinkSync, existsSync, copyFileSync, chmodSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, rmdirSync, renameSync, unlinkSync, utimesSync, readFileSync, lstatSync, readlinkSync, symlinkSync, existsSync, copyFileSync, chmodSync, readdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir, platform } from 'node:os';
-import { assessRailSafe, childPath, createWindowsStopProbe, defaultPruneVersions, loadWinUpdateFileLockPolicy, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
+import { argvReferencesVersion, assessRailSafe, childPath, createInstallDirSymlink, createWindowsStopProbe, defaultInstallRoot, defaultPruneVersions, installDevBuild, loadWinUpdateFileLockPolicy, normalizeInstallLinkTarget, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, relinkInstallCurrent, rollbackDevInstall, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
 import { cleanupWindowsOldUpdateFiles } from '../instance/cli-bin.js';
 import type { RestartNeededResult } from './nexus-restart-needed.js';
 
 const checkout = resolve(import.meta.dir, '../..');
+const readLinkTarget = (linkPath: string): string => normalizeInstallLinkTarget(readlinkSync(linkPath), linkPath);
+const removeSymlink = (linkPath: string): void => {
+  if (platform() !== 'win32') { rmSync(linkPath, { force: true }); return; }
+  try { unlinkSync(linkPath); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EISDIR') { rmdirSync(linkPath); return; }
+    throw error;
+  }
+};
 const sha = 'abcdef123456abcdef123456abcdef123456abcd';
 function fixture(decision: RestartNeededResult = { exitCode: 11, verdict: 'restart' }) {
   const calls: string[] = [];
@@ -897,22 +907,27 @@ describe('self-update installation routing', () => {
     writeFileSync(join(prefix, 'install.json'), JSON.stringify({ version: '0.1.0', source: 'https://github.com/ElanvitalAI/elanous/releases/latest/download/elanous.tgz' }));
     const releaseCalls: string[] = [];
     const f = fixture();
+    const isWin = platform() === 'win32';
+    const winPwsh = 'C:\\Tools\\pwsh.exe';
     try {
       const release = await runUpdateForInstallation({ version: '0.2.0', restart: false }, {
         cliRoot: packageRoot,
         release: {
           out: { log: () => {}, error: () => {} },
+          ...(isWin ? { shell: { env: { PATH: 'C:\\Tools' }, existsSync: (p: string) => p === winPwsh } } : {}),
           fetchInstaller: async (url) => { releaseCalls.push(url); return 'echo installer'; },
           run: (command) => { releaseCalls.push(command); writeFileSync(join(prefix, 'install.json'), JSON.stringify({ version: '0.2.0' })); return { status: 0, stderr: '' }; },
         },
         checkout: f.deps,
       });
       expect(release).toMatchObject({ exitCode: 0, installedVersion: '0.2.0', restarted: false });
-      expect(releaseCalls).toEqual(['https://github.com/ElanvitalAI/elanous/releases/download/v0.2.0/install.sh', 'bash']);
+      expect(releaseCalls).toEqual(isWin
+        ? ['https://github.com/ElanvitalAI/elanous/releases/download/v0.2.0/install.ps1', winPwsh]
+        : ['https://github.com/ElanvitalAI/elanous/releases/download/v0.2.0/install.sh', 'bash']);
       expect(f.calls).toEqual([]);
       const checkoutResult = await runUpdateForInstallation({ from: checkout }, { cliRoot: packageRoot, checkout: f.deps });
       expect(checkoutResult).toMatchObject({ exitCode: 0, installedVersion: '1.0.0-abcdef123456' });
-      expect(f.calls).toContain(`bash ${checkout}/scripts/install.sh --no-modify-path`);
+      expect(f.calls).toContain(`bash ${join(checkout, 'scripts/install.sh')} --no-modify-path`);
       expect(releaseCalls).toHaveLength(2);
     } finally { rmSync(prefix, { recursive: true, force: true }); }
   });
@@ -931,7 +946,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
     for (const source of ['https://github.com/ElanvitalAI/elanous/releases/latest/download/elanous.tgz', checkout]) {
       const inst = installed(source);
       const currentTarget = 'versions/1.0.0-abcdef123456';
-      symlinkSync(currentTarget, join(inst.prefix, 'current'));
+      symlinkSync(join('versions', '1.0.0-abcdef123456'), join(inst.prefix, 'current'), 'dir');
       const installJsonBefore = readFileSync(join(inst.prefix, 'install.json'), 'utf8');
       const calls: string[] = [];
       const releaseLogs: string[] = [];
@@ -957,7 +972,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
         expect(routesToRelease ? releaseLogs : checkoutLogs).toEqual([JSON.stringify(result)]);
         expect(routesToRelease ? checkoutLogs : releaseLogs).toEqual([]);
         expect(readFileSync(join(inst.prefix, 'install.json'), 'utf8')).toBe(installJsonBefore);
-        expect(readlinkSync(join(inst.prefix, 'current'))).toBe(currentTarget);
+        expect(readLinkTarget(join(inst.prefix, 'current'))).toBe(currentTarget);
       } finally { rmSync(inst.prefix, { recursive: true, force: true }); }
     }
   });
@@ -966,7 +981,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
     for (const [source, options] of [['not-a-source', { dryRun: true }], [checkout, { dryRun: true, version: '0.2.0' }]] as const) {
       const inst = installed(source);
       const currentTarget = 'versions/1.0.0-abcdef123456';
-      symlinkSync(currentTarget, join(inst.prefix, 'current'));
+      symlinkSync(join('versions', '1.0.0-abcdef123456'), join(inst.prefix, 'current'), 'dir');
       const installJsonBefore = readFileSync(join(inst.prefix, 'install.json'), 'utf8');
       const calls: string[] = [];
       try {
@@ -980,7 +995,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
         expect(result.reason).toContain('설치 출처');
         expect(calls).toEqual([]);
         expect(readFileSync(join(inst.prefix, 'install.json'), 'utf8')).toBe(installJsonBefore);
-        expect(readlinkSync(join(inst.prefix, 'current'))).toBe(currentTarget);
+        expect(readLinkTarget(join(inst.prefix, 'current'))).toBe(currentTarget);
       } finally { rmSync(inst.prefix, { recursive: true, force: true }); }
     }
   });
@@ -1021,7 +1036,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
       });
       expect(releaseCalls).toEqual([]);
       expect(result.exitCode).toBe(0);
-      expect(f.calls).toContain(`bash ${checkout}/scripts/install.sh --no-modify-path`);
+      expect(f.calls).toContain(`bash ${join(checkout, 'scripts/install.sh')} --no-modify-path`);
     } finally { rmSync(inst.prefix, { recursive: true, force: true }); }
   });
 
@@ -1052,16 +1067,17 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
         fetchInstaller: async (url) => { urls.push(url); throw new Error('injected download stop'); },
         wait: async () => {},
       };
+      const installerScript = platform() === 'win32' ? 'install.ps1' : 'install.sh';
       const tail = await runUpdateForInstallation({ json: true }, { cliRoot: inst.packageRoot, release: deps });
-      expect(urls).toEqual(Array(3).fill(`${tailBase}/latest/download/install.sh`));
+      expect(urls).toEqual(Array(3).fill(`${tailBase}/latest/download/${installerScript}`));
       expect(tail).toMatchObject({ exitCode: 1, releaseBase: tailBase, releaseBaseSource: 'install-source' });
       expect(JSON.parse(lines.at(-1)!)).toEqual(tail);
       writeFileSync(join(inst.prefix, 'install.json'), JSON.stringify({ source: `${tailBase}/download/v0.2.3-abcdef123456/elanous.tgz` }));
       await runReleaseUpdate({ version: '0.2.3-abcdef123456' }, deps);
-      expect(urls.at(-1)).toBe(`${tailBase}/download/v0.2.3-abcdef123456/install.sh`);
+      expect(urls.at(-1)).toBe(`${tailBase}/download/v0.2.3-abcdef123456/${installerScript}`);
       writeFileSync(join(inst.prefix, 'install.json'), JSON.stringify({ source: `${publicBase}/latest/download/elanous.tgz` }));
       const publicResult = await runReleaseUpdate({ json: true }, deps);
-      expect(urls.at(-1)).toBe(`${publicBase}/latest/download/install.sh`);
+      expect(urls.at(-1)).toBe(`${publicBase}/latest/download/${installerScript}`);
       expect(publicResult).toMatchObject({ releaseBase: publicBase, releaseBaseSource: 'install-source' });
       expect(JSON.parse(lines.at(-1)!)).toEqual(publicResult);
       writeFileSync(join(inst.prefix, 'install.json'), JSON.stringify({ source: `${tailBase}/latest/download/elanous.tgz` }));
@@ -1090,7 +1106,8 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
         fetchInstaller: async (url) => { urls.push(url); throw new Error('stop here'); },
         wait: async () => {},
       });
-      expect(urls).toEqual(Array(3).fill('file:///tmp/rel/latest/download/install.sh'));
+      const installerScript = platform() === 'win32' ? 'install.ps1' : 'install.sh';
+      expect(urls).toEqual(Array(3).fill(`file:///tmp/rel/latest/download/${installerScript}`));
     } finally { rmSync(inst.prefix, { recursive: true, force: true }); }
   });
 });
@@ -1102,7 +1119,7 @@ describe('self-update — injected commands only', () => {
     expect(result).toMatchObject({ exitCode: 0, installedVersion: '1.0.0-abcdef123456', restarted: true, decision: { verdict: 'restart' } });
     expect(f.calls).toEqual([
       'git rev-parse --show-toplevel', 'git rev-parse --verify HEAD', 'git diff --quiet HEAD --',
-      `decide ${sha} ${checkout}`, 'bun install --frozen-lockfile', 'bun install --frozen-lockfile', 'bun bin/elanous.mjs nexus build', `bash ${checkout}/scripts/install.sh --no-modify-path`,
+      `decide ${sha} ${checkout}`, 'bun install --frozen-lockfile', 'bun install --frozen-lockfile', 'bun bin/elanous.mjs nexus build', `bash ${join(checkout, 'scripts/install.sh')} --no-modify-path`,
       'prune 1.0.0-abcdef123456  3', 'launchctl kickstart -k gui/501/com.elanous.nexus', 'verify abcdef123456',
     ]);
     expect(JSON.parse(f.lines[0]!)).toEqual(result);
@@ -1233,7 +1250,7 @@ describe('self-update — injected commands only', () => {
     const before = Date.now();
     const result = await runSelfUpdate({ json: true }, f.deps);
     expect(f.calls.filter((c) => c === 'bun bin/elanous.mjs nexus build')).toHaveLength(1);
-    expect(f.calls.indexOf('bun bin/elanous.mjs nexus build')).toBeLessThan(f.calls.indexOf(`bash ${checkout}/scripts/install.sh --no-modify-path`));
+    expect(f.calls.indexOf('bun bin/elanous.mjs nexus build')).toBeLessThan(f.calls.indexOf(`bash ${join(checkout, 'scripts/install.sh')} --no-modify-path`));
     expect(result.pwaBuiltCommit).toBe(sha.slice(0, 12));
     expect(Date.parse(result.pwaBuiltAt!)).toBeGreaterThanOrEqual(before);
     expect(Date.parse(result.pwaBuiltAt!)).toBeLessThanOrEqual(Date.now());
@@ -1251,7 +1268,7 @@ describe('self-update — injected commands only', () => {
     expect(result).toMatchObject({ exitCode: 0, installedVersion: '1.0.0-abcdef123456' });
     expect(result.pwaBuiltCommit).toBeUndefined();
     expect(result.pwaBuiltAt).toBeUndefined();
-    expect(f.calls).toContain(`bash ${checkout}/scripts/install.sh --no-modify-path`);
+    expect(f.calls).toContain(`bash ${join(checkout, 'scripts/install.sh')} --no-modify-path`);
     expect(f.calls.filter((call) => call === 'bun install --frozen-lockfile')).toHaveLength(1);
   });
 
@@ -1264,7 +1281,7 @@ describe('self-update — injected commands only', () => {
     };
     const result = await runUpdateForInstallation({ from: checkout, skipPwaBuild: true }, { checkout: f.deps });
     expect(result.exitCode).toBe(0);
-    expect(f.calls).toContain(`bash ${checkout}/scripts/install.sh --no-modify-path`);
+    expect(f.calls).toContain(`bash ${join(checkout, 'scripts/install.sh')} --no-modify-path`);
     expect(f.calls.filter((call) => call.startsWith('bun '))).toEqual(['bun install --frozen-lockfile']);
   });
 
@@ -1442,8 +1459,29 @@ describe('assessRailSafe — shadow predicate', () => {
       wouldBlock: true, reasons: ['held-version', 'release-run-active'], heldVersions: ['1.0.0-222222222222'], releaseRunActive: true,
     });
     expect(assess(null, null)).toEqual({ wouldBlock: false, reasons: [], heldVersions: [], releaseRunActive: false });
-    expect(queried).toContain('/install/versions/1\\.0\\.0-222222222222');
+    expect(queried).toContain(platform() === 'win32' ? '\\\\install\\\\versions\\\\1\\.0\\.0-222222222222' : '/install/versions/1\\.0\\.0-222222222222');
     expect(queried).toContain('release[[:space:]]+(run|resume)');
+  });
+
+  test('win32 seam: matches Windows backslash and forward-slash version paths while rejecting sibling prefixes', () => {
+    const winDir = 'C:\\Users\\demo\\AppData\\Local\\elanous\\versions';
+    const winHeld = `${winDir}\\1.0.0-222222222222`;
+    expect(argvReferencesVersion(`node ${winHeld}\\bin\\elanous.mjs run`, winHeld, 'win32')).toBe(true);
+    expect(argvReferencesVersion('node c:/Users/demo/AppData/Local/elanous/versions/1.0.0-222222222222/bin/elanous.mjs serve', winHeld, 'win32')).toBe(true);
+    expect(argvReferencesVersion(`node ${winHeld}9\\bin\\elanous.mjs run`, winHeld, 'win32')).toBe(false);
+    expect(argvReferencesVersion('node /install/versions/1.0.0-222222222222\\bin\\elanous.mjs', '/install/versions/1.0.0-222222222222', 'darwin')).toBe(false);
+    expect(assessRailSafe(input({
+      os: 'win32',
+      versionsDir: winDir,
+      listProcesses: (pattern) => pattern.includes('222222222222')
+        ? { status: 0, stdout: `node ${winHeld}\\bin\\elanous.mjs serve\n`, stderr: '' }
+        : { status: 1, stdout: '', stderr: '' },
+    }))).toEqual({
+      wouldBlock: true,
+      reasons: ['held-version'],
+      heldVersions: ['1.0.0-222222222222'],
+      releaseRunActive: false,
+    });
   });
 
   test('an injected process scan resolves a live argv for a held version and release run, and an absent scan blocks nothing', () => {
@@ -1646,7 +1684,8 @@ describe('planVersionPrune', () => {
     } finally { observation.mockRestore(); rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('checkout pruning keeps a referenced cwd and removes it after the injected scan no longer names it; a missing scan prunes nothing', async () => {
+  // POSIX/macOS-only (skip on win32/linux): tests injected ps/lsof (-F pfn) scope & process.getuid(); Windows relies on OS open-file/cwd locks.
+  test.skipIf(platform() !== 'darwin')('checkout pruning keeps a referenced cwd and removes it after the injected scan no longer names it; a missing scan prunes nothing', async () => {
     const root = mkdtempSync(join(tmpdir(), 'elanous-prune-cwd-'));
     const names = ['1.0.0-111111111111', '1.0.0-222222222222', '1.0.0-333333333333'];
     for (const name of names) mkdirSync(join(root, name));
@@ -1860,7 +1899,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     const root = mkdtempSync(join(tmpdir(), 'elanous-dev-install-'));
     mkdirSync(join(root, 'versions', '0.2.15-aaaaaaaaaaaa', 'node_modules', 'elanous', 'bin'), { recursive: true });
     writeFileSync(join(root, 'versions', '0.2.15-aaaaaaaaaaaa', 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// entry\n');
-    symlinkSync('versions/0.2.15-aaaaaaaaaaaa', join(root, 'current'));
+    symlinkSync(join('versions', '0.2.15-aaaaaaaaaaaa'), join(root, 'current'), 'dir');
     writeFileSync(join(root, 'install.json'), JSON.stringify({
       version: '0.2.15', versionDir: 'versions/0.2.15-aaaaaaaaaaaa', source: checkout, installedAt: '2026-10-01T00:00:00.000Z', commit: 'aaaaaaaaaaaa',
     }));
@@ -1898,15 +1937,62 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
         writeFileSync(join(newPwa, 'out', 'index.html'), '<html>packaged</html>');
       } else if (opts.packagePwa === 'dangling') {
         mkdirSync(newPwa, { recursive: true });
-        symlinkSync('.pwa-generations/generation-1764741600000-4242', join(newPwa, 'out'));
+        symlinkSync(join('.pwa-generations', 'generation-1764741600000-4242'), join(newPwa, 'out'), 'dir');
       }
-      rmSync(join(root, 'current'), { force: true });
-      symlinkSync(`versions/${name}`, join(root, 'current'));
+      removeSymlink(join(root, 'current'));
+      symlinkSync(join('versions', name), join(root, 'current'), 'dir');
       // install.sh moves current first (ln -sfn) and can fail afterwards, before writing install.json.
       if (opts.failAfterRelink) return { status: 1, stderr: `Installer started\n${'Progress output\n'.repeat(500)}Bootstrap failed: config directory is not a directory\n` };
       writeFileSync(join(root, 'install.json'), JSON.stringify({ version: '0.2.16-dev.0', versionDir: `versions/${name}`, source: checkout, installedAt: '2026-10-06T00:00:00.000Z', commit: sha12 }));
       return { status: 0, stderr: '' };
     },
+  });
+
+  test('rail accepts the boot SHA after a transient failure and keeps the new install', async () => {
+    const root = devRoot();
+    const owners: string[] = [];
+    const urls: string[] = [];
+    let now = 0;
+    try {
+      const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+        ...devDeps(root), suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {},
+        restartEdgeRail: async () => true,
+        railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => 'http://host-a/v1/health',
+          request: async url => {
+            urls.push(url);
+            return now ? Response.json({ ok: true, daemonSha: 'ABCDEF123' }) : Response.json({ ok: true, daemonSha: 'abcdef1234' });
+          } },
+        railSeams: { stateRoot: root, host: 'host-a', incident: row => owners.push(row.owner) },
+      });
+      expect(result).toMatchObject({ exitCode: 0, health: 'ok', restarted: true });
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.16-dev.0-abcdef123456');
+      expect(urls).toEqual(['http://host-a/v1/health', 'http://host-a/v1/health']);
+      expect(owners).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('rail dev restart rolls back a silent daemon and raises one guardian incident', async () => {
+    const root = devRoot();
+    const owners: string[] = [];
+    const boots: string[] = [];
+    const cards: string[] = [];
+    let now = 0;
+    try {
+      const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+        ...devDeps(root), alert: text => cards.push(text),
+        restartEdgeRail: async () => { boots.push(readLinkTarget(join(root, 'current'))); return true; },
+        railProbe: { now: () => now, sleep: async ms => { now += ms; }, endpoint: () => undefined,
+          request: async () => { throw new Error('silent'); } },
+        railSeams: { stateRoot: root, host: 'host-a', incident: row => owners.push(row.owner) },
+      });
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(boots).toEqual([`versions/0.2.16-dev.0-${sha12}`, 'versions/0.2.15-aaaaaaaaaaaa']);
+      expect(owners).toEqual(['GUARDIAN']);
+      expect(result.exitCode).toBe(1);
+      expect(result.health).toBe('rollback-failed');
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toContain('both failed');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('a successful install kicks the docs index catch-up once (non-blocking); a failed install does not', async () => {
@@ -1934,7 +2020,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { installerArgs }));
       expect(installerArgs).toEqual([[join(checkout, 'scripts/install.sh'), '--no-modify-path', '--yes', '--prefix', root]]);
       expect(result).toMatchObject({ exitCode: 0, channel: 'dev', current: `versions/0.2.16-dev.0-${sha12}`, previous: 'versions/0.2.15-aaaaaaaaaaaa', restarted: false });
-      expect(readlinkSync(join(root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
+      expect(readLinkTarget(join(root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
       expect(lstatSync(join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'bin', 'elanous.mjs')).isFile()).toBe(true);
       const record = JSON.parse(readFileSync(join(root, 'install.json'), 'utf8')) as { channel?: string; previous?: string; versionDir?: string; commit?: string };
       expect(record).toMatchObject({ channel: 'dev', previous: 'versions/0.2.15-aaaaaaaaaaaa', versionDir: `versions/0.2.16-dev.0-${sha12}`, commit: sha12 });
@@ -1987,7 +2073,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
     mkdirSync(join(generation, '_next'), { recursive: true });
     writeFileSync(join(generation, 'index.html'), '<html>previous generation</html>');
     writeFileSync(join(generation, '_next', 'app.js'), 'previous asset');
-    symlinkSync('.pwa-generations/generation-1764700000000-1', join(pwa, 'out'));
+    symlinkSync(join('.pwa-generations', 'generation-1764700000000-1'), join(pwa, 'out'), 'dir');
     return pwa;
   };
 
@@ -1999,9 +2085,9 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
         const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { packagePwa }));
         expect(result.exitCode).toBe(0);
         expect(result.reason).toContain('pwa 이월 ← 0.2.15-aaaaaaaaaaaa');
-        expect(readlinkSync(join(root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
+        expect(readLinkTarget(join(root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
         const newPwa = join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'apps', 'pwa');
-        expect(readlinkSync(join(newPwa, 'out'))).toBe('.pwa-generations/generation-1764700000000-1');
+        expect(readLinkTarget(join(newPwa, 'out'))).toBe('.pwa-generations/generation-1764700000000-1');
         expect(lstatSync(join(newPwa, '.pwa-generations', 'generation-1764700000000-1')).isDirectory()).toBe(true);
         expect(readFileSync(join(newPwa, 'out', 'index.html'), 'utf8')).toBe('<html>previous generation</html>');
         expect(readFileSync(join(newPwa, 'out', '_next', 'app.js'), 'utf8')).toBe('previous asset');
@@ -2019,7 +2105,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { packagePwa: 'dangling' }));
       expect(result.exitCode).toBe(1);
       expect(result.reason).toContain('PWA 없음');
-      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
       expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({ versionDir: 'versions/0.2.15-aaaaaaaaaaaa', commit: 'aaaaaaaaaaaa' });
       const newOut = join(root, 'versions', `0.2.16-dev.0-${sha12}`, 'node_modules', 'elanous', 'apps', 'pwa', 'out');
       expect(() => lstatSync(newOut)).toThrow();
@@ -2033,7 +2119,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       seedPreviousGeneration(root);
       const pwa = join(root, 'versions', '0.2.16-dev.0-bbbbbbbbbbbb', 'node_modules', 'elanous', 'apps', 'pwa');
       mkdirSync(pwa, { recursive: true });
-      symlinkSync('.pwa-generations/generation-1764741600000-4242', join(pwa, 'out'));
+      symlinkSync(join('.pwa-generations', 'generation-1764741600000-4242'), join(pwa, 'out'), 'dir');
       expect(ensureDevInstallPwa(root, '0.2.16-dev.0-bbbbbbbbbbbb', '0.2.15-aaaaaaaaaaaa', false)).toEqual({ kind: 'missing', reason: 'new version has no PWA build (apps/pwa/out/index.html)' });
       expect(() => lstatSync(join(pwa, 'out'))).toThrow();
       mkdirSync(join(pwa, 'out'));
@@ -2049,7 +2135,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const result = await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root, { empty: true }));
       expect(result.exitCode).toBe(1);
       expect(result.reason).toContain('빈 판');
-      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
       expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({ versionDir: 'versions/0.2.15-aaaaaaaaaaaa', commit: 'aaaaaaaaaaaa' });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -2062,19 +2148,385 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect(result.reason).toContain('Installer failed (exit code 1)');
       expect(result.reason).toContain('Bootstrap failed: config directory is not a directory');
       expect(result.reason).not.toContain('Installer started');
-      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
       expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({ versionDir: 'versions/0.2.15-aaaaaaaaaaaa', commit: 'aaaaaaaaaaaa' });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('current is never relinked to a version directory without its entry file', async () => {
-    const { relinkInstallCurrent } = await import('./self-update.js');
     const root = devRoot();
     try {
       mkdirSync(join(root, 'versions', '0.2.16-bbbbbbbbbbbb'), { recursive: true });
       expect(() => relinkInstallCurrent(root, '0.2.16-bbbbbbbbbbbb')).toThrow('빈 판');
-      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('win32 relink cleans only stale PID links and preserves active swap slots', () => {
+    const root = devRoot();
+    try {
+      const version = '0.2.15-aaaaaaaaaaaa';
+      const dead = process.pid + 1;
+      const live = process.pid + 2;
+      const stale = [`.current-prev-${dead}`, `.current-dev-${dead}`, `.current-${dead}`, `.current-rollback-${dead}`];
+      const keep = [`.current-prev-${process.pid}`, `.current-dev-${process.pid}`, `.current-prev-${live}`, '.current-prev-x'];
+      for (const name of [...stale, ...keep]) symlinkSync(join(root, 'versions', version), join(root, name), 'junction');
+      mkdirSync(join(root, `.current-prev-${dead + 2}`));
+      writeFileSync(join(root, `.current-dev-${dead + 2}`), 'keep');
+      relinkInstallCurrent(root, version, 'win32', { isPidAlive: pid => pid === live });
+      expect(readdirSync(root).filter(name => stale.includes(name))).toEqual([]);
+      for (const name of keep) expect(lstatSync(join(root, name)).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(root, `.current-prev-${dead + 2}`)).isDirectory()).toBe(true);
+      expect(readFileSync(join(root, `.current-dev-${dead + 2}`), 'utf8')).toBe('keep');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('win32 seam: relinkInstallCurrent swaps existing current without leaving temp links and normalizes Windows link targets', () => {
+    const root = devRoot();
+    try {
+      const next = '0.2.16-bbbbbbbbbbbb';
+      mkdirSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin'), { recursive: true });
+      writeFileSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// entry\n');
+      relinkInstallCurrent(root, next, 'win32');
+      expect(readLinkTarget(join(root, 'current'))).toBe(`versions/${next}`);
+      expect(readdirSync(root).filter((name) => name.startsWith('.current-'))).toEqual([]);
+      expect(normalizeInstallLinkTarget('versions\\0.2.15-aaaaaaaaaaaa', 'C:\\Users\\demo\\elanous\\current', 'win32')).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(normalizeInstallLinkTarget('C:\\Users\\demo\\elanous\\versions\\0.2.15-aaaaaaaaaaaa\\', 'C:\\Users\\demo\\elanous\\current', 'win32')).toBe('versions/0.2.15-aaaaaaaaaaaa');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('r2-review 1a: win32 relinkInstallCurrent refuses when current is a real directory with files and leaves zero temp/backup entries', () => {
+    const root = devRoot();
+    try {
+      const next = '0.2.16-bbbbbbbbbbbb';
+      mkdirSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin'), { recursive: true });
+      writeFileSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// entry\n');
+      const current = join(root, 'current');
+      removeSymlink(current);
+      mkdirSync(current, { recursive: true });
+      writeFileSync(join(current, 'keep.txt'), 'preserve-user-data');
+      const installBefore = readFileSync(join(root, 'install.json'), 'utf8');
+
+      expect(() => relinkInstallCurrent(root, next, 'win32')).toThrow(/링크가 아니다|not a symbolic link/i);
+      expect(lstatSync(current).isDirectory()).toBe(true);
+      expect(lstatSync(current).isSymbolicLink()).toBe(false);
+      expect(readFileSync(join(current, 'keep.txt'), 'utf8')).toBe('preserve-user-data');
+      expect(readFileSync(join(root, 'install.json'), 'utf8')).toBe(installBefore);
+      expect(readdirSync(root).filter((name) => name.startsWith('.current-'))).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('r2-review 1b: win32 relinkInstallCurrent cleans tmp and preserves current when backup or swap rename fails', () => {
+    const root = devRoot();
+    try {
+      const next = '0.2.16-bbbbbbbbbbbb';
+      mkdirSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin'), { recursive: true });
+      writeFileSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// entry\n');
+      const current = join(root, 'current');
+
+      // Case 1: rename(current, backup) fails with EBUSY
+      expect(() => relinkInstallCurrent(root, next, 'win32', {
+        renameSync: ((from: string, to: string) => {
+          if (from === current && to.includes('.current-prev-')) {
+            const err = new Error('EBUSY: resource busy') as NodeJS.ErrnoException;
+            err.code = 'EBUSY';
+            throw err;
+          }
+          throw new Error(`unexpected rename ${from} -> ${to}`);
+        }) as typeof renameSync,
+      })).toThrow(/EBUSY/);
+      expect(readLinkTarget(current)).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readdirSync(root).filter((name) => name.startsWith('.current-'))).toEqual([]);
+
+      // Case 2: rename(current, backup) succeeds, rename(tmp, current) fails with EBUSY -> backup restored, tmp cleaned
+      expect(() => relinkInstallCurrent(root, next, 'win32', {
+        renameSync: ((from: string, to: string) => {
+          if (from.includes('.current-dev-') && to === current) {
+            const err = new Error('EBUSY: swap busy') as NodeJS.ErrnoException;
+            err.code = 'EBUSY';
+            throw err;
+          }
+          renameSync(from, to);
+        }) as typeof renameSync,
+      })).toThrow(/EBUSY/);
+      expect(readLinkTarget(current)).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readdirSync(root).filter((name) => name.startsWith('.current-'))).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('r2-review 1c: win32 relinkInstallCurrent handles junction fallback creation and link-only backup removal', () => {
+    const root = devRoot();
+    try {
+      const next = '0.2.16-bbbbbbbbbbbb';
+      mkdirSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin'), { recursive: true });
+      writeFileSync(join(root, 'versions', next, 'node_modules', 'elanous', 'bin', 'elanous.mjs'), '// entry\n');
+      writeFileSync(join(root, 'versions', '0.2.15-aaaaaaaaaaaa', 'sentinel.txt'), 'old-version-files');
+
+      const symlinkCalls: Array<{ target: string; type: string | undefined }> = [];
+      let rmdirBackupCalled = false;
+      relinkInstallCurrent(root, next, 'win32', {
+        symlinkSync: ((target: string, path: string, type?: string) => {
+          symlinkCalls.push({ target, type });
+          if (type === 'dir') {
+            const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+            err.code = 'EPERM';
+            throw err;
+          }
+          // Simulate Windows junction creation on POSIX host with a real dir symlink to the version dir
+          symlinkSync(join(root, 'versions', next), path, 'dir');
+        }) as typeof symlinkSync,
+        unlinkSync: ((path: string) => {
+          if (path.includes('.current-prev-')) {
+            const err = new Error('EPERM: directory junction requires rmdir') as NodeJS.ErrnoException;
+            err.code = 'EPERM';
+            throw err;
+          }
+          unlinkSync(path);
+        }) as typeof unlinkSync,
+        rmdirSync: ((path: string) => {
+          if (path.includes('.current-prev-')) rmdirBackupCalled = true;
+          unlinkSync(path);
+        }) as typeof rmdirSync,
+      });
+      expect(symlinkCalls.map((c) => c.type)).toEqual(['dir', 'junction']);
+      expect(symlinkCalls[1]?.target).toContain(`versions\\${next}`);
+      expect(rmdirBackupCalled).toBe(true);
+      expect(normalizeInstallLinkTarget(readlinkSync(join(root, 'current')), join(root, 'current'), 'win32')).toBe(`versions/${next}`);
+      expect(readFileSync(join(root, 'versions', '0.2.15-aaaaaaaaaaaa', 'sentinel.txt'), 'utf8')).toBe('old-version-files');
+      expect(readdirSync(root).filter((name) => name.startsWith('.current-'))).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('r2-review 2: normalizeInstallLinkTarget strips Windows \\\\?\\ and \\??\\ junction prefixes', () => {
+    const linkPath = 'C:\\Users\\demo\\AppData\\Local\\elanous\\current';
+    expect(normalizeInstallLinkTarget('\\\\?\\C:\\Users\\demo\\AppData\\Local\\elanous\\versions\\0.2.15-aaaaaaaaaaaa\\', linkPath, 'win32'))
+      .toBe('versions/0.2.15-aaaaaaaaaaaa');
+    expect(normalizeInstallLinkTarget('\\??\\C:\\Users\\demo\\AppData\\Local\\elanous\\versions\\0.2.15-aaaaaaaaaaaa', linkPath, 'win32'))
+      .toBe('versions/0.2.15-aaaaaaaaaaaa');
+    expect(normalizeInstallLinkTarget('\\\\?\\C:\\Users\\demo\\AppData\\Local\\elanous\\versions\\0.2.15-aaaaaaaaaaaa', '\\\\?\\C:\\Users\\demo\\AppData\\Local\\elanous\\current', 'win32'))
+      .toBe('versions/0.2.15-aaaaaaaaaaaa');
+    // POSIX invariant
+    expect(normalizeInstallLinkTarget('\\\\?\\C:\\Users\\demo\\versions\\0.2.15-aaaaaaaaaaaa', '/tmp/elanous/current', 'darwin'))
+      .toBe('\\\\?\\C:\\Users\\demo\\versions\\0.2.15-aaaaaaaaaaaa');
+  });
+
+  test('r2-review 3: createInstallDirSymlink junction fallback rejects targets escaping install versions prefix via ..\\..', () => {
+    const calls: Array<{ target: string; type: string | undefined }> = [];
+    const fsOps = {
+      symlinkSync: ((target: string, _path: string, type?: string) => {
+        calls.push({ target, type });
+        if (type === 'dir') {
+          const err = new Error('EPERM') as NodeJS.ErrnoException;
+          err.code = 'EPERM';
+          throw err;
+        }
+      }) as typeof symlinkSync,
+    };
+    const versionsRoot = 'C:\\Users\\demo\\AppData\\Local\\elanous\\versions';
+    const linkPath = 'C:\\Users\\demo\\AppData\\Local\\elanous\\.current-dev-1';
+    expect(() => createInstallDirSymlink(
+      'versions\\..\\..\\outside',
+      linkPath,
+      'C:\\Users\\demo\\AppData\\Local\\elanous\\versions\\..\\..\\outside',
+      'win32',
+      { allowedRoot: versionsRoot, fsOps },
+    )).toThrow(/versions|밖|outside/i);
+    expect(calls).toEqual([]);
+  });
+
+  test('r2-review 4: rollbackDevInstall and runSelfUpdate({ rollback: true }) catch EBUSY relink errors and return ok:false without unhandled throws', async () => {
+    const root = devRoot();
+    try {
+      await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root));
+      const installBefore = readFileSync(join(root, 'install.json'), 'utf8');
+      const ebusyRelink = () => {
+        const err = new Error('EBUSY: current link locked') as NodeJS.ErrnoException;
+        err.code = 'EBUSY';
+        throw err;
+      };
+      const direct = rollbackDevInstall({ installRoot: root, relinkCurrent: ebusyRelink });
+      expect(direct.ok).toBe(false);
+      if (!direct.ok) expect(direct.reason).toContain('EBUSY');
+      expect(readFileSync(join(root, 'install.json'), 'utf8')).toBe(installBefore);
+
+      const viaRun = await runSelfUpdate({ rollback: true }, { ...devDeps(root), relinkCurrent: ebusyRelink });
+      expect(viaRun.exitCode).toBe(2);
+      expect(viaRun.reason).toContain('EBUSY');
+      expect(readFileSync(join(root, 'install.json'), 'utf8')).toBe(installBefore);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('r3b-realwin 1: rollback ignores fake deps.os and uses actual platform relink inside installRoot without touching real home install', async () => {
+    const root = devRoot();
+    const realRoot = defaultInstallRoot();
+    const realCurrentPath = join(realRoot, 'current');
+    const realInstallJsonPath = join(realRoot, 'install.json');
+    const realCurrentBefore = (() => {
+      try { return lstatSync(realCurrentPath).isSymbolicLink() ? readlinkSync(realCurrentPath) : 'non-symlink'; }
+      catch { return null; }
+    })();
+    const realInstallJsonBefore = existsSync(realInstallJsonPath) ? readFileSync(realInstallJsonPath, 'utf8') : null;
+    try {
+      await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root));
+      const fakeOs: NodeJS.Platform = platform() === 'win32' ? 'darwin' : 'win32';
+      const posixBackupSentinel = join(root, `.current-prev-${process.pid}`);
+      if (platform() !== 'win32') {
+        // POSIX relink never touches .current-prev-<pid>; win32 relink calls removeInstallSymlink(backup) and throws on a regular file.
+        writeFileSync(posixBackupSentinel, 'posix-must-not-run-win32-branch');
+      }
+      const back = await runSelfUpdate({ rollback: true }, { ...devDeps(root), os: fakeOs });
+      expect(back.exitCode, back.reason).toBe(0);
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({
+        version: '0.2.15',
+        commit: 'aaaaaaaaaaaa',
+        versionDir: 'versions/0.2.15-aaaaaaaaaaaa',
+      });
+      if (platform() !== 'win32') {
+        expect(readFileSync(posixBackupSentinel, 'utf8')).toBe('posix-must-not-run-win32-branch');
+      }
+      const realCurrentAfter = (() => {
+        try { return lstatSync(realCurrentPath).isSymbolicLink() ? readlinkSync(realCurrentPath) : 'non-symlink'; }
+        catch { return null; }
+      })();
+      const realInstallJsonAfter = existsSync(realInstallJsonPath) ? readFileSync(realInstallJsonPath, 'utf8') : null;
+      expect(realCurrentAfter).toBe(realCurrentBefore);
+      expect(realInstallJsonAfter).toBe(realInstallJsonBefore);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('r3b-realwin 2a: win32 relinkInstallCurrent isolates EBUSY backup cleanup after swap so rollback updates install.json and logs leftover backup', async () => {
+    const root = devRoot();
+    const original = debug.log.bind(debug);
+    const cleanupLogs: Array<Record<string, unknown>> = [];
+    debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
+      if (category === 'self-update' && event === 'relink-backup-cleanup-failed') cleanupLogs.push({ ...(data ?? {}) });
+      return undefined;
+    }) as typeof debug.log;
+    try {
+      await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root));
+      const rolled = rollbackDevInstall({
+        installRoot: root,
+        relinkCurrent: (name) => relinkInstallCurrent(root, name, 'win32', {
+          unlinkSync: ((p: string) => {
+            if (p.includes('.current-prev-')) {
+              const err = new Error('EBUSY: backup link locked') as NodeJS.ErrnoException;
+              err.code = 'EBUSY';
+              throw err;
+            }
+            unlinkSync(p);
+          }) as typeof unlinkSync,
+        }),
+      });
+      expect(rolled.ok).toBe(true);
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({
+        version: '0.2.15',
+        commit: 'aaaaaaaaaaaa',
+        versionDir: 'versions/0.2.15-aaaaaaaaaaaa',
+      });
+      expect(cleanupLogs).toHaveLength(1);
+      expect(cleanupLogs[0]?.code).toBe('EBUSY');
+      expect(String(cleanupLogs[0]?.backup)).toContain('.current-prev-');
+      expect(readdirSync(root).some((name) => name.startsWith('.current-prev-'))).toBe(true);
+    } finally {
+      debug.log = original;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  for (const fault of ['relink', 'install.json', 'none'] as const) {
+    test(`r4-restore: installer fails after publishing both files, restore fault = ${fault}`, () => {
+      const root = devRoot();
+      const recordPath = join(root, 'install.json');
+      const prior = JSON.parse(readFileSync(recordPath, 'utf8'));
+      const next = { versionDir: 'versions/0.2.16-bbbbbbbbbbbb', commit: 'bbbbbbbbbbbb' };
+      const logs: string[] = [];
+      const original = debug.log;
+      debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
+        if (category === 'self-update' && event === 'dev-install-refused') logs.push(String(data?.why));
+      }) as typeof debug.log;
+      try {
+        let message = '';
+        try {
+          installDevBuild(checkout, sha, {
+            installRoot: root,
+            runInstaller: () => {
+              mkdirSync(join(root, next.versionDir));
+              removeSymlink(join(root, 'current'));
+              symlinkSync(next.versionDir, join(root, 'current'), 'dir');
+              writeFileSync(recordPath, JSON.stringify(next));
+              return { status: 1, stderr: 'Bootstrap failed: disk full' };
+            },
+            relinkCurrent: fault === 'relink' ? () => { throw new Error('EBUSY relink'); } : undefined,
+            writeRestoreRecord: fault === 'install.json' ? () => { throw new Error('EACCES record'); } : undefined,
+          });
+        } catch (error) {
+          expect(error).toBeInstanceOf(Error);
+          message = (error as Error).message;
+        }
+        const current = readLinkTarget(join(root, 'current'));
+        const record = JSON.parse(readFileSync(recordPath, 'utf8'));
+        expect(current).toBe(fault === 'relink' ? next.versionDir : prior.versionDir);
+        expect(record).toEqual(fault === 'none' ? prior : next);
+        if (fault !== 'install.json') expect(record.versionDir).toBe(current);
+        expect(logs).toHaveLength(1);
+        for (const why of [message, logs[0]]) {
+          expect(why).toContain('Bootstrap failed: disk full');
+          if (fault === 'relink') expect(why).toContain('EBUSY relink');
+          if (fault === 'install.json') {
+            expect(why).toContain('EACCES record');
+            expect(why).toContain('current=0.2.15-aaaaaaaaaaaa · install.json=0.2.16-bbbbbbbbbbbb');
+          }
+        }
+      } finally {
+        debug.log = original;
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test('r3b-realwin 2b: installDevBuild restore() catches relink exceptions so original failure why and dev-install-refused log are preserved', () => {
+    const root = devRoot();
+    const original = debug.log.bind(debug);
+    const refusedLogs: Array<Record<string, unknown>> = [];
+    debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
+      if (category === 'self-update' && event === 'dev-install-refused') refusedLogs.push({ ...(data ?? {}) });
+      return undefined;
+    }) as typeof debug.log;
+    try {
+      let caught: unknown = null;
+      try {
+        installDevBuild(checkout, sha, {
+          installRoot: root,
+          runInstaller: () => {
+            // Replacing current with a real directory forces relinkInstallCurrent to fail on both POSIX (EISDIR) and win32 (non-symlink refusal).
+            removeSymlink(join(root, 'current'));
+            mkdirSync(join(root, 'current'), { recursive: true });
+            writeFileSync(join(root, 'current', 'keep.txt'), 'real-dir');
+            return { status: 1, stderr: 'Bootstrap failed: disk full' };
+          },
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      const message = (caught as Error).message;
+      expect(message).toContain('Installer failed (exit code 1)');
+      expect(message).toContain('Bootstrap failed: disk full');
+      expect(message).toContain('복원 relink 실패');
+      expect(refusedLogs).toHaveLength(1);
+      expect(String(refusedLogs[0]?.why)).toContain('Bootstrap failed: disk full');
+      expect(typeof refusedLogs[0]?.restoreRelinkError).toBe('string');
+      expect(String(refusedLogs[0]?.restoreRelinkError).length).toBeGreaterThan(0);
+      expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({
+        versionDir: 'versions/0.2.15-aaaaaaaaaaaa',
+        commit: 'aaaaaaaaaaaa',
+      });
+    } finally {
+      debug.log = original;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('dev install builds a missing PWA before switching and refuses the switch when that build fails', async () => {
@@ -2106,7 +2558,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect(failed.exitCode).toBe(1);
       expect(failed.reason).toContain('PWA 빌드 실패');
       expect(failed.reason).toContain('current 를 바꾸지 않음');
-      expect(readlinkSync(join(failedRoot, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(failedRoot, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
       expect(JSON.parse(readFileSync(join(failedRoot, 'install.json'), 'utf8'))).toMatchObject({ versionDir: 'versions/0.2.15-aaaaaaaaaaaa' });
       expect(existsSync(repoMarker)).toBe(repoPresent);
       expect(out.startsWith(scratch)).toBe(true);
@@ -2176,7 +2628,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect(builds(failCalls)).toBe(1);
       expect(kept.exitCode).toBe(0);
       expect(errors.join('\n')).toContain('pwa.lean fallback=stale-out reason=checkout-build-failed');
-      expect(readlinkSync(join(failing.root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
+      expect(readLinkTarget(join(failing.root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
 
       // A stub out (no _next — e.g. a test's 18-byte index.html) is not a fallback: set aside, and a failed build refuses.
       rmSync(out, { recursive: true, force: true });
@@ -2203,7 +2655,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       await runSelfUpdate({ dev: true, from: checkout, skipPwaBuild: true }, devDeps(root));
       const back = await runSelfUpdate({ rollback: true }, devDeps(root));
       expect(back.exitCode).toBe(0);
-      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
       expect(back.reason).toContain('0.2.15-aaaaaaaaaaaa');
       // EDGE-RAIL-VERIFY: rollback metadata matches the restored version (05:30 incident left commit=0010… after rollback).
       expect(JSON.parse(readFileSync(join(root, 'install.json'), 'utf8'))).toMatchObject({ version: '0.2.15', commit: 'aaaaaaaaaaaa', versionDir: 'versions/0.2.15-aaaaaaaaaaaa' });
@@ -2213,7 +2665,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const refused = await runSelfUpdate({ rollback: true }, devDeps(root));
       expect(refused.exitCode).toBe(2);
       expect(refused.reason).toContain('rollback 거부');
-      expect(readlinkSync(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
+      expect(readLinkTarget(join(root, 'current'))).toBe('versions/0.2.15-aaaaaaaaaaaa');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

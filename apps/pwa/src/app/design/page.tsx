@@ -7,7 +7,7 @@ import { DesignTabs } from '@/components/design/DesignTabs';
 export default function DesignPage() {
   return (
     <div>
-      <DesignTabs active="home" />
+      <DesignTabs active="canvas" />
       <DesignHome />
     </div>
   );

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/rtcu-win-schtask-preelevate": {
+      "expect": "green",
+      "greenSince": "RTCU-WIN-SCHTASK-PREELEVATE",
+      "reason": "Windows doctor and elevated setup agree on the registered task, fallback and rejected requests."
+    }
+  }
+}

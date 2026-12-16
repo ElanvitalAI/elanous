@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MEMBER-DELETION-COMMIT-MARKER-PROOF": {
+      "expect": "green",
+      "reason": "The same product poll caller waits for the child DELETE commit before its response, and inputs outside that race keep the current member-connect result.",
+      "greenSince": "2026-12-15 MEMBER-DELETION-COMMIT-MARKER-PROOF"
+    }
+  }
+}

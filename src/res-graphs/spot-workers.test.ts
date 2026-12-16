@@ -115,7 +115,9 @@ echo 'WARNING: This command is using service account impersonation.' >&2
 echo '{"quotas":[{"metric":"C2D_CPUS","limit":100.0,"usage":16.0},{"metric":"PREEMPTIBLE_CPUS","limit":0.0,"usage":0.0}]}'
 `, { mode: 0o755 });
   const offer = JSON.stringify({ provider: 'gcp', market: 'spot', region: 'asia-northeast3', type: 'c2d-standard-16', project: 'p', impersonate: 'sa@p.iam.gserviceaccount.com' });
-  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'quota', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  // GCP-KEYLESS-AUTOMATION-AUTH: this host has no WIF config → the helper answers «legacy» (a missing helper is refused, fail closed)
+  writeFileSync(join(bin, 'keyless'), "#!/bin/bash\necho 'export GCP_AUTH_MODE=legacy GCP_KEEP_ON_LABELS=elanous-keep-on'\n", { mode: 0o755 });
+  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'quota', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home, ELANOUS_GCP_KEYLESS_ENV: join(bin, 'keyless') } });
   const lines = result.stdout.trim().split('\n');
   expect([result.status, lines.length, JSON.parse(lines.at(-1) ?? '{}')]).toEqual([0, 1, { pool: 'gcp/asia-northeast3/C2D_CPUS', units: 16, available: 84 }]);
 });
@@ -129,7 +131,9 @@ echo 'WARNING: This command is using service account impersonation.' >&2
 echo '[{"name":"elanous-spot-gcp-x","status":"RUNNING","machineType":"zones/z/machineTypes/c2d-standard-16","zone":"projects/p/zones/asia-northeast3-b","labels":{"elanous-host":"spot-gcp-x"}}]'
 `, { mode: 0o755 });
   const offer = JSON.stringify({ provider: 'gcp', region: 'asia-northeast3', project: 'p', impersonate: 'sa@p.iam.gserviceaccount.com' });
-  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'list', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  // GCP-KEYLESS-AUTOMATION-AUTH: this host has no WIF config → the helper answers «legacy» (a missing helper is refused, fail closed)
+  writeFileSync(join(bin, 'keyless'), "#!/bin/bash\necho 'export GCP_AUTH_MODE=legacy GCP_KEEP_ON_LABELS=elanous-keep-on'\n", { mode: 0o755 });
+  const result = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'list', '-', offer], { encoding: 'utf8', env: { ...process.env, HOME: home, ELANOUS_GCP_KEYLESS_ENV: join(bin, 'keyless') } });
   expect([result.status, JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')]).toEqual([0, { instances: [{ host: 'spot-gcp-x', instanceId: 'elanous-spot-gcp-x', state: 'running', type: 'c2d-standard-16', zone: 'asia-northeast3-b' }] }]);
 });
 
@@ -1221,6 +1225,44 @@ test('GUARDIAN-SCALE-DESK-SUSTAINED: a desk ask the lease pool left unfilled is 
   expect(deskAsk(deskRows(null, '2026-12-15T00:58:00Z', '2026-12-15T01:08:00Z'), NOW, p)?.sustained).toBeUndefined();
   // unanswered past its TTL: the lease pool did not fill it in time → sustained
   expect(deskAsk(deskRows(null, '2026-12-15T00:45:00Z', '2026-12-15T00:55:00Z'), NOW, p)?.sustained).toBe(true);
+});
+
+test('SPOT-DESK-SUSTAINED-HISTORY: the desk re-asks before the spot tick reads the answer — an earlier unfilled ask in the window keeps it sustained', () => {
+  const p = loadSpotPolicy();
+  // 12-16 shape (출처: capacity.jsonl 11:24:15 request → 11:29:08 refused · spot tick 11:28:50 read the 11:24 ask unanswered): the earlier
+  // ask was refused, the newest ask is still inside its TTL with no answer yet
+  const earlier = deskRows('refused', '2026-12-15T00:40:00Z', '2026-12-15T00:50:00Z').map((r: { id: string; requestId?: string }) => ({ ...r, id: `${r.id}-earlier`, ...(r.requestId ? { requestId: 'request-test-run-up-earlier' } : {}) }));
+  const waiting = deskRows(null, '2026-12-15T00:58:00Z', '2026-12-15T01:08:00Z');
+  const ask = deskAsk([...earlier, ...waiting] as never[], NOW, p);
+  expect(ask).toMatchObject({ workers: 2, sustained: true });
+  expect(ask?.why).toContain('earlier ask unfilled');
+  // an earlier ask the pool APPROVED is not L1 tried-and-failed — the waiting re-ask stays unsustained
+  const approved = deskRows('approved', '2026-12-15T00:40:00Z', '2026-12-15T00:50:00Z').map((r: { id: string; requestId?: string }) => ({ ...r, id: `${r.id}-earlier`, ...(r.requestId ? { requestId: 'request-test-run-up-earlier' } : {}) }));
+  expect(deskAsk([...approved, ...waiting] as never[], NOW, p)?.sustained).toBeUndefined();
+  // a refusal older than desk_ask_max_age_min does not count
+  const old = deskRows('refused', '2026-12-14T22:00:00Z', '2026-12-14T22:10:00Z').map((r: { id: string; requestId?: string }) => ({ ...r, id: `${r.id}-old`, ...(r.requestId ? { requestId: 'request-test-run-up-old' } : {}) }));
+  expect(deskAsk([...old, ...waiting] as never[], NOW, p)?.sustained).toBeUndefined();
+  // refused → approved → waiting re-ask: the last settled ask was filled → reset (no spot growth on a pool that answered)
+  const at = (id: string, when: string, until: string, d: 'refused' | 'approved') => deskRows(d, when, until).map((r: { id: string; requestId?: string }) => ({ ...r, id: `${r.id}-${id}`, ...(r.requestId ? { requestId: `request-test-run-up-${id}` } : {}) }));
+  const refusedThenApproved = [...at('r', '2026-12-15T00:30:00Z', '2026-12-15T00:40:00Z', 'refused'), ...at('a', '2026-12-15T00:45:00Z', '2026-12-15T00:55:00Z', 'approved'), ...waiting];
+  expect(deskAsk(refusedThenApproved as never[], NOW, p)?.sustained).toBeUndefined();
+  // approved → refused → waiting: the last settled ask was unfilled → sustained
+  const approvedThenRefused = [...at('a', '2026-12-15T00:30:00Z', '2026-12-15T00:40:00Z', 'approved'), ...at('r', '2026-12-15T00:45:00Z', '2026-12-15T00:55:00Z', 'refused'), ...waiting];
+  expect(deskAsk(approvedThenRefused as never[], NOW, p)?.sustained).toBe(true);
+  // another lane's refusal does not make this lane sustained
+  const otherLane = earlier.map((r: Record<string, unknown>) => ({ ...r, lane: 'pregate', id: `${String(r.id)}-pg`, ...(r.requestId ? { requestId: 'request-test-run-up-earlier-pg' } : {}) }));
+  expect(deskAsk([...otherLane, ...waiting] as never[], NOW, p)?.why).not.toContain('test-run +2 (queue 568 · room 15 · unanswered · earlier ask unfilled)');
+  // the guard: the same 12-16 facts now allow the launch instead of «local pressure not observed sustained»
+  const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')] };
+  const cpuHigh = { at: NOW.toISOString(), pressureOn: false, sustained: false, why: 'gate load/cpu 104% ≥ 85%', onDemandStartAllowed: false };
+  const stage = { extra: 0, why: 'impl cap 2 · local room 0', stageLocal: true as const };
+  const busy = { load: { 'spot-a': 1, 'spot-b': 1 }, desk: { 'spot-a': 1, 'spot-b': 1 } };
+  expect(guardSpot(two, facts({ ...busy, demand: withDeskAsk(stage, ask), autoscale: cpuHigh }) as never, p, NOW).map(c => [c.action, c.allowed, c.deny ?? null])).toEqual([['launch', true, null]]);
+  // the same guard over each order's OWN deskAsk: refused → approved → waiting = no launch · approved → refused → waiting = launch
+  const guard = (rows: unknown[]) => guardSpot(two, facts({ ...busy, demand: withDeskAsk(stage, deskAsk(rows as never[], NOW, p)), autoscale: cpuHigh }) as never, p, NOW)
+    .map(c => [c.action, c.allowed, c.deny ?? null]);
+  expect(guard(refusedThenApproved)).toEqual([['launch', false, 'local pressure not observed sustained']]);
+  expect(guard(approvedThenRefused)).toEqual([['launch', true, null]]);
 });
 
 test('GUARDIAN-SCALE-DESK-SUSTAINED: the 12-15 scene — stage demand 0 · CPU pressure off · refused desk ask → the guard allows the launch and the wave fills the desk ask', async () => {

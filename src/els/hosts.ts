@@ -8,6 +8,7 @@ import { isIP } from 'node:net';
 import { dirname, join } from 'node:path';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import type { ResourceFacts } from '../kit/resource-facts/types.js';
+import { isAbsoluteSshPath } from '../platform/ssh-command.js';
 import { parseWorkspaceConfig, type WorkspaceConfig } from './workspace-config.js';
 
 export interface FederatedHost {
@@ -34,14 +35,14 @@ export interface FederatedHost {
 export type HostRouteKind = 'ssh' | 'relay' | 'vm';
 export const HOST_ROUTE_KINDS: readonly HostRouteKind[] = ['ssh', 'relay', 'vm'];
 
-function attachTransport(raw: unknown, baseUrl: string): FederatedHost['attach'] | string {
+function attachTransport(raw: unknown, baseUrl: string, platform: NodeJS.Platform = process.platform): FederatedHost['attach'] | string {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return 'attach transport is not an object';
   const row = raw as Record<string, unknown>;
   const target = row.sshTarget;
   const known = row.knownHostsFile;
   if (typeof target !== 'string' || !/^[a-z_][a-z0-9_-]*@[A-Za-z0-9._-]+$/i.test(target)) return 'attach sshTarget must be user@host';
   if (target.slice(target.indexOf('@') + 1).toLowerCase() !== new URL(baseUrl).hostname.toLowerCase()) return 'attach SSH HostName differs from registered URL host';
-  if (typeof known !== 'string' || !known.startsWith('/') || /[\s%\0]/.test(known)) return 'attach knownHostsFile must be one absolute literal file';
+  if (typeof known !== 'string' || !isAbsoluteSshPath(known, platform) || /[\s%\0]/.test(known)) return 'attach knownHostsFile must be one absolute literal file';
   return { sshTarget: target, knownHostsFile: known };
 }
 
@@ -101,7 +102,7 @@ function updateTransport(raw: unknown, baseUrl: string): FederatedHost['update']
     ...(typeof row.cwd === 'string' ? { cwd: row.cwd } : {}) };
 }
 
-export function loadHostRegistry(path: string): HostRegistry {
+export function loadHostRegistry(path: string, platform: NodeJS.Platform = process.platform): HostRegistry {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
@@ -126,7 +127,7 @@ export function loadHostRegistry(path: string): HostRegistry {
     else if (hosts.some((host) => host.name === name)) rejected.push(`${name}: duplicate name`);
     else {
       const update = (row as { update?: unknown }).update === undefined ? undefined : updateTransport((row as { update?: unknown }).update, baseUrl);
-      const attach = (row as { attach?: unknown }).attach === undefined ? undefined : attachTransport((row as { attach?: unknown }).attach, baseUrl);
+      const attach = (row as { attach?: unknown }).attach === undefined ? undefined : attachTransport((row as { attach?: unknown }).attach, baseUrl, platform);
       const route = (row as { route?: unknown }).route;
       if (typeof update === 'string') rejected.push(`${name}: ${update}`);
       else if (typeof attach === 'string') rejected.push(`${name}: ${attach}`);

@@ -49,6 +49,15 @@ function finalTick(report: unknown, verdict: BrainVerdict | undefined) {
   return verdict === 'brain-failed' && report && typeof report === 'object' ? { ...report, degraded: 'brain-failed' } : report;
 }
 
+/** BD-LADDER-EXHAUSTED-ESCALATES: the exhausted cases still open, with their age — the phase readout and the doctor's tick. */
+function openExhausted(root: string, at: number): { cause: string; age_min: number }[] {
+  try {
+    const state = JSON.parse(readFileSync(join(doctorHome(root), 'state.json'), 'utf8')) as { episodes?: { exhausted_requested?: boolean; state?: string; cause_key?: string; opened?: number }[] };
+    return (state.episodes ?? []).filter(row => row.exhausted_requested && row.state !== 'verified' && typeof row.cause_key === 'string')
+      .map(row => ({ cause: row.cause_key!, age_min: Math.max(0, Math.floor((at - (row.opened ?? at)) / 60_000)) }));
+  } catch { return []; }
+}
+
 export async function runDoctorNode(context: Context, io = { observe, brain }, config = loadDoctor()) {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
   const { policy } = config;
@@ -87,12 +96,16 @@ export async function runDoctorNode(context: Context, io = { observe, brain }, c
       const failed = verify(root, facts, policy, ports);
       const report = context.outputs.act?.report;
       if (!report) throw new Error('Prescription cycle report is missing');
-      if (!failed.length) writeTick(root, finalTick(report, context.outputs.brain?.brain));
+      const open = openExhausted(root, facts.at);
+      const withOpen = report && typeof report === 'object' ? { ...report, ...(open.length ? { open } : { open: undefined }) } : report;
+      if (!failed.length) writeTick(root, finalTick(withOpen, context.outputs.brain?.brain));
       return { outcome: failed.length ? 'handoff' : 'ok', failed };
     }
     case 'human': {
       handoff(root, context.outputs.verify?.failed ?? [], ports);
-      writeTick(root, finalTick(context.outputs.act?.report, context.outputs.brain?.brain));
+      const open = openExhausted(root, facts.at);
+      const report = context.outputs.act?.report;
+      writeTick(root, finalTick(report && typeof report === 'object' ? { ...report, ...(open.length ? { open } : {}) } : report, context.outputs.brain?.brain));
       return { outcome: 'ok' };
     }
     default:

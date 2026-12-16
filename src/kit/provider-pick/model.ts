@@ -8,7 +8,7 @@ import { parse as parseYaml } from 'yaml';
 export type Source = 'own-key' | 'seat' | 'subscription';
 export type Locale = 'en' | 'ko';
 export interface ProviderSpec { id: string; sources: Source[]; keyRef: string | null; seatJobs: string[] }
-export interface CapabilitySpec { id: string; providers: ProviderSpec[]; guidance: Record<Locale, string> }
+export interface CapabilitySpec { id: string; providers: ProviderSpec[]; choices: string[]; guidance: Record<Locale, string> }
 export interface ProviderPickPolicy { order: Source[]; capabilities: Record<string, CapabilitySpec> }
 
 /** What resolve() hands back — a handle to plug into an adapter, never a key or a token. */
@@ -38,7 +38,7 @@ export function parseProviderPickPolicy(raw: unknown): ProviderPickPolicy {
         seatJobs: (Array.isArray(p.seat_jobs) ? p.seat_jobs : []).filter((j: unknown): j is string => typeof j === 'string' && /^[a-z0-9][a-z0-9-]{0,47}$/.test(j)) });
     }
     const g = (c.guidance ?? {}) as Record<string, unknown>;
-    capabilities[id] = { id, providers, guidance: { en: typeof g.en === 'string' ? g.en : '', ko: typeof g.ko === 'string' ? g.ko : (typeof g.en === 'string' ? g.en : '') } };
+    capabilities[id] = { id, providers, choices: Array.isArray(c.choices) ? c.choices.filter((v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9-]{0,47}$/.test(v)) : providers.map(p => p.id), guidance: { en: typeof g.en === 'string' ? g.en : '', ko: typeof g.ko === 'string' ? g.ko : (typeof g.en === 'string' ? g.en : '') } };
   }
   return { order: order.length ? order : [...SOURCES], capabilities };
 }

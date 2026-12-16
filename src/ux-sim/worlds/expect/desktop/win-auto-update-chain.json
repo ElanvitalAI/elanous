@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-AUTO-UPDATE-CHAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-AUTO-UPDATE-CHAIN-1218",
+      "reason": "Signed forward Windows updates publish automatically. Invalid signatures stop before upload and rollback requires approval."
+    }
+  }
+}

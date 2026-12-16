@@ -65,6 +65,7 @@ policies:
   subject_lost_ticks: 3
   claim_after_hint_min: 10
   claim_hold_min: 45
+  asking_fresh_min: 15
   claim_start_min: 10
   idle_floor_hands: 3
   idle_floor_min: 30

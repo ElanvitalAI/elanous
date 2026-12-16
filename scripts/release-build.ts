@@ -5,6 +5,19 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { join, resolve } from 'node:path';
 import { packPwaOutput } from './lib/pack-pwa-output.js';
 
+/** The always-ratchets suite runs this in its existing checkout, before a land. */
+export function runReleaseLandGate(run: (args: string[]) => { status: number | null; error?: Error } =
+  (args) => spawnSync('bun', args, { stdio: 'inherit' })): void {
+  const build = JSON.parse(readFileSync(join(import.meta.dir, '..', 'package.json'), 'utf8')).scripts.build as string;
+  const bundle = build.split(' && ').filter(step => step.startsWith('bun build ')).map(step => step.slice(4).split(' '));
+  if (!bundle.length) throw new Error('release land gate unmeasured: no bun build steps');
+  for (const args of [...bundle, ['run', 'scripts/ci-daemon-port-gate.ts']]) {
+    const result = run(args);
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`release land gate failed: bun ${args.join(' ')} (status ${result.status})`);
+  }
+}
+
 export interface ReleaseFile { name: string; sha256: string; bytes: number }
 export interface ReleaseResult { version: string; files: ReleaseFile[]; tag?: string; prerelease: boolean }
 export interface ReleaseOptions { root?: string; out: string; tag?: string }
@@ -44,6 +57,7 @@ export function buildRelease(opts: ReleaseOptions): ReleaseResult {
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(pinnedBunVersion)) throw new Error(`invalid .bun-version: ${pinnedBunVersion}`);
   const powershellInstaller = readFileSync(join(root, 'scripts/install.ps1'), 'utf8');
   if (powershellInstaller.split('__ELANOUS_BUN_VERSION__').length !== 2) throw new Error('install.ps1 must contain exactly one Bun version placeholder');
+  // ps1-encoding: not-ps1 release asset preserves tracked installer encoding with ASCII version substitution
   writeFileSync(join(out, 'install.ps1'), powershellInstaller.replace('__ELANOUS_BUN_VERSION__', pinnedBunVersion));
   // 2026-09-25: 설치기의 짝 — 공개 사용자가 `curl …/releases/latest/download/uninstall.sh | bash` 로 제거한다.
   copyFileSync(join(root, 'scripts/uninstall.sh'), join(out, 'uninstall.sh'));
@@ -51,6 +65,7 @@ export function buildRelease(opts: ReleaseOptions): ReleaseResult {
     const body = readFileSync(join(out, name));
     return { name, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.byteLength };
   });
+  // ps1-encoding: not-ps1 SHA256 checksum manifest
   writeFileSync(join(out, 'SHA256SUMS'), files.map(({ name, sha256 }) => `${sha256}  ${name}\n`).join(''));
   return { version, files, ...(opts.tag !== undefined ? { tag: opts.tag } : {}), prerelease: version.includes('-') };
 }

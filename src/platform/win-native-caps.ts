@@ -181,3 +181,18 @@ export function detectWinNativeMode(options: PolicySource & { platform?: string;
     return null;
   }
 }
+
+/** One decision per capability for the lifetime of the menu, including rebuilds and concurrent clicks. */
+export function createWslOffer(confirm: () => Promise<boolean>) {
+  const offered = new Set<string>();
+  return async (cap: WinNativeCap, openSetup: () => void) => {
+    if (cap.status !== 'needs-wsl' || offered.has(cap.id)) return;
+    offered.add(cap.id);
+    try {
+      if (await confirm()) openSetup();
+    } catch (error) {
+      offered.delete(cap.id);
+      throw error;
+    }
+  };
+}

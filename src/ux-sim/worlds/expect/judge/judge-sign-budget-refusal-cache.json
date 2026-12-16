@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SIGN-BUDGET-REFUSAL-CACHE": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "The live judge tick carries unchanged refusals, prioritizes changed inputs within budget, names missing contract items, and rejudges aged entries."
+    }
+  }
+}

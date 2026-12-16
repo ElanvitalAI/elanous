@@ -22,6 +22,17 @@ const made: string[] = [];
 const tmp = (prefix: string): string => { const dir = mkdtempSync(join(tmpdir(), prefix)); made.push(dir); return dir; };
 afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
+function parseAsOP(program: Command, args: string[]): void {
+  const previous = process.env.ELANOUS_TRACK;
+  try {
+    process.env.ELANOUS_TRACK = 'OP';
+    program.parse([...args, '--json'], { from: 'user' });
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_TRACK;
+    else process.env.ELANOUS_TRACK = previous;
+  }
+}
+
 const OLD = '1'.repeat(40);
 const NEW = '2'.repeat(40);
 const NEW12 = NEW.slice(0, 12);
@@ -75,6 +86,12 @@ function realRig(o: { detach?: boolean; installerFails?: boolean; overlap?: 'sam
   const repo = join(import.meta.dir, '..', '..');
   copyFileSync(join(repo, 'scripts', 'install.sh'), join(work, 'scripts', 'install.sh'));
   copyFileSync(join(repo, 'scripts', 'lib', 'pack-pwa-output.ts'), join(work, 'scripts', 'lib', 'pack-pwa-output.ts'));
+  // The installer runs the packer from the checkout. Include its PWA helpers from the release manifest.
+  const { files }: { files: string[] } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+  for (const file of files.filter(path => path.startsWith('apps/pwa/scripts/') && path.endsWith('.ts'))) {
+    mkdirSync(dirname(join(work, file)), { recursive: true });
+    copyFileSync(join(repo, file), join(work, file));
+  }
   writeFileSync(join(work, 'package.json'), JSON.stringify({ name: 'elanous', version: '0.0.1-fx', bin: { elanous: './bin/elanous.mjs' } }));
   writeFileSync(join(work, 'bin', 'elanous.mjs'), '// build-one\n'); writeFileSync(join(work, 'apps', 'pwa', 'out', 'index.html'), '<html></html>\n');
   writeFileSync(join(work, '.gitignore'), 'local.cfg\nfoo\n');
@@ -478,10 +495,10 @@ describe('self-update --catch-up (decision, gate and HITL paths)', () => {
     const lines: string[] = [];
     const program = new Command();
     registerDecisionsCommands(program, { humanTerminal: () => true, stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: (line) => lines.push(line) });
-    program.parse([...holdRecordArgs('OP', 'host-a not running desired', 'host-a', NEW), '--json'], { from: 'user' });
+    parseAsOP(program, holdRecordArgs('OP', 'host-a not running desired', 'host-a', NEW));
     const program2 = new Command();
     registerDecisionsCommands(program2, { humanTerminal: () => true, stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: (line) => lines.push(line) });
-    program2.parse([...opDecisionArgs('OP', 'host-a not running desired', 'host-a', NEW), '--json'], { from: 'user' });
+    parseAsOP(program2, opDecisionArgs('OP', 'host-a not running desired', 'host-a', NEW));
     const events = readFileSync(join(stateDir, 'decisions', 'decisions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { type: string; entry: { seat: string; title: string; refs?: string[] } });
     expect(events.map((e) => e.type)).toEqual(['seat-recorded', 'seat-recorded']);
     expect(events.map((e) => [e.entry.seat, e.entry.title, e.entry.refs])).toEqual([
@@ -491,7 +508,7 @@ describe('self-update --catch-up (decision, gate and HITL paths)', () => {
     // A retry with the same ref adds no row and is reported as already recorded (treated as success by the hold notice).
     const program3 = new Command();
     registerDecisionsCommands(program3, { humanTerminal: () => true, stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: (line) => lines.push(line) });
-    expect(() => program3.parse([...holdRecordArgs('OP', 'host-a not running desired', 'host-a', NEW), '--json'], { from: 'user' })).toThrow('seat decision source already recorded');
+    expect(() => parseAsOP(program3, holdRecordArgs('OP', 'host-a not running desired', 'host-a', NEW))).toThrow('seat decision source already recorded');
     expect(readFileSync(join(stateDir, 'decisions', 'decisions.jsonl'), 'utf8').trim().split('\n').length).toBe(2);
     expect([recordSeatSucceeded(0, ''), recordSeatSucceeded(1, 'decisions: seat decision source already recorded'), recordSeatSucceeded(1, 'decisions: invalid seat'), recordSeatSucceeded(null, '')]).toEqual([true, true, false, false]);
     expect(holdRecordArgs('OP', 'x', 'host-a', NEW)).not.toContain('raise');
@@ -567,7 +584,7 @@ describe('OP-SELF-UPDATE-NOTIFY-OP-BOT: OP self-update notices deliver to OP roo
       { log: () => {} },
     );
     try {
-      program.parse([...args, '--json'], { from: 'user' });
+      parseAsOP(program, args);
       return true;
     } catch (error) {
       return recordSeatSucceeded(1, error instanceof Error ? error.message : String(error));

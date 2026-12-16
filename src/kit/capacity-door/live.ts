@@ -94,3 +94,24 @@ export function liveCapacityDoorPorts(p: CapacityDoorPolicy, o: { ledger?: strin
     },
   };
 }
+
+/** Consecutive scale-up refusals keyed by the requested capability (or lane for untagged requests).
+ * A repeated response to the same request is not a second refusal. Grants reset only their own purpose. */
+export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capacity.js').CapRow[], nowMs: number, p: { count: number; windowMin: number }): Array<{ lane: string; purpose: string; refused: number; whys: string[] }> {
+  const requests = new Map(rows.filter((r): r is import('../gate-desk/capacity.js').RequestRow => r.type === 'request').map(r => [r.id, r]));
+  const seen = new Set<string>();
+  const streaks = new Map<string, { lane: string; purpose: string; refused: number; whys: string[] }>();
+  const responses = rows.filter((r): r is import('../gate-desk/capacity.js').ResponseRow => r.type === 'response' && r.requestKind === 'scale-up')
+    .slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  for (const r of responses) {
+    const t = Date.parse(r.at);
+    if (!Number.isFinite(t) || t > nowMs || nowMs - t > p.windowMin * 60_000 || seen.has(r.requestId)) continue;
+    seen.add(r.requestId);
+    const req = requests.get(r.requestId);
+    const purpose = req?.requiredHostTag ? `capability:${req.requiredHostTag}` : `lane:${r.lane}`;
+    if (r.decision !== 'refused') { streaks.delete(purpose); continue; }
+    const prior = streaks.get(purpose);
+    streaks.set(purpose, { lane: r.lane, purpose, refused: (prior?.refused ?? 0) + 1, whys: [...new Set([...(prior?.whys ?? []), r.why])] });
+  }
+  return [...streaks.values()].filter(s => s.refused >= p.count);
+}

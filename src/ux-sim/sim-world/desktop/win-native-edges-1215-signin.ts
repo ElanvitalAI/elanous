@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { SimWorldScenario } from '../types.js';
 import { FirstRunSetup, type SetupDeps } from '../../../../apps/desktop/src/first-run-setup.js';
+import { DEFAULT_NEXUS_HTTP_PORT } from '../../../nexus/default-port.js';
 
 async function observe() {
   const rows = [];
@@ -10,7 +11,7 @@ async function observe() {
     const unused = (): never => { throw new Error('unexpected operation'); };
     const deps: SetupDeps = {
       platform: 'win32', uid: 0, resolveBin: () => 'elanous.exe', isRegistered: () => true,
-      health: async () => ({ up: true, baseUrl: 'http://127.0.0.1:31415', setupMode }),
+      health: async () => ({ up: true, baseUrl: `http://127.0.0.1:${DEFAULT_NEXUS_HTTP_PORT}`, setupMode }),
       readConsent: () => ({ account: 'not-now' }), writeConsent() {}, openApp() { opens++; },
       httpGet: unused, saveInstaller: unused, openInPane: unused, run: unused, sleep: async () => {},
       runDaemonHost: async () => { restarts++; setupMode = false; return { code: 0, stdout: '' }; },

@@ -6,9 +6,10 @@ import {
   type SetupConsent, type SetupDeps, type SetupView,
 } from '../../../../apps/desktop/src/first-run-setup.js';
 import type { SimWorldScenario } from '../types.js';
+import { DEFAULT_NEXUS_HTTP_PORT } from '../../../nexus/default-port.js';
 
 const html = readFileSync(new URL('../../../../apps/desktop/src/setup.html', import.meta.url), 'utf8');
-const baseUrl = 'http://127.0.0.1:31415';
+const baseUrl = `http://127.0.0.1:${DEFAULT_NEXUS_HTTP_PORT}`;
 const unused = (): never => { throw new Error('Unexpected external operation'); };
 
 function windows() {

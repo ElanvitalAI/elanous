@@ -100,7 +100,7 @@ doctor:
   # lands/greens read null, and the in-flight stamp carried the previous «clear»): a tick with a required KPI null is «unmeasured»
   # with the missing names · each observation source is one probe row (ms · ok · error) and a probe past slow_probe_ms is named.
   probe_limits:
-    idle: { timeout_ms: 8000, ttl_min: 5 }
+    idle: { timeout_ms: 8000, ttl_min: 5, fail_ttl_min: 15 }   # BOTTLENECK-DOCTOR-PROBE-FAIL-CACHE: a failed idle read is not retried for 15 min (12-16: 8 s timeout every tick)
     job_kind_zero_success: { timeout_ms: 5000, ttl_min: 5 }
   measure:
     required: [lands_per_hour, greens_per_hour]   # the KPI-tree roots (throughput-targets.yaml) — no reading, no «clear»
@@ -120,7 +120,11 @@ doctor:
   # Rung 1 is the original draft. Retry failed causes at most once per due window.
   escalation:
     escalate_after_min: 30
-    exhausted_notice_owner: COS
+    # BD-LADDER-EXHAUSTED-ESCALATES: a ladder with no rung left raises one request to the cause's liaison-map
+    # primary_kpi owner and to OP (exhausted_request_owner). It does not write another ladder-exhausted row to COS.
+    # The owner's own action row (one JSON line {at, cause, action} in <state>/<action_ledger>) closes the case.
+    exhausted_request_owner: OP
+    action_ledger: loop-agents/bottleneck-doctor/actions.jsonl
     default:
       rungs:
         - action: Compare the failed prescription with the latest reading and try a different recovery action at the blocked stage.

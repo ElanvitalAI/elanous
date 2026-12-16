@@ -69,3 +69,17 @@ hand_wt_age:
   hold:
     free_mb_below: 20480
     release_free_mb_at_least: 30720
+
+# Off-HQ registered checkouts. Paths are relative to the host's home.
+source_worktree_reap:
+  repositories: [source/elanous-agent, elanous-hq/repo.git]
+  producer_patterns:
+    - '.cache/op-enqueue-tsc/wt-*'
+    - '.cache/op-enqueue-tsc/base-wt-*'
+    - '.elanous/worktrees/source-*/*.worktrees/self-impl-*'
+    - 'tmp-op-*'
+  min_age_hours: 24
+  max_remove_per_repo: 12
+  open_pr_timeout_ms: 15000
+  git_timeout_ms: 60000
+  salvage_dir: loop-agents/guardian/worktree-bundles

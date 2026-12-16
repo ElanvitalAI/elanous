@@ -1,5 +1,5 @@
 import { contractDocumentBlock } from '../kit/goal-contract/index.js';
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
 import { createFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -728,7 +728,8 @@ test('worker retries a verified subprocess spawn failure on the next body', asyn
     else queueMicrotask(() => { writeFileSync(record.outputPath, 'done'); child.emit('close', 0); });
     return child;
   }) as unknown as typeof spawn;
-  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn));
+  // Exercise the two fake subprocesses regardless of live fallback weights (ACP bypasses fakeSpawn).
+  await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: first => [first, 'claude'] });
   expect(commands).toEqual(['codex', 'claude']);
   expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'codex', class: 'unavailable' }, { body: 'claude', class: 'completed' }] });
 });
@@ -992,4 +993,114 @@ test('only system/init before an auth failure is a proven start failure — swap
   await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, fakeSpawn), { bodyOrder: first => [first, 'codex', 'agy'] });
   expect(commands).toEqual(['claude', 'codex']);
   expect(store.read(record.missionId)).toMatchObject({ status: 'completed', tried: [{ body: 'claude', class: 'auth' }, { body: 'codex', class: 'completed' }] });
+});
+
+describe('mission launch working directory', () => {
+  let cwd: string;
+  let exitCode: typeof process.exitCode;
+  let previousHq: string | undefined;
+  beforeEach(() => {
+    cwd = process.cwd();
+    exitCode = process.exitCode;
+    previousHq = process.env.ELANOUS_HQ_ROOT;
+    process.env.ELANOUS_HQ_ROOT = makeRoot();
+  });
+  afterEach(() => {
+    process.chdir(cwd);
+    process.exitCode = exitCode ?? 0;
+    if (previousHq === undefined) delete process.env.ELANOUS_HQ_ROOT;
+    else process.env.ELANOUS_HQ_ROOT = previousHq;
+  });
+
+  test('only a seat-state directory enables HQ lint in the same temporary cwd', async () => {
+    process.chdir(makeRoot());
+    const marker = join(process.env.ELANOUS_HQ_ROOT!, 'seat-state');
+    async function launch() {
+      const cli = new Command();
+      let output = '';
+      let errors = '';
+      registerMissionOutCommand(cli, { write: text => { output += text; }, error: text => { errors += text; } });
+      await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'codex', '--prompt', 'Summarize this note.', '--out', 'result.md', '--dry-run', '--json']);
+      return { output, errors };
+    }
+    expect(JSON.parse((await launch()).output).resolved).toBe(true);
+    writeFileSync(marker, '');
+    expect(JSON.parse((await launch()).output).resolved).toBe(true);
+    rmSync(marker);
+    mkdirSync(marker);
+    expect((await launch()).errors).toContain('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
+    expect(process.exitCode).toBe(1);
+  });
+
+  test('plain prompt outside the source tree reaches the worker even in a same-name package', async () => {
+    const root = makeRoot();
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'elanous' }));
+    const cli = new Command();
+    let started: string | undefined;
+    let output = '';
+    registerMissionOutCommand(cli, {
+      stateRoot: () => root,
+      startWorker: (_, id) => { started = id; return process.pid; },
+      write: text => { output += text; },
+    });
+    process.chdir(root);
+    await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'codex', '--prompt', 'Summarize this note.', '--out', 'result.md', '--json']);
+    expect(started).toBeDefined();
+    expect(JSON.parse(output)).toMatchObject({ missionId: started, status: 'running' });
+  });
+
+  test('mission run still enforces the launch contract from a source subdirectory', async () => {
+    const cli = new Command();
+    let errors = '';
+    registerMissionOutCommand(cli, { error: text => { errors += text; } });
+    process.chdir(import.meta.dir);
+    await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'codex', '--prompt', 'Summarize this note.', '--out', 'result.md', '--dry-run']);
+    expect(errors).toContain('PrinciplesRefusedError: principles-lint core-edge-proof @launch');
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+
+test('durable multiple ask timeouts prefix published final report and survive reopening', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
+  const a = await store.reply(record.missionId, 'first?', false, { kind: 'ask', defaults: 'main', deadline: '1970-01-01T00:00:00.000Z' });
+  const b = await store.reply(record.missionId, 'second?', false, { kind: 'ask', defaults: 'safe', deadline: '1970-01-01T00:00:00.000Z' });
+  await Promise.all([waitForMissionAnswer(store, record.missionId, a, 'main'), waitForMissionAnswer(store, record.missionId, a, 'main')]);
+  await waitForMissionAnswer(store, record.missionId, b, 'safe');
+  expect(createMissionOutStore(root).replies(record.missionId).filter(e => e.kind === 'ask-timeout')).toHaveLength(2);
+  await store.reply(record.missionId, 'late answer', false, { kind: 'answer', replyTo: a.sequence });
+  expect(await waitForMissionAnswer(store, record.missionId, a, 'main', { now: () => 0 })).toEqual({ text: 'main', usedDefault: true });
+  writeFileSync(record.outputPath, 'actual report');
+  await store.reply(record.missionId, 'actual report', true);
+  const done = await store.complete(record.missionId);
+  expect(done.result).toBe('질문 미응답 · 기본값 main 로 진행\n질문 미응답 · 기본값 safe 로 진행\nactual report');
+  expect(readFileSync(record.targetOutputPath, 'utf8')).toBe(done.result!);
+});
+
+test('ask gets a durable ten minute default deadline', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root, { now: () => new Date('2026-01-01T00:00:00Z') });
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'tmp'), targetOutputPath: join(root, 'out') });
+  const ask = await store.reply(record.missionId, 'question', false, { kind: 'ask', defaults: 'yes' });
+  expect(ask.deadline).toBe('2026-01-01T00:10:00.000Z');
+});
+
+
+test('deadline-boundary correction retains all metadata and persists final timeout notices before completion', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'tmp'), targetOutputPath: join(root, 'out') });
+  const ask = await store.reply(record.missionId, 'question', false, { kind: 'ask', defaults: 'main', deadline: '1970-01-01T00:00:00.000Z' });
+  await store.reply(record.missionId, 'change course', false, { kind: 'correct', replyTo: ask.sequence, scope: 'branch', stop: false, priority: 'high', lineId: '11111111-aaaa-4bbb-8ccc-000000000002' });
+  expect(await waitForMissionAnswer(store, record.missionId, ask, 'main', { now: () => 0 })).toEqual({ text: 'change course', usedDefault: false, kind: 'correct', scope: 'branch', stop: false, priority: 'high', lineId: '11111111-aaaa-4bbb-8ccc-000000000002' });
+  const second = await store.reply(record.missionId, 'another question', false, { kind: 'ask', defaults: 'safe', deadline: '1970-01-01T00:00:00.000Z' });
+  await waitForMissionAnswer(store, record.missionId, second, 'safe', { now: () => 0 });
+  const final = await store.reply(record.missionId, 'result', true);
+  const expected = '질문 미응답 · 기본값 safe 로 진행\nresult';
+  expect(final.text).toBe(expected);
+  expect(createMissionOutStore(root).replies(record.missionId).find(e => e.done)?.text).toBe(expected);
+  writeFileSync(record.outputPath, 'result');
+  expect((await store.complete(record.missionId)).result).toBe(expected);
 });

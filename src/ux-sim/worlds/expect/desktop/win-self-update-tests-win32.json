@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SELF-UPDATE-TESTS-WIN32": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-SELF-UPDATE-TESTS-WIN32",
+      "reason": "Classifies all 25 Windows self-update test failures and verifies win32 argvReferencesVersion, assessRailSafe, relinkInstallCurrent (real-dir refusal and backup-failure preservation), and junction prefix normalization"
+    }
+  }
+}

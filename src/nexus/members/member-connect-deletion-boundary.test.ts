@@ -244,7 +244,7 @@ test('poll code decision and deletion serialize across separate SQLite processes
     committed: string,
     eventLog: string,
   ) => Bun.spawn({
-    cmd: [process.execPath, childPath, box.path, box.member.session.token, ready, go, attempting, committed, eventLog],
+    cmd: [process.execPath, childPath, box.path, box.member.session.token, ready, go, attempting, committed, eventLog, String(at)],
     stdout: 'ignore', stderr: 'pipe',
   });
   const awaitMarker = async (marker: string) => {
@@ -276,10 +276,15 @@ test('poll code decision and deletion serialize across separate SQLite processes
     );
     expect(await child.exited).toBe(0);
     await awaitMarker(committed);
-    const commitPayload = JSON.parse(readFileSync(committed, 'utf8')) as { committed: boolean; deleted: boolean };
+    const commitPayload = JSON.parse(readFileSync(committed, 'utf8')) as { committed: boolean; deleted: boolean; atNs: string };
     expect(commitPayload.committed).toBe(true);
     expect(commitPayload.deleted).toBe(true);
-    expect((await poll())?.status).toBe(401);
+    const polled = await poll();
+    expect(polled?.status).toBe(401);
+    // The unauthorized response is generated only after the child DELETE commit marker exists.
+    const responseAtNs = polled?.headers.get('x-member-connect-response-at-ns');
+    expect(responseAtNs).toBeTruthy();
+    expect(BigInt(responseAtNs!) > BigInt(commitPayload.atNs)).toBe(true);
     expect(verifyDeletionCommitOrdering(readEvents(eventLog), 'delete-first', existsSync(committed))).toEqual({ ok: true });
   } finally { deletedFirst.close(); }
 
@@ -313,6 +318,10 @@ test('poll code decision and deletion serialize across separate SQLite processes
     const deliveredBody = await delivered?.json() as { code?: string };
     expect(typeof deliveredBody.code).toBe('string');
     expect(commitMarkerAbsentDuringDecision).toBe(true);
+    // Response object exists before the child can publish its commit-complete marker.
+    const responseAtNs = delivered?.headers.get('x-member-connect-response-at-ns');
+    expect(responseAtNs).toBeTruthy();
+    expect(existsSync(committed)).toBe(false);
     expect(await child.exited).toBe(0);
     await awaitMarker(committed);
     const commitPayload = JSON.parse(readFileSync(committed, 'utf8')) as { committed: boolean; deleted: boolean };

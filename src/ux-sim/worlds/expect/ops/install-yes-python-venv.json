@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"ops/INSTALL-YES-PYTHON-VENV":{"expect":"green","reason":"Installer repairs and rechecks Python readiness.","greenSince":"2026-12-16"}}}

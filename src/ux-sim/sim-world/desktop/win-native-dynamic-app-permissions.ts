@@ -113,6 +113,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const legacy = randomBytes(32);
       writeFileSync(path, legacy);
       assert.ok(boot() === legacy.toString('hex'));
+      assert.equal(warnings.shift(), '[nexus] migrated plaintext build run authority key to DPAPI for current-user protection');
       const stored = readFileSync(path);
       assert.ok(!stored.includes(legacy));
       assert.deepEqual(readdirSync(root), [filename]);

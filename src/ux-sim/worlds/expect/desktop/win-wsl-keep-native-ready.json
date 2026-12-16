@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-KEEP-NATIVE-READY": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-WSL-KEEP-NATIVE-READY",
+      "reason": "Windows doctor checks preserved tools in WSL mode and returns without installation or elevation."
+    }
+  }
+}

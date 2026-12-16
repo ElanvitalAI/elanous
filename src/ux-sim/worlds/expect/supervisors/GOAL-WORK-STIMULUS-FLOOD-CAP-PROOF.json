@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WORK-STIMULUS-FLOOD-CAP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "10,000 repeated detections of the work-stimulus flood leave one open case flood:WORK-STIMULUS-PULL with count=10000 and lastSeenAt = the last detection in a bounded number of ledger rows (repeats are counted in place); a flood that goes quiet past merge.episode_gap_min and returns writes one episode row while the true count keeps growing; a resolved flood that returns opens a fresh case."
+    }
+  }
+}

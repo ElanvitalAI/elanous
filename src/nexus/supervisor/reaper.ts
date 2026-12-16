@@ -75,3 +75,8 @@ function defaultIsAlive(pid: number): boolean {
   // ⛔ EPERM 은 「죽음」이 아니다 — 공용 판정으로 모았다(2026-09-20 전수: 15곳 중 10곳이 접고 있었다)
     return isPidAlive(pid);
 }
+
+/** Compare against the policy's multiplier without rounding the deadline. */
+export function isJobOverrun(nowMs: number, startedMs: number, timeoutMin: number, multiplier: number): boolean {
+  return Number.isFinite(startedMs) && nowMs - startedMs > timeoutMin * multiplier * 60_000;
+}

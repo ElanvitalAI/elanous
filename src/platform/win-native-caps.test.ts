@@ -2,21 +2,26 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { REMAINING_NEEDS_WSL, verifyNativeCaps } from '../ux-sim/sim-world/desktop/win-caps-unlock.js';
 import { detectWinNativeMode, needsWslRoutes, winNativeCaps } from './win-native-caps.js';
 
 test('loads the capability ledger and gates its WSL routes', () => {
   const caps = winNativeCaps();
   expect(caps).toHaveLength(18);
-  expect(caps.find((row) => row.id === 'dynamic-app-permissions')).toMatchObject({
-    status: 'ok', unlock: '0.4.20', scene: 'WIN-NATIVE-DYNAMIC-APP-PERMISSIONS',
-  });
+  verifyNativeCaps(caps);
   expect(needsWslRoutes(caps)).toEqual([]);
   expect(caps.find((row) => row.id === 'harness')).toMatchObject({ status: 'ok', scene: 'WIN-MISSION-NATIVE' });
   expect(caps.find((row) => row.id === 'browser')).toMatchObject({ status: 'ok', scene: 'WIN-NATIVE-BROWSER', unlock: '0.4.20' });
-  for (const row of caps.filter(row => row.status === 'needs-wsl')) {
-    expect(row.evidence).toContain('unmeasured');
-  }
+  expect(needsWslRoutes([{ ...caps[0]!, status: 'needs-wsl', routes: ['/fixture'] }])).toEqual(['/fixture']);
 });
+
+for (const id of ['browser', 'remote-federation']) {
+  test(`rejects ${id} reverting to needs-wsl (expected ${REMAINING_NEEDS_WSL.length} remaining)`, () => {
+    const caps = winNativeCaps();
+    expect(() => verifyNativeCaps(caps.map(row => row.id === id
+      ? { ...row, status: 'needs-wsl' } : row))).toThrow(/remaining needs-wsl/);
+  });
+}
 
 const row = '  - { id: fixture, status: ok, evidence: measured, scene: FIXTURE, unlock: "0.4.16" }';
 const fixture = (...rows: string[]) => ({ readFile: () => [
@@ -72,4 +77,10 @@ test('clamps inflated ledger limits to the fixed policy', () => {
   for (const [policy, error] of cases) {
     expect(() => winNativeCaps({ readFile: () => policy })).toThrow(error);
   }
+});
+
+test('r4 an unlocked capability requires a registered scene and a release', () => {
+  const extra = { id: 'fixture', status: 'ok', evidence: 'measured', scene: 'WIN-UNREGISTERED', unlock: '0.4.20' } as const;
+  expect(() => verifyNativeCaps([...winNativeCaps(), extra])).toThrow(/fixture: missing scene pack/);
+  expect(() => verifyNativeCaps([...winNativeCaps(), { ...extra, unlock: 'out-of-scope' }])).toThrow(/fixture: invalid unlock/);
 });

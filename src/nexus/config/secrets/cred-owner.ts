@@ -1,5 +1,6 @@
+import { openForFlush, syncParentDirectory } from '../../../platform/durable-dir.js';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { acquireLockSync, withFileLockSync } from '../../../storage/file-lock.js';
 import { elanousConfigDir, userConfigPath } from '../paths.js';
@@ -134,11 +135,10 @@ export async function transferCodexCredentialOwner(input: {
     try {
       writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
       chmodSync(temporary, 0o600);
-      const fd = openSync(temporary, 'r');
+      const fd = openForFlush(temporary);
       try { fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temporary, path);
-      const dirFd = openSync(dirname(path), 'r');
-      try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+      syncParentDirectory(path);
     } finally { if (existsSync(temporary)) unlinkSync(temporary); }
     return { previousOwner: currentOwner, ownerHost: input.newOwner };
   });
@@ -178,11 +178,10 @@ export function recordCredentialMirror(input: {
     try {
       writeFileSync(temporary, JSON.stringify({ version: 1, slots: rows }), { flag: 'wx', mode: 0o600 });
       chmodSync(temporary, 0o600);
-      const fd = openSync(temporary, 'r');
+      const fd = openForFlush(temporary);
       try { fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temporary, path);
-      const dirFd = openSync(dirname(path), 'r');
-      try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+      syncParentDirectory(path);
     } finally { if (existsSync(temporary)) unlinkSync(temporary); }
     return copyRecord(next);
   } finally { release(); }
@@ -208,7 +207,7 @@ export function registerCredentialOwner(input: { readonly slot: string; readonly
     try {
       writeFileSync(temporary, JSON.stringify({ version: 1, slots: rows }), { flag: 'wx', mode: 0o600 });
       chmodSync(temporary, 0o600);
-      const fd = openSync(temporary, 'r');
+      const fd = openForFlush(temporary);
       try { fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temporary, path);
     } finally { if (existsSync(temporary)) unlinkSync(temporary); }
@@ -221,7 +220,7 @@ function writeRows(path: string, rows: readonly CredentialOwnerRecord[]): void {
   try {
     writeFileSync(temporary, JSON.stringify({ version: 1, slots: rows }), { flag: 'wx', mode: 0o600 });
     chmodSync(temporary, 0o600);
-    const fd = openSync(temporary, 'r');
+    const fd = openForFlush(temporary);
     try { fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary, path);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }

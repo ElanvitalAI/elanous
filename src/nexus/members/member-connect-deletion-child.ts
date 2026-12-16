@@ -1,9 +1,11 @@
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createMemberStore } from './member-store.js';
 
-const [path, token, ready, go, attempting, committed, eventLog] = process.argv.slice(2);
+const [path, token, ready, go, attempting, committed, eventLog, nowMsArg] = process.argv.slice(2);
 if (!path || !token || !ready || !go || !attempting) throw new Error('missing fake deletion probe argument');
-const store = createMemberStore({ path });
+const frozenNow = nowMsArg === undefined || nowMsArg === '' ? undefined : Number(nowMsArg);
+if (frozenNow !== undefined && !Number.isFinite(frozenNow)) throw new Error('deletion probe clock is not a finite millisecond instant');
+const store = createMemberStore(frozenNow === undefined ? { path } : { path, now: () => frozenNow });
 try {
   writeFileSync(ready, 'ready');
   const deadline = Date.now() + 3_000;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REVIEWER-ONE-SOURCE": {
+      "expect": "green",
+      "greenSince": "2026-12-16 LAND-REVIEWER-ONE-SOURCE",
+      "reason": "The land door reads its reviewer list from review.yaml (reviewers ⊕ land_accept.judges): a clear gemini-acp (agy neon) verdict passes, a GLM verdict is refused even under an allowed reviewer id, and an unknown reviewer is refused."
+    }
+  }
+}

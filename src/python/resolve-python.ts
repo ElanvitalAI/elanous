@@ -1,10 +1,10 @@
 // elanous 가 쓰는 파이썬을 «한 곳»에서 정한다 — RFC-doctor-fix-build-toolchain-and-python-by-distro-2026-09-24 A5 (대표 결정: 표준 = elanous 소유 venv).
 // 🩸 종전: `~/.pyenv/versions/3.12.12/bin/python3` 하드코딩 5곳 · bare `python3` · 크론 PATH 에 pyenv shims 끼우기 — 필요 패키지 선언 0곳.
 // 해석 순서(셸판 scripts/lib/resolve-python.sh 와 «같은» 순서):
-//   ① ELANOUS_PYTHON  ② elanous venv(~/.local/share/elanous/python/venv)  ③ pyenv 의 .python-version 판  ④ PATH 의 python3
+//   ① ELANOUS_PYTHON  ② elanous venv(~/.local/share/elanous/python/venv)  ③ pyenv 의 .python-version 판  ④ PATH 의 python3 (Windows: python.exe → uv)
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join, resolve, win32 } from 'node:path';
+import { delimiter, join, posix, resolve, win32 } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 export type PythonSource = 'env' | 'elanous-venv' | 'pyenv' | 'managed' | 'path';
@@ -24,23 +24,25 @@ export interface PythonDeps {
   runUv?: (version: string) => { status: number | null; stdout: string };
   /** Check the uv result's actual interpreter version. */
   probeUv?: (python: string) => PythonProbe;
-  /** Check a Windows PATH interpreter before preferring it to uv. */
+  /** Windows doctor verification must never launch a system interpreter. */
+  managedOnly?: boolean;
+  /** Check a Windows pyenv-win or PATH interpreter before preferring it to uv. */
   probePath?: (python: string) => PythonProbe;
 }
 
 export const REPO_ROOT = resolve(import.meta.dir, '..', '..');
 
 /** 설치물 영역(상태 폴더 ~/.elanous 가 «아니다» — 도구 체인이고 판 정리와 무관). */
-export function elanousVenvDir(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
-  const path = process.platform === 'win32' || /^[a-z]:[\\/]/i.test(home) ? win32 : { join };
+export function elanousVenvDir(env: NodeJS.ProcessEnv = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): string {
+  const path = platform === 'win32' || /^[a-z]:[\\/]/i.test(home) ? win32 : posix;
   const data = env.XDG_DATA_HOME?.trim() || path.join(home, '.local', 'share');
   return path.join(data, 'elanous', 'python', 'venv');
 }
 
 /** uv 로 받은 «관리형» 파이썬 뿌리(`doctor --fix` 의 python-managed · 2026-09-25) — 배포판 파이썬이 없거나 하한 미만인 기계용. */
-export function managedPythonRoot(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
-  const data = env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share');
-  return join(data, 'elanous', 'python', 'cpython');
+export function managedPythonRoot(env: NodeJS.ProcessEnv = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): string {
+  const path = platform === 'win32' || /^[a-z]:[\\/]/i.test(home) ? win32 : posix;
+  return path.join(elanousVenvDir(env, home, platform), '..', 'cpython');
 }
 
 /** 관리형 파이썬 후보 — `cpython-<ver>-…` 폴더들 중 가장 새 판(이름 역순)의 `bin/python3`. */
@@ -54,7 +56,7 @@ export function managedPythonCandidate(root: string, readdir: (p: string) => str
     return 0;
   });
   for (const name of sorted) {
-    const candidate = join(root, name, 'bin', 'python3');
+    const candidate = posix.join(root, name, 'bin', 'python3');
     if (exists(candidate)) return candidate;
   }
   return null;
@@ -67,6 +69,22 @@ export function declaredPythonVersion(repoRoot: string = REPO_ROOT, read: (p: st
   } catch { return null; }
 }
 
+export function windowsVenvPython(dir: string): string {
+  // A Windows seam may mount the user tree under a POSIX temporary root.
+  return (dir.startsWith('/') ? join : win32.join)(dir, 'Scripts', 'python.exe');
+}
+
+function venvPythonPaths(env: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform = process.platform): string[] {
+  const dir = elanousVenvDir(env, home, platform);
+  if (platform !== 'win32') return [posix.join(dir, 'bin', 'python')];
+  const paths = [windowsVenvPython(dir)];
+  // The Windows simulator can mount the user tree under a POSIX temporary root.
+  if ((env.XDG_DATA_HOME?.trim() || home).startsWith('/')) {
+    paths.push(windowsVenvPython(dir.replaceAll('\\', '/')));
+  }
+  return paths;
+}
+
 export function resolvePython(deps: PythonDeps = {}): PythonResolution | null {
   const env = deps.env ?? process.env;
   const home = deps.home ?? homedir();
@@ -74,17 +92,37 @@ export function resolvePython(deps: PythonDeps = {}): PythonResolution | null {
   const windows = (deps.platform ?? process.platform) === 'win32';
   const usable = (p: string) => !(windows && /[\\/]WindowsApps[\\/]/i.test(p)) && exists(p);
   const explicit = env.ELANOUS_PYTHON?.trim();
-  if (explicit && usable(explicit)) return { path: explicit, source: 'env' };
-  const venv = windows ? win32.join(elanousVenvDir(env, home), 'Scripts', 'python.exe') : join(elanousVenvDir(env, home), 'bin', 'python');
-  if (usable(venv)) return { path: venv, source: 'elanous-venv' };
+  if (!(windows && deps.managedOnly) && explicit && usable(explicit)) return { path: explicit, source: 'env' };
+  const venv = venvPythonPaths(env, home, deps.platform).find(usable);
+  if (venv) return { path: venv, source: 'elanous-venv' };
   const version = deps.declared !== undefined ? deps.declared : declaredPythonVersion(deps.repoRoot ?? REPO_ROOT);
-  if (version && !windows) {
-    const pyenv = join(env.PYENV_ROOT?.trim() || join(home, '.pyenv'), 'versions', version, 'bin', 'python3');
-    if (exists(pyenv)) return { path: pyenv, source: 'pyenv' };
+  // Prefer the pinned uv tree before falling back to PATH for ordinary callers.
+  if (windows && version) {
+    const root = managedPythonRoot(env, home, deps.platform);
+    try {
+      for (const name of (deps.readdir ?? readdirSync)(root)) {
+        if (!name.startsWith(`cpython-${version}-windows-`)) continue;
+        const candidate = win32.join(root, name, 'python.exe');
+        if (usable(candidate)) return { path: candidate, source: 'managed' };
+      }
+    } catch { /* No managed installation yet. */ }
+  }
+  if (windows && deps.managedOnly) return null;
+  // A broken pyenv-win install must not mask a supported PATH or uv interpreter.
+  const supported = (candidate: string) => {
+    const probe = (deps.probePath ?? ((python) => probePython(python, [])))(candidate);
+    return !!probe.version && versionAtLeast(probe.version, PYTHON_MIN_SUPPORTED);
+  };
+  if (version) {
+    const root = env.PYENV_ROOT?.trim();
+    const pyenv = windows
+      ? win32.join(root || win32.join(home, '.pyenv', 'pyenv-win'), 'versions', version, 'python.exe')
+      : join(root || join(home, '.pyenv'), 'versions', version, 'bin', 'python3');
+    if (usable(pyenv) && (!windows || supported(pyenv))) return { path: pyenv, source: 'pyenv' };
   }
   // 관리형(uv) 파이썬 — PATH 의 배포판 파이썬(하한 미만일 수 있다)보다 먼저 본다.
   if (!windows) {
-    const managed = managedPythonCandidate(managedPythonRoot(env, home), deps.readdir ?? ((p) => readdirSync(p)), exists);
+    const managed = managedPythonCandidate(managedPythonRoot(env, home, deps.platform), deps.readdir ?? ((p) => readdirSync(p)), exists);
     if (managed) return { path: managed, source: 'managed' };
   }
   // Homebrew installs versioned binaries even when its unversioned python3 is absent from PATH.
@@ -100,13 +138,12 @@ export function resolvePython(deps: PythonDeps = {}): PythonResolution | null {
       if (usable(candidate)) return { path: candidate, source: 'path' };
     }
   }
-  for (const dir of (env.PATH ?? '').split(windows ? ';' : delimiter).filter(Boolean)) {
+  // Spreading process.env (venvBasePython) loses Windows' case-insensitive lookup.
+  const searchPath = env.PATH ?? (windows ? Object.entries(env).find(([key]) => key.toLowerCase() === 'path')?.[1] : undefined);
+  for (const dir of (searchPath ?? '').split(windows ? win32.delimiter : delimiter).filter(Boolean)) {
     const candidate = windows ? win32.join(dir, 'python.exe') : join(dir, 'python3');
     if (!usable(candidate)) continue;
-    if (windows) {
-      const probe = (deps.probePath ?? ((python) => probePython(python, [])))(candidate);
-      if (!probe.version || !versionAtLeast(probe.version, PYTHON_MIN_SUPPORTED)) continue;
-    }
+    if (windows && !supported(candidate)) continue;
     return { path: candidate, source: 'path' };
   }
   if (windows) {
@@ -206,7 +243,7 @@ export function evaluatePythonEnv(input: {
   const pin = declared ?? floor;
   const windows = (input.platform ?? process.platform) === 'win32';
   if (!resolution) return windows
-    ? { status: 'manual', evidence: 'no python.exe found (ELANOUS_PYTHON · elanous venv · PATH · uv)', remedy: 'uv python install 3.12', resolution }
+    ? { status: 'manual', evidence: 'no python.exe found (ELANOUS_PYTHON · elanous venv · pyenv-win · PATH · uv)', remedy: 'uv python install 3.12', resolution }
     : { status: 'manual', evidence: 'no python3 found (ELANOUS_PYTHON · elanous venv · pyenv · PATH)', remedy: `install Python ${floor}+ (pyenv install ${pin}) — see RFC-doctor-fix-build-toolchain-and-python-by-distro A2`, resolution };
   if (!probe?.version) return { status: 'manual', evidence: `${resolution.path} did not run: ${probe?.error ?? 'not probed'}`, remedy: windows
     ? windowsPythonRemedy(resolution.source)
@@ -229,8 +266,6 @@ export function venvBasePython(deps: PythonDeps = {}): PythonResolution | null {
   const env = { ...(deps.env ?? process.env) };
   const home = deps.home ?? homedir();
   const exists = deps.exists ?? existsSync;
-  const venv = (deps.platform ?? process.platform) === 'win32'
-    ? win32.join(elanousVenvDir(env, home), 'Scripts', 'python.exe')
-    : join(elanousVenvDir(env, home), 'bin', 'python');
-  return resolvePython({ ...deps, env, exists: (p) => p !== venv && exists(p) });
+  const paths = venvPythonPaths(env, home, deps.platform);
+  return resolvePython({ ...deps, env, exists: (p) => !paths.includes(p) && exists(p) });
 }

@@ -3,7 +3,7 @@
 // ssh down = still down · ④ every host dark at once = HQ-side outage → nobody downed (and the HQ never) · ⑤ a down set for another
 // reason is not lifted by probes · ⑥ synthetic event through the real ledger file (validate · append · fold · writeHost · verify).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
 } from './observations.js';
 import type { WorldHostObservationEvent } from '../../resource-ledger/world-ledger-events.js';
 import { loadElanLedgerPolicy, sweepRx, type RxRow } from '../elan-ledger/index.js';
+import { runSimWorldPackInProcess } from '../../ux-sim/sim-world/kernel.js';
 
 const P = loadHostObservationPolicy();
 const NOW = new Date('2026-12-09T08:00:00.000Z');
@@ -76,6 +77,47 @@ describe('HOST-HEALTH-ONE-WRITER-GUARDIAN', () => {
     const many = Array.from({ length: 9 }, (_, i) => row(`s${i}`));
     const picked = selfProbeTargets([...many, row('dz', 'down')], [], P, NOW);
     expect(picked).toHaveLength(P.selfProbeMaxPerTick); expect(picked[0]).toBe('dz');
+    // REPAIR-SLOTS-MSB1-DOWN-RECOVER (12-16): a down host that answers again (`probe ok` from the lease probe) is probed before
+    // more long-dead down rows than the budget holds — otherwise its fresh observation sorts it last and it never recovers.
+    const dead = Array.from({ length: P.selfProbeMaxPerTick + 2 }, (_, i) => row(`dead${i}`, 'down'));
+    const back = [ob('msbx', 'probe', false, 25, undefined, 'guardian:lease-probe'), ob('msbx', 'probe', true, 1, undefined, 'guardian:lease-probe')];
+    const pickedBack = selfProbeTargets([...dead, row('msbx', 'down')], back, P, NOW);
+    expect(pickedBack).toHaveLength(P.selfProbeMaxPerTick); expect(pickedBack[0]).toBe('msbx');
+    // a down host whose only observations are failures keeps the old order (no ok = no priority)
+    expect(selfProbeTargets([...dead, row('darkx', 'down')], [ob('darkx', 'probe', false, 1)], P, NOW)).not.toContain('darkx');
+    // r1 must — no starvation: answering down hosts ≥ the budget still leave one slot to the oldest non-answering down row
+    const ans = Array.from({ length: P.selfProbeMaxPerTick + 1 }, (_, i) => row(`ans${i}`, 'down'));
+    const ansEvs = ans.map((r, i) => ob(r.host, 'probe', true, 1 + i * 0.1, undefined, 'guardian:lease-probe'));
+    const mixed = selfProbeTargets([...ans, row('deadA', 'down'), row('deadB', 'down')], ansEvs, P, NOW);
+    expect(mixed).toHaveLength(P.selfProbeMaxPerTick);
+    expect(mixed.filter(h => h.startsWith('ans'))).toHaveLength(Math.max(1, P.selfProbeMaxPerTick - 1));
+    expect(mixed.some(h => h.startsWith('dead'))).toBe(true);
+    // r2d: many ticks · dead rows get a failed probe every minute (their lastAt is always the newest) · answering 5 ⊕ dead 2 —
+    // with budget 4 and budget 1 every dead row is probed within a few ticks
+    // budget 4, 2 and 1, at a 1-min and a 2-min tick interval (a clock-parity rule would pin one side at 2 min)
+    for (const [budget, stepMin] of [[4, 1], [2, 2], [1, 1], [1, 2]] as const) {
+      const Pb = { ...P, selfProbeMaxPerTick: budget };
+      const hosts = [...Array.from({ length: 5 }, (_, i) => row(`a${i}`, 'down')), row('deadA', 'down'), row('deadB', 'down')];
+      const evs: WorldHostObservationEvent[] = [];
+      const seen = new Set<string>();
+      for (let tick = 0; tick < 14; tick++) { // two full rounds of 7 down rows at budget 1
+        const now = new Date(NOW.getTime() + tick * stepMin * 60_000);
+        for (let i = 0; i < 5; i++) evs.push(hostObservation({ host: `a${i}`, signal: 'probe', ok: true, source: 'guardian:lease-probe', at: new Date(now.getTime() - 50_000).toISOString() }));
+        for (const d of ['deadA', 'deadB']) evs.push(hostObservation({ host: d, signal: 'probe', ok: false, source: 'guardian:lease-probe', at: new Date(now.getTime() - 1_000).toISOString() }));
+        // the tick's own probe leaves its observation (hostHealthTick records it) — a dark host answers ssh 255
+        const probed = selfProbeTargets(hosts, evs, Pb, now);
+        expect(probed).toHaveLength(budget); // never more than the policy's budget
+        for (const h of probed) { seen.add(h); evs.push(hostObservation({ host: h, signal: 'ssh', ok: false, rc: 255, source: 'guardian:self-probe', at: now.toISOString() })); }
+      }
+      expect(seen.has('deadA') && seen.has('deadB')).toBe(true);
+      expect([...seen].some(h => h.startsWith('a'))).toBe(true);
+    }
+    // a policy of 1 reads as 1 (no clamp — the budget is a maximum)
+    const dir = mkdtempSync(join(tmpdir(), 'host-liveness-budget1-')); dirs.push(dir);
+    const src = readFileSync(join(import.meta.dir, '../../../graphs/policies/host-liveness.yaml'), 'utf8');
+    const one = join(dir, 'host-liveness.yaml');
+    writeFileSync(one, src.replace(/self_probe_max_per_tick:\s*\d+/u, 'self_probe_max_per_tick: 1'));
+    expect(loadHostObservationPolicy(one).selfProbeMaxPerTick).toBe(1);
   });
 
   test('selfProbe: tailnet offline ⊕ ssh 255 → two failed observations · ssh 0 → ok', () => {
@@ -83,6 +125,35 @@ describe('HOST-HEALTH-ONE-WRITER-GUARDIAN', () => {
     expect(dark.map(o => [o.signal, o.ok, o.rc])).toEqual([['tailnet', false, undefined], ['ssh', false, 255]]);
     const up = selfProbe('vmx', P, NOW, { tailnet: () => 'online', ssh: (() => ({ status: 0, stderr: '' })) as never });
     expect(up.every(o => o.ok)).toBe(true);
+  });
+
+  test('HOST-HEALTH-WINDOWS-PROBE: a cmd.exe host (no `true` · `exit 0` = rc 0) down with an empty reason → ready in two probe ticks', () => {
+    // cmd.exe stub: `true` is not a command (rc 1) · `exit 0` answers 0 — the probe must send an OS-neutral command
+    const cmdExe = ((_cmd: string, args: string[]) => (args.at(-1) === 'exit 0' ? { status: 0, stderr: '' } : { status: 1, stderr: "'true' is not recognized as an internal or external command" })) as never;
+    const sent: string[] = [];
+    const spy = ((c: string, a: string[]) => { sent.push(a.at(-1)!); return (cmdExe as (c: string, a: string[]) => unknown)(c, a); }) as never;
+    const first = selfProbe('winx', P, NOW, { tailnet: () => 'online', ssh: spy });
+    expect(sent).toEqual(['exit 0']);
+    expect(first.map(o => [o.signal, o.ok])).toEqual([['tailnet', true], ['ssh', true]]);
+    const second = selfProbe('winx', P, new Date(NOW.getTime() + 60_000), { tailnet: () => 'online', ssh: cmdExe });
+    for (const reason of [null, '', '  ']) {
+      const j = judgeHostHealth([row('winx', 'down', reason)], [...first, ...second], P, new Date(NOW.getTime() + 2 * 60_000));
+      expect(j.held).toHaveLength(0);
+      expect(j.transitions[0]).toMatchObject({ host: 'winx', from: 'down', to: 'ready' });
+    }
+    // a named non-transport reason is still held (⑤ unchanged)
+    expect(judgeHostHealth([row('winx', 'down', 'maintenance — disk')], [...first, ...second], P, new Date(NOW.getTime() + 2 * 60_000)).transitions).toHaveLength(0);
+  });
+
+  test('scene supervisors/GOAL-HOST-HEALTH-WINDOWS-PROBE-PROOF — real health tick · cmd.exe stub · both engines green', async () => {
+    const runDir = mkdtempSync(join(tmpdir(), 'host-health-win-scene-')); dirs.push(runDir);
+    const packRoot = join(import.meta.dir, '../../ux-sim/worlds');
+    const only = 'GOAL-HOST-HEALTH-WINDOWS-PROBE-PROOF';
+    const result = await runSimWorldPackInProcess({
+      world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,
+      expectFile: join(packRoot, 'expect/supervisors', only + '.json'), expectBaseFile: null,
+    });
+    expect(result.rows.map(r => [r.engine, r.actual, r.verdict])).toEqual([['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass']]);
   });
 
   test('⑥ synthetic event in a test ledger: 3 push-failed → the tick downs the host and verifies · probes ok ×2 → ready', () => {

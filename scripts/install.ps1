@@ -18,6 +18,14 @@ param(
 #   $Prefix\bin\elanous.cmd -> current\...        the fixed path that goes on PATH
 # The default prefix is NOT the state folder (~\.elanous) - installed files and state (auth, logs, worktrees) stay apart.
 
+# A direct 5.1 launch from pwsh can inherit incompatible Core modules.
+# Restore the caller's environment even on an early exit from this script.
+$installerModulePath = $env:PSModulePath
+try {
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+}
+
 $ErrorActionPreference = 'Stop'
 
 function Show-Usage {
@@ -201,6 +209,16 @@ function Invoke-DownloadWithRetry([string] $Uri, [string] $Destination) {
     }
   }
   return $false
+}
+
+# A standalone 5.1 session can inherit incompatible Utility modules from pwsh.
+function Get-InstallerSha256([string] $Path) {
+  $stream = [IO.File]::OpenRead($Path)
+  try {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+    finally { $sha.Dispose() }
+  } finally { $stream.Dispose() }
 }
 
 function Test-Sha512Integrity([string] $Path, [string] $Integrity) {
@@ -470,7 +488,9 @@ if (-not $pinnedBunAvailable) {
         $checksumLine = [regex]::Match((Read-Text $githubChecksumFile), '(?m)^([0-9a-fA-F]{64})[ \t]+(?:\*)?bun-windows-x64\.zip\s*$')
         if ($checksumLine.Success) {
           $expected = $checksumLine.Groups[1].Value
-          $actual = (Get-FileHash -LiteralPath $githubArchive -Algorithm SHA256).Hash
+          if ($PSVersionTable.PSEdition -eq 'Core') {
+            $actual = (Get-FileHash -LiteralPath $githubArchive -Algorithm SHA256).Hash
+          } else { $actual = Get-InstallerSha256 $githubArchive }
           if ($expected -ieq $actual) {
             $githubExtract = Join-Path $bunTemp 'github'
             Expand-Archive -LiteralPath $githubArchive -DestinationPath $githubExtract -Force
@@ -579,7 +599,9 @@ $versionSuffix = ''
         $checksumLine = [regex]::Match((Read-Text $checksumFile), '(?m)^([0-9a-fA-F]{64})[ \t]+elanous\.tgz\s*$')
         if ($checksumLine.Success) {
           $expected = $checksumLine.Groups[1].Value
-          $actual = (Get-FileHash -LiteralPath $installTarball -Algorithm SHA256).Hash
+          if ($PSVersionTable.PSEdition -eq 'Core') {
+            $actual = (Get-FileHash -LiteralPath $installTarball -Algorithm SHA256).Hash
+          } else { $actual = Get-InstallerSha256 $installTarball }
           if ($expected -ieq $actual) {
             $packageManifestResult = Invoke-Quiet { tar -xzOf $installTarball package/package.json }
             if ($packageManifestResult.ok) {
@@ -802,4 +824,7 @@ $versionSuffix = ''
 } finally {
   if (-not $script:installTxCommitted) { Invoke-InstallRollback }
   if ($tempDirectory) { Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue }
+}
+} finally {
+  if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = $installerModulePath }
 }

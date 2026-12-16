@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RTCU-MAC-PPPC-PROFILE
+    module: src/ux-sim/sim-world/ops/rtcu-mac-pppc-profile.ts

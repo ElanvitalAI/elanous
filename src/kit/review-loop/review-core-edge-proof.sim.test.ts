@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { parseReviewResult } from '../../agent-substrate/pr-reviewer.js';
 import { loadSimEvidencePolicy, type SimSummaryIn } from '../requirement-judge/sim-evidence.js';
 import { runStarvedReviewBaseline } from '../../ux-sim/sim-world/supervisors/review-delegate-lease.js';
@@ -10,6 +10,10 @@ import { reviewSettledOn } from '../../land-graph/train/review-dispatch.js';
 import { loadReviewStagePolicy, memoryReviewLedgerStore, projectReviewLedger, recordReviewResult } from '../stage-ledger/review.js';
 import { triageReview } from './index.js';
 import { addsRecipeScene, edgeRecipes, reviewScenePass, type ReviewFinding } from './proof.js';
+import { pinFixedReviewColumn } from '../review-mix/fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: this scene tests the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 const cases = [
   // 출처: #43182 same-head Terra FAIL: detached process coverage and PID reuse.

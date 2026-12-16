@@ -1,17 +1,35 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { readBoundedFd } from '../platform/read-bounded-fd.js';
+import { closeSync, constants, fstatSync, lstatSync, openSync } from 'node:fs';
 import { openToOthers } from '../platform/private-mode.js';
+import { inWindowsCredentialRoot, type CredentialFileOptions } from '../platform/windows-credential-root.js';
+
+// Same private credential file budget as the TUI session envelope.
+const maxMemberKeyBytes = 4_096;
+type KeyFileOptions = CredentialFileOptions & {
+  constants?: { O_RDONLY: number; O_NOFOLLOW?: number; O_NONBLOCK?: number };
+};
 
 /** Read the private file issued by elanous member key create; never log its value. */
-export function readRelayMemberKeyFile(path: string): string {
+export function readRelayMemberKeyFile(path: string, options: KeyFileOptions = {}): string {
   try {
-    if (typeof constants.O_NOFOLLOW !== 'number' || typeof constants.O_NONBLOCK !== 'number') throw new Error('unsafe');
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const platform = options.platform ?? process.platform;
+    const flags = options.constants ?? constants;
+    let mode = flags.O_RDONLY;
+    const before = platform === 'win32' ? lstatSync(path) : undefined;
+    if (before) {
+      if (before.isSymbolicLink() || !before.isFile() || !inWindowsCredentialRoot(path, options)) throw new Error('unsafe');
+    } else {
+      if (typeof flags.O_NOFOLLOW !== 'number' || typeof flags.O_NONBLOCK !== 'number') throw new Error('unsafe');
+      mode |= flags.O_NOFOLLOW | flags.O_NONBLOCK;
+    }
+    const fd = openSync(path, mode);
     let key: string;
     try {
       const stat = fstatSync(fd);
-      if (!stat.isFile() || openToOthers(stat.mode)
+      if (!stat.isFile() || stat.size > maxMemberKeyBytes || openToOthers(stat.mode, platform)
+        || (before && (stat.dev !== before.dev || stat.ino !== before.ino))
         || (process.getuid && stat.uid !== process.getuid())) throw new Error('unsafe');
-      key = readFileSync(fd, 'utf8').trim();
+      key = readBoundedFd(fd, maxMemberKeyBytes).toString('utf8').trim();
     } finally { closeSync(fd); }
     if (!/^emk_[A-Za-z0-9]{1,43}$/.test(key)) throw new Error('invalid');
     return key;

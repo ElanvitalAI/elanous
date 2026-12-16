@@ -54,6 +54,8 @@ export interface ProviderRunResult {
   seconds: number;
   /** the real cost, in micro-USD (the relay settles min(cost, hold)) */
   costMicros: number;
+  /** A rejected create with no billable task. */
+  refusal?: 'provider-credit-out';
   /** a short reason when !ok — already scrubbed of the key */
   detail?: string;
   /** a resource this run started could not be confirmed stopped — the relay keeps the whole hold open (no further spend on it) */
@@ -340,6 +342,11 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
       const call = async (path: string, init: RequestInit = {}): Promise<{ status: number; body: any }> => {
         const limit = AbortSignal.timeout(callTimeoutMs);
         const res = await doFetch(`${apiBase}${path}`, { ...init, headers: { authorization: `Bearer ${ctx.key}`, 'content-type': 'application/json' }, signal: ctx.signal ? AbortSignal.any([ctx.signal, limit]) : limit });
+        if (init.method === 'POST' && res.status >= 400 && res.status < 500) {
+          const text = await res.text().catch(() => '');
+          try { return { status: res.status, body: JSON.parse(text) }; }
+          catch { return { status: res.status, body: text }; }
+        }
         return { status: res.status, body: await res.json().catch(() => null) };
       };
       if (!(await enter(ctx.deadlineMs, ctx.signal))) return done(false, {}, false, 'the class queue for 3D did not move before the deadline — try again');
@@ -355,7 +362,12 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
           r = await call(createPath, { method: 'POST', body: createBody });
         }
         if (r.status === 429) return done(false, {}, false, ctx.signal?.aborted ? 'stopped' : 'rate-limited');
-        if (r.status >= 400 && r.status < 500) return done(false, {}, false, `meshy refused the task (${r.status}): ${String(r.body?.message ?? '')}`);
+        if (r.status >= 400 && r.status < 500) {
+          const message = r.body?.message ?? r.body?.error?.message ?? r.body?.error ?? r.body;
+          const empty = r.status === 402 || (typeof message === 'string' && /\binsufficient[\s_-]+(?:credits?|balance)\b/i.test(message));
+          if (empty) return { ...done(false, {}, false), refusal: 'provider-credit-out' };
+          return done(false, {}, false, 'The 3D service refused the task.');
+        }
         if (r.status !== 200 && r.status !== 202 || typeof r.body?.result !== 'string') return done(false, {}, true, `meshy answered ${r.status} — the task may have started`);
         taskId = r.body.result;
       } catch (e) {
@@ -371,7 +383,7 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
           return glb ? done(true, { taskId, modelUrl: glb, thumbnailUrl: typeof t.thumbnail_url === 'string' ? t.thumbnail_url : null, format: 'glb' }, true)
             : done(false, { taskId }, true, 'meshy finished without a model link');
         }
-        if (t?.status === 'FAILED' || t?.status === 'CANCELED' || t?.status === 'EXPIRED') return done(false, { taskId }, true, `meshy task ${t.status.toLowerCase()}: ${String(t.task_error?.message ?? '')}`);
+        if (t?.status === 'FAILED' || t?.status === 'CANCELED' || t?.status === 'EXPIRED') return done(false, { taskId }, true, 'The 3D task did not finish.');
         await sleep(pollMs);
       }
       return ctx.signal?.aborted

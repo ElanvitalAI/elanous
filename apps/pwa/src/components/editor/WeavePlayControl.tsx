@@ -3,7 +3,7 @@
 // WEAVE-PLAY-CANVAS — the weave toolbar's Play: [▶ 플레이] [⏭ 여기부터] [⏸ 여기서 멈춤] · 가정 세트 · «sim» · «0원» · [엣지 N].
 // Controlled: the session lives in GraphEditor (shared with WeavePlayPanel); node colours go out through the same
 // `onStatus` path as «데모 실행» (GraphRunControl) — no second overlay channel.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { getWeavePlayAssumptions, playWeave, type WeavePlayClient } from '@/lib/weave-play-api';
 import type { GraphCanvasContext } from './GraphCanvasEditor';
@@ -68,6 +68,7 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
     return () => { stop = true; };
   }, [context.graphId, client, onSession, onStatus]);
 
+  const [monkey, setMonkey] = useState('chaos.cos-down');
   const blocked = playBlockedReason(context);
   const busy = session.phase.kind === 'playing';
   const set = activeSet(session)?.name ?? session.set;
@@ -95,6 +96,19 @@ export function WeavePlayControl({ context, client, session, onSession, onStatus
       <option value="">노드 고르기</option>
       {nodes.map((node) => <option key={node.id} value={node.id}>{node.id}</option>)}
     </select>
+    {target && <>
+      <select data-el="weave.play.monkey" aria-label="Chaos card" value={monkey} disabled={busy}
+        onChange={(event) => setMonkey(event.target.value)} className="rounded border border-border bg-background px-1.5 py-1 text-xs">
+        <option value="chaos.cos-down">Captain offline</option>
+        <option value="chaos.trigger-tick-holder-hung">Trigger stalled</option>
+        <option value="chaos.loop-agent-killed">Loop agent stopped</option>
+      </select>
+      <button type="button" data-el="weave.play.chaos" disabled={off} className={`${btn} border-border`}
+        onClick={() => start({ chaosCards: [{ node: target, monkey }] })}>Run chaos drill</button>
+    </>}
+    {last?.chaos && <span role="status" data-el="weave.play.chaos.result" className="text-xs">
+      {last.chaos.cards.map(card => `${card.node} · ${card.monkey} · ${card.verdict}`).join(', ')} · Training self-heal {last.chaos.selfHealPct}%
+    </span>}
     {target && <button type="button" data-el="weave.play.from" disabled={off}
       onClick={() => start({ from: target, recordedPlayId: last?.playId ?? null })}
       title={last ? `${target} 부터 — 앞 노드 출력은 지난 플레이(${last.playId})에서` : `${target} 부터 — 앞 노드 출력은 가정 세트의 스텁에서`}

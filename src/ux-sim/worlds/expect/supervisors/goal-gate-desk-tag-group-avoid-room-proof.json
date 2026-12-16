@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-DESK-TAG-GROUP-AVOID-ROOM-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 GATE-DESK-TAG-GROUP-AVOID-ROOM",
+      "reason": "Real scale tick counts usable tagged hosts and observes E1."
+    }
+  }
+}

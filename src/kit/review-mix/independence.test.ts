@@ -1,6 +1,6 @@
 // JUD-KINGDOM-LOOP-TAKEOVER — the review mix's independence rule (review-mix.yaml `independence`) ⊕ the judge butler's security-only
 // request (judge-standards.yaml security4.review_request) ⊕ the review loop's ledger waits. Literal expectations (rule 11).
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { decideStanding, loadJudgeStandards } from '../judge-standards/index.js';
 import { judgeRequestWaits, mergeWaits } from '../review-loop/index.js';
 import { memoryReviewLedgerStore, parseReviewStagePolicy, projectReviewLedger, recordReviewResult, requestReview, type ReviewIo } from '../stage-ledger/review.js';
@@ -9,6 +9,10 @@ import { parse } from 'yaml';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { llmPackView } from '../resource-facts/llm-pack.js';
+import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 // CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): the shipped no-subscription column is agy alone now (claude-acp 0) — this file tests the
 // decision logic over the two-ACP pair, so it pins that pair here instead of reading it from the shipped pack.

@@ -5,7 +5,8 @@ rollup_cron: '30 0 * * *'
 # Every life-chain row carries {goal (id or null), pr, odi} and gets id `<kind>:<odi8>:<seq>` under the ledger lock.
 ledger: land-graph/receipts.jsonl
 # repair (REVIEW-REJECT-AUTO-REPAIR-OWNER): who repairs a core-returned head — status requested · launching (written before the
-# spawn) · launched · launch-failed · closed · exhausted ·
+# spawn) · launched · launch-failed · closed · exhausted · waiting (a launch refused — relaunched later) · relaunched · stranded (ref =
+# host:branch@commit · gate) · handed (a stranded repair given to its supervisor · REPAIR-PLACEMENT-NEEDS-PR-READ) ·
 # owner (the fleet batch door's seat) · batch (the goals-file id) — the PR card projects it as its `repair` stage.
 kinds: [contract, proof, pregate, review, train, land, hold, waiver, repair]
 # row fields (long names — the train/review rows already use them): id · kind · goal · pr · odi · head · status · ref · at (· dupOf)

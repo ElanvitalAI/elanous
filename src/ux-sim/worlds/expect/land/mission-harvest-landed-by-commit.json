@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MISSION-HARVEST-LANDED-BY-COMMIT": {
+      "expect": "green",
+      "reason": "Real conductor harvest checks mission commit landing and stranded reporting.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

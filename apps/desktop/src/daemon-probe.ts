@@ -249,6 +249,8 @@ export async function daemonBaseUrl(deps: LocateDaemonDeps = {}): Promise<string
 // ── Windows: the daemon lives inside WSL ──────────────────────────────────────────────
 
 export interface WslExecResult {
+  /** A timeout, signal or execution error mapped to code 1 is not a stub exit. */
+  executionFailed?: boolean;
   /** null when the executable itself could not be started (no WSL on this PC). */
   code: number | null;
   stdout: Buffer;
@@ -275,6 +277,11 @@ export function decodeWslOutput(stdout: Buffer): string {
 
 /** Parse `wsl.exe -l -v` (header row, `*` marks the default). Docker Desktop's internal distros are not user distros. */
 export function parseWslDistros(stdout: Buffer): WslDistro[] {
+  return parseWslList(stdout).distros;
+}
+
+/** Only blank output or a recognized header proves emptiness. Unparsed diagnostics and rejected rows do not. */
+export function parseWslList(stdout: Buffer) {
   const lines = decodeWslOutput(stdout).split(/\r?\n/).filter((line) => line.trim());
   const distros: WslDistro[] = [];
   for (const line of lines.slice(1)) {
@@ -287,7 +294,8 @@ export function parseWslDistros(stdout: Buffer): WslDistro[] {
     if (name.toLowerCase().startsWith('docker-desktop')) continue;
     distros.push({ name, isDefault, running: state?.toLowerCase() === 'running', version: versionNumber });
   }
-  return distros;
+  const empty = !lines.length || (lines.length === 1 && /^NAME[ \t]+STATE[ \t]+VERSION$/i.test(lines[0]!.trim()));
+  return { distros, empty };
 }
 
 /** ELANOUS_WSL_DISTRO picks a distro by name; otherwise the default, otherwise the only one. */
@@ -320,7 +328,8 @@ export function createWslExec(file = 'wsl.exe'): WslExec {
       // Non-zero exit → numeric code; missing wsl.exe → ENOENT; timeout or signal → treated as exit 1.
       const raw = (error as { code?: unknown } | null)?.code;
       const code = !error ? 0 : typeof raw === 'number' ? raw : raw === 'ENOENT' ? null : 1;
-      resolve({ code, stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? '')) });
+      const failed = error && code !== null && (typeof raw !== 'number' || error.killed || error.signal);
+      resolve({ code, ...(failed ? { executionFailed: true } : {}), stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? '')) });
     });
     // An empty stdin: the inbox stub on a PC without WSL otherwise waits up to 60 s on «press any key to install».
     child.stdin?.on('error', () => undefined);

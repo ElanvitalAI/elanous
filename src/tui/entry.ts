@@ -244,7 +244,7 @@ export interface NextTuiOptions {
   /** Root launch flags select this process's session without editing shared config. */
   readonly initialProvider?: { readonly provider: string; readonly model?: string };
   /** Existing authenticated Nexus member session, supplied by the Next host. */
-  readonly memberBoardSession?: () => { nexusUrl: string; sessionToken: string; appSlug?: string } | undefined;
+  readonly memberBoardSession?: import('../tui-client/next-member-board-session.js').MemberBoardSessionSource;
   readonly resumeSessionId?: string;
   readonly sidetabMode?: 'off' | 'collapsed' | 'open';
   readonly compactHeight?: number;

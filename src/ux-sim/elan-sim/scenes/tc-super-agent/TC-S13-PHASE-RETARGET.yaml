@@ -1,0 +1,14 @@
+# TC-SUPER-ELAN S13 (B7) — 국면 land 30 → 50 이면 다음 틱 TC KPI 목표가 바뀌어야 한다(숫자 사본 금지 · 국면 파생).
+# 지금 목표는 organ.yaml policies 고정값 → 코드 칸 ORGAN-KPI-FROM-PHASE.
+schema: elan-sim-scene@1
+id: TC-S13-PHASE-RETARGET
+title: 국면 착지 목표 30 → 50 → TC 목표 재계산
+agent: tc-super-agent
+assumptions: { seed: 13, clock: "2026-12-17T04:20:00+09:00", llm: stub }
+tick_min: 15
+ticks:
+  - measures: { phase_land_target: 30, lands_per_hour: 22 }
+  - measures: { phase_land_target: 50, lands_per_hour: 22 }
+expect:
+  - { tick: 2, kind: incident, to: TC, count: 1, defect: true }
+known_defect: { cell: ORGAN-KPI-FROM-PHASE, owner: OP, note: "기관 KPI 목표가 국면에서 파생되지 않는다" }

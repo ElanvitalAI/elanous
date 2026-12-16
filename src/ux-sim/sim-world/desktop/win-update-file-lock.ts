@@ -71,13 +71,19 @@ function createInstallFixture(): InstallFixture {
   const runtimeJson = join(nexusStateDir, 'runtime.json');
   const source = 'https://example.invalid/releases/download/v0.4.17/elanous.tgz';
 
+  // ps1-encoding: not-ps1 mock Bun binary
   writeFileSync(bunExe, 'bun-binary-0.4.17');
   const oldShim = `@echo off\r\nrem elanous-wrapper\r\n"${bunExe}" "%~dp0..\\current\\node_modules\\elanous\\bin\\elanous.mjs" %*\r\n`;
+  // ps1-encoding: not-ps1 elanous batch shim
   writeFileSync(elanousShim, oldShim);
+  // ps1-encoding: not-ps1 eln batch shim
   writeFileSync(elnShim, oldShim);
+  // ps1-encoding: not-ps1 package JSON fixture
   writeFileSync(join(oldVersionDir, 'node_modules', 'elanous', 'package.json'), JSON.stringify({ name: 'elanous', version: '0.4.17' }));
+  // ps1-encoding: not-ps1 JavaScript CLI stub
   writeFileSync(join(oldEntryDir, 'elanous.mjs'), 'console.log("0.4.17");\n');
   symlinkSync(oldVersionDir, currentLink);
+  // ps1-encoding: not-ps1 initial install JSON
   writeFileSync(installJson, JSON.stringify({ version: '0.4.17', versionDir: 'versions/0.4.17', source }));
 
   return {
@@ -126,8 +132,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const fx = createInstallFixture();
       try {
         const fakeEnv = makeFakeEnv(fx);
+        // ps1-encoding: not-ps1 daemon runtime JSON
         writeFileSync(fx.runtimeJson, JSON.stringify({ pid: 7711, startedAt: DAEMON_STARTED_AT }));
         const unrelatedOld = join(fx.binDir, 'foo.old-123');
+        // ps1-encoding: not-ps1 unrelated cleanup sentinel
         writeFileSync(unrelatedOld, 'user-unrelated-file');
 
         let daemonAlive = true;
@@ -173,13 +181,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 const bunAside = `${fx.bunExe}.old-${FAKE_INSTALLER_PID}`;
                 const elanousAside = `${fx.elanousShim}.old-${FAKE_INSTALLER_PID}`;
                 const elnAside = `${fx.elnShim}.old-${FAKE_INSTALLER_PID}`;
+                // ps1-encoding: not-ps1 old Bun binary
                 writeFileSync(bunAside, 'old-bun');
+                // ps1-encoding: not-ps1 old elanous shim
                 writeFileSync(elanousAside, 'old-elanous-shim');
+                // ps1-encoding: not-ps1 old eln shim
                 writeFileSync(elnAside, 'old-eln-shim');
+                // ps1-encoding: not-ps1 cleanup manifest JSON
                 writeFileSync(
                   join(fx.prefix, 'update-aside-cleanup.json'),
                   JSON.stringify({ version: 1, files: [bunAside, elanousAside, elnAside] }),
                 );
+                // ps1-encoding: not-ps1 updated install JSON
                 writeFileSync(fx.installJson, JSON.stringify({ version: '0.4.18', versionDir: 'versions/0.4.18', source: fx.source }));
                 return {
                   status: 0,
@@ -269,6 +282,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let timeoutResultReason = '';
       try {
         const fakeEnv = makeFakeEnv(timeoutFx);
+        // ps1-encoding: not-ps1 timeout runtime JSON
         writeFileSync(timeoutFx.runtimeJson, JSON.stringify({ pid: 8822, startedAt: DAEMON_STARTED_AT }));
         let clockMs = 0;
         let installerRan = false;
@@ -326,6 +340,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let pidReuseReason = '';
       try {
         const fakeEnv = makeFakeEnv(reuseFx);
+        // ps1-encoding: not-ps1 PID reuse runtime JSON
         writeFileSync(reuseFx.runtimeJson, JSON.stringify({ pid: 9933, startedAt: DAEMON_STARTED_AT }));
         let installerRan = false;
         const killed: number[] = [];
@@ -467,8 +482,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const lockedOld = join(cleanupFx.bunDir, 'bun.exe.old-9001');
         const freeOld = join(cleanupFx.binDir, 'elanous.cmd.old-9002');
         const unrelatedOld = join(cleanupFx.binDir, 'foo.old-123');
+        // ps1-encoding: not-ps1 locked cleanup fixture
         writeFileSync(lockedOld, 'still-in-use');
+        // ps1-encoding: not-ps1 unlocked cleanup fixture
         writeFileSync(freeOld, 'free-to-delete');
+        // ps1-encoding: not-ps1 unrelated cleanup fixture
         writeFileSync(unrelatedOld, 'user-unrelated');
 
         const fakeEnv = makeFakeEnv(cleanupFx);

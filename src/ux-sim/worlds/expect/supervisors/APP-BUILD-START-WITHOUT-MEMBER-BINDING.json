@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-START-WITHOUT-MEMBER-BINDING": {
+      "expect": "green",
+      "greenSince": "APP-BUILD-START-WITHOUT-MEMBER-BINDING",
+      "reason": "An owner device with no member binding starts app_build to a local build and choice card; only the publish step answers needs_connection."
+    }
+  }
+}

@@ -1,13 +1,15 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, setSystemTime, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runOverlay } from '../../../apps/pwa/src/components/workflows/run-overlay';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
+import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
+import { drillLedgerPath, readDrillLedger } from '../../kit/chaos-drill/executor.js';
 import { parseAssumptions } from '../../ux-sim/simkit/assumptions.js';
 import { runEdgeScenarios } from './edges.js';
-import { injectPlayToTest, playWeave, readPlay } from './play.js';
+import { injectPlayChaos, injectPlayToTest, playWeave, readPlay } from './play.js';
 
 const FIX = join(import.meta.dir, 'fixtures');
 const yaml = readFileSync(join(FIX, 'weave-play-demo.yaml'), 'utf8');
@@ -249,4 +251,38 @@ sets:
   if (!paused.ok) throw new Error(paused.error);
   const refused = await injectPlayToTest({ ...input, playId: paused.play.playId });
   expect(refused.ok).toBe(false);
+});
+
+test('chaos yard injects three scoped cards and reports the training ledger', async () => {
+  const root = fresh();
+  const catalog = loadChaosCatalog();
+  const ids = ['chaos.cos-down', 'chaos.trigger-tick-holder-hung', 'chaos.loop-agent-killed'] as const;
+  const out = await injectPlayChaos({ yaml, root, cards: ids.map(monkey => ({ node: 'fetch', monkey })) });
+  expect(out.results).toHaveLength(3);
+  const rows = readDrillLedger(drillLedgerPath(root, catalog));
+  expect(rows.filter(r => r.phase === 'verdict')).toHaveLength(3);
+  expect(rows.every(r => r.weaveNode === 'fetch' && r.universe === 'sim')).toBe(true);
+  expect(out.report.drills).toBe(3);
+  expect(out.report.rows.map(({ monkey, drills }) => ({ monkey, drills }))).toEqual([
+    { monkey: 'chaos.cos-down', drills: 1 },
+    { monkey: 'chaos.loop-agent-killed', drills: 1 },
+    { monkey: 'chaos.trigger-tick-holder-hung', drills: 1 },
+  ]);
+  await expect(injectPlayChaos({ yaml, root, cards: [{ node: 'missing', monkey: ids[0] }] })).rejects.toThrow('unknown weave node missing');
+});
+
+test('chaos rejects a node list without a graph and separates simultaneous drills', async () => {
+  const root = fresh();
+  const cards = [{ node: 'fetch', monkey: 'chaos.cos-down' }, { node: 'notify', monkey: 'chaos.cos-down' }];
+  const ledger = drillLedgerPath(root, loadChaosCatalog());
+  await expect(injectPlayChaos({ yaml: 'nodes: [{ id: fetch }, { id: notify }]', root, cards })).rejects.toThrow('graph-invalid');
+  expect(readDrillLedger(ledger)).toEqual([]);
+  setSystemTime(new Date('2026-12-10T00:00:00Z'));
+  try { await injectPlayChaos({ yaml, root, cards }); }
+  finally { setSystemTime(); }
+  const rows = readDrillLedger(ledger);
+  expect(new Set(rows.map(r => r.drill)).size).toBe(2);
+  for (const node of ['fetch', 'notify']) {
+    expect(new Set(rows.filter(r => r.weaveNode === node).map(r => r.drill)).size).toBe(1);
+  }
 });

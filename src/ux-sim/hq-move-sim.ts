@@ -1,6 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hqFenceDecision, hqLease } from '../hq/hq.js';
 import { hqMovePlan } from '../hq/move-plan.js';
@@ -55,7 +54,11 @@ function sourcePools(): MachinePoolDeclaration[] {
   })) });
 }
 
-const wallSeconds = () => Number(spawnSync('date', ['+%s'], { encoding: 'utf8' }).stdout.trim());
+// The runbook uses the OS clock; fake timers replace Date.now(), but not file timestamps.
+function wallSeconds(stamp: string): number {
+  writeFileSync(stamp, '', { mode: 0o600 });
+  return Math.floor(statSync(stamp).mtimeMs / 1_000);
+}
 
 interface MirrorFixture {
   targetHome: string;
@@ -71,6 +74,8 @@ function createMirrorFixture(root: string, clock: SimClock): MirrorFixture {
   const sourceResourceLedger = join(root, 'source', 'resource-ledger', 'events.jsonl');
   mkdirSync(join(targetHome, '.elanous-hqcfg'), { recursive: true, mode: 0o700 });
   mkdirSync(mirror, { recursive: true, mode: 0o700 });
+  mkdirSync(join(targetHome, '.elanous-hqstate'), { recursive: true, mode: 0o700 });
+  writeFileSync(join(targetHome, '.elanous-hqstate', 'config.json'), `${JSON.stringify({ tools: { selfImplement: { worktreeRoot: join(targetHome, '.elanous-hqstate', 'worktrees') } } })}\n`, { mode: 0o600 });
   writeFileSync(join(targetHome, '.elanous-hqcfg', 'config.json'), `${JSON.stringify({ hq: { hostName: TARGET } })}\n`, { mode: 0o600 });
   for (const pool of sourcePools()) declareResourcePool(pool, new Date(clock.now()), sourceResourceLedger);
 
@@ -91,7 +96,7 @@ function createMirrorFixture(root: string, clock: SimClock): MirrorFixture {
     'resource-ledger/events.jsonl': readFileSync(sourceResourceLedger, 'utf8'),
     'federation.yaml': 'version: 1\n',
     // The runbook's Python reads the host wall clock, not the simulated one.
-    '.mirror-applied': `${wallSeconds()} ${GENERATION}\n`,
+    '.mirror-applied': `${wallSeconds(join(mirror, '.mirror-applied'))} ${GENERATION}\n`,
   };
   for (const [path, content] of Object.entries(files)) {
     mkdirSync(join(mirror, path, '..'), { recursive: true, mode: 0o700 });
@@ -143,7 +148,7 @@ function promotionRunner(store: LeaseStore, fault: HqMoveFault, fixture: MirrorF
       if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return python(script);
       if (script.includes('HQ_PROMOTE_MIRROR_TAG=')) {
         // A mirror replaced mid-promotion (apply_mirror always rewrites the stamp) must be refused.
-        if (fault === 'partial-copy') writeFileSync(join(fixture.mirror, '.mirror-applied'), `${wallSeconds()} sim-replaced\n`, { mode: 0o600 });
+        if (fault === 'partial-copy') writeFileSync(join(fixture.mirror, '.mirror-applied'), `${wallSeconds(join(fixture.mirror, '.mirror-applied'))} sim-replaced\n`, { mode: 0o600 });
         const result = python(script);
         copied.ok = result.status === 0 && /promotion files=\d+ bytes=\d+B/.test(result.stdout);
         return result;

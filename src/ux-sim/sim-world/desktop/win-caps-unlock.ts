@@ -14,14 +14,41 @@ const defaultSceneDirs = {
   expectDir: fileURLToPath(new URL('../../worlds/expect/desktop/', import.meta.url)),
 };
 
+// 0.4.20 네이티브로 범위 안 needs-wsl 0건 — 새 needs-wsl 행은 이 단언을 깨뜨려야 한다.
+export const REMAINING_NEEDS_WSL = [] as const;
+
 const RELEASED_0418 = [
   'install-pwsh7', 'open-project-folder', 'chat-ai', 'vault', 'terminal-workbench',
   'script-shell', 'harness', 'git-worktree', 'automations', 'weave-shell', 'plugin-market', 'updates',
 ] as const;
 
-const RELEASED_0420 = ['browser', 'dynamic-app-permissions'] as const;
+const RELEASED_0420 = ['remote-federation', 'browser', 'dynamic-app-permissions'] as const;
 
-const NEWLY_UNLOCKED = ['harness', 'git-worktree', 'weave-shell', 'plugin-market', ...RELEASED_0420] as const;
+export function verifyNativeCaps(caps: readonly WinNativeCap[]) {
+  assert.deepEqual(caps.filter(row => row.status === 'needs-wsl').map(row => row.id),
+    REMAINING_NEEDS_WSL, 'remaining needs-wsl');
+  const dynamic = caps.find(row => row.id === 'dynamic-app-permissions');
+  assert.equal(dynamic?.status, 'ok');
+  assert.equal(dynamic?.unlock, '0.4.20');
+  assert.equal(dynamic?.scene, 'WIN-NATIVE-DYNAMIC-APP-PERMISSIONS');
+  const remote = caps.find(row => row.id === 'remote-federation');
+  assert.equal(remote?.status, 'ok');
+  assert.equal(remote?.unlock, '0.4.20');
+  assert.equal(remote?.scene, 'WIN-NATIVE-REMOTE-FEDERATION');
+  const verified = [];
+  for (const row of caps) {
+    if (row.status === 'needs-wsl') assert.ok(row.evidence.trim(), row.id);
+    if (row.status !== 'ok') continue;
+    // Pre-SimKit baseline: two live receipts and one external desktop practice have no packs.
+    if (row.scene === 'WIN-NATIVE-FALLBACK' && row.unlock === '0.4.16'
+      && (row.id === 'install' || row.id === 'daemon') && row.evidence.startsWith('live-host3.log')) continue;
+    if (row.id === 'vendor-desktop-practice' && row.scene === 'WIN-NATIVE-VENDOR-DESKTOP'
+      && row.unlock === 'out-of-scope' && row.evidence.includes('independently of Elanous')) continue;
+    assert.match(row.unlock, /^\d+\.\d+\.\d+$/, `${row.id}: invalid unlock`);
+    verified.push(verifyUnlockedRowScene(row));
+  }
+  return verified;
+}
 
 export function verifyUnlockedRowScene(
   row: Pick<WinNativeCap, 'id' | 'scene'>,
@@ -65,20 +92,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       };
       const report = doctorWinNativeCaps({ platform: 'win32', env });
       assert.ok(report?.rows, report?.line);
+      const caps = winNativeCaps();
       const rows = report.rows;
       const required = rows.filter(row => row.status === 'needs-wsl').map(row => row.id);
-      const caps = winNativeCaps();
-      const expected = caps.filter(cap => cap.status === 'needs-wsl').map(cap => cap.id);
-      assert.deepEqual(required, expected);
-      assert.equal(report.line, `${expected.length} capabilities need WSL. Turn on WSL for every feature.`);
-      for (const id of NEWLY_UNLOCKED) {
-        const matched = rows.find(entry => entry.id === id);
-        assert.equal(matched?.status, 'ok', id);
+      const verified = verifyNativeCaps(caps);
+      for (const { id, status, unlock } of caps) {
+        const actual = rows.find(row => row.id === id);
+        assert.equal(actual?.status, status, id);
+        assert.equal(actual?.unlock, unlock, id);
       }
+      assert.equal(report.line, '0 capabilities need WSL. Turn on WSL for every feature.');
 
-      const unlockedRows = caps.filter(cap => (cap.unlock === '0.4.18' || cap.unlock === '0.4.20') && cap.status !== 'needs-wsl');
-      assert.deepEqual(unlockedRows.map(cap => cap.id), [...RELEASED_0418, ...RELEASED_0420]);
-      const verified = unlockedRows.map(row => verifyUnlockedRowScene(row));
+      const unlocked0418 = caps.filter(cap => cap.unlock === '0.4.18' && cap.status !== 'needs-wsl');
+      const unlocked0420 = caps.filter(cap => cap.unlock === '0.4.20' && cap.status !== 'needs-wsl');
+      assert.deepEqual(unlocked0418.map(cap => cap.id), [...RELEASED_0418]);
+      assert.deepEqual(unlocked0420.map(cap => cap.id), [...RELEASED_0420]);
 
       ctx.recorder.event('win-caps-unlock.doctor', { required, line: report.line, verified: verified.length });
       return { ok: true };
@@ -96,6 +124,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }), { message });
 
       const caps = winNativeCaps();
+      const verified = verifyNativeCaps(caps);
       for (const id of RELEASED_0418) {
         const row = caps.find(cap => cap.id === id);
         assert.ok(row, id);
@@ -104,24 +133,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.ok(row.evidence.includes(row.scene), id);
       }
 
-      const dynamic = caps.find(cap => cap.id === 'dynamic-app-permissions');
-      assert.equal(dynamic?.status, 'ok');
-      assert.equal(dynamic?.unlock, '0.4.20');
-      assert.ok(dynamic);
-      verifyUnlockedRowScene(dynamic);
-
       const browserRow = caps.find(cap => cap.id === 'browser');
       assert.ok(browserRow);
       assert.equal(browserRow.status, 'ok');
       assert.equal(browserRow.unlock, '0.4.20');
       assert.ok(browserRow.evidence.includes('WIN-NATIVE-BROWSER GREEN'));
-      assert.deepEqual(verifyUnlockedRowScene({ id: browserRow.id, scene: browserRow.scene }), {
-        id: 'browser', scene: 'WIN-NATIVE-BROWSER', slug: 'win-native-browser',
-      });
-
-      for (const row of caps.filter(cap => cap.status === 'needs-wsl')) {
-        assert.equal(row.unlock, 'out-of-scope', row.id);
-      }
 
       const tempRoot = mkdtempSync(join(tmpdir(), 'win-caps-unlock-edges-'));
       try {
@@ -168,7 +184,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(needsWsl('/federation', partial?.needsWslRoutes), true);
       assert.equal(needsWsl('/agents', partial?.needsWslRoutes), false);
 
-      ctx.recorder.event('win-caps-unlock.release', { released: [...RELEASED_0418], message });
+      ctx.recorder.event('win-caps-unlock.release', { released: verified.map(row => row.id), message });
       return { ok: true };
     },
   },

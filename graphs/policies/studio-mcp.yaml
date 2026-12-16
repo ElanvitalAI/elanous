@@ -195,6 +195,8 @@ claude_desktop:
   msix_packages_dir: '{LOCALAPPDATA}/Packages'
   msix_package_prefix: 'Claude_'
   msix_config_subpath: 'LocalCache/Roaming/Claude'
+  msix_install_paths:
+    - '{LOCALAPPDATA}/Microsoft/WindowsApps/Claude.exe'
   install_paths:
     darwin:
       - '/Applications/Claude.app'

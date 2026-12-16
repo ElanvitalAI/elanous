@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-TOOLS-IN-DAEMON-TURN": {
+      "expect": "green",
+      "reason": "Web and TUI pin the same app route, unrelated input remains unpinned, and artifact creation without authority fails closed.",
+      "greenSince": "APP-BUILD-TOOLS-IN-DAEMON-TURN"
+    }
+  }
+}

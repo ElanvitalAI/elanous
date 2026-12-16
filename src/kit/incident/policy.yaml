@@ -39,6 +39,16 @@ flood:
   mail_per_tick_max: 10
   crown_per_detector_h: 1
 
+# WORK-STIMULUS-FLOOD-CAP (0.4.17): a repeat detection of an open incident is counted in place (`<state>/incidents/<domain>.tally.json`
+# · count ⊕ lastSeenAt) instead of one ledger row per repeat (12-15: flood:WORK-STIMULUS-PULL carried 57,913 merge notes). A row is
+# written only when the count cannot carry the fact: a new detector · a sharper severity · a new episode (the fault was quiet longer
+# than episode_gap_min, then came back) · the count grew checkpoint_growth× since the last row (≈ log rows for any number of repeats).
+# tally_keep_h: a tally entry untouched this long is dropped.
+merge:
+  episode_gap_min: 360
+  checkpoint_growth: 4
+  tally_keep_h: 168
+
 # Readback (closed-loop communication): every action names a predicate and a deadline; not met by the deadline → one retry
 # (the caller re-sends) → still not met → an incident owned by the issuer (or the readback's owner).
 readback:

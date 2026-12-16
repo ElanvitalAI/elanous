@@ -1356,13 +1356,17 @@ export function createMemberStore(options: { readonly path?: string; readonly no
             (handle, member_id, private_prefix, public_prefix, bucket_isolation, status, revoked_reason, created_at, updated_at, revoked_at)
             VALUES (?, ?, ?, ?, 'standard', 'active', NULL, ?, ?, NULL)`)
             .run(handle, memberId, `members/${handle}/private`, `members/${handle}/public`, spaceAt, spaceAt);
-        } else if (existingSpace.member_id === memberId && existingSpace.status === 'active') {
+        } else if (existingSpace.member_id !== memberId) {
+          // A restored space can predate the handle ledger. Roll back the entire claim.
+          throw new Error('member ID already taken');
+        } else if (existingSpace.status === 'active') {
           db.query('UPDATE member_file_spaces SET updated_at = ? WHERE handle = ? AND member_id = ?')
             .run(spaceAt, handle, memberId);
-        } else if (existingSpace.member_id === memberId && existingSpace.status === 'revoked') {
-          db.query(`UPDATE member_file_spaces SET status = 'active', revoked_reason = NULL, created_at = ?, updated_at = ?
+        } else {
+          const restored = db.query(`UPDATE member_file_spaces SET status = 'active', revoked_reason = NULL, created_at = ?, updated_at = ?
             WHERE handle = ? AND member_id = ? AND revoked_reason = 'handle-changed'`)
             .run(spaceAt, spaceAt, handle, memberId);
+          if (!restored.changes) throw new Error('member ID already taken');
         }
         db.exec('COMMIT');
         return handle;

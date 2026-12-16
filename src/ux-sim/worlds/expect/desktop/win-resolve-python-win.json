@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-RESOLVE-PYTHON-WIN": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-RESOLVE-PYTHON-TEST-WIN",
+      "reason": "Windows checks Scripts and pyenv-win before falling back to a supported interpreter on Path without sh."
+    }
+  }
+}

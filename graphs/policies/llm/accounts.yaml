@@ -136,9 +136,11 @@ claude:
     default: '~/.claude'
     named: '~/.claude-{account}'
   accounts:
-    # REVIEW-CLAUDE-THIRD-1213 (대표 12-13 third 재로그인): default(~/.claude) 주간 ~90% · 12-12 «unusable» → 리뷰 풀에서 뺀다 ·
-    # claude-acp 리뷰는 third(~/.claude-third) 로. default 가 리셋되면 review: true 로 되돌린다.
-    default: { hands: false, review: false }
+    # REVIEW-CLAUDE-THIRD-1213 (대표 12-13 third 재로그인): default(~/.claude) 주간 ~90% · 12-12 «unusable» → 리뷰 풀에서 뺐다.
+    # REVIEW-CLAUDE-DEFAULT-1217 (대표 12-17 01:2x «오늘 새 계정으로 로그인했는데 왜?»): default(~/.claude) 에 새 계정 로그인
+    # (12-17 01:31 · 주간 25%) · third 는 12-16 종일 seven_day rejected(100% · 12-18 09:00 리셋) → default 를 리뷰 풀에 되돌린다.
+    # 순서는 pickClaudeAccount 가 리셋 가까운 순 ⊕ stop_at 으로 고른다(OP 자리 몫은 fuel.stop_at 이 지킨다).
+    default: { hands: false, review: true }
     third: { hands: true, review: true }
 
 # agy (Antigravity CLI · personal Google login · 대표 11-30 «개인 로그인») quota groups. One login carries two model groups, each with

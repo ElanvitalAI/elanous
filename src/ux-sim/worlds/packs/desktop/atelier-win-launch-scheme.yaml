@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-WIN-LAUNCH-SCHEME
+    module: src/ux-sim/sim-world/desktop/atelier-win-launch-scheme.ts

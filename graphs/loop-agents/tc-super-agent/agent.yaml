@@ -4,6 +4,9 @@
 # form.source(seat-cells:TC) → 기관 틱 → 가장 앞 빨강 → 처방 행(주인 · 문 · 기한 · 검증) → loop-scale-out.dispatch(손·함대·하니스 공급).
 # 옛 shadow-agreement.observe(그림자 일치율 승격 관문)는 CEO 지시로 관문 생략 — 자리(손탭) 은퇴 뒤 주소 TC 를 이 엘란이 승계한다.
 # 설계 = ~/elanous-hq/seat-state/OP/UX-MK-SUPER-ELAN-1209.md
+# TC-SUPER-ELAN-YAML (대표 12-17 02:0x «TC 는 슈퍼 엘란으로 고지능 루프 에이전트» · 03:0x «엘란 설계는 YAML 로 다 하고 시뮬레이션으로 엣지까지») —
+# 설계 정본 내부 문서 `TC-SUPER-ELAN`(#47044). 이 판 = 선언(v2 계약 · 엘란 자기 점검 · 두뇌 · 측정 가능한 KPI 둘) ⊕ 장면
+# src/ux-sim/elan-sim/scenes/tc-super-agent/TC-S*.yaml. 코드가 아직 없는 몫은 장면의 known_defect 칸(B 목록)으로 남긴다.
 apiVersion: elanous/loop-agent@3
 authority: super
 manifest:
@@ -29,6 +32,15 @@ supervisor:
 space: TC
 goal: "TC 칸이 아직 컷 안 된 판에서 기다리지 않는다 — TC 기관(_organs/tc)이 가장 오래 기다린 칸에 처방(주인 · 문 · 기한 · 검증)을 붙여 손·함대·하니스로 보낸다"
 policies:
+  # TC-SUPER-ELAN-YAML — the organ's own facts become first-class KPIs (organ-observe.json · the targets stay the organ's policy)
+  seat_cells_waiting_max: 200        # Source: _organs/tc policies seat_cells_waiting_max (organ contract) — mirror for the card line only
+  oldest_cell_wait_max_min: 1440     # Source: _organs/tc policies oldest_cell_wait_max_min — one day
+  # elan: block (ELAN §0k ③④⑤⑥) — breach only · apex like the other super Elans (OP · COS · GUARDIAN)
+  self_check_after_min: 30           # «breach, nothing acted» this long = one L0 incident (review-loop value)
+  contract_silence_bus_every_min: 60
+  activation_grace_min: 30           # a deploy this process does not run after this long = one repair card
+  # v2 perception ages (ELAN-V2 V5) — the organ tick wakes ≤ 10 min (wake.max_wait_min)
+  input_max_age_min: 30
   organ_contract_breaches_max: 0   # the targets themselves live in the organ's contract (_organs/tc/organ.yaml policies) — one source
   capsule_reassignments_max: 5
   cost_act: 1
@@ -61,6 +73,49 @@ scale:
 kpis:
   - { name: organ_contract_breaches, at_most: $policies.organ_contract_breaches_max, unit: "건", from: { file: organ-observe.json, path: kpi.breaches } }
   - { name: capsule_reassignments, at_most: $policies.capsule_reassignments_max, unit: "건" }
+  - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max, unit: "칸", from: { file: organ-observe.json, path: kpi.seatCellsWaiting } }
+  - { name: oldest_cell_wait_min, at_most: $policies.oldest_cell_wait_max_min, unit: "분", from: { file: organ-observe.json, path: kpi.oldestCellWaitMin } }
+# ELAN §0k ③④⑤⑥ — the shared elan contract (runListedElan wraps this listed body · no per-agent TS)
+elan:
+  self_check: { after_min: $policies.self_check_after_min }
+  # brain: 보류(#47051 r1 should ①) — 공용 pulse 경로의 pick 소비(takePulseElanPicks · actedMap)가 judge-butler 전용이라 apex 결과가
+  # 다음 틱에 버려진다(돈 쓰고 행동 0). 배선 = 코드 칸 ELAN-BRAIN-RESULT-WIRING(0.4.18 P0) · 그때 아래 한 줄을 켠다:
+  # brain: { model: apex, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
+  contract:
+    organs:
+      organ_contract_breaches: [prescribe-front-red]
+      seat_cells_waiting: [prescribe-front-red]
+      oldest_cell_wait_min: [prescribe-front-red]
+      capsule_reassignments: [scale-dispatch]
+    silence_bus_every_min: $policies.contract_silence_bus_every_min
+    activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
+# ELAN-V2 (graphs/_schema/elan-contract.v2.schema.yaml) — the TC loop of 내부 문서 `TC-SUPER-ELAN` §4 as a declaration.
+# The kernel lint (V1 · V7 · V8 · V13 cross-file) is the code cell ELAN-V2-LINT-KERNEL — until it lands this block is checked by the schema only.
+v2:
+  kpi: { target_ref: "kpi-tree:landing.lands_per_hour", counts: [land-commit, judge-green, rx-verified] }
+  perception:
+    required_inputs:   # TC-SUPER-ELAN §4.3 I1–I9
+      - { id: stage-output, max_age_min: $policies.input_max_age_min }        # I1 lands/h · greens/h · review/h · pregate GREEN/h
+      - { id: landing-audit, max_age_min: $policies.input_max_age_min }       # I2 refusal top 5
+      - { id: judge-queue, max_age_min: $policies.input_max_age_min }         # I3
+      - { id: review-results, max_age_min: $policies.input_max_age_min }      # I4 must-fix bodies
+      - { id: pregate-receipts, max_age_min: $policies.input_max_age_min }    # I5 RED signatures
+      - { id: seat-cells-code, max_age_min: $policies.input_max_age_min }     # I6 code lane only
+      - { id: tc-intake, max_age_min: $policies.input_max_age_min }           # I7 crown · Director chat · UX escalation
+      - { id: tech-debt, max_age_min: $policies.input_max_age_min }           # I8 hot files · ratchets · flaky tests
+      - { id: terrain-tc-row, max_age_min: $policies.input_max_age_min }      # I9 terrain map row ⊕ phase target
+  triage:
+    vocabulary: [code-defect, flaky-test, hot-file, review-pattern, stage-starved, stage-jammed, dup-or-dead, big-goal, resource, org, unknown]
+    fix_layer: required
+  actors:
+    doors:   # TC-SUPER-ELAN §4.4 — L2 (reversible) doors TC runs itself · the L1 prescriptions go to the owners' doors
+      - { id: tc.mail-drain, treg_guard: none }      # A1 TC-MAIL triage → incident lane / close / re-class (undo = reopen list)
+      - { id: tc.decompose, treg_guard: none }       # A5 captain decompose (undo = drop the pieces)
+      - { id: tc.close-dead, treg_guard: destructive }  # A6 dead draft · duplicate PR/cell (undo = reopen · exact target)
+  succession: [COS, OP, DIRECTOR]   # TC-SUPER-ELAN §4.9 R1 — the deputy is COS until R4
+  memory: { write_hook: "kit:elan-memory.after-outcome" }
+  brain: { tier: apex }
+  body_scope: [ledger:elan/organs/tc, ledger:release/features.sqlite, trigger:tc-super-agent]
 never_auto: &never
   - "칸 배정·강제 회수를 직접 하지 않는다 — 배정의 문은 DSP 단독(처방 행만 쓴다)"
   - "호스트·두뇌·스팟을 직접 바꾸지 않는다 — 수호자 소유 문에 처방 행만"

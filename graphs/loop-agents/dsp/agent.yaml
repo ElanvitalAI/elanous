@@ -84,6 +84,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   subject_lost_ticks: 3   # unreadable subject this many ticks → reattach proposal to the L0
   claim_after_hint_min: 10   # SUPERVISORS-EXECUTE-NOT-PROPOSE: a hint untaken this long → claim-for (the steward claims the cell for the hand) · ASSIGN-ACTIVE 15 → 10
   claim_hold_min: 45   # = work-pull writer.lease_min — a seat claimed for is «working» this long (no new hint · not counted idle)
+  asking_fresh_min: 15   # DSP-ANSWER-ASKING-HANDS: a hand whose latest work fact is `eln work next → empty` this fresh is asking — idle, never «stopped (no-pane)»/«blocked» (12-16 claim_requests_unanswered 7)
   claim_start_min: 10   # ASSIGN-ACTIVE ①: claimed for a hand whose pane shows no turn this long → unclaim → the cell goes to the next hand
   idle_floor_hands: 3   # ASSIGN-ACTIVE ②: this many idle panes next to ready cells …
   idle_floor_min: 30    # … this long → incident to the guardian «배정 실패 · 증설 아님» (assign before adding hands)

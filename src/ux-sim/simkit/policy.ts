@@ -24,7 +24,7 @@ export interface SimKitSiteFixturePolicy {
 export interface SimKitPolicy {
   readonly isolation: SimKitIsolationPolicy;
   readonly siteFixture: SimKitSiteFixturePolicy;
-  readonly run: { readonly wallBudgetMs: number; readonly parallel: number; readonly defaultSeeds: number; readonly engines: readonly string[] };
+  readonly run: { readonly wallBudgetMs: number; readonly sceneKillMs: number; readonly parallel: number; readonly defaultSeeds: number; readonly engines: readonly string[] };
   readonly ab: { readonly tieBand: number; readonly maxCostRatio: number; readonly decision: GraphDecisionNodeSpec;
     readonly worktreeDir: string; readonly sideTimeoutMs: number };
   readonly newScene: { readonly redReason: string };
@@ -96,7 +96,7 @@ export function parseSimKitPolicy(text: string, judge: SimEvidencePolicy = loadS
   return {
     isolation,
     siteFixture,
-    run: { wallBudgetMs: int(run, 'wall_budget_ms', 'run', 1), parallel: int(run, 'parallel', 'run', 1), defaultSeeds: judge.minSeeds, engines: judge.engines },
+    run: { wallBudgetMs: int(run, 'wall_budget_ms', 'run', 1), sceneKillMs: int(run, 'scene_kill_ms', 'run', 1), parallel: int(run, 'parallel', 'run', 1), defaultSeeds: judge.minSeeds, engines: judge.engines },
     ab: { tieBand, maxCostRatio: num(ab, 'max_cost_ratio', 'ab'), decision, worktreeDir: str(ab, 'worktree_dir', 'ab'),
       sideTimeoutMs: int(ab, 'side_timeout_ms', 'ab', 1) },
     newScene: { redReason: str(scaffold, 'red_reason', 'new') },

@@ -1,6 +1,6 @@
 import { buildStudioMcpBundle } from '../../../apps/desktop/scripts/build-main.js';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { reloadUserConfig } from '../../user-config.js';
@@ -174,5 +174,122 @@ test('disabled MCP and malformed config are left untouched', async () => {
     expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: false, code });
     expect(readFileSync(path, 'utf8')).toBe(original);
     expect(readdirSync(configDir)).toEqual(['config.json']);
+  }
+});
+
+const symlinkSkipReason = (() => {
+  if (process.platform !== 'win32') return null;
+  const probeDir = mkdtempSync(join(tmpdir(), 'studio-symlink-probe-'));
+  try {
+    const target = join(probeDir, 'target.json');
+    writeFileSync(target, '{}');
+    symlinkSync(target, join(probeDir, 'link.json'), 'file');
+    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EPERM') return 'skipped on Windows: EPERM creating symlink';
+    throw error;
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+})();
+
+const symlinkTest = (name: string, fn: () => void | Promise<void>) => (
+  symlinkSkipReason ? test.skip(`${name} (${symlinkSkipReason})`, fn) : test(name, fn)
+);
+
+symlinkTest('config.json symlink to another folder stays a symlink on connect, reconnect, and CRLF restore', async () => {
+  const dotfilesDir = realpathSync(mkdtempSync(join(tmpdir(), 'studio-dotfiles-')));
+  try {
+    const target = join(dotfilesDir, 'elanous-config.json');
+    const original = '{ "custom": true, "mcp": {"servers":[{"id":"existing","command":["other"]}]} }\r\n';
+    writeFileSync(target, original);
+    symlinkSync(target, path, process.platform === 'win32' ? 'file' : undefined);
+
+    expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: true, changed: true });
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(realpathSync(path)).toBe(target);
+    expect(reloadUserConfig(target).mcp?.servers.map(row => row.id)).toEqual(['existing', studio.studioServerKey]);
+    expect(readdirSync(dotfilesDir)).toEqual(['elanous-config.json']);
+
+    expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: true, changed: false });
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+
+    expect(await studio.disconnectElanousStudio({ configDir })).toMatchObject({ restored: true });
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe(original);
+    expect(readdirSync(configDir)).toEqual(['config.json']);
+    expect(readdirSync(dotfilesDir)).toEqual(['elanous-config.json']);
+
+    // User edits after connect also preserve the symlink when disconnecting.
+    expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: true, changed: true });
+    const edited = JSON.parse(readFileSync(target, 'utf8'));
+    edited.custom = 'edited';
+    writeFileSync(target, JSON.stringify(edited));
+    expect(await studio.disconnectElanousStudio({ configDir })).toMatchObject({ restored: true });
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toMatchObject({
+      custom: 'edited',
+      mcp: { servers: [{ id: 'existing', command: ['other'] }] },
+    });
+  } finally {
+    rmSync(dotfilesDir, { recursive: true, force: true });
+  }
+});
+
+symlinkTest('symlinked config folder gives the same state with no duplicate entry across link and real paths', async () => {
+  const linkRoot = realpathSync(mkdtempSync(join(tmpdir(), 'studio-dirlink-')));
+  try {
+    const linkDir = join(linkRoot, 'elanous-link');
+    symlinkSync(configDir, linkDir, process.platform === 'win32' ? 'dir' : undefined);
+    const original = '{ "custom": true, "mcp": {"servers":[{"id":"existing","command":["other"]}]} }\r\n';
+    writeFileSync(path, original);
+
+    expect(await studio.connectElanousStudio({ configDir: linkDir })).toMatchObject({ ok: true, changed: true });
+    expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: true, changed: false });
+    const serversFromLink = reloadUserConfig(path).mcp?.servers;
+    expect(serversFromLink?.map(row => row.id)).toEqual(['existing', studio.studioServerKey]);
+    expect(serversFromLink?.at(-1)).toMatchObject({
+      command: [process.execPath, expect.stringMatching(/entry\.ts$/), '--seats', seatsFile(configDir)],
+    });
+    expect(await studio.disconnectElanousStudio({ configDir })).toMatchObject({ restored: true });
+    expect(readFileSync(path, 'utf8')).toBe(original);
+    expect(lstatSync(linkDir).isSymbolicLink()).toBe(true);
+
+    expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: true, changed: true });
+    expect(await studio.connectElanousStudio({ configDir: linkDir })).toMatchObject({ ok: true, changed: false });
+    expect(reloadUserConfig(path).mcp?.servers.map(row => row.id)).toEqual(['existing', studio.studioServerKey]);
+    expect(await studio.disconnectElanousStudio({ configDir: linkDir })).toMatchObject({ restored: true });
+    expect(readFileSync(path, 'utf8')).toBe(original);
+    expect(lstatSync(linkDir).isSymbolicLink()).toBe(true);
+  } finally {
+    rmSync(linkRoot, { recursive: true, force: true });
+  }
+});
+
+symlinkTest('dangling config.json symlink refuses with config-error before creating any file or folder', async () => {
+  const missingRoot = realpathSync(mkdtempSync(join(tmpdir(), 'studio-missing-')));
+  try {
+    const missingTarget = join(missingRoot, 'nested', 'missing-config.json');
+    symlinkSync(missingTarget, path, process.platform === 'win32' ? 'file' : undefined);
+
+    expect(await studio.connectElanousStudio({ configDir })).toMatchObject({ ok: false, code: 'config-error' });
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(join(missingRoot, 'nested'))).toBe(false);
+    expect(readdirSync(configDir)).toEqual(['config.json']);
+    expect(readdirSync(missingRoot)).toEqual([]);
+
+    expect(await studio.disconnectElanousStudio({ configDir })).toMatchObject({ restored: false });
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(readdirSync(configDir)).toEqual(['config.json']);
+
+    const danglingDir = join(missingRoot, 'dangling-config-dir');
+    symlinkSync(join(missingRoot, 'absent-dir'), danglingDir, process.platform === 'win32' ? 'dir' : undefined);
+    expect(await studio.connectElanousStudio({ configDir: danglingDir })).toMatchObject({ ok: false, code: 'config-error' });
+    expect(lstatSync(danglingDir).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(missingRoot, 'absent-dir'))).toBe(false);
+    expect(readdirSync(missingRoot)).toEqual(['dangling-config-dir']);
+  } finally {
+    rmSync(missingRoot, { recursive: true, force: true });
   }
 });

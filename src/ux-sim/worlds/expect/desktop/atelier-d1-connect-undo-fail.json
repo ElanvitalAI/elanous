@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-D1-CONNECT-UNDO-FAIL": { "expect": "green", "reason": "An edited managed row survives disconnect, reveal stays in main and retry restores the original bytes.", "greenSince": "2026-12-16" }
+  }
+}

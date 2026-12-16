@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { simCli } from '../../in-process-cli.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { addItem, listChecklist, setItem, setItems, setItemIfSnapshot, type ChecklistItem } from '../../../release-loop/checklist.js';
@@ -35,6 +36,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const summaries = [1,2,3,4,5].map(seed => ({ runId: `40494-${h.slice(0,12)}-s${seed}-${scene}`, summary: { scenarios: ['legacy','graph'].map(engine => ({ world: 'supervisors', scenario: scene, engine, seed, expected: 'green', actual: 'pass', verdict: 'pass', diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 })) } })) as never;
       const read = () => listChecklist(version).items.find(x => x.id === id)!;
       const ports: ButlerPorts = { memory: fileMemory(join(ctx.universeRoot, 'memory')), merged: new Set([40494]), readCell: read, freshFacts: () => pf, simSummaries: () => summaries,
+        // The synthetic receipt is bound to the actual referenced scene source.
+        simSourceAt: (head, path, pr) => head === h && pr === 40494 && path === 'src/ux-sim/sim-world/supervisors/p0-fix-merge-pulls-rail.ts'
+          ? readFileSync(resolve(import.meta.dir, '../supervisors/p0-fix-merge-pulls-rail.ts'), 'utf8') : null,
         sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, 'JUDGE-BUTLER', expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract' | 'doneProof'>, attribution); },
         expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null };
       const result = await runTick({ now: new Date('2026-12-12T00:00:00Z'), version, cells: [read()], prFacts: pf, holds: [], blocks: [], hands: [] }, ports);

@@ -1,0 +1,58 @@
+# GUARDIAN-DELEGATION-RULE — declared sub domains, guardian-body retention classes,
+# overdue / 2-failure takeover thresholds, and queue-budget delegation escalation.
+version: 1
+body_queue_budget: 4
+max_sub_failures: 2
+default_due_min: 15
+subs:
+  pulse:
+    name: 맥박
+    due_min: 15
+    verify: "heartbeat and supervisor liveness normal"
+    domains: [heartbeat, supervisor-dead, supervisor-bad, doctor, liveness, reattach]
+  lease:
+    name: 임대관
+    due_min: 15
+    verify: "host load/ncpu <= 1.0 and leases balanced"
+    domains: [host-overload, placement, allocation, pregate-host, maint-window, burst-lease]
+  fuel:
+    name: 연료관
+    due_min: 30
+    verify: "llm usage under threshold and phase settled"
+    domains: [fuel-90, fuel-level, llm-usage, quota, burn, feed-sync]
+  keys:
+    name: 열쇠지기
+    due_min: 30
+    verify: "credentials refreshed and remote mirrors healthy"
+    domains: [credential-expiring, owner-credential-refreshed, secret-exposure, remote-cred, mirror-push]
+  macrophage:
+    name: 대식세포
+    due_min: 15
+    verify: "orphans reaped and worktrees sanitized"
+    domains: [orphans, orphan-worktree, orphan-test-universe, worktree-hygiene, machine-sanitize, harness-gc]
+  patrol:
+    name: 순찰대
+    due_min: 30
+    verify: "repeated failures classified and zombie runs cleared"
+    domains: [repeated-infra-failure, zombie-run, autopsy, retry-once, run-lifecycle]
+  post:
+    name: 우체국·레일지기
+    due_min: 30
+    verify: "mail SLA normal and rail queues synced"
+    domains: [sla-mail, queue-mirror-mismatch, rail-watch, decision-bus, wake-ledger]
+  host-baseline:
+    name: 기준선관
+    due_min: 60
+    verify: "federation host baseline and els hosts converged"
+    domains: [retired-els-host, els-hosts-drift, host-baseline-drift, launchd-drift, env-drift]
+  quartermaster:
+    name: 보급관
+    due_min: 20
+    verify: "missing-ledger spot or worker capacity reconciled"
+    domains: [missing-ledger-spot, body-supply, brain-supply, spot-provision, hand-pool-shortfall]
+guardian_only_reasons:
+  - cross-domain
+  - first-seen
+  - sub-conflict
+  - budget-or-irreversible
+  - outcome-verification

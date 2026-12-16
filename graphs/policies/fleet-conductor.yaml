@@ -233,12 +233,16 @@ ship:
 # working on. In the 24 h to 12-13 08:3x KST, 93 of 111 repair pushes went to PRs the fleet had not opened, 35 of them already on
 # the train. For example, #45880 and #45885 ([OP] p0) moved 86e469ff4 → 9437a56d8 and gained out-of-scope commits; the train
 # answered «reboard-wait: PR-own diff changed» and the owner's receipt and review no longer matched the head.
-# Rule: only a PR's owner pushes to its branch. The fleet owns the branches it opened (`own_branch`) and any branch its owner hands
+# During repair only a PR's owner pushes to its branch. The fleet owns the branches it opened (`own_branch`) and any branch its owner hands
 # over with a delegate label. For any other PR, the repair starts at the PR head but pushes to `proposal_branch`, opens a draft PR
 # on top of the owner's branch, and the conductor leaves one comment (`comment`) on the original PR. A PR on hq-lane with a receipt
 # at its current head is never touched: the goal is carded. Inside the mission, a pre-push hook refuses the owner's branch.
 # Code: src/kit/fleet-conductor/foreign-pr.ts.
 foreign_pr:
+  idle_min: 45
+  auto_accept_owners: [capsule, fleet]
+  sweep_limit: 150  # 12-16 backlog fits in one tick
+  open_scan_limit: 1500
   own_branch: '^(fleet|capsule)/'          # fleet goal PRs (index.ts branchOf) · capsule salvage drafts (worker-fleet.yaml salvage_push)
   delegate_labels: ['delegates:fleet']     # the owner hands the branch to the fleet with this label
   owner_title: '^\[([A-Za-z][A-Za-z0-9-]*)\]'  # group 1 = the owner seat in the PR title ([OP] · [HAND-07])
@@ -260,7 +264,8 @@ foreign_pr:
   comment: >-
     Fleet repair proposal for #{pr} (head {head}): #{proposal_pr} (branch `{proposal}`, based on this PR's branch).
     The fleet did not push to this PR (FLEET-NO-PUSH-FOREIGN-PR), so its receipt and review still hold.
-    {owner}: merge #{proposal_pr} into this branch if you want the change, or close it.
+    {owner}: close #{proposal_pr} to decline. After a sealed GREEN check the conductor can fast-forward an unchanged,
+    idle or auto-accept branch outside the train and request fresh checks.
 
 # ── autopsy (failed envelopes) ──────────────────────────────────────────────────────────────────────────────────────
 # class by summary regex (first match) → action: retry (place the same goal again ≤ placement.retry_max) · organ (an organ

@@ -16,6 +16,21 @@ import type { SimWorldScenario } from '../types.js';
 
 type ResourceEntry = { from?: string; to?: string; filter?: string[] };
 
+type Resources = { extraResources?: ResourceEntry[] };
+export type InstallerResources = Resources & { win?: Resources; mac?: Resources };
+
+function isStudioMcp(item: ResourceEntry) {
+  return item.from === `dist/${STUDIO_MCP_SUBDIR}` && item.to === STUDIO_MCP_SUBDIR && item.filter?.includes('entry.cjs');
+}
+
+export function assertStudioMcpResources(config: InstallerResources) {
+  for (const platform of ['win', 'mac'] as const) {
+    // app-builder-lib/out/fileMatcher.js getFileMatchers: addPatterns(config[name]); addPatterns(options.customBuildOptions[name]);
+    const shipped = [...(config.extraResources ?? []), ...(config[platform]?.extraResources ?? [])];
+    assert.ok(shipped.some(isStudioMcp), `${platform} must ship dist/studio-mcp → studio-mcp/entry.cjs`);
+  }
+}
+
 const repoRoot = resolve(fileURLToPath(new URL('../../../..', import.meta.url)));
 const desktopDir = join(repoRoot, 'apps', 'desktop');
 const require = createRequire(import.meta.url);
@@ -28,34 +43,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = parse(readFileSync(join(repoRoot, 'graphs', 'policies', 'atelier-product.yaml'), 'utf8')) as {
       packaging?: { extra_resources?: ResourceEntry[] };
     };
-    const policyResource = (policy.packaging?.extra_resources ?? []).find(
-      (item) => item.from === `dist/${STUDIO_MCP_SUBDIR}` && item.to === STUDIO_MCP_SUBDIR && item.filter?.includes('entry.cjs'),
-    );
+    const policyResource = policy.packaging?.extra_resources?.find(isStudioMcp);
     assert.ok(policyResource, 'atelier-product.yaml packaging.extra_resources must declare dist/studio-mcp/entry.cjs');
 
     const builderConfigPath = join(desktopDir, 'electron-builder.atelier.cjs');
     delete require.cache[require.resolve(builderConfigPath)];
-    const loadBuilderConfig = require(builderConfigPath) as () => {
-      productName: string;
-      extraResources?: ResourceEntry[];
-      win?: { extraResources?: unknown };
-      mac?: { extraResources?: unknown };
-    };
+    const loadBuilderConfig = require(builderConfigPath) as () => InstallerResources & { productName: string };
     const builderConfig = loadBuilderConfig();
     assert.deepEqual(builderConfig.extraResources, policy.packaging?.extra_resources, 'configureAtelier extraResources must come from atelier-product.yaml');
-    const resource = (builderConfig.extraResources ?? []).find(
-      (item) => item.from === `dist/${STUDIO_MCP_SUBDIR}` && item.to === STUDIO_MCP_SUBDIR && item.filter?.includes('entry.cjs'),
-    );
-    assert.ok(resource, 'electron-builder.atelier.cjs must ship dist/studio-mcp/entry.cjs in extraResources');
-    assert.equal(builderConfig.win?.extraResources, undefined, 'win target must inherit top-level extraResources');
-    assert.equal(builderConfig.mac?.extraResources, undefined, 'mac target must inherit top-level extraResources');
+    assertStudioMcpResources(builderConfig);
+
+    const other = { from: 'vendor/other', to: 'other' };
+    const win = { extraResources: [other] };
+    assertStudioMcpResources({ extraResources: [policyResource], win });
+    assert.throws(() => assertStudioMcpResources({ extraResources: [], win }), /win must ship/);
+    assert.throws(() => assertStudioMcpResources({ win: { extraResources: [policyResource] } }), /mac must ship/);
 
     const nodeExec = execFileSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).trim();
     const sandbox = mkdtempSync(join(tmpdir(), 'atelier-studio-mcp-proof-'));
     try {
       // Build the real studio-mcp CJS bundle directly into a simulated packaged Atelier resourcesPath/studio-mcp/entry.cjs.
       const resourcesPath = join(sandbox, `${builderConfig.productName}.app`, 'Contents', 'Resources');
-      const studioMcpDir = join(resourcesPath, resource.to!);
+      const studioMcpDir = join(resourcesPath, STUDIO_MCP_SUBDIR);
       mkdirSync(studioMcpDir, { recursive: true });
       await buildStudioMcpBundle(studioMcpDir);
       const shippedEntry = join(studioMcpDir, 'entry.cjs');

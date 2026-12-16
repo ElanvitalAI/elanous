@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-ROW-TIERS": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-ROW-TIERS",
+      "reason": "Windows doctor installs rg in user scope, folds optional tools, and preserves required failures."
+    }
+  }
+}

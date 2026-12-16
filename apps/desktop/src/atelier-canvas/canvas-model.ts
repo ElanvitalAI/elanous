@@ -8,7 +8,7 @@ type Edge = [string, string];
 type Template = { id: string; kind: Kind; command?: string; x: number; y: number };
 export type Output = { requestId?: string; path?: string; preview?: string; prompt?: string; left?: string; panelText?: string; panelKind?: string; recovered?: boolean };
 export interface Card extends Template {
-  state: 'empty' | 'queued' | 'running' | 'done' | 'failed' | 'recoverable' | 'recovering' | 'expired' | 'stopped' | 'pending';
+  state: 'empty' | 'queued' | 'running' | 'done' | 'failed' | 'recoverable' | 'recovering' | 'expired' | 'exhausted' | 'unsupported' | 'stopped' | 'pending';
   progress: number;
   output?: Output;
   reason?: string;
@@ -112,7 +112,9 @@ export function input(model: Canvas, prompt: string, photo?: Output) {
   model.prompt = prompt;
   model.photo = photo;
   for (const card of model.cards) {
-    if (card.state !== 'pending') Object.assign(card, { state: 'empty', progress: 0, output: undefined, reason: undefined });
+    if (card.state !== 'pending' && !hasRecovery(card)) {
+      Object.assign(card, { state: 'empty', progress: 0, output: undefined, reason: undefined });
+    }
   }
 }
 export function panelInput(model: Canvas, next: { text?: string; kind?: string }): boolean {
@@ -128,7 +130,9 @@ export function panelInput(model: Canvas, next: { text?: string; kind?: string }
     for (const card of plan(model)) {
       if (stale.has(card.id) || model.edges.some(([a, b]) => stale.has(a) && b === card.id)) {
         stale.add(card.id);
-        if (card.state !== 'pending') Object.assign(card, { state: 'empty', progress: 0, output: undefined, reason: undefined });
+        if (card.state !== 'pending' && !hasRecovery(card)) {
+          Object.assign(card, { state: 'empty', progress: 0, output: undefined, reason: undefined });
+        }
       }
     }
   }

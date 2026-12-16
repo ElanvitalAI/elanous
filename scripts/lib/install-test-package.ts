@@ -29,5 +29,7 @@ function fakeCliSource(): string {
     'else if (args[0] === "where" && args.includes("--json")) console.log(JSON.stringify({ kind: "prod", layer: "installed" }));',
     'else if (args[0] === "argv-probe") console.log(JSON.stringify({ entry: process.argv[1], args: args.slice(1) }));',
     'else if (args[0] === "setup") console.log("Setup: external command check");',
+    'else if (args[0] === "doctor") { const pending = process.env.ELANOUS_INSTALL_TEST_BOOTSTRAP_PENDING || (process.env.ELANOUS_INSTALL_TEST_PYTHON_REPAIR && !(await Bun.file(`${process.env.HOME}/python-repaired`).exists()) ? "python-env" : ""); console.log(JSON.stringify({ ok: true, readiness: { items: pending ? [{ id: pending, status: "fixable" }] : [] } })); }',
+    'else if (args[0] === "python" && args[1] === "setup" && args.includes("--yes")) { if (!process.env.ELANOUS_INSTALL_TEST_BOOTSTRAP_PENDING) await Bun.write(`${process.env.HOME}/python-repaired`, "yes"); }',
   ].join('\n') + '\n';
 }

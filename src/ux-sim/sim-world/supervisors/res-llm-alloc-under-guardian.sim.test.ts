@@ -1,9 +1,13 @@
-import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './res-llm-alloc-under-guardian.js';
+import { pinFixedReviewColumn } from '../../../kit/review-mix/fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: this scene tests the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 setDefaultTimeout(60_000); // 출처: graphs/policies/sim-at-land.yaml (5 seeds x 2 engines)
 const dirs: string[] = [];

@@ -35,7 +35,7 @@
  *   clock jump — an evaluator gap longer than the window (sleep/wake · registry down) or a clock that went back (NTP)
  *                restarts the window at that evaluation for older occurrences: time nobody watched is never «silence».
  */
-import { triggerFolderSnapshot } from './trigger-events.js';
+import { ROOM_MESSAGE_TOPIC, triggerFolderSnapshot } from './trigger-events.js';
 import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { spawnSync as spawnGit } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -805,16 +805,28 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const ledger = opts.expand(pred.ledger);
       const since = pred.since === undefined ? null : resolveTime(pred.since, facts());
       if (pred.since !== undefined && since === null) return { met: false, key: `event:${ledger}@unresolved`, evidence: `event since ${pred.since} unresolved` };
-      // Newest first (HOST-SCHEDULE-INTERNAL event door): the key is the row id, so a NEW matching event is a new edge — the
-      // oldest-first scan kept returning the first row forever and a second event never fired.
-      const lines = probes.readLines(ledger);
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const line = lines[i]!;
-        let row: Record<string, unknown>; try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-        if (!Object.entries(pred.match).every(([k, v]) => field(row, k) === v)) continue;
+      // Keep the latest matching row, ignoring redelivery of an older room message.
+      const seen = new Set<string>();
+      let latest: Record<string, unknown> | undefined;
+      let latestLine = '';
+      for (const line of probes.readLines(ledger)) {
+        let row: Record<string, unknown>;
+        try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+        if (!row || !Object.entries(pred.match).every(([k, v]) => field(row, k) === v)) continue;
         const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
         if (since !== null && !(at >= since)) continue;
-        return { met: true, key: `event:${ledger}#${String(row.id ?? row.at ?? sha(line))}`, evidence: `event ${JSON.stringify(pred.match)} at ${String(row.at ?? '?')}` };
+        if (row.topic === ROOM_MESSAGE_TOPIC && typeof row.dedupeKey === 'string') {
+          if (seen.has(row.dedupeKey)) continue;
+          seen.add(row.dedupeKey);
+        }
+        latest = row;
+        latestLine = line;
+      }
+      if (latest) {
+        const evidence = latest.topic === ROOM_MESSAGE_TOPIC
+          ? `${ROOM_MESSAGE_TOPIC} ${JSON.stringify({ roomId: latest.roomId, messageId: latest.messageId, agent: latest.mentionedAgent })}`
+          : `event ${JSON.stringify(pred.match)} at ${String(latest.at ?? '?')}`;
+        return { met: true, key: `event:${ledger}#${String(latest.id ?? latest.at ?? sha(latestLine))}`, evidence };
       }
       return { met: false, key: `event:${ledger}@none`, evidence: `event ${JSON.stringify(pred.match)} not in ${ledger}` };
     }

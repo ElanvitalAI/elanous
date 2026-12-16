@@ -50,9 +50,11 @@ async function verifyCapsChange(root: string): Promise<void> {
   // Keep the transition testable even after the last WSL requirement is lifted.
   const unlocked = ledger.capabilities.find((row) => row.status === 'needs-wsl') ?? ledger.capabilities[0];
   unlocked.status = 'needs-wsl';
+  // ps1-encoding: not-ps1 ledger fixture copy
   writeFileSync(copy, stringify(ledger));
   const before = expectedCapsRow(copy);
   unlocked.status = 'ok';
+  // ps1-encoding: not-ps1 updated ledger fixture
   writeFileSync(copy, stringify(ledger));
   const actual = await runProbeRow('caps', { ...win32Fixture(), capsLedgerPath: copy });
   assert.equal(actual.status, 'PASS');
@@ -283,6 +285,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const guardRoot = mkdtempSync(join(safeTmpBase(), 'win-live-sweep-guard-'));
       const checkJsonPath = join(guardRoot, 'check.json');
       const originalCheckJson = JSON.stringify({ wsl: true, kit: 'preserved' });
+      // ps1-encoding: not-ps1 restore original check JSON
       writeFileSync(checkJsonPath, originalCheckJson);
       try {
         await verifyCapsChange(guardRoot);

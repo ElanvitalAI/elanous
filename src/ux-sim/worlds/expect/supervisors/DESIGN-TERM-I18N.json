@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESIGN-TERM-I18N": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Weave terms are clean, synthetic forbidden keys are rejected, and Design tabs are pinned."
+    }
+  }
+}

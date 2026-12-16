@@ -63,9 +63,23 @@ test('CLI records delegated decisions and the owner reads overnight seat report 
   const program = new Command();
   registerDecisionsCommands(program, { humanTerminal: () => true, stateDir, now: () => new Date('2026-10-04T23:00:00Z'), resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: line => lines.push(line) });
   const run = (...args: string[]) => { lines.length = 0; program.parse(['decisions', ...withJudgment(args)], { from: 'user' }); return lines[0]!; };
+  const { ELANOUS_TRACK, ELANOUS_SEAT } = process.env;
   try {
+    process.env.ELANOUS_TRACK = 'TC';
+    process.env.ELANOUS_SEAT = 'OP';
+    const claimOP = (...flags: string[]) => run('record-seat', '--seat', 'OP', '--title', '사칭', '--decision', '승인', '--delegation', '운영 위임', ...flags);
+    expect(claimOP).toThrow('--seat must match caller');
+    delete process.env.ELANOUS_TRACK;
+    process.env.ELANOUS_SEAT = 'UX';
+    expect(() => claimOP('--hq-override')).toThrow('--seat must match caller');
+    expect(new DecisionLedger({ stateDir }).seatReport()).toEqual([]);
+
+    delete process.env.ELANOUS_SEAT;
+    process.env.ELANOUS_TRACK = 'OP';
     const first = JSON.parse(run('record-seat', '--seat', 'OP', '--title', '예산 막힘', '--decision', '크레딧으로 풀기',
       '--delegation', '운영 위임', '--ref', 'coord#1', '--json'));
+    delete process.env.ELANOUS_TRACK;
+    process.env.ELANOUS_SEAT = 'UX';
     const second = JSON.parse(run('record-seat', '--seat', 'UX', '--title', '담당표', '--decision', '담당표 적용',
       '--delegation', 'UX 위임', '--at', '2026-10-04T22:00:00Z', '--json'));
     expect(first.reporting).toBe('posthoc');
@@ -84,10 +98,18 @@ test('CLI records delegated decisions and the owner reads overnight seat report 
     expect(run('seat-report', '--since', '2026-10-05T00:00:00Z')).toBe('자리 결정 0건');
     expect(JSON.parse(run('list', '--status', 'all', '--json'))).toEqual([]);
     expect(() => run('show', first.id)).toThrow('decision not found');
+    process.env.ELANOUS_SEAT = 'XX';
     expect(() => run('record-seat', '--seat', 'XX', '--title', 'bad', '--decision', 'bad', '--delegation', 'bad')).toThrow('invalid seat');
+    process.env.ELANOUS_SEAT = 'OP';
     expect(() => run('record-seat', '--seat', 'OP', '--title', '예산 막힘', '--decision', '크레딧으로 풀기', '--delegation', '운영 위임', '--ref', 'coord#1')).toThrow('source already recorded');
     expect(new DecisionLedger({ stateDir }).seatReport()).toHaveLength(2);
-  } finally { rmSync(stateDir, { recursive: true, force: true }); }
+  } finally {
+    if (ELANOUS_TRACK === undefined) delete process.env.ELANOUS_TRACK;
+    else process.env.ELANOUS_TRACK = ELANOUS_TRACK;
+    if (ELANOUS_SEAT === undefined) delete process.env.ELANOUS_SEAT;
+    else process.env.ELANOUS_SEAT = ELANOUS_SEAT;
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test('CLI cross-check, shadow warning, strict config and alternative validation', async () => {

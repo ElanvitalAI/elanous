@@ -63,7 +63,7 @@ import {
   type MemberSessionService,
 } from "./member-sessions.js";
 import { createMemberCloudBackupRoute } from "./member-cloud-backup-route.js";
-import { slugFromName } from "./member-handle-suggest.js";
+import { slugFromName, suggestAlternatives } from "./member-handle-suggest.js";
 import { personalSpaceAppOrigin, personalSpaceHost } from "../../members/personal-space.js";
 import {
   createDeploymentGrantRoute,
@@ -1327,6 +1327,65 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           const currentSignupIsKcb =
             memberIntent.eventCode?.replace(/[\s_-]/g, "").toUpperCase() ===
             KCB_EVENT_CODE;
+          // MEMBER-PUBLIC-URL-AUTO (0.4.17): a brand-new member without a handle leaves signup with one — the
+          // Google account ID (the Gmail local part; the display name when it leaves too little) as the base,
+          // numeric suffixes (1, 2, …) when taken. The native app path returned earlier; this is the web-signup
+          // branch only. Best-effort and fail-open: exhaustion or a claim error leaves the manual confirmation
+          // page as before. Never blocks the authenticated session.
+          if (
+            !currentSignupIsKcb &&
+            options.store.handleForMember(member.id) === null
+          ) {
+            try {
+              const emailLocalPart = member.email.split("@")[0] ?? "";
+              // OP boundary #409947: the Google account ID — the Gmail local part — is the base;
+              // the display name stays as the fallback when the local part leaves too little.
+              const base = slugFromName(emailLocalPart, member.name);
+              const free = (candidate: string) =>
+                options.store.handleAvailability(candidate, member.id).status === "ok";
+              let claimed: string | null = null;
+              if (free(base)) {
+                claimed = options.store.claimHandle(member.id, base);
+              } else {
+                for (const candidate of suggestAlternatives(
+                  base,
+                  (candidate) => !free(candidate),
+                  8,
+                )) {
+                  if (free(candidate)) {
+                    claimed = options.store.claimHandle(member.id, candidate);
+                    break;
+                  }
+                }
+              }
+              if (claimed) {
+                debug.log("members.handle", "auto-claimed", { handle: claimed });
+                // Same best-effort relay pin as PUT /v1/members/handle: a temporarily offline
+                // relay never fails the durable claim.
+                try {
+                  Promise.resolve(options.pinPublicHandle?.(claimed, member.id)).catch(
+                    (pinError: unknown) => {
+                      debug.log("members.handle", "pin-failed", {
+                        errorType:
+                          pinError instanceof Error
+                            ? pinError.name
+                            : String(pinError),
+                      });
+                    },
+                  );
+                } catch {
+                  /* pin is best-effort — the durable claim already succeeded */
+                }
+              }
+            } catch (autoClaimError) {
+              debug.log("members.handle", "auto-claim-failed", {
+                errorType:
+                  autoClaimError instanceof Error
+                    ? autoClaimError.name
+                    : String(autoClaimError),
+              });
+            }
+          }
           const destination = currentSignupIsKcb
             ? kcbSuccess
             : options.store.handleForMember(member.id) === null
@@ -2338,7 +2397,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           // The claim is durable in the member store; the relay pin is best-effort
           // so a temporarily offline relay never fails the claim itself.
           try {
-            options.pinPublicHandle?.(handle, memberId);
+            // A connector can fail asynchronously as well as synchronously. Observe
+            // the rejection without delaying the durable handle claim.
+            Promise.resolve(options.pinPublicHandle?.(handle, memberId)).catch((pinError: unknown) => {
+              debug.log("members.handle", "pin-failed", {
+                errorType: pinError instanceof Error ? pinError.name : String(pinError),
+              });
+            });
           } catch (pinError) {
             debug.log("members.handle", "pin-failed", {
               errorType:

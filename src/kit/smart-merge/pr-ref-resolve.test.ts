@@ -340,3 +340,29 @@ describe('SMART-MERGE-SNAPSHOT-MISS pr-ref-resolve', () => {
     expect(parsed.headsBySha.get(sha)).toEqual(['feat/a', 'feat/z']);
   });
 });
+
+test('PULL-REF-STALE resolves the advanced branch and reports the mismatch', () => {
+  const { work, mirror } = setupRemoteAndMirror();
+  const old = addOpenPr(work, 46426, 'feature/stale', 'stale.txt');
+  writeFileSync(join(work, 'stale.txt'), 'advanced\n');
+  git(work, ['commit', '-am', 'advance']);
+  const head = git(work, ['rev-parse', 'HEAD']);
+  git(work, ['push', 'origin', 'HEAD:refs/heads/feature/stale']);
+  git(mirror, ['fetch', 'origin', 'refs/heads/feature/stale']);
+  const result = resolvePrViaLsRemote(mirror, 46426, { hintBranch: 'feature/stale' });
+  expect(result.ok).toBe(true);
+  if (result.ok) {
+    expect(result.head).toBe(head);
+    expect(result.fallbackWhy).toBe(`pull-ref-stale ${old.slice(0, 12)} ≠ ${head.slice(0, 12)}`);
+  }
+});
+
+test('PULL-REF-STALE refuses a rewound branch', () => {
+  const { work, mirror, remote, mainSha } = setupRemoteAndMirror();
+  addOpenPr(work, 46427, 'feature/rewound', 'rewound.txt');
+  git(remote, ['update-ref', 'refs/heads/feature/rewound', mainSha]);
+  git(mirror, ['fetch', 'origin', 'refs/pull/46427/head']);
+  const result = resolvePrViaLsRemote(mirror, 46427, { hintBranch: 'feature/rewound' });
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.why).toContain('pull-ref-diverged');
+});

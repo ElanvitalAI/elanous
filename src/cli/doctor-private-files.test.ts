@@ -3,6 +3,8 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import type { UserConfig } from '../user-config/types.js';
+import { runDoctor } from './doctor-cli.js';
 import { applyDoctorFixes, planDoctorFixes } from './doctor-fix.js';
 import { fixPrivateFiles, scanPrivateFiles } from './doctor-private-files.js';
 
@@ -11,7 +13,8 @@ const mode = (path: string) => lstatSync(path).mode & 0o7777;
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'doctor-private-'));
   const configDir = join(root, '.elanous');
-  mkdirSync(configDir, { mode: 0o755 });
+  mkdirSync(configDir);
+  chmodSync(configDir, 0o755); // mkdir applies the runner's umask.
   for (const [name, bits] of [['config.json', 0o600], ['config.json.bak-x', 0o644], ['llm-fallback.json', 0o444], ['notes.txt', 0o644]] as const) {
     const path = join(configDir, name);
     writeFileSync(path, 'PRIVATE-CONTENT');
@@ -21,7 +24,8 @@ function fixture() {
 }
 
 describe('doctor private files', () => {
-  test('honors ELANOUS_STATE_DIR and repairs the owned target of a state directory link', () => {
+  // POSIX 모드 시험 — Windows 는 ACL 미검증 warn 경로(아래 win32 시험)
+  test.skipIf(process.platform === 'win32')('honors ELANOUS_STATE_DIR and repairs the owned target of a state directory link', () => {
     const f = fixture();
     const stateLink = join(f.root, 'custom-state');
     try {
@@ -68,7 +72,7 @@ describe('doctor private files', () => {
     } finally { f.cleanup(); }
   });
 
-  test('scan uses only names and lstat; fix retains owner bits and never touches unrelated entries', () => {
+  test.skipIf(process.platform === 'win32')('scan uses only names and lstat; fix retains owner bits and never touches unrelated entries', () => {
     const f = fixture();
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
@@ -76,6 +80,7 @@ describe('doctor private files', () => {
       writeFileSync(join(f.configDir, 'nested', 'auth.json'), 'NESTED');
       chmodSync(join(f.configDir, 'nested', 'auth.json'), 0o644);
       writeFileSync(join(f.root, 'outside'), 'OUTSIDE');
+      chmodSync(join(f.root, 'outside'), 0o644);
       symlinkSync(join(f.root, 'outside'), join(f.configDir, 'auth.json'));
       const scan = scanPrivateFiles(f.configDir);
       expect(scan.dirMode).toBe(0o755);
@@ -99,7 +104,7 @@ describe('doctor private files', () => {
     } finally { log.mockRestore(); f.cleanup(); }
   });
 
-  test('doctor plans counts only; no confirmation changes nothing, confirmation fixes and next plan is empty', () => {
+  test.skipIf(process.platform === 'win32')('doctor plans counts only; no confirmation changes nothing, confirmation fixes and next plan is empty', () => {
     const f = fixture();
     try {
       const deps = { configDir: f.configDir, cacheDir: join(f.root, 'missing-cache'), keyNames: ['key'] };
@@ -116,7 +121,7 @@ describe('doctor private files', () => {
     } finally { f.cleanup(); }
   });
 
-  test('directory-only exposure is fixable without changing private file owner bits', () => {
+  test.skipIf(process.platform === 'win32')('directory-only exposure is fixable without changing private file owner bits', () => {
     const f = fixture();
     try {
       chmodSync(join(f.configDir, 'config.json.bak-x'), 0o600);
@@ -132,7 +137,7 @@ describe('doctor private files', () => {
     } finally { f.cleanup(); }
   });
 
-  test('stale scan does not restore old owner bits or follow replaced files', () => {
+  test.skipIf(process.platform === 'win32')('stale scan does not restore old owner bits or follow replaced files', () => {
     const f = fixture();
     try {
       const scan = scanPrivateFiles(f.configDir);
@@ -147,4 +152,70 @@ describe('doctor private files', () => {
       expect(scanPrivateFiles(f.configDir).loose).toEqual([]);
     } finally { f.cleanup(); }
   });
+});
+
+test('win32 ACL: config directory and private files are never scheduled for chmod', () => {
+  const f = fixture();
+  try {
+    const writes: string[] = [];
+    const deps = {
+      home: f.root, configDir: f.configDir, env: { ELANOUS_LANG: 'en' },
+      readiness: { platform: 'win32' as const },
+      chmod: (path: string) => { writes.push(path); },
+    };
+    const result = applyDoctorFixes(deps, true, new Set(['private-files']));
+    expect(result.items.find(item => item.id === 'private-files')).toMatchObject({
+      status: 'warn', result: 'skipped', reason: 'Not verified on Windows — owner-only ACL check not implemented yet · in folder Properties › Security, only your account and SYSTEM (and Administrators) should be listed',
+    });
+    expect(result.exitCode).toBe(0);
+    expect(writes).toEqual([]);
+    expect(scanPrivateFiles(join(f.configDir, 'config.json'), { platform: 'win32' }).manualReason).toBeDefined();
+  } finally { f.cleanup(); }
+});
+
+test('win32 ACL: direct scan and repair ignore POSIX bits even with a stale scan', () => {
+  const f = fixture();
+  try {
+    const writes: string[] = [];
+    const deps = { platform: 'win32' as const, chmod: (path: string) => { writes.push(path); } };
+    const stale = scanPrivateFiles(f.configDir, { platform: 'linux' });
+    fixPrivateFiles(stale, deps);
+    expect(writes).toEqual([]);
+    expect(scanPrivateFiles(f.configDir, deps)).toMatchObject({ dirMode: null, loose: [], aclInherited: true });
+  } finally { f.cleanup(); }
+});
+
+test('win32 ACL: a directory-only exposure stays in warnings and out of ok even after confirmation', () => {
+  const f = fixture();
+  try {
+    chmodSync(join(f.configDir, 'config.json.bak-x'), 0o600);
+    chmodSync(join(f.configDir, 'llm-fallback.json'), 0o400);
+    const writes: string[] = [];
+    const deps = {
+      home: f.root, cacheDir: join(f.root, 'missing-cache'),
+      env: { ELANOUS_STATE_DIR: f.configDir, ELANOUS_LANG: 'en' },
+      readiness: { platform: 'win32' as const },
+      chmod: (path: string) => { writes.push(path); },
+    };
+    const report = runDoctor({
+      ...deps, platform: 'win32', repositoryRoot: f.root,
+      readFile: path => path === join(f.root, '.env.example') ? 'ONE_KEY=' : '',
+      userConfig: { registry: { discovery: { firecrawl: { apiKey: '' } } } } as UserConfig,
+    });
+    expect(report.warnings).toContainEqual(expect.objectContaining({
+      id: 'private-files', status: 'warn', path: f.configDir,
+      reason: expect.stringContaining('Not verified on Windows'),
+    }));
+    expect(report.readiness).toBeDefined();
+    const ok = report.readiness!.items.filter(item => item.status === 'ok');
+    expect(ok.map(item => item.id)).not.toContain('private-files');
+    for (const yes of [false, true]) {
+      const result = applyDoctorFixes({ ...deps, env: { ...deps.env, ELANOUS_LANG: 'ko' } }, yes, new Set(['private-files']));
+      expect(result.items).toContainEqual(expect.objectContaining({
+        id: 'private-files', status: 'warn', result: 'skipped',
+        reason: expect.stringContaining('폴더 속성 › 보안 탭에 본인 계정과 SYSTEM(그리고 Administrators)만 있는지 직접 확인하세요'),
+      }));
+    }
+    expect(writes).toEqual([]);
+  } finally { f.cleanup(); }
 });

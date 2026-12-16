@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-CRED-DIR-FSYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-CRED-DIR-FSYNC",
+      "reason": "Windows enrolls and reads the binding with missing flags and mode 0666, skipping directory sync and using writable handles for owner, vault and app ledger flushes including rollback. POSIX read-only file flush failures propagate. Linked or out-of-root Windows files and permissive POSIX bindings are refused. POSIX directory faults and file faults still revoke enrollment."
+    }
+  }
+}

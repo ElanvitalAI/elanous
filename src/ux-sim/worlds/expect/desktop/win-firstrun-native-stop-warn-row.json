@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-FIRSTRUN-NATIVE-STOP-WARN-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-FIRSTRUN-NATIVE-STOP-WARN-ROW",
+      "reason": "A failed native stop shows one warning before WSL opens. Success and returning to native leave no warning."
+    }
+  }
+}

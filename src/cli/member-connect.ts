@@ -58,15 +58,19 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
   // may be replaced; a session the server still accepts, or one we cannot check, is kept.
   let replaceStale = false;
   let existing: Stats | undefined;
+  let staleSnapshot: Buffer | undefined;
   try { existing = lstatSync(destination); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   if (existing) {
+    if (existing.isFile() && existing.size <= 4_096) staleSnapshot = readFileSync(destination);
     if (!(await existingSessionIsStale(destination, existing, origin, fetchImpl, input.now?.() ?? Date.now()))) {
       // APP-BUILD-SESSION-REFRESH: name the still-valid session (slug + minutes, never the token) and the way out.
       const kept = inspectTuiMemberSessionFile(destination, input.now?.() ?? Date.now());
       if (kept.state === 'valid') throw new MemberSessionOccupiedError(kept.appSlug, Math.floor(kept.remainingMs / 60_000));
       throw new Error(OCCUPIED);
     }
+    // Compare bytes as well as inode at publication: inodes can be reused, and
+    // another writer can update an existing file in place while exchange runs.
     replaceStale = true;
   }
 
@@ -142,7 +146,8 @@ export async function connectApprovedMemberSession(input: ApprovedMemberHandoff)
         debug.log('member-session', 'refreshed', { reason: 'stale-removed-before-publish', appSlug }, { level: 'info' });
         return;
       }
-      if (!current.isFile() || current.ino !== existing!.ino) throw Object.assign(new Error('changed'), { code: 'EEXIST' });
+      if (!current.isFile() || current.dev !== existing!.dev || current.ino !== existing!.ino
+        || !staleSnapshot || !readFileSync(destination).equals(staleSnapshot)) throw Object.assign(new Error('changed'), { code: 'EEXIST' });
       renameSync(temporary, destination);
       // member-session.refreshed: reason and app slug only — never the token.
       debug.log('member-session', 'refreshed', { reason: 'stale-replaced', appSlug }, { level: 'info' });

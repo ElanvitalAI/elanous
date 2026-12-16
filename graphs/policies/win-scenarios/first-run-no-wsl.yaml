@@ -1,0 +1,38 @@
+steps:
+  - id: install
+    action: launch
+    target: signed_installer
+    window: &first
+      title_re: '^(Setting up Elanous|Atelier.*Getting started|아뜰리에.*시작하기)$'
+    timeout_sec: install
+    irreversible: true
+    approved: true
+    needs_human: uac
+  - id: first-window
+    action: wait_window
+    target: *first
+    timeout_sec: first_window
+    needs_human: uac
+    irreversible: false
+  - id: no-wsl
+    action: expect
+    target: *first
+    expect:
+      absent_re: '(WSL.*(설치|추가|setup|install)|(?:install|add|set up)\s+WSL)'
+    timeout_sec: check
+    irreversible: false
+  - id: doctor
+    action: run_cli
+    target: elanous doctor --fix
+    window: { title_re: '^(Setting up Elanous|Atelier.*|아뜰리에.*)$' }
+    expect: { rc: 0 }
+    timeout_sec: doctor
+    irreversible: true
+    approved: true
+  - id: atelier
+    new_only: true
+    action: expect
+    target: { title_re: '^(Atelier|아뜰리에)(?!.*(Getting started|시작하기)).*$' }
+    expect: { exists: true }
+    timeout_sec: atelier
+    irreversible: false

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLASS-MODEL-LUNA-TERRA": {
+      "expect": "green",
+      "reason": "Class CLI, Codex redemption and provider-bound relay requests agree on the allowed model and token limit.",
+      "greenSince": "CLASS-MODEL-LUNA-TERRA"
+    }
+  }
+}

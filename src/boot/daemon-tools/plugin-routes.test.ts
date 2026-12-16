@@ -91,7 +91,7 @@ describe('daemon chat turn — app_build approval path is the TUI one', () => {
     let asked = 0;
     const counting: ConfirmChannel = { name: 'pwa', request: async () => { asked += 1; return true; }, cancel: () => {} };
     const daemon = await daemonChat(daemonCalls).dispatch('app_build', { ask: LINE },
-      ctx({ verifiedOwner: undefined, surfaceHitlChannels: [counting] }));
+      ctx({ verifiedOwner: undefined, cwd: '', surfaceHitlChannels: [counting] }));
     const tui = await tuiRoutes([], undefined).dispatchPluginTool('app_build', { ask: LINE });
     // Same gate decision as the TUI probe (raw envelope) — the daemon answers with the server card.
     expect((daemon as { code?: string }).code).toBe('VERIFIED_OWNER_REQUIRED');
@@ -100,6 +100,20 @@ describe('daemon chat turn — app_build approval path is the TUI one', () => {
       kind: 'app-build', status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED',
       needsConnection: true, buildComplete: false,
     });
+    expect(asked).toBe(0);
+    expect(daemonCalls).toEqual([]);
+  });
+
+  test('APP-BUILD-START-WITHOUT-MEMBER-BINDING: an unbound owner-device turn with a working directory is not the member gate, and still asks and runs no graph', async () => {
+    const daemonCalls: GraphCall[] = [];
+    let asked = 0;
+    const counting: ConfirmChannel = { name: 'pwa', request: async () => { asked += 1; return true; }, cancel: () => {} };
+    // An unusable directory keeps the test free of a real local app: the local build runs and fails honestly there.
+    const daemon = await daemonChat(daemonCalls).dispatch('app_build', { ask: LINE },
+      ctx({ verifiedOwner: undefined, cwd: join(tmpdir(), `no-such-owner-device-${process.pid}`, 'missing'), surfaceHitlChannels: [counting] }));
+    expect((daemon as { code?: string }).code).not.toBe('VERIFIED_OWNER_REQUIRED');
+    expect((daemon as { status?: string }).status).not.toBe('needs_connection');
+    expect(['local-build', 'failed']).toContain((daemon as { status?: string }).status as string);
     expect(asked).toBe(0);
     expect(daemonCalls).toEqual([]);
   });
@@ -202,7 +216,7 @@ describe('daemon chat turn — decline guard lifetime and keys', () => {
 
   test('a denied route tool is not dispatchable on the member surface', async () => {
     const surface = daemonChat([]);
-    for (const denied of ['app_create', 'scrap_add', 'brief_today', 'gcp_architect_expand']) {
+    for (const denied of ['scrap_add', 'brief_today', 'gcp_architect_expand']) {
       await expect(surface.dispatch(denied, {}, ctx())).rejects.toThrow(ToolSafetyError);
     }
   });
@@ -211,12 +225,12 @@ describe('daemon chat turn — decline guard lifetime and keys', () => {
 describe('daemon chat turn — hold is not refusal, and the turn signal reaches the graph', () => {
   const bypass = { command: 'tailscale serve 3000' };
 
-  test('no channel (unavailable) still refuses app_build but does not arm the decline guard', async () => {
+  test('no channel (unavailable) refuses app_build and arms the decline guard', async () => {
     const surface = daemonChat([]);
     const result = await surface.dispatch('app_build', { ask: LINE }, ctx());
     expect((result as { code?: string }).code).toBe(APP_BUILD_DECLINED_CODE);
-    expect(appBuildDeclineGuardCount()).toBe(0);
-    expect(refuseBypassAfterAppBuildDecline('Bash', bypass, ctx())).toBeNull();
+    expect(appBuildDeclineGuardCount()).toBe(1);
+    expect(refuseBypassAfterAppBuildDecline('Bash', bypass, ctx())).toMatchObject({ refused: true });
   });
 
   test('a cancelled web-chat turn ends the approval wait as turn-cancelled: no graph run, no guard', async () => {

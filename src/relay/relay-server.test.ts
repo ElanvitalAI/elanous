@@ -13,6 +13,8 @@ import {
 import { MuxDecoder, MuxEncoder, MuxStreamState } from "./mux.js";
 import {
   challengeMessage,
+  managedHostAttestationMessage,
+  managedHostKeyProofMessage,
   loadRelayCustomDomainRoutes,
   loadTrustedHostKeys,
   parsePublicAppHost,
@@ -588,17 +590,23 @@ describe("Bun encrypted-frame relay", () => {
       });
       return response;
     };
-    const bareResponsePromise = fetch(`http://127.0.0.1:${server.port}/session`, {
-      headers: { host: "joosung.elanous.app" },
-    });
+    const bareResponsePromise = fetch(
+      `http://127.0.0.1:${server.port}/session`,
+      {
+        headers: { host: "joosung.elanous.app" },
+      },
+    );
     const bareResponse = await answerSessionCookie(bareResponsePromise);
     expect(bareResponse.status).toBe(200); // 출처: #38994
     expect(bareResponse.headers.get("set-cookie")).toBe(
       "member-session=stub-member-session-1; Path=/; HttpOnly; SameSite=Lax",
     ); // 실측(JUD FU 3): Domain=elanous.app 확장이 제거됐다 — 세션 쿠키는 bare 호스트에만 결속
-    const appResponsePromise = fetch(`http://127.0.0.1:${server.port}/session`, {
-      headers: { host: "webchat--joosung.elanous.app" },
-    });
+    const appResponsePromise = fetch(
+      `http://127.0.0.1:${server.port}/session`,
+      {
+        headers: { host: "webchat--joosung.elanous.app" },
+      },
+    );
     const appResponse = await answerSessionCookie(appResponsePromise);
     expect(appResponse.status).toBe(200); // 출처: #38994
     expect(appResponse.headers.get("set-cookie")).toBe(
@@ -1830,3 +1838,58 @@ function toIdBytes(id: number, payload: Uint8Array) {
   frame.set(payload, 4);
   return frame;
 }
+
+test("expired managed host cannot retain its socket across re-enrollment by another owner", async () => {
+  const issuer = signing();
+  const first = signing();
+  const second = signing();
+  let now = Date.parse("2026-12-01T12:00:00Z");
+  const server = startRelayServer({
+    managedHostEnrollment: {
+      issuerPublicKeys: new Map([["issuer", issuer.publicKey]]),
+      now: () => now,
+    },
+  });
+  servers.push(server);
+  const request = (
+    key: ReturnType<typeof signing>,
+    owner: string,
+    nonce: string,
+  ) => {
+    const attestation = {
+      schema: "elanous-relay-host-enroll/v1" as const,
+      issuerId: "issuer",
+      serverId: first.id,
+      hostSigningPublicKey: key.publicKey,
+      ownerMemberId: owner,
+      user: owner,
+      app: "demo",
+      nonce,
+      issuedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 1000).toISOString(),
+    };
+    return {
+      attestation,
+      issuerSignature: sign(
+        null,
+        managedHostAttestationMessage(attestation),
+        issuer.pair.privateKey,
+      ).toString("base64url"),
+      hostKeyProof: sign(
+        null,
+        managedHostKeyProofMessage(attestation),
+        key.pair.privateKey,
+      ).toString("base64url"),
+    };
+  };
+  expect(
+    server.enrollManagedHost(request(first, "alice", "first-nonce-000001")).ok,
+  ).toBe(true);
+  const old = await host(server, first);
+  now += 1001;
+  // A lookup may prune the expired record before the heartbeat runs.
+  expect(
+    server.enrollManagedHost(request(second, "bob", "second-nonce-00001")).ok,
+  ).toBe(true);
+  expect((await closed(old.ws)).code).toBe(1008);
+});

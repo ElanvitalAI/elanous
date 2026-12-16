@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { childPluginRuntimeBinding, createChildPluginRuntimeContract } from './child-plugin-runtime.js';
 import { decideGraphApproval, readGraphRun, runGraph } from '../graph-runner/runner.js';
-import { APP_BUILD_OWNER_APPROVAL_WINDOW_MS } from '../core-turn/seat-turn-cap.js';
+import { APP_BUILD_OWNER_APPROVAL_WINDOW_MS, SeatTurnCapAbort } from '../core-turn/seat-turn-cap.js';
 import type { ApprovalOutcome } from '../graph-runner/approval-outcome.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -280,7 +280,8 @@ test('ordinary app build HITL rejection resumes the exact run to failed without 
 });
 
 // An approval nobody answered (timeout, cancelled turn, no channel) is not an owner refusal.
-async function appBuildReviewPublish(outcome: ApprovalOutcome, mode: 'both' | 'decision-only' = 'both') {
+async function appBuildReviewPublish(outcome: ApprovalOutcome, mode: 'both' | 'decision-only' = 'both', capAfterReview: 'cap' | 'cancel' | false = false) {
+  const controller = new AbortController();
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'child-app-build-hold-')));
   let publishes = 0;
   const decisions: Array<{ prompt: string; timeoutMs?: number }> = [];
@@ -297,11 +298,16 @@ async function appBuildReviewPublish(outcome: ApprovalOutcome, mode: 'both' | 'd
     })) };
     const bridge = createChildPluginRuntimeContract({ verifiedOwner: { id: 'owner-a', appSlug: 'ticketing' },
       graphDeps: { root, capabilityProviders: registry },
+      resolveSignal: () => controller.signal,
       ...(mode === 'both' ? { requestConfirmation: async () => true } : {}),
       requestDecision: async (prompt, _signal, options) => {
         decisions.push({ prompt, ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) });
         // The owner-presentation prompt (first) is acknowledged; the review-publish prompt gets the outcome under test.
-        return prompt.includes('게시 승인을 진행합니까') ? outcome : { approved: true };
+        if (prompt.includes('게시 승인을 진행합니까')) {
+          if (capAfterReview) controller.abort(capAfterReview === 'cap' ? new SeatTurnCapAbort('wall') : new Error('cancelled'));
+          return outcome;
+        }
+        return { approved: true };
       } });
     const response = await bridge.dispatchPluginTool('app_build', { ask: 'Build a ticketing app',
       seedRequested: false, appSlug: 'ticketing', artifactMetadata: {
@@ -329,6 +335,21 @@ test('review-publish approval that times out or is cancelled holds the node: not
     expect(publishes).toBe(0);
     expect(decisions.at(-1)?.timeoutMs).toBe(APP_BUILD_OWNER_APPROVAL_WINDOW_MS);
   }
+});
+
+test('seat cap at approved review boundary holds the durable node for resume', async () => {
+  const { state, ledger, publishes } = await appBuildReviewPublish({ approved: true }, 'both', 'cap');
+  expect(state.status).toBe('awaiting-approval');
+  expect(state.approvalHold).toMatchObject({ nodeId: 'review-publish', reason: 'turn-cancelled' });
+  expect(ledger.status).toBe('awaiting-approval');
+  expect(ledger.pending.decision).toBeUndefined();
+  expect(state.path).not.toContain('publish-approval');
+  expect(publishes).toBe(0);
+});
+
+test('ordinary cancellation at approved review boundary remains refused', async () => {
+  await expect(appBuildReviewPublish({ approved: true }, 'both', 'cancel'))
+    .rejects.toThrow('APP_BUILD_OWNER_PRESENTATION_REFUSED');
 });
 
 test('review-publish with only a decision channel (no requestConfirmation) works and an unavailable channel holds', async () => {

@@ -22,3 +22,13 @@ start_failure:
 cloud_list:
   aws: { env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY] }
   gcp: { env: [] }
+# GCP-KEYLESS-AUTOMATION-AUTH (대표 12-17 «gcloud auth login 이 필요 없는 구조로»): the automation seams reach GCP by Workload Identity
+# Federation (HQ's AWS identity → a GCP SA · no key file · no human session) · read by src/fleet/gcp-keyless-auth.ts (the one door).
+#   wif.reader / wif.actor = the eln secret names holding the credential configs (census·roster SA / spot-launch SA) · absent on a host
+#   = the old human-session path · aws_env = the eln secret names injected as the WIF subject · keep_on_labels = labels whose VM the
+#   actor never stops or deletes (only the approved od-stop step removes the label first).
+gcp_auth:
+  wif: { reader: GCP_WIF_CRED_CONFIG, actor: GCP_WIF_CRED_CONFIG_ACTOR }
+  aws_env: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]
+  aws_region: us-east-1
+  keep_on_labels: [elanous-keep-on, keep-on]

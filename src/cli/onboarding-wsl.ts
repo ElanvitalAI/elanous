@@ -12,11 +12,12 @@
 //   virtualization  firmware virtualization on, or a hypervisor already running (Win32_Processor / Win32_ComputerSystem)
 //   restart      a restart is pending (Component Based Servicing\RebootPending · WindowsUpdate\Auto Update\RebootRequired)
 //   disk         free space on the system drive ≥ wsl.min_free_gb (our threshold — a distribution needs room)
+import { spawnWindowsPowerShell } from '../platform/win-powershell-child.cjs';
 import { parse as parseYaml } from 'yaml';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Run = (cmd: string, args: string[]) => { code: number; stdout: string } | null;
+export type Run = (cmd: string, args: string[], env?: Readonly<Record<string, string | undefined>>) => { code: number; stdout: string } | null;
 export type WslPrecheckId = 'build' | 'policy' | 'virtualization' | 'restart' | 'disk';
 export interface WslPrecheckItem {
   id: WslPrecheckId; label: string;
@@ -93,8 +94,8 @@ export function wslPrecheck(run: Run, env: Readonly<Record<string, string | unde
     ? { id: 'policy', label: 'Organisation policy allows WSL', ok: false, value: 'WSL is turned off by a policy on this PC (AllowWSL = 0)', how: `ask your IT team: «${policy.itRequest}»` }
     : { id: 'policy', label: 'Organisation policy allows WSL', ok: true, value: pol ? 'no policy blocks WSL' : 'no WSL policy found' });
 
-  const v = run('powershell', ['-NoProfile', '-Command',
-    "$p = Get-CimInstance Win32_Processor | Select-Object -First 1; $c = Get-CimInstance Win32_ComputerSystem; '{0}|{1}|{2}' -f $p.VirtualizationFirmwareEnabled, $c.HypervisorPresent, $c.Model"]);
+  const v = spawnWindowsPowerShell(run, ['-NoProfile', '-Command',
+    "$p = Get-CimInstance Win32_Processor | Select-Object -First 1; $c = Get-CimInstance Win32_ComputerSystem; '{0}|{1}|{2}' -f $p.VirtualizationFirmwareEnabled, $c.HypervisorPresent, $c.Model"], env);
   const [fw, hv, model] = v && v.code === 0 ? decode(v.stdout).trim().split('|') : [];
   const isVm = /virtual|vmware|kvm|qemu|hyper-v/i.test(model ?? '');
   // a running hypervisor reports firmware virtualization as False — the hypervisor itself is the proof
@@ -115,7 +116,7 @@ export function wslPrecheck(run: Run, env: Readonly<Record<string, string | unde
     ? { id: 'restart', label: 'No restart pending', ok: false, value: 'Windows is waiting for a restart', how: 'restart Windows, then check again' }
     : { id: 'restart', label: 'No restart pending', ok: cbs || wu ? true : null, value: cbs || wu ? 'no restart pending' : 'could not read' });
 
-  const d = run('powershell', ['-NoProfile', '-Command', '(Get-PSDrive -Name ($env:SystemDrive.TrimEnd(":"))).Free']);
+  const d = spawnWindowsPowerShell(run, ['-NoProfile', '-Command', '(Get-PSDrive -Name ($env:SystemDrive.TrimEnd(":"))).Free'], env);
   const free = d && d.code === 0 ? Number(decode(d.stdout).trim()) : NaN;
   const gb = Number.isFinite(free) ? free / 1024 ** 3 : null;
   items.push(gb === null

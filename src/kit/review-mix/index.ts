@@ -13,6 +13,7 @@
 import { join, resolve } from 'node:path';
 import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
 import { WEEKDAYS, type ClaudeHandsPolicy, type FuelSample, type Weekday } from '../claude-hands/index.js';
+import { accountPace, adaptiveReviewMix, parseAdaptive, reviewSupplyFrom, type AdaptiveConfig, type AdaptiveMix, type PaceFact, type ReviewerSupplyRow } from './supply.js';
 
 // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (0.4.13 P0 · 대표 11-30 «Terra 50 : Claude ACP 50 · 한쪽 한도면 다른 쪽 · 둘 다 막히면 grok»): when
 // Claude ACP and agy are both out for hours, grok is terra's regular pair — a weighted reviewer (PR-number slot · sticky), not only the
@@ -69,6 +70,9 @@ export interface ReviewMixPolicy {
   readonly nonReviewerReasonsAfterHeal?: readonly string[];
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER: the same PR head failing for a non-reviewer reason this many times → no more runs on it. */
   readonly prHeadRetryMax?: number;
+  /** REVIEW-SUPPLY-ADAPTIVE (대표 12-17): review.yaml `adaptive` — the split is recomputed from each subscription's headroom ÷ hours to
+   *  reset on every reading (kit/review-mix/supply adaptiveReviewMix); `mix` is then the allowed set ⊕ base multiplier · absent = fixed. */
+  readonly adaptive?: AdaptiveConfig;
 }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
@@ -182,6 +186,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     ...(nonReviewerReasonsAfterHeal ? { nonReviewerReasonsAfterHeal } : {}),
     ...(grokCapPercent !== undefined ? { grokCapPercent } : {}),
     ...(stickyReassign ? { stickyReassign } : {}),
+    ...(v.adaptive !== undefined ? { adaptive: parseAdaptive(v.adaptive, MIX_REVIEWERS, bad)! } : {}),
     channel: parseChannelPolicy(v.channel, bad),
   };
 }
@@ -266,17 +271,23 @@ export function loadReviewMixPolicy(path?: string): ReviewMixPolicy {
 // ── ② the slot ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+const SPREAD_STRIDE = 104_729; // not-policy: a prime above any slot total (≤ 100) — coprime with every total, so the stride is a permutation
 
 /** The PR's own reviewer by weight: weights reduced by gcd, PR number mod the reduced total, policy order terra → claude-acp → gemini-acp
  *  (a weight-0 reviewer has no slot).
  *  Consecutive PRs alternate exactly at 1:1; the head is never an input, so every re-review of a PR keeps its reviewer. */
-export function mixSlot(pr: number, mix: MixWeights): { reviewer: MixReviewer; slot: number; total: number } {
+export function mixSlot(pr: number, mix: MixWeights, spread = false): { reviewer: MixReviewer; slot: number; total: number } {
   if (!Number.isSafeInteger(pr) || pr <= 0) throw new Error(`review-mix: not a PR number: ${pr}`);
   const live = MIX_REVIEWERS.filter((r) => weightOf(mix, r) > 0);
   const g = live.reduce((acc, r) => gcd(acc, weightOf(mix, r)), 0);
   const weights = MIX_REVIEWERS.map((r) => (weightOf(mix, r) > 0 ? weightOf(mix, r) / g : 0));
   const total = weights.reduce((a, b) => a + b, 0);
-  const slot = pr % total;
+  // REVIEW-SUPPLY-ADAPTIVE: an adaptive split with every reviewer at 0 (no room anywhere) has no slot — the decision finds no weighted
+  // reviewer and the review waits (the judge rules decide · never a silent reviewer).
+  if (total === 0) return { reviewer: MIX_REVIEWERS[0]!, slot: 0, total: 0 };
+  // REVIEW-SUPPLY-ADAPTIVE: an adaptive split has up to 100 slots — consecutive PRs would sit in one reviewer's block for dozens of
+  // PRs; `spread` walks the slots by a prime stride (a permutation of 0..total-1 · still a pure function of the PR number).
+  const slot = spread ? (pr * SPREAD_STRIDE) % total : pr % total;
   let offset = 0;
   for (const [i, r] of MIX_REVIEWERS.entries()) {
     offset += weights[i]!;
@@ -319,16 +330,25 @@ export function nextWeekday(day: Weekday, now: number, tzOffsetMin = 540): numbe
 }
 
 /** Pick the Claude account for a review: reset-nearest first (the seven_day share that expires soonest), skipping a home without a
- *  login, a rejected window, overage (when never_overage) and seven_day used ≥ stop_at. No fresh sample = allowed, ordered by hint. */
-export function pickClaudeAccount(input: { accounts: readonly ClaudeAccountState[]; fuel: Pick<ClaudeHandsPolicy['fuel'], 'stopAt' | 'neverOverage'>; maxAgeMin: number; now: number }): ClaudePick {
+ *  login, a rejected window, overage (when never_overage), seven_day used ≥ stop_at and five_hour used ≥ five_hour_hold. A stale
+ *  sample = allowed (its live windows still bind) · NO sample at all = skipped (fail-closed).
+ *  REVIEW-CLAUDE-DEFAULT-1217 (대표 12-17 01:2x «리뷰 Claude ACP 복구» · default = the Claude OP seat's own login): the review path now
+ *  keeps the hands' five_hour hold too, and an account never measured (the probe saw no rate_limit_event) takes no review — the
+ *  OP seat's 5-hour window is never run to «rejected» by reviews, and an unknown window is never spent blind. */
+export function pickClaudeAccount(input: { accounts: readonly ClaudeAccountState[]; fuel: Pick<ClaudeHandsPolicy['fuel'], 'stopAt' | 'neverOverage'> & Partial<Pick<ClaudeHandsPolicy['fuel'], 'fiveHourHold'>>; maxAgeMin: number; now: number }): ClaudePick {
   const { now, fuel } = input;
   const rows = input.accounts.map((a, i) => {
     const fresh = a.sample && now - a.sample.at <= input.maxAgeMin * 60_000 ? a.sample : null;
     const seven = a.sample?.windows.seven_day;
     const sampleReset = seven && seven.resetsAt > now ? seven.resetsAt : null;
     const resetAt = sampleReset ?? (a.resetHint ? nextWeekday(a.resetHint, now) : null);
-    return { a, i, fresh, resetAt, resetFrom: (sampleReset ? 'sample' : a.resetHint ? 'hint' : 'none') as 'sample' | 'hint' | 'none' };
-  }).sort((x, y) => (x.resetAt ?? Infinity) - (y.resetAt ?? Infinity) || x.i - y.i);
+    // REVIEW-SUPPLY-ADAPTIVE: one rule for every multi-account subscription — the account with the most headroom per hour to its reset
+    // goes first (kit/review-mix/supply accountPace · a window resetting sooner with room left = higher pace); no sample = pace 0.
+    const pace = seven && seven.resetsAt > now
+      ? accountPace({ account: a.account, used: seven.used, cap: input.fuel.stopAt, resetsAt: seven.resetsAt, blocked: null }, now, { minHours: 1, unknownResetHours: 168 }).pace // 출처: #47055 · 출처: review.yaml adaptive min_hours · unknown_reset_hours defaults
+      : 0;
+    return { a, i, fresh, resetAt, pace, resetFrom: (sampleReset ? 'sample' : a.resetHint ? 'hint' : 'none') as 'sample' | 'hint' | 'none' };
+  }).sort((x, y) => y.pace - x.pace || (x.resetAt ?? Infinity) - (y.resetAt ?? Infinity) || x.i - y.i);
   const looked: { account: string; resetAt: number | null; resetFrom: 'sample' | 'hint' | 'none'; verdict: string }[] = [];
   let chosen: (typeof rows)[number] | null = null;
   for (const r of rows) {
@@ -339,6 +359,8 @@ export function pickClaudeAccount(input: { accounts: readonly ClaudeAccountState
     else if (s && fuel.neverOverage && s.overage && (live(s.windows.seven_day) || live(s.windows.five_hour))) verdict = 'overage — skipped';
     else if (s && [s.windows.seven_day, s.windows.five_hour].some((w) => live(w) && w!.status === 'rejected')) verdict = 'window rejected — skipped';
     else if (s && live(s.windows.seven_day) && s.windows.seven_day!.used >= fuel.stopAt) verdict = `seven_day ${Math.round(s.windows.seven_day!.used * 100)}% ≥ ${Math.round(fuel.stopAt * 100)}% — skipped`;
+    else if (s && fuel.fiveHourHold !== undefined && live(s.windows.five_hour) && s.windows.five_hour!.used >= fuel.fiveHourHold) verdict = `five_hour ${Math.round(s.windows.five_hour!.used * 100)}% ≥ ${Math.round(fuel.fiveHourHold * 100)}% — skipped`;
+    else if (!s) verdict = 'no sample — skipped (fail-closed)';
     else if (!r.fresh) verdict = 'ok (no fresh sample)';
     if (!chosen && verdict.startsWith('ok')) { chosen = r; verdict = `${verdict} — chosen`; }
     else if (verdict.startsWith('ok')) verdict = `${verdict} — later reset`;
@@ -422,6 +444,8 @@ export interface ReviewDecision {
   readonly total: number;
   readonly fingerprint: string;
   readonly line: string;
+  /** REVIEW-SUPPLY-ADAPTIVE: the split's decision basis (per reviewer headroom · pace · percent · account · why) — absent = fixed mix. */
+  readonly supply?: readonly ReviewerSupplyRow[];
   /** JUD-KINGDOM-LOOP-TAKEOVER: the author families the decision honoured (absent = independence not asked). */
   readonly authorFamilies?: readonly string[];
 }
@@ -435,22 +459,46 @@ export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: Mix
 
 const LEVEL_RANK: Readonly<Record<CodexLevel, number>> = { L0: 0, L1: 1, L2: 2, L3: 3 };
 
-export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; signals: ReviewSignals | null; defaultHome?: string;
-  /** JUD-KINGDOM-LOOP-TAKEOVER: the author's model families (authorFamilies) — a reviewer of the same family is out (independence) ·
-   *  undefined = not asked (callers that review their own PR on purpose) · [] = asked, unknown author (the mix as is). */
-  authorFamilies?: readonly string[]; stickyReview?: StickyReview }): ReviewDecision {
-  const { pr, policy, signals } = input;
-  const { reviewer: slotReviewer, slot, total } = mixSlot(pr, policy.mix);
-  const pin = input.stickyReview?.reviewer;
-  const primary = pin ?? slotReviewer;
-  // Placement passes null and resolves supply per execution host through the brain door.
-  // Why each reviewer cannot run now (its own signal) — independent of its weight.
+/** Why each reviewer cannot run now by its own signal (codex level · Claude pool · agy · grok cap · failure streak) — the ONE reading
+ *  shared by the decision and the adaptive supply (a blocked reviewer takes 0 of the split). */
+export function signalBlocks(policy: Pick<ReviewMixPolicy, 'terraBlockedAt'>, signals: ReviewSignals | null): Partial<Record<Reviewer, string>> {
   const why: Partial<Record<Reviewer, string>> = {};
   if (signals?.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[policy.terraBlockedAt]) why.terra = `codex ${signals.codexLevel} ≥ ${policy.terraBlockedAt}`;
   if (signals && !signals.claude.account) why['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
   if (signals?.geminiBlocked) why['gemini-acp'] = signals.geminiBlocked;
   if (signals && !signals.grokUsable) why.grok = 'grok usage at/over cap or unmeasured';
   for (const r of REVIEWERS) if (!why[r] && signals?.failing?.[r]) why[r] = signals.failing[r];
+  return why;
+}
+
+/** REVIEW-SUPPLY-ADAPTIVE — THE one place a review policy gets its live split (the live decision · the Guardian allocation snapshot ·
+ *  placement all call this): `adaptive` present → mix = adaptiveReviewMix over the supply (headroom ÷ hours to reset per account,
+ *  a blocked reviewer 0) · absent → the policy as is. The Claude pool facts come from the same signals' `looked` verdicts. */
+export function adaptiveReviewPolicy(input: { readonly policy: ReviewMixPolicy; readonly signals: ReviewSignals; readonly claudeAccounts: readonly ClaudeAccountState[];
+  readonly stopAt: number; readonly paceRows: readonly PaceFact[] | null; readonly now: number }): { policy: ReviewMixPolicy; supply: AdaptiveMix | null } {
+  const { policy, signals, now } = input;
+  if (!policy.adaptive) return { policy, supply: null };
+  const reviewers = MIX_REVIEWERS.filter((r) => weightOf(policy.mix, r) > 0);
+  const verdict = new Map(signals.claude.looked.map((l) => [l.account, l.verdict]));
+  const pool = input.claudeAccounts.map((a) => ({ account: a.account, verdict: verdict.get(a.account) ?? (a.loggedIn ? 'no verdict' : 'not logged in — skipped'),
+    sevenDay: a.sample?.windows.seven_day ? { used: a.sample.windows.seven_day.used, resetsAt: a.sample.windows.seven_day.resetsAt } : null }));
+  const blocked = signalBlocks(policy, signals);
+  const supply = adaptiveReviewMix({ base: policy.mix, policy: policy.adaptive, now,
+    supply: reviewSupplyFrom({ config: policy.adaptive, reviewers, paceRows: input.paceRows, claude: { pool, stopAt: input.stopAt }, blocked, now }) });
+  return { policy: { ...policy, mix: supply.mix }, supply };
+}
+
+export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; signals: ReviewSignals | null; defaultHome?: string;
+  /** JUD-KINGDOM-LOOP-TAKEOVER: the author's model families (authorFamilies) — a reviewer of the same family is out (independence) ·
+   *  undefined = not asked (callers that review their own PR on purpose) · [] = asked, unknown author (the mix as is). */
+  authorFamilies?: readonly string[]; stickyReview?: StickyReview }): ReviewDecision {
+  const { pr, policy, signals } = input;
+  const { reviewer: slotReviewer, slot, total } = mixSlot(pr, policy.mix, !!policy.adaptive);
+  const pin = input.stickyReview?.reviewer;
+  const primary = pin ?? slotReviewer;
+  // Placement passes null and resolves supply per execution host through the brain door.
+  // Why each reviewer cannot run now (its own signal) — independent of its weight.
+  const why: Partial<Record<Reviewer, string>> = signalBlocks(policy, signals);
   // Independence (review-mix.yaml `independence`): the author's own model family never judges its PR — counts as blocked.
   const ind = policy.independence;
   if (ind && input.authorFamilies?.length) for (const r of REVIEWERS) {

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-PKG-IMPORT-CLOSURE-GATE-PROOF
+    module: src/ux-sim/sim-world/land/goal-pkg-import-closure-gate-proof.ts

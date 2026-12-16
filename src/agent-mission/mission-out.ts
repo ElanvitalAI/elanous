@@ -1,5 +1,7 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
+import { findElanousRepoRoot } from '../code-edit/system-file-guard.js';
+import { inferHqRoot } from '../instance/work-root.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -278,30 +280,29 @@ function publishedShipmentReceipt(record: MissionOutRecord): string | undefined 
   }
 }
 
+function timeoutNotices(events: MissionReplyEvent[]): string[] {
+  return events.filter(e => e.kind === 'ask-timeout').map(e => `질문 미응답 · 기본값 ${e.text.replace(/[\r\n]+/g, ' ')} 로 진행`);
+}
+
+function resolvedAskEvent(event: MissionReplyEvent): { text: string; usedDefault: boolean; kind?: 'correct'; scope?: string; stop?: boolean; priority?: string; lineId?: string } {
+  if (event.kind === 'ask-timeout') return { text: event.text, usedDefault: true };
+  if (event.kind !== 'correct') return { text: event.text, usedDefault: false };
+  return { text: event.text, usedDefault: false, kind: 'correct',
+    ...(event.scope ? { scope: event.scope } : {}), ...(event.stop !== undefined ? { stop: event.stop } : {}),
+    ...(event.priority ? { priority: event.priority } : {}), ...(event.lineId ? { lineId: event.lineId } : {}) };
+}
+
 export async function waitForMissionAnswer(store: ReturnType<typeof createMissionOutStore>, missionId: string, ask: Pick<MissionReplyEvent, 'sequence' | 'deadline'>, defaults: string, deps: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ text: string; usedDefault: boolean; kind?: 'answer' | 'correct'; scope?: string; stop?: boolean; priority?: string; lineId?: string }> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolveDelay) => setTimeout(resolveDelay, ms)));
   const parsedDeadline = ask.deadline ? Date.parse(ask.deadline) : Number.NaN;
-  const deadline = Number.isFinite(parsedDeadline) ? parsedDeadline : now() + 2 * 60_000;
+  const deadline = Number.isFinite(parsedDeadline) ? parsedDeadline : now() + 10 * 60_000;
   while (now() < deadline) {
-    const match = store.replies(missionId).find((event) => (event.kind === 'answer' || event.kind === 'correct') && event.replyTo === ask.sequence);
-    if (match) {
-      if (match.kind === 'correct') {
-        return {
-          text: match.text,
-          usedDefault: false,
-          kind: 'correct',
-          ...(match.scope ? { scope: match.scope } : {}),
-          ...(match.stop !== undefined ? { stop: match.stop } : {}),
-          ...(match.priority ? { priority: match.priority } : {}),
-          ...(match.lineId ? { lineId: match.lineId } : {}),
-        };
-      }
-      return { text: match.text, usedDefault: false };
-    }
+    const match = store.replies(missionId).find((event) => (event.kind === 'answer' || event.kind === 'correct' || event.kind === 'ask-timeout') && event.replyTo === ask.sequence);
+    if (match) return resolvedAskEvent(match);
     await sleep(Math.min(250, Math.max(1, deadline - now())));
   }
-  return { text: defaults, usedDefault: true };
+  return store.resolveAskTimeout(missionId, ask.sequence, defaults);
 }
 
 export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = {}) {
@@ -348,6 +349,22 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
     },
     read,
     replies,
+    async resolveAskTimeout(missionId: string, sequence: number, defaults: string): Promise<ReturnType<typeof resolvedAskEvent>> {
+      return withLock(missionId, (lock) => {
+        const events = replies(missionId);
+        const prior = events.find(e => e.kind === 'ask-timeout' && e.replyTo === sequence);
+        if (prior) return { text: prior.text, usedDefault: true };
+        const answer = events.find(e => (e.kind === 'answer' || e.kind === 'correct') && e.replyTo === sequence);
+        if (answer) return resolvedAskEvent(answer);
+        const current = read(missionId);
+        if (!current || current.status !== 'running' || current.doneReceived) throw new MissionReplyStateError(409, '미션이 종료되어 기본값을 기록할 수 없습니다');
+        const event: MissionReplyEvent = { type: 'mission.reply', missionId, sequence: events.length + 1, text: defaults, done: false, createdAt: now().toISOString(), kind: 'ask-timeout', replyTo: sequence };
+        if (!lock.stillHeld()) throw new Error('미션 잠금을 잃어 기본값을 기록하지 않았습니다');
+        appendFileSync(replyPath(root, missionId), `${JSON.stringify(event)}\n`, { mode: 0o600 });
+        try { deps.emit?.(event); } catch { /* durable record is authoritative */ }
+        return { text: defaults, usedDefault: true };
+      });
+    },
     lockStale(missionId: string): boolean {
       try { return Date.now() - statSync(`${replyPath(root, missionId)}.lock`).mtimeMs > MISSION_LOCK_STALE_MS; }
       catch { return false; }
@@ -368,11 +385,11 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
           throw new MissionReplyStateError(409, '미션당 ask 는 최대 3회입니다; 남은 정보로 진행하거나 다시 작성하세요');
         }
         const askDeadline = messageFields.kind === 'ask'
-          ? (messageFields.deadline ?? new Date(now().getTime() + 2 * 60_000).toISOString())
+          ? (messageFields.deadline ?? new Date(now().getTime() + 10 * 60_000).toISOString())
           : undefined;
         const event: MissionReplyEvent = {
           type: 'mission.reply', missionId, sequence: replies(missionId).length + 1,
-          text, done, createdAt: now().toISOString(), ...messageFields,
+          text: done ? [...timeoutNotices(replies(missionId)), text].join('\n') : text, done, createdAt: now().toISOString(), ...messageFields,
           ...(askDeadline ? { deadline: askDeadline } : {}),
           ...(replies(missionId).length === 0 && messageFields.who && messageFields.what ? {
             graphEvents: [{ seq: 1, ts: now().toISOString(), type: 'node-added', node: `hand-${missionId}`, kind: 'hand', decider: 'mission-line', reason: 'hand mission line opened', who: messageFields.who, what: messageFields.what, missionId }],
@@ -387,7 +404,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
           current.doneReceived = true;
           // The agent's claimed final answer is not public until the worker
           // exits successfully and validates the required output file.
-          current.pendingFinalReply = text;
+          current.pendingFinalReply = event.text;
           current.updatedAt = event.createdAt;
           if (!lock.stillHeld()) throw new Error('미션 상태 잠금을 잃어 reply 상태 저장을 중단했습니다');
           atomicJson(safeRecordPath(root, missionId), current);
@@ -414,7 +431,12 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         if (record.status !== 'running') return record;
         const hasOutput = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
         if (!hasOutput && !publishedShipmentReceipt(record)) throw new Error('결과 파일이 없어 미션을 실패 처리했습니다');
-        const finalText = record.pendingFinalReply ?? readFileSync(record.outputPath, 'utf8');
+        const rawFinal = record.pendingFinalReply ?? readFileSync(record.outputPath, 'utf8');
+        const notices = timeoutNotices(replies(missionId));
+        const prefix = notices.join('\n');
+        const finalText = notices.length && !rawFinal.startsWith(`${prefix}\n`) ? `${prefix}\n${rawFinal}` : rawFinal;
+        if (hasOutput && notices.length) writeFileSync(record.outputPath, finalText);
+
         if (!lock.stillHeld()) throw new Error('미션 상태 잠금을 잃어 결과 공개를 중단했습니다');
         if (hasOutput) renameSync(record.outputPath, record.targetOutputPath);
         if (!lock.stillHeld()) {
@@ -422,6 +444,19 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
             try { renameSync(record.targetOutputPath, record.outputPath); } catch { /* keep the failed transition fail-closed */ }
           }
           throw new Error('미션 상태 잠금을 잃어 완료 기록을 중단했습니다');
+        }
+        // Persist the same final answer that status and subscribers see, under the reply lock.
+        if (notices.length) {
+          const path = replyPath(root, missionId);
+          const lines = readFileSync(path, 'utf8').split('\n');
+          const updated = lines.map(line => {
+            try { const event = JSON.parse(line); return event.done ? JSON.stringify({ ...event, text: finalText }) : line; }
+            catch { return line; }
+          }).join('\n');
+          const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+          writeFileSync(temp, updated, { encoding: 'utf8', mode: 0o600 });
+          if (!lock.stillHeld()) { unlinkSync(temp); throw new Error('미션 잠금을 잃어 최종 답변을 기록하지 않았습니다'); }
+          renameSync(temp, path);
         }
         record.status = 'completed';
         delete record.shipping;
@@ -432,7 +467,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         atomicJson(safeRecordPath(root, missionId), record);
         const finalEvent = replies(missionId).find((event) => event.done);
         if (finalEvent) {
-          try { deps.emit?.(finalEvent); } catch { /* persisted final reply remains authoritative */ }
+          try { deps.emit?.({ ...finalEvent, text: finalText }); } catch { /* persisted final reply remains authoritative */ }
         }
         return read(missionId)!;
       });
@@ -936,7 +971,7 @@ const missionUsage = {
   agentInstructionBlock: [
     'You can send durable progress and final answers to Elanous with `eln mission reply`.',
     'Use `eln --config-dir <storeRoot> mission reply --mission <missionId> "<message>"` for progress/questions.',
-    'Ask for a decision with `--kind ask --defaults <fallback>`; include question and options in the text. An unanswered ask defaults after two minutes. Ask at most three times, then continue with available information or rewrite the task.',
+    'Ask for a decision with `--kind ask --defaults <fallback>`; include question and options in the text. An unanswered ask defaults after ten minutes. Ask at most three times, then continue with available information or rewrite the task.',
     'Example: `eln --config-dir <storeRoot> mission reply --mission <missionId> --kind ask --defaults main "Which base should I use? Options: main or release/2.4."` blocks until HandReply or the deadline.',
     'For a correction, include --scope, --stop, and --priority; corrections require a bound child run and PTY.',
     'Finish with `eln --config-dir <storeRoot> mission reply --mission <missionId> --done "<final answer>"`.',
@@ -1028,11 +1063,19 @@ export function registerMissionOutCommand(program: Command, deps: {
       try { if (opts.promptFile) prompt = readFileSync(resolve(opts.promptFile), 'utf8'); }
       catch (e) { error(`프롬프트 파일 읽기 실패: ${String(e)}\n`); process.exitCode = 1; return; }
       if (!prompt.trim()) { error('프롬프트가 비었습니다\n'); process.exitCode = 2; return; }
-      const { contractFromDocument } = await import('../kit/goal-contract/index.js');
-      const { principlesDoor } = await import('../kit/principles-lint/live.js');
-      try {
-        principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(prompt), goalText: prompt, repoRoot: process.cwd() }, { warn: line => error(line + '\n') });
-      } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; return; }
+      // User projects can share both the package name and AGENTS.md. Require actual mission source.
+      const candidate = findElanousRepoRoot(process.cwd());
+      const repoRoot = candidate && existsSync(join(candidate, 'AGENTS.md'))
+        && existsSync(join(candidate, 'src/agent-mission/mission-out.ts')) ? candidate : undefined;
+      const hqRoot = process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot();
+      // Outside a checkout, leave proof lookup to the lint kit's own repository root.
+      if (repoRoot || statSync(join(hqRoot, 'seat-state'), { throwIfNoEntry: false })?.isDirectory()) {
+        const { contractFromDocument } = await import('../kit/goal-contract/index.js');
+        const { principlesDoor } = await import('../kit/principles-lint/live.js');
+        try {
+          principlesDoor('launch', { subject: 'goal', id: 'mission run', evidenceTags: [], contract: contractFromDocument(prompt), goalText: prompt, repoRoot }, { warn: line => error(line + '\n') });
+        } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; return; }
+      }
       const targetOutputPath = resolve(opts.out);
       if (opts.outputFormat && !['text', 'json'].includes(opts.outputFormat)) { error('--output-format 은 text 또는 json 이어야 합니다\n'); process.exitCode = 2; return; }
       if (opts.dryRun) { out(opts, { agent: opts.agent, promptChars: prompt.length, outputConfigured: true, cwd: process.cwd(), resolved: true }); return; }
@@ -1143,7 +1186,7 @@ export function registerMissionOutCommand(program: Command, deps: {
         ...(record.result !== undefined ? { result: record.result } : {}),
         ...(record.error !== undefined ? { error: record.error } : {}),
       };
-      const visibleReplies = store.replies(missionId).filter((event) => !event.done || record.status === 'completed');
+      const visibleReplies = store.replies(missionId).filter((event) => !event.done || record.status === 'completed').map(event => event.done && record.result !== undefined ? { ...event, text: record.result } : event);
       out(opts, { ...publicRecord, replies: visibleReplies });
     });
 
@@ -1239,7 +1282,7 @@ export function registerMissionOutCommand(program: Command, deps: {
           if (opts.kind === 'ask') {
             const answerStore = await replyStoreAt(missionId);
             const answer = await waitForMissionAnswer(answerStore, missionId, event, opts.defaults!);
-            out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done, answer: answer.text, usedDefault: answer.usedDefault });
+            out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done, answer: answer.text, usedDefault: answer.usedDefault, ...(answer.kind === 'correct' ? { kind: answer.kind, scope: answer.scope, stop: answer.stop, priority: answer.priority, lineId: answer.lineId } : {}) });
           } else out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done });
           return;
         }
@@ -1255,7 +1298,7 @@ export function registerMissionOutCommand(program: Command, deps: {
         await syncAcceptedLinearReply(replyStore, missionId, event);
         if (opts.kind === 'ask') {
           const answer = await waitForMissionAnswer(replyStore, missionId, event, opts.defaults!);
-          out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done, answer: answer.text, usedDefault: answer.usedDefault });
+          out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done, answer: answer.text, usedDefault: answer.usedDefault, ...(answer.kind === 'correct' ? { kind: answer.kind, scope: answer.scope, stop: answer.stop, priority: answer.priority, lineId: answer.lineId } : {}) });
         } else out(opts, { missionId, accepted: true, sequence: event.sequence, done: event.done });
       } catch (e) { error(`${String(e)}\n`); process.exitCode = 1; }
     });

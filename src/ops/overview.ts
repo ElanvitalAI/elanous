@@ -346,3 +346,19 @@ export function renderOverview(s: OverviewSnapshot, v: VerdictResult, meta: { el
   lines.push(`우주 ${s.instanceRoot} · ${kst(s.generatedAt)} KST · ${meta.elapsedMs}ms`);
   return lines.join('\n');
 }
+
+/** Fold independently measured scheduler provenance without confusing missing evidence with a clean host. */
+export function observeCronCode(
+  hosts: readonly { host: string; entries: readonly { line: string; tree: string; provenance: 'landed' | 'release' | 'unlanded' | 'unknown' }[] | null }[],
+  owner: string,
+): { rows: Array<{ owner: string; host: string; line: string; tree: string }>; unmeasured: string[] } {
+  const rows: Array<{ owner: string; host: string; line: string; tree: string }> = [];
+  const unmeasured: string[] = [];
+  for (const host of hosts) {
+    if (host.entries === null || host.entries.some((entry) => entry.provenance === 'unknown')) unmeasured.push(host.host);
+    for (const entry of host.entries ?? []) {
+      if (entry.provenance === 'unlanded') rows.push({ owner, host: host.host, line: entry.line, tree: entry.tree });
+    }
+  }
+  return { rows, unmeasured };
+}

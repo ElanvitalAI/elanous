@@ -97,7 +97,7 @@ describe('GRANT-PROVIDER-MESHY — text → 3D through the relay, the key stays 
 
     const refused = world(fakeMeshy({ create: 'refuse' }));
     const r1 = await refused.run(await refused.join('a'));
-    expect(r1).toMatchObject({ ok: false, code: 'run-failed', left: '$0.80' });
+    expect(r1).toMatchObject({ ok: false, code: 'provider-credit-out', left: '$0.80' });
     expect(refused.store.committed(refused.grant.id)).toBe(0);
 
     const lost = world(fakeMeshy({ create: 'lost' }));
@@ -108,6 +108,19 @@ describe('GRANT-PROVIDER-MESHY — text → 3D through the relay, the key stays 
     const failed = world(fakeMeshy({ finish: 'FAILED' }));
     await failed.run(await failed.join('a'));
     for (const x of [refused, lost, echo, failed]) expect(x.leaked()).toBe(false);
+  });
+
+  test('a Meshy create 400 for invalid input stays run-failed and costs nothing', async () => {
+    const meshy = fakeMeshy();
+    meshy.fetch = async (_url, init) => {
+      if (init.method === 'POST') meshy.calls.creates++;
+      return Response.json({ message: 'Invalid prompt' }, { status: 400 });
+    };
+    const w = world(meshy);
+    const result = await w.run(await w.join('a'));
+    expect(meshy.calls.creates).toBe(1);
+    expect(result).toMatchObject({ ok: false, code: 'run-failed', left: '$0.80' });
+    expect(w.store.committed(w.grant.id)).toBe(0);
   });
 
   test('a task that does not finish before the deadline ends the run (charged — Meshy already took the task) · keeps request_id for recovery', async () => {

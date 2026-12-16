@@ -1,3 +1,4 @@
+import { windowsDoctorPolicy, windowsDoctorText } from './doctor-onboarding.js';
 import { remediesFor, type DistroFamily } from './doctor-distro.js';
 import type { UsableLlm } from '../llm/usable-llm.js';
 import { providerSecretNames } from '../nexus/install/launchd.js';
@@ -30,9 +31,11 @@ import {
  *   An omitted platform does not assume darwin.
  */
 
-export type ReadinessStatus = 'ok' | 'fixable' | 'manual' | 'unknown';
+export type ReadinessStatus = 'info' | 'ok' | 'fixable' | 'manual' | 'unknown';
 
 export interface ReadinessItem {
+  tier?: 'required' | 'optional';
+  guide?: string;
   id: string;
   status: ReadinessStatus;
   evidence: string;
@@ -63,6 +66,7 @@ export interface ReadinessDeps {
   ghAuthStatus?: number | null;
   /** Harness commands on PATH. null/undefined means not measured. */
   rgOnPath?: boolean | null;
+  rgInstalledOffPath?: boolean;
   codexOnPath?: boolean | null;
   /** Codex CLI uses a node shebang; null/undefined means not measured. */
   nodeOnPath?: boolean | null;
@@ -277,16 +281,19 @@ function ghAuth(deps: ReadinessDeps): ReadinessItem {
   return item('gh-auth', 'manual', `gh auth status exited ${deps.ghAuthStatus}`, GH_AUTH_REMEDY);
 }
 
-function harnessTools(deps: ReadinessDeps): ReadinessItem {
+function harnessTools(deps: ReadinessDeps, separateRg: boolean): ReadinessItem | undefined {
   const { rgOnPath, codexOnPath, nodeOnPath } = deps;
-  const missing = [rgOnPath === false ? 'rg' : '', codexOnPath === false ? 'codex' : ''].filter(Boolean);
+  const needsRg = !separateRg && rgOnPath === false;
+  const missing = [needsRg ? 'rg' : '', codexOnPath === false ? 'codex' : ''].filter(Boolean);
   // 정적 codex 바이너리(node 불필요)가 이미 있으면 node 부재는 결손이 아니다.
-  const nodeMissing = nodeOnPath === false && !(codexOnPath === true && deps.codexNeedsNode === false);
+  // Windows 네이티브에서는 MCP(npx)와 실습 코드가 Node 를 기대하므로 node 부재도 처방 대상이다.
+  const nodeMissing = nodeOnPath === false && (deps.platform === 'win32' || !(codexOnPath === true && deps.codexNeedsNode === false));
   // 🩸 2026-09-25 L2: codex 바이너리만 있고 짝이 없으면 `--version` 은 되고 실제 작업은 「shell tool failed to start」.
   if (codexOnPath === true && deps.codexCodeModeHost === false) {
     return item('harness-tools', 'manual', 'codex binary has no codex-code-mode-host next to it — its shell tool cannot start', deps.platform === 'linux' ? 'elanous doctor --fix --yes' : undefined);
   }
   if (!missing.length && !nodeMissing) {
+    if (separateRg && codexOnPath != null && nodeOnPath != null) return undefined;
     return rgOnPath == null || codexOnPath == null || nodeOnPath == null
       ? item('harness-tools', 'unknown', 'rg, codex or node on PATH was not measured')
       : item(
@@ -297,16 +304,27 @@ function harnessTools(deps: ReadinessDeps): ReadinessItem {
           : 'rg, codex and node are on PATH',
       );
   }
+  if (deps.platform === 'win32' && nodeMissing && !missing.length) {
+    const unmeasured = rgOnPath == null || codexOnPath == null ? ' (other harness tool not measured)' : '';
+    return item(
+      'harness-tools',
+      'fixable',
+      `node missing on Windows native (needed by Codex, npx MCP tools and exercises)${unmeasured}`,
+      'elanous doctor --fix --yes',
+    );
+  }
   const remedies = remediesFor(deps.distro ?? 'unknown');
+  const winNodeRemedy = deps.platform === 'win32' && nodeMissing ? 'elanous doctor --fix --yes' : undefined;
+  const nodeRemedy = winNodeRemedy ?? remedies?.node;
   const commands = [
-    rgOnPath === false ? remedies?.rg : undefined,
-    nodeMissing ? remedies?.node : undefined,
+    needsRg ? remedies?.rg : undefined,
+    nodeMissing ? nodeRemedy : undefined,
     // Debian/Ubuntu install the latest Node LTS from the NodeSource apt repository (setup_lts.x) (12-02 Windows onboarding), so npm follows in the same chain.
-    codexOnPath === false && nodeOnPath != null && (!nodeMissing || remedies?.node) ? remedies?.codex : undefined,
+    codexOnPath === false && nodeOnPath != null && (!nodeMissing || nodeRemedy) ? remedies?.codex : undefined,
   ].filter((command): command is string => command !== undefined);
   const nodeEvidence = nodeMissing ? ' (node missing)' : codexOnPath === false && nodeOnPath == null ? ' (node not measured)' : '';
   // 계열에 설치 줄이 없는 도구는 «추측하지 않고» 이름을 댄다(예: Amazon Linux 2 의 rg·node).
-  const noLine = [rgOnPath === false && !remedies?.rg ? 'rg' : '', nodeMissing && !remedies?.node ? 'node' : ''].filter(Boolean);
+  const noLine = [needsRg && !remedies?.rg ? 'rg' : '', nodeMissing && !nodeRemedy ? 'node' : ''].filter(Boolean);
   const manualNote = noLine.length ? ` — no install line for this distro: install ${noLine.join(', ')} manually` : '';
   const unmeasured = rgOnPath == null || codexOnPath == null ? ' (other harness tool not measured)' : '';
   return item('harness-tools', 'manual', `${missing.length ? `${missing.join(' and ')} missing from harness tools` : 'codex requires node'}${nodeEvidence}${unmeasured}${manualNote}`, commands.join(' && ') || undefined);
@@ -433,6 +451,11 @@ function buildToolchain(deps: ReadinessDeps): ReadinessItem {
 function nodePty(deps: ReadinessDeps): ReadinessItem {
   if (deps.nodePty === undefined || deps.nodePty === null) return item('node-pty', 'unknown', 'node-pty was not measured');
   if (deps.nodePty === 'found') return item('node-pty', 'ok', 'node-pty loads');
+  if (deps.platform === 'win32') {
+    const text = windowsDoctorText();
+    return item('node-pty', 'fixable', `node-pty ${deps.nodePty} — ${text.pty_restore}`,
+      deps.installPrefix ? windowsDoctorPolicy().pty_fix : text.pty_reinstall);
+  }
   const toolchain = buildToolchain(deps);
   if (toolchain.status === 'ok') return item('node-pty', 'fixable', `node-pty is ${deps.nodePty} and the build toolchain is present — rebuild it`, 'elanous doctor --fix --yes');
   return item('node-pty', 'manual', `node-pty is ${deps.nodePty} — install the build toolchain first (see build-toolchain), then run elanous doctor --fix --yes (re-running the installer on the same version does not rebuild it)`, remediesFor(deps.distro ?? 'unknown')?.buildToolchain);
@@ -701,17 +724,24 @@ function claudeDesktopItem(input: ClaudeDesktopProbeDeps | ClaudeDesktopProbeRes
 }
 
 export function checkReadiness(deps: ReadinessDeps = {}): ReadinessReport {
+  // Windows installs rg independently. Never demote the combined node/codex check.
+  const windows = deps.platform === 'win32' ? windowsDoctorPolicy() : undefined;
+  const missingRg = windows !== undefined && deps.rgOnPath === false;
+  const harness = harnessTools(deps, missingRg);
   const items: ReadinessItem[] = [
     providerDecision(deps),
     ghAuth(deps),
-    harnessTools(deps),
+    ...(harness ? [harness] : []),
+    ...(missingRg ? [deps.rgInstalledOffPath
+      ? item('rg', 'info', windowsDoctorText().rg_installed)
+      : item('rg', 'fixable', windowsDoctorText().missing, windows.rg_install.join(' '))] : []),
     checkInstallPath(deps),
     serviceVersion(deps),
     bunVersionItem(deps),
     bunTmpdir(deps),
     serviceFile(deps),
     serviceSecrets(deps),
-    buildToolchain(deps),
+    ...(deps.platform === 'win32' ? [] : [buildToolchain(deps)]),
     nodePty(deps),
     pythonEnv(deps),
     substrateItem(deps),
@@ -721,6 +751,13 @@ export function checkReadiness(deps: ReadinessDeps = {}): ReadinessReport {
   ];
   if (deps.claudeDesktop !== undefined) {
     items.push(claudeDesktopItem(deps.claudeDesktop));
+  }
+  if (windows) {
+    for (const row of items) {
+      const rule = windows.rows[row.id];
+      row.tier = rule?.tier ?? 'required';
+      if (rule?.guide) row.guide = rule.guide;
+    }
   }
   return { items };
 }

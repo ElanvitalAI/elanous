@@ -1,0 +1,11 @@
+# BOARD-PULL (BRD-SUPPLY-PULL-ACTS · 0.4.18 P1) — who may pull a ready cell from a later board onto the working board.
+# S: 12-16 00:00Z~ BRD's policy pull (graphs/loop-agents/brd/agent.yaml rights_turn.pull · cell-move) hit the seat door
+#    (src/release-loop/placement.ts seatMove) on every turn — «남의 칸 당기기 거부 — COO 에 요청»: a seat may only carry ITS OWN cell
+#    one board FORWARD, and a ready cell has no owner. Three refused turns parked BRD 24h (runtime PARK_AFTER_FAILS) — «행동 0/0» 15h.
+# Rule (R&R = graphs/policies/liaison-map.yaml BRD «다음 판 당겨오기»): a seat named here may move an UNOWNED yellow cell of these
+#    priorities from a later open board onto the working board (the first open board after the released one). Everything else keeps the
+#    seat door (own cell · next board only). The door is still the one ledger move (history row · reason).
+version: 1
+owner: BRD
+seats: [BRD]
+priorities: [P0, P1]

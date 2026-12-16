@@ -174,7 +174,8 @@ export function wslBrowserCommand(env: NodeJS.ProcessEnv = process.env): string 
   const dir = mkdtempSync(join(tmpdir(), 'eln-wsl-browser-'));
   const script = join(dir, 'open-in-windows');
   // PowerShell single-quoted string: a ' in the URL is doubled. `&` and `%` in OAuth URLs stay literal (cmd.exe would expand them).
-  writeFileSync(script, `#!/bin/sh\nu=$(printf '%s' "$1" | sed "s/'/''/g")\nexec powershell.exe -NoProfile -NonInteractive -Command "Start-Process '$u'"\n`);
+  // WSL interop runs from a Linux shell outside the native Windows child adapter. Clear PSModulePath in that shell.
+  writeFileSync(script, `#!/bin/sh\nu=$(printf '%s' "$1" | sed "s/'/''/g")\nunset PSModulePath\nexec powershell.exe -NoProfile -NonInteractive -Command "Start-Process '$u'"\n`);
   chmodSync(script, 0o755);
   return script;
 }

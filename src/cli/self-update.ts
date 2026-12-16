@@ -1,17 +1,20 @@
-import { mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, statSync, rmSync, symlinkSync, renameSync, writeFileSync, lstatSync } from 'node:fs';
-import { resolve, join, basename, dirname, sep } from 'node:path';
+import { writePs1File } from '../platform/win-ps1-write.js';
+import { mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, readlinkSync, readdirSync, rmdirSync, statSync, rmSync, symlinkSync, renameSync, unlinkSync, writeFileSync, lstatSync } from 'node:fs';
+import { resolve, join, basename, dirname, sep, win32 } from 'node:path';
 import { homedir, platform, tmpdir, userInfo } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { decideRestartNeeded, type RestartNeededResult } from './nexus-restart-needed.js';
 import { debug } from '../debug/log.js';
 import { readPwaBuildMarkerCommit, staticExportProblem } from './pwa-build.js';
-import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
+import { spawnWindowsPowerShell, userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { loadOnboardingPolicy } from './doctor-onboarding.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { planEdgeRail, type EdgeRailInput, type EdgeRailPlan } from './self-update-canary.js';
+import { liveRailIo, type RailSeams } from '../kit/stage-ledger/rail-live.js';
+import { probeRailBoot, type RailProbePorts } from '../kit/stage-ledger/rail-health.js';
 import { loadRunLedger } from '../self-implement/run-ledger.js';
 
 function selfUpdateOutputTail(output: string): string {
@@ -68,6 +71,8 @@ export function registerTriggersAfterUpdate(prefix: string, runner: TriggerRegis
 }
 
 export interface SelfUpdateDeps {
+  railSeams?: RailSeams;
+  railProbe?: RailProbePorts;
   triggerRegisterRunner?: TriggerRegisterRunner;
   /** Internal: the enclosing edge/catch-up rail owns the post-health hook. */
   suppressTriggerRegistration?: boolean;
@@ -339,16 +344,196 @@ export function parseVersionDirName(name: string): { version: string; commit: st
   return m ? { version: m[1]!, commit: m[2]! } : null;
 }
 
+export interface RelinkInstallFs {
+  isPidAlive?: (pid: number) => boolean;
+  lstatSync?: typeof lstatSync;
+  renameSync?: typeof renameSync;
+  symlinkSync?: typeof symlinkSync;
+  unlinkSync?: typeof unlinkSync;
+  rmdirSync?: typeof rmdirSync;
+}
+
+function stripWin32DevicePrefix(pathStr: string): string {
+  if (/^(?:\\\\\?|\\\?\?)\\UNC\\/i.test(pathStr)) return `\\\\${pathStr.slice(8)}`;
+  return pathStr.replace(/^(?:\\\\\?|\\\?\?)\\/, '');
+}
+
+function assertInsideWin32InstallRoot(target: string, linkPath: string, allowedRoot: string): string {
+  const cleanLinkDir = win32.dirname(stripWin32DevicePrefix(linkPath));
+  const resolvedRoot = win32.resolve(stripWin32DevicePrefix(allowedRoot));
+  const resolvedTarget = win32.resolve(cleanLinkDir, stripWin32DevicePrefix(target));
+  const rel = win32.relative(resolvedRoot, resolvedTarget);
+  if (!rel || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../') || win32.isAbsolute(rel)) {
+    throw new Error(`링크 대상이 설치 versions 폴더 밖이다: ${resolvedTarget}`);
+  }
+  return resolvedTarget;
+}
+
+function removeInstallSymlink(linkPath: string, os: NodeJS.Platform = platform(), fsOps: RelinkInstallFs = {}): void {
+  if (os !== 'win32') { rmSync(linkPath, { force: true }); return; }
+  const lstat = fsOps.lstatSync ?? lstatSync;
+  const unlink = fsOps.unlinkSync ?? unlinkSync;
+  const rmdir = fsOps.rmdirSync ?? rmdirSync;
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstat(linkPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!stat.isSymbolicLink()) {
+    throw new Error(`심링크가 아닌 경로 제거 거부: ${linkPath}`);
+  }
+  try { unlink(linkPath); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return;
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EISDIR') { rmdir(linkPath); return; }
+    throw error;
+  }
+}
+
+export function createInstallDirSymlink(
+  relativeTarget: string,
+  linkPath: string,
+  absoluteTarget: string,
+  os: NodeJS.Platform = platform(),
+  options: { allowedRoot?: string; fsOps?: RelinkInstallFs } = {},
+): void {
+  const symlink = options.fsOps?.symlinkSync ?? symlinkSync;
+  if (os !== 'win32') { symlink(relativeTarget, linkPath, 'dir'); return; }
+  const allowedRoot = options.allowedRoot ?? win32.join(win32.dirname(stripWin32DevicePrefix(linkPath)), 'versions');
+  assertInsideWin32InstallRoot(relativeTarget, linkPath, allowedRoot);
+  const resolvedAbsolute = assertInsideWin32InstallRoot(absoluteTarget, linkPath, allowedRoot);
+  try { symlink(relativeTarget, linkPath, 'dir'); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EPERM' || code === 'EACCES') { symlink(resolvedAbsolute, linkPath, 'junction'); return; }
+    throw error;
+  }
+}
+
+/** Normalize a readlinkSync target so Windows `\`, device prefixes (`\\?\`, `\??\`), and junction paths match POSIX `versions/...` records. */
+export function normalizeInstallLinkTarget(raw: string, linkPath: string, os: NodeJS.Platform = platform()): string {
+  if (os !== 'win32') return raw;
+  const cleanRaw = stripWin32DevicePrefix(raw);
+  const cleanLink = stripWin32DevicePrefix(linkPath);
+  const target = win32.isAbsolute(cleanRaw) ? win32.relative(win32.dirname(cleanLink), cleanRaw) : cleanRaw;
+  return target.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+// Only ESRCH proves the owner is gone. Access errors and reused PIDs defer cleanup.
+function relinkOwnerAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+
+function cleanupPreviousRelinks(root: string, fsOps: RelinkInstallFs): void {
+  const failed = (path: string, error: unknown) => {
+    try {
+      debug.log('self-update', 'relink-prev-cleanup-failed', {
+        path, code: (error as NodeJS.ErrnoException)?.code ?? null, error: String(error),
+      });
+    } catch { /* logging cannot block the swap */ }
+  };
+  let names: string[];
+  try { names = readdirSync(root); }
+  catch (error) { failed(root, error); return; }
+  for (const name of names) {
+    const match = /^\.current-(?:(?:prev|dev|rollback)-)?([1-9]\d*)(?:-slot[1-9]\d*)?$/.exec(name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid === process.pid) continue;
+    const path = join(root, name);
+    try {
+      if (!(fsOps.lstatSync ?? lstatSync)(path).isSymbolicLink()) continue;
+      if ((fsOps.isPidAlive ?? relinkOwnerAlive)(pid)) continue;
+      removeInstallSymlink(path, 'win32', fsOps);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') failed(path, error);
+    }
+  }
+}
+
+// A nested relink or a locked backup can still occupy this process's usual name.
+function freeRelinkPath(base: string): string {
+  for (let slot = 0; ; slot++) {
+    const path = slot ? `${base}-slot${slot}` : base;
+    try {
+      if (!lstatSync(path).isSymbolicLink()) throw new Error(`심링크가 아닌 경로 제거 거부: ${path}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return path;
+      throw error;
+    }
+  }
+}
+
 /** current 심링크를 versions/<name> 으로 원자적으로 옮긴다. 대상 폴더가 없으면 거부. */
-export function relinkInstallCurrent(root: string, versionName: string): void {
+export function relinkInstallCurrent(root: string, versionName: string, os: NodeJS.Platform = platform(), fsOps: RelinkInstallFs = {}): void {
   if (!VERSION_DIR_NAME.test(versionName) || versionName.includes('..')) throw new Error(`잘못된 판 이름: ${versionName}`);
   if (!existsSync(join(root, 'versions', versionName))) throw new Error(`판 디렉터리 없음: ${versionName}`);
   // EDGE-RAIL-VERIFY(10-06 05:30 사고): 진입 파일이 없는 판으로는 current 를 옮기지 않는다(빈 판 → 전역 elanous·크론 전부 실패).
   if (!installEntryExists(root, versionName)) throw new Error(`빈 판(진입 파일 없음): ${versionName} — current 를 옮기지 않는다`);
-  const tmp = join(root, `.current-dev-${process.pid}`);
-  rmSync(tmp, { force: true });
-  symlinkSync(`versions/${versionName}`, tmp);
-  renameSync(tmp, join(root, 'current'));
+  const current = join(root, 'current');
+  const tmpBase = join(root, `.current-dev-${process.pid}`);
+  if (os !== 'win32') {
+    const tmp = tmpBase;
+    rmSync(tmp, { force: true });
+    symlinkSync(`versions/${versionName}`, tmp);
+    renameSync(tmp, current);
+    return;
+  }
+  const lstat = fsOps.lstatSync ?? lstatSync;
+  const rename = fsOps.renameSync ?? renameSync;
+  // tmp 를 만들기 전에 current 가 링크(심링크·junction)인지 확인한다 — 진짜 디렉터리·파일이면 즉시 거절.
+  let hadCurrent = false;
+  try {
+    const stat = lstat(current);
+    if (!stat.isSymbolicLink()) {
+      throw new Error(`current 가 링크가 아니다(실제 디렉터리·파일 보호): ${current}`);
+    }
+    hadCurrent = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  cleanupPreviousRelinks(root, fsOps);
+  const tmp = freeRelinkPath(tmpBase);
+  const backup = freeRelinkPath(join(root, `.current-prev-${process.pid}`));
+  createInstallDirSymlink(
+    join('versions', versionName),
+    tmp,
+    join(root, 'versions', versionName),
+    os,
+    { allowedRoot: join(root, 'versions'), fsOps },
+  );
+  let movedCurrentToBackup = false;
+  try {
+    if (hadCurrent) {
+      rename(current, backup);
+      movedCurrentToBackup = true;
+    }
+    rename(tmp, current);
+  } catch (error) {
+    if (movedCurrentToBackup) {
+      try { rename(backup, current); } catch { /* best-effort restore */ }
+    }
+    try { removeInstallSymlink(tmp, os, fsOps); } catch { /* best-effort cleanup */ }
+    throw error;
+  }
+  if (movedCurrentToBackup) {
+    try {
+      removeInstallSymlink(backup, os, fsOps);
+    } catch (error) {
+      try {
+        debug.log('self-update', 'relink-backup-cleanup-failed', {
+          backup,
+          versionName,
+          error: error instanceof Error ? error.message : String(error),
+          code: (error as NodeJS.ErrnoException)?.code ?? null,
+        });
+      } catch { /* 관측 실패가 막지 않는다 */ }
+    }
+  }
 }
 
 function checkoutPackageVersion(checkout: string): string {
@@ -442,7 +627,7 @@ export function ensureDevInstallPwa(root: string, versionName: string, previousN
   try { lstatSync(out); present = true; } catch { /* nothing at out */ }
   if (present) {
     // A dangling symlink or an unservable directory: never keep it as the served path.
-    if (lstatSync(out).isSymbolicLink()) rmSync(out, { force: true });
+    if (lstatSync(out).isSymbolicLink()) removeInstallSymlink(out);
     else renameSync(out, join(pwa, `.out-invalid-${process.pid}-${Date.now()}`));
   }
   if (!carry) return { kind: 'missing', reason: 'new version has no PWA build (apps/pwa/out/index.html)' };
@@ -460,20 +645,20 @@ export function ensureDevInstallPwa(root: string, versionName: string, previousN
     cpSync(source, staging, { recursive: true, dereference: true });
     rmSync(generation, { recursive: true, force: true });
     renameSync(staging, generation);
-    symlinkSync(join('.pwa-generations', name), link, 'dir');
+    createInstallDirSymlink(join('.pwa-generations', name), link, generation, platform(), { allowedRoot: join(root, 'versions') });
     renameSync(link, out);
   } finally {
     rmSync(staging, { recursive: true, force: true });
-    rmSync(link, { force: true });
+    removeInstallSymlink(link);
   }
   if (!pwaOutServable(out)) {
-    rmSync(out, { force: true });
+    removeInstallSymlink(out);
     return { kind: 'missing', reason: `carried PWA from ${previousName} is not servable` };
   }
   return { kind: 'carried', from: previousName, generation: join('.pwa-generations', name) };
 }
 
-export function installDevBuild(checkout: string, commit: string, deps: Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion'> & { runInstaller?: () => { status: number | null; stderr: string }; carryPreviousPwa?: boolean } = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
+export function installDevBuild(checkout: string, commit: string, deps: Pick<SelfUpdateDeps, 'installRoot' | 'packageVersion' | 'relinkCurrent'> & { writeRestoreRecord?: (path: string, data: string) => void; runInstaller?: () => { status: number | null; stderr: string }; carryPreviousPwa?: boolean } = {}): { versionName: string; versionDir: string; previous: string; record: InstallRecord; pwa: DevPwaOutcome } {
   const sha12 = commit.trim().toLowerCase().slice(0, 12);
   if (!/^[0-9a-f]{12}$/.test(sha12)) throw new Error(`dev 설치 커밋이 12자가 아님: ${commit}`);
   const root = deps.installRoot ?? defaultInstallRoot();
@@ -484,10 +669,47 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
   // install.sh 는 current 를 «먼저» 옮기고 뒤에서 실패할 수 있다 — 실패·빈 판 어느 쪽이든 이전 판·install.json 으로 되돌린다.
   const restore = (why: string, versionName: string | null): never => {
     const previousName = versionDirName(previous);
-    if (previousName && installEntryExists(root, previousName)) relinkInstallCurrent(root, previousName);
-    if (prior) writeFileSync(join(root, 'install.json'), `${JSON.stringify(prior, null, 2)}\n`);
-    try { debug.log('self-update', 'dev-install-refused', { why, versionName, kept: previousName ?? null }); } catch { /* 관측 실패가 막지 않는다 */ }
-    throw new Error(`${why}: ${versionName ?? '?'} — current 를 이전 판(${previousName ?? '없음'})으로 유지`);
+    let relinkError: string | null = null;
+    let recordError: string | null = null;
+    const detail = (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = (error as NodeJS.ErrnoException)?.code;
+      return code && !message.includes(code) ? `${code}: ${message}` : message;
+    };
+    if (previousName && installEntryExists(root, previousName)) {
+      try {
+        if (deps.relinkCurrent) deps.relinkCurrent(previousName);
+        else relinkInstallCurrent(root, previousName);
+      } catch (error) {
+        relinkError = detail(error);
+      }
+      if (relinkError === null && prior) {
+        try {
+          (deps.writeRestoreRecord ?? writeFileSync)(join(root, 'install.json'), `${JSON.stringify(prior, null, 2)}\n`);
+        } catch (error) {
+          recordError = detail(error);
+        }
+      }
+    }
+    const currentPath = join(root, 'current');
+    let current: string | null = null;
+    try { current = versionDirName(normalizeInstallLinkTarget(readlinkSync(currentPath), currentPath)); }
+    catch { /* missing or non-link current */ }
+    const recorded = versionDirName(readInstallRecord(root)?.versionDir);
+    if (relinkError !== null) why += ` — 이전 판(${previousName}) 복원 relink 실패(${relinkError})`;
+    if (recordError !== null) why += ` — install.json 복원 실패(${recordError})`;
+    if (current !== recorded || !current) why += ` — current=${current ?? '?'} · install.json=${recorded ?? '?'}`;
+    try {
+      debug.log('self-update', 'dev-install-refused', {
+        why,
+        versionName,
+        kept: current,
+        ...(relinkError !== null ? { restoreRelinkError: relinkError } : {}),
+        ...(recordError !== null ? { restoreRecordError: recordError } : {}),
+      });
+    } catch { /* 관측 실패가 막지 않는다 */ }
+    const kept = current && current === previousName ? ` — current 를 이전 판(${current})으로 유지` : '';
+    throw new Error(`${why}: ${versionName ?? '?'}${kept}`);
   };
   let result: { status: number | null; stderr: string };
   try { result = deps.runInstaller(); }
@@ -512,20 +734,30 @@ export function installDevBuild(checkout: string, commit: string, deps: Pick<Sel
     channel: 'dev',
     ...(previous && previous !== versionDir ? { previous } : {}),
   };
+  // ps1-encoding: not-ps1 version install JSON
   writeFileSync(join(root, versionDir, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
+  // ps1-encoding: not-ps1 active install JSON
   writeFileSync(join(root, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
   return { versionName, versionDir, previous, record, pwa };
 }
 
 /** install.json.previous 의 판으로 current 를 되돌린다. previous 가 없으면 거부(exit 2). */
-export function rollbackDevInstall(deps: Pick<SelfUpdateDeps, 'installRoot'> = {}): { ok: true; versionName: string; record: InstallRecord } | { ok: false; reason: string } {
+export function rollbackDevInstall(deps: Pick<SelfUpdateDeps, 'installRoot' | 'relinkCurrent'> = {}): { ok: true; versionName: string; record: InstallRecord } | { ok: false; reason: string } {
   const root = deps.installRoot ?? defaultInstallRoot();
   const prior = readInstallRecord(root);
   const previousName = versionDirName(prior?.previous);
   if (!prior || !previousName) return { ok: false, reason: '이전 판(install.json previous)이 없다 — rollback 거부' };
   if (!existsSync(join(root, 'versions', previousName))) return { ok: false, reason: `이전 판 디렉터리 없음: ${previousName}` };
   const currentName = versionDirName(prior.versionDir);
-  relinkInstallCurrent(root, previousName);
+  const relink = deps.relinkCurrent ?? ((name: string) => relinkInstallCurrent(root, name));
+  try {
+    relink(previousName);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const code = (error as NodeJS.ErrnoException)?.code;
+    const suffix = code && !detail.includes(code) ? `${code}: ${detail}` : detail;
+    return { ok: false, reason: `rollback relink 실패(${previousName}): ${suffix}` };
+  }
   const parsed = parseVersionDirName(previousName);
   const previousRecord = readInstallRecord(join(root, 'versions', previousName));
   const record: InstallRecord = {
@@ -536,6 +768,7 @@ export function rollbackDevInstall(deps: Pick<SelfUpdateDeps, 'installRoot'> = {
   };
   if (!record.channel) delete record.channel;
   if (!record.previous) delete record.previous;
+  // ps1-encoding: not-ps1 restored install JSON
   writeFileSync(join(root, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
   return { ok: true, versionName: previousName, record };
 }
@@ -622,6 +855,7 @@ export interface AssessRailSafeInput {
   listProcesses?: (pattern: string) => RailSafeProcessListing;
   readProcessCommand?: (pid: string) => string | null;
   isReleaseRunActive?: () => boolean;
+  os?: NodeJS.Platform;
 }
 
 /** Shadow probes must never stall the install: a hung pgrep/ps reads as «no process» (status null). */
@@ -660,12 +894,14 @@ export function assessRailSafe(input: AssessRailSafeInput): {
   releaseRunActive: boolean;
 } {
   const plan = planVersionPrune(input.entries, input.current, input.daemonSha, input.keep);
+  const os = input.os ?? platform();
+  const joinPath = os === 'win32' ? win32.join : join;
   const listProcesses = input.listProcesses ?? pgrepProcesses;
   const readCommand = input.readProcessCommand ?? processCommand;
   const heldVersions = plan.removed.filter((name) => {
-    const path = join(input.versionsDir, name);
+    const path = joinPath(input.versionsDir, name);
     try {
-      return listedProcessCommands(listProcesses(pgrepPathPattern(path)), readCommand).some((argv) => argvReferencesVersion(argv, path));
+      return listedProcessCommands(listProcesses(pgrepPathPattern(path)), readCommand).some((argv) => argvReferencesVersion(argv, path, os));
     } catch { return false; }
   });
   let releaseRunActive = false;
@@ -716,7 +952,11 @@ function isInsideVersion(path: string, version: string): boolean {
 }
 
 /** Whether a command line names a path inside the version folder (as a whole path token, not a sibling prefix). */
-function argvReferencesVersion(argv: string, version: string): boolean {
+export function argvReferencesVersion(argv: string, version: string, os: NodeJS.Platform = platform()): boolean {
+  if (os === 'win32') {
+    const escaped = version.replace(/[\\/]+/g, '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '[\\\\/]');
+    return new RegExp(`(?:^|[\\s=:'"])${escaped}(?=$|[\\\\/\\s:'"])`, 'i').test(argv);
+  }
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|[\\s=:'"])${escaped}(?=$|[\\/\\s:'"])`).test(argv);
 }
@@ -1048,11 +1288,9 @@ function defaultInspectWindowsProcess(
   });
   if (shell.kind !== 'pwsh' && shell.kind !== 'powershell') return null;
   const command = `$p = Get-Process -Id ${pid} -ErrorAction Stop; [pscustomobject]@{ executablePath = $p.Path; startedAtUtc = $p.StartTime.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress`;
-  const result = spawnSync(shell.path, [...shell.args, '-NoProfile', '-NonInteractive', '-Command', command], {
-    encoding: 'utf8',
-    timeout: policy.stopVerifyTimeoutMs,
-    windowsHide: true,
-  });
+  const result = spawnWindowsPowerShell((exe, args, env) => spawnSync(exe, args, {
+    encoding: 'utf8', timeout: policy.stopVerifyTimeoutMs, env, windowsHide: true,
+  }), [...shell.args, '-NoProfile', '-NonInteractive', '-Command', command], process.env, shell.path);
   if (result.error || result.status !== 0 || !result.stdout?.trim()) return null;
   try {
     const parsed = JSON.parse(result.stdout.trim()) as { executablePath?: unknown; startedAtUtc?: unknown };
@@ -1490,10 +1728,11 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
       const dir = mkdtempSync(join(tmpdir(), 'elanous-update-'));
       try {
         const file = join(dir, 'install.ps1');
-        writeFileSync(file, installer.startsWith('\uFEFF') ? installer : '\uFEFF' + installer);
-        install = run(shell.path, [...shell.args, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        writePs1File(file, installer);
+        install = spawnWindowsPowerShell((exe, args, env) => run(exe, args, prefix, undefined, env),
+          [...shell.args, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
           // Keep the native switch for pinned installers with older argument parsers.
-          '-File', file, version ? '-Yes' : '--yes', '-Prefix', prefix, '-NoModifyPath'], prefix, undefined, child);
+          '-File', file, version ? '-Yes' : '--yes', '-Prefix', prefix, '-NoModifyPath'], child, shell.path);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -1593,6 +1832,7 @@ interface EdgeRailState { canary: NonNullable<EdgeRailInput['canary']>; mainComm
 function saveEdgeRailState(file: string, state: EdgeRailState): void {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
+  // ps1-encoding: not-ps1 staged update state JSON
   writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
   renameSync(tmp, file);
 }
@@ -1607,14 +1847,64 @@ export function canaryRunSucceededInLedger(runId: string, sinceIso: string, dir?
   } catch { return false; }
 }
 
-export async function restartEdgeRail(deps: SelfUpdateDeps, checkout: string): Promise<boolean> {
+function railRestartBlocked(deps: SelfUpdateDeps): boolean {
+  return !deps.restartEdgeRail && (deps.allowLiveRestart === false || (deps.allowLiveRestart !== true && liveRestartBlocked()));
+}
+
+export async function restartEdgeRail(deps: SelfUpdateDeps, checkout: string, timeout?: number): Promise<boolean> {
   if (deps.restartEdgeRail) return deps.restartEdgeRail();
-  if (deps.allowLiveRestart === false || (deps.allowLiveRestart !== true && liveRestartBlocked())) return false;
+  if (railRestartBlocked(deps)) return false;
   const os = deps.os ?? platform();
   const command = os === 'darwin' ? 'launchctl' : os === 'linux' ? 'systemctl' : null;
   if (!command) return false;
   const args = os === 'darwin' ? ['kickstart', '-k', `gui/${deps.uid ?? process.getuid?.() ?? userInfo().uid}/com.elanous.nexus`] : ['--user', 'restart', 'elanous-nexus'];
-  return (deps.run ?? execute)(command, args, checkout).status === 0;
+  return (deps.run ?? execute)(command, args, checkout, { timeout }).status === 0;
+}
+
+// The updater runs from the pinned checkout, so recovery never needs to load the failed package.
+async function activateRailBuild(
+  installed: ReturnType<typeof installDevBuild>, sha: string, checkout: string, deps: SelfUpdateDeps,
+  { policy: { boot }, host, incident }: import('../kit/stage-ledger/rail.js').RailIo,
+): Promise<SelfUpdateResult | null> {
+  const restart = () => restartEdgeRail(deps, checkout, boot.windowMs).catch(() => false);
+  const now = deps.railProbe?.now ?? (() => performance.now());
+  const bootVersion = async (commit: string) => {
+    const deadline = now() + boot.windowMs;
+    const restarted = await restart();
+    const windowMs = deadline - now();
+    const healthy = restarted && windowMs > 0 && (await probeRailBoot(commit, { ...boot, windowMs }, deps.railProbe)
+      .catch(() => ({ ok: false }))).ok;
+    return { restarted, healthy };
+  };
+  const { restarted, healthy } = await bootVersion(sha);
+  if (healthy) return null;
+
+  const root = deps.installRoot ?? defaultInstallRoot();
+  let restored: string | undefined;
+  let recovered = false;
+  let recovery = 'no previous version';
+  try {
+    // A concurrent update must never be rolled back on this attempt's evidence.
+    const record = readInstallRecord(root);
+    const link = join(root, 'current');
+    if (installed.previous && installed.previous !== installed.versionDir
+      && record?.versionDir === installed.versionDir && record.previous === installed.previous
+      && normalizeInstallLinkTarget(readlinkSync(link), link) === installed.versionDir) {
+      const rolled = rollbackDevInstall(deps);
+      if (rolled.ok) {
+        restored = rolled.versionName;
+        recovered = (await bootVersion(rolled.record.commit ?? '')).healthy;
+        recovery = recovered ? `restored ${restored}, health verified`
+          : `both failed: previous ${restored} also failed boot verification, manual recovery required`;
+      } else recovery = rolled.reason;
+    } else if (installed.previous) recovery = 'rollback target changed or unchanged install';
+  } catch (error) { recovery = `rollback failed: ${String(error)}`; }
+  const reason = `rail ${host} ${sha}: ${restarted ? 'health deadline exceeded' : 'restart failed'} · ${recovery}`;
+  incident?.({ key: `rail-boot:${host}:${sha}`, owner: boot.owner, severity: boot.severity,
+    detail: reason, refs: [installed.versionDir, installed.previous].filter(Boolean) });
+  return { exitCode: 1, installedVersion: installed.versionName, decision: null, restarted,
+    current: readInstallRecord(root)?.versionDir, rolledBackTo: restored,
+    health: recovered ? 'rolled-back' : installed.previous ? 'rollback-failed' : 'no-rollback-target', reason };
 }
 
 export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUpdateDeps = {}): Promise<SelfUpdateResult> {
@@ -1635,7 +1925,8 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
   const currentName = versionDirName(record.versionDir);
   if (!currentName || !installEntryExists(root, currentName)) return fail('installed entry missing');
   try {
-    if (readlinkSync(join(root, 'current')) !== record.versionDir) return fail('current does not match installed record');
+    const currentPath = join(root, 'current');
+    if (normalizeInstallLinkTarget(readlinkSync(currentPath), currentPath) !== record.versionDir) return fail('current does not match installed record');
   } catch { return fail('current is not a version link'); }
   if (!options.from && (!record.source || /^(?:https?:|file:)/.test(record.source))) return fail('local checkout source unknown — use --from');
   if (!existsSync(join(checkout, 'scripts', 'install.sh'))) return fail('checkout installer missing');
@@ -1721,7 +2012,8 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
   const nextRecord = readInstallRecord(root);
   const nextName = versionDirName(nextRecord?.versionDir);
   let currentLink = '';
-  try { currentLink = readlinkSync(join(root, 'current')); } catch { /* no valid installed current */ }
+  const currentPath = join(root, 'current');
+  try { currentLink = normalizeInstallLinkTarget(readlinkSync(currentPath), currentPath); } catch { /* no valid installed current */ }
   if (!nextName || !installEntryExists(root, nextName) || nextRecord?.commit !== mainCommit || currentLink !== nextRecord.versionDir) {
     const rolled = record.versionDir && nextRecord?.previous === record.versionDir ? (deps.rollbackEdgeRail ?? rollbackDevInstall)(deps) : null;
     return emit({ ...installed, exitCode: 1, reason: `installed entry/commit not confirmed${rolled?.ok ? '; previous build restored' : '; rollback not confirmed'}` });
@@ -1862,13 +2154,18 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
   };
   const reject = (reason: string): SelfUpdateResult => emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason });
   if (options.rollback) {
-    const rolled = rollbackDevInstall(deps);
-    if (!rolled.ok) return reject(rolled.reason);
-    return emit({
-      exitCode: 0, installedVersion: rolled.versionName, decision: null, restarted: false,
-      current: `versions/${rolled.versionName}`, previous: rolled.record.previous, channel: rolled.record.channel,
-      reason: `rollback: current → ${rolled.versionName}`,
-    });
+    try {
+      const rolled = rollbackDevInstall(deps);
+      if (!rolled.ok) return reject(rolled.reason);
+      return emit({
+        exitCode: 0, installedVersion: rolled.versionName, decision: null, restarted: false,
+        current: `versions/${rolled.versionName}`, previous: rolled.record.previous, channel: rolled.record.channel,
+        reason: `rollback: current → ${rolled.versionName}`,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return reject(`rollback 예외: ${detail}`);
+    }
   }
   try {
     if (!existsSync(join(checkout, 'scripts/install.sh'))) return reject(`체크아웃 없음 또는 설치기 없음: ${checkout}`);
@@ -1880,6 +2177,10 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
     if (dirty.status !== 0) return reject(dirty.status === 1 ? '추적 파일 변경: 체크아웃이 더러움' : `git diff 실패: ${dirty.stderr}`);
 
     if (options.dev) {
+      const rail = options.restart ? liveRailIo(deps.railSeams) : undefined;
+      if (rail && !rail.io) return reject(rail.errors.join(' · '));
+      if (rail && railRestartBlocked(deps))
+        return reject('live restart blocked');
       // PWA-RUNTIME-LEAN: the package must carry THIS commit's PWA so the
       // installed copy never builds in place (~750MB apps/pwa/node_modules).
       // An out whose build marker names another commit is rebuilt here, not
@@ -1968,12 +2269,21 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
             Object.keys(installerEnv).length ? { env: installerEnv } : undefined,
           ),
         });
+        if (rail?.io) {
+          const failure = await activateRailBuild(installed, head.stdout.trim(), checkout, deps, rail.io);
+          if (failure) {
+            if (failure.rolledBackTo && failure.health === 'rollback-failed') alertOnce(failure.reason);
+            stagedArtifact?.rollback(failure.reason);
+            return emit(failure);
+          }
+        }
         stagedArtifact?.commit();
         return emit({
           exitCode: 0,
           installedVersion: installed.versionName,
           decision: null,
-          restarted: false,
+          restarted: !!rail,
+          ...(rail ? { health: 'ok' as const } : {}),
           current: installed.versionDir,
           channel: 'dev',
           previous: installed.previous || undefined,
@@ -2153,7 +2463,7 @@ export async function runUpdateThroughRailLedger(
   const r = await liveRailDoor({ kind, door: `self-update${options.rollback ? ' --rollback' : options.catchUp ? ' --catch-up' : options.auto ? ' --auto' : options.dev ? ' --dev' : ''}`, target: options.expectedDesired ?? null,
     fallbackActor: selfUpdateFallbackActor(options) },
     async () => {
-      const result = await runUpdateForInstallation(options, deps);
+      const result = await runUpdateForInstallation(options, { ...deps, checkout: { railSeams: deps.ledger, ...deps.checkout } });
       const target = result.current ?? result.installedVersion ?? null;
       return { value: result, rc: result.exitCode, target, detail: `${result.reason}${result.rolledBackTo ? ` · rolledBackTo ${result.rolledBackTo}` : ''}`.slice(0, 400) };
     }, deps.ledger ?? {});

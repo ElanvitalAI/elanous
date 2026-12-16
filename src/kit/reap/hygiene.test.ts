@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerHandCommands } from '../hand-workspace/cli.js';
+import { reclaimWorktrees } from './worktree-reclaim.js';
 import {
   collectLinuxProcCwdPaths,
   computeNextWorktreeCursor,
@@ -508,4 +509,31 @@ describe('MACROPHAGE-HYGIENE-MERGE — unified YAML policy, trigger retirement &
       process.exitCode = origExitCode ?? 0;
     }
   });
+});
+
+test('source clone reaps an old producer checkout after preserving its detached commit', () => {
+  const root = mkdtempSync(join(tmpdir(), 'source-reap-red-'));
+  temps.push(root);
+  const repo = join(root, 'repo');
+  const tree = join(root, 'tmp-op-old');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+  git(root, 'init', '--quiet', repo);
+  git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'main');
+  git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(repo, 'worktree', 'add', '--quiet', '--detach', tree);
+  writeFileSync(join(tree, 'work'), 'recover me');
+  git(tree, 'add', 'work');
+  git(tree, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '-m', 'unmerged work');
+  const head = git(tree, 'rev-parse', 'HEAD');
+  const nowMs = Date.now() + 25 * 3_600_000;
+  const run = reclaimWorktrees({
+    repoGit: repo, originMain: 'refs/remotes/origin/main', stateRoot: root, apply: true, nowMs,
+    policy: { minAgeH: 24, maxPerRun: 10, keepPrefixes: [], countMax: 10 },
+    cwds: () => [],
+    source: { home: root, pathPatterns: ['tmp-op-*'], openHeads: new Set(), salvageDir: 'salvage', gitTimeoutMs: 10_000 },
+  });
+  expect(run.removed).toEqual([realpathSync(root) + '/tmp-op-old']);
+  expect(existsSync(tree)).toBe(false);
+  expect(run.salvaged?.[0]?.head).toBe(head);
+  expect(git(repo, 'bundle', 'list-heads', run.salvaged![0]!.bundle)).toBe(head + ' HEAD');
 });

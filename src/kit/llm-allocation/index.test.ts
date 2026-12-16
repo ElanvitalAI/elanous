@@ -18,6 +18,11 @@ import {
 } from './index.js';
 
 const dirs: string[] = [];
+const richPaceRows = (nowMs: number) => [
+  { id: 'openai-codex:default', usedPercent: 20, capPercent: 100, endMs: nowMs + 100 * 3_600_000 }, // 출처: #47055 review.yaml adaptive / scene value
+  { id: 'agy:Gemini Models', usedPercent: 5, capPercent: 95, endMs: nowMs + 80 * 3_600_000 }, // 출처: #47055 review.yaml adaptive / scene value
+  { id: 'grok:default', usedPercent: 20, capPercent: 80, endMs: nowMs + 40 * 3_600_000 }, // 출처: #47055 review.yaml adaptive / scene value
+];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -135,6 +140,8 @@ test('Guardian shifts both hands (DSP) and reviews (REVIEW-LOOP) from account A 
   });
   const pub2 = publishGuardianLlmAllocation(root, {
     llmDecision: decision2,
+    // REVIEW-SUPPLY-ADAPTIVE: the usage pace rows the split reads (codex · agy neon · grok with room) — absent = fail-closed
+    paceRows: richPaceRows(t2.getTime()),
     llmPack: loaded.pack,
     reviewMix,
     claudeHands,

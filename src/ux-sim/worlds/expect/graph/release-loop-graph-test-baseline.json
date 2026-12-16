@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/RELEASE-LOOP-GRAPH-TEST-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "The release graph suite exercises the A158 receipts and real node wiring with isolated release devices. All 59 tests must pass."
+    }
+  }
+}

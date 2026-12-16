@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendReceiptRow, readReceiptPrCard } from '../kit/receipt/index.js';
@@ -96,8 +96,8 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · PR card', () => {
 describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card before the spawn)', () => {
   const repair: CoreRepair = { pr: 46601, head: 'a'.repeat(40), failAt: '2026-12-15T00:00:00Z', reasons: ['Core defects (1: core 1) block the landing', 'core: the refusal path is not wired'], info: info() };
   /** In-memory card rows (the receipt ledger door) · `failWrites` = statuses whose write fails · `launchOk` = the spawn answer. */
-  async function run(o: { gate: 'green' | 'yellow'; failWrites?: readonly string[]; launchOk?: boolean; rows?: RepairCardRow[] }) {
-    const dir = mkdtempSync(join(tmpdir(), 'rro-act-'));
+  async function run(o: { root?: string; gate: 'green' | 'yellow'; failWrites?: readonly string[]; launchOk?: boolean; rows?: RepairCardRow[] }) {
+    const dir = o.root ?? mkdtempSync(join(tmpdir(), 'rro-act-'));
     const rows: RepairCardRow[] = o.rows ?? []; const launches: string[] = []; const owners: OwnerOutcome[] = [];
     const ports: RepairOwnerPorts = {
       policy: () => gated, cellsOf: () => ['CELL-X'], cellStatus: id => (id === gated.launch.gateCell ? o.gate : 'yellow'), liveHolder: () => null,
@@ -108,7 +108,11 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card
         return { stage, rounds: new Set(rows.filter(r => r.pr === pr && ['requested', 'launching', 'launched'].includes(r.status)).map(r => r.head)).size };
       },
       recordCard: row => { if (o.failWrites?.includes(row.status)) return { error: 'sim: ledger locked' }; rows.push(row); return { id: `repair:${rows.length}` }; },
-      launch: (_argv, goalsFile) => { launches.push(goalsFile); return o.launchOk === false ? { ok: false, detail: 'sim: no slot' } : { ok: true, pid: 77 }; },
+      launch: (_argv, goalsFile, logFile) => {
+        launches.push(goalsFile);
+        writeFileSync(logFile, o.launchOk === false ? '' : 'started', { flag: 'a' });
+        return o.launchOk === false ? { ok: false, detail: 'sim: no slot' } : { ok: true, pid: 77 };
+      },
       close: async () => true,
     };
     try {
@@ -117,7 +121,7 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card
       await h['review-reject-owner-plan']!(ctx);
       await h['review-reject-owner-act']!(ctx);
       return { rows: rows.map(r => r.status), launches: launches.length, owners: owners.map(x => x.status), rowsRef: rows };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    } finally { if (!o.root) rmSync(dir, { recursive: true, force: true }); }
   }
   test('gate open: launching is written before the spawn, launched after (one launch)', async () => {
     expect(await run({ gate: 'green' })).toMatchObject({ rows: ['launching', 'launched'], launches: 1, owners: ['launched'] });
@@ -133,9 +137,15 @@ describe('REVIEW-REJECT-AUTO-REPAIR-OWNER · owner-act (#46593 r1 edge: the card
     expect(again).toMatchObject({ rows: ['launching'], launches: 0 });
   });
   test('a failed spawn writes launch-failed — not held, the next run decides the PR again', async () => {
-    const first = await run({ gate: 'green', launchOk: false });
-    expect(first).toMatchObject({ rows: ['launching', 'launch-failed'], launches: 1, owners: ['launch-failed'] });
-    expect(await run({ gate: 'green', rows: first.rowsRef })).toMatchObject({ rows: ['launching', 'launch-failed', 'launching', 'launched'], launches: 1 });
+    const root = mkdtempSync(join(tmpdir(), 'rro-retry-'));
+    const rows: RepairCardRow[] = [];
+    const tick = (launchOk: boolean) => run({ root, gate: 'green', rows, launchOk });
+    try {
+      expect(await tick(false)).toMatchObject({ rows: ['launching', 'launch-failed'], launches: 1, owners: ['launch-failed'] });
+      expect(await tick(true)).toMatchObject({ rows: ['launching', 'launch-failed', 'launching', 'launched'], launches: 1 });
+      expect(new Set(rows.map(row => row.batch)).size).toBe(1);
+      expect((await tick(true)).launches).toBe(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 
@@ -158,10 +168,87 @@ describe('REVIEW-REJECT-OWNER-IDEMPOTENT · one request per head · author at wo
     const root = mkdtempSync(join(tmpdir(), 'rro-req-'));
     try {
       for (const st of ['20261215045900', '20261215044900']) mkdirSync(join(root, policy.launch.dir, `rro-46601-aaaaaaaa-${st}`), { recursive: true });
-      expect(existingRequest(root, policy, 46601, 'a'.repeat(40))).toEqual({ batch: 'rro-46601-aaaaaaaa-20261215044900', launched: false });
+      expect(existingRequest(root, policy, 46601, 'a'.repeat(40))).toMatchObject({ batch: 'rro-46601-aaaaaaaa-20261215044900', launched: false, last: null, strandedTries: 0, handed: false });
       writeFileSync(join(root, policy.launch.dir, 'rro-46601-aaaaaaaa-20261215045900', 'batch.log'), '');
       expect(existingRequest(root, policy, 46601, 'a'.repeat(40))?.launched).toBe(true);
+      const failed = { s: 'launch-failed', batch: 'rro-46601-aaaaaaaa-20261215045900' };
+      const request = () => existingRequest(root, policy, 46601, 'a'.repeat(40), failed);
+      expect(request()?.launched).toBe(false);
+      expect(decideOwner(facts({ request: request(), card: failed, gateOpen: true, rounds: policy.maxRounds }), policy, now).kind).toBe('assign');
+      const other = join(root, policy.launch.dir, 'rro-46601-aaaaaaaa-20261215044900', 'batch.log');
+      writeFileSync(other, '');
+      expect(request()?.launched).toBe(true); // a different, quiet child still holds this head
+      writeFileSync(join(root, policy.launch.dir, failed.batch, 'batch.log'), 'started');
+      expect(request()?.last?.batch).toBe(failed.batch); // output outweighs even a stale failure card
       expect(existingRequest(root, policy, 46601, 'b'.repeat(40))).toBeNull();
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+// REPAIR-PLACEMENT-NEEDS-PR-READ (0.4.17 P0 · 12-16): a launched head is held only while its newest launch runs or ended for real —
+// refused (nothing ran) waits then relaunches · stranded (a fix commit never reached the PR branch) retries once then is handed on.
+describe('REPAIR-PLACEMENT-NEEDS-PR-READ · refused / stranded launches', () => {
+  const B = 'rro-46601-aaaaaaaa-20261215025000'; // launched 02:50Z · now 03:00Z → 10 min ago
+  const refused = { batch: B, at: '2026-12-15T02:50:00Z', kind: 'refused' as const, host: null, detail: 'waiting for room: hq is the HQ host · spot-1: preemptible' };
+  const stranded = { batch: B, at: '2026-12-15T02:50:00Z', kind: 'stranded' as const, host: 'msb1', detail: 'msb1: incomplete blocked · repair: stranded …',
+    stranded: { host: 'msb1', branch: 'self-impl/x-r1', commit: '92247781ed8f', gate: 'gate-failed' } };
+  const req = (last: object, o: object = {}) => ({ request: { batch: B, launched: true, last, ...o } as never, gateOpen: true, card: { s: 'launched', owner: 'FLEET-BATCH#9', batch: B } });
+  test('E1: a refused launch waits (one waiting row) · the card already waiting writes nothing · past refused_after_min it relaunches · never a round', () => {
+    expect(policy.relaunch.refusedAfterMin).toBeGreaterThan(10);
+    expect(decideOwner(facts(req(refused)), policy, now)).toMatchObject({ kind: 'waiting', attempt: { batch: B } });
+    expect(decideOwner(facts({ ...req(refused), card: { s: 'waiting', batch: B } }), policy, now).kind).toBe('assigned');
+    const later = new Date(Date.parse(refused.at) + policy.relaunch.refusedAfterMin * 60_000);
+    expect(decideOwner(facts({ ...req(refused), rounds: policy.maxRounds }), policy, later)).toMatchObject({ kind: 'assign', attempt: { kind: 'refused' } });
+    expect(decideOwner(facts({ ...req(refused), gateOpen: false }), policy, later).kind).toBe('assigned');
+    // a refusal that never clears is handed on after relaunch.max_refusals launches — not relaunched forever
+    expect(decideOwner(facts(req(refused, { refusedTries: policy.relaunch.maxRefusals })), policy, now)).toMatchObject({ kind: 'handoff', attempt: { kind: 'refused' } });
+    expect(decideOwner(facts(req(refused, { refusedTries: policy.relaunch.maxRefusals, handed: true })), policy, now).kind).toBe('assigned');
+  });
+  test('C2: stranded → retry (no round) · past stranded.retries → handoff · handed once → held', () => {
+    expect(policy.stranded.retries).toBe(1);
+    expect(decideOwner(facts(req(stranded, { strandedTries: 1 })), policy, now)).toMatchObject({ kind: 'assign', attempt: { kind: 'stranded' } });
+    expect(decideOwner(facts(req(stranded, { strandedTries: 2 })), policy, now)).toMatchObject({ kind: 'handoff' });
+    expect(decideOwner(facts(req(stranded, { strandedTries: 2, handed: true })), policy, now).kind).toBe('assigned');
+    // #46783 r1 should ①: the card already handed (the dir mark lost) → still handed once
+    expect(decideOwner(facts({ ...req(stranded, { strandedTries: 2 }), card: { s: 'handed', owner: 'OP', batch: B } }), policy, now).kind).toBe('assigned');
+    // should ③: a relaunch after the retry was refused is still that retry (the commit · host stay on its goal)
+    const later = new Date(Date.parse(refused.at) + policy.relaunch.refusedAfterMin * 60_000);
+    expect(decideOwner(facts(req(refused, { strandedTries: 1, lastStranded: stranded })), policy, later)).toMatchObject({ kind: 'assign', attempt: { kind: 'refused' }, stranded: { batch: B, kind: 'stranded' } });
+  });
+  test('a launch still running or ended for real (done · failed · timeout) stays held · a landed cell still closes before a relaunch', () => {
+    for (const kind of ['running', 'done', 'failed', 'timeout'] as const) expect(decideOwner(facts(req({ ...refused, kind })), policy, now).kind).toBe('assigned');
+    const later = new Date(Date.parse(refused.at) + policy.relaunch.refusedAfterMin * 60_000);
+    expect(decideOwner(facts({ ...req(refused), cellStatus: { 'CELL-X': 'green' } }), policy, later).kind).toBe('landed');
+  });
+  test('E1: earlier heads whose every launch was refused / stranded take no round (roundFreeHeads ⊕ freeRounds)', async () => {
+    const { roundFreeHeads, existingRequest } = await import('./review-reject-owner.js');
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs');
+    const root = mkdtempSync(join(tmpdir(), 'rro-free-'));
+    const log = (state: string, summary: string) => `${JSON.stringify({ plan: { placement: { mode: 'refused', reason: summary } }, envelopes: [{ id: 'g', state, summary }] }, null, 2)}\n`;
+    const put = (name: string, text: string) => { mkdirSync(join(root, policy.launch.dir, name), { recursive: true }); writeFileSync(join(root, policy.launch.dir, name, 'batch.log'), text); };
+    try {
+      put('rro-46601-bbbbbbbb-20261215010000', log('refused', 'spot-1: child-harness spawn: repair target #46601: the PR could not be read'));
+      put('rro-46601-cccccccc-20261215011000', log('failed', 'msb1: incomplete blocked · repair: stranded self-impl/x 92247781ed8f — not on fleet/x · the run did not end done — not pushed (run: terminal gate-failed (failed))'));
+      put('rro-46601-dddddddd-20261215012000', log('timeout', 'msb1: wallclock-cap: 90 min'));
+      expect(roundFreeHeads(root, policy, 46601, 'a'.repeat(40))).toBe(2);
+      expect(roundFreeHeads(root, policy, 46601, 'b'.repeat(40))).toBe(1);
+      expect(existingRequest(root, policy, 46601, 'c'.repeat(40))).toMatchObject({ launched: true, strandedTries: 1, last: { kind: 'stranded', stranded: { commit: '92247781ed8f', gate: 'gate-failed' } } });
+      expect(decideOwner(facts({ rounds: 3, freeRounds: 2 }), policy, now).kind).toBe('assign');
+      expect(decideOwner(facts({ rounds: 3, freeRounds: 1 }), policy, now).kind).toBe('exhausted');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('the retry goal names the stranded commit · the shipped policy carries relaunch ⊕ stranded', () => {
+    const row = repairGoalRow({ pr: 46601, head: 'a'.repeat(40), failAt: null, reasons: ['x', 'core: y'], info: info() }, policy, stranded);
+    expect(row.goal).toContain('92247781ed8f');
+    expect(row.goal).toContain('self-impl/x-r1');
+    expect(row.goal).toContain('gate-failed');
+    expect(row.preferHost).toBe('msb1');
+    expect(parseGoalsText(JSON.stringify([row]))[0]).toMatchObject({ pr: 46601, preferHost: 'msb1' });
+    expect(testFileGap(row.goal, row.files)).toBeNull();
+    expect(() => parseRepairOwnerPolicy(require('node:fs').readFileSync('graphs/policies/review-reject-repair-owner.yaml', 'utf8').replace(/\nstranded:[\s\S]*$/u, '\n'))).toThrow('stranded must be a mapping');
+  });
+  test('tick line names relaunched · waiting · handed', () => {
+    expect(repairOwnerLine([{ pr: 1, head: 'h', kind: 'assign', why: '', status: 'relaunched' }, { pr: 2, head: 'h', kind: 'waiting', why: '', status: 'waiting' }, { pr: 3, head: 'h', kind: 'handoff', why: '', status: 'handed' }]))
+      .toBe('repair relaunched #1 · repair waiting (launch refused) #2 · stranded repair handed on #3');
   });
 });

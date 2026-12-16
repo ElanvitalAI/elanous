@@ -21,7 +21,9 @@ export interface SmartMergeGraphPolicy {
   merge: { maxMainMoves: number; llmRetries: number; staleBehind: number };
   semantic: { minSharedSymbols: number };
   /** `resolver` = the resolver's version — ARG success facts count only runs of this version (a new resolver starts fresh) */
-  llm: { brains: string[]; contextMainCommits: number; contextMaxChars: number; resolver: string };
+  llm: { brains: string[]; contextMainCommits: number; contextMaxChars: number; resolver: string;
+    /** files at or over this many chars are resolved conflict block by conflict block (bytes outside the blocks untouched) · 0 = always */
+    hunkFirstMinChars: number };
   verify: { conflictMarkers: boolean; revertGuardMinLines: number; staleBase: boolean; typecheck: string; focusedTests: string };
   receipt: { maxAgeMin: number };
   arg: { windowH: number; lockTtlMin: number; rules: ArgRule[] };
@@ -71,7 +73,8 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
   return {
     merge: { maxMainMoves: num(y.merge?.max_main_moves, 'merge.max_main_moves'), llmRetries: num(y.merge?.llm_retries, 'merge.llm_retries'), staleBehind: num(y.merge?.stale_behind, 'merge.stale_behind') },
     semantic: { minSharedSymbols: num(y.semantic?.min_shared_symbols, 'semantic.min_shared_symbols') },
-    llm: { brains, contextMainCommits: num(y.llm?.context_main_commits, 'llm.context_main_commits'), contextMaxChars: num(y.llm?.context_max_chars, 'llm.context_max_chars'), resolver: str(y.llm?.resolver, 'llm.resolver') },
+    llm: { brains, contextMainCommits: num(y.llm?.context_main_commits, 'llm.context_main_commits'), contextMaxChars: num(y.llm?.context_max_chars, 'llm.context_max_chars'), resolver: str(y.llm?.resolver, 'llm.resolver'),
+      hunkFirstMinChars: y.llm?.hunk_first_min_chars === undefined ? 0 : num(y.llm.hunk_first_min_chars, 'llm.hunk_first_min_chars') },
     verify: {
       conflictMarkers: y.verify?.conflict_markers !== false, revertGuardMinLines: num(y.verify?.revert_guard_min_lines, 'verify.revert_guard_min_lines'),
       staleBase: y.verify?.stale_base !== false, typecheck: str(y.verify?.typecheck, 'verify.typecheck'), focusedTests: str(y.verify?.focused_tests, 'verify.focused_tests'),

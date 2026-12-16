@@ -1,5 +1,5 @@
 // REVIEW-REMOTE-PLACEMENT: `self review` picks where its body runs — mshq (review_cap 0) → remote · remote down → wait (run 0).
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,10 @@ import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult } from
 import { explicitReviewerOf, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { opAllowsReviewOverCap } from './self-review-cli.js';
 import { decideReviewPlacement, EX_TEMPFAIL, OUTBOX_LEDGERS, OUTBOX_SEED_LINES, filesBackCommand, mergeOutboxRows, seedOutboxTar, loadReviewPlacementPolicy, placeSelfReview, prNumbersOf, remoteReviewCommand, selfReviewArgvOf, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
+import { pinFixedReviewColumn } from '../kit/review-mix/fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 const HOSTS: PlacementHost[] = [
   { host: 'msb1', cap: 16, load1: 20, ncpu: 24 },   // 출처: #43111 test fixture — 0.83 load per cpu (busier remote)

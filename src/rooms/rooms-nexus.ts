@@ -6,6 +6,9 @@
 //     `org:<orgId>` per active enterprise membership (org ledger · left/suspended memberships are not spaces).
 // Built lazily on the first `/v1/rooms` request — a daemon that never opens a room pays nothing.
 import { join } from 'node:path';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { triggerEventLedgerPath } from '../loops/trigger-events.js';
+import { subscribeRoomTriggerEvents } from '../nexus/api/trigger-event-bridge.js';
 import { createRoomPush } from './room-push.js';
 import { debug } from '../debug/log.js';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
@@ -30,6 +33,7 @@ export interface NexusRoomsDeps {
   /** Pointer mail for the mail runtime (seat · hand · elan). */
   readonly postMail?: (envelope: { readonly from: string; readonly to: string; readonly body: string; readonly kind: string; readonly refs: readonly string[] }) => void;
   readonly dir?: string;
+  readonly triggerEventLedger?: string;
   /** DESKTOP-HITL-CARD — the decisions ledger a card's decisionRef points into (default: this host's ledger). */
   readonly decisions?: Pick<DecisionLedger, 'list' | 'decide'>;
 }
@@ -50,6 +54,7 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
   const policy = readRoomsPolicy();
   const dir = deps.dir ?? join(nexusRootDir(), 'rooms');
   const ledger = createRoomLedger({ dir, policy });
+  subscribeRoomTriggerEvents(ledger, deps.triggerEventLedger ?? triggerEventLedgerPath(deps.dir ?? effectiveInstanceRoot()));
   const mail = deps.postMail ?? ((e: Parameters<NonNullable<NexusRoomsDeps['postMail']>>[0]) => {
     const store = openMsgStore();
     try { store.post({ from: e.from, to: e.to, body: e.body, kind: e.kind, refs: [...e.refs] }); } finally { store.close(); }

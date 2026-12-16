@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-ONBOARD-CODEX-BOTH
+    module: src/ux-sim/sim-world/desktop/win-onboard-codex-both.ts
+  - id: WIN-ONBOARD-CODEX-BOTH-EDGES
+    module: src/ux-sim/sim-world/desktop/win-onboard-codex-both.ts

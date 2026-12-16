@@ -97,17 +97,31 @@ export function availabilityStep(prev: AvailabilityPrev | null, answered: boolea
 
 // ── tailnet presence ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface TailnetPeer { readonly hostName: string; readonly dnsName: string; readonly ips: readonly string[]; readonly online: boolean }
+export interface TailnetPeer {
+  readonly hostName: string; readonly dnsName: string; readonly ips: readonly string[]; readonly online: boolean;
+  /** GUARDIAN-HOST-HEAL: the peer's direct private (LAN) endpoint IP when tailscale reaches it directly (`CurAddr` 10/8 · 172.16/12 ·
+   *  192.168/16) — the guardian's second path when tailnet TCP is blocked but the machine is up. null = relayed / public / none. */
+  readonly directLanIp?: string | null;
+}
+
+const PRIVATE_V4 = /^(10\.\d+|172\.(1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+$/u;
+/** Pure: `CurAddr` («192.168.0.27:41641» · «[fd..]:41641» · «») → its private IPv4, else null. */
+export function directLanIpOf(curAddr: unknown): string | null {
+  if (typeof curAddr !== 'string' || !curAddr) return null;
+  const ip = curAddr.replace(/:\d+$/u, '');
+  return PRIVATE_V4.test(ip) ? ip : null;
+}
 
 /** Pure: `tailscale status --json` → peers (Self excluded — this machine is probed locally). Malformed → []. */
 export function parseTailnetPeers(json: string): TailnetPeer[] {
   try {
-    const doc = JSON.parse(json) as { Peer?: Record<string, { HostName?: unknown; DNSName?: unknown; TailscaleIPs?: unknown; Online?: unknown }> };
+    const doc = JSON.parse(json) as { Peer?: Record<string, { HostName?: unknown; DNSName?: unknown; TailscaleIPs?: unknown; Online?: unknown; CurAddr?: unknown }> };
     return Object.values(doc.Peer ?? {}).map(p => ({
       hostName: typeof p.HostName === 'string' ? p.HostName : '',
       dnsName: typeof p.DNSName === 'string' ? p.DNSName.replace(/\.$/u, '') : '',
       ips: Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs.filter((x): x is string => typeof x === 'string') : [],
       online: p.Online === true,
+      directLanIp: directLanIpOf(p.CurAddr),
     }));
   } catch { return []; }
 }
@@ -115,12 +129,18 @@ export function parseTailnetPeers(json: string): TailnetPeer[] {
 /** Pure: the tailnet presence of an ssh target. `target` = the alias's resolved HostName (`ssh -G`), matched by tailnet IP,
  *  full MagicDNS name or its first label, then the alias itself by first label. No match → unknown (the ssh probe decides). */
 export function tailnetPresence(alias: string, target: string | null, peers: readonly TailnetPeer[]): 'online' | 'offline' | 'unknown' {
+  const hit = tailnetPeerOf(alias, target, peers);
+  return hit ? (hit.online ? 'online' : 'offline') : 'unknown';
+}
+
+/** Pure: the tailnet peer an ssh target names (same match as tailnetPresence) · null = none. */
+export function tailnetPeerOf(alias: string, target: string | null, peers: readonly TailnetPeer[]): TailnetPeer | null {
   const keys = [target, alias].filter((k): k is string => !!k).map(k => k.toLowerCase());
   for (const key of keys) {
     const hit = peers.find(p => p.ips.includes(key) || p.dnsName.toLowerCase() === key || p.dnsName.split('.')[0]!.toLowerCase() === key);
-    if (hit) return hit.online ? 'online' : 'offline';
+    if (hit) return hit;
   }
-  return 'unknown';
+  return null;
 }
 
 export function interpretTailnetStatus(result: { status: number | null; stdout: string | null; error?: Error }): {
@@ -167,6 +187,14 @@ export function liveTailnetPresence(alias: string, policy: AvailabilityPolicy = 
     }
     return tailnetPresence(alias, targetMemo.get(alias) ?? null, status.peers);
   } catch { return 'unknown'; }
+}
+
+/** Live: the direct LAN IP tailscale currently reaches this ssh alias on (GUARDIAN-HOST-HEAL second path) · null = none. Never throws. */
+export function liveTailnetDirectLanIp(alias: string, policy: AvailabilityPolicy = liveAvailabilityPolicy(), nowMs = Date.now()): string | null {
+  try {
+    liveTailnetPresence(alias, policy, nowMs); // fills the ssh -G memo
+    return tailnetPeerOf(alias, targetMemo.get(alias) ?? null, tailnetStatus(policy, nowMs).peers)?.directLanIp ?? null;
+  } catch { return null; }
 }
 
 /** Tests: drop the tailnet / ssh -G memo. */

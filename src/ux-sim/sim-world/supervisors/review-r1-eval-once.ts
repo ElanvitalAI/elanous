@@ -129,10 +129,22 @@ export async function runCap(): Promise<SimWorldScenarioOutcome> {
       return fail('an open r1 core past the cap was not admitted', { result: open.out.results[0], errors: open.errors });
     seedCappedPr(closedRoot, 46224, false);
     const closed = await reviewRound(closedRoot, 46224, { head: head('f'), review: delta([], ['[NEW-CORRECTNESS] 또 다른 지적']) }, comments);
-    if (closed.out.failed !== 1 || closed.intents.length !== 0 || !closed.errors.includes('r1 코어가 모두 닫혔다'))
+    if (closed.out.failed !== 1 || closed.intents.length !== 0 || !closed.errors.includes('all r1 cores are closed'))
       return fail('every r1 core closed past the cap must be refused without a model call', { result: closed.out.results[0], intents: closed.intents.length, errors: closed.errors });
     if (!ledger(openRoot).some(r => r.kind === 'cap' && r.decision === 'r1-core-open') || !ledger(closedRoot).some(r => r.kind === 'cap' && r.decision === 'r1-core-closed'))
       return fail('cap answers not recorded', { open: ledger(openRoot), closed: ledger(closedRoot) });
+    const last = join(closedRoot, 'review-results', 'pr-46224-555555555555.json');
+    const row = JSON.parse(readFileSync(last, 'utf8'));
+    row.verdict = 'warn';
+    row.r1Gate.late = [{ text: 'A new write can lose data' }];
+    writeFileSync(last, JSON.stringify(row));
+    const confirm = await reviewRound(closedRoot, 46224, { head: head('e'), review: { reviewed: true, verdict: 'pass', mustFix: [], shouldFix: [] } }, comments);
+    const release = confirm.out.results[0]?.reviewCapPolicy as { releasePath?: string } | undefined;
+    if (confirm.saved?.verdict !== 'pass' || release?.releasePath !== 'late-finding-confirmation')
+      return fail('a new head after a late warning must receive a confirmation', { result: confirm.out.results[0], errors: confirm.errors });
+    const next = await reviewRound(closedRoot, 46224, { head: head('d'), review: verdictFail([CORE1]) }, comments);
+    if (!next.errors.includes('all r1 cores are closed') || next.intents.length)
+      return fail('the confirmation cannot release another round', next.out.results[0]);
     return { ok: true };
   } finally {
     if (prevTraffic === undefined) delete process.env.ELANOUS_TRAFFIC_SIGNAL; else process.env.ELANOUS_TRAFFIC_SIGNAL = prevTraffic;

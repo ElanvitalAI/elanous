@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HAND-PRE-PR-RATCHET-LIGHT-PROOF": {
+      "expect": "green",
+      "reason": "The real PR manager repairs staged changes before a local push and reports fixes, skips and manual work.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

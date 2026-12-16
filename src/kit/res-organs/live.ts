@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { CloudState, StartFailureRule } from './index.js';
 import { findCloudHost, type CloudHostSnapshot } from '../../fleet/cloud-host-inventory.js';
+import { gcpAuthArgs, gcpAutomationAuth } from '../../fleet/gcp-keyless-auth.js';
 
 export const VM_ORGANS_POLICY = resolve(import.meta.dir, '../../../graphs/policies/vm-organs.yaml');
 export interface VmOrgansFile { readonly startFailure: readonly StartFailureRule[]; readonly cloudEnv: Readonly<Record<string, readonly string[]>> }
@@ -76,11 +77,13 @@ export function liveCloudStates(seatState: string, hosts: readonly string[], tim
     try { lists[`aws@${loc}`] = r.status === 0 ? new Map((JSON.parse(String(r.stdout)) as Array<[string | null, string]>).filter(x => x[0]).map(x => [x[0]!, x[1]] as const)) : null; } catch { lists[`aws@${loc}`] = null; }
   }
   if (map.some(r => r.provider === 'gcp')) {
-    const env = envFor('gcp'); const proj = actuatorConst(seatState, 'GPROJ'); const sa = actuatorConst(seatState, 'GSA');
-    if (!env) lists.gcp = null;
+    // GCP-KEYLESS-AUTOMATION-AUTH: the keyless reader (WIF · no human session) when this host has its config · else the old path.
+    const base = envFor('gcp'); const proj = actuatorConst(seatState, 'GPROJ'); const sa = actuatorConst(seatState, 'GSA');
+    const auth = base ? gcpAutomationAuth('reader', { baseEnv: base }) : null;
+    if (!auth || auth.mode === 'unmeasurable') lists.gcp = null;   // unknown («측정 불가»), never «absent»
     else {
-      const args = ['compute', 'instances', 'list', '--format=json(name,status)', ...(proj ? ['--project', proj] : []), ...(sa ? [`--impersonate-service-account=${sa}`] : [])];
-      const r = spawnSync('gcloud', args, { encoding: 'utf8', timeout: timeoutMs, env });
+      const args = ['compute', 'instances', 'list', '--format=json(name,status)', ...(proj ? ['--project', proj] : []), ...gcpAuthArgs(auth, sa)];
+      const r = spawnSync('gcloud', args, { encoding: 'utf8', timeout: timeoutMs, env: auth.env });
       try { lists.gcp = r.status === 0 ? new Map((JSON.parse(String(r.stdout)) as Array<{ name?: string; status?: string }>).filter(x => x.name).map(x => [x.name!, x.status ?? ''] as const)) : null; } catch { lists.gcp = null; }
     }
   }

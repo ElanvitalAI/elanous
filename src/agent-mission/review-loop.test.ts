@@ -3,6 +3,7 @@ import { debug } from '../debug/log.js';
 import * as llm from '../llm.js';
 import { setUserConfigOverlay } from '../user-config.js';
 import { buildReworkMission, classifyReview, extractAppliedReviewItems, fetchAppliedReviewItemsForBranch, fetchLatestReview, judgeAndFinalize, prepareReviewLoopContext, runReviewLoop, runReworkMission, type LatestReviewSource } from './review-loop.js';
+import type { RailParkWork } from '../kit/stage-ledger/rail-service-adapters.js';
 import { buildJudgePrompt, parseJudge, type AcpJudgeResult } from './acp-judge.js';
 import { format } from '../agent-substrate/pr-comment-meta.js';
 import type { AgentMissionResult, AgentMissionSpec } from './driver.js';
@@ -659,7 +660,9 @@ describe('review-loop rework 백엔드 선택', () => {
     try {
       const cases = [
         [{ reworkBackend: 'claude' }, 'claude', 'cli'],
-        [{ configuredReworkBackend: 'gemini' }, 'gemini', 'config'],
+        // ⛔⭐ HAND-GEMINI-RETIRE: `gemini` 백엔드는 무별칭 삭제됨 — 이 축(configured→backend 해석)은
+        //    등록된 실제 백엔드 `agy` 로 시험한다(gemini↔agy 교체는 그 은퇴 커밋 777631e338e 의 본문 지침).
+        [{ configuredReworkBackend: 'agy' }, 'agy', 'config'],
         [{}, 'codex', 'default'],
       ] as const;
       const chosen: string[] = [];
@@ -693,6 +696,74 @@ describe('review-loop rework 백엔드 선택', () => {
     expect(seen?.screensDir).toBeUndefined();
     expect(seen?.mission).toContain('리뷰 지적');
     expect(seen?.mission).toContain('사람 자료');
+  });
+
+  test('review-loop leaves parked work untouched when there is no checkpoint to resume', async () => {
+    const result = await runReviewLoop('5550', {
+      railWork: { workId: 'review-work-43', startedVersion: 'release-a' },
+      loadRailPark: () => ({
+        schema: 'rail-park@1', service: 'review-loop', workId: 'review-work-43', startedVersion: 'release-a',
+        state: 'parked', receipt: null, epoch: 0, checkpointRef: null,
+      }),
+      saveRailPark: () => { throw new Error('Unexpected write without a checkpoint'); },
+      runGh: args => args.includes('reviews,comments,headRefName,title,body') ? JSON.stringify(source()) : '{"files":[]}',
+      classify: async () => ({ verdict: 'reject', asks: [], reason: 'redesign', classificationSource: 'llm' }),
+    });
+    expect(result).toMatchObject({ action: 'parked', workId: 'review-work-43', railEffect: 'mismatch' });
+  });
+
+  test('review-loop entrance keeps the original work ID through park, resume and a duplicate receipt', async () => {
+    const workId = 'review-work-42';
+    const rows = new Map<string, RailParkWork>();
+    let writes = 0;
+    const files = JSON.stringify({ files: [{ path: 'src/example.ts', additions: 1, deletions: 0 }] });
+    const ghFor = (comments: string[]) => (args: string[]) => {
+      if (args[1] === 'view') return args.includes('reviews,comments,headRefName,title,body') ? JSON.stringify(source()) : files;
+      if (args[1] === 'diff') return 'diff';
+      if (args[1] === 'comment') comments.push(args[args.indexOf('--body') + 1]!);
+      return '';
+    };
+    const rail = {
+      railWork: { workId, startedVersion: 'release-a', checkpointRef: 'checkpoints/review-work-42/0' },
+      loadRailPark: (id: string) => rows.get(id) ? JSON.parse(JSON.stringify(rows.get(id))) as RailParkWork : null,
+      saveRailPark: (work: RailParkWork) => {
+        writes++;
+        rows.set(work.workId, JSON.parse(JSON.stringify(work)) as RailParkWork);
+      },
+    };
+    const reject = await runReviewLoop('5550', {
+      ...rail,
+      runGh: ghFor([]),
+      classify: async () => ({ verdict: 'reject', asks: [], reason: 'redesign', classificationSource: 'llm' }),
+    });
+    expect(reject).toMatchObject({ action: 'parked', workId, railEffect: 'duplicate' });
+    expect(rows.get(workId)).toMatchObject({
+      state: 'resumed', epoch: 1,
+      receipt: { kind: 'resume', epoch: 0, checkpointRef: 'checkpoints/review-work-42/0' },
+    });
+
+    const resume = await runReviewLoop('5550', {
+      ...rail,
+      finalJudge: true,
+      runGh: ghFor([]),
+      classify: async () => ({ verdict: 'reinforce', asks: ['fix the gate'], reason: 'needs work', classificationSource: 'llm' }),
+      judge: async () => ({ verdict: 'reject', asks: [], reason: 'hold', raw: 'reject' }),
+      runMission: async () => ({ ...missionResult, worktree: '/tmp/review-work-42' }),
+    });
+    expect(resume).toMatchObject({ action: 'parked', workId, railEffect: 'duplicate' });
+    expect(rows.get(workId)).toMatchObject({ workId, state: 'resumed', epoch: 1 });
+
+    const duplicate = await runReviewLoop('5550', {
+      ...rail,
+      finalJudge: true,
+      runGh: ghFor([]),
+      classify: async () => ({ verdict: 'reinforce', asks: ['fix the gate'], reason: 'needs work', classificationSource: 'llm' }),
+      judge: async () => ({ verdict: 'reject', asks: [], reason: 'hold', raw: 'reject' }),
+      runMission: async () => ({ ...missionResult, worktree: '/tmp/review-work-42' }),
+    });
+    expect(duplicate).toMatchObject({ action: 'parked', workId, railEffect: 'duplicate' });
+    expect(rows.get(workId)?.epoch).toBe(1);
+    expect(writes).toBe(1);
   });
 
   test('미등록 백엔드는 조용히 codex 로 폴백하지 않고 명시 에러다', async () => {

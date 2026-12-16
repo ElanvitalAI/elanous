@@ -646,7 +646,7 @@ test('countOpenFds on win32 queries PowerShell HandleCount for current pid with 
   });
   expect(calls).toEqual([
     {
-      file: 'powershell.exe',
+      file: String.raw`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
       args: ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id 4242).HandleCount'],
       timeout: WIN32_HANDLE_COUNT_TIMEOUT_MS,
     },

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PHASE-EXPIRY-RESTORES-PRIOR-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PHASE-EXPIRY-RESTORES-PRIOR-PROOF.ts }
+fixture:
+  op: { land: 30, until: '2026-12-15T15:51:00Z' }
+  guardian: { land: 50, until: '2026-12-15T09:51:00Z' }
+  start: '2026-12-15T07:51:00Z'
+  override: '2026-12-15T07:52:00Z'

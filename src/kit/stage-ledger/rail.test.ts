@@ -37,7 +37,8 @@ test('rail.yaml owner and subscribers match the liaison-map event rail-actor-mis
 });
 
 test('a broken rail YAML is refused with the field named (shared head ⊕ rail rules)', () => {
-  const head = { version: 1, stage: 'rail', owner: 'RELEASE-ROCKET', door: 'RELEASE-ROCKET', paths: [{ id: 'rail', match: { kind: 'rail' } }, { id: 'other' }], actor: { env: ['ELANOUS_ACTOR'] }, incident: { key_prefix: 'rail-x' } };
+  const head = { boot: rail().doc.boot, version: 1, stage: 'rail', owner: 'RELEASE-ROCKET', door: 'RELEASE-ROCKET', paths: [{ id: 'rail', match: { kind: 'rail' } }, { id: 'other' }], actor: { env: ['ELANOUS_ACTOR'] }, incident: { key_prefix: 'rail-x' } };
+  expect(parseRailPolicy({ ...head, boot: {} }).policy).toBeNull();
   expect(parseRailPolicy({ ...head, door: 'OP' }).errors).toEqual(['door: OP must be the owner RELEASE-ROCKET (one stage · one door · one owner)']);
   expect(parseRailPolicy({ ...head, install_kinds: ['nope'] }).errors).toEqual(['install_kinds: nope is not a path']);
   expect(parseRailPolicy({ ...head, actor: {} }).errors).toEqual(['actor.env: the env names that carry the actor']);

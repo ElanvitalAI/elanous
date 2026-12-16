@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: HQ-MISSION-LINT-MARKER
+    module: src/ux-sim/sim-world/desktop/hq-mission-lint-marker.ts

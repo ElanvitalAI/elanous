@@ -38,6 +38,7 @@ import { readSpotAsk } from './kpi-capacity.js';
 import type { Job } from '../kit/gate-desk/index.js';
 import type { CapRow, RequestRow, ResponseRow } from '../kit/gate-desk/capacity.js';
 import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
+import { pregateLaneDir } from '../kit/receipt/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { GUARDIAN_SPOT_NOTE, policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
 import { newWorkHold } from '../kit/resource-facts/route.js';
@@ -404,6 +405,24 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
   const answers = new Map(rows.filter((r): r is ResponseRow => r.type === 'response').map(r => [r.requestId, r]));
   const latest = new Map<string, RequestRow>();
   for (const r of rows) if (r.type === 'request' && r.kind === 'scale-up') latest.set(r.lane, r);
+  // SPOT-DESK-SUSTAINED-HISTORY (12-16 19:x KST: 0 spot · pregate 4 + test-run 12 queued · room 0 — the desk re-asks every ~10 min,
+  // the guardian refuses 1–5 min later, and the spot tick kept landing on the NEW ask still waiting for its answer → «not sustained»
+  // every time, while the asks before it in the same lane were refused in a row): a lane whose earlier scale-up inside
+  // desk_ask_max_age_min the lease pool left unfilled has already tried L1 — the waiting re-ask does not reset that.
+  // The lane's LAST settled earlier ask decides (time order): unfilled → L1 tried · filled (approved / partial in full) → reset.
+  const settled = new Map<string, { t: number; unfilled: boolean }>();
+  for (const r of rows) {
+    if (r.type !== 'request' || r.kind !== 'scale-up' || latest.get(r.lane) === r) continue;
+    const at = parseTs(r.at);
+    if (!at || at > now || minutesBetween(now, at) > pol.demand.deskAskMaxAgeMin) continue;
+    const a = answers.get(r.id);
+    const ttlOver = (parseTs(r.expiresAt)?.getTime() ?? Infinity) <= now.getTime();
+    if (!a && !ttlOver) continue; // still open: not settled either way
+    const unfilled = !a || (a.decision !== 'approved' && (a.decision !== 'partial' || a.grantedSlots < r.slots));
+    const prior = settled.get(r.lane);
+    if (!prior || at.getTime() >= prior.t) settled.set(r.lane, { t: at.getTime(), unfilled });
+  }
+  const triedL1 = new Set([...settled].filter(([, v]) => v.unfilled).map(([lane]) => lane));
   let slots = 0; const why: string[] = [];
   let tscDemand: true | undefined;
   let sustained: true | undefined;
@@ -415,9 +434,9 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
     if (unfilled <= 0) continue;
     slots += unfilled;
     const ttlOver = (parseTs(req.expiresAt)?.getTime() ?? Infinity) <= now.getTime();
-    if (a || ttlOver) sustained = true;
+    if (a || ttlOver || triedL1.has(lane)) sustained = true;
     if (lane === 'pregate' || lane === 'land') tscDemand = true;
-    why.push(`${lane} +${unfilled} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : 'unanswered'})`);
+    why.push(`${lane} +${unfilled} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : triedL1.has(lane) ? 'unanswered · earlier ask unfilled' : 'unanswered'})`);
   }
   return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}), ...(sustained ? { sustained } : {}) } : null;
 }
@@ -2029,7 +2048,7 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
       return (snap.vms ?? []).filter(v => v.status === 'running' && !v.host.startsWith('spot-')).reduce((a, v) => a + (v.hourlyUsd ?? 0), 0);
     },
     gateMinutes: () => {
-      const dir = join(seatState, 'RES', 'evidence', 'PREGATE-GREEN'); const rows: Array<{ mtimeMs: number; minutes: unknown }> = [];
+      const dir = pregateLaneDir('PREGATE-GREEN', seatState); const rows: Array<{ mtimeMs: number; minutes: unknown }> = [];
       try {
         const cut = Date.now() - policy.demand.gateTime.windowH * 3_600_000;
         for (const e of readdirSync(dir)) {
@@ -2052,8 +2071,8 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
     },
     receiptDirs: () => {
       const out: Array<{ name: string; mtimeMs: number }> = [];
-      for (const k of ['PREGATE-GREEN', 'PREGATE-RED']) {
-        const dir = join(seatState, 'RES', 'evidence', k);
+      for (const k of ['PREGATE-GREEN', 'PREGATE-RED'] as const) {
+        const dir = pregateLaneDir(k, seatState);
         try { for (const e of readdirSync(dir)) { try { out.push({ name: e, mtimeMs: statSync(join(dir, e)).mtimeMs }); } catch { /* raced */ } } } catch { /* none */ }
       }
       return out;

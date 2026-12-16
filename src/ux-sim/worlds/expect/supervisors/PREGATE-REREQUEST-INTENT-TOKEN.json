@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-REREQUEST-INTENT-TOKEN": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "A pregate re-ask with no reason token is answered by a same-head GREEN readable here (desk closes it done, launched 0, any requester incl. COS); a regate / infra_retry re-ask still launches once; the security re-gate always runs; a stranded GREEN or a RED-only head still runs; the `eln job submit` door reads the same-head receipt before it queues a tokenless re-ask."
+    }
+  }
+}

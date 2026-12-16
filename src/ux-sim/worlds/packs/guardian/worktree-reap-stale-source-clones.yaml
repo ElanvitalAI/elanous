@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: WORKTREE-REAP-STALE-SOURCE-CLONES
+    module: src/ux-sim/sim-world/guardian/worktree-reap-stale-source-clones.ts

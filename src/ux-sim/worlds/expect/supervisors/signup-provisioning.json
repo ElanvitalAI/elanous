@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SIGNUP-PROVISIONING": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Handle and space ownership commit together. A conflicting or permanently revoked space rolls back the claim."
+    }
+  }
+}

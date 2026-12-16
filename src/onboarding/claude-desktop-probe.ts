@@ -1,3 +1,4 @@
+import { spawnWindowsPowerShell } from '../platform/win-powershell-child.cjs';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, win32 } from 'node:path';
@@ -49,7 +50,7 @@ export interface ClaudeDesktopProbeDeps {
   home?: string;
   env?: Record<string, string | undefined>;
   fs?: ClaudeDesktopProbeFs;
-  exec?: (command: string, args: readonly string[]) => ClaudeDesktopProbeExecResult;
+  exec?: (command: string, args: readonly string[], env?: NodeJS.ProcessEnv) => ClaudeDesktopProbeExecResult;
 }
 
 const DEFAULT_FS: ClaudeDesktopProbeFs = {
@@ -65,9 +66,10 @@ const DEFAULT_FS: ClaudeDesktopProbeFs = {
   },
 };
 
-function defaultExec(command: string, args: readonly string[]): ClaudeDesktopProbeExecResult {
+function defaultExec(command: string, args: readonly string[], env?: NodeJS.ProcessEnv): ClaudeDesktopProbeExecResult {
   try {
     const res = spawnSync(command, [...args], {
+      env,
       encoding: 'utf8',
       timeout: 5_000,
       maxBuffer: 64 * 1024,
@@ -451,10 +453,10 @@ type MsixPackageLookup =
   | { kind: 'unmeasured' };
 
 function detectMsixPackageVersion(
-  exec: (command: string, args: readonly string[]) => ClaudeDesktopProbeExecResult,
+  exec: NonNullable<ClaudeDesktopProbeDeps['exec']>,
 ): MsixPackageLookup {
   try {
-    const res = exec('powershell', [
+    const res = spawnWindowsPowerShell(exec, [
       '-NoProfile',
       '-Command',
       '(Get-AppxPackage -Name "*Claude*").Version | Select-Object -First 1',
@@ -470,7 +472,7 @@ function detectMsixPackageVersion(
 }
 
 function detectWindowsVersion(
-  exec: (command: string, args: readonly string[]) => ClaudeDesktopProbeExecResult,
+  exec: NonNullable<ClaudeDesktopProbeDeps['exec']>,
   flavor: 'exe' | 'msix',
   installPath: string | null,
   msixVersion: string | null,
@@ -480,7 +482,7 @@ function detectWindowsVersion(
   }
   if (installPath) {
     const escaped = installPath.replace(/'/g, "''");
-    const res = exec('powershell', [
+    const res = spawnWindowsPowerShell(exec, [
       '-NoProfile',
       '-Command',
       `(Get-Item '${escaped}').VersionInfo.ProductVersion`,
@@ -493,7 +495,7 @@ function detectWindowsVersion(
 
 function detectMacVersion(
   fs: ClaudeDesktopProbeFs,
-  exec: (command: string, args: readonly string[]) => ClaudeDesktopProbeExecResult,
+  exec: NonNullable<ClaudeDesktopProbeDeps['exec']>,
   appPath: string,
 ): string | null {
   const plistPath = join(appPath, 'Contents', 'Info.plist');

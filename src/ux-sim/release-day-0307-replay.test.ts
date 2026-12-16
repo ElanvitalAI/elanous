@@ -250,7 +250,7 @@ test('RELEASE-GRAPH-ABSORB-ALL: release-day replay stays in declared recipes, po
   expect(manifest.graph).toBe('release-loop');
   expect(manifest.identity).toBe('elanous-0.x-release');
   expect(manifest.inputs).toEqual(['manual', 'release.cut.due']);
-  expect(manifest.hitlNodes).toEqual(['approve-publish', 'approve-continue', 'gate-repair-recovery', 'gate-heal-decision', 'approve-cloud-elastic']);
+  expect(manifest.hitlNodes).toEqual(['approve-publish', 'approve-continue', 'gate-repair-recovery', 'gate-heal-decision', 'approve-cloud-elastic', 'approve-win-signed-upload']);
   expect(manifest.domainPackRules.filter((id) => id.startsWith('release-gate:'))).toHaveLength(6);
   expect(manifest.domainPackRules).toContain('release-gate:fail-unmeasured-disjoint');
   expect(manifest.edgeVocabulary).toEqual(['outcome', 'heal', 'retry', 'detour', 'rejoin', 'append-recheck', 'accept', 'escalate']);

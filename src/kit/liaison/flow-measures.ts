@@ -41,9 +41,15 @@ export function blockResolveLatency(rows: readonly CellBlockRow[], now: number):
   return median(delays);
 }
 
-export function readyClaimsPerHour(history: readonly ChecklistHistory[], now: number): number {
-  return history.filter(row => recent(row.at, now) && row.field === 'claim' && row.from === null
-    && typeof row.to === 'string' && row.to.length > 0).length;
+/** CELL-OWNERSHIP-SPLIT — `offPool` drops incident / mail lane cells from the board supply rate (C3) · `writerClaims` counts a
+ *  hand's first writer claim on a coordinator-accountable cell as a claim too (C1: such cells are claimed as writer). Absent =
+ *  the pre-split count (owner claims only). */
+export interface ReadyClaimsOptions { readonly offPool?: (cellId: string) => boolean; readonly writerClaims?: boolean }
+
+export function readyClaimsPerHour(history: readonly ChecklistHistory[], now: number, opts: ReadyClaimsOptions = {}): number {
+  const writerTo = (to: unknown): boolean => !!to && typeof to === 'object' && typeof (to as { seat?: unknown }).seat === 'string' && (to as { seat: string }).seat.length > 0;
+  return history.filter(row => recent(row.at, now) && row.from === null && !opts.offPool?.(row.id)
+    && ((row.field === 'claim' && typeof row.to === 'string' && row.to.length > 0) || (opts.writerClaims === true && row.field === 'writer' && writerTo(row.to)))).length;
 }
 
 export function readPrescriptionLatency(stateRoot: string, now: number): number | null {

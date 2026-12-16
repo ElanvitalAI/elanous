@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: APP-BUILD-START-WITHOUT-MEMBER-BINDING, module: src/ux-sim/sim-world/supervisors/APP-BUILD-START-WITHOUT-MEMBER-BINDING.ts }
+fixtures:
+  ask: '용평 스키 강습 예약 앱 만들어줘'
+  workspaceDir: owner-device

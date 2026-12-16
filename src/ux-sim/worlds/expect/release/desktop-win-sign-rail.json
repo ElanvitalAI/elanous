@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/DESKTOP-WIN-SIGN-RAIL": {
+      "expect": "green",
+      "reason": "Release graph desktop-win-sign selects a Windows signing host from the world ledger, streams secrets from eln secret env over SSH stdin only, handles DPAPI logon-child and invalid-signature fallback, masks sensitive output, cleans remote temp state, and gates signed uploads behind crown approval.",
+      "greenSince": "2026-12-16 DESKTOP-WIN-SIGN-RAIL"
+    }
+  }
+}

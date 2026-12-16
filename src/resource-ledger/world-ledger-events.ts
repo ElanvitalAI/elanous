@@ -86,9 +86,20 @@ export type WorldHostObservationEvent = {
   /** the transport's exit code on a failure (git push 128 · ssh 255) */
   rc?: number; detail?: string;
 };
+/** HOST-RECOVERED-TRIGGER (대표 12-16) — one experiment waiting for a host to come back (`op: wait` · the guardian writes it through
+ *  `eln world host experiment`) · withdrawn (`cancel`) · started by the recovered trigger (`start` · consumes the wait) · or held
+ *  because the host lacks the run tag (`hold` · the wait stays). `recipe` names graphs/policies/host-liveness.yaml `recovered.recipes`.
+ *  Not folded by foldWorld — read by src/kit/host-liveness/recovered.ts only. */
+export const HOST_EXPERIMENT_OPS = ['wait', 'cancel', 'start', 'hold'] as const;
+export type HostExperimentOp = typeof HOST_EXPERIMENT_OPS[number];
+export type WorldHostExperimentEvent = {
+  event: 'world-host-experiment'; at: string; by: string; host: string; experiment: string; recipe: string; op: HostExperimentOp; reason: string;
+  /** start: the launched child (pid · log) or why the launch failed */
+  detail?: string; ok?: boolean;
+};
 export type WorldLedgerEvent = WorldActorEvent | WorldSweepEvent | WorldControlEvent | WorldHostProposalEvent | WorldHostChangeEvent | WorldHostCognitionEvent | WorldOnDemandReviewEvent;
 
-export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-on-demand-review'] as const;
+export const WORLD_LEDGER_EVENT_TYPES = ['world-actor', 'world-sweep', 'world-control', 'world-host-proposal', 'world-host-change', 'world-host-cognition', 'world-host-observation', 'world-host-experiment', 'world-on-demand-review'] as const;
 
 const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const optText = (v: unknown, max = 1000) => v === undefined || v === null || (typeof v === 'string' && v.length <= max);
@@ -136,6 +147,11 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
   if (row.event === 'world-host-observation') {
     return text(row.host, 200) && (HOST_OBSERVATION_SIGNALS as readonly string[]).includes(String(row.signal)) && typeof row.ok === 'boolean'
       && text(row.source, 200) && (row.rc === undefined || Number.isSafeInteger(row.rc)) && optText(row.detail, 300);
+  }
+  if (row.event === 'world-host-experiment') {
+    return text(row.host, 200) && /^[A-Za-z0-9][\w.:-]{0,79}$/u.test(String(row.experiment)) && /^[a-z0-9][\w-]{0,79}$/u.test(String(row.recipe))
+      && (HOST_EXPERIMENT_OPS as readonly string[]).includes(String(row.op)) && text(row.reason, 1000) && optText(row.detail, 1000)
+      && (row.ok === undefined || typeof row.ok === 'boolean');
   }
   if (row.event === 'world-host-cognition') {
     return text(row.host, 200) && text(row.changeKey, 400) && text(row.cognition, 1000) && text(row.action, 1000)

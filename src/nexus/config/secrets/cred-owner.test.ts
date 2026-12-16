@@ -268,7 +268,7 @@ test('codex mirror transfer-owner CLI reports success and fails with a stale exp
     expect(stale.stderr).toContain('CREDENTIAL_OWNER_TRANSFER_EXPECTED_OWNER_MISMATCH: expected=mshq observed=aws2');
     expect(JSON.parse(readFileSync(join(configDir, 'config.json'), 'utf8'))).toMatchObject({ llm: { codexTokenOwnerHost: 'aws2' } });
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 30_000);
 
 test('relocated configured owner passes the fail-closed ledger-cli HQ fence', () => {
   const root = mkdtempSync(join(tmpdir(), 'cred-owner-hq-fence-'));

@@ -1,3 +1,8 @@
+import * as config from '../../elanous-config-dir.js';
+import { join } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { resolveTurnRoutePin } from '../../plugins/core/turn-route-pin.js';
+import { createChildPluginRoutes } from '../../cli/child-plugin-routes.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { toolSurface } from './index.js';
 import {
@@ -172,5 +177,35 @@ describe("toolSurface('chat') — SelfImplement 가 열렸다", () => {
     // 대표 이 정의한 호스트 기준이 「PTY 를 쓸 수 있나」다. 그 선을 넘지 않았음을 못 박는다.
     const names = toolSurface('chat').specs.map(nameOf);
     expect(names.some((n) => n.startsWith('WebTerminal'))).toBe(false);
+  });
+});
+
+describe('daemon app route assembly', () => {
+  test('web and TUI expose the app routes and pin the same request', () => {
+    const web = toolSurface('chat').specs;
+    const tui = createChildPluginRoutes({}).hostTools;
+    for (const name of ['app_build_plan', 'app_build', 'app_deploy', 'app_create']) {
+      expect(web.filter(tool => tool.name === name)).toHaveLength(1);
+      expect(tui.some(tool => tool.name === name)).toBe(true);
+    }
+    const request = '예약 앱 만들어줘';
+    expect(resolveTurnRoutePin(request, web)?.tool.name).toBe('app_build');
+    expect(resolveTurnRoutePin(request, web)?.tool.name).toBe(resolveTurnRoutePin(request, tui)?.tool.name);
+  });
+
+  test('app_create without host authority fails closed in a temporary config', async () => {
+    const previous = config.getElanousConfigDirOverride();
+    const source = config.getElanousConfigDirOverrideSource();
+    const root = mkdtempSync(join(process.env.TMPDIR ?? process.cwd(), 'daemon-app-route-'));
+    config.setElanousConfigDir(root, 'flag');
+    try {
+      const result = await toolSurface('chat').dispatch('app_create', {
+        root, files: [], metadata: {}, fileArtifactAuthority: { ownerId: 'member', runId: 'run', approved: true },
+      }, { ...ctx(), verifiedOwner: { id: 'member' } });
+      expect(result).toMatchObject({ ok: false });
+    } finally {
+      if (previous) config.setElanousConfigDir(previous, source); else config.resetElanousConfigDir();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

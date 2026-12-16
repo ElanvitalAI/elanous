@@ -478,6 +478,7 @@ supervises:
   - { graph: signal-judge, kpis: [] }   # 신호 판정(사고 레인) · high 후보 LLM 판정 (graphs/triggers/signal-judge.yaml names loop:guardian@1 back)
   - { graph: signal-tick, kpis: [] }   # SIGNAL-TICK-EXTERNAL-RECEPTORS · 바깥 세계 수용체 → 신호 원장 (graphs/triggers/signal-tick.yaml names loop:guardian@1 back · stale 수 = signals/tick-last.json)
   - { graph: host-liveness-absent, kpis: [unnormalized_cases] }      # HOST-LIVENESS-ONE-PROBE · 단일 생존 탐침(world-sweep) 부재 감시
+  - { graph: host-liveness-recovered, kpis: [unnormalized_cases] }   # HOST-RECOVERED-TRIGGER · 기기 복귀 → 대기 실험 시작 ⊕ 관제 한 줄(대표 12-16)
   - { graph: res-patrol, file: ops/res-patrol.yaml, kpis: [unnormalized_cases] }   # RES 순찰 (RES 자리 없음 → 수호자 · 카드 OP)
   - { graph: brain-supply, file: ops/brain-supply.yaml, kpis: [unnormalized_cases] }   # BODY-SIGNIN-PROBE (12-06) · 몸별 로그인 사실(claude·agy·codex·grok × 호스트) → 두뇌 문 · 한 번도 등록 안 돼 원격 호스트 사실 0
   # ── HQ-STANDBY-READINESS-GRAPH (대표 12-01 08:4x «본부 이사 점검 태세») — 대기 본부 준비도 ⊕ 주간 전환 연습 (each graph names loop:guardian@1 back) ──

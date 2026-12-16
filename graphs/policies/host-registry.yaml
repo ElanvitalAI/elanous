@@ -85,7 +85,9 @@ axes:
   capability:
     values: [userns, no-userns] # declare userns only after the host's unprivileged network namespace probe succeeds
   role:
-    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser, service]
+    # win-test (HOST-HEALTH-WINDOWS-PROBE A5 · 12-16): a Windows real-machine host for the win-receipt runner only — not in
+    # gate-review-hand (role:test would make it a pregate · test-run · review candidate · 대표 12-07 «손 배정 없음»)
+    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser, service, win-test]
   cloud:
     values: [gcp, aws, local, runpod]
   billing:
@@ -105,6 +107,10 @@ axes:
   # An operator machine whose login shell reads API keys from cache files (graphs/policies/secret-ssot.yaml · SECRETS-SSOT-GCP).
   shell:
     values: [keys]
+  # HOST-RECOVERED-TRIGGER: the machine's owner allows the guardian to start waiting experiments on it when it comes back
+  # (graphs/policies/host-liveness.yaml `recovered:` · a person's own machine without this tag gets the notice only).
+  experiment:
+    values: [allowed]
 
 # Implications, applied when tags are read (never written back). The legacy route roles (types.ts HOST_ROLES) read as
 # role:<r> without a rule. role:gate → role:test-shard keeps today's land-train shard pool (hostsFor('tsc')) unchanged.
@@ -187,6 +193,8 @@ reconcile:
   # registered by name only) — reconcile judges it «missing» against that provider's census (GUARDIAN-CLOUD-STATE-RECONCILE).
   provider_host_prefixes: { 'spot-aws-': aws, 'spot-gcp-': gcp }
   # Registry rows matched by `cloud:<provider>` only; a row without a cloud tag is never called «missing in the cloud».
+  # GUARDIAN-HOST-HEAL (12-17): an untagged active row that a census instance matches by name gets its `cloud:<provider>` tag back
+  # (safe heal · drift kind cloud-tag-missing) — from then on it is judged like every VM (stopped → power row · gone → retire).
   # Self-heal (the reconcile graph applies these as GUARDIAN · everything else stays a proposal):
   #   cloud-unregistered → add the row with health onboarding and only its cloud tag (no role tag = no consumer picks it)
   #   registry-missing   → retire, only when the row is not the HQ and its route health is not healthy (a host that still

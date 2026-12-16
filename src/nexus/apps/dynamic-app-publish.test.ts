@@ -97,7 +97,8 @@ async function fixture(options: { wrongMarker?: boolean; expired?: boolean; expi
   failServiceStopAfterStop?: boolean; failServiceStopOnceBeforeStop?: boolean; failUnregisterOnce?: boolean;
   providerRevokeStatus?: 403 | 429; approvalFlow?: boolean; approvedExpiryShorterMs?: number;
   noncanonicalExpiry?: boolean; routeRegistration?: boolean; routeRegistrationFails?: boolean;
-  routeAckLostOnce?: boolean; routeUnregisterFailsOnce?: boolean; routeUnregisterFailures?: number } = {}) {
+  routeAckLostOnce?: boolean; routeUnregisterFailsOnce?: boolean; routeUnregisterFailures?: number;
+  verifiedIssuer?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-publish-')));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ['apps', 'sources', 'seals', 'runtime']) mkdirSync(join(root, name), { mode: 0o700 });
@@ -219,6 +220,7 @@ async function fixture(options: { wrongMarker?: boolean; expired?: boolean; expi
   let routeUnregisterAttempts = 0;
   const publisher = createDynamicAppPublisher({ sourceRoot: join(root, 'sources'), sealRoot: join(root, 'seals'),
     runtimeRoot: join(root, 'runtime'), appHost, testMemberId: 'member-a', testHandle: 'test-slot',
+    ...(options.verifiedIssuer ? { verifiedMemberIssuer: true, issuerClaimKey: 'b'.repeat(64) } : {}),
     ...(options.routeRegistration ? { relayRoutes: {
       register: async (input: (typeof registeredRoutes)[number]) => {
         if (options.routeRegistrationFails) throw new Error('synthetic relay registration refusal');
@@ -975,4 +977,14 @@ test('missing exact artifact approval refuses before service process creation', 
   f.writeSource(reserved.body.sourceRoot as string);
   expect((await f.call('publish')).status).toBe(400);
   expect(readdirSync(join(f.root, 'runtime'))).toEqual([]);
+});
+
+ test('게시 앱 수명과 빌드 권한 분리: deployment approval is not capped by the build seal', async () => {
+  const f = await fixture({ approvalFlow: true, verifiedIssuer: true });
+  const reserved = await f.call('reserve');
+  f.writeSource(reserved.body.sourceRoot as string);
+  expect((await f.call('approval-start')).status).toBe(200);
+  const state = join(f.root, 'seals', '.deployment-state');
+  const intent = JSON.parse(readFileSync(join(state, readdirSync(state).find(x => x.startsWith('intent-'))!), 'utf8'));
+  expect(Date.parse(intent.expiresAt)).toBeGreaterThan(Date.parse(reserved.body.issuerExpiresAt as string));
 });

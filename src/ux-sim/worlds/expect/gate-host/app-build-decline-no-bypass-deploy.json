@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/APP-BUILD-DECLINE-NO-BYPASS-DEPLOY": { "expect": "green", "reason": "Decline blocks a build and unrelated work remains available.", "greenSince": "APP-BUILD-DECLINE-NO-BYPASS-DEPLOY" }
+  }
+}

@@ -149,6 +149,11 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     mkdirSync(dir, { recursive: true });
   }
 
+  const scanner = 'src/kit/customer-name-guard';
+  mkdirSync(join(hostHome, hqDirName, scanner), { recursive: true });
+  copyFileSync(join(repoRoot, scanner, 'index.ts'), join(hostHome, hqDirName, scanner, 'index.ts'));
+  mkdirSync(join(hostHome, 'land-graph'), { recursive: true });
+  writeFileSync(join(hostHome, 'land-graph/customer-names.txt'), 'FictionalZorpli\n');
   copyFileSync(shippedPregatePath, join(toolsDir, 'pregate.py'));
   chmodSync(join(toolsDir, 'pregate.py'), 0o755);
   if (existsSync(shippedGateQueuePath)) {
@@ -177,6 +182,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     join(bunBinDir, 'bun'),
     [
       '#!/bin/sh',
+      'if [ "$1" = "-e" ]; then exec "$SIM_REAL_BUN" "$@"; fi',
       'if [ "$1" = "--version" ]; then',
       "  printf '1.4.2\\n'",
       '  exit 0',
@@ -316,6 +322,9 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   }
   Object.assign(baseEnv, {
     HOME: hostHome,
+    ELANOUS_STATE_DIR: hostHome,
+    ELANOUS_STATE_DIR_SOURCE: 'explicit',
+    SIM_REAL_BUN: process.execPath,
     PATH: `${fakeBin}:${bunBinDir}:${baseEnv.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}`,
     RES_HOST_LEDGER: ledgerPath,
     RES_INFLIGHT_DIR: inflightDir,
@@ -393,6 +402,7 @@ function createPrFixture(layout: UniverseLayout, tag: string, pr: number): PrFix
     JSON.stringify({
       number: pr,
       headRefOid: head,
+      title: 'Fixture',
       baseRefOid: layout.mainSha,
       baseRefName: 'main',
       headRefName: branch,

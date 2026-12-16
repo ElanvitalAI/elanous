@@ -327,7 +327,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     if (!ports.freshness || c.cars.length !== 1 || !c.sig) return false;
     try {
       const failures = JSON.parse(c.sig) as unknown;
-      return Array.isArray(failures) && failures.length === 1 && failures[0]?.[0] === 'tsc' && /\bTS2\d{3}\b/.test(c.sig);
+      return Array.isArray(failures) && failures.length === 1 && failures[0]?.[0] === 'tsc' && TRAIN_CODE_TS_ERROR.test(c.sig);
     } catch { return false; }
   };
   const sharedFailure = async (c: Current): Promise<boolean> => {
@@ -1049,6 +1049,16 @@ function leaving<T extends { pr: number }>(left: (pr: number) => void, rows: T[]
 
 export const emptyTrainResult = (): TrainRunResult => ({ status: 'unstarted', path: [], runId: undefined, landed: [], refused: [], culprits: [], sentBack: [], deferred: [], trains: [],
   human: [], adjustments: [], speculation: { started: 0, kept: 0, discarded: 0 }, kpis: trainKpis({ checks: 0, greenChecks: 0, landed: 0, startedAt: 0, endedAt: 0 }) });
+
+/**
+ * TRAIN-SOLO-TSC-ANY-CODE-ERROR (0.4.17 P0 · OP 12-16 11:2x KST · #46892): the solo type-error probe matched TS2xxx only. #46892's
+ * own `canvas-seat.ts(111,28): error TS7053` (noImplicitAny) on a one-car train therefore skipped the green-main probe → heuristic
+ * «not clearly the car» → classify-red hold → re-ride: the same head rebuilt 4× (12-15 23:18 → 12-16 01:21Z) before poison-car
+ * caught it. A code diagnostic is any of syntax (TS1xxx) · semantic (TS2xxx) · declaration (TS4xxx) · implicit-any / strict
+ * (TS7xxx) · TS18xxx (TS18004 shorthand out of scope · TS18046–18050 narrowing …). Compiler-option / project / input errors (TS5xxx ·
+ * TS6xxx · TS18002 «files empty» · TS18003 «no inputs») stay out — they say nothing about the car.
+ */
+export const TRAIN_CODE_TS_ERROR = /\bTS(?:[1247]\d{3}|18(?!00[23]\b)\d{3})\b/;
 
 /** Run graphs/land/train.yaml once over `queue` (queue order = landing order). */
 export async function runLandTrain(queue: readonly Car[], ports: TrainPorts, policy: LandTrainPolicy, opts: RunLandTrainOptions = {}): Promise<TrainRunResult> {

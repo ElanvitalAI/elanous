@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-WIN-SIGNED-HOST-FIX
+    module: src/ux-sim/sim-world/desktop/desktop-win-signed-host-fix.ts

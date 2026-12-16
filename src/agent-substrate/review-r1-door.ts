@@ -10,7 +10,7 @@
 //          수복과 인계 = core → the author · scene → the proof scene · reject → the PR comment · requirement → a decision.
 import { edgeRecipes } from '../kit/review-loop/proof.js';
 import {
-  appendR1Ledger, evaluateRound1, findR1, gateLaterRound, openR1Core, readPrReviewRows, readR1Eval, rejectComment, renderR1Eval, renderR1Gate,
+  appendR1Ledger, evaluateRound1, findR1, gateLaterRound, isLateFindingConfirmation, openR1Core, readPrReviewRows, readR1Eval, rejectComment, renderR1Eval, renderR1Gate,
   sameClaimWith, tryLoadR1EvalPolicy, writeR1Status, type LedgerRow, type R1Eval, type R1EvalPolicy, type R1Gate, type SameClaim,
 } from '../kit/review-loop/r1-eval.js';
 import { tryLoadReviewTriagePolicy, type ReviewTriagePolicy } from '../land-graph/review-finding-triage.js';
@@ -36,7 +36,7 @@ export function diffSize(diff: string | undefined, files: number): { files: numb
   return { files, lines };
 }
 
-export interface R1CapState { readonly open: number; readonly r1Head: string; readonly openCores: readonly string[] }
+export interface R1CapState { readonly open: number; readonly r1Head: string; readonly lateWarningHead?: string; readonly openCores: readonly string[] }
 
 /** Past the round cap: the PR's r1 cores still open after its latest saved round · null = no r1 evaluation (old cap release). */
 export function r1CapState(pr: string, root: string, owner: string, pol: R1DoorPolicies | null = loadR1DoorPolicies()): R1CapState | null {
@@ -45,7 +45,9 @@ export function r1CapState(pr: string, root: string, owner: string, pol: R1DoorP
   const found = findR1(rows);
   if (!found) return null;
   const open = openR1Core(rows, found, pol.same);
-  return { open: open.length, r1Head: found.row.head, openCores: open };
+  const latest = rows.at(-1);
+  return { open: open.length, r1Head: found.row.head, openCores: open,
+    ...(latest && !open.length && isLateFindingConfirmation(latest.row) ? { lateWarningHead: latest.head } : {}) };
 }
 
 export interface R1DoorReview {

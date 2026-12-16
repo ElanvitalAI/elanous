@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-WAITING-STUCK-SPLIT-MIXED": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-WAITING-STUCK-SPLIT-MIXED",
+      "reason": "A same-head cap hold counts as review_stuck and leaves review_waiting; a merged PR is not a wait; a slot-only hold stays review_waiting."
+    }
+  }
+}

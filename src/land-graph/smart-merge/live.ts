@@ -75,7 +75,7 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
         const prev = process.env.ELANOUS_CONFLICT_MODEL;
         process.env.ELANOUS_CONFLICT_MODEL = model;
         try {
-          const out = await defaultLlmResolve(path, conflicted, 'origin/main', { ...(worktree ? { worktreePath: worktree } : {}), ...(context ? { featureContext: context } : {}), mode: 'on', mergeConflictAuto: true });
+          const out = await defaultLlmResolve(path, conflicted, 'origin/main', { ...(worktree ? { worktreePath: worktree } : {}), ...(context ? { featureContext: context } : {}), mode: 'on', mergeConflictAuto: true, hunkFirstMinChars: policy.llm.hunkFirstMinChars });
           if (isProviderFailureOutput(out)) throw new Error(`provider failure (${model})`);
           return out;
         } finally {
@@ -188,8 +188,21 @@ function doorLlm(policy: SmartMergeGraphPolicy): import('../../loop-agent/role-l
 /** `door` brain: the hunk resolver through the brain door — the whole file back, markers gone, both sides kept. */
 function doorResolve(policy: SmartMergeGraphPolicy): LlmResolve | null {
   const llm = doorLlm(policy);
-  if (!llm) return null;
+  return llm ? doorResolveWith(policy, llm) : null;
+}
+
+/** The door resolver over one brain (`complete(system, user)`) — exported for the scene (block-first · marker fallback). */
+export function doorResolveWith(policy: SmartMergeGraphPolicy, llm: Pick<import('../../loop-agent/role-llm.js').VoiceLlm, 'complete'>): LlmResolve {
   return async (path, conflicted, _worktree, context) => {
+    if (conflicted.length >= policy.llm.hunkFirstMinChars) {
+      // SMART-MERGE-HUNK-FIRST: the door brain writes only the conflict blocks too (bytes outside them stay as git left them)
+      const { resolveConflictByHunks, hasConflictMarkers, DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS } = await import('../../autopilot/build/llm-conflict-merge.js');
+      const sys = 'You resolve one git merge conflict block. ours = the PR branch, theirs = main. Keep BOTH changes — never take one side wholesale, never drop main\'s lines unless the PR deliberately removed them. Reply with the replacement lines for the block only, no markers, no markdown fences, no commentary.';
+      const ctx = context ? `${context}\n` : '';
+      const stitched = await resolveConflictByHunks(path, conflicted, 'origin/main', DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS, async (prompt) => (await llm.complete(sys, `${ctx}${prompt}`)).text);
+      // a block answer that still holds markers is no resolution → the whole-file door below (r1 m1)
+      if (stitched !== null && !hasConflictMarkers(stitched)) return stitched;
+    }
     const system = 'You resolve git merge conflicts. ours = the PR branch, theirs = main. Resolve hunk by hunk so BOTH changes survive — never take one side wholesale, never drop main\'s lines unless the PR deliberately removed them. Reply with the complete resolved file only, no markdown fences, no commentary.';
     const r = await llm.complete(system, [`File: ${path}`, context ?? '', '--- conflicted file ---', conflicted].join('\n'));
     const t = r.text.replace(/^```[a-z]*\n/, '').replace(/\n```\s*$/, '');

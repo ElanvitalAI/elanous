@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-LAND-GATE-RUNS-RELEASE-BUILD-PROOF": {
+      "expect": "green",
+      "reason": "The landing checks reject a broken release graph and port violation, and do not pass an unavailable check.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

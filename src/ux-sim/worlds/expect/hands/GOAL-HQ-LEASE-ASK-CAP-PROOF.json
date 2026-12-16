@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/GOAL-HQ-LEASE-ASK-CAP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 HQ-LEASE-ASK-CAP",
+      "reason": "The remote hand wrapper stops a hung or SIGTERM-deaf arbiter ask within cap plus grace, never runs two asks at once (one OS lock per host · a SIGSTOPped owner is never taken over · no lock tool = no ask, os-lock-unavailable recorded), stops its ask when it is terminated, and after a failed hop takes the answer of an ask in flight."
+    }
+  }
+}

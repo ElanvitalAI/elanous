@@ -190,6 +190,37 @@ test('⑥d HQ-HOLDER-TTL-CACHE: a holder seen < TTL s ago skips the arbiter cold
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// No shadow mode — the wrapper below is the one the hand door writes; the scene runs it live against a hung arbiter.
+test('⑥e HQ-LEASE-ASK-CAP: a hung arbiter ask is stopped at the cap and the call goes on to the last holder seen (lock rows: sim hands/GOAL-HQ-LEASE-ASK-CAP-PROOF)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'remote-hand-cap-'));
+  try {
+    const bin = join(dir, 'bin'); const real = join(dir, '.local', 'share', 'elanous', 'bin'); const seat = join(dir, 'seats', 'HAND-17', '.hq-bin');
+    for (const d of [bin, real, seat]) mkdirSync(d, { recursive: true });
+    const asks = join(dir, 'asks.log'); const hops = join(dir, 'hops.log'); const hang = join(dir, 'hang');
+    // the arbiter answers gcp1 · while `hang` exists it never returns (the 12-16 minih 17 min+ shape)
+    writeFileSync(join(real, 'eln'), `#!/bin/sh\n[ "$1 $2 $3" = "hq lease status" ] || exit 0\necho ask >> '${asks}'\nif [ -e '${hang}' ]; then exec sleep 30; fi\necho '{"ok": true, "record": {"holder": "gcp1", "generation": 5}, "expired": false}'\n`);
+    chmodSync(join(real, 'eln'), 0o755);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nfor a in "$@"; do case "$a" in -o) skip=1;; *) if [ -n "$skip" ]; then skip=; elif [ -z "$h" ]; then h="$a"; fi;; esac; done\necho "$h" >> '${hops}'\n`);
+    chmodSync(join(bin, 'ssh'), 0o755);
+    writeFileSync(join(seat, 'eln'), remoteHandWrapper('hqhost', 'HAND-17', '/Users/x/hq/seats')); chmodSync(join(seat, 'eln'), 0o755);
+    const env = (extra: Record<string, string> = {}) => ({ PATH: `${bin}:/usr/bin:/bin`, HOME: dir, ELANOUS_HQ_WAIT_SECONDS: '100', ELANOUS_HQ_HOLDER_TTL: '0', ELANOUS_HQ_LEASE_ASK_CAP: '1', ...extra });
+    const call = (extra: Record<string, string> = {}) => spawnSync('/bin/sh', ['-c', `${join(seat, 'eln')} msg list --to HAND-17`], { encoding: 'utf8', env: env(extra), timeout: 20_000 });
+    const n = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : [];
+    // healthy arbiter → gcp1 remembered
+    expect(call().status).toBe(0);
+    expect(n(hops)).toEqual(['gcp1']);
+    // hung arbiter → stopped at the 1 s cap (not 30 s), the call goes on to the last holder seen
+    writeFileSync(hang, '');
+    const t0 = Date.now(); const hung = call();
+    expect(hung.status).toBe(0);
+    expect(Date.now() - t0).toBeLessThan(10_000);
+    expect(hung.stderr).toContain('arbiter ask over 1 s — stopped (HQ-LEASE-ASK-CAP)');
+    expect(n(hops).at(-1)).toBe('gcp1');
+    rmSync(hang);
+    expect(n(asks).length).toBe(2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('②b a remote row holds its host place only while its pane lives and it is not quarantined', () => {
   const bindings = [row('HAND-01'), row('HAND-02'), { address: 'HAND-03', host: 'hostb', wake: 'els', target: 'els:w9/t9/p9' }];
   const live = [{ seat: 'HAND-01', address: 'w-hnd/t1/p1' }, { seat: 'HAND-02', address: 'w-hnd/t2/p2' }];

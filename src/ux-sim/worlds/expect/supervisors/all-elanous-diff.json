@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ALL-ELANOUS-DIFF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Synthetic events for the same goal in three arms yield the independently specified seven-measure table."
+    }
+  }
+}

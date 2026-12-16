@@ -3,20 +3,25 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DESIGN_START_CARDS, DesignHomeView, boardTitleFromPrompt, localDay, newCanvasInput } from '@/components/design/DesignHome';
 import { validateDesignBoard } from '../../../../desktop/src/design/design-model';
+import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import DesignBoardPage from './board/page';
 import DesignCheckPage from '../design-check/page';
 import DesignPage from './page';
 
 const row = (id: string, title: string, updatedAt: string) => ({ id, projectId: 'p', title, device: 'web' as const, stepCount: 2, frameCount: 1, updatedAt });
 
-test('/design is the Design home: title · start in words · five start cards · recent · Home/Check tabs', () => {
+test('/design is the Design home: title · start in words · five start cards · recent · Canvas/Board/Check tabs', () => {
   const html = renderToStaticMarkup(createElement(DesignPage));
   expect(html).toContain('data-el="design.home"');
   expect(html).toContain('무엇을 만들까요?');
   expect(html).toContain('data-el="design.home.prompt.input"');
   for (const card of DESIGN_START_CARDS) expect(html).toContain(`data-el="design.home.start.${card.id}"`);
   expect(DESIGN_START_CARDS.length).toBe(5);
-  expect(html).toContain('data-el="design.tabs.home" aria-current="page"');
+  expect(html).toMatch(/data-el="design\.tabs\.canvas" aria-current="page"[^>]*>Canvas<\/a>/);
+  expect(html).toMatch(/data-el="design\.tabs\.board"[^>]*>Board<\/a>/);
+  expect(html).toContain('href="/design/board"');
   expect(html).toContain('href="/design-check"');
+  expect(html).toContain('Design system');
   // Without a daemon the recent list is an honest empty line, not an error page.
   expect(html).toContain('data-reason="offline"');
 });
@@ -72,7 +77,15 @@ test('DESIGN-PROJECT-SOURCE-ONE-1213 — no project folder: plain words and ONE 
   expect(failed).toContain('data-el="design.home.open-folder.error"');
 });
 
-test('/design-check is the Check tab (tabs lead back to Home)', () => {
+test('/design/board without an ID lets users choose a board from the active project', () => {
+  const html = renderToStaticMarkup(createElement(SearchParamsContext.Provider, {
+    value: new URLSearchParams(),
+  }, createElement(DesignBoardPage)));
+  expect(html).toMatch(/data-el="design\.tabs\.board" aria-current="page"[^>]*>Board<\/a>/);
+  expect(html).toContain('data-el="design.home.recent"');
+});
+
+test('/design-check is the Check tab (tabs lead back to Canvas)', () => {
   const html = renderToStaticMarkup(createElement(DesignCheckPage));
   expect(html).toContain('data-el="design.tabs.check" aria-current="page"');
   expect(html).toContain('href="/design"');

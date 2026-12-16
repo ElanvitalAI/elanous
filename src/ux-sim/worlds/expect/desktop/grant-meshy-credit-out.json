@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GRANT-MESHY-CREDIT-OUT": { "expect": "green", "reason": "Empty Meshy account, unchanged seat balance and localized 3D refusals.", "greenSince": "2026-12-16" }
+  }
+}

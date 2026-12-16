@@ -23,6 +23,7 @@ async function observe() {
     assert.deepEqual(spawnKit(...windowsKitCommand('C:\\Setup Kit\\windows-setup.ps1', false)),
       { status: 0, stdout: 'kit launched' });
     const env = { ...process.env, NODE_ENV: 'test' as const, HOME: home, CODEX_HOME: join(home, 'codex') };
+    // ps1-encoding: not-ps1 auth JSON fixture
     writeFileSync(join(home, 'auth.json'), JSON.stringify({ version: 1, providers: {
       anthropic: { tokens: { accessToken: crypto.randomUUID(), expiresAt: Date.now(), refreshToken: crypto.randomUUID() } },
       google: { tokens: { accessToken: crypto.randomUUID(), expiresAt: 1, refreshToken: ' ' } },

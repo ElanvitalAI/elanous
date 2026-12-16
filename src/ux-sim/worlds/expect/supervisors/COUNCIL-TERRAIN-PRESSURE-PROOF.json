@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-TERRAIN-PRESSURE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 COORD-COUNCIL-TERRAIN-SIM",
+      "reason": "From the phase target (30, not the YAML 50) each stage's need is computed and the first short stage is opened at its terrain owner's acting door with a due time; the 12-16 incidents ① asking hands as stalled · ② spot latest-only · ④ YAML target · ⑧ room 0 steady each reproduce their OLD wrong answer and resolve to claim/DSP · pregate/GATE-DESK+GUARDIAN · land/TRAIN-MANAGER · pregate/GATE-DESK+GUARDIAN over seeds 1..3; an unmeasured stage is blind (red)."
+    }
+  }
+}

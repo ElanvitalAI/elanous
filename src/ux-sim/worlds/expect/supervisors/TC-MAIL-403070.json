@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-403070": {
+      "expect": "green",
+      "greenSince": "0.4.17 TC-MAIL-403070",
+      "reason": "COS dependency wait preserves the worktree and receipt binding evidence boundary."
+    }
+  }
+}

@@ -1155,7 +1155,7 @@ export function SettingsPanel() {
       )}
 
       <section className="space-y-3">
-        <h2 className="text-sm font-medium">Theme</h2>
+        <h2 className="text-sm font-medium">Appearance</h2>
         <div className="flex flex-wrap gap-2">
           {PWA_THEMES.map((t) => (
             <Button

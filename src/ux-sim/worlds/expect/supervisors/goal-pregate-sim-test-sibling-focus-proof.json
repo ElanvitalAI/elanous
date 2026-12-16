@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-SIM-TEST-SIBLING-FOCUS-PROOF": {
+      "expect": "green",
+      "greenSince": "PREGATE-SIM-TEST-SIBLING-FOCUS",
+      "reason": "The shipped light pregate selects a sim.test sibling, refuses an uncovered change and deduplicates changed siblings."
+    }
+  }
+}

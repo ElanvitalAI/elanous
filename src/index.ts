@@ -6858,7 +6858,10 @@ selfCmd
         const neutralOptions = placement.selfReviewOptionsOf(argv, valueOptions, new Set(['--model', '--acp', '--acp-model', '--acp-backend']));
         for (const arg of prArgs) {
           const pr = placement.prNumbersOf([arg])[0];
-          const selection = pr ? reviewBrainRequest(pr, opts, process.env) : {};
+          // REVIEW-SUPPLY-ADAPTIVE: the primary comes from this reading's adaptive split (the same function as the live decision).
+          const { liveAdaptivePolicy } = await import('./kit/review-mix/live.js');
+          const { effectiveInstanceRoot: reviewStateRoot } = await import('./instance/resolve.js');
+          const selection = pr ? reviewBrainRequest(pr, opts, process.env, (p) => liveAdaptivePolicy(p, reviewStateRoot())) : {};
           if (selection.refusal) {
             results.push({ pr, reviewed: false, refusal: 'reviewer-mix-none', failureReason: selection.refusal });
             if (!opts.json) ui.error(selection.refusal);

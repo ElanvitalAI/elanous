@@ -7,6 +7,7 @@ import { readPhase } from '../../scripts/memory-lifecycle-graph-node.js';
 import { BUILTIN_KIT_KINDS, getNodeKind, hasNodeKind } from '../graph-kinds/registry.js';
 import { executeKitNode } from '../graph-runner/kit-node-kinds.js';
 import { INSTALLED_KITS } from '../loop-agent/v3/node-kinds.js';
+import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../ux-sim/sim-world/kernel.js';
 import {
   WORLD_PHASES,
   defaultWorldPhasePolicyPath,
@@ -133,3 +134,14 @@ describe('WORLD-PHASE-FACT', () => {
     }
   });
 });
+
+test('PHASE-EXPIRY-RESTORES-PRIOR · C1 E1 U1', async () => {
+  const only = 'GOAL-PHASE-EXPIRY-RESTORES-PRIOR-PROOF';
+  const runDir = mkdtempSync(join(tmpdir(), 'phase-expiry-'));
+  temps.push(runDir);
+  const { rows } = await runSimWorldPackInProcess({
+    world: 'supervisors', only, engine: 'graph', seed: 1, runDir, packRoot: SIM_WORLD_PACK_ROOT,
+    expectFile: join(SIM_WORLD_PACK_ROOT, 'expect', 'supervisors', only + '.json'), expectBaseFile: null,
+  });
+  expect(rows).toEqual([expect.objectContaining({ scenario: only, verdict: 'pass' })]);
+}, 60_000);

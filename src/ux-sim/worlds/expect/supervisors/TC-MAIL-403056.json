@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-403056": {
+      "expect": "green",
+      "greenSince": "0.4.17 TC-MAIL-403056",
+      "reason": "Release window and measured repair completion boundary are delegated."
+    }
+  }
+}

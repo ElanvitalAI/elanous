@@ -52,7 +52,7 @@ import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
 import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
-import { comparePull, inCoordinatorHold, legacyPullPolicy, liveWriter, priorityRankOf, pullClass, type PullPolicy } from '../../kit/work-pull/index.js';
+import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import { predecessorsSatisfied } from '../../kit/work-pull/predecessors.js';
 import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/release-loop/repair-pr-landed.js';
@@ -403,6 +403,13 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // claim» / shared-seat «capacity reached» — cannot happen in a peek: peekDeps swaps always succeed) — a WIP-only probe stops
   // here (no disk read · no pool walk). A shared seat below its WIP capacity answers 3 here as the full peek answers 0/3.
   if (opts.wipOnly) return { code: 3, line: `${seat} · no own active cell (wip-only probe · ${deps.version})` };
+  // CELL-OWNERSHIP-SPLIT E3 — a supervisor seat (policy ownership.supervisor_seats) holds accountability, never an execution
+  // lease: a pool pull and a named claim (`eln work claim` / --cell · r1 ②) both answer «일감 0» here (its own WIP above still
+  // continues). Rollback = ownership.split: false.
+  if (isSupervisorSeat(seat, policy.ownership)) {
+    record({ outcome: 'supervisor-no-lease', ...(opts.targetCell ? { cell: opts.targetCell } : {}) });
+    return { code: 3, line: `${seat} · supervisor seat — accountable, not an executor: no execution lease (work-pull.yaml ownership.supervisor_seats)` };
+  }
   // Apply disk pressure only to new claims. Existing work, including PR handoff, can still continue.
   if (!isCoordinator(seat)) {
     let disk: WorkNextDiskSnapshot | undefined;
@@ -439,6 +446,16 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   // 11-29 ~240 blocked cells never showed in work-next.jsonl, so «일감 0» read as needs-spec only.
   const skippedBlocked: string[] = [];
   const skippedCoordinator: string[] = [];
+  // CELL-OWNERSHIP-SPLIT — C3 incident / mail lanes off the hand pool · C2 coordinator cells needing a capability the hand lacks.
+  const skippedLane: string[] = [];
+  const skippedRequires: string[] = [];
+  const ownership = policy.ownership;
+  const split = ownership?.split === true;
+  const handSkills = (() => { try { return deps.skillsOf?.(seat) ?? []; } catch { return []; } })();
+  // r1 ② · r1b must — the lane / requires guards hold for every non-coordinator caller, whatever the door: the pool pull
+  // (handPull), a named claim (`eln work claim` → targetCell), DSP's claim-for (claim-for-live.ts · no options) and the HQ
+  // query read model. A coordinator caller keeps its own lanes. split: false = offPoolLane undefined ⊕ no requires = the old pull.
+  const handCaller = !isCoordinator(seat);
   const blockedLine = (cell: BoardCell, b: 'blocked' | 'reserved'): string => {
     let info: { on: string; by: string; at: string } | undefined;
     try { info = deps.blockInfo?.(cell); } catch { info = undefined; }
@@ -462,7 +479,22 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     .filter(({ cell }) => opts.targetCell === undefined || cell.id === opts.targetCell)
     .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => {
+      if (!handCaller) return true;
+      const lane = offPoolLane(cell.id, ownership);
+      if (lane) { skippedLane.push(`${cell.id}: ${lane}`); return false; }
+      // C2 adapter (r1 ③) — a marked cell (crown · 실기 · 보안4 → requires) needs the capability whoever owns it.
+      if (!split) return true;
+      const missing = missingRequires(cell, handSkills, ownership);
+      if (!missing.length) return true;
+      skippedRequires.push(`${cell.id}: requires ${missing.join('+')}`);
+      return false;
+    })
+    .filter(({ cell }) => {
       if (!handPull || unowned(cell.owner) || !isCoordinator(ownerSeat(cell.owner))) return true;
+      // CELL-OWNERSHIP-SPLIT C1 — the owner is accountable, not the executor: a ready code cell a coordinator is accountable
+      // for is a hand's to write (writer · the coordinator stays owner · the same lease path as a hint). Marked cells the hand
+      // lacks the capability for were already left out above (requires).
+      if (split) return true;
       // WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell DSP / the OP planner hinted to THIS hand is the hand's to write
       // (OP-PULL-HINT · work-pull.yaml «the coordinator's cell is the board, the hand is the writer»): it passes as writer and
       // the coordinator stays owner. The hint is fresh only (the CLI drops expired ones); a cell inside the coordinator's own
@@ -577,7 +609,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     // Non-stimulus path: bundled same-hand cells first, then normal cells, then over-WIP hot-area cells.
     rest = [...rawRest].sort((a, b) => overlapOrderRank(a.cell) - overlapOrderRank(b.cell));
   }
-  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length || skippedCoordinator.length || skippedThreshold.length || skippedHold.length || skippedOverlap.length || skippedMergedRepair.length || skippedBusy.length
+  const skipped = skippedSpec.length || skippedArea.length || skippedWriter.length || skippedBlocked.length || skippedCoordinator.length || skippedThreshold.length || skippedHold.length || skippedOverlap.length || skippedMergedRepair.length || skippedBusy.length || skippedLane.length || skippedRequires.length
     ? {
       skipped: {
         ...(skippedSpec.length ? { 'needs-spec': skippedSpec.slice(0, 20) } : {}),
@@ -588,6 +620,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
         ...(skippedBusy.length ? { busy: skippedBusy.slice(0, 20), busyCount: skippedBusy.length } : {}),
         ...(skippedBlocked.length ? { blocked: skippedBlocked.slice(0, 20), blockedCount: skippedBlocked.length } : {}),
         ...(skippedCoordinator.length ? { 'coordinator-owned': skippedCoordinator.slice(0, 20) } : {}),
+        ...(skippedLane.length ? { 'off-pool-lane': skippedLane.slice(0, 20), offPoolLaneCount: skippedLane.length } : {}),
+        ...(skippedRequires.length ? { requires: skippedRequires.slice(0, 20) } : {}),
         ...(skippedThreshold.length ? { 'below-threshold': skippedThreshold.slice(0, 20), belowThresholdCount: skippedThreshold.length } : {}),
         ...(skippedOverlap.length ? { 'overlap-predecessor': skippedOverlap.slice(0, 20), overlapPredecessorCount: skippedOverlap.length } : {}),
       },
@@ -707,15 +741,38 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       ...(lend ? { event: 'pool.lend', lend } : {}), ...(waiting.length ? { waiting } : {}), ...skipped, ...leaseSkip });
     return { code: 0, cell, from, line: cellLine(cell), ...(lend ? { lentTo: lend.to } : {}), ...(waiting.length ? { waiting } : {}) };
   }
+  // Describe observed exclusions per cell, including independent missing specifications on
+  // coordinator reservations (the selection pipeline short-circuits before needs-spec).
+  const exclusions = cells.filter(c => c.status === 'yellow').flatMap(c => {
+    const reasons: string[] = [];
+    if (c.dispatchKind === 'decision' || c.dispatchKind === 'umbrella') reasons.push(c.dispatchKind);
+    if (c.disposition === 'block' || skippedBlocked.some(s => s.startsWith(c.id))) reasons.push('blocked');
+    if (skippedCoordinator.includes(c.id)) reasons.push('coordinator-owned');
+    if (skippedHold.includes(c.id)) reasons.push('coordinator-hold');
+    if (skippedWriter.includes(c.id)) reasons.push('single-writer');
+    if (skippedSpec.includes(c.id)) reasons.push('needs-spec');
+    else if (!c.doneCriterion?.trim() && (skippedCoordinator.includes(c.id) || skippedHold.includes(c.id))) reasons.push('needs-spec (if released)');
+    if (!predecessorsSatisfied(c, new Map(cells.map(x => [x.id, x.status])), externalStatusById)) reasons.push('unmet-predecessors');
+    if (c.owner && !writerOf(c) && !isCoordinator(ownerSeat(c.owner)) && ownerSeat(c.owner) !== seat) reasons.push('owner-reservation');
+    if (skippedArea.includes(c.id)) reasons.push('off-area');
+    if (skippedThreshold.includes(c.id)) reasons.push('below-threshold');
+    if (skippedLease.includes(c.id)) reasons.push('lease-held');
+    if (skippedMergedRepair.includes(c.id)) reasons.push('merged-repair');
+    if (skippedBusy.some(s => s.startsWith(`${c.id}:`))) reasons.push('busy');
+    return reasons.length ? [`${c.id}: ${reasons.join(', ')}`] : [];
+  });
   const breakdown = emptyBreakdown(cells, { seat, candidates: ordered.length, blocked: cells.filter((c) => { const b = blockOf(c); return b === 'blocked' || b === 'reserved'; }).length,
     waiting: mine.length, judge: (deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })))(seat) })
+    + (exclusions.length ? ` · excluded ${exclusions.join(' ; ')}` : '')
     + (skippedSpec.length ? ` · needs-spec ${skippedSpec.length} (no done-when — OP sets one)` : '')
     + (skippedArea.length ? ` · off-area ${skippedArea.length} (outside your areas — graphs/policies/seat-roles.yaml)` : '')
     + (skippedCoordinator.length ? ` · coordinator-owned ${skippedCoordinator.length} (owner must release to the pool)` : '')
     + (skippedHold.length ? ` · coordinator-hold ${skippedHold.length} (the coordinator changed it < coordinator_hold_min ago — graphs/policies/work-pull.yaml)` : '')
     + (skippedOverlap.length ? ` · overlap-predecessor ${skippedOverlap.length} (overlapping in-progress feature on another hand)` : '')
     + (skippedThreshold.length ? ` · below-threshold ${skippedThreshold.length} (stimulus ≤ threshold — graphs/policies/work-pull.yaml)` : '')
-    + (skippedLease.length ? ` · lease-held ${skippedLease.length} (another worker holds the nexus lease — src/worker/assign.ts)` : '');
+    + (skippedLease.length ? ` · lease-held ${skippedLease.length} (another worker holds the nexus lease — src/worker/assign.ts)` : '')
+    + (skippedLane.length ? ` · off-pool-lane ${skippedLane.length} (mail / incident lane — its lane owner works it · work-pull.yaml ownership.off_pool_lanes)` : '')
+    + (skippedRequires.length ? ` · requires ${skippedRequires.length} (needs a capability tag you lack — work-pull.yaml ownership.requires)` : '');
   record({ outcome: 'empty', breakdown, ...(waiting.length ? { waiting } : {}), ...skipped, ...leaseSkip });
   return { code: 3, line: `일감 0 — no READY cell in ${scope} or the pool (${deps.version})`, breakdown };
 }

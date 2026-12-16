@@ -1,0 +1,6 @@
+# Windows x64 CPython 3.12 venv: python -m pip install --require-hashes -r requirements.txt
+pywinauto==0.6.9 --hash=sha256:5924b3072864a1d730c5546bbeb17cf4063ba518b618dbc5e43c18276c7c9356
+comtypes==1.4.10 --hash=sha256:e078555721ee7ab40648a3363697d420b845b323e5944b55846e96aff97d2534
+pywin32==310 --hash=sha256:bf5c397c9a9a19a6f62f3fb821fbf36cac08f03770056711f765ec1503972060
+six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+pillow==11.3.0 --hash=sha256:a6444696fce635783440b7f7a9fc24b3ad10a9ea3f0ab66c5905be1c19ccf17d

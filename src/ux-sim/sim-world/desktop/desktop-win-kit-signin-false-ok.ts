@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { scriptShell } from '../../../platform/default-shell.js';
+import { fakeEnv } from '../../simkit/fake-env.js';
 import type { SimWorldScenario } from '../types.js';
 
 // Run the kit's actual WSL probe. Only the login processes and the passwd home are synthetic.
@@ -27,7 +28,7 @@ su() {
 ${source}`;
     const stdout = execFileSync(shell.path, [...shell.args, script], {
       encoding: 'utf8',
-      env: { HOME: home, NODE_ENV: 'test', PATH: process.env.PATH ?? '', RESULT: output, EXIT_CODE: String(exit), CODEX_EXIT: codex ? '0' : '1' },
+      env: fakeEnv({ HOME: home, PATH: process.env.PATH ?? '', RESULT: output, EXIT_CODE: String(exit), CODEX_EXIT: codex ? '0' : '1' }),
     });
     const signed = stdout.match(/^signedin=(.*)$/m)?.[1]?.trim();
     const status = stdout.match(/^signinstatus=(.*)$/m)?.[1];

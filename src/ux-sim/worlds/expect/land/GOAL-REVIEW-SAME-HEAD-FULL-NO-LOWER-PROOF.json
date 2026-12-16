@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-REVIEW-SAME-HEAD-FULL-NO-LOWER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-SAME-HEAD-FULL-NO-LOWER",
+      "reason": "A same-head re-review in any mode never lowers a stored FAIL of its head (the head file or any route file): a bare FIXED (the #46780 03:47 shape) or a made-up «FIXED | path:line `code`» is saved beside naming the stored FAILs and the open must, both files stay byte-for-byte, the router keeps its copy, and the admission (green intake · single lane) holds the head; a route FAIL behind a later head-file warn holds the head and names the route; with no stored FAIL the head file is written as before; a new head's delta clear admits the new head while the old head stays held."
+    }
+  }
+}

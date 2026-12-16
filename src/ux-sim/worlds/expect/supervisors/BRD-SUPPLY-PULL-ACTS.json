@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-SUPPLY-PULL-ACTS": {
+      "expect": "green",
+      "greenSince": "2026-12-16 BRD-SUPPLY-PULL-ACTS",
+      "reason": "BRD's policy pull moves unowned ready P0/P1 cells from the next and next-next boards onto the working board through the board steward door (graphs/policies/board-pull.yaml); a refused pull no longer ends the turn before the brain, so BRD still acts; the flow KPI target follows the phase land target (30), not the YAML 50."
+    }
+  }
+}

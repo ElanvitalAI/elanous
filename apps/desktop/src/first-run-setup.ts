@@ -8,7 +8,11 @@
 //
 // No Electron import: every side effect is a dependency, so the state machine runs under `bun test`.
 // Values (URLs, arguments, timeouts) live in graphs/policies/desktop-first-run.yaml.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import windowsPolicy from '../../../graphs/policies/desktop-win-native-fallback.yaml';
+import type { NativeHost, WindowsFallbackHost } from './first-run-win-native.js';
+import { limitedModeLocale, windowsSetupText, offerWslAddition, type WindowsSetupDialog } from '../../../src/ui/windows-limited-mode.js';
 import firstRunPolicyPack from '../../../graphs/policies/desktop-first-run.yaml';
 import { sanitizeLine } from '../../../src/onboarding/sign-in-sanitize.js';
 import { cliReleasePolicy, latestInstalledLine, needsCliUpgrade, pickCliSource, type CliReleaseDeps, type CliSource } from './first-run-cli-release.js';
@@ -189,6 +193,8 @@ export const STEP_LABEL: Readonly<Record<StepId, string>> = {
 };
 
 export interface Detected {
+  nativeRecovery?: KitResult;
+  canReturnNative?: boolean;
   state: SetupState;
   bin: string | null;
   baseUrl?: string;
@@ -356,11 +362,14 @@ export interface SignInProcess {
 export interface StepView { id: StepId; label: string; status: StepStatus; detail?: string; progress?: number; etaSec?: number }
 
 export interface SetupView {
+  nativeStopWarning?: string;
   state: SetupState | 'detecting';
   steps: StepView[];
+  /** Where AI sign-in opens the browser (same win32 split as main.ts openInPane) — set before sign-in starts too. */
+  browserTarget?: 'external' | 'pane';
   /** The one consent question about shell keys (names only). */
   keysDialog?: { names: string[] };
-  signIn?: { canCancel?: boolean; question?: SignInQuestion; context?: string; lines: string[]; openedInPane: boolean; openedExternally?: boolean; deviceUrl?: string; deviceCode?: string; vendor?: string };
+  signIn?: { canCancel?: boolean; question?: SignInQuestion; context?: string; lines: string[]; openedInPane: boolean; openedExternally?: boolean; browserTarget?: 'external' | 'pane'; deviceUrl?: string; deviceCode?: string; vendor?: string };
   /** «Connect your AI» also takes an invitation / event code (COMPUTE-GRANT §9h): one more way to connect in the same step —
    *  `offered` = this build can redeem one · `result` = the server-named benefit line · `error` = why the last code did not apply. */
   code?: { offered: boolean; busy?: boolean; result?: string; error?: string };
@@ -371,7 +380,7 @@ export interface SetupView {
   aiList?: AiListView;
   /** Settings › Environment › WSL (Figma 78-2 R4/R5): the checklist · Add WSL when every precondition holds · the Windows Update
    *  guide when the build is too old. */
-  wsl?: { precheck: WslPrecheckView; assets?: string; busy?: boolean };
+  wsl?: { canReturnNative?: boolean; precheck: WslPrecheckView; assets?: string; busy?: boolean };
   /** «Sign in to Elanous to restore your keys and settings?» (asked once) · then waiting for the sign-in in the browser. */
   /** `signup-soon` (DESKTOP-SIGNUP-SOON-IN-APP): the person pressed a sign-up link while sign-up is not open — the app says so
    *  and offers «Continue without an account» (codes · keys work now) or «Back to sign in». */
@@ -384,15 +393,25 @@ export interface SetupView {
   backup?: { phase: 'offer' | 'working' } | { phase: 'saved-key'; recoveryKey: string };
   /** Shown only when a step failed after its automatic retry. */
   fallback?: string[];
+  canContinueNative?: boolean;
   /** Paused for Windows to restart (the setup kit resumes after sign-in). */
   waiting?: string;
   finished: boolean;
   logLines: number;
 }
 
+export function nativeRecoveryDialog(t: typeof windowsPolicy.windows.upgrade.en, busy: boolean, cancel: string) {
+  return {
+    type: 'info' as const, title: 'Elanous', message: busy ? t.port_busy : t.unknown, detail: '',
+    buttons: [t.continue_native, t.retry_native, cancel], defaultId: 0, cancelId: 2,
+  };
+}
+
 export interface RunResult { code: number | null; stdout: string }
 
 export interface KitRun {
+  returnNative?: boolean;
+  continueNative?: boolean;
   mode: KitMode;
   onLine: (line: string) => void;
   /** `activity` = what the kit is doing now, in plain words (policy progress mark `label`). */
@@ -405,7 +424,7 @@ export interface KitRun {
 export interface KitCliPackage { readonly version: string; readonly installer: string; readonly tarball: string }
 
 /** `native` (WIN-NATIVE-FALLBACK): WSL could not run, so Elanous was installed and started on Windows itself — `detail` is the line. */
-export interface KitResult { ok: boolean; restartPending: boolean; declined?: boolean; detail?: string; native?: boolean }
+export interface KitResult { nativeChoice?: 'unknown' | 'port-busy'; manualRetry?: boolean; ok: boolean; restartPending: boolean; declined?: boolean; detail?: string; native?: boolean }
 
 /** Remembered answers (under the app's userData folder): asked once, never again. */
 export interface SetupConsent { keys?: 'yes' | 'no'; account?: 'signed-in' | 'not-now'; vault?: 'local'; ai?: 'none' }
@@ -439,6 +458,7 @@ export interface SetupDeps {
   policy?: FirstRunPolicy;
   /** «Sign in to Elanous» (member restore / backup); absent = the flow has no account step. */
   member?: MemberDeps;
+  windowsHost?: Pick<WindowsFallbackHost, 'nativeInstaller'> & Partial<Pick<WindowsFallbackHost, 'mode'>>;
   /** `account` = Settings › Account later: sign in → restore → back up, then the app. */
   flow?: 'first-run' | 'account' | 'wsl';
   /** ONBOARD-WSL-PRECHECK-ADD-LATER (flow `wsl` · Settings › Environment › WSL): the preconditions, read-only — the same engine
@@ -594,12 +614,27 @@ export class FirstRunSetup {
   private running = false;
   /** DESKTOP-CLI-SAME-RELEASE: the installed CLI is older than the app — the install step raises it (never lowers). */
   private cliUpgradeFrom: string | null = null;
+  private nativeInstall?: Pick<NativeHost, 'install'>;
+  private addWsl?: KitMode;
+  private windowsOptions?: { ask: WindowsSetupDialog; native?: Pick<NativeHost, 'resolveBin' | 'retire'>
+    & Partial<Pick<NativeHost, 'health' | 'verifyMode'>>
+    & Partial<Pick<NativeHost, 'marker' | 'markerPath' | 'wake' | 'setHandover'>> };
+  private keepWsl = false;
+  private nativeRecovery?: KitResult;
+  private upgradeText = windowsPolicy.windows.upgrade.en;
+  private additionText = windowsPolicy.windows.add_wsl.en;
+  private windowsText = windowsSetupText('en');
   private kitMode: KitMode = 'user';
   private disposed = false;
   private listeners = new Set<(v: SetupView) => void>();
 
   constructor(private readonly deps: SetupDeps) {
     this.policy = deps.policy ?? firstRunPolicy();
+    this.view.browserTarget = this.browserTarget();
+  }
+
+  private browserTarget(): 'external' | 'pane' {
+    return this.deps.platform === 'win32' ? 'external' : 'pane';
   }
 
   onChange(listener: (view: SetupView) => void): () => void {
@@ -633,25 +668,76 @@ export class FirstRunSetup {
     this.changed();
   }
 
+  static async clearWslResume(policy: FirstRunPolicy, run: SetupDeps['run'], locale?: string): Promise<string | undefined> {
+    const task = policy.windowsKit.resumeTask;
+    const missing = /cannot find the (?:file|task) specified|지정된 (?:파일|작업)을 찾을 수 없/i;
+    let absent = false;
+    try {
+      const result = await run('schtasks.exe', ['/Delete', '/TN', task, '/F'], {
+        timeoutMs: policy.restart.timeoutMs,
+        onLine: line => { if (missing.test(line)) absent = true; },
+      });
+      if (result.code === 0 || (result.code !== null && (absent || missing.test(result.stdout)))) return;
+    } catch { /* A missing runner must not block native setup. */ }
+    const warning = {
+      ko: '재부팅 후 WSL 설치가 재개될 수 있습니다. 작업 스케줄러에서 재개 작업을 확인하세요.',
+      en: 'WSL setup may resume after restart. Check the resume task in Task Scheduler.',
+    }[limitedModeLocale(locale)];
+    return warning;
+  }
+
+  private async clearWslResume(locale?: string): Promise<string | undefined> {
+    const task = this.policy.windowsKit.resumeTask;
+    const warning = await FirstRunSetup.clearWslResume(this.policy, this.deps.run, locale);
+    if (!warning) return;
+    this.addLog(`[setup] ${task}: ${warning}`);
+    return warning;
+  }
+
   /** Detect, then run every step in order. */
-  async start(): Promise<void> {
+  async start(native: Pick<NativeHost, 'install'> | undefined = this.deps.windowsHost?.nativeInstaller, locale?: string, wslChoice?: 'resume' | 'native', windows?: FirstRunSetup['windowsOptions']): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
       const detected = await (this.deps.detect ?? (() => detectSetupState(this.deps)))();
-      this.kitMode = this.deps.flow === 'wsl' ? 'elevate' : detected.kitMode ?? 'user';
+      const win = this.deps.platform === 'win32' && this.deps.flow !== 'account' && !this.deps.signInArgs;
+      this.windowsOptions = windows;
+      this.nativeRecovery = detected.nativeRecovery;
+      this.upgradeText = windowsPolicy.windows.upgrade[limitedModeLocale(locale)];
+      this.additionText = windowsPolicy.windows.add_wsl[limitedModeLocale(locale)];
+      this.keepWsl = win && detected.bin === 'wsl' && (detected.state === 'healthy' || detected.state === 'needs-brain');
+      const adding = win && !this.keepWsl && wslChoice !== 'native'
+        && (this.deps.flow === 'wsl' || wslChoice === 'resume' || detected.kitMode === 'attach');
+      this.addWsl = adding ? detected.kitMode === 'attach' ? 'attach' : 'elevate' : undefined;
+      const prepare = this.keepWsl ? windows?.native && !windows.native.resolveBin()
+        : adding || (windowsPolicy.windows.default_flow === 'native' && detected.state === 'not-installed');
+      this.nativeInstall = win && prepare ? this.deps.windowsHost?.nativeInstaller ?? native : undefined;
+      this.windowsText = windowsSetupText(locale);
+      this.canReturnNative = !!detected.canReturnNative;
+      this.kitMode = this.nativeInstall ? 'user' : this.deps.flow === 'wsl' ? 'elevate' : detected.kitMode ?? 'user';
+      if (!this.nativeInstall && detected.kitMode === 'attach') this.kitMode = 'attach';
       this.bin = detected.bin;
       if (detected.baseUrl) this.baseUrl = detected.baseUrl;
       this.setupMode = detected.setupMode ?? detected.state === 'needs-brain';
       this.addLog(`[setup] state=${detected.state}`);
+      const steps = this.initialSteps(detected.state);
+      if (this.nativeRecovery && !steps.includes('kit')) steps.unshift('kit');
       this.view = {
         state: detected.state,
-        steps: this.initialSteps(detected.state).map((id) => this.stepView(id)),
+        steps: steps.map((id) => this.stepView(id)),
+        browserTarget: this.browserTarget(),
         ...(this.deps.redeemCode ? { code: { offered: true } } : {}),
         finished: false,
         logLines: this.log.length,
       };
+      if (this.nativeInstall && !this.view.steps.some(step => step.id === 'kit')) {
+        this.view.steps.unshift(this.stepView('kit'));
+      }
       this.withCliUpgrade(detected);
+      if (this.nativeInstall && wslChoice === 'native') {
+        const warning = await this.clearWslResume(locale);
+        if (warning) this.step('kit').label += ` · ${warning}`;
+      }
       this.changed();
       await this.runFrom(0);
     } finally {
@@ -678,7 +764,7 @@ export class FirstRunSetup {
   }
 
   private stepView(id: StepId): StepView {
-    return { id, label: STEP_LABEL[id], status: 'pending' as StepStatus, etaSec: this.policy.etaSec[id] };
+    return { id, label: id === 'kit' && this.nativeInstall ? this.windowsText.install : STEP_LABEL[id], status: 'pending' as StepStatus, etaSec: this.policy.etaSec[id] };
   }
 
   /**
@@ -690,7 +776,10 @@ export class FirstRunSetup {
    */
   private initialSteps(state: SetupState): StepId[] {
     if (this.deps.flow === 'account') return ['account', 'restore', 'backup', 'open'];
-    if (this.deps.flow === 'wsl') return ['wsl', 'kit', 'open'];
+    if (this.deps.flow === 'wsl') {
+      if (this.keepWsl) return ['open'];
+      return this.nativeInstall ? ['kit', 'open'] : ['wsl', 'kit', 'open'];
+    }
     const base = stepsFor(state, this.deps.platform);
     if (!this.deps.member || this.deps.signInArgs) return base;
     const answer = this.deps.readConsent()?.account;
@@ -742,6 +831,17 @@ export class FirstRunSetup {
     if (ai) this.deps.writeConsent(rest);
   }
 
+  /** Only a failed Windows kit can switch hosts. Keep the ordinary open step and its health check. */
+  async continueNative(): Promise<void> {
+    const native = this.deps.windowsHost?.nativeInstaller;
+    if (!native || this.running || this.disposed || !this.view.canContinueNative) return;
+    this.nativeInstall = native;
+    this.kitMode = 'user';
+    this.step('kit').label = this.windowsText.install;
+    this.baseUrl = null;
+    await this.retry('kit');
+  }
+
   /** «Retry» on a failed step: run again from it. */
   async retry(id: StepId): Promise<void> {
     const list = this.view.aiList;
@@ -755,6 +855,8 @@ export class FirstRunSetup {
     if (index < 0 || this.view.steps[index]!.status !== 'failed') return;
     this.running = true;
     delete this.view.fallback;
+    delete this.view.canContinueNative;
+    delete this.view.approval;
     try { await this.runFrom(index); } finally { this.running = false; }
   }
 
@@ -902,15 +1004,21 @@ export class FirstRunSetup {
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           this.addLog(`[setup] ${step.id} failed: ${reason}`);
+          if (step.id === 'kit' && !this.nativeInstall && this.deps.windowsHost && !(error instanceof RestartPending)) {
+            this.view.canContinueNative = true;
+          }
           this.set(step.id, { status: 'failed', detail: sanitizeLogLine(reason), progress: undefined });
           // A person's «no» (sign-in stopped) is not retried automatically.
           if (error instanceof StoppedByPerson) break;
+          if (error instanceof ModeSwitchRetry) break;
           if (error instanceof RestartPending) {
             this.set(step.id, { status: 'waiting', detail: error.message, progress: undefined });
             this.view.waiting = error.message;
             this.changed();
             return;
           }
+          // A failed elevation must wait for an explicit retry before asking Windows again.
+          if (step.id === 'kit' && this.kitMode === 'elevate' && this.deps.windowsHost) break;
         }
       }
       if (!ok) {
@@ -926,7 +1034,7 @@ export class FirstRunSetup {
   private async runStep(id: StepId): Promise<{ detail?: string; skipped?: boolean }> {
     switch (id) {
       case 'install': return this.install();
-      case 'kit': return this.wslClosed ? { skipped: true, detail: 'WSL can be added later — Settings › Environment › WSL' } : this.kit();
+      case 'kit': return this.wslClosed ? { skipped: true } : this.kit();
       case 'wsl': return this.wslCheck();
       case 'keys': return this.keys();
       case 'register': return this.register();
@@ -956,8 +1064,22 @@ export class FirstRunSetup {
 
   // ── ONBOARD-WSL-PRECHECK-ADD-LATER: Settings › Environment › WSL ─────────────────────────────────
 
+  private async resolveNativeChoice(result: KitResult): Promise<KitResult> {
+    const ask = this.windowsOptions?.ask;
+    const t = this.upgradeText;
+    while (result.nativeChoice && ask && this.deps.runKit && !this.disposed) {
+      const dialog = nativeRecoveryDialog(t, result.nativeChoice === 'port-busy', this.windowsText.decline);
+      const { response } = await ask(dialog);
+      if (this.disposed || response === dialog.cancelId) break;
+      result = await this.deps.runKit({ mode: 'user', returnNative: true, continueNative: response === 0,
+        onLine: line => this.addLog(line), onProgress: () => {} });
+    }
+    return result;
+  }
+
+  private canReturnNative = false;
   private wslClosed = false;
-  private wslAnswer: ((op: 'recheck' | 'add' | 'close') => void) | null = null;
+  private wslAnswer: ((op: 'recheck' | 'native' | 'add' | 'close') => void) | null = null;
 
   /** The checklist: re-checks until every precondition holds and the person presses Add WSL (→ the kit, one approval), or closes it. */
   private async wslCheck(): Promise<{ detail?: string; skipped?: boolean }> {
@@ -965,18 +1087,27 @@ export class FirstRunSetup {
     for (;;) {
       if (this.view.wsl) this.view.wsl.busy = true; this.changed();
       const precheck = await this.deps.wslPrecheck();
-      this.view.wsl = { precheck, ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
+      this.view.wsl = { precheck, canReturnNative: this.canReturnNative, ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
       this.addLog(`[setup] wsl preconditions: ${precheck.items.map((i) => `${i.id}=${i.ok === null ? '?' : i.ok ? 'ok' : 'no'}`).join(' ')}`);
       this.changed();
-      const op = await new Promise<'recheck' | 'add' | 'close'>((resolve) => { this.wslAnswer = resolve; });
+      const op = await new Promise<'recheck' | 'native' | 'add' | 'close'>((resolve) => { this.wslAnswer = resolve; });
       this.wslAnswer = null;
       if (this.disposed || op === 'close') { delete this.view.wsl; this.wslClosed = true; this.changed(); return { skipped: true, detail: 'WSL can be added later — Settings › Environment › WSL' }; }
+      if (op === 'native' && this.canReturnNative && this.deps.runKit) {
+        const r = await this.resolveNativeChoice(await this.deps.runKit({ mode: 'user', returnNative: true, onLine: () => {}, onProgress: () => {} }));
+        if (!r.ok || !r.native) throw new StoppedByPerson(r.detail);
+        this.wslClosed = true;
+        delete this.view.wsl;
+        // Re-detect to wake the native daemon and discard the WSL address.
+        this.baseUrl = (await this.deps.detect?.())?.baseUrl ?? null;
+        return { detail: r.detail };
+      }
       if (op === 'add' && precheck.ok) { delete this.view.wsl; this.changed(); return { detail: 'Every precondition holds — adding WSL' }; }
     }
   }
 
   /** Settings › Environment › WSL buttons: re-check · add (only when every precondition holds) · Windows Update · close. */
-  answerWsl(op: 'recheck' | 'add' | 'update' | 'close'): void {
+  answerWsl(op: 'recheck' | 'native' | 'add' | 'update' | 'close'): void {
     if (op === 'update') {
       const uri = this.view.wsl?.precheck.items.find((i) => i.open)?.open ?? 'ms-settings:windowsupdate';
       this.addLog('[setup] wsl: Windows Update opened');
@@ -987,10 +1118,150 @@ export class FirstRunSetup {
     this.wslAnswer?.(op);
   }
 
-  /** Windows: WSL + Ubuntu + Elanous through the setup kit (UAC once when WSL is missing; resumes itself after the restart). */
+  /** The marker still routes runCli to native here. doctor owns planning and application,
+   *  including the separate Git result. Never request sudo, WSL or a service restart. */
+  private async nativeDoctor(): Promise<string | undefined> {
+    this.set('kit', { detail: this.additionText.checking, progress: undefined });
+    const failed = new Set<string>();
+    try {
+      const result = await this.cli(this.requireBin(), ['doctor', '--fix', '--yes', '--json'], {
+        timeoutMs: this.policy.windowsKit.timeoutMs,
+      });
+      const report: {
+        results: { items: { id: string; result: string }[]; exitCode: number };
+        gitInstall?: { ok: boolean };
+        report?: { requiredMissing?: string[] };
+      } = JSON.parse(result.stdout);
+      for (const item of report.results.items) if (item.result === 'failed') failed.add(item.id);
+      if (report.gitInstall?.ok === false) failed.add('git');
+      for (const id of report.report?.requiredMissing ?? []) failed.add(id);
+      if (!failed.size && result.code === 0 && report.results.exitCode === 0) return;
+    } catch {
+      // Missing binary, timeout or unreadable report. Never log raw doctor output.
+    }
+    const detail = this.additionText.partial.replace('{rows}', [...failed].join(', ') || 'doctor');
+    this.addLog(`[setup] ${detail}`);
+    return detail;
+  }
+
+  /** Run the native plan once, before retirement or an optional WSL handover. */
   private async kit(): Promise<{ detail?: string; skipped?: boolean }> {
-    if (!this.deps.runKit) throw new Error('The Windows setup kit is not available in this build.');
-    const first = this.kitMode === 'elevate' ? 'Windows asks once for permission to install WSL…'
+    if (this.nativeRecovery) {
+      const result = await this.resolveNativeChoice(this.nativeRecovery);
+      if (!result.ok || !result.native) throw new ModeSwitchRetry(result.detail);
+      this.nativeRecovery = undefined;
+      this.bin = this.deps.resolveBin();
+      this.baseUrl = null;
+      return { detail: result.detail };
+    }
+    const native = this.nativeInstall;
+    if (!native) return this.runWindowsKit();
+    const previous = { bin: this.bin, baseUrl: this.baseUrl };
+    let ready;
+    let partial: string | undefined;
+    try {
+      const host = this.windowsOptions?.native;
+      const marker = this.addWsl && host?.marker?.();
+      // Never start Windows on the shared port during transfer. Only a verified
+      // Windows daemon already listening there can cancel a stale handover.
+      const awake = marker && (marker.handover ? this.addWsl !== 'attach' && await host?.health?.() : await host?.wake?.());
+      if (marker && marker.handover && !(awake && awake.up && await host?.verifyMode?.(awake.baseUrl, 'win32'))) {
+        this.kitMode = 'attach';
+        this.step('kit').label = STEP_LABEL.kit;
+        return this.runWindowsKit();
+      }
+      const state = host?.markerPath && host.markerPath + windowsPolicy.windows.doctor_state_suffix;
+      let completed = false;
+      if (marker && awake && awake.up) {
+        if (marker.handover) host?.setHandover?.(false);
+        this.bin = this.deps.resolveBin();
+        this.baseUrl = awake.baseUrl;
+        ready = { detail: this.windowsText.ready };
+        // A new installation gets a new marker, even at the same path.
+        if (state && marker.since) {
+          try { completed = readFileSync(state, 'utf8') === marker.since; }
+          catch { /* No readable completion record: run the plan. */ }
+        }
+      } else {
+        ready = await this.runWindowsKit(native);
+      }
+      if (!this.disposed && !completed) {
+        partial = await this.nativeDoctor();
+        const since = host?.marker?.()?.since;
+        if (!partial && state && since) {
+          // ps1-encoding: not-ps1 native doctor completion timestamp
+          try { writeFileSync(state, since); }
+          catch { this.addLog('[setup] could not record native doctor completion'); }
+        }
+      }
+      if (partial) ready = { detail: partial };
+    } catch (error) {
+      if (error instanceof ModeSwitchRetry) throw error;
+      if (!this.keepWsl) throw new Error(`${this.additionText.repair} ${error instanceof Error ? error.message : error}`);
+      this.addLog(`[setup] native preparation failed, keeping WSL: ${error}`);
+      ready = { detail: this.additionText.repair, skipped: true };
+    } finally {
+      if (this.keepWsl) {
+        this.bin = previous.bin;
+        this.baseUrl = previous.baseUrl;
+        let retired = false;
+        try { retired = await this.windowsOptions?.native?.retire() ?? false; }
+        catch { /* A rejected stop leaves the same warning as an unverified stop. */ }
+        if (!retired) this.addLog('[setup] native retirement failed');
+        this.view.nativeStopWarning = retired ? undefined : this.additionText.native_stop_warning;
+        this.changed();
+      }
+    }
+    if (!this.addWsl || this.disposed) return ready;
+    const mode = this.addWsl;
+    const ask = this.windowsOptions?.ask;
+    // Settings can collect an explicit Add in its own view. A precheck alone is never consent.
+    if (!ask) {
+      if (this.deps.flow !== 'wsl' || !this.listeners.size || !this.deps.wslPrecheck) return ready;
+      try {
+        if ((await this.wslCheck()).skipped || this.disposed) return ready;
+      } catch {
+        this.addLog('[setup] WSL precheck failed');
+        return ready;
+      }
+    }
+    this.set('kit', { detail: ready.detail, progress: undefined });
+    const offer = partial ? { ...this.additionText, detail: `${partial} ${this.additionText.partial_offer}` } : this.additionText;
+    try {
+      if (ask && !await offerWslAddition(offer, ask)) return ready;
+      if (this.disposed) return ready;
+      if (ask && this.deps.wslPrecheck && !(await this.deps.wslPrecheck()).ok) {
+        if ((await this.wslCheck()).skipped || this.disposed) return ready;
+      }
+      this.kitMode = mode;
+      this.baseUrl = null;
+      this.step('kit').label = STEP_LABEL.kit;
+      const wsl = await this.runWindowsKit();
+      return partial ? { ...wsl, detail: `${partial} ${wsl.detail ?? ''}` } : wsl;
+    } catch (error) {
+      if (error instanceof ModeSwitchRetry) throw error;
+      this.addLog(`[setup] optional WSL: ${error}`);
+      // The embedded precheck has its own retry / continue controls.
+      if (!ask && !(error instanceof RestartPending)) {
+        this.nativeInstall = undefined;
+        this.addWsl = undefined;
+        throw error;
+      }
+      delete this.view.approval;
+      this.kitMode = 'user';
+      this.step('kit').label = this.windowsText.install;
+      if (error instanceof RestartPending || !(await this.deps.health()).up) {
+        const restored = await this.runWindowsKit(native);
+        return partial ? ready : restored;
+      }
+      return ready;
+    }
+  }
+
+  private async runWindowsKit(native?: Pick<NativeHost, 'install'>): Promise<{ detail?: string; skipped?: boolean }> {
+    const runKit = native ? (run: KitRun) => native.install(run, []) : this.deps.runKit;
+    if (!runKit) throw new Error('The Windows setup kit is not available in this build.');
+    const first = native ? this.windowsText.install : this.kitMode === 'elevate' ? 'Windows asks once for permission to install WSL…'
       : this.kitMode === 'attach' ? 'Continuing after the restart…' : 'Setting up Ubuntu and Elanous…';
     const cliPackage = await this.kitCliPackage();
     // Raising an installed CLI: only to the app's own release — never a whole kit run for «latest».
@@ -1005,7 +1276,7 @@ export class FirstRunSetup {
     let kept: string | null = null;
     let r: KitResult;
     try {
-      r = await this.deps.runKit({
+      r = await runKit({
         mode: this.kitMode,
         ...(cliPackage ? { cliPackage } : {}),
         onLine: (line) => {
@@ -1028,15 +1299,27 @@ export class FirstRunSetup {
       throw e;
     }
     // A declined UAC prompt is the person's answer: no automatic re-prompt; «Fix» asks again (the mode stays elevated).
-    if (r.declined) { this.view.approval = { phase: 'declined', ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) }; this.changed(); }
+    if (r.declined) this.view.approval = { phase: 'declined', ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
     else approved();
+    if (r.nativeChoice) r = await this.resolveNativeChoice(r);
+    if (r.manualRetry) {
+      // An embedded Add has its own retry / continue buttons. Keep them available
+      // after a failed elevation when the original Windows daemon is back.
+      if (!native && !this.windowsOptions?.ask && !r.nativeChoice && this.addWsl === 'elevate'
+          && this.deps.windowsHost?.mode?.() === 'native' && (await this.deps.health()).up) {
+        this.nativeInstall = undefined;
+        this.addWsl = undefined;
+      }
+      throw new ModeSwitchRetry(r.detail);
+    }
     if (r.declined) throw new StoppedByPerson(r.detail ?? 'Windows did not get permission to install WSL. Press Fix to ask again.');
     if (r.restartPending) { this.kitMode = 'attach'; throw new RestartPending(r.detail ?? 'Windows restarts in about a minute to finish WSL. Setup continues by itself after you sign in.'); }
     if (!r.ok) throw new Error(r.detail ?? 'The setup kit stopped. See the log for its last lines.');
     this.kitMode = 'user';
     // WIN-NATIVE-FALLBACK: WSL could not run here — Elanous runs on Windows itself (first-run-win-native.ts) and says so.
-    if (r.native) { this.bin = this.deps.resolveBin(); this.baseUrl = null; return { detail: r.detail ?? 'Ready (on Windows)' }; }
+    if (r.native) { this.bin = this.deps.resolveBin(); this.baseUrl = null; return { detail: native ? this.windowsText.ready : r.detail ?? 'Ready (on Windows)' }; }
     this.bin = this.deps.resolveBin() ?? 'wsl';
+    if (this.deps.flow === 'wsl') this.baseUrl = null;
     if (cliPackage && kept) return { detail: `Elanous ${kept} kept — newer than this app's release ${cliPackage.version}` };
     if (cliPackage && this.cliUpgradeFrom) {
       this.baseUrl = null;
@@ -1612,7 +1895,7 @@ export class FirstRunSetup {
 
   private async signInOnce(argsOverride?: readonly string[]): Promise<SignInOutcome> {
     const bin = this.requireBin();
-    this.view.signIn = { lines: [], openedInPane: false };
+    this.view.signIn = { lines: [], openedInPane: false, browserTarget: this.browserTarget() };
     this.changed();
     let result: SignInOutcome = null;
     let cancelled = false;
@@ -1708,6 +1991,7 @@ export class FirstRunSetup {
 type SignInOutcome = { ok: boolean; vendor?: string; model?: string; reason?: string; already?: boolean; viaCode?: boolean; line?: string } | null;
 
 export class StoppedByPerson extends Error {}
+class ModeSwitchRetry extends Error {}
 
 /** Windows has to restart (WSL): not a failure. The kit's resume task continues after sign-in. */
 export class RestartPending extends Error {}
@@ -1717,6 +2001,7 @@ export class RestartPending extends Error {}
 export type SetupAction =
   | { action: 'ready' }
   | { action: 'account-back' }
+  | { action: 'continue-native' }
   | { action: 'retry'; step: StepId }
   | { action: 'keys'; yes: boolean }
   | { action: 'answer'; id: string; answer: unknown }
@@ -1728,7 +2013,7 @@ export type SetupAction =
   | { action: 'vault' }
   | { action: 'code'; code: string }
   | { action: 'ai'; op: 'signin' | 'key' | 'code' | 'continue'; id?: string; value?: string }
-  | { action: 'wsl'; op: 'recheck' | 'add' | 'update' | 'close' }
+  | { action: 'wsl'; op: 'recheck' | 'native' | 'add' | 'update' | 'close' }
   | { action: 'ai'; op: 'cancel' };
 
 const STEP_IDS: readonly StepId[] = ['account', 'wsl', 'install', 'kit', 'keys', 'restore', 'vault', 'register', 'health', 'brain', 'backup', 'open'];
@@ -1741,7 +2026,7 @@ export function parseSetupAction(target: string): SetupAction | null {
   const action = url.hostname || url.pathname.replace(/^\/+/, '');
   const q = url.searchParams;
   switch (action) {
-    case 'ready': case 'log': case 'restart': return { action };
+    case 'ready': case 'continue-native': case 'log': case 'restart': return { action };
     case 'vault': return q.get('answer') === 'continue' ? { action } : null;
     case 'retry': {
       const step = q.get('step') as StepId | null;
@@ -1778,7 +2063,7 @@ export function parseSetupAction(target: string): SetupAction | null {
     }
     case 'wsl': {
       const op = q.get('op');
-      return op === 'recheck' || op === 'add' || op === 'update' || op === 'close' ? { action, op } : null;
+      return op === 'native' || op === 'recheck' || op === 'add' || op === 'update' || op === 'close' ? { action, op } : null;
     }
     case 'answer': {
       const id = q.get('id');

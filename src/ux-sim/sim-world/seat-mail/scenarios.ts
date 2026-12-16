@@ -1,4 +1,5 @@
 import { remoteSeatMailHqRest } from './hq-rest.js';
+import { replyActionScenarios } from './reply-actions.js';
 // SIM-WORLD-SEAT-MAIL — mail-exchange defects first seen only on live seats (11-18 · seat-state/OP/evidence/20261118/
 // ELN-SEAT-LIVE-1118.tsv), replayed on the kernel contract. Each scenario calls the real code path (real MsgStore on a
 // ledger file inside the scenario universe, real queue, real watcher, real `msg post` action); only the outside
@@ -313,4 +314,4 @@ const m8: SimWorldScenario = {
   },
 };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [m1, m1b, m2, m3, m4, m5, m6, m7, m8, ...mailRouteScenarios, ...deadAddressScenarios, ...ledgerLockScenarios, remoteSeatMailHqRest, peerQuestionDoneWhen];
+export const simWorldScenarios: readonly SimWorldScenario[] = [m1, m1b, m2, m3, m4, m5, m6, m7, m8, ...replyActionScenarios, ...mailRouteScenarios, ...deadAddressScenarios, ...ledgerLockScenarios, remoteSeatMailHqRest, peerQuestionDoneWhen];

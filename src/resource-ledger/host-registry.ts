@@ -281,7 +281,7 @@ export function hostProposals(events: readonly { event: string }[], host?: strin
 
 // ── reconcile (GUARDIAN · cloud reality) ──
 export interface CloudInstance { readonly provider: string; readonly id: string; readonly name: string; readonly state: string }
-export type DriftKind = 'cloud-unregistered' | 'registry-missing' | 'retired-still-running';
+export type DriftKind = 'cloud-unregistered' | 'registry-missing' | 'retired-still-running' | 'cloud-tag-missing';
 export interface Drift {
   readonly kind: DriftKind;
   readonly host: string;
@@ -319,10 +319,17 @@ export function detectDrift(input: {
   const present = input.instances.filter(i => isPresent(i) && !schema.reconcile.ignoreNames.includes(i.name));
   const out: Drift[] = [];
   const matched = new Set<string>();
+  const untaggedHits = new Map<string, CloudInstance[]>();
   for (const inst of present) {
     const host = registryHostFor(inst, all, schema);
     if (host) {
       matched.add(`${inst.provider}:${host}`);
+      // GUARDIAN-HOST-HEAL (12-17 the DR warm-standby VMs): a census instance matched an active row by name but the row carries no
+      // `cloud:` tag (a temporary «retire protection» untag never put back) — such a row is never judged missing nor its power read.
+      // Collected here, judged once per row after the loop (r1 must: one heal per row · ambiguous = proposal, never two cloud tags).
+      const a = input.active.find(h => h.host === host);
+      const prefixed = Object.keys(schema.reconcile.providerHostPrefixes ?? {}).some(pre => host.startsWith(pre)); // provider already named
+      if (a && !cloudTagOf(a) && !a.hq && !prefixed) { const l = untaggedHits.get(host) ?? []; l.push(inst); untaggedHits.set(host, l); }
       const r = input.retired.find(h => h.host === host);
       if (r) out.push({ kind: 'retired-still-running', host, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} but the registry says ${r.state ?? 'retired'} — it still bills`,
         heal: { op: 'restore', host, reason: `reconcile: ${inst.name} ${inst.state} in ${inst.provider}` }, safe: false,
@@ -341,6 +348,17 @@ export function detectDrift(input: {
     out.push({ kind: 'cloud-unregistered', host: name, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} and not in the registry`,
       heal: { op: 'add', host: name, kind: 'vm', addTags: [`cloud:${inst.provider}`, ...(name !== inst.name ? [`cloud-name:${inst.name}`] : [])], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) ${inst.state}` },
       safe: true });
+  }
+  // the tag heal is safe only when exactly one instance of one provider names the row and the row is not declared owned hardware —
+  // two providers (or two instances) naming one row, or a `billing:owned` machine sharing a VM's name, is a proposal for GUARDIAN / the CEO
+  for (const [host, hits] of untaggedHits) {
+    const providers = [...new Set(hits.map(i => i.provider))].sort();
+    const owned = (input.active.find(h => h.host === host)?.tags ?? []).includes('billing:owned');
+    const safe = hits.length === 1 && !owned;
+    const inst = hits[0]!;
+    out.push({ kind: 'cloud-tag-missing', host, provider: providers.join('+'),
+      detail: `registry row ${host} has no cloud tag but ${hits.map(i => `${i.provider} ${i.name} (${i.id}) ${i.state}`).join(' · ')} — its power and presence were never judged${safe ? '' : owned ? ' — billing:owned row: not tagged automatically' : ` — ${hits.length} instances name it: not tagged automatically`}`,
+      heal: { op: 'tag', host, addTags: [`cloud:${inst.provider}`], reason: `reconcile: ${inst.name} ${inst.state} in ${inst.provider} — cloud tag restored` }, safe });
   }
   const complete = schema.reconcile.providers.length > 0 && schema.reconcile.providers.every(p => input.measured.includes(p));
   for (const h of input.active) {
@@ -449,7 +467,7 @@ export async function reconcileClouds(deps: ReconcileDeps = {}): Promise<Reconci
       applied.push({ host: d.host, kind: d.kind, result: plan.result, why: plan.why });
       if (plan.result === 'refused' || plan.result === 'proposed') escalations.push(`[수호자 · CROWN 검토 요청] host registry self-heal failed — ${d.kind} ${d.host}: ${d.detail} · ${plan.why}`);
     } else {
-      // Not safe to act alone: a proposal row GUARDIAN / 대표 reviews (by a non-writer name so it always lands as a proposal) — once a day.
+      // Not safe to act alone: a proposal row GUARDIAN / the CEO reviews (by a non-writer name so it always lands as a proposal) — once a day.
       proposed.push({ host: d.host, kind: d.kind });
       if (recent(d.host, d.heal.op)) continue;
       pending.push({ d, escalation: d.kind === 'retired-still-running' ? `[수호자 · CROWN 검토 요청] ${d.detail} — stop/delete is a CROWN decision (no cloud deletes from reconcile)` : null });

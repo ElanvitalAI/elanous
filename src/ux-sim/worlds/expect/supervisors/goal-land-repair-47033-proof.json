@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47033-PROOF": {
+      "expect": "green",
+      "reason": "The remote hand recovers an abandoned lease lock and only a green receipt for the repaired head permits landing.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

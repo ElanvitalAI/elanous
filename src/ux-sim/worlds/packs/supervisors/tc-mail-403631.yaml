@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-MAIL-403631, module: src/ux-sim/sim-world/supervisors/tc-mail-403631.ts }

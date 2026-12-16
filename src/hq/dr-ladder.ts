@@ -20,6 +20,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { appendTriggerEvent } from '../loops/trigger-events.js';
+import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
 
 export const DR_LADDER_GRAPH = resolve(import.meta.dir, '../../graphs/hq/dr-detect-decide.yaml');
 export const DR_LADDER_POLICY = resolve(import.meta.dir, '../../graphs/policies/hq-dr-ladder.yaml');
@@ -58,7 +59,7 @@ export function loadDrLadderPolicy(path = DR_LADDER_POLICY): DrLadderPolicy {
   const policy: DrLadderPolicy = {
     tickSec: num(d.tick_sec, 'tick_sec'),
     hq: { renewStaleSec: num(hq.renew_stale_sec, 'hq.renew_stale_sec'), probeTimeoutSec: num(hq.probe_timeout_sec, 'hq.probe_timeout_sec'),
-      healthPort: num(hq.health_port ?? 31415, 'hq.health_port'), healthPath: typeof hq.health_path === 'string' ? hq.health_path : '/v1/health' },
+      healthPort: num(hq.health_port ?? DEFAULT_NEXUS_HTTP_PORT, 'hq.health_port'), healthPath: typeof hq.health_path === 'string' ? hq.health_path : '/v1/health' },
     standby: { viewFreshSec: num(sb.view_fresh_sec, 'standby.view_fresh_sec') },
     ladder: { confirmChecks: Math.max(1, num(l.confirm_checks, 'ladder.confirm_checks')), decideAfterMin: num(l.decide_after_min, 'ladder.decide_after_min'),
       deadlineMin: num(l.deadline_min, 'ladder.deadline_min'), recoverChecks: Math.max(1, num(l.recover_checks, 'ladder.recover_checks')),

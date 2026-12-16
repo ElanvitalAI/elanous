@@ -5,13 +5,15 @@
 
 import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { DesignHome } from '@/components/design/DesignHome';
+import { DesignTabs } from '@/components/design/DesignTabs';
 import { DesignBoardScreen } from '@/components/design/DesignBoardScreen';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { canvasHref } from '@/lib/design/board-flow-view';
 
 export default function DesignBoardPage() {
   return (
-    <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">보드를 불러오는 중…</p>}>
+    <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">Loading board…</p>}>
       <DesignBoardRoute />
     </Suspense>
   );
@@ -19,12 +21,20 @@ export default function DesignBoardPage() {
 
 function DesignBoardRoute() {
   const params = useSearchParams();
-  const router = useRouter();
-  const { client } = useDaemon();
   const id = params.get('id');
   return (
+    <div>
+      <DesignTabs active="board" />
+      {id ? <SelectedBoard key={id} id={id} /> : <DesignHome />}
+    </div>
+  );
+}
+
+function SelectedBoard({ id }: { readonly id: string }) {
+  const router = useRouter();
+  const { client } = useDaemon();
+  return (
     <DesignBoardScreen
-      key={id ?? ''}
       id={id}
       client={client}
       onOpenFrame={(boardId, frameId) => router.push(canvasHref(boardId, frameId))}

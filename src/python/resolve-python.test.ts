@@ -1,3 +1,4 @@
+import { join, win32 } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { declaredPythonVersion, evaluatePythonEnv, elanousVenvDir, parseRequirements, probePython, resolvePython, venvBasePython, venvNeedsRecreation, versionAtLeast, windowsPythonRemedy } from './resolve-python.js';
 
@@ -5,7 +6,9 @@ const home = '/home/u';
 const venvPy = '/home/u/.local/share/elanous/python/venv/bin/python';
 const pyenvPy = '/home/u/.pyenv/versions/3.12.12/bin/python3';
 
-describe('resolvePython — order ELANOUS_PYTHON > elanous venv > pyenv > PATH', () => {
+const describePosix = describe.skipIf(process.platform === 'win32');
+
+describePosix('resolvePython — order ELANOUS_PYTHON > elanous venv > pyenv > PATH', () => {
   const all = new Set(['/opt/py', venvPy, pyenvPy, '/usr/bin/python3']);
   const exists = (p: string) => all.has(p);
   const base = { home, exists, declared: '3.12.12' as string | null };
@@ -22,7 +25,7 @@ describe('resolvePython — order ELANOUS_PYTHON > elanous venv > pyenv > PATH',
   });
 });
 
-describe('macOS Homebrew python discovery', () => {
+describePosix('macOS Homebrew python discovery', () => {
   test('venv base selects the highest supported version over system python', () => {
     const files = new Set(['/opt/homebrew/bin/python3.9', '/opt/homebrew/bin/python3.11', '/opt/homebrew/bin/python3.14', '/usr/bin/python3']);
     const deps = { platform: 'darwin' as const, home, declared: null, env: { PATH: '/usr/bin' },
@@ -43,6 +46,60 @@ describe('macOS Homebrew python discovery', () => {
 describe('Windows python discovery', () => {
   const uv = 'C:\\Users\\u\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\python.exe';
   const stub = 'C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps\\python.exe';
+  const windowsHome = 'C:\\Users\\u';
+  const venv = 'C:\\Users\\u\\.local\\share\\elanous\\python\\venv\\Scripts\\python.exe';
+  const declared = declaredPythonVersion()!;
+  const pinned = win32.join(windowsHome, '.pyenv', 'pyenv-win', 'versions', declared, 'python.exe');
+  const onPath = 'C:\\Python312\\python.exe';
+  const base = { platform: 'win32' as const, home: windowsHome, declared,
+    probePath: () => ({ version: declared.split('.').map(Number) as [number, number, number], missing: [] }),
+    runUv: () => ({ status: 1, stdout: '' }) };
+  test('explicit > Scripts venv > pinned pyenv-win > Path', () => {
+    const files = new Set([uv, venv, pinned, onPath]);
+    const env = { Path: win32.dirname(onPath) };
+    const deps = { ...base, env, exists: (p: string) => files.has(p) };
+    expect(resolvePython({ ...deps, env: { ...env, ELANOUS_PYTHON: uv } })).toEqual({ path: uv, source: 'env' });
+    expect(resolvePython(deps)).toEqual({ path: venv, source: 'elanous-venv' });
+    expect(venvBasePython(deps)).toEqual({ path: pinned, source: 'pyenv' });
+    files.delete(venv);
+    expect(resolvePython(deps)).toEqual({ path: pinned, source: 'pyenv' });
+    files.delete(pinned);
+    expect(resolvePython(deps)).toEqual({ path: onPath, source: 'path' });
+  });
+  test('Windows searches semicolon-separated Path case-insensitively without sh', () => {
+    for (const key of ['Path', 'pAtH', 'PATH']) {
+      const env = { [key]: [win32.dirname(stub), win32.dirname(onPath)].join(win32.delimiter) };
+      expect(resolvePython({ ...base, env, exists: p => p === stub || p === onPath })).toEqual({ path: onPath, source: 'path' });
+    }
+    expect(resolvePython({ ...base, env: {}, exists: () => false })).toBeNull();
+  });
+  test('PYENV_ROOT overrides the default pyenv-win directory', () => {
+    const root = win32.dirname(uv);
+    const custom = win32.join(root, 'versions', declared, 'python.exe');
+    expect(resolvePython({ ...base, env: { PYENV_ROOT: root }, exists: p => p === pinned || p === custom }))
+      .toEqual({ path: custom, source: 'pyenv' });
+  });
+  test('win32 host respects the target platform for venv and managed Python', () => {
+    const host = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const env = { PATH: '' };
+    const linux = '/home/student/.local/share/elanous/python/venv/bin/python';
+    const managed = '/home/student/.local/share/elanous/python/cpython/cpython-3.12.12-linux-x86_64-none/bin/python3';
+    const windows = 'C:\\Users\\student\\.local\\share\\elanous\\python\\venv\\Scripts\\python.exe';
+    try {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const deps = {
+        env, declared: null, exists: (p: string) => p === linux || p === windows || p === managed,
+        readdir: (root: string) => root === '/home/student/.local/share/elanous/python/cpython' ? ['cpython-3.12.12-linux-x86_64-none'] : [],
+      };
+      for (const platform of ['linux', 'darwin'] as const) {
+        expect(resolvePython({ ...deps, platform, home: '/home/student' })?.path).toBe(linux);
+        expect(venvBasePython({ ...deps, platform, home: '/home/student' })?.path).toBe(managed);
+      }
+      expect(resolvePython({ ...deps, platform: 'win32', home: 'C:\\Users\\student', managedOnly: true })?.path).toBe(windows);
+    } finally {
+      Object.defineProperty(process, 'platform', host);
+    }
+  });
   test('ignores the WindowsApps stub and uses uv python find at the supported floor', () => {
     const calls: string[] = [];
     const result = resolvePython({ platform: 'win32', env: { PATH: 'C:\\Windows;C:\\Users\\u\\AppData\\Local\\Microsoft\\WindowsApps' }, declared: null,
@@ -76,8 +133,6 @@ describe('Windows python discovery', () => {
       runUv: () => ({ status: 0, stdout: uv }), probeUv: () => ({ version: [3, 10, 14], missing: [] }) })).toBeNull();
   });
   test('an existing 3.10 venv needs rebuilding after uv installs 3.12, not just installing uv', () => {
-    const windowsHome = 'C:\\Users\\u';
-    const venv = 'C:\\Users\\u\\.local\\share\\elanous\\python\\venv\\Scripts\\python.exe';
     const oldProbe = { version: [3, 10, 14] as [number, number, number], missing: [], hasPip: true };
     const deps = { platform: 'win32' as const, home: windowsHome, declared: null, env: { PATH: '' },
       exists: (p: string) => p === venv || p === uv,
@@ -120,9 +175,6 @@ describe('Windows python discovery', () => {
       probe: { version: [3, 12, 0], missing: [], hasPip: true }, venvExists: false }).status).not.toBe('manual');
   });
   test('Windows venv wins over PATH and a WindowsApps ELANOUS_PYTHON is ignored', () => {
-    const windowsHome = 'C:\\Users\\u';
-    const venv = 'C:\\Users\\u\\.local\\share\\elanous\\python\\venv\\Scripts\\python.exe';
-    const onPath = 'C:\\Python312\\python.exe';
     const deps = { platform: 'win32' as const, home: windowsHome, declared: null, env: { ELANOUS_PYTHON: stub, PATH: 'C:\\Python312' },
       exists: (p: string) => [stub, venv, onPath].includes(p), probePath: () => ({ version: [3, 12, 0] as [number, number, number], missing: [] }) };
     expect(elanousVenvDir({}, windowsHome)).toBe('C:\\Users\\u\\.local\\share\\elanous\\python\\venv');
@@ -136,7 +188,8 @@ describe('Windows python discovery', () => {
       .toEqual({ path, source: 'path' });
     const missing = evaluatePythonEnv({ platform: 'win32', resolution: null, declared: '3.12.12', probe: null, venvExists: false });
     expect(missing).toMatchObject({ status: 'manual', remedy: 'uv python install 3.12' });
-    expect(missing.evidence).not.toContain('pyenv');
+    expect(missing.evidence).toContain('pyenv-win');
+    expect(missing.remedy).not.toContain('pyenv');
     expect(evaluatePythonEnv({ platform: 'win32', resolution: { path, source: 'path' }, declared: '3.12.12', probe: { version: [3, 10, 0], missing: [] }, venvExists: false }).remedy)
       .toBe('uv python install 3.12');
   });
@@ -167,7 +220,7 @@ describe('evaluatePythonEnv', () => {
   const r = { path: pyenvPy, source: 'pyenv' as const };
   test('statuses', () => {
     expect(evaluatePythonEnv({ resolution: null, declared: '3.12.12', probe: null, venvExists: false }).status).toBe('manual');
-    expect(evaluatePythonEnv({ resolution: r, declared: '3.12.12', probe: { version: [3, 7, 16], missing: [] }, venvExists: false })).toMatchObject({ status: 'manual', evidence: expect.stringContaining('older than the minimum 3.11'), remedy: expect.stringContaining('pyenv install 3.12.12') });
+    expect(evaluatePythonEnv({ platform: 'linux', resolution: r, declared: '3.12.12', probe: { version: [3, 7, 16], missing: [] }, venvExists: false })).toMatchObject({ status: 'manual', evidence: expect.stringContaining('older than the minimum 3.11'), remedy: expect.stringContaining('pyenv install 3.12.12') });
     // 📏 2026-09-25 debian:12 — 3.11 은 하한을 넘는다(선언 pin 3.12.12 와 무관).
     expect(evaluatePythonEnv({ resolution: r, declared: '3.12.12', probe: { version: [3, 11, 2], missing: [] }, venvExists: false }).status).toBe('fixable');
     expect(evaluatePythonEnv({ resolution: r, declared: '3.12.12', probe: { version: [3, 10, 12], missing: [] }, venvExists: false }).status).toBe('manual');
@@ -195,9 +248,8 @@ describe('probePython (real interpreter, when present)', () => {
 // 셸판(scripts/lib/resolve-python.sh)과 TS판이 «같은 순서»로 푸는지 — 가짜 HOME 으로 대조.
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-describe('shell resolver agrees with the TS resolver', () => {
+describePosix('shell resolver agrees with the TS resolver', () => {
   test('pyenv layer, then venv layer, then ELANOUS_PYTHON', () => {
     const h = realpathSync(mkdtempSync(join(tmpdir(), 'elanous-py-')));
     try {

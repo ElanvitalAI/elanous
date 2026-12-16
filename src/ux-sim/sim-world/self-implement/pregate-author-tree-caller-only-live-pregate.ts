@@ -1,6 +1,6 @@
 // PREGATE-AUTHOR-TREE-CALLER-ONLY-2: exercise pregate.main(), not an extracted guard AST.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
@@ -28,7 +28,9 @@ p.acquire_inflight_lock = lambda *args: (lambda: None)
 p.raise_on_signals = lambda *args: None
 p.LaneGuard = lambda *args: Guard()
 def output(args, cwd=None):
+    if args[:2] == ['gh', 'api']: return ''
     if args[:3] == ['gh', 'pr', 'view']:
+        if args[-1] == 'headRefOid,title': return json.dumps({'headRefOid': 'a' * 40, 'title': 'Fixture'})
         field = args[-1]
         if field == 'state': return json.dumps({'state': 'OPEN'})
         if field == 'headRefName': return json.dumps({'headRefName': 'pr'})
@@ -53,9 +55,11 @@ export interface PregateCallerFixtureResult { readonly clean: PregateRun; readon
 
 /** Run the real pregate.main() from `cwd` for PR 1 whose head branch is `pr`; host/network/receipt edges are stubbed. */
 export function runPregateMainFrom(cwd: string, inflightDir: string): PregateRun {
+  mkdirSync(join(inflightDir, 'land-graph'), { recursive: true });
+  writeFileSync(join(inflightDir, 'land-graph/customer-names.txt'), 'FictionalZorpli\n');
   const result = spawnSync('python3', ['-B', '-c', harness, pregate], {
     cwd, encoding: 'utf8', timeout: 20_000,
-    env: { ...process.env, RES_INFLIGHT_DIR: inflightDir },
+    env: { ...process.env, HOME: inflightDir, ELANOUS_STATE_DIR: inflightDir, ELANOUS_STATE_DIR_SOURCE: 'explicit', RES_INFLIGHT_DIR: inflightDir },
   });
   return { status: result.status, stdout: result.stdout ?? '', stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
 }

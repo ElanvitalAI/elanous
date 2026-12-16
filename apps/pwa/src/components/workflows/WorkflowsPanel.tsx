@@ -742,7 +742,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
 
       {isPhone && (
         <nav aria-label="편집기 칸" role="tablist" className="flex border-b border-border">
-          {([['list', '목록'], ['canvas', '캔버스'], ['run', '실행']] as const).map(([pane, label]) => (
+          {([['list', '목록'], ['canvas', 'Graph'], ['run', '실행']] as const).map(([pane, label]) => (
             <button
               key={pane}
               type="button"

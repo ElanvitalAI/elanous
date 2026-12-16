@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHECKLIST-PROOF-AMEND": {
+      "expect": "green",
+      "greenSince": "2026-12-16 CHECKLIST-PROOF-AMEND",
+      "reason": "set --proof-command and set --contract replace a registered cell's stored proof and contract and keep the old value, the amender and the reason in history; amending a green cell's proof reopens it to yellow; evidence run of a command spanning the repo root and apps/desktop executes once per package and passes only when every part exits 0."
+    }
+  }
+}

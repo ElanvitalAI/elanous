@@ -7,9 +7,10 @@ export interface SourceFileRawReceipt { readonly path: string; readonly sha256: 
 
 /** Store the untouched provider reply before normalization. The graph ledger
  * carries this private path and digest, never source bytes. */
-export function writeSourceFileRaw(root: string, runId: string, text: string): SourceFileRawReceipt {
+export function writeSourceFileRaw(root: string, runId: string, text: string, platform: NodeJS.Platform = process.platform): SourceFileRawReceipt {
   if (!/^[A-Za-z0-9-]{1,128}$/u.test(runId) || Buffer.byteLength(text) > 512 * 1024) throw new Error('BUILD_MODEL_RAW_INVALID');
   mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (platform === 'win32' && lstatSync(root).isSymbolicLink()) throw new Error('BUILD_MODEL_RAW_INVALID');
   const canonical = realpathSync(root);
   const directory = lstatSync(canonical);
   if (!directory.isDirectory() || directory.isSymbolicLink() || openToOthers(directory.mode)

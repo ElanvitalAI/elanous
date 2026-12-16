@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-MCP-NO-SEATS-ARG
+    module: src/ux-sim/sim-world/desktop/studio-mcp-no-seats-arg.ts

@@ -440,7 +440,10 @@ export function diskHoldOf(meta: Readonly<Record<string, unknown>> | undefined):
 
 /** Ask one host for its last pass and start the next one there. Never throws (an error is the answer). */
 export function askHostHandWtAge(host: string, local: boolean, p: HandWtAgePolicy = loadHandWtAgePolicy()): HandWtAgeAnswer | { error: string } {
-  const args = ['hand', 'workspace', 'gc', '--worktrees', '--last', '--detach', '--json'];
+  const { declaredHqHost } = require('../../hq/declaration.js') as typeof import('../../hq/declaration.js');
+  const hqHost = declaredHqHost();
+  const args = ['hand', 'workspace', 'gc', '--worktrees', '--last', '--detach', '--json',
+    ...(hqHost && /^[a-z0-9][a-z0-9.-]*$/iu.test(hqHost) ? ['--hq-host', hqHost] : [])];
   const r = local
     ? spawnSync(process.execPath, [process.argv[1]!, ...args], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 })
     : spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `~/.local/share/elanous/bin/eln ${args.join(' ')}`], { encoding: 'utf8', timeout: p.hostTimeoutSec * 1000 });

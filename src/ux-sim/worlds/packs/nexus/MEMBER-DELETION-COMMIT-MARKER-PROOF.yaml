@@ -1,0 +1,21 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: MEMBER-DELETION-COMMIT-MARKER-PROOF
+    module: src/ux-sim/sim-world/nexus/MEMBER-DELETION-COMMIT-MARKER-PROOF.ts
+proof:
+  memberSub: marker-proof-member
+  frozenAt: "2026-11-14T09:00:00.000Z"
+  apiOrigin: "https://api.example.test"
+  webOrigin: "https://app.example.test"
+  verifierLength: 43
+  stateLength: 43
+  pollSecretLength: 43
+  childWaitMs: 3000
+  childSpinMs: 5
+  sqliteFile: members.sqlite
+  eventLog: deletion.events
+  commitMarker: deletion.committed
+  readyMarker: deletion.ready
+  goMarker: deletion.go
+  attemptMarker: deletion.attempting

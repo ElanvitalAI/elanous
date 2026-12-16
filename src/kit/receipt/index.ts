@@ -11,6 +11,7 @@
 //   관측 = typed PregateReceipt · PregateSummaryRow · RecentPregateReceipt · JSONL receipt rows
 //   판단 근거 = single receipt.json / SUMMARY.json schema validation (fail-closed null on malformed/mismatched PR)
 //   수복과 인계 = atomic writePregateReceipt + appendReceiptRow for isolated test universes & live writers
+import { customerNameRefusal } from './customer-name.js';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -137,6 +138,8 @@ export function readPregateReceipt(
     const file = join(dir, 'receipt.json');
     const r = JSON.parse(verifiedSource ?? readFileSync(file, 'utf8')) as RawPregateReceipt;
     if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
+    if (!opts.red && typeof r.pr === 'number' && basename(dirname(dir)) === 'PREGATE-GREEN'
+      && customerNameRefusal(join(dirname(dirname(dir)), 'PREGATE-RED'), r.pr, r.head)) return null;
     const deltaDepth = !opts.red && r.delta !== undefined ? verifiedDeltaDepth(dir, r, loadReceiptDeltaPolicy().max_depth) : undefined;
     if (deltaDepth === null) return null;
     const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];

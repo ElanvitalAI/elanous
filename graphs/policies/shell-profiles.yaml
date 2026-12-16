@@ -61,3 +61,8 @@ webterm:
   login_shells: [zsh, bash, fish, sh, dash, ksh]
   login_args: [-l, -i]
   powershell_utf8: [-NoExit, -Command, '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)']
+
+powershell_child:
+  runtime: ''
+  system_root: 'C:\Windows'
+  probe_timeout_ms: 15000

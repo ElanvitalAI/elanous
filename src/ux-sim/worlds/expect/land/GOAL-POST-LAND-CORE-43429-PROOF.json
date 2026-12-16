@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-43429-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "An unparsed els-new answer fails the worker but keeps its allocated checkout (with ignored files) for the owner, and a normal pane's ignored-file checkout is left behind too — the two #43429 review musts, as a registered sim scene."
+    }
+  }
+}

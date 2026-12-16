@@ -141,6 +141,11 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
       });
       expect(r2.ok).toBe(false);
       expect(r2.rolledBackTo).toBe(SHA_1);
+      const retry = await dispatchPinnedRail({
+        railDir: dir, hosts, by: 'OP', targetSha: SHA_2,
+        installHost: () => { throw new Error('rolled-back revision reached installer'); },
+      });
+      expect(retry).toMatchObject({ ok: false, reason: 'rolled-back-sha', results: [] });
       expect(desiredSha(join(dir, DESIRED_FILENAME))).toBe(SHA_1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -271,6 +276,19 @@ describe('RAIL-PIN-DESIRED-SHA · exact SHA pinning, concurrent lock & DESIRED.p
       expect(rcFail).toBe(1);
       expect(readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha).toBe(c1);
       expect(readDesiredRecord(join(railDir, DESIRED_FILENAME))?.rolledBackFrom).toBe(c2);
+
+      const restored = readFileSync(join(railDir, DESIRED_FILENAME), 'utf8');
+      let retries = 0;
+      const retry = await railLedgerRun(
+        ['zsh', 'rail-now.sh'],
+        { stateRoot, env: { ELANOUS_ACTOR: 'OP', ELANOUS_WHY: 'rail:retry' }, err: l => errs.push(l),
+          spawn: () => { retries++; return 0; } },
+        { railDir, pinRepo: repo, rollbackOnFail: true },
+      );
+      expect(retry).toBe(2);
+      expect(retries).toBe(0);
+      expect(errs.at(-1)).toContain('rolled-back-sha');
+      expect(readFileSync(join(railDir, DESIRED_FILENAME), 'utf8')).toBe(restored);
 
       // --use-desired refuses mismatch and succeeds cleanly on matching expectedSha without overwriting DESIRED.json
       const rcMismatch = await railLedgerRun(

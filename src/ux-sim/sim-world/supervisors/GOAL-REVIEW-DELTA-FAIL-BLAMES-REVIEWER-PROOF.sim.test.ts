@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -7,6 +7,10 @@ import { liveReviewFailureBlocks } from '../../../kit/review-mix/live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../../../kit/stage-ledger/review.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './GOAL-REVIEW-DELTA-FAIL-BLAMES-REVIEWER-PROOF.js';
+import { pinFixedReviewColumn } from '../../../kit/review-mix/fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: this scene tests the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 test('supervisors/GOAL-REVIEW-DELTA-FAIL-BLAMES-REVIEWER-PROOF sim scenario passes and matches shard', async () => {
   const root = resolve(import.meta.dir, '../../../..');

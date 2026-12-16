@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-REPAIR-PLACEMENT-NEEDS-PR-READ-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REPAIR-PLACEMENT-NEEDS-PR-READ",
+      "reason": "A review-reject repair batch is placed only on a ledger hand host that can read and push its PR (a preemptible spot host is skipped with the reason; without the rule the same world reproduces the 12-16 «the PR could not be read» refusal); with no such host free the launch waits as one waiting card row and is relaunched after relaunch.refused_after_min without using a repair round (a PR whose earlier heads were only refused is still repaired); a stranded fix commit is one stranded row {host · branch · commit · gate} and one retry naming the commit, and stranded again it is handed to the supervisor once."
+    }
+  }
+}

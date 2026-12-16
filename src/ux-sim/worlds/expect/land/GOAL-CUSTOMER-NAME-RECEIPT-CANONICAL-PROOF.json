@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-CUSTOMER-NAME-RECEIPT-CANONICAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "A listed title supersedes an earlier GREEN for the waiter, triage and intake. The train still holds the title and a corrected title restores the worker verdict."
+    }
+  }
+}

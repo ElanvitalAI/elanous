@@ -1,10 +1,14 @@
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadReviewMixPolicy, REVIEWERS, type Reviewer } from './index.js';
 import { liveReviewDecision, liveStickyReassignmentState, liveStickyReview, recordStickyReassignment } from './live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../stage-ledger/review.js';
+import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 const PR = 45885; // Source: 12-13/14 stage-ledger observations.
 const HEAD = 'a'.repeat(40);

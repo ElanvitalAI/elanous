@@ -206,6 +206,7 @@ async function probeCaps(workRoot: string, deps: ProbeDeps): Promise<ProbeRowRes
   const localDir = join(workRoot, 'caps-local');
   const markerDir = join(localDir, 'Elanous', 'native');
   mkdirSync(markerDir, { recursive: true });
+  // ps1-encoding: not-ps1 native mode JSON fixture
   writeFileSync(join(markerDir, 'mode.json'), JSON.stringify({ mode: 'native', codes: ['probe'], since: '' }));
 
   const env = deps.env ?? process.env;
@@ -351,6 +352,7 @@ async function probePathBridge(workRoot: string, deps: ProbeDeps): Promise<Probe
   mkdirSync(home, { recursive: true });
   const { stateDir } = nativePaths(nativeLocal, home);
   mkdirSync(stateDir, { recursive: true });
+  // ps1-encoding: not-ps1 native fallback JSON marker
   writeFileSync(join(stateDir, nativeFallbackPolicy().markerFile), JSON.stringify({ mode: 'native', codes: ['probe'], since: '' }));
 
   const policy = firstRunPolicy();
@@ -412,7 +414,9 @@ async function probeSelfUpdate(workRoot: string, deps: ProbeDeps): Promise<Probe
     version: PROBE_FIXTURE_VERSION,
     source: `https://example.invalid/releases/download/v${PROBE_FIXTURE_VERSION}/elanous.tgz`,
   });
+  // ps1-encoding: not-ps1 install metadata JSON
   writeFileSync(installJsonPath, installJsonText);
+  // ps1-encoding: not-ps1 package metadata JSON
   writeFileSync(join(cliRoot, 'package.json'), JSON.stringify({ version: PROBE_FIXTURE_VERSION }));
 
   let writes = 0;
@@ -494,6 +498,7 @@ async function probePlugin(workRoot: string): Promise<ProbeRowResult> {
   mkdirSync(source, { recursive: true });
   mkdirSync(market, { recursive: true });
 
+  // ps1-encoding: not-ps1 plugin manifest JSON
   writeFileSync(join(source, 'plugin.json'), JSON.stringify({
     id: 'probe-demo',
     name: 'probe-demo',
@@ -501,10 +506,12 @@ async function probePlugin(workRoot: string): Promise<ProbeRowResult> {
     main: './plugin.ts',
     capabilities: [],
   }));
+  // ps1-encoding: not-ps1 TypeScript plugin stub
   writeFileSync(join(source, 'plugin.ts'), 'export default {}');
 
   const tgzBytes = packDirDeterministic(source);
   const artifactKey = 'probe-demo.tgz';
+  // ps1-encoding: not-ps1 plugin archive bytes
   writeFileSync(join(market, artifactKey), tgzBytes);
   const indexBytes = Buffer.from(JSON.stringify({
     name: 'probe-market',
@@ -523,7 +530,9 @@ async function probePlugin(workRoot: string): Promise<ProbeRowResult> {
     }],
   }));
   const keys = generateIndexKeyPair();
+  // ps1-encoding: not-ps1 marketplace JSON
   writeFileSync(join(market, 'marketplace.json'), indexBytes);
+  // ps1-encoding: not-ps1 index signature
   writeFileSync(join(market, 'index.sig'), signIndex(indexBytes, keys.privateKeyPem, keys.keyId));
 
   const installed = await installPlugin('probe-demo@probe-market', {
@@ -566,6 +575,7 @@ async function probeLogon(workRoot: string, deps: ProbeDeps): Promise<ProbeRowRe
   const shimRelParts = policy.shim.split('\\');
   const shimPath = join(localAppData, policy.installPrefix, ...shimRelParts);
   mkdirSync(join(localAppData, policy.installPrefix, ...shimRelParts.slice(0, -1)), { recursive: true });
+  // ps1-encoding: not-ps1 batch shim fixture
   writeFileSync(shimPath, [
     '@echo off',
     'rem elanous-wrapper',

@@ -102,13 +102,17 @@ export function prioritizeWaits(waits: readonly ReviewWait[], priority: {
 export function reviewWaitsFromLedger(rows: ReadonlyArray<{ at?: string; pr?: number; head?: string; event?: string; cls?: string }>): ReviewWait[] {
   const latest = new Map<number, { at: string; head: string; cls: string }>();
   const since = new Map<string, string>();
+  const landed = new Map<number, string>();
   for (const r of rows) {
+    if (r.event === 'landed' && typeof r.pr === 'number' && typeof r.at === 'string') { landed.set(r.pr, r.at); continue; }
     if (r.event !== 'decision' || typeof r.pr !== 'number' || typeof r.head !== 'string' || typeof r.at !== 'string') continue;
     latest.set(r.pr, { at: r.at, head: r.head, cls: r.cls ?? '' });
     const k = `${r.pr}@${r.head}`;
     if (r.cls === 'review-required' && !since.has(k)) since.set(k, r.at);
   }
-  return [...latest.entries()].filter(([, v]) => v.cls === 'review-required')
+  // REVIEW-WAITING-STUCK-SPLIT: a PR the land graph recorded as landed after its last decision is merged — its pre-land review ask is
+  // over (a post-land security review comes from the judge's own request, not from this row).
+  return [...latest.entries()].filter(([pr, v]) => v.cls === 'review-required' && !((landed.get(pr) ?? '') >= v.at))
     .map(([pr, v]) => ({ pr, head: v.head, since: since.get(`${pr}@${v.head}`) ?? v.at }))
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
@@ -180,7 +184,7 @@ export interface ReviewLoopState {
   headRuns?: Record<string, { n: number; at: string }>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
-  kpi?: { review_waiting: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
+  kpi?: { review_waiting: number; review_stuck?: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
 }
 
 /** REVIEW-WAIT-COUNT-MISMATCH (12-10 04:4x: stage-slots «리뷰 대기 39 · p50 ~2095분» while this loop held 13, all capped/settled —
@@ -456,7 +460,12 @@ export interface RetryReset { readonly target: string; readonly count: number; r
 export interface Plan { readonly retryResets: RetryReset[]; readonly steps: Step[]; readonly waiting: number; readonly lines: string[]; readonly incidents: { key: string; detail: string }[]; readonly held: readonly HeldWait[]
   /** REVIEW-WAIT-COUNT-MISMATCH: the waits held ONLY for a free slot (reviewable supply · `since` each) — the rest of `waiting` is
    *  blocked by this loop's own rule (capped · over-cap · retries exhausted · no reviewer) and is not review supply. */
-  readonly slotWaits: readonly { pr: number; head: string; since: string }[] }
+  readonly slotWaits: readonly { pr: number; head: string; since: string }[]
+  /** REVIEW-WAITING-STUCK-SPLIT (12-16 measured: #42643 landed 02:18Z · its post-land security-4 ask spent 3/3 same-head runs with no
+   *  result by 05:34Z → held «새 diff 전까지 0» · a landed head never gets a new diff, so review_waiting 1 breached its ≤0 goal for 3h
+   *  with 0 actions possible). The waits held at `same_head_run_max`: no review can start on them until a new PR-own diff or a human
+   *  — counted apart from review_waiting (the loop's own reviewable demand), still listed as held subjects with their incident. */
+  readonly stuck?: readonly { target: string; pr: number; head: string; why: string }[] }
 
 /** Classify a retry budget using the same reset policy as dispatch. */
 export function classifyReviewRetry(count: number, lastFailure: string | undefined, trainAskedAt: string | undefined, now: Date, policy: Pick<ReviewLoopPolicy, 'retryMax' | 'retryExpireMin'>): { exhausted: boolean; resetReason: RetryReset['reason'] | null } {
@@ -482,6 +491,7 @@ export function planReviewTick(i: PlanInput): Plan {
   // a settle releases its slot before the reviews of the same tick acquire (acts run in step order)
   let free = i.free === null ? 0 : i.free + steps.length; let waiting = 0;
   const slotWaits: { pr: number; head: string; since: string }[] = [];
+  const stuck: { target: string; pr: number; head: string; why: string }[] = [];
   const seen: ReviewWait[] = [];
   // #46492 r1 edge ②: the head each PR's train ask names — an equal-identity wait on ANOTHER head (a land row the merge could not
   // join · a cold identity memo) yields to it, and the ask itself is deduped only by a wait on its own head, whatever the order.
@@ -528,6 +538,7 @@ export function planReviewTick(i: PlanInput): Plan {
       const detail = `#${w.pr} @${w.head.slice(0, 12)} — 같은 head 결과 없는 실행 ${spent}회(상한 ${i.policy.sameHeadRunMax}) · 새 diff 전까지 재리뷰 0 · 리뷰어·자원 확인`;
       lines.push(detail);
       held.push({ target: k, pr: w.pr, why: detail });
+      stuck.push({ target: k, pr: w.pr, head: w.head, why: detail });
       if (!i.state.incidents.includes(k)) incidents.push({ key: `review-loop:no-result:${k}`, detail });
       waiting += 1; continue;
     }
@@ -556,5 +567,5 @@ export function planReviewTick(i: PlanInput): Plan {
     steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}), ...(w.trainRepo ? { trainRepo: w.trainRepo } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');
-  return { steps, waiting, lines, incidents, held, retryResets, slotWaits };
+  return { steps, waiting, lines, incidents, held, retryResets, slotWaits, stuck };
 }

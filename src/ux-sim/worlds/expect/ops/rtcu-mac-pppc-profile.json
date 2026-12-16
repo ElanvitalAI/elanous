@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-MAC-PPPC-PROFILE": {
+      "expect": "green",
+      "reason": "Fake signing metadata yields exactly Screen Recording and Accessibility; ad-hoc and Full Disk Access are refused; a DR change flags redeploy.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

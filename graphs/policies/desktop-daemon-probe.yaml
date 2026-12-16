@@ -37,3 +37,4 @@ desktop_daemon_probe:
       - WslService     # the Store WSL package (wsl --install)
       - LxssManager    # the inbox optional feature (Windows 10 / older)
     store_exe_under_program_files: [WSL, wsl.exe]
+  lxss_under_system_root: [System32, lxss]

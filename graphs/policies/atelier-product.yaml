@@ -167,6 +167,7 @@ code_entry:
       job-not-allowed: 'This credit cannot be used for that task.'
       job-not-ready: 'That task is not available yet.'
       budget-exhausted: 'This credit is used up.'
+      provider-credit-out: "Class credit ran out — ask your instructor."
       seat-cap-reached: 'You have used your share of this credit.'
       rate-limited: 'Too many runs — try again later.'
       busy: 'One run at a time — wait for the current one to finish.'
@@ -201,6 +202,7 @@ code_entry:
       job-not-allowed: '이 작업에는 사용할 수 없는 크레딧이에요.'
       job-not-ready: '아직 사용할 수 없는 작업이에요.'
       budget-exhausted: '이 크레딧의 한도가 모두 소진됐어요.'
+      provider-credit-out: "크레딧 부족(관리자에게 문의)"
       seat-cap-reached: '이 기기에 배정된 크레딧 한도를 모두 사용했어요.'
       rate-limited: '요청이 너무 많아요. 잠시 뒤 다시 시도하세요.'
       busy: '다른 요청을 처리하는 중이에요. 잠시 뒤 다시 시도하세요.'

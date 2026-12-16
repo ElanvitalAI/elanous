@@ -9,6 +9,9 @@
 // Companion of `workflow-run-event-bridge.ts` — same module-singleton
 // pattern, same null-tolerant publish so unit tests stay clean.
 
+import { debug } from '../../debug/log.js';
+import { appendTriggerEvent, ROOM_MESSAGE_TOPIC } from '../../loops/trigger-events.js';
+import type { RoomLedger, RoomMessage, RoomState } from '../../rooms/room-ledger.js';
 import type { NexusEventBus } from './event-bus.js';
 import type { TriggerEmitResult } from '../../workflow-runtime/triggers/source.js';
 
@@ -75,4 +78,25 @@ export function publishTriggerFired(info: {
   try {
     triggerEventBus.publish({ ts: Date.now(), kind: 'trigger.fired', detail });
   } catch { /* swallow */ }
+}
+
+/** Subscribe to persisted human messages. Agent replies and server lines cannot start another run. */
+export function subscribeRoomTriggerEvents(ledger: RoomLedger, eventLedger: string) {
+  return ledger.onMessage((message, room) => {
+    try {
+      publishRoomMessageTrigger(eventLedger, message, room);
+    } catch {
+      debug.log('rooms.trigger', 'append-failed', { roomId: room.id, messageId: message.id }, { level: 'warn' });
+    }
+  });
+}
+
+export function publishRoomMessageTrigger(eventLedger: string, message: RoomMessage, room: RoomState) {
+  if (message.fromKind !== 'human') return;
+  const mentions = (message.to ?? []).filter(address => room.agents.has(address));
+  const dedupeKey = `${room.id}/${message.id}`;
+  return appendTriggerEvent(eventLedger, ROOM_MESSAGE_TOPIC, {
+    dedupeKey, roomId: room.id, messageId: message.id, threadId: message.thread ?? message.id,
+    ...(mentions.length ? { mentionedAgent: mentions[0]!, mentions: JSON.stringify(mentions) } : {}),
+  }, new Date(message.at), dedupeKey);
 }

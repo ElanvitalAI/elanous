@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { createBody as createMacrophageBody } from '../../loop-agent/bodies/macrophage.js';
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 import {
   planReap,
   reaperAuditPath,
@@ -139,3 +140,13 @@ describe('kit/reap (REAP-KIT-ONE)', () => {
     expect(definers).toEqual(['kit/reap/index.ts']);
   });
 });
+
+test.each([1, 2, 3])('guardian source worktree reap pack passes seed %i', async seed => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'guardian-source-reap-'));
+  temps.push(stateRoot);
+  const result = await runSimWorlds({
+    worldId: 'guardian', seed, engine: 'graph', only: 'WORKTREE-REAP-STALE-SOURCE-CLONES',
+    stateRoot, runId: 'source-reap', isolate: 'inline', expectBaseFile: null,
+  });
+  expect({ ok: result.ok, pass: result.counts.pass }).toEqual({ ok: true, pass: 1 });
+}, 30_000);

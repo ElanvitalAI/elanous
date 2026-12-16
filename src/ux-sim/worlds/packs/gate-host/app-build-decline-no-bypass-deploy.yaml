@@ -1,0 +1,9 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: APP-BUILD-DECLINE-NO-BYPASS-DEPLOY
+    module: src/ux-sim/sim-world/gate-host/app-build-decline-no-bypass-deploy.ts
+fixture:
+  build: npm run build
+  safe: echo hello
+  exposure: tailscale serve --bg 3000

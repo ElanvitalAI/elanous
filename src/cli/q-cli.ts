@@ -1,3 +1,4 @@
+import { spawnWindowsPowerShell } from '../platform/win-powershell-child.cjs';
 import type { Command } from 'commander';
 import { platform } from 'node:os';
 
@@ -65,7 +66,8 @@ export async function validateShellSyntax(command: string): Promise<void> {
   if (platform() === 'win32') {
     const encoded = Buffer.from(command, 'utf16le').toString('base64');
     const parseOnly = `$tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseInput([System.Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encoded}')),[ref]$tokens,[ref]$errors) > $null; if ($errors.Count -gt 0) { exit 2 }`;
-    result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', parseOnly], { encoding: 'utf8', timeout: 3000 });
+    result = spawnWindowsPowerShell((exe, args, env) => spawnSync(exe, args, { env, encoding: 'utf8', timeout: 3000 }),
+      ['-NoProfile', '-NonInteractive', '-Command', parseOnly], process.env, shell);
   } else {
     const startupFlags = basename === 'bash' ? ['--noprofile', '--norc'] : basename === 'zsh' ? ['-f'] : [];
     result = spawnSync(shell, [...startupFlags, '-n', '-c', command], { encoding: 'utf8', timeout: 3000 });

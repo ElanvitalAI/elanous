@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GCP-KEYLESS-AUTOMATION-AUTH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 GCP-KEYLESS-AUTOMATION-AUTH",
+      "reason": "With the human re-auth expired, the guardian census and the RES roster read GCP keylessly (WIF config + AWS subject from the vault · no --account/--impersonate) across every door project and all three clouds; a WIF config whose AWS subject is missing is «측정 불가» (census unavailable reason auth · roster #probe-failed gcp · one guardian incident) — never 0 VMs; the spot actor refuses to delete a VM carrying a keep-on label (exit 3 · no delete call)."
+    }
+  }
+}

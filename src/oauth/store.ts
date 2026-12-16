@@ -30,15 +30,15 @@ import {
   chmodSync, lstatSync, readlinkSync, openSync, closeSync, fchmodSync, unlinkSync,
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { homedir, userInfo } from 'node:os';
-import { join, dirname, parse, resolve, sep } from 'node:path';
+import { homedir, tmpdir, userInfo } from 'node:os';
+import { join, dirname, parse, resolve, relative, isAbsolute, sep } from 'node:path';
 import { extractChatGPTClaims, decodeJWTPayload, type ChatGPTClaims } from './jwt.js';
 import { debug } from '../debug/log.js';
 import { isCodexStoreKey } from './codex-account.js';
-import { migrateLegacyXdgFile } from '../storage/legacy-elanous-dir-migrate.js';
+import { legacyXdgElanousDir, migrateLegacyXdgFile } from '../storage/legacy-elanous-dir-migrate.js';
+import { prodInstanceRoot } from '../instance/resolve.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
-import { prodInstanceRoot } from '../instance/resolve.js';
 
 export interface OAuthTokens {
   accessToken: string;
@@ -185,8 +185,17 @@ export function assertAuthStoreIsSafeUnderTest(path: string): void {
   }
 }
 
-function writeStore(store: AuthStore, path: string = authStorePath()): void {
+function writeStore(
+  store: AuthStore,
+  path: string = authStorePath(),
+  writtenCodex?: { readonly provider: string; readonly codexHome?: string },
+  realHome: string = homedir(),
+): void {
   assertAuthStoreIsSafeUnderTest(path);
+  assertAuthStoreTargetIsSafeUnderTest(path, process.env, realHome);
+  if (writtenCodex && isCodexStoreKey(writtenCodex.provider)) {
+    assertCodexHomeSafeForStoreWrite(path, writtenCodex.codexHome, realHome);
+  }
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(tmp, 'wx', 0o600);
@@ -262,8 +271,10 @@ export function replaceClientTokensIfCurrent(
   registration: { clientId: string; clientSecret?: string; redirectUri?: string; authMode: string },
   path: string = authStorePath(),
   expectedStateDigest?: string | null,
+  guardRealHome: string = homedir(),
 ): void {
   if (isCodexStoreKey(provider)) throw new Error('OAuth client replacement is unavailable for Codex accounts');
+  assertAuthStoreTargetIsSafeUnderTest(path, process.env, guardRealHome);
   withStoreLock(path, () => {
     const store = readStore(path);
     const previous = store.providers[provider];
@@ -280,7 +291,7 @@ export function replaceClientTokensIfCurrent(
       ...(registration.clientSecret ? { organizationUuid: registration.clientSecret } : {}),
       ...(registration.redirectUri ? { redirectUri: registration.redirectUri } : {}),
     };
-    writeStore(store, path);
+    writeStore(store, path, undefined, guardRealHome);
   });
 }
 
@@ -394,6 +405,8 @@ export interface WriteTokensOpts {
    *  without threading them through. Pass this only when you already
    *  hold a decoded snapshot (tests, or a custom token source). */
   chatGPT?: ChatGPTClaims | null;
+  /** Test injection for production-store guard verification without targeting real homedir(). */
+  guardRealHome?: string;
 }
 
 export function saveTokens(
@@ -402,6 +415,9 @@ export function saveTokens(
   opts: WriteTokensOpts = {},
   path: string = authStorePath(),
 ): ProviderAuthState {
+  const realHome = opts.guardRealHome ?? homedir();
+  assertAuthStoreTargetIsSafeUnderTest(path, process.env, realHome);
+  if (isCodexStoreKey(provider)) assertCodexHomeSafeForStoreWrite(path, opts.codexHome, realHome);
   const state = withStoreLock(path, () => {
   const store = readStore(path);
   const existing = store.providers[provider];
@@ -429,7 +445,7 @@ export function saveTokens(
     ...(chatGPT ? { chatGPT } : {}),
   };
   store.providers[provider] = state;
-  writeStore(store, path);
+  writeStore(store, path, { provider, codexHome: opts.codexHome }, realHome);
   return state;
   });
 
@@ -453,12 +469,13 @@ export function saveTokens(
   return state;
 }
 
-export function deleteTokens(provider: string, path: string = authStorePath()): boolean {
+export function deleteTokens(provider: string, path: string = authStorePath(), guardRealHome: string = homedir()): boolean {
+  assertAuthStoreTargetIsSafeUnderTest(path, process.env, guardRealHome);
   return withStoreLock(path, () => {
     const store = readStore(path);
     if (!(provider in store.providers)) return false;
     delete store.providers[provider];
-    writeStore(store, path);
+    writeStore(store, path, undefined, guardRealHome);
     return true;
   });
 }
@@ -529,19 +546,178 @@ export function isUnderTestRunner(env: NodeJS.ProcessEnv = process.env): boolean
   return Boolean(env.BUN_TEST || env.ELANOUS_TEST_RUNNER) || env.NODE_ENV === 'test';
 }
 
+function isPathWithinRoot(candidate: string, root: string): boolean {
+  const normRoot = root.length > 1 && root.endsWith(sep) ? root.slice(0, -1) : root;
+  return candidate === normRoot || candidate.startsWith(normRoot + sep);
+}
+
+function knownTemporaryRoots(): Set<string> {
+  const tempRoots = new Set<string>([
+    '/tmp',
+    '/private/tmp',
+    '/var/tmp',
+    '/private/var/tmp',
+    resolve(tmpdir()),
+  ]);
+  try { tempRoots.add(resolveMirrorGuardPath(tmpdir())); } catch { /* ignore unreadable tmpdir symlink */ }
+  return tempRoots;
+}
+
+/** True ONLY when targetPath's symlink-resolved real destination sits inside a temporary directory.
+ *  A symlink in /tmp pointing to ~/.elanous or ~/.codex resolves outside tmp and returns FALSE. */
+function isResolvedTemporaryPath(targetPath: string): boolean {
+  const trimmed = targetPath.trim();
+  if (!trimmed) return false;
+  const tempRoots = knownTemporaryRoots();
+  const resolved = resolveMirrorGuardPath(trimmed);
+  for (const root of tempRoots) {
+    if (isPathWithinRoot(resolved, root)) return true;
+  }
+  return false;
+}
+
+/** OPS-AUTH-TEST-ISOLATION: true when targetPath (raw OR symlink-resolved) sits inside a temporary directory
+ *  (/tmp, /private/tmp, /var/tmp, /private/var/tmp, or os.tmpdir()). */
+function isTemporaryDirectoryPath(targetPath: string): boolean {
+  const trimmed = targetPath.trim();
+  if (!trimmed) return false;
+  const tempRoots = knownTemporaryRoots();
+  const raw = resolve(trimmed);
+  for (const root of tempRoots) {
+    if (isPathWithinRoot(raw, root)) return true;
+  }
+  try {
+    return isResolvedTemporaryPath(trimmed);
+  } catch { /* fallback to raw check above */ }
+  return false;
+}
+
+export function isTemporaryCodexHomePath(codexHome: string): boolean {
+  return isTemporaryDirectoryPath(codexHome);
+}
+
+export type CodexHomeHealth =
+  | { readonly status: 'ok' }
+  | { readonly status: 'red'; readonly reason: 'temp-path' | 'missing-path'; readonly home: string };
+
+/** OPS-AUTH-TEST-ISOLATION: single source of truth used by `usage`, `setup`, and store guards.
+ *  An explicit codexHome pointing to a temp directory (/tmp, tmpdir) or a non-existent path is RED. */
+export function inspectCodexHomePath(
+  codexHome: string | undefined,
+  opts?: { readonly exists?: (path: string) => boolean },
+): CodexHomeHealth {
+  const trimmed = codexHome?.trim();
+  if (!trimmed) return { status: 'ok' };
+  if (isTemporaryCodexHomePath(trimmed)) {
+    return {
+      status: 'red',
+      reason: 'temp-path',
+      home: trimmed,
+    };
+  }
+  const exists = opts?.exists ?? existsSync;
+  if (!exists(trimmed)) {
+    return {
+      status: 'red',
+      reason: 'missing-path',
+      home: trimmed,
+    };
+  }
+  return { status: 'ok' };
+}
+
+/** True when storePath resolves to the real operator's production auth.json (~/.elanous/auth.json or ~/.config/elanous/auth.json).
+ *  Returns false when storePath (or HOME) is already redirected into a temporary directory. */
+function relativeSubpathWithin(root: string, candidate: string): string | null {
+  const rel = relative(root, candidate);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  return rel;
+}
+
+export function isRealProdAuthStorePath(storePath: string, realHome: string = homedir()): boolean {
+  if (isResolvedTemporaryPath(storePath)) return false;
+  if (isResolvedTemporaryPath(realHome)) return false;
+  const prodTargets = [
+    join(prodInstanceRoot(realHome), 'auth.json'),
+    join(legacyXdgElanousDir(realHome), 'auth.json'),
+  ];
+  const rawStore = resolve(storePath);
+  return prodTargets.some((target) => rawStore === resolve(target) || sameRealFile(storePath, target));
+}
+
+/** OPS-AUTH-TEST-ISOLATION (12-01 16:29 incident): refuse writing to the real operator's production auth.json
+ *  (~/.elanous/auth.json or ~/.config/elanous/auth.json) from inside a test runner before any lock/write occurs. */
+export function assertAuthStoreTargetIsSafeUnderTest(
+  storePath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  realHome: string = homedir(),
+): void {
+  if (!isUnderTestRunner(env)) return;
+  if (!isRealProdAuthStorePath(storePath, realHome)) return;
+  throw new Error(
+    '⛔ 테스트가 실제 운영 auth.json (~/.elanous/auth.json 또는 ~/.config/elanous/auth.json) 을 덮으려 했다 — 운영자 로그인이 깨진다.\n'
+    + '   고치는 법 둘 중 하나: ① saveTokens/deleteTokens 호출에 격리된 storePath 를 전달한다 '
+    + '② 그 테스트에서 process.env.ELANOUS_STATE_DIR 또는 --config-dir 을 임시 디렉터리로 세운다.\n'
+    + '   ⚠️ beforeEach 에서 ELANOUS_STATE_DIR 을 지우면 기본값이 실제 운영 auth.json 이 된다 — 지우지 말고 임시 경로로 세워라.',
+  );
+}
+
+/** OPS-AUTH-TEST-ISOLATION defense-in-depth (runs even outside test runner): never persist a temporary-directory
+ *  codexHome (/tmp, tmpdir) into the real operator's production auth.json. */
+export function assertCodexHomeSafeForStoreWrite(
+  storePath: string,
+  codexHome: string | undefined,
+  realHome: string = homedir(),
+): void {
+  const trimmed = codexHome?.trim();
+  if (!trimmed) return;
+  if (!isTemporaryCodexHomePath(trimmed)) return;
+  if (!isRealProdAuthStorePath(storePath, realHome)) return;
+  throw new Error(
+    `⛔ 운영 auth.json 에 임시 경로 codexHome (${trimmed}) 을 기록하려 했다 — 테스트 오염 방지 가드에 의해 거부됨.\n`
+    + '   운영자 계정은 영구 홈(~/.codex 등)을 써야 하며, 테스트는 임시 auth.json(ELANOUS_STATE_DIR) 에만 기록해야 한다.',
+  );
+}
+
+export interface MirrorGuardTestOptions {
+  /** Test seam to treat a temp fixture home as non-temporary while still exercising real on-disk symlinks. */
+  readonly isTempPath?: (path: string) => boolean;
+}
+
 /** ⛔ 테스트 심 — 가드를 «실물에 쓰지 않고» 검증할 수 있게 내보낸다.
  *  ⭐ 리뷰 should-fix: 종전 회귀 테스트는 실홈을 대상으로 `saveTokens` 를 «실제로» 불렀다.
  *    러너 판정이 깨지는 순간 ***그 테스트가 인시던트를 재연한다.*** 그래서 주입 지점을 연다. */
-export function assertMirrorTargetIsSafeUnderTest(mirrorPath: string): void {
-  if (!isUnderTestRunner()) return;
-  const realHome = join(homedir(), '.codex', 'auth.json');
-  if (!sameRealFile(mirrorPath, realHome)) return;
-  throw new Error(
-    '⛔ 테스트가 실제 ~/.codex/auth.json 을 덮으려 했다 — 사람의 codex 로그인이 깨진다.\n'
-    + '   고치는 법 둘 중 하나: ① saveTokens(..., { mirrorCodex: false }) '
-    + '② 그 테스트에서 process.env.CODEX_HOME 을 임시 디렉터리로 세운다.\n'
-    + '   ⚠️ beforeEach 에서 CODEX_HOME 을 «지우면» 기본값이 실홈이 된다 — 지우지 말고 임시 경로로 «세워라».',
-  );
+export function assertMirrorTargetIsSafeUnderTest(
+  mirrorPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+  realHomeDir: string = homedir(),
+  opts?: MirrorGuardTestOptions,
+): void {
+  if (!isUnderTestRunner(env)) return;
+  const isTemp = opts?.isTempPath ?? isResolvedTemporaryPath;
+  if (isTemp(mirrorPath) || isTemp(realHomeDir)) return;
+  const realDefaultHome = join(realHomeDir, '.codex', 'auth.json');
+  if (resolve(mirrorPath) === resolve(realDefaultHome) || sameRealFile(mirrorPath, realDefaultHome)) {
+    throw new Error(
+      '⛔ 테스트가 실제 ~/.codex/auth.json 을 덮으려 했다 — 사람의 codex 로그인이 깨진다.\n'
+      + '   고치는 법 둘 중 하나: ① saveTokens(..., { mirrorCodex: false }) '
+      + '② 그 테스트에서 process.env.CODEX_HOME 을 임시 디렉터리로 세운다.\n'
+      + '   ⚠️ beforeEach 에서 CODEX_HOME 을 «지우면» 기본값이 실홈이 된다 — 지우지 말고 임시 경로로 «세워라».',
+    );
+  }
+  const targetCandidates = new Set([resolve(mirrorPath), resolveMirrorGuardPath(mirrorPath)]);
+  const homeCandidates = new Set([resolve(realHomeDir), resolveMirrorGuardPath(realHomeDir)]);
+  for (const homeCandidate of homeCandidates) {
+    for (const targetCandidate of targetCandidates) {
+      const rel = relativeSubpathWithin(homeCandidate, targetCandidate);
+      if (rel && /^\.codex-[^/\\]+[/\\]auth\.json$/.test(rel)) {
+        throw new Error(
+          `⛔ 테스트가 실제 ~/.codex* 계정 미러 (${rel}) 를 덮으려 했다 — 사람의 codex 로그인이 깨진다.\n`
+          + '   고치는 법: ① saveTokens(..., { mirrorCodex: false }) ② codexHome 을 임시 디렉터리로 세운다.',
+        );
+      }
+    }
+  }
 }
 
 /** Write-back to ~/.codex/auth.json to keep the official Codex CLI

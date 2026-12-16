@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { createNativeHost, type Spawn } from '../../../../apps/desktop/src/first-run-win-native.js';
 import { firstRunPolicy } from '../../../../apps/desktop/src/first-run-setup.js';
 import { scriptShell } from '../../../platform/default-shell.js';
+import { fakeEnv } from '../../simkit/fake-env.js';
 import type { SimWorldScenario } from '../types.js';
 
 const resourcesPath = 'C:\\App\\resources';
@@ -19,7 +20,7 @@ function launch(files: string[], PATH = 'C:\\Windows') {
   try {
     const host = createNativeHost({
       home, localAppData: home, policy: firstRunPolicy(), resourcesPath, shellExists: existsSync,
-      env: { PATH, ProgramFiles: 'C:\\Program Files', NODE_ENV: 'test' },
+      env: fakeEnv({ PATH, ProgramFiles: 'C:\\Program Files' }),
       spawnImpl: ((_bin: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
         captured.push(options.env);
         return Object.assign(new EventEmitter(), { unref() {} });

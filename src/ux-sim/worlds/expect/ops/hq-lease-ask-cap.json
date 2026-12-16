@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-LEASE-ASK-CAP": {
+      "expect": "green",
+      "greenSince": "2026-12-16 HQ-LEASE-ASK-CAP",
+      "reason": "The real remote hand wrapper caps and cleans up lease asks, permits at most one per host, and recovers an abandoned OS lock."
+    }
+  }
+}

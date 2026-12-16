@@ -457,6 +457,11 @@ export function pickAttachmentText(pick: PickedElement): string {
   return lines.join('\n');
 }
 
+/** Script run in the app page (PWA): hand a browser selection to the chat as ONE chip · true when the composer took it. */
+export function attachSelectionChipScript(detail: { text: string; url: string; kind: string }): string {
+  return `(() => !window.dispatchEvent(new CustomEvent('elanous:browser-selection', { cancelable: true, detail: ${JSON.stringify(detail)} })))()`;
+}
+
 /** Script run in the app page (PWA): append `text` to the chat input (React-controlled textarea) · true when it landed. */
 export function appendToChatInputScript(text: string): string {
   return `(() => {

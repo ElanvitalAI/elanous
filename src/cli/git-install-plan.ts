@@ -1,5 +1,7 @@
 export interface GitInstallPlan {
   command: string[] | null;
+  /** Extract the verified Git for Windows archive into the user profile. */
+  minGit?: boolean;
   display: string;
   needsSudo: boolean;
   note?: string;
@@ -9,7 +11,7 @@ export interface GitInstallPlan {
   waitForGit?: boolean;
 }
 
-/** Only known package managers are executable; unknown hosts get a manual download link. */
+/** Only known package managers and the pinned MinGit archive are executable; unknown hosts get a manual download link. */
 export function gitInstallPlan({ platform, distro, has, isRoot = false }: {
   platform: NodeJS.Platform;
   distro?: string;
@@ -27,7 +29,7 @@ export function gitInstallPlan({ platform, distro, has, isRoot = false }: {
   if (platform === 'win32') {
     return has('winget')
       ? { command: ['winget', 'install', '--id', 'Git.Git', '-e', '--source', 'winget'], display: 'winget install --id Git.Git -e --source winget', needsSudo: false }
-      : manual;
+      : { command: ['tar.exe', '-xf'], minGit: true, display: 'Install SHA-256 verified MinGit from Git for Windows for this user', needsSudo: false };
   }
   if (platform !== 'linux') return manual;
   const family = distro?.toLowerCase();

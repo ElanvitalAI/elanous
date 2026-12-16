@@ -7,6 +7,7 @@ import type { GoalContract } from '../kit/goal-contract/index.js';
 import { assignedVersions, move, moveMany, releasedVersion } from './feature-store.js';
 import { debug } from '../debug/log.js';
 import { placementConfig, validCeoCap, type CeoCalendar } from './placement-config.js';
+import { boardPullDecision } from './board-pull.js';
 import { ceoOverload as evaluateCeoOverload, checkScheduleCeoLoad as checkScheduleCeoLoadWithDeps } from './placement-ceo-load.js';
 import { kstDay, listSchedules, type ReleaseSchedule } from './release-schedule.js';
 import { parseRubric, rubricScore, type rubricGrade } from './rubric.js';
@@ -480,6 +481,12 @@ export function seatMove(id: string, from: string, to: string, by: string, reaso
   const snapshots = new Map(rows.map((row) => [row.version, (deps.checklist ?? listChecklist)(row.version).items]));
   const item = snapshots.get(from)?.find((cell) => cell.id === id);
   if (!item) throw new CliUserError(`없는 칸: ${id}`);
+  // BRD-SUPPLY-PULL-ACTS: the board steward (graphs/policies/board-pull.yaml) pulls an unowned ready cell onto the working board —
+  // the seat rule below (own cell · next board only) refused every such pull and parked BRD (12-16 «행동 0/0» 15h)
+  const pull = boardPullDecision({ id, from, to, seat: parseOwner(by).seat, rows, snapshots, backlog, released: deps.released ?? releasedVersion(),
+    now: (deps.now ?? new Date()).getTime(), order: versionOrder });
+  if (pull && !pull.ok) throw new CliUserError(`당김 거부 — ${pull.why}`);
+  if (pull?.ok) { if (!deps.dryRun) move(id, from, to, by, undefined, undefined, reason); return; }
   if (!ownerMatches(item.owner, parseOwner(by).seat) || next?.version !== to) throw new CliUserError('남의 칸 당기기 거부 — COO 에 요청');
   const now = (deps.now ?? new Date()).getTime();
   const rate = deps.merged24h ?? mergedPrsLast24h(new Date(now));

@@ -1,6 +1,6 @@
 /** Changed-file tsc gate with a visible ratchet for pre-existing test-only debt. */
 import { execFileSync, execSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
@@ -68,9 +68,20 @@ export { TSC_HEAP_MB, TSC_OOM_RETRY_HEAP_MB, tscEnv } from '../src/typecheck-rat
 const OOM = /heap out of memory|Ineffective mark-compacts near heap limit/;
 
 /** tsc 실행 결과 — 실행 여부와 진단 출력을 분리한다. */
-export function runTsc(cmd: string, exec = execSync): TscRun {
+export function runTsc(cmd: string, exec = execSync, headOutput?: string): TscRun {
   type Attempt = { out: string; error?: { status?: number | null; signal?: string | null; code?: string } };
   const run = (env: NodeJS.ProcessEnv): Attempt => {
+    // A pregate group kill discards execSync's pipes. Let the head compiler write
+    // directly to worker-owned storage. Baseline runs never receive this path.
+    if (headOutput) {
+      const fd = openSync(headOutput, 'w');
+      try {
+        exec(cmd, { stdio: ['ignore', fd, fd], env });
+        return { out: readFileSync(headOutput, 'utf8') };
+      } catch (error) {
+        return { out: readFileSync(headOutput, 'utf8'), error: error as NonNullable<Attempt['error']> };
+      } finally { closeSync(fd); }
+    }
     try {
       const out = exec(cmd, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env, maxBuffer: 64 * 1024 * 1024 }) as unknown as string;
       return { out: String(out ?? '') };
@@ -1221,7 +1232,11 @@ export function runGate(io: Partial<GateIo> = {}): void {
   const targetFile = (ref: string, path: string) => readGitFile(ref, path, targetGit);
   const targetSource = (file: string) => readFileSync(join(cwd, file), 'utf8');
   const defaultChanged = () => changedTsFiles((cmd) => sh(cmd, cwd), process.env, cwd, io.baseRef);
-  const defaultRunTsc = (cmd: string) => runTsc(cmd, ((command, options) => execSync(command, { ...options, cwd, env: tscExecEnv(options?.env) })) as typeof execSync);
+  const evidenceDir = (io.env ?? process.env).ELANOUS_TSC_EVIDENCE_DIR;
+  const headOutput = evidenceDir && join(evidenceDir, 'changed-tsc.head');
+  const defaultRunTsc = (cmd: string) => runTsc(cmd,
+    ((command, options) => execSync(command, { ...options, cwd, env: tscExecEnv(options?.env) })) as typeof execSync,
+    headOutput && tsgoBin && cmd.includes(tsgoBin) ? headOutput + '.tsgo' : headOutput);
   const { changedTsFiles: getChanged = defaultChanged, runTscCmd = defaultRunTsc, log = (message: string) => console.log(message), warn = (message: string) => console.warn(message), error = (message: string) => console.error(message), exit = ((code: number) => process.exit(code)) as GateIo['exit'] } = io;
   const readBaselineDiagnostics = io.readBaselineDiagnostics ?? ((base: string, command: string) => readMergeBaseDiagnostics(base, command, cwd, runTsc, { log }));
   // Set 주입은 기존 테스트 심이며 기준 revision이 없다. 실제 ChangedTsFiles 경로만 Git 관측을 요구한다.
@@ -1446,6 +1461,12 @@ export function runGate(io: Partial<GateIo> = {}): void {
     };
   };
   const checkedTsc = (command: string, config: string, scope: ReadonlySet<string>, excluded: readonly string[], included: readonly string[], promotion?: Promotion, excludeTests = false): JudgedRun => {
+    // Keep tsgo evidence during confirmation, never carry a previous program's
+    // unconfirmed diagnostics into a later root/PWA check.
+    if (headOutput && !io.runTscCmd) {
+      rmSync(headOutput, { force: true });
+      rmSync(headOutput + '.tsgo', { force: true });
+    }
     const fullScope = promotion !== undefined;
     if (tsgoBin && command.includes(tscBin)) {
       const fastCommand = command.replace(tscBin, tsgoBin);

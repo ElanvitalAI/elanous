@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-NO-WSL-ONBOARD
+    module: src/ux-sim/sim-world/desktop/win-native-no-wsl-onboard.ts
+  - id: WIN-WSL-OPTIONAL-DEFAULT
+    module: src/ux-sim/sim-world/desktop/win-native-no-wsl-onboard.ts

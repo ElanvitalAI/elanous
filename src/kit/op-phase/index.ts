@@ -143,7 +143,13 @@ export interface PhaseSubscription {
   /** knob → phase → value · a phase not named = the agent's base policy value. */
   readonly knobs: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly capacity: Readonly<Partial<Record<CapacityField, CapacitySource>>>;
+  /** BRD-SUPPLY-PULL-ACTS: policy → the phase target it follows (agent.yaml `phase.targets`) — the KPI target in force is the phase
+   *  ledger's number (`eln phase set ACCEL --land 30` → 30), not the YAML standing value (same principle as #47001). */
+  readonly targets?: Readonly<Record<string, PhaseTargetName>>;
 }
+
+export type PhaseTargetName = 'lands_per_hour' | 'greens_per_hour';
+const PHASE_TARGET_NAMES: readonly PhaseTargetName[] = ['lands_per_hour', 'greens_per_hour'];
 
 /** Parse one agent.yaml (already YAML-parsed) · null = no `phase:` block (not a subscriber) · throws on a malformed block. */
 export function parsePhaseSubscription(doc: unknown, phases: readonly string[]): PhaseSubscription | null {
@@ -177,7 +183,13 @@ export function parsePhaseSubscription(doc: unknown, phases: readonly string[]):
     if (s.stale_after_min !== undefined && (typeof s.stale_after_min !== 'number' || !Number.isFinite(s.stale_after_min) || s.stale_after_min <= 0)) throw new Error(`${agentId} phase.capacity.${f}.stale_after_min: positive number required`);
     capacity[f as CapacityField] = { ...(typeof s.stale_after_min === 'number' ? { staleAfterMin: s.stale_after_min } : {}), file: s.file, path: s.path.map(String), ...(typeof s.sum === 'string' ? { sum: s.sum } : {}), ...(s.jsonl === true ? { jsonl: true } : {}), ...(count ? { count } : {}) };
   }
-  return { actor, agentId, knobs, capacity };
+  const targets: Record<string, PhaseTargetName> = {};
+  for (const [name, raw] of Object.entries(obj(p.targets))) {
+    if (!(name in policies)) throw new Error(`${agentId} phase.targets.${name}: not a key of its policies: block`);
+    if (!(PHASE_TARGET_NAMES as readonly unknown[]).includes(raw)) throw new Error(`${agentId} phase.targets.${name}: one of ${PHASE_TARGET_NAMES.join(' · ')}`);
+    targets[name] = raw as PhaseTargetName;
+  }
+  return { actor, agentId, knobs, capacity, ...(Object.keys(targets).length ? { targets } : {}) };
 }
 
 // ── ledger rows (op-phase@1 · append-only · GATE-INTAKE capacity.jsonl shape: id · at · by · why · expiresAt · decision) ─────
@@ -187,6 +199,8 @@ export interface Budgets { readonly or_usd_day?: number; readonly vm_krw_month?:
 export interface DesiredRow extends RowBase {
   readonly type: 'desired'; readonly phase: string; readonly targets: PhaseTargets; readonly budgets: Budgets;
   readonly until: string | null; readonly expiresAt: string | null;
+  /** Ledger link to the window displaced by this writer. Absent on legacy rows. */
+  readonly priorDesiredId?: string;
   /** Knob values a calibration decided (actor → knob → value) · over the agent.yaml phase table. */
   readonly knobs?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   readonly decision: 'approved'; readonly calibration?: string;
@@ -283,16 +297,52 @@ export interface ActivePhase {
   readonly toExpire: DesiredRow | null;
 }
 
+/** Follow only recorded replacements, in reverse ledger order. A writer's newer
+ * decision supersedes its older one even across intervening writers. */
+export function desiredWindow(rows: readonly PhaseRow[], now: number): Pick<ActivePhase, 'toExpire'> & { open: DesiredRow | null } {
+  const expired = new Set<string>();
+  const writers = new Set<string>();
+  let toExpire: DesiredRow | null = null;
+  let prior: string | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (row.type === 'expired') expired.add(row.of);
+    if (row.type !== 'desired' || (prior && row.id !== prior)) continue;
+    if (!writers.has(row.by)) {
+      if (row.until === null || Date.parse(row.until) > now) return { open: row, toExpire };
+      if (!expired.has(row.id)) toExpire ??= row;
+      writers.add(row.by);
+    }
+    prior = row.priorDesiredId;
+    if (!prior) break;
+  }
+  return { open: null, toExpire };
+}
+
 /** The phase in force at `now`: the newest desired row still open, else the default phase (targets = the standing numbers). */
 export function activePhase(rows: readonly PhaseRow[], policy: PhasePolicy, standing: PhaseTargets, now: number): ActivePhase {
-  const desired = rows.filter((r): r is DesiredRow => r.type === 'desired');
-  const last = desired.at(-1) ?? null;
+  const { open, toExpire } = desiredWindow(rows, now);
   const expired = new Set(rows.filter((r): r is ExpiredRow => r.type === 'expired').map(r => r.of));
-  const open = last && (last.until === null || Date.parse(last.until) > now) ? last : null;
-  if (open) return { recovery: open.recovery ?? null, phase: open.phase, targets: open.targets, budgets: open.budgets, until: open.until, by: open.by, why: open.why, desiredId: open.id, fast: policy.phases[open.phase]?.fast ?? false, knobs: open.knobs ?? {}, toExpire: null };
+  // PHASE-TARGET-DECIDER-STICKY (12-16): the decider's own targets for the phase in force outlive a later automatic renewal of the same
+  // phase — 05:51Z OP `ACCEL --land 30` (대표 12-15) was re-opened at 06:15Z by GUARDIAN KPI-TARGET-CAPACITY with the standing 50, and the
+  // bottleneck doctor, the fleet and `eln phase show` all read «5/50» for the rest of the day. Other phases (SURGE · MAINT …) keep theirs.
+  // only the current stretch of this phase counts: rows after the last switch to another phase or the last lapse to the default (an
+  // `expired` row) — ACCEL → SURGE → automatic ACCEL must not revive an older OP ACCEL (r1 m2)
+  let decided: DesiredRow | null = null;
+  if (open && open.by !== policy.decider) {
+    for (let k = rows.length - 1; k >= 0; k--) {
+      const r = rows[k]!;
+      if (r.type === 'expired') break;
+      if (r.type !== 'desired') continue;
+      if (r.phase !== open.phase) break;
+      if (r.by === policy.decider && r.decision === 'approved' && !expired.has(r.id) && (r.until === null || Date.parse(r.until) > now)) { decided = r; break; }
+    }
+  }
+  if (open) return { recovery: open.recovery ?? null, phase: open.phase, targets: decided?.targets ?? open.targets, budgets: open.budgets, until: open.until, by: open.by, why: open.why, desiredId: open.id, fast: policy.phases[open.phase]?.fast ?? false, knobs: open.knobs ?? {}, toExpire };
+
   const def = policy.phases[policy.defaultPhase]!;
   return { phase: def.name, targets: def.targets ?? standing, budgets: {}, until: null, by: 'policy', why: def.why, desiredId: null, fast: def.fast, knobs: {},
-    toExpire: last && !expired.has(last.id) ? last : null };
+    toExpire };
 }
 
 /** OP-PHASE subscribers (DSP · JUDGE-BUTLER · GATE-DESK) read the RECOVERY payload through this one shape: what the cause covers.
@@ -323,9 +373,14 @@ export function knobValue(sub: PhaseSubscription, active: Pick<ActivePhase, 'pha
 }
 
 /** The agent's policies with its phase knobs overlaid (the tick runs with these) · knobs of no policy key are ignored. */
-export function overlayPolicies(base: Readonly<Record<string, number>>, sub: PhaseSubscription, active: Pick<ActivePhase, 'phase' | 'knobs'>): Record<string, number> {
+export function overlayPolicies(base: Readonly<Record<string, number>>, sub: PhaseSubscription, active: Pick<ActivePhase, 'phase' | 'knobs'> & { readonly targets?: PhaseTargets }): Record<string, number> {
   const out: Record<string, number> = { ...base };
   for (const knob of Object.keys(sub.knobs)) if (typeof base[knob] === 'number') out[knob] = knobValue(sub, active, knob, base[knob]!);
+  // BRD-SUPPLY-PULL-ACTS: a policy bound to a phase target reads the ledger's target in force (a knob decided for this actor still wins)
+  for (const [name, t] of Object.entries(sub.targets ?? {})) {
+    const v = t === 'lands_per_hour' ? active.targets?.landsPerHour : active.targets?.greensPerHour;
+    if (typeof base[name] === 'number' && typeof v === 'number' && Number.isFinite(v) && v > 0) out[name] = v;
+  }
   for (const [knob, v] of Object.entries(active.knobs[sub.actor] ?? {})) if (typeof base[knob] === 'number') out[knob] = v;
   return out;
 }

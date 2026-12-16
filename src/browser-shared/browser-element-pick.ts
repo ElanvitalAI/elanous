@@ -213,3 +213,43 @@ export const PICK_DATA_EL_FUNCTION = `function () {
   const id = hit ? hit.getAttribute('data-el') : null;
   return typeof id === 'string' && id.length > 0 && id.length <= 200 ? id : null;
 }`;
+
+/**
+ * Page-side guard for "Ask about selection": true when the selection (or the focused element) touches a password field —
+ * the field itself focused, a selection range that intersects one (ancestor selections included), or a same-origin frame's.
+ * Runs in the page; the caller treats any error or non-false answer as "refuse".
+ */
+export const SELECTION_PASSWORD_EXPRESSION = `(() => {
+  const pw = 'input[type="password" i], input[autocomplete~="current-password"], input[autocomplete~="new-password"]';
+  const inShadow = (root, depth) => {
+    if (depth > 5) return true;
+    if (root.querySelector(pw)) return true;
+    for (const e of root.querySelectorAll('*')) if (e.shadowRoot && inShadow(e.shadowRoot, depth + 1)) return true;
+    return false;
+  };
+  const focusPw = (doc) => {
+    let a = doc.activeElement;
+    for (let i = 0; a && i < 6; i++) {
+      if (a.matches(pw)) return true;
+      // Child documents are screened separately in their own isolated worlds.
+      a = a.shadowRoot ? a.shadowRoot.activeElement : null;
+    }
+    return false;
+  };
+  const scan = (doc, depth) => {
+    if (focusPw(doc)) return true;
+    const sel = doc.defaultView.getSelection();
+    for (let i = 0; sel && i < sel.rangeCount; i++) {
+      const r = sel.getRangeAt(i);
+      const root = r.commonAncestorContainer;
+      const scope = root.nodeType === 1 ? root : root.parentElement;
+      if (!scope) continue;
+      if (scope.matches(pw) || scope.closest(pw)) return true;
+      for (const p of scope.querySelectorAll(pw)) { if (r.intersectsNode(p)) return true; }
+      for (const e of scope.querySelectorAll('*')) { if (e.shadowRoot && r.intersectsNode(e) && inShadow(e.shadowRoot, 0)) return true; }
+    }
+    // Never traverse contentDocument: a child has a different, page-controlled realm.
+    return false;
+  };
+  try { return scan(document, 0); } catch { return true; }
+})()`;

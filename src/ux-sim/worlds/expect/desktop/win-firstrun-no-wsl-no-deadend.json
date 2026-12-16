@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-FIRSTRUN-NO-WSL-NO-DEADEND": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-WSL-OPTIONAL-DEFAULT r6-resume",
+      "reason": "INCOMPLETE-WSL-NATIVE-AFTER-REBOOT clears the resume task or warns without blocking. Native first launch, explicit native choice during a pending WSL restart, and a working exit from declined or failed optional WSL setup."
+    }
+  }
+}

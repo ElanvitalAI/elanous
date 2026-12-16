@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BROWSER-CERT-ERROR-INTERSTITIAL
+    module: src/ux-sim/sim-world/desktop/browser-cert-error-interstitial.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/DSP-ANSWER-ASKING-HANDS": {
+      "expect": "red",
+      "reason": "DSP-ANSWER-ASKING-HANDS: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

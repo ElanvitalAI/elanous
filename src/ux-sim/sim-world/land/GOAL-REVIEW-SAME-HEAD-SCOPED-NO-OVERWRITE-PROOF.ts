@@ -9,7 +9,7 @@
 //       saved beside (scoped-<kind>-<PR>-<head12>.json) — the head file is byte-for-byte unchanged and the head stays review-fail
 //   C2: the refusal names the open core and the review that raised it · the single lane refuses review-must-fix (no land call)
 //   E1: a scoped FAIL beside a clear head blocks it (strictest) · a scoped clear is never a clear record · a same-head delta assessment
-//       that closes every open must (a full review of that head) replaces the file and releases the head
+//       that says every open must is FIXED is saved beside too (REVIEW-SAME-HEAD-FULL-NO-LOWER — a new head's delta clear is the way out)
 //   U1: head H r1 fail with 3 musts, then a merge-resolution review on H returns warn → H held (admission · single lane) · r1 file unchanged
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -131,18 +131,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('E1 a same-head FAIL that still blocks (open core) may replace the file', `${still.path.split('/').pop()} · ${still.scope ?? 'head file'}`, 'pr-…json · head file',
         still.path === x.headFile() && !still.scope);
     }
-    // E1 · a later full review of the same head whose delta assessment closes every open must replaces the file and releases the head
+    // E1 · REVIEW-SAME-HEAD-FULL-NO-LOWER (12-16 #46780 · #46793 r1): a later full review of the same head whose delta assessment says every
+    //      open must is FIXED no longer releases it — the code the FAIL judged has not changed and a FIXED line is model output; the result is
+    //      saved beside and the head stays review-fail until a new head's delta review clears
     {
       const x = world();
-      x.r1();
+      const before = x.r1();
       const saved = await x.save(x.pr.head, { ...x.base(x.pr.head, '2026-12-15T16:24:00.000Z'), verdict: 'pass', modelVerdict: 'pass', mustFix: [], shouldFix: [],
         findings: CORES.map(text => ({ text, class: 'core', fixed: true })), deltaOutcome: 'reviewed', basedOn: x.pr.head,
-        deltaFindings: CORES.map(finding => ({ finding, status: 'fixed' })) });
+        deltaFindings: CORES.map(finding => ({ finding, status: 'fixed', evidence: `${finding.split(' ')[0]}:12 fixed in this head` })) });
       const a = x.admission();
       const d = await x.single();
       const gi = x.intake();
-      check('E1 same-head full review closing every must → head file replaced · released', `${saved.path.split('/').pop()} · ${a.admit ? `admit ${a.via}` : a.cls} · intake ${gi.decision} · single ${d.action}`,
-        'pr-…json · admit · intake admit · single land', saved.path === x.headFile() && !saved.scope && a.admit && gi.decision === 'admit' && d.action === 'land');
+      check('E1 same-head full review «closing» every must → beside · head file unchanged · still held', `${saved.scope ?? 'head file'} · file ${readFileSync(x.headFile(), 'utf8') === before ? 'unchanged' : 'CHANGED'} · ${a.admit ? `admit ${a.via}` : a.cls} · intake ${gi.decision} · single ${d.action}`,
+        'same-head-rereview · unchanged · review-fail · intake review-fail · single refuse',
+        saved.scope === 'same-head-rereview' && readFileSync(x.headFile(), 'utf8') === before && !a.admit && a.cls === 'review-fail' && gi.decision === 'review-fail' && d.action === 'refuse');
     }
     // E1 · strictest verdict: a scoped FAIL beside a clear head blocks it · a scoped clear is never a clear record of the head
     {

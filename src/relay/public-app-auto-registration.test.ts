@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   mkdtempSync,
+  symlinkSync,
   writeFileSync,
   chmodSync,
   rmSync,
@@ -22,6 +23,7 @@ import {
   validatedRelayPublicPolicySnapshot,
   type RelayPublicPolicySnapshot,
 } from "./public-app-auto-registration.js";
+import { isCanonicalPolicyPath, privateWindowsPolicyParent } from "../platform/windows-credential-root.js";
 import { startRelayServer } from "./relay-server.js";
 
 const serverId = "a".repeat(64);
@@ -57,6 +59,44 @@ function fixture() {
   put(files.publicHandleClaims, {});
   return { files, put };
 }
+
+test("win32 accepts lowercase drive and mixed-case policy components", () => {
+  expect(isCanonicalPolicyPath("c:\\users\\ALICE\\policy", {
+    platform: "win32", realpath: () => "C:\\Users\\Alice\\Policy",
+  })).toBe(true);
+});
+
+test("win32 rejects a junction even when its canonical spelling differs only in case", () => {
+  const profile = realpathSync(mkdtempSync(join(tmpdir(), "relay-profile-")));
+  roots.push(profile);
+  const target = mkdtempSync(join(profile, "target-"));
+  const alias = join(profile, "policy");
+  symlinkSync(target, alias, "junction");
+  // Simulate case-equivalent realpath results while keeping the real junction metadata.
+  const realpath = (path: string) => path === alias ? join(profile, "Policy") : realpathSync(path);
+  expect(privateWindowsPolicyParent(alias, profile, { platform: "win32", realpath })).toBe(false);
+});
+
+test("win32 accepts a regular policy directory only under the profile", () => {
+  const profile = realpathSync(mkdtempSync(join(tmpdir(), "relay-profile-")));
+  roots.push(profile);
+  const parent = mkdtempSync(join(profile, "policy-"));
+  const sibling = mkdtempSync(join(profile, "other-"));
+  expect(privateWindowsPolicyParent(parent, profile)).toBe(true);
+  expect(privateWindowsPolicyParent(parent, sibling)).toBe(false);
+});
+
+test("win32 refuses a policy junction even when its target is under the profile", () => {
+  const profile = realpathSync(mkdtempSync(join(tmpdir(), "relay-profile-")));
+  roots.push(profile);
+  const target = mkdtempSync(join(profile, "policy-"));
+  const alias = join(profile, "alias");
+  symlinkSync(target, alias, "junction");
+  expect(privateWindowsPolicyParent(alias, profile)).toBe(false);
+});
+
+// Windows ACLs do not expose chmod drift and durable-dir never flushes a Windows directory.
+const posixTest = test.skipIf(process.platform === "win32");
 
 describe("complete relay policy reload", () => {
   test("bad intermediate files keep the prior route, then a complete new snapshot swaps it", async () => {
@@ -109,7 +149,7 @@ describe("complete relay policy reload", () => {
     }
   });
 
-  test("private file symlink and owner-mode drift refuse before touching a live snapshot", () => {
+  posixTest("private file symlink and owner-mode drift refuse before touching a live snapshot", () => {
     const { files } = fixture();
     chmodSync(files.publicRead, 0o644);
     expect(() => loadRelayPublicPolicySnapshot(files, "elanous.app")).toThrow();
@@ -654,7 +694,7 @@ describe("complete relay policy reload", () => {
     expect(store.pins).toEqual([]);
   });
 
-  test("a failed pins store write stays unapplied and the next registrar run recovers", () => {
+  posixTest("a failed pins store write stays unapplied and the next registrar run recovers", () => {
     const { files, put } = fixture();
     const pinServerId = "b".repeat(64);
     const pinKey = Buffer.alloc(32, 2).toString("base64url");
@@ -840,7 +880,8 @@ describe("complete relay policy reload", () => {
         expiresAt: new Date(Date.now() + 40).toISOString(),
       });
       expect((await request()).status).toBe(503);
-      chmodSync(files.publicRead, 0o644);
+      if (process.platform === "win32") writeFileSync(files.publicRead, "{");
+      else chmodSync(files.publicRead, 0o644);
       expect(() =>
         loadRelayPublicPolicySnapshot(
           { ...files, autoRegistrations },
@@ -940,7 +981,8 @@ describe("complete relay policy reload", () => {
     try {
       registrar.register(serverId, "owner-1", registration);
       expect((await get()).status).toBe(503);
-      chmodSync(files.publicRead, 0o644);
+      if (process.platform === "win32") writeFileSync(files.publicRead, "{");
+      else chmodSync(files.publicRead, 0o644);
       expect(() =>
         registrar.register(serverId, "owner-1", {
           ...registration,
@@ -960,7 +1002,7 @@ describe("complete relay policy reload", () => {
     }
   });
 
-  test("persistent post-rename sync failure blocks reload and restart; retirement closes live GET", async () => {
+  posixTest("persistent post-rename sync failure blocks reload and restart; retirement closes live GET", async () => {
     const { files } = fixture();
     const autoRegistrations = join(
       realpathSync(roots[roots.length - 1]!),
@@ -1053,7 +1095,7 @@ describe("complete relay policy reload", () => {
     }
   });
 
-  test("post-rename registration sync failure never opens an unacknowledged GET", async () => {
+  posixTest("post-rename registration sync failure never opens an unacknowledged GET", async () => {
     const { files } = fixture();
     const autoRegistrations = join(
       realpathSync(roots[roots.length - 1]!),
@@ -1308,7 +1350,7 @@ describe("complete relay policy reload", () => {
     }
   });
 
-  test("owner rotation plus post-rename sync failure withdraws live GET and recovers the exact retirement", async () => {
+  posixTest("owner rotation plus post-rename sync failure withdraws live GET and recovers the exact retirement", async () => {
     const { files, put } = fixture();
     const autoRegistrations = join(
       realpathSync(roots[roots.length - 1]!),
@@ -1385,7 +1427,7 @@ describe("complete relay policy reload", () => {
     }
   });
 
-  test("removed handle pin plus post-rename sync failure cannot keep the former app reachable", async () => {
+  posixTest("removed handle pin plus post-rename sync failure cannot keep the former app reachable", async () => {
     const { files, put } = fixture();
     const autoRegistrations = join(
       realpathSync(roots[roots.length - 1]!),
