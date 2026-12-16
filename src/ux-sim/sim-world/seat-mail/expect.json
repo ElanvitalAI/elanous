@@ -6,6 +6,22 @@
       "reason": "Synthetic events exercise the wrapper-bound HQ door against isolated stores",
       "greenSince": "2026-12-07"
     },
+    "seat-mail/SEAT-REPLY-ACTIONS-EXECUTED": {
+      "expect": "green",
+      "reason": "The COS own-inbox reply reports failed and skipped writes and omits the model completion claim."
+    },
+    "seat-mail/SEAT-REPLY-ACTIONS-MALFORMED": {
+      "expect": "green",
+      "reason": "A malformed COS reply reports its proposed write as unexecuted and omits the model completion claim."
+    },
+    "seat-mail/SEAT-REPLY-ACTIONS-TRUNCATED": {
+      "expect": "green",
+      "reason": "A truncated COS reply identifies the proposed write as unexecuted without forwarding the raw claim."
+    },
+    "seat-mail/SEAT-REPLY-ACTIONS-OBJECT": {
+      "expect": "green",
+      "reason": "An object in place of the action list is reported without executing the proposed write."
+    },
     "seat-mail/M1": {
       "expect": "green",
       "reason": "ELN-SEAT-IDLE-QUEUE-STALL · fixed by #38510 (MERGED 2026-11-18 06:24Z · TC) · live was 12:44 HAND-ELN-MSG Turn idle · Queue 1 · was red: refused knock reported as delivered · promote 2026-11-19 (커널 판정 promote-required → 실측 green)",

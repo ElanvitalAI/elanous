@@ -107,6 +107,12 @@ bottlenecks:
   judge-unverified:       { serves: greens, stage: judge,  owner: JUDGE-BUTLER,  dist: throughput.judge_reasons, key: '판정 부재 — 미확인', knob: '판정 대기열 소화 · e4-evidence 슬롯' }
   land-ratchet:           { serves: lands,  stage: land,   owner: TRAIN-MANAGER, dist: land.refusals, key: ratchet-preflight, knob: 'ratchet 을 pregate --light 로 당기기 · 래칫 주인 수리' }
   land-merge-conflict:    { serves: lands,  stage: land,   owner: TRAIN-MANAGER, dist: land.refusals, key: merge-conflict, knob: '같은 파일 직렬 착지 · smart-merge' }
+  # BOTTLENECK-DOCTOR-PARK-INPUT (12-16): the cars standing parked now, by landing-audit class (the doctor writes `land.parks` from
+  # train.jsonl · src/kit/bottleneck-doctor/live.ts parkClasses) — 12-16 the door parked ~200 heads on review core FAIL and Windows
+  # receipt waits while the doctor, reading only the ledger refusal classes, cycled land-ratchet ↔ land-merge-conflict for 14 h.
+  land-park-review-hold:  { serves: lands,  stage: land,   owner: REVIEW-LOOP,   dist: land.parks, key: review-hold, knob: '리뷰 core FAIL 헤드 = 저자 수리 회송 · 과한 판정은 증명 시험 새 head · 리뷰어 재배정(review mix)' }
+  land-park-win-receipt:  { serves: lands,  stage: land,   owner: TRAIN-MANAGER, dist: land.parks, key: win-real-machine, knob: 'Windows 실기 영수(elangram) 공급 — win-receipt-runner 줄 소화' }
+  land-park-conflict:     { serves: lands,  stage: land,   owner: TRAIN-MANAGER, dist: land.parks, key: repair-lane-conflict, knob: '수리 레인 충돌 차 = repair one · 저자 통지' }
   land-pregate-red:       { serves: lands,  stage: review, owner: TC,            dist: land.refusals, key: pregate-red, knob: 'pregate RED 칸 주인 수리' }
   land-test-interference: { serves: lands,  stage: land,   owner: TC,            dist: land.refusals, key: test-interference, knob: '간섭 시험 격리' }
   idle-hands:             { serves: greens, stage: none,   owner: DSP,           field: kpi.idle_with_work, of: federation.hands_working, knob: '일 있는 유휴 손 배정' }

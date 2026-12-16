@@ -1,3 +1,4 @@
+import { spawnWindowsPowerShell } from '../platform/win-powershell-child.cjs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -769,7 +770,7 @@ export interface DesktopDoctorOptions {
   writablePath: string;
   port: number;
   platform?: NodeJS.Platform;
-  command?: (file: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+  command?: (file: string, args: string[], env?: NodeJS.ProcessEnv) => Promise<{ code: number; stdout: string; stderr: string }>;
   fetch?: (input: URL, init: RequestInit) => Promise<Response>;
   checkPort?: (port: number) => Promise<void>;
   checkPermission?: (path: string) => Promise<void>;
@@ -778,8 +779,8 @@ export interface DesktopDoctorOptions {
 /** Run every desktop probe independently; never mistake an unavailable probe for a healthy result. */
 export async function checkDesktopDoctor(options: DesktopDoctorOptions): Promise<DesktopDoctorCheck[]> {
   const platform = options.platform ?? process.platform;
-  const command = options.command ?? (async (file: string, args: string[]) => {
-    const result = spawnSync(file, args, { encoding: 'utf8', timeout: 5000, maxBuffer: SPAWN_SYNC_MAX_BUFFER });
+  const command = options.command ?? (async (file: string, args: string[], env?: NodeJS.ProcessEnv) => {
+    const result = spawnSync(file, args, { env, encoding: 'utf8', timeout: 5000, maxBuffer: SPAWN_SYNC_MAX_BUFFER });
     if (result.error) throw result.error;
     return { code: result.status ?? -1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   });
@@ -816,7 +817,7 @@ export async function checkDesktopDoctor(options: DesktopDoctorOptions): Promise
     const script = `$path = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${encodedPath}')); $signature = Get-AuthenticodeSignature -LiteralPath $path; if ($signature.Status -ne 'Valid') { [Console]::Error.WriteLine($signature.StatusMessage); exit 1 }`;
     const r = platform === 'darwin'
       ? await command('codesign', ['--verify', '--deep', '--strict', options.appPath])
-      : await command('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]);
+      : await spawnWindowsPowerShell(command, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], process.env, 'powershell.exe');
     return r.code === 0 ? ok('signature', 'Signature verified.') : fail('signature', `Signature verification failed: ${r.stderr.trim() || `exit ${r.code}`}; reinstall a signed app.`);
   });
   await run('daemon', async () => {

@@ -205,7 +205,8 @@ describe('drift detection (GUARDIAN reconcile)', () => {
     const detect = (active: HostFact[], measured: string[], instances: Array<{ provider: string; id: string; name: string; state: string }> = []) =>
       detectDrift({ active, retired: [], measured, instances, schema });
     expect(detect([spot], ['aws'])).toEqual([]);
-    expect(detect([spot], ['aws', 'gcp'], [{ provider: 'gcp', id: '1', name: 'elanous-spot', state: 'stopped' }])).toEqual([]);
+    // GUARDIAN-HOST-HEAL: present in the census ⇒ never missing — but its lost cloud tag comes back (safe), so its power is judged next tick
+    expect(detect([spot], ['aws', 'gcp'], [{ provider: 'gcp', id: '1', name: 'elanous-spot', state: 'stopped' }]).map(d => [d.kind, d.host, d.safe, d.heal.addTags])).toEqual([['cloud-tag-missing', 'spot', true, ['cloud:gcp']]]);
     expect(detect([{ ...spot, host: 'elanous-dream' }], ['aws', 'gcp'], [{ provider: 'gcp', id: '2', name: 'elanous-dream', state: 'running' }])).toEqual([]);
     expect(detect([spot, host('other', { tags: ['cloud-name:spot'] })], ['aws', 'gcp'], [{ provider: 'gcp', id: '3', name: 'spot', state: 'running' }]).some(d => d.kind === 'registry-missing' && d.host === 'spot')).toBe(false);
     expect(detect([{ ...spot, preemptible: false }], ['aws', 'gcp'])).toEqual([]);

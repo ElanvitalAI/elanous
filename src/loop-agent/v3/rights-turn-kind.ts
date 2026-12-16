@@ -83,6 +83,8 @@ export interface RightsTurnPull {
   readonly priorities: readonly string[];
   /** cells one turn moves at most */
   readonly max: number;
+  /** BRD-SUPPLY-PULL-ACTS: later boards the pull reads, nearest first (1 = next · 2 = next ⊕ next-next · SUPPLY-AUTO-PULL-NEXT-VERSIONS) */
+  readonly boards?: number;
 }
 
 /** Pure: the agent.yaml `rights_turn:` block → spec (errors returned). */
@@ -108,12 +110,14 @@ export function parseRightsTurnSpec(raw: unknown): { spec: RightsTurnSpec | null
     const stock = id(q?.stock); const action = id(q?.action); const then = q?.then === undefined || q?.then === null ? null : id(q.then);
     const priorities = Array.isArray(q?.priorities) ? q!.priorities.map(x => String(x).trim().toUpperCase()) : ['P0', 'P1'];
     const max = typeof q?.max === 'number' && Number.isInteger(q.max) ? q.max : 30;
+    const boards = q?.boards === undefined ? 1 : typeof q.boards === 'number' && Number.isInteger(q.boards) ? q.boards : NaN;
     if (!q) errors.push('rights_turn.pull must be an object { stock, action, then?, priorities?, max? }');
     else if (!/^[a-zA-Z][a-zA-Z0-9]{0,63}$/u.test(stock)) errors.push('rights_turn.pull.stock must be a situation key (e.g. readyCells)');
     else if (!/^[a-z][a-z0-9-]{0,63}$/u.test(action) || (then !== null && !/^[a-z][a-z0-9-]{0,63}$/u.test(then))) errors.push('rights_turn.pull.action/then must be rights row ids');
     else if (!priorities.length || priorities.some(p => !/^P[0-2]$/u.test(p))) errors.push('rights_turn.pull.priorities must be P0|P1|P2');
     else if (max < 1 || max > 100) errors.push('rights_turn.pull.max must be 1..100');
-    else pull = { stock, action, then, priorities, max };
+    else if (!(boards >= 1 && boards <= 2)) errors.push('rights_turn.pull.boards must be 1..2 (next · next-next — the live boards door reads two)');
+    else pull = { stock, action, then, priorities, max, boards };
   }
   const rowId = /^[a-z][a-z0-9-]{0,63}$/u;
   const txt = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -177,7 +181,7 @@ export interface RightsTurnDeps {
   /** one L0 card (deduped by key) · null = already sent · false = failed */
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
   /** BRD-SUPPLY-PULL-HONEST-KPI — the working board ⊕ the next scheduled board (null = none) · null = unread */
-  boards?(): { current: string; next: string | null } | null;
+  boards?(): { current: string; next: string | null; later?: readonly string[] } | null;
   /** ready cells on a board (yellow · unowned · predecessors met · done criterion), rank order */
   readyOn?(version: string): Array<{ id: string; priority: string | null }>;
 }
@@ -265,7 +269,9 @@ export function parseTurn(text: string): { summary: string; commands: Record<str
 const met = (dir: string, v: number, target: number): boolean => (dir === 'at_most' ? v <= target : v >= target);
 
 export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRightsTurnDeps(env)): AgentBody {
-  const card = env.card; const home = agentHome(env.stateRoot, card.id);
+  // BRD-SUPPLY-PULL-ACTS r1 m1: the tick card (phaseCard — the KPI target in force) arrives on ctx.card each tick; the env card is only
+  // the base (goal.yaml target 50) — observe · pull · the turn read the tick's card, never the frozen base
+  let card = env.card; const home = agentHome(env.stateRoot, card.id);
   let table: RightsTable | null = null; let spec: RightsTurnSpec | null = null;
   let value: number | null = null; let tabLive = false;
   try { spec = deps.spec(); table = deps.table(spec.rights); } catch { table = null; }
@@ -281,7 +287,8 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     return r;
   };
 
-  const observe = (ctx: { now: Date }): Observation => {
+  const observe = (ctx: { now: Date; card?: typeof card }): Observation => {
+    if (ctx.card && ctx.card.id === env.card.id) card = ctx.card;
     try { spec = deps.spec(); table = deps.table(spec.rights); }
     catch (e) { return { kpi: null, subjects: [], facts: [`행동권 표·rights_turn 읽기 실패 — ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`], unreadable: `rights-turn spec: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
     value = deps.measure(spec.measure);
@@ -318,17 +325,19 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       let readErr: string | null = null;
       try { stock = deps.measure(p.stock); } catch (e) { readErr = `재고 읽기 실패(${p.stock}): ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
       if (!readErr && (stock === null || !Number.isFinite(stock))) readErr = `재고 읽기 실패(${p.stock} null)`;
-      let b: { current: string; next: string | null } | null = null;
+      let b: { current: string; next: string | null; later?: readonly string[] } | null = null;
       if (!readErr && deps.boards) {
         try { b = deps.boards(); if (!b) readErr = '판 목록(boards) 읽기 실패(null)'; }
         catch (e) { readErr = `판 목록(boards) 읽기 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
       }
       let readyCurrent: Array<{ id: string; priority: string | null }> = [];
-      let readyNext: Array<{ id: string; priority: string | null }> = [];
+      // BRD-SUPPLY-PULL-ACTS: next ⊕ next-next (pull.boards) — 대표 «비면 다음·다다음 판 끌어오기» · nearest board first
+      const sources = b ? [...new Set([b.next, ...(b.later ?? [])].filter((v): v is string => !!v && v !== b!.current))].slice(0, p.boards ?? 1) : [];
+      const readyBy = new Map<string, Array<{ id: string; priority: string | null }>>();
       if (!readErr && b && deps.readyOn) {
         try {
           readyCurrent = deps.readyOn(b.current);
-          readyNext = b.next && b.next !== b.current ? deps.readyOn(b.next) : [];
+          for (const v of sources) readyBy.set(v, deps.readyOn(v));
         } catch (e) {
           readErr = `준비 칸 목록(readyOn) 읽기 실패: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`;
         }
@@ -337,7 +346,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
         return { ran: true, ok: false, done: 0, refused: 0, lines: [readErr ?? '재고 읽기 실패 — 당김·완료 기록 안 함'], refs: [] };
       }
       const stockBefore = stock;
-      const nextBefore = readyNext.length;
+      const nextBefore = [...readyBy.values()].reduce((n, r) => n + r.length, 0);
       const beforeSum = stockBefore + nextBefore;
       const deficit = Math.max(0, Math.ceil(target - stockBefore));
       const moved: string[] = [];
@@ -346,16 +355,16 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       const currentIds = new Set(readyCurrent.map(c => c.id));
       const priorJournal = readPullJournal(home);
       const alreadyMovedInRun = new Set(
-        priorJournal && b?.next && priorJournal.from === b.next && priorJournal.to === b.current ? priorJournal.moved : [],
+        priorJournal && b && sources.includes(priorJournal.from) && priorJournal.to === b.current ? priorJournal.moved : [],
       );
-      if (deficit > 0 && b?.next && b.next !== b.current) {
-        const cands = readyNext
+      if (deficit > 0 && b && sources.length) {
+        const cands = sources.flatMap(v => (readyBy.get(v) ?? []).map(c => ({ ...c, from: v })))
           .filter(c => p.priorities.includes((c.priority ?? '').toUpperCase()) && !currentIds.has(c.id) && !alreadyMovedInRun.has(c.id))
           .slice(0, Math.min(deficit, p.max));
         for (const c of cands) {
           let r: RightOutcome | null = null;
           try {
-            r = await run1({ cmd: p.action, cell: c.id, from: b.next, to: b.current, reason: `공급 당김 — ${p.stock} ${stockBefore} < ${target} · ${card.kpi.name} ${value ?? '?'}` }, from);
+            r = await run1({ cmd: p.action, cell: c.id, from: c.from, to: b.current, reason: `공급 당김 — ${p.stock} ${stockBefore} < ${target} · ${card.kpi.name} ${value ?? '?'}` }, from);
           } catch (e) {
             writeFailed = true; out.refused += 1;
             out.lines.push(`${p.action} ${c.id}: 쓰기 오류 — ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`);
@@ -363,7 +372,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
           }
           if (r?.status === 'done') {
             moved.push(c.id); currentIds.add(c.id); out.done += 1; out.refs.push(...r.refs);
-            if (!writePullJournal(home, { from: b.next, to: b.current, moved: [...alreadyMovedInRun, ...moved] })) {
+            if (!writePullJournal(home, { from: c.from, to: b.current, moved: [...alreadyMovedInRun, ...moved] })) {
               writeFailed = true; out.lines.push('pull-journal 쓰기 실패 — 완료 기록 안 함');
             }
             continue;
@@ -381,8 +390,8 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
         if (fresh !== null && Number.isFinite(fresh)) stockAfter = fresh;
       } catch { /* fallback to stockBefore + moved.length */ }
       let nextAfter = Math.max(0, nextBefore - moved.length);
-      if (b?.next && b.next !== b.current && deps.readyOn) {
-        try { nextAfter = deps.readyOn(b.next).length; } catch { /* keep computed */ }
+      if (sources.length && deps.readyOn) {
+        try { nextAfter = sources.reduce((n, v) => n + deps.readyOn!(v).length, 0); } catch { /* keep computed */ }
       }
       const afterSum = stockAfter + nextAfter;
 
@@ -392,7 +401,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
         return out;
       }
 
-      const why = `${card.kpi.name} ${value ?? '?'} < ${target} · ${p.stock} ${stockBefore} · 모자람 ${deficit} · 당김 ${moved.length}${b ? ` ${b.next ?? '(다음 판 없음)'}→${b.current}` : ' (판 못 읽음)'}${moved.length ? ` · ${moved.slice(0, 12).join(', ')}${moved.length > 12 ? ' …' : ''}` : ''}`;
+      const why = `${card.kpi.name} ${value ?? '?'} < ${target} · ${p.stock} ${stockBefore} · 모자람 ${deficit} · 당김 ${moved.length}${b ? ` ${sources.length ? sources.join('+') : '(다음 판 없음)'}→${b.current}` : ' (판 못 읽음)'}${moved.length ? ` · ${moved.slice(0, 12).join(', ')}${moved.length > 12 ? ' …' : ''}` : ''}`;
       try {
         out.refs.push(deps.ports.record('rights', `supply-pull ${b?.current ?? '?'}`, why, out.refs));
         out.refs.push(deps.ports.record('rights', `supply-pull-stock ${b?.current ?? '?'}`, `당김 전후 재고 합 ${beforeSum}→${afterSum} (현재 ${stockBefore}→${stockAfter} · 다음 ${nextBefore}→${nextAfter}) · 모자람 ${deficit} · 이동 ${moved.length}`, out.refs));
@@ -427,10 +436,13 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     if (pulled.deferred) {
       return { ok: true, deferred: true, line: `${target}: ${pulled.lines.join(' · ')}` };
     }
-    if (!pulled.ok) {
+    const llm = deps.llm();
+    // BRD-SUPPLY-PULL-ACTS (12-16 00:00Z~): one refused pull row (the seat door «남의 칸 당기기 거부») ended every turn here, before the
+    // brain — three refused turns parked BRD 24h («행동 0/0» 15h). With a brain the refusal rides the turn as a fact and the other rows
+    // (ask-dsp · cell-body · cell-add) still run; no completion row is written for the pull (zero stock loss). No brain = the old failure.
+    if (!pulled.ok && !llm) {
       return { ok: false, line: `${target}: ${pulled.lines.join(' · ').slice(0, 600)}`, ...(pulled.refs[0] ? { ref: pulled.refs[0] } : {}) };
     }
-    const llm = deps.llm();
     if (!llm) {
       if (!pulled.ran) return { ok: false, line: `${target}: LLM 없음 — 턴 못 함(KPI 어김은 L0 사다리로)` };
       const st0 = readTurnState(home);
@@ -469,7 +481,8 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       '## 행동권', rightsPrompt(table), readRule,
       '## 답 형식', `오직 JSON 한 덩어리: {"summary":"<한국어 한 줄 · 무엇을 왜>","commands":[<위 명령 0~${maxCmds}개>]}. KPI ${card.kpi.name} 를 목표로 되돌리는 명령만 · 겹침·중복이면 만들지 않는다(삭제>병합>유지>신규) · ${breachRule}`].filter(Boolean).join('\n\n');
     const user = [`## 지금 ${now.toISOString().slice(0, 16)}Z`, kpiFields.join('\n'),
-      pulled.ran ? `## 이번 턴 정책 당김(이미 실행 · 다시 하지 않는다)\n${pulled.lines.join('\n')}` : '', deps.situation(), ctxText].filter(Boolean).join('\n\n');
+      pulled.ran ? (pulled.ok ? `## 이번 턴 정책 당김(이미 실행 · 다시 하지 않는다)\n${pulled.lines.join('\n')}`
+        : `## 이번 턴 정책 당김 막힘(cell-move 다시 하지 않는다 · 막힌 사유를 보고 다른 행으로 메운다)\n${pulled.lines.join('\n')}`) : '', deps.situation(), ctxText].filter(Boolean).join('\n\n');
     let text: string;
     try { text = (await llm.complete(system, user)).text; } catch (e) { return { ok: false, line: `${target}: LLM 오류 ${(e instanceof Error ? e.message : String(e)).slice(0, 80)}` }; }
     let t = parseTurn(text);
@@ -506,7 +519,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     actions: {
       [RIGHTS_TURN_ACTION]: {
         describe: 'KPI 가 목표를 어기면 한 LLM 턴 — 행동권 표(rights_turn.rights)에서 명령을 골라 실행(인자 꼴 검사 · 셸 없음 · 거부 목록 = L0 카드 1장)',
-        run: (target, ctx) => turn(target, ctx.now),
+        run: (target, ctx) => { if (ctx.card && ctx.card.id === env.card.id) card = ctx.card; return turn(target, ctx.now); },
       },
     },
   };
@@ -575,7 +588,9 @@ export function liveRightsTurnDeps(env: BodyEnv): RightsTurnDeps {
       try {
         const wv = require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js');
         const current = wv.workingBoardVersion();
-        return { current, next: wv.nextScheduledVersion(current) };
+        const next = wv.nextScheduledVersion(current);
+        const after = next ? wv.nextScheduledVersion(next) : null;   // BRD-SUPPLY-PULL-ACTS: next-next (pull.boards 2)
+        return { current, next, later: after && after !== next ? [after] : [] };
       } catch { return null; }
     },
     readyOn(version) {

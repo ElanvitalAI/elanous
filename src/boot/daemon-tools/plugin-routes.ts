@@ -5,7 +5,7 @@
 // merged host tools (`app_build`, `app_build_plan`, `app_create`, …) were never added, so a one-line app request
 // in web chat had nothing to pin (#38215 live probe: «app_build not in the turn pool»).
 //
-// Member turns get only DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST (OP security verdict 11-18 · r2: app_create removed).
+// Member turns get only DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST; app_create remains gated by host-issued artifact authority.
 //
 // One source of truth: the catalog and dispatch come from `createChildPluginRoutes` — the same function
 // `createChildPluginRuntimeContract` (Next TUI REPL · agent CLI) uses — and the specs from
@@ -32,10 +32,10 @@ import { SEAT_TURN_CAP_DEFAULTS } from '../../core-turn/seat-turn-cap.js';
  *  출처: OP security verdict on #38230 (11-18) — member turns get the app_build family only. Names are the
  *  declared aiTools of plugins/elanous-app-build (app_build_plan · app_build) and plugins/elanous-app-deploy
  *  (app_deploy). Matched by exact tool name, never by keyword.
- *  r2 (11-18): app_create is excluded — it is native:file_artifact_write on the daemon host filesystem and no
- *  member-scoped write boundary exists yet (separate cell). */
+ *  app_create dispatch still requires host-issued file artifact authority in the route adapter. The daemon
+ *  does not issue that authority from tool arguments, so absent a grant it fails closed. */
 export const DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
-  'app_build_plan', 'app_build', 'app_deploy',
+  'app_build_plan', 'app_build', 'app_deploy', 'app_create',
 ]);
 
 /** How long an armed decline guard lives without a turn id.
@@ -161,9 +161,10 @@ export async function dispatchDaemonPluginRoute(name: string, args: Record<strin
   const scope: DispatchScope = { ctx, outcomes: [] };
   const result = await dispatchScope.run(scope, () => routes.dispatchPluginTool(name, args));
   const key = guardKey(ctx);
-  // Only an owner's answered «no» arms the guard; a hold (no channel, timeout, cancelled turn) does not.
-  const answeredNo = scope.outcomes.some((outcome) => !outcome.approved && outcome.reason === 'declined');
-  if (isAppBuildDeclined(result) && answeredNo && key !== undefined) {
+  // A closed confirmation (including unavailable or timeout) must not become a bypass.
+  // Cancellation ends the turn instead of recording a new owner decision.
+  const cancelled = scope.outcomes.some((outcome) => !outcome.approved && outcome.reason === 'turn-cancelled');
+  if (isAppBuildDeclined(result) && !cancelled && key !== undefined) {
     const at = now();
     sweepExpiredDeclineGuards(at);
     const guard = createAppBuildDeclineTurnGuard(() => undefined);

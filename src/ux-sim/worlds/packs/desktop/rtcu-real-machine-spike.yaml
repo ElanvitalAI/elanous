@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-REAL-MACHINE-SPIKE
+    module: src/ux-sim/sim-world/desktop/rtcu-real-machine-spike.ts

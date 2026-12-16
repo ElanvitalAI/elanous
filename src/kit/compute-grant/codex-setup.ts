@@ -18,6 +18,7 @@
 // otherwise only what the setup added is taken out.
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { regenerateManagedBlock, removeManagedBlock } from '../../codex-config/managed-block.js';
 import { ownerOnly } from './owner-only.js';
@@ -33,6 +34,9 @@ export interface CodexSetupDeps {
   protect?: (path: string) => void;
 }
 
+/** Where the class setup writes on this device (~/.codex). */
+export const localCodexDeps = (): CodexSetupDeps => ({ home: homedir(), platform: process.platform, env: process.env });
+
 const START = '# managed by elanous — class code credit (`eln grant codex --undo` removes this section)';
 const END = '# end elanous class code section';
 const PROFILE_TAG = '# elanous class code';
@@ -40,7 +44,7 @@ const PREV_TAG = '# eln-class-prev # ';
 const BOM = '\uFEFF';
 const markers = { startMarker: START, endMarker: END };
 const q = (s: string) => JSON.stringify(s); // TOML basic string (the values are policy identifiers / https URLs)
-const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const sha = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex');
 
 /** <CODEX_HOME> the way Codex finds it: a non-empty $CODEX_HOME, else <home>/.codex. (Codex refuses to start when $CODEX_HOME is
  *  not an existing folder — so does the setup: see `codexHomeProblem`; never a quiet fallback to another folder.) */
@@ -171,7 +175,7 @@ export async function applyClassLlm(s: ClassLlmSetup, deps: CodexSetupDeps, owne
 
 /** Undo: untouched since the setup → the original bytes (or no file) · edited since → our section and profile line out, a parked
  *  profile back, our key block out. */
-export async function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean }> {
+export async function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean; code?: 'env-cleanup-failed' }> {
   void envKey; // the key block is found by its markers; the name stays in the signature for callers
   const path = codexConfigPath(deps.home, deps.env);
   const envPath = codexEnvPath(deps.home, deps.env);
@@ -180,26 +184,57 @@ export async function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?:
   // another code's benefit holds the Codex setup now (a later code replaced this one): leave it alone
   if (owner && state?.owner && state.owner !== owner) return { configChanged: false, envCleared: true, notOwner: true };
   const backup = `${path}.eln-class-backup`;
+  const restoredMark = `${statePath}.config-restored`;
   let configChanged = false;
-  const cfg = readOrNull(path);
-  if (cfg !== null) {
-    const exact = state?.config && sha(cfg) === state.config.written;
-    if (exact && state!.config!.original === 'absent') { rmSync(path, { force: true }); configChanged = true; }
-    else if (exact && existsSync(backup) && sha(readFileSync(backup, 'utf8')) === state!.config!.original) { writeAtomic(path, readFileSync(backup, 'utf8')); rmSync(backup, { force: true }); configChanged = true; }
-    else { const next = codexConfigWithoutClass(cfg); if (next !== cfg) { writeAtomic(path, next); configChanged = true; } }
-  }
-  let envCleared = false;
-  const env = readOrNull(envPath);
-  if (env !== null && env.includes(ENV_START)) {
-    const o = state?.env && sha(env) === state.env.written ? state.env.original : null;
-    if (o === 'absent') rmSync(envPath, { force: true });
-    else if (o && o !== 'unknown' && sha(env.slice(0, o.len)) === o.sha) writeAtomic(envPath, env.slice(0, o.len), deps.protect ?? ownerOnly(deps.platform));
-    else {
-      const next = removeManagedBlock(env, envMarkers).content;
-      if (next.trim() === '') rmSync(envPath, { force: true }); else writeAtomic(envPath, next, deps.protect ?? ownerOnly(deps.platform));
+  // A config restore already recorded (the previous undo put the bytes back, then the key cleanup failed): skip the
+  // config step entirely. Running it again would delete a leftover class-tagged line that was in the original.
+  // The mark is its own file: the state JSON stays byte-for-byte what the setup wrote (a marker-only failure must
+  // not rewrite it), and it goes away with the state when the key cleanup finally succeeds.
+  if (!existsSync(restoredMark)) {
+    const cfg = readOrNull(path);
+    let before = '';
+    try { before = sha(readFileSync(path)); } catch { /* unreadable: do not record a restore — the retry still does this step */ }
+    if (cfg !== null) {
+      const exact = state?.config && sha(cfg) === state.config.written;
+      if (exact && state!.config!.original === 'absent') { rmSync(path, { force: true }); configChanged = true; }
+      else if (exact && existsSync(backup) && sha(readFileSync(backup, 'utf8')) === state!.config!.original) { writeAtomic(path, readFileSync(backup, 'utf8')); rmSync(backup, { force: true }); configChanged = true; }
+      else { const next = codexConfigWithoutClass(cfg); if (next !== cfg) { writeAtomic(path, next); configChanged = true; } }
     }
-    envCleared = true;
-  } else envCleared = true;
+    let after = '';
+    try { after = sha(readFileSync(path)); } catch { /* gone or unreadable */ }
+    if (before !== after) writeAtomic(restoredMark, `${after === '' ? 'absent' : after}\n`);
+  }
+  // Config first (a failure there leaves the key and the env untouched); then the key. If the key cannot be removed the
+  // restore state stays — including that the config step already finished — so the next undo retries only the key.
+  try { clearManagedEnv(envPath, state, deps); }
+  catch { return { configChanged, envCleared: false, code: 'env-cleanup-failed' }; }
   rmSync(statePath, { force: true });
-  return { configChanged, envCleared };
+  rmSync(restoredMark, { force: true });
+  return { configChanged, envCleared: true };
+}
+
+// Expiry leaves the provider and restore metadata for a later explicit undo.
+// Require positive ownership here: a stale badge must never clear another setup.
+export function clearEndedClassEnv(owner: string, deps: CodexSetupDeps = localCodexDeps()): void {
+  const state = readClassState(codexClassStatePath(deps.home, deps.env));
+  if (!owner || state?.owner !== owner || !state.env) return;
+  clearManagedEnv(codexEnvPath(deps.home, deps.env), state, deps);
+}
+
+function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexSetupDeps): void {
+  const env = readOrNull(envPath);
+  if (env === null || !env.includes(ENV_START)) return;
+  const o = state?.env && sha(env) === state.env.written ? state.env.original : null;
+  if (o === 'absent') return rmSync(envPath, { force: true });
+  const protect = deps.protect ?? ownerOnly(deps.platform);
+  if (o && o !== 'unknown' && sha(env.slice(0, o.len)) === o.sha) return writeAtomic(envPath, env.slice(0, o.len), protect);
+  // Edited file: splice whole marker lines without normalizing user whitespace or CRLF.
+  const lines = env.split(/(?<=\n)/);
+  const start = lines.findIndex(line => line.trimEnd() === ENV_START);
+  const end = lines.findIndex((line, index) => index > start && line.trimEnd() === ENV_END);
+  if (start < 0 || end < 0) throw new Error('Incomplete class key section');
+  lines.splice(start, end - start + 1);
+  const next = lines.join('');
+  if (!next) rmSync(envPath, { force: true });
+  else writeAtomic(envPath, next, protect);
 }

@@ -14,6 +14,7 @@ const repoRoot = resolve(import.meta.dir, '../..');
 type DraftOptions = {
   version: string;
   nextPath?: string;
+  windowsFeedNotes?: string[];
   outDir?: string;
   checklistRoot?: string;
   stateDir?: string;
@@ -24,6 +25,7 @@ type DraftOptions = {
 type DraftResult = {
   version: string;
   status: 'drafted' | 'skipped: no-user-facing-change';
+  feedNote?: string;
   userLines: number;
   internalDropped: number;
   greenCells: number;
@@ -118,10 +120,12 @@ export function draftReleaseStory(options: DraftOptions): DraftResult {
   const { lines: userLines, internalDropped } = userFacingLines(readFileSync(options.nextPath ?? join(repoRoot, 'release/next.md'), 'utf8'));
   const green = items.filter((item) => item.status === 'green' || item.status === 'done');
   const publicCells = green.filter((item) => !['internal', 'operations', 'ops'].includes(item.kind as string ?? ''));
+  const feedNote = options.windowsFeedNotes?.includes('atelier skipped: no receipt') ? 'atelier: skipped (no receipt)' : undefined;
   const skipped = userLines.length === 0 && green.length === 0;
   if (skipped) {
     debug.log('release.story', 'skipped', { version, userLines: 0, internalDropped, greenCells: 0, claims: 0, manualCandidates: 0, brandFindings: 0 });
-    return { version, status: 'skipped: no-user-facing-change', userLines: 0, internalDropped, greenCells: 0, claims: 0, manualCandidates: 0, brandFindings: 0, files: [] };
+    return { version, status: 'skipped: no-user-facing-change', ...(feedNote ? { feedNote } : {}),
+      userLines: 0, internalDropped, greenCells: 0, claims: 0, manualCandidates: 0, brandFindings: 0, files: [] };
   }
 
   const mentions = manualTexts(options.manualRoot ?? join(repoRoot, 'docs/manual'));
@@ -146,6 +150,7 @@ export function draftReleaseStory(options: DraftOptions): DraftResult {
     '', '## 무엇이 달라졌나',
     ...(changes.length ? changes.map((line) => `- ${line}`) : ['- 사용자 쪽 변경 없음']),
     '', '## 근거',
+    ...(feedNote ? [`- ${feedNote}`] : []),
     ...(evidence.error ? [`근거: 소구점 원장 못 읽음(${evidence.error})`] : evidence.claims.length ? evidence.claims.map((claim) => `- ${claim.sentence}`) : ['근거: 연결된 소구점 없음']),
     '', '## CMO 게시 판단 · 초안은 게시가 아니다',
     '- 착지·출처: release/next.md와 green 칸의 공개 상태, 연결된 검증 소구점을 대조한다. 근거가 없거나 원장을 못 읽었으면 보류한다.',
@@ -193,7 +198,9 @@ export function runReleaseStory(context: GraphContext = readGraphContext(), draf
       throw new Error('published release and verification required');
     // 판 노트 원천은 기본이 저장소의 release/next.md — 시험·재현은 env 로 다른 파일을 준다(실제 next.md 는 판마다 비워진다).
     const nextPath = process.env.ELANOUS_RELEASE_NEXT_PATH?.trim();
-    const result = draft({ version, ...(nextPath ? { nextPath } : {}) });
+    const notes = context.outputs['desktop-win-feed-stage']?.notes;
+    const result = draft({ version, ...(nextPath ? { nextPath } : {}),
+      ...(Array.isArray(notes) ? { windowsFeedNotes: notes } : {}) });
     if (result.status === 'drafted') {
       const root = effectiveInstanceRoot();
       const requestsPath = join(root, 'seat-requests', 'requests.jsonl');
@@ -205,7 +212,7 @@ export function runReleaseStory(context: GraphContext = readGraphContext(), draf
           text: `${version} 공지 초안 준비됨: ${storyDir}`, queuedAt: new Date().toISOString() }]);
       });
     }
-    return { outcome: 'ok' as const, verdict: 'pass' as const, summary: result.status,
+    return { outcome: 'ok' as const, verdict: 'pass' as const, summary: result.feedNote ? `${result.status}\n${result.feedNote}` : result.status,
       files: result.files, status: result.status };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

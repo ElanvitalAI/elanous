@@ -116,7 +116,9 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       await run(['bun', 'install', '--cwd', `${checkout}/apps/pwa`, '--frozen-lockfile'], 180_000);
       await run(['env', `ELANOUS_ACTOR=${env.ELANOUS_ACTOR ?? ''}`, `ELANOUS_WHY=${env.ELANOUS_WHY ?? ''}`,
         'ELANOUS_INSTALL_INTERACTIVE=1', 'ELANOUS_INSTALL_ANSWER=y', 'ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true',
-        'eln', 'self-update', '--from', checkout, '--dev'], 800_000);
+        // Run the pinned updater outside current. It survives a broken package and
+        // enforces the health check even when the prior CLI predates this gate.
+        'bun', `${checkout}/bin/elanous.mjs`, 'self-update', '--from', checkout, '--dev', '--restart'], 800_000);
       const installedSha = (await run(['eln', '--version'])).trim().split(/\s+/u).at(-1) || null;
       return { ok: installedSha === sha, installedSha, ...(patchPath ? { patchPath } : {}), ...(installedSha === sha ? {} : { detail: 'installed SHA mismatch' }) };
     } catch (error) {

@@ -446,7 +446,7 @@ test("claiming a handle pins it to the relay and a failing pin never fails the c
     } as never,
     publicAppUrl: (current) =>
       "https://" + current.appSlug + "--legacyfixture.elanous.app/",
-    pinPublicHandle: (handle, memberId) => {
+    pinPublicHandle: async (handle, memberId) => {
       pins.push({ handle, memberId });
       if (failNextPin) {
         failNextPin = false;

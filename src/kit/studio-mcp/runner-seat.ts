@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import computeGrantPolicy from '../../../graphs/policies/compute-grant.yaml';
-import { readSeats, recoverGen3dOnSeat, runGen3dOnSeat, type SeatEntry } from '../compute-grant/client.js';
+import { recoverGen3dOnSeat, runGen3dOnSeat, type SeatEntry } from '../compute-grant/client.js';
 import { requestIdPattern, type Gen3dRunner, type Gen3dRunnerResult } from './commands/gen3d.js';
 import { studioMcpPolicy, type Gen3dQuality, type Gen3dRefusal, type SeatJobSpec } from './connect.js';
 
@@ -80,13 +81,33 @@ export function normalizeSeatsPaths(options: Pick<SeatGen3dRunnerOptions, 'seats
   return [...new Set(raw)];
 }
 
+// The grant client's tolerant reader treats corrupt and empty files alike. Distinguish
+// them here for stdio diagnostics, without logging paths, parser errors or seat data.
+function readRunnerSeats(path: string): SeatEntry[] {
+  try {
+    const { seats } = JSON.parse(readFileSync(path, 'utf8'));
+    if (Array.isArray(seats)) {
+      const valid = seats.filter(seat =>
+        Array.isArray(seat?.jobs) && seat.jobs.every((job: unknown) => typeof job === 'string')
+        && typeof seat.relay === 'string' && typeof seat.token === 'string'
+        && (seat.until === undefined || typeof seat.until === 'string'));
+      if (valid.length !== seats.length) console.warn('[studio-mcp] seat-file: invalid entry skipped');
+      return valid;
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+  }
+  console.warn('[studio-mcp] seat-file: skipped');
+  return [];
+}
+
 function pickSeatFromFiles(
   seatsPaths: readonly string[],
   now: number,
 ): { ok: true; seatsPath: string; job: SeatJobSpec } | { ok: false; refusal: 'no-credit' | 'seat-ended' } {
   let hasExpired = false;
   for (const seatsPath of seatsPaths) {
-    const picked = pickSeatJob(readSeats(seatsPath), now);
+    const picked = pickSeatJob(readRunnerSeats(seatsPath), now);
     if (picked.ok) return { ok: true, seatsPath, job: picked.job };
     if (picked.refusal === 'seat-ended') hasExpired = true;
   }
@@ -101,6 +122,7 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
       if (!requestIdPattern.test(input.requestId)) return { refused: 'not-found' };
       let refused = 'no-credit';
       for (const seatsPath of seatsPaths) {
+        if (!readRunnerSeats(seatsPath).length) continue;
         const result = await recoverGen3dOnSeat({
           seatsPath,
           requestId: input.requestId,

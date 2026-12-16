@@ -26,6 +26,7 @@ import { DEFAULT_REVIEW_BACKEND } from '../agent-substrate/acp-reviewer.js';
 import { loadReviewerContext } from '../agent-substrate/self-review-cli.js';
 import { createRepositoryReferencedFileReader, type ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { expandRecords, parse as parsePrCommentMeta } from '../agent-substrate/pr-comment-meta.js';
+import { reconcileRailParkReceipt, type RailParkReceipt, type RailParkWork } from '../kit/stage-ledger/rail-service-adapters.js';
 
 export type ReviewVerdict = 'ok' | 'reinforce' | 'reject' | 'ambiguous';
 export type ReviewClassificationSource = 'llm' | 'llm-call-failure' | 'empty-review' | 'injected';
@@ -102,6 +103,11 @@ export interface ReviewLoopOpts {
    *  구조적으로 물 수 있다 — 없으면 실제 PTY 에이전트를 띄우게 되어 테스트가 불가능하다
    *  (`judge` 심과 같은 결). 기본값은 실제 `runAgentMission`. */
   runMission?: RunAgentMissionFn;
+  /** Durable rail identity for this review. Absent keeps the historical in-memory park. */
+  railWork?: { workId: string; startedVersion: string; checkpointRef?: string | null };
+  /** One row per review-loop workId. The entrance reloads it before park, resume, or a duplicate receipt. */
+  loadRailPark?: (workId: string) => RailParkWork | null;
+  saveRailPark?: (work: RailParkWork) => void;
 }
 export interface ReviewLoopResult {
   pr: string;
@@ -109,6 +115,8 @@ export interface ReviewLoopResult {
   verdict: ReviewVerdict;
   asks: string[];
   action: 'reworked' | 'merged' | 'ready-to-merge' | 'approved' | 'parked' | 'clarify' | 'noop';
+  workId?: string;
+  railEffect?: 'applied' | 'duplicate' | 'mismatch' | 'conflict';
   reworkOk?: boolean;
   pushed?: boolean;
   rounds?: number;
@@ -298,7 +306,7 @@ export async function judgeAndFinalize(
   }
   if (j.verdict === 'reject' || j.verdict === 'ambiguous') {
     try { runGh(['pr', 'comment', pr, '--body', `🛑 ACP Claude Code 2차 최종심판: **${j.verdict.toUpperCase()}** (라운드 ${round}) → 대표 결정 필요.\n${diffScope}\n사유: ${j.reason}`]); } catch { /* noop */ }
-    return { pr, branch, verdict: 'reinforce', asks, action: 'parked', reworkOk: true, pushed: lastPushed, rounds: round, detail: `2차 심판 ${j.verdict} → HITL: ${j.reason}` };
+    return settleReviewLoopRail(pr, opts, { pr, branch, verdict: 'reinforce', asks, action: 'parked', reworkOk: true, pushed: lastPushed, rounds: round, detail: `2차 심판 ${j.verdict} → HITL: ${j.reason}` });
   }
   return { rework: Array.isArray(j.asks) && j.asks.length > 0 ? j.asks : asks };
 }
@@ -505,6 +513,38 @@ ${askList}${reviewerContext}
 제약: 기존 코드 스타일 준수. bunx tsc --noEmit 0 유지. 관련 테스트 통과. 변경은 이 워크트리 안에서만. git commit/push/PR 은 하지 마라(내가 한다). 자율 수행. 완성+tsc0 이면 마지막 줄에 정확히 MISSION-COMPLETE.`;
 }
 
+function reviewLoopRailWork(pr: string, opts: ReviewLoopOpts): RailParkWork | null {
+  const rail = opts.railWork;
+  if (!rail || !opts.loadRailPark || !opts.saveRailPark) return null;
+  const existing = opts.loadRailPark(rail.workId);
+  if (existing) return existing;
+  return {
+    schema: 'rail-park@1', service: 'review-loop', workId: rail.workId, startedVersion: rail.startedVersion,
+    epoch: 0, checkpointRef: rail.checkpointRef ?? `review-loop/${pr}/${rail.workId}`, state: 'parked', receipt: null,
+  };
+}
+
+/** Park or resume through the real entrance, then keep the original workId across a duplicate receipt. */
+function settleReviewLoopRail(
+  pr: string, opts: ReviewLoopOpts, result: ReviewLoopResult,
+): ReviewLoopResult {
+  const loaded = reviewLoopRailWork(pr, opts);
+  if (!loaded || !opts.saveRailPark) return result;
+  const work = loaded.receipt?.kind === 'requeue'
+    ? { ...loaded, state: 'parked' as const, epoch: loaded.receipt.epoch, checkpointRef: loaded.receipt.checkpointRef, receipt: null }
+    : loaded;
+  const position = work.receipt ?? work;
+  if (position.checkpointRef === null) return { ...result, workId: work.workId, railEffect: 'mismatch' };
+  const receipt: RailParkReceipt = {
+    schema: position.schema, service: position.service, workId: position.workId, startedVersion: position.startedVersion,
+    epoch: position.epoch, checkpointRef: position.checkpointRef, kind: 'resume',
+  };
+  const settled = reconcileRailParkReceipt(work, receipt);
+  if (settled.effect === 'applied') opts.saveRailPark(settled.work);
+  const replay = reconcileRailParkReceipt(settled.work, receipt);
+  return { ...result, workId: work.workId, railEffect: replay.effect === 'duplicate' ? 'duplicate' : settled.effect };
+}
+
 // ══════════════════ 메인 ══════════════════
 export async function runReviewLoop(pr: string, opts: ReviewLoopOpts = {}): Promise<ReviewLoopResult> {
   const runGh = opts.runGh ?? gh;
@@ -571,7 +611,7 @@ export async function runReviewLoop(pr: string, opts: ReviewLoopOpts = {}): Prom
     // 자동 rework 안 함 — HITL 결정 표면화(코멘트).
     try { runGh(['pr', 'comment', pr, '--body', `🛑 리뷰=거절 판정. 자동 rework 하지 않음(설계 결정). 사유: ${cls.reason}\n→ 대표 결정 필요(재설계/폐기/방향 재논의).`]); } catch { /* noop */ }
     debug.log('review-loop', 'parked-reject', { pr, reason: cls.reason.slice(0, 120) });
-    return { pr, branch, verdict: 'reject', asks: [], action: 'parked', detail: `거절 → HITL: ${cls.reason}` };
+    return settleReviewLoopRail(pr, opts, { pr, branch, verdict: 'reject', asks: [], action: 'parked', detail: `거절 → HITL: ${cls.reason}` });
   }
   if (cls.classificationSource === 'llm-call-failure') {
     try { runGh(['pr', 'comment', pr, '--body', `⚠️ 리뷰 분류 호출이 실패했다(${cls.reason}). 인프라 장애이므로 우리 쪽을 고치고 다시 돌려야 한다.`]); } catch { /* noop */ }
@@ -620,5 +660,5 @@ export async function runReviewLoop(pr: string, opts: ReviewLoopOpts = {}): Prom
 
   // max judge rounds 초과 — 수렴 실패 → HITL
   try { gh(['pr', 'comment', pr, '--body', `⚠️ 2차 심판 루프 ${maxJudgeRounds}라운드 내 수렴 실패 → 대표 결정 필요.`]); } catch { /* noop */ }
-  return { pr, branch, verdict: 'reinforce', asks, action: 'parked', reworkOk: true, pushed: lastPushed, rounds: round, detail: `심판 ${maxJudgeRounds}라운드 수렴실패 → HITL` };
+  return settleReviewLoopRail(pr, opts, { pr, branch, verdict: 'reinforce', asks, action: 'parked', reworkOk: true, pushed: lastPushed, rounds: round, detail: `심판 ${maxJudgeRounds}라운드 수렴실패 → HITL` });
 }

@@ -45,10 +45,15 @@ export interface DoctorPolicy {
   failures_before_card: number;
   escalation?: {
     escalate_after_min: number;
-    exhausted_notice_owner: string;
+    /** Where an exhausted ladder asks (liaison-map OP) — never another daily notice to COS. */
+    exhausted_request_owner: string;
+    /** The owner's recorded action rows (`<state>/<ledger>`) — one row for the cause closes the exhausted case. */
+    action_ledger: string;
     default: { rungs: readonly { action: string; owner?: string }[] };
     causes: Record<string, { rungs: readonly { action: string; owner?: string }[] }>;
   };
+  /** liaison-map primary_kpi → its actor (address · sla_min). A metric absent here has no KPI owner. */
+  kpi_owners?: Record<string, { address: string; sla_min: number }>;
   storm_stop_after: number;
   brain_attempts: number;
   brain_grades: string[];
@@ -81,7 +86,7 @@ export interface DoctorPolicy {
   land_stage?: LandStagePolicy;
   /** BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: a tick whose `required` metrics are null is «unmeasured», never «clear» ·
    *  a probe slower than `slow_probe_ms` is named in the report */
-  probe_limits?: Partial<Record<'idle' | 'job_kind_zero_success', { timeout_ms: number; ttl_min: number }>>;
+  probe_limits?: Partial<Record<'idle' | 'job_kind_zero_success', { timeout_ms: number; ttl_min: number; fail_ttl_min?: number }>>;
   measure?: { required: string[]; slow_probe_ms: number };
 }
 

@@ -13,6 +13,17 @@ notice: |
   Windows: the installer has no Authenticode signature and Windows may show a SmartScreen warning.
   macOS: the app is ad-hoc signed. The disk image has no Developer ID signature or Apple notarization.
   Install only the assets downloaded from this official release. Device policy may prevent installation.
+# MAC-SIGN-NOTARIZE-DESKTOP: the Mac release build is Developer ID signed, notarized and stapled — or desktop-build fails
+# (no ad-hoc release build). Values live in the build host's eln secret store; this file holds names and rules only.
+mac_sign:
+  identity_secret: ELANOUS_MAC_SIGN_IDENTITY
+  keychain_secret: ELANOUS_MAC_SIGN_KEYCHAIN
+  notary_profile_secret: ELANOUS_MAC_NOTARY_PROFILE
+  keychain_password_secret: APPLE_SIGN_KEYCHAIN_PASSWORD
+  identity_prefix: 'Developer ID Application:'
+  notarized_source: Notarized Developer ID
+  app_bundle: Elanous.app
+  notice_line: 'macOS: the app and the disk image are signed with Developer ID and notarized by Apple.'
 install_timeout_ms: 600000
 build_timeout_ms: 2400000
 command_timeout_ms: 180000
@@ -23,3 +34,53 @@ feed_channel: dev
 # Provision the trusted updater Ed25519 PEM key separately from OS code-signing credentials.
 feed_signing_key_env: ELANOUS_DESKTOP_FEED_SIGNING_KEY
 feed_signing_kid_env: ELANOUS_DESKTOP_FEED_SIGNING_KID
+windows:
+  nsis_toolsets:
+    win32: null
+    default: '1.2.1'
+  sign_logon_timeout_ms: 15000
+
+# DESKTOP-WIN-SIGN-RAIL: Windows Authenticode signing rail policy (single source of values; zero host literals).
+windows_sign:
+  host_role: role:win-sign
+  secret_names:
+    - AZURE_TENANT_ID
+    - AZURE_CLIENT_ID
+    - AZURE_CLIENT_SECRET
+    - ELANOUS_WINDOWS_SIGNING_ENDPOINT
+    - ELANOUS_WINDOWS_SIGNING_ACCOUNT
+    - ELANOUS_WINDOWS_SIGNING_PROFILE
+    - ELANOUS_WINDOWS_SIGNING_PUBLISHER
+  remote_root: 'C:\elanous-win-sign'
+  signed_assets_dir: assets-signed
+  archive_name: source.tar.gz
+  preflight_script: apps/desktop/build/win-sign-logon-preflight.ps1
+  logon_child_script: apps/desktop/build/win-sign-logon-child.ps1
+  build_timeout_ms: 2400000
+  build_timeout_min_ms: 60000
+  build_timeout_max_ms: 7200000
+  command_timeout_ms: 180000
+  command_timeout_min_ms: 5000
+  command_timeout_max_ms: 600000
+  transfer_timeout_ms: 600000
+  transfer_timeout_min_ms: 10000
+  transfer_timeout_max_ms: 1800000
+  temp_password_length: 32
+  temp_password_min_length: 16
+  temp_password_max_length: 64
+  ssh_connect_timeout_sec: 15
+  ssh_connect_timeout_min_sec: 5
+  ssh_connect_timeout_max_sec: 120
+  logon_child_requires_disposable: true
+  disposable_host_tag: disposable
+  child_max_output_bytes: 1048576
+  child_max_output_min_bytes: 4096
+  child_max_output_max_bytes: 16777216
+  pipe_drain_timeout_ms: 5000
+  pipe_drain_timeout_min_ms: 500
+  pipe_drain_timeout_max_ms: 30000
+  on_failure: unsigned_fallback
+  notice_signed: |
+    Windows: the installer is Authenticode signed with an RFC 3161 timestamp via Azure Artifact Signing.
+    macOS: the app is ad-hoc signed. The disk image has no Developer ID signature or Apple notarization.
+    Install only the assets downloaded from this official release. Device policy may prevent installation.

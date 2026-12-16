@@ -79,6 +79,9 @@ export interface BatchGoal {
   /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the open PR this goal repairs — its capsule starts on that PR's head (not the default
    *  branch) and its commits go back to that PR's branch (src/worker/fleet-child-harness.ts repair target). */
   readonly pr?: number;
+  /** REPAIR-PLACEMENT-NEEDS-PR-READ C2: the host this goal should run on (a stranded repair's retry — that host's checkout holds the
+   *  fix commit) · the batch waits for that host's room rather than run elsewhere (fleet-batch-remote.ts batchRemoteRoom `prefer`). */
+  readonly preferHost?: string;
   /** FLEET-DECOMPOSE-FLEET-FAILURES: failures of this cell across the fleet (the caller's count) — the size node takes the larger of
    *  this and the host's own outcomes ledger. */
   readonly pastFailures?: number;

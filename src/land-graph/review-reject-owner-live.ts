@@ -2,6 +2,7 @@
 // per waiver run (the lease ledger is ~12 MB · the receipt ledger ~1 MB): board status · lease holders · the PR card's repair rows.
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import type { PrInfo } from './land-graph.js';
 import type { RepairOwnerPorts, RepairStage } from './review-reject-owner.js';
 
 export interface LiveRepairOwnerInput {
@@ -16,6 +17,18 @@ export interface LiveRepairOwnerInput {
 }
 
 const REPAIR_HELD = new Set(['requested', 'launching', 'launched']);
+
+// GitHub repository activity is newest first. The same SHA on another branch is not a push to this PR.
+export function headPushTimes(prs: readonly PrInfo[], rows: readonly Record<string, unknown>[]): Map<number, string> {
+  const times = new Map<number, string>();
+  for (const pr of prs) {
+    if (pr.crossRepo || !pr.headRef) continue;
+    const push = rows.find(r => (r.activity_type === 'push' || r.activity_type === 'force_push' || r.activity_type === 'branch_creation')
+      && r.after === pr.head && r.ref === `refs/heads/${pr.headRef}` && typeof r.timestamp === 'string' && Number.isFinite(Date.parse(r.timestamp)));
+    if (typeof push?.timestamp === 'string') times.set(pr.number, push.timestamp);
+  }
+  return times;
+}
 
 export function liveRepairOwnerPorts(i: LiveRepairOwnerInput): RepairOwnerPorts {
   /* eslint-disable @typescript-eslint/no-require-imports */
@@ -125,13 +138,26 @@ export function liveRepairOwnerPorts(i: LiveRepairOwnerInput): RepairOwnerPorts 
       return (await runGh(['pr', 'close', String(pr), '--repo', i.slug, '--comment', comment], '')) === 0;
     },
     ...(i.post ? { notice: (to: string, text: string, correlationId: string) => i.post!(to, text, correlationId) } : {}),
-    // C2: the head commit's time from the land repo (fetched for the land decisions) · unreadable = unknown
-    pushedAt(pr) {
-      try {
-        const { execFileSync } = require('node:child_process') as typeof import('node:child_process');
-        const t = execFileSync('git', ['-C', i.repoCwd, 'show', '-s', '--format=%cI', pr.head], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 }).trim();
-        return Number.isFinite(Date.parse(t)) ? t : null;
-      } catch { return null; }
+    // One repository activity page per tick. A comment changes updatedAt, and a push may carry an old commit.
+    pushedAt(prs) {
+      let times = new Map<number, string>();
+      if (i.slug) {
+        try {
+          const { runGhCliWithResult } = require('../git-fs/gh-cli.js') as typeof import('../git-fs/gh-cli.js');
+          const out = runGhCliWithResult(['api', `repos/${i.slug}/activity`], { cwd: i.repoCwd });
+          if (out.ok) times = headPushTimes(prs, JSON.parse(out.stdout.toString('utf8')));
+        } catch { /* unavailable: keep the local head-time fallback */ }
+      }
+      const missing = prs.filter(pr => !times.has(pr.number));
+      if (missing.length) {
+        const { headCommitTimes } = require('../kit/pr-aging/index.js') as typeof import('../kit/pr-aging/index.js');
+        const local = headCommitTimes(i.repoCwd, missing.map(pr => pr.head));
+        for (const pr of missing) {
+          const at = local.get(pr.head);
+          if (at !== undefined) times.set(pr.number, new Date(at).toISOString());
+        }
+      }
+      return times;
     },
   };
   /* eslint-enable @typescript-eslint/no-require-imports */

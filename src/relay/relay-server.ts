@@ -598,9 +598,10 @@ export interface RelayServerOptions {
       ownerId: string,
     ): HandleClaim[] | Promise<HandleClaim[]>;
     /** (출처: #39104) 회원 서버 서비스 자격 «핀 읽기» — 연결 소유자가 아닌 회원의 살아 있는 핀도 불리언으로 답한다(쓰기 경로 없음). */
-    queryHandlePinByMember?(
-      input: { user: string; memberId: string },
-    ): boolean | Promise<boolean>;
+    queryHandlePinByMember?(input: {
+      user: string;
+      memberId: string;
+    }): boolean | Promise<boolean>;
   };
   /** Separate expiring app/path POST opt-in; never extends member or control authority. */
   publicVisitorWritePolicies?: readonly PublicAppVisitorWritePolicy[];
@@ -686,7 +687,9 @@ function responseFromPublicEnvelope(
   publicHost: string,
   internalHost: string,
   // 출처: #39009 — 스트리밍 scaffold 의 바디 컨트롤러를 돌려받을 싱크.
-  streamSink?: { streamController?: ReadableStreamDefaultController<Uint8Array> },
+  streamSink?: {
+    streamController?: ReadableStreamDefaultController<Uint8Array>;
+  },
 ): Response {
   if (
     !value ||
@@ -1112,7 +1115,17 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         reason: "managed host enrollment is not enabled",
       };
     }
-    return managedEnrollment.enroll(request, {
+    // A lookup can prune an expired enrollment before the heartbeat observes it.
+    // Remember whether this is a new lease so stale sockets cannot survive a
+    // subsequent enrollment of the same serverId under a different identity.
+    const serverId = (
+      request as { attestation?: { serverId?: unknown } } | null
+    )?.attestation?.serverId;
+    const previous =
+      typeof serverId === "string"
+        ? managedEnrollment.getHost(serverId)
+        : undefined;
+    const outcome = managedEnrollment.enroll(request, {
       trustedHostKeys,
       hostOwnerMemberIds,
       memberServiceServerIds,
@@ -1120,6 +1133,15 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       publicUserId: options.publicUserId,
       publicServerId: options.publicServerId,
     });
+    if (outcome.ok && !previous && !trustedHostKeys.has(outcome.serverId)) {
+      for (const ws of [...sockets]) {
+        if (ws.data.serverId === outcome.serverId) {
+          drop(ws);
+          ws.close(1008, "host enrollment expired");
+        }
+      }
+    }
+    return outcome;
   };
   let activeMemberChecks = 0;
   const roomFor = (id: string): Room => {
@@ -1540,8 +1562,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         bareSessionStoreRead ||
         bareSessionStoreWrite ||
         (req.method === "GET" &&
-          (bareEntryPath === "/app/chat" ||
-            bareEntryPath === "/app/chat/"))) &&
+          (bareEntryPath === "/app/chat" || bareEntryPath === "/app/chat/"))) &&
       !memberCredentials(req).length &&
       WEBCHAT_SESSION_COOKIE.test(req.headers.get("cookie") ?? "");
     // MK #109530: wcs_ 쿠키는 Path=/app/chat 라 /app/_next/* 에 실리지 않는다 →
@@ -1945,7 +1966,9 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       return new Response("Bad gateway", { status: 502 });
     }
   };
-  const browserOtp = options.memberRequired ? createBrowserOtpFeed() : undefined;
+  const browserOtp = options.memberRequired
+    ? createBrowserOtpFeed()
+    : undefined;
   const server = Bun.serve<SocketData>({
     hostname: options.hostname ?? "127.0.0.1",
     port: options.port ?? 0,
@@ -1968,18 +1991,35 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         Boolean(options.publicDomain) &&
         (customDomainRoutes.has(reqHost) ||
           Boolean(parsePublicAppHost(reqHost, options.publicDomain)));
-      if (!isWebSocket && !isPublicAppTarget && url.pathname === OTP_RELAY_PATH) {
+      if (
+        !isWebSocket &&
+        !isPublicAppTarget &&
+        url.pathname === OTP_RELAY_PATH
+      ) {
         const serverId = url.searchParams.get("serverId");
         const owner = serverId && resolveHostOwnerMemberId(serverId);
-        if (!browserOtp || !serverId || !owner || !resolveTrustedHostKey(serverId)) {
+        if (
+          !browserOtp ||
+          !serverId ||
+          !owner ||
+          !resolveTrustedHostKey(serverId)
+        ) {
           return new Response(null, { status: 404 });
         }
-        if (!req.headers.has("authorization") || req.headers.has("sec-websocket-protocol")) {
+        if (
+          !req.headers.has("authorization") ||
+          req.headers.has("sec-websocket-protocol")
+        ) {
           return new Response(null, { status: 401 });
         }
         const gate = await memberAuthorized(req, serverId);
-        if (gate.status !== "allowed" || owner !== resolveHostOwnerMemberId(serverId)) {
-          return new Response(null, { status: gate.status === "busy" ? 429 : 401 });
+        if (
+          gate.status !== "allowed" ||
+          owner !== resolveHostOwnerMemberId(serverId)
+        ) {
+          return new Response(null, {
+            status: gate.status === "busy" ? 429 : 401,
+          });
         }
         return browserOtp.handle(req, JSON.stringify([serverId, owner]));
       }
@@ -2090,8 +2130,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         );
       // (출처: #106092) ⓑ — 결속 키는 ems_ 서비스 연결로만: 서비스 자격 없는
       // 연결(유효한 emt_ 포함)은 일반 호스트 슬롯으로도 fail-closed(403·4401).
-      const memberServiceBound =
-        memberServiceServerIds?.has(serverId) === true;
+      const memberServiceBound = memberServiceServerIds?.has(serverId) === true;
       if (memberServiceBound && !memberServiceAuthorized) {
         debug.log("relay.auth", "member-service-bound", {
           serverId,
@@ -2334,8 +2373,8 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                 value.registration &&
                 typeof (value.registration as { user?: unknown }).user ===
                   "string" &&
-                typeof (value.registration as { memberId?: unknown }).memberId ===
-                  "string"
+                typeof (value.registration as { memberId?: unknown })
+                  .memberId === "string"
               ) {
                 void Promise.resolve()
                   .then(() =>
@@ -2435,73 +2474,19 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                 );
               return;
             }
-          // OP #105017 ⓐ①③ — 회원 서버의 «핀 읽기» 질의. 서비스 자격은 핀
-          // 쓰기와 같은 신뢰 채널(host 챌린지 서명 + emt_ 회원 토큰 →
-          // data.memberId)이고, 응답은 «핸들 H · 회원 M · 지금 살아 있는 인증
-          // 호스트 핀» 불리언만 나간다. 위조(memberId ≠ owner)·남의 핸들은
-          // 거부되고, 회원 서버는 거부를 false 로 해석한다(fail-closed ②).
-          // An authenticated host may ask before claims support is configured. Reject
-          // this known control without dropping the host's otherwise usable tunnel.
-          if (
-            value.type === "public-handle-claims-query" &&
-            room.host === ws &&
-            typeof value.requestId === "string" &&
-            /^[a-f0-9-]{36}$/.test(value.requestId) &&
-            !options.autoAppRegistration?.queryHandleClaims
-          ) {
-            sendControl(ws, { type: "public-app-rejected", requestId: value.requestId });
-            return;
-          }
-          if (
-            options.autoAppRegistration?.queryHandleClaims &&
-            room.host === ws &&
-            typeof value.requestId === "string" &&
-            /^[a-f0-9-]{36}$/.test(value.requestId) &&
-            value.type === "public-handle-claims-query"
-          ) {
-            const ownerId = resolveHostOwnerMemberId(data.serverId);
-            if (!ownerId || data.memberId !== ownerId) {
-              sendControl(ws, { type: "public-app-rejected", requestId: value.requestId });
-              return;
-            }
-            void Promise.resolve()
-              .then(() => options.autoAppRegistration!.queryHandleClaims!(data.serverId, ownerId))
-              .then(
-                (handles) =>
-                  sendControl(ws, {
-                    type: "public-app-accepted",
-                    requestId: value.requestId,
-                    // 인증 호스트 소유 회원 몫 (handle, memberId) 쌍만 내려보낸다.
-                    result: handles,
-                  }),
-                () => sendControl(ws, { type: "public-app-rejected", requestId: value.requestId }),
-              );
-            return;
-          }
-          if (
-            options.autoAppRegistration?.queryHandlePin &&
-            room.host === ws &&
-            // (출처: #39104) ⓑ1 수리 — 질의 회답은 불리언 하나뿐인 제어면
-            // 읽기다: hostPublicKey 전제를 떼고 호스트 슬롯 인증
-            // (room.host === ws)을 자격으로 삼는다. 시험②·실경로는
-            // host-public-key 프레임 없이 rejected/accepted 를 기대한다.
-            typeof value.requestId === "string" &&
-            /^[a-f0-9-]{36}$/.test(value.requestId) &&
-            value.type === "public-handle-pin-query" &&
-            value.registration &&
-            typeof (value.registration as { user?: unknown }).user ===
-              "string" &&
-            typeof (value.registration as { memberId?: unknown }).memberId ===
-              "string"
-          ) {
-            const ownerId = resolveHostOwnerMemberId(data.serverId);
-            const claimedMemberId = (
-              value.registration as { memberId: string }
-            ).memberId;
+            // OP #105017 ⓐ①③ — 회원 서버의 «핀 읽기» 질의. 서비스 자격은 핀
+            // 쓰기와 같은 신뢰 채널(host 챌린지 서명 + emt_ 회원 토큰 →
+            // data.memberId)이고, 응답은 «핸들 H · 회원 M · 지금 살아 있는 인증
+            // 호스트 핀» 불리언만 나간다. 위조(memberId ≠ owner)·남의 핸들은
+            // 거부되고, 회원 서버는 거부를 false 로 해석한다(fail-closed ②).
+            // An authenticated host may ask before claims support is configured. Reject
+            // this known control without dropping the host's otherwise usable tunnel.
             if (
-              !ownerId ||
-              data.memberId !== ownerId ||
-              claimedMemberId !== ownerId
+              value.type === "public-handle-claims-query" &&
+              room.host === ws &&
+              typeof value.requestId === "string" &&
+              /^[a-f0-9-]{36}$/.test(value.requestId) &&
+              !options.autoAppRegistration?.queryHandleClaims
             ) {
               sendControl(ws, {
                 type: "public-app-rejected",
@@ -2509,34 +2494,103 @@ export function startRelayServer(options: RelayServerOptions = {}) {
               });
               return;
             }
-            void Promise.resolve()
-              .then(() =>
-                options.autoAppRegistration!.queryHandlePin!(
-                  data.serverId,
-                  ownerId,
-                  value.registration as { user: string; memberId: string },
-                ),
-              )
-              .then(
-                (pinned) => {
-                  sendControl(ws, {
-                    type: "public-app-accepted",
-                    requestId: value.requestId,
-                    // OP #105017 ① — 불리언만 내려보낸다.
-                    result: pinned === true,
-                  });
-                },
-                () => {
-                  sendControl(ws, {
-                    type: "public-app-rejected",
-                    requestId: value.requestId,
-                  });
-                },
-              );
-            return;
-          }
-          if (
-            options.autoAppRegistration?.pinHandle &&
+            if (
+              options.autoAppRegistration?.queryHandleClaims &&
+              room.host === ws &&
+              typeof value.requestId === "string" &&
+              /^[a-f0-9-]{36}$/.test(value.requestId) &&
+              value.type === "public-handle-claims-query"
+            ) {
+              const ownerId = resolveHostOwnerMemberId(data.serverId);
+              if (!ownerId || data.memberId !== ownerId) {
+                sendControl(ws, {
+                  type: "public-app-rejected",
+                  requestId: value.requestId,
+                });
+                return;
+              }
+              void Promise.resolve()
+                .then(() =>
+                  options.autoAppRegistration!.queryHandleClaims!(
+                    data.serverId,
+                    ownerId,
+                  ),
+                )
+                .then(
+                  (handles) =>
+                    sendControl(ws, {
+                      type: "public-app-accepted",
+                      requestId: value.requestId,
+                      // 인증 호스트 소유 회원 몫 (handle, memberId) 쌍만 내려보낸다.
+                      result: handles,
+                    }),
+                  () =>
+                    sendControl(ws, {
+                      type: "public-app-rejected",
+                      requestId: value.requestId,
+                    }),
+                );
+              return;
+            }
+            if (
+              options.autoAppRegistration?.queryHandlePin &&
+              room.host === ws &&
+              // (출처: #39104) ⓑ1 수리 — 질의 회답은 불리언 하나뿐인 제어면
+              // 읽기다: hostPublicKey 전제를 떼고 호스트 슬롯 인증
+              // (room.host === ws)을 자격으로 삼는다. 시험②·실경로는
+              // host-public-key 프레임 없이 rejected/accepted 를 기대한다.
+              typeof value.requestId === "string" &&
+              /^[a-f0-9-]{36}$/.test(value.requestId) &&
+              value.type === "public-handle-pin-query" &&
+              value.registration &&
+              typeof (value.registration as { user?: unknown }).user ===
+                "string" &&
+              typeof (value.registration as { memberId?: unknown }).memberId ===
+                "string"
+            ) {
+              const ownerId = resolveHostOwnerMemberId(data.serverId);
+              const claimedMemberId = (
+                value.registration as { memberId: string }
+              ).memberId;
+              if (
+                !ownerId ||
+                data.memberId !== ownerId ||
+                claimedMemberId !== ownerId
+              ) {
+                sendControl(ws, {
+                  type: "public-app-rejected",
+                  requestId: value.requestId,
+                });
+                return;
+              }
+              void Promise.resolve()
+                .then(() =>
+                  options.autoAppRegistration!.queryHandlePin!(
+                    data.serverId,
+                    ownerId,
+                    value.registration as { user: string; memberId: string },
+                  ),
+                )
+                .then(
+                  (pinned) => {
+                    sendControl(ws, {
+                      type: "public-app-accepted",
+                      requestId: value.requestId,
+                      // OP #105017 ① — 불리언만 내려보낸다.
+                      result: pinned === true,
+                    });
+                  },
+                  () => {
+                    sendControl(ws, {
+                      type: "public-app-rejected",
+                      requestId: value.requestId,
+                    });
+                  },
+                );
+              return;
+            }
+            if (
+              options.autoAppRegistration?.pinHandle &&
               room.host === ws &&
               // (출처: #39104) ⓑ1 수리 — 핀 쓰기 자격도 호스트 슬롯 인증
               // (room.host === ws + emt_ 소유자 대조)으로 충분하다.
@@ -2721,9 +2775,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
           if (decoded.value.kind === "data") {
             let parsed: unknown;
             try {
-              parsed = JSON.parse(
-                new TextDecoder().decode(decoded.value.data),
-              );
+              parsed = JSON.parse(new TextDecoder().decode(decoded.value.data));
             } catch {
               clearTimeout(pending.timer);
               room.publicRequests.delete(clientId);

@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-WAITING-STUCK-SPLIT
+    module: src/ux-sim/sim-world/supervisors/review-waiting-stuck-split.ts
+  - id: REVIEW-WAITING-STUCK-SPLIT-LANDED
+    module: src/ux-sim/sim-world/supervisors/review-waiting-stuck-split.ts
+  - id: REVIEW-WAITING-STUCK-SPLIT-SLOT-EDGE
+    module: src/ux-sim/sim-world/supervisors/review-waiting-stuck-split.ts
+  - id: REVIEW-WAITING-STUCK-SPLIT-DEAD-EDGE
+    module: src/ux-sim/sim-world/supervisors/review-waiting-stuck-split.ts

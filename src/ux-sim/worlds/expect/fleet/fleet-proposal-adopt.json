@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-FLEET-PROPOSAL-ADOPT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Only a verified fast-forward reaches an idle owner. The conductor closes stale drafts and tracks the owner through landing."
+    }
+  }
+}

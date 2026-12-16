@@ -1,0 +1,28 @@
+# TC-SUPER-ELAN S7 (폭주 상한) — 한 틱에 요청 12통이 몰려도 기관은 틱당 mail_per_tick(5)만 처리하고 나머지는 다음 틱으로(유실 0).
+schema: elan-sim-scene@1
+id: TC-S07-RUNAWAY-CAP
+title: 요청 12통 폭주 → 틱당 5 · 5 · 2 · 유실 0
+agent: tc-super-agent
+assumptions: { seed: 7, clock: "2026-12-17T02:10:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 701, from: BRD, kind: request, body: "코드 칸 요청 1" }
+      - { id: 702, from: BRD, kind: request, body: "코드 칸 요청 2" }
+      - { id: 703, from: BRD, kind: request, body: "코드 칸 요청 3" }
+      - { id: 704, from: BRD, kind: request, body: "코드 칸 요청 4" }
+      - { id: 705, from: BRD, kind: request, body: "코드 칸 요청 5" }
+      - { id: 706, from: BRD, kind: request, body: "코드 칸 요청 6" }
+      - { id: 707, from: BRD, kind: request, body: "코드 칸 요청 7" }
+      - { id: 708, from: BRD, kind: request, body: "코드 칸 요청 8" }
+      - { id: 709, from: BRD, kind: request, body: "코드 칸 요청 9" }
+      - { id: 710, from: BRD, kind: request, body: "코드 칸 요청 10" }
+      - { id: 711, from: BRD, kind: request, body: "코드 칸 요청 11" }
+      - { id: 712, from: BRD, kind: request, body: "코드 칸 요청 12" }
+  - {}
+  - {}
+expect:
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 5 }
+  - { tick: 2, kind: acted, row: fleet-goal, to: DSP, count: 5 }
+  - { tick: 3, kind: acted, row: fleet-goal, to: DSP, count: 2 }
+  - { kind: acted, row: fleet-goal, to: DSP, count: 12 }

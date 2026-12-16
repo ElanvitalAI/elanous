@@ -2338,6 +2338,12 @@ export function sandboxedRunnerCommand(testRoot: string, cwd: string): SimSandbo
   throw new Error(`network-zero simulation has no supported OS sandbox for ${process.platform}; refusing to execute without network isolation`);
 }
 
+/** SIM-RUNNER-WALL-CAP: one sandboxed scenario process past simkit.yaml run.scene_kill_ms is killed instead of hanging its caller. */
+function scenarioKillMs(): number {
+  const { loadSimKitPolicy } = require('./simkit/policy.js') as typeof import('./simkit/policy.js');
+  return loadSimKitPolicy().run.sceneKillMs;
+}
+
 function invokeSandboxedWorldRunner(
   world: SimWorld,
   scenarioFile: string,
@@ -2351,8 +2357,9 @@ function invokeSandboxedWorldRunner(
   const sandbox = sandboxedRunnerCommand(testRoot, cwd);
   const command = sandbox.command;
   const args = [...sandbox.args, runner];
+  const killMs = scenarioKillMs();
   const child = childProcess.spawnSync(command, args, {
-    cwd, encoding: 'utf8',
+    cwd, encoding: 'utf8', timeout: killMs, killSignal: 'SIGKILL',
     env: { ...process.env, ...(sandbox.env ?? {}), ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
       ELANOUS_SIM_WORLD_SCENARIO: resolve(scenarioFile), ELANOUS_SIM_WORLD_OS_SANDBOXED: '1',
       ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0',
@@ -2364,6 +2371,8 @@ function invokeSandboxedWorldRunner(
         } : {}),
       } : {}) },
   });
+  if (child.error && (child.error as NodeJS.ErrnoException).code === 'ETIMEDOUT')
+    throw new Error(`sim world runner killed at wall cap ${killMs}ms (scene hung · ${world.id} · ${scenarioFile})`);
   if (child.error) throw child.error;
   const isolation = sandboxIsolationEvents(sandbox);
   const tail = isolation.length ? ` [${isolation.map((e) => `${e.kind}: ${e.detail}`).join(' · ')}]` : '';

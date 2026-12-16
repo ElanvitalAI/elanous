@@ -8,7 +8,7 @@
 // and the world pack (src/ux-sim/worlds/sim-world-<world>.yaml) lists `{ id, module }` rows that point at it.
 
 import type { IncidentClaimStore } from '../../supervision/incident-claim.js';
-import { discoverSimWorldIds } from './world-registry.js';
+import { discoverSimWorldIds, isValidSimWorldId } from './world-registry.js';
 
 /** Registered `sim world run` ids, discovered from `src/ux-sim/worlds/` (no shared static list). `all` expands to every pack. */
 export type SimWorldPackId = string;
@@ -89,7 +89,21 @@ export interface SimWorldScenarioContext extends SimWorldDeviceContext {
  * `fail.diff` is the observed-vs-expected text (first line goes to summary.json). `fail.reason` is the literal red
  * reason the scenario OBSERVED; for an expected-red row it must equal the row's `redReason` to count as xfail.
  */
-export type SimWorldScenarioOutcome = { readonly ok: true } | { readonly ok: false; readonly diff: string; readonly reason?: string };
+/** Name deliberately points missing-diff diagnostics at the authoring helper. */
+export type SimWorldFailureUseSimWorldFailure = { readonly ok: false; readonly diff: string; readonly reason?: string };
+export type SimWorldScenarioOutcome = { readonly ok: true } | SimWorldFailureUseSimWorldFailure;
+
+/** Construct a failure without dropping the required observed-vs-expected diff. */
+export function simWorldFailure(diff: string, reason?: string): SimWorldFailureUseSimWorldFailure {
+  return { ok: false, diff, ...(reason === undefined ? {} : { reason }) };
+}
+
+/** Validated world slug for APIs that require a branded identifier. */
+export type SimWorldId = string & { readonly __simWorldId: unique symbol };
+export function simWorldId(id: string): SimWorldId {
+  if (!isValidSimWorldId(id)) throw new Error(`invalid sim world id: ${id}`);
+  return id as SimWorldId;
+}
 
 // ── D10 recorder ────────────────────────────────────────────────────────────────────────────────────
 

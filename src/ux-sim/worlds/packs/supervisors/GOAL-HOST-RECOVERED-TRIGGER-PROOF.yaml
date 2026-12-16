@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HOST-RECOVERED-TRIGGER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HOST-RECOVERED-TRIGGER-PROOF.ts }

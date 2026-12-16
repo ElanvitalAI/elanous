@@ -8,6 +8,7 @@
 // leaving puts the file back: untouched since the first registration → the original bytes (the file was absent → absent
 // again) · edited since → only our section comes out. A table of the person's own with the same key is never overwritten.
 // No secret is written: command · args (paths) · env names/flags only — a seat token stays in the device seats file.
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -177,4 +178,70 @@ export function undoCodexMcpServer(key: string, deps: CodexSetupDeps, owner: str
   else writeAtomic(path, removeManagedBlock(config!, m).content);
   rmSync(statePath, { force: true });
   return { restored: true, owners: [] };
+}
+
+/** Only registered local servers with their matching markers belong to Elanous. */
+export function codexMcpPaths(home: string, env: CodexSetupDeps['env'], repairPath?: (current: string) => string): { paths: string[]; userServers: number; changed: boolean; unsupportedEnv: string[] } {
+  if (codexHomeProblem(env)) throw new Error('invalid Codex home');
+  const path = codexConfigPath(home, env);
+  const original = readOrNull(path);
+  const paths: string[] = [];
+  const unsupportedEnv: string[] = [];
+  let userServers = 0;
+  if (original === null) return { paths, userServers, unsupportedEnv, changed: false };
+  const config = Bun.TOML.parse(original) as {
+    mcp_servers?: Record<string, { command?: string; env?: Record<string, string> }>;
+  };
+  const states = new Map<string, McpState>();
+  let updated = original;
+  for (const [name, server] of Object.entries(config.mcp_servers ?? {})) {
+    if (!server.command) continue;
+    const statePath = codexMcpStatePath(name, { home, env, platform: 'win32' });
+    const state = KEY_RE.test(name) && readState(statePath, name);
+    const markers = markersFor(name);
+    const start = updated.indexOf(markers.startMarker);
+    const end = updated.indexOf(markers.endMarker, start);
+    if (!state || !state.owners.length || start < 0 || end < 0 ||
+        !updated.slice(start, end).split(/\r?\n/).includes(`[mcp_servers.${name}]`)) {
+      userServers++;
+      continue;
+    }
+    states.set(statePath, state);
+    // Keep tracking the config hash, but never pin an inherited PATH.
+    if (server.env?.PATH === undefined) continue;
+    paths.push(server.env.PATH);
+    const nextPath = repairPath?.(server.env.PATH);
+    const body = updated.slice(start, end);
+    const inlineEnv = /^env = \{.*\}$/m;
+    if (!inlineEnv.test(body)) {
+      unsupportedEnv.push(name);
+      continue;
+    }
+    if (nextPath === undefined || server.env.PATH === nextPath) continue;
+    const vars = server.env = { ...server.env, PATH: nextPath };
+    const line = 'env = { ' + Object.entries(vars).map(([k, v]) => `${k} = ${q(v)}`).join(', ') + ' }';
+    const next = body.replace(inlineEnv, () => line);
+    updated = updated.slice(0, start) + next + updated.slice(end);
+  }
+  if (updated === original) return { paths, userServers, unsupportedEnv, changed: false };
+  if (!isDeepStrictEqual(Bun.TOML.parse(updated), config) || readOrNull(path) !== original) {
+    throw new Error('MCP profile changed or unsupported');
+  }
+  const before = sha(original);
+  const after = sha(updated);
+  const saved = new Map<string, McpState>();
+  writeAtomic(path, updated);
+  try {
+    for (const [file, state] of states) {
+      const written = state.written === before ? after : EDITED;
+      if (written === state.written) continue;
+      writeAtomic(file, JSON.stringify({ ...state, written }) + '\n');
+      saved.set(file, state);
+    }
+  } catch (error) {
+    writeAtomic(path, original);
+    for (const [file, state] of saved) writeAtomic(file, JSON.stringify(state) + '\n');
+    throw error;
+  }
+  return { paths: codexMcpPaths(home, env).paths, userServers, unsupportedEnv, changed: true };
 }

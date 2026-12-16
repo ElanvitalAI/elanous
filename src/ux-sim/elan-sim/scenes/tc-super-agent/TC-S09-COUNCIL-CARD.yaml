@@ -1,0 +1,19 @@
+# TC-SUPER-ELAN S9 (회의 수준 · COORD-COUNCIL-TERRAIN-SIM C3·C4) — 지형도 빨강 = 판정 단계 · 회의 소집 → TC 는 컨텍스트 카드에서만 근거를
+# 가져와 발언 → 처방 행 1 · 기한 안 안 닫히면 상위(OP) 소집. 컨텍스트 카드·회의 문은 코드 칸 TERRAIN-ELAN-REGISTRY(B8).
+schema: elan-sim-scene@1
+id: TC-S09-COUNCIL-CARD
+title: 지형도 빨강 회의 → TC 컨텍스트 카드 발언 → 처방 1 · 미종결 시 OP 소집
+agent: tc-super-agent
+assumptions: { seed: 9, clock: "2026-12-17T04:00:00+09:00", llm: stub }
+tick_min: 30
+ticks:
+  - mail:
+      - { id: 901, from: COS, kind: request, body: "[회의 소집] 지형도 빨강 = 판정 단계(greens 0/h) · TC 컨텍스트 카드 지참" }
+  - {}
+  - {}
+trace:
+  - { t: 1, from: COS, to: TC, verb: convene, subject: "terrain red judge stage" }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1, defect: true }
+  - { tick: 3, kind: card, to: OP, count: 1, defect: true }
+known_defect: { cell: TERRAIN-ELAN-REGISTRY, owner: OP, note: "컨텍스트 카드·회의 안건 문 없음 · 회의 우편이 TC-MAIL 칸이 된다" }

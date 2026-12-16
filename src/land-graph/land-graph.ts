@@ -1,3 +1,4 @@
+import { sweepFinisherKnobs } from './finisher-knob.js';
 /**
  * Land graph — «judge → land» under judge-kingdom autonomy (대표 11-25 20:3x).
  *
@@ -1722,7 +1723,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       // …and every live finisher tick reports the window (a tick that harvested nothing still reads the earlier rows · an empty
       // window reads null) — r1 #46490 C2.
-      try { out.finisherKpi = recordFinisherKpi(d.stateRoot, null, now); } catch (e) { finishStatus.errors.push(`finisher-kpi: ${String(e).slice(0, 160)}`); }
+      try { out.finisherKpi = recordFinisherKpi(d.stateRoot, null, now); sweepFinisherKnobs(d.stateRoot, now); } catch (e) { finishStatus.errors.push(`finisher-kpi: ${String(e).slice(0, 160)}`); }
     }
     const settledFinishes = finBook && finDeps ? settle(finBook, { ...finDeps, headNow: n => currentPrs.get(n)?.head }) : [];
     const settledFinisherPrs = new Set(settledFinishes.map(j => j.pr));

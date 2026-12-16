@@ -22,7 +22,7 @@ import type { PrInfo } from '../../../land-graph/land-graph.js';
 import { loadReviewHoldPolicy, readReviewWaivers, reviewAdmission } from '../../../land-graph/review-hold.js';
 import { loadReviewTriagePolicy } from '../../../land-graph/review-finding-triage.js';
 import { loadReviewWaiverPolicy, runReviewWaiver, type ReviewWaiverPorts } from '../../../land-graph/review-waiver.js';
-import { liveRepairOwnerPorts } from '../../../land-graph/review-reject-owner-live.js';
+import { headPushTimes, liveRepairOwnerPorts } from '../../../land-graph/review-reject-owner-live.js';
 import { loadRepairOwnerPolicy } from '../../../land-graph/review-reject-owner.js';
 import { appendReceiptRow, readReceiptPrCard } from '../../../kit/receipt/index.js';
 import { contractFromGoal } from '../../../kit/goal-contract/index.js';
@@ -68,7 +68,7 @@ export interface OwnerWorld {
 
 /** One isolated land state root · the waiver graph run tick by tick over the six PRs (a closed PR leaves the open list). */
 /** World options: `ownDiffId` = the identity door (default: a 40-hex odi) · `pushedAgoMin` = minutes since each PR's head commit. */
-export interface OwnerWorldOptions { readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
+export interface OwnerWorldOptions { readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
 
 export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld {
   mkdirSync(join(root, 'review-results'), { recursive: true });
@@ -108,8 +108,21 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
       policy: () => { const p = loadRepairOwnerPolicy(); return { ...p, launch: { ...p.launch, gateCell: GATE } }; },
       cellStatus: id => (id === GATE ? gate : BOARD[id] ?? null),
       // the live door opens <dir>/batch.log before the spawn — the sim does the same (a launched request is known by it)
-      launch: (argv, goalsFile, logFile) => { launches.push({ goalsFile, argv }); writeFileSync(logFile, ''); return { ok: true, pid: 4242 + launches.length }; },
-      pushedAt: (info) => { const m = o.pushedAgoMin?.[info.number]; return m === undefined ? null : new Date(now.getTime() - m * 60_000).toISOString(); },
+      launch: (argv, goalsFile, logFile) => {
+        launches.push({ goalsFile, argv });
+        writeFileSync(logFile, '', { flag: 'a' });
+        if (o.failFirstSpawn && launches.length === 1) return { ok: false, detail: 'spawn failed (no pid)' };
+        if (o.failFirstSpawn) writeFileSync(logFile, 'batch started', { flag: 'a' });
+        return { ok: true, pid: 4242 + launches.length };
+      },
+      pushedAt: prs => {
+        o.activityReads?.push(prs.map(pr => pr.number).sort());
+        return headPushTimes(prs, all.flatMap(({ info }) => {
+          const m = o.pushedAgoMin?.[info.number];
+          return m === undefined ? [] : [{ activity_type: 'push', after: info.head, ref: `refs/heads/${info.headRef}`,
+            timestamp: new Date(now.getTime() - m * 60_000).toISOString() }];
+        }));
+      },
       close: async (n, comment) => { closes.push({ pr: n, comment }); closed.add(n); return true; },
     },
   };
@@ -254,12 +267,21 @@ export async function idempotencyScene(root: string) {
   const wc = ownerWorld(c, { pushedAgoMin: at });
   for (let i = 0; i < 3; i++) await wc.tick('green');
   const cOpen = { launches: wc.launches.length, dirs: dirsOf(c, fleet).length };
+  // C1/U1: the live log exists before spawn, and the same ledger and request survive all three ticks.
+  const activityReads: number[][] = [];
+  const wd = ownerWorld(join(root, 'retry'), { pushedAgoMin: at, failFirstSpawn: true, activityReads });
+  const ticks = [];
+  for (const gate of ['green', 'green', 'green'] as const) {
+    await wd.tick(gate);
+    ticks.push([wd.card(fleet)?.repair?.s, wd.launches.length]);
+  }
   return {
-    observed: { aShut, aOpen, bShut, bUnwritable, bOpen, cOpen },
+    observed: { aShut, aOpen, bShut, bUnwritable, bOpen, cOpen, retry: { ticks, activityReads, dirs: dirsOf(wd.root, fleet).length } },
     expected: {
       aShut: { dirs: 1, card: 'requested', launches: 0, pushingDirs: 0 }, aOpen: { launches: 1, card: 'launched', dirs: 1 },
       bShut: { dirs: 2, launches: 0 }, bUnwritable: { launches: 0 }, bOpen: { launches: 1, fromOldest: true, dirs: 2, pushingDirs: 0 },
       cOpen: { launches: 0, dirs: 2 },
+      retry: { activityReads: Array(3).fill([PRS.opGrace.info.number, pushing]), ticks: [['launch-failed', 1], ['launched', 2], ['launched', 2]], dirs: 1 },
     },
   };
 }

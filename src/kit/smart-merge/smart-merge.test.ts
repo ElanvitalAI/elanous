@@ -181,9 +181,42 @@ describe('merge main with conflicts', () => {
     expect(smartRefreshSync({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir })).toMatchObject({ result: 'needs-llm', files: ['src/t.ts'] });
     const bad = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async (_p, t) => t });
     expect(bad.result).toBe('conflict');
-    const good = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const t = 50;\n' });
+    // SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE: a resolution that rewrites the PR's own line is not pushed (the author merges)
+    const rewrite = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const t = 50;\n' });
+    expect(rewrite).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+    expect(w.show('pr', 'src/t.ts')).toBe('export const t = 30;');
+    const good = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'export const t = 30;\nexport const t2 = 20;\n' });
     expect(good.result).toBe('merged');
-    expect(w.show('pr', 'src/t.ts')).toBe('export const t = 50;');
+    expect(w.show('pr', 'src/t.ts')).toBe('export const t = 30;\nexport const t2 = 20;');
+  });
+});
+
+describe('SMART-MERGE-ANCHOR-POSITION (r1fd #46943) — one context line holds the PR line (main edited the other)', () => {
+  test('main already has the same «setup(); register(x);» pair → the PR line\'s position is unprovable → card · remote head unchanged', async () => {
+    const w = world({ 'src/r.ts': 'setup();\nrun();\ntail();\nsetup();\nregister(x);\nend();\n' });
+    const h = w.onBranch('pr', { 'src/r.ts': 'setup();\nregister(x);\nrun();\ntail();\nsetup();\nregister(x);\nend();\n' }, 'pr', 'main');
+    w.onMain({ 'src/r.ts': 'setup();\ngo();\ntail();\nsetup();\nregister(x);\nend();\n' });
+    const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'setup();\nregister(x);\ngo();\ntail();\nsetup();\nregister(x);\nend();\n' });
+    // (the drop of the PR line is caught by the own-hunk guard already) · even a result that keeps it is not pushed: main's own
+    // «setup(); register(x);» could stand in for it — stop when unsure
+    expect(r).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+    expect(w.remoteHead('pr')).toBe(h);
+    // r1id should: the land clone's tree is untouched (the merge ran in a throwaway worktree)
+    expect(w.l(['status', '--porcelain'])).toBe('');
+  });
+
+  test('the pair only once (no copy in main) · the LLM keeps the PR line beside main\'s edit → merged and pushed as before', async () => {
+    const w = world({ 'src/r.ts': 'setup();\nrun();\ntail();\n' });
+    const h = w.onBranch('pr', { 'src/r.ts': 'setup();\nregister(x);\nrun();\ntail();\n' }, 'pr', 'main');
+    w.onMain({ 'src/r.ts': 'setup();\ngo();\ntail();\n' });
+    // r1id should: a dry run (push:false) computes the same merge and leaves the remote branch and the land clone untouched
+    const dry = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, push: false, llm: async () => 'setup();\nregister(x);\ngo();\ntail();\n' });
+    expect(dry.result).toBe('merged');
+    expect(w.remoteHead('pr')).toBe(h);
+    expect(w.l(['status', '--porcelain'])).toBe('');
+    const r = await smartRefresh({ repo: w.land, pr: 1, head: h, branch: 'pr', lockDir: w.lockDir, llm: async () => 'setup();\nregister(x);\ngo();\ntail();\n' });
+    expect(r.result).toBe('merged');
+    expect(w.show('pr', 'src/r.ts')).toBe('setup();\nregister(x);\ngo();\ntail();');
   });
 });
 

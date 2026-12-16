@@ -36,7 +36,7 @@ test('invalid prompt, dimensions and workspace escapes fail before the runner', 
 test('reject a truncated PNG, discard relay details and keep a valid PNG without a trusted balance', () => studioFixture(async ({ cwd, image }) => {
   const seatsPath = join(cwd, 'seats.json');
   const token = 'synthetic-private-value';
-  await writeFile(seatsPath, JSON.stringify({ seats: [{ llm: {}, token, relay: '' }] }));
+  await writeFile(seatsPath, JSON.stringify({ seats: [{ grant: 'grant_0123456789ab', jobs: [], llm: {}, token, relay: '' }] }));
   let bytes = Buffer.from('89504e47', 'hex');
   const imageRunner = createSeatImageRunner({ seatsPath, fetch: async (_url, init) => {
     if (init?.method === 'GET') return Response.json({ badge: { left: token } });
@@ -61,10 +61,10 @@ test('runner-image searches multiple seatsPaths in order and runs on the first f
   const expiredToken = 'egs_synthetic_expired_image_token';
   const now = Date.parse('2027-01-04T01:00:00Z');
   await writeFile(expiredSeats, JSON.stringify({
-    seats: [{ llm: {}, token: expiredToken, relay: 'http://relay.test', until: '2026-01-01T00:00:00Z' }],
+    seats: [{ grant: 'grant_0123456789ab', jobs: [], llm: {}, token: expiredToken, relay: 'http://relay.test', until: '2026-01-01T00:00:00Z' }],
   }));
   await writeFile(atelierSeats, JSON.stringify({
-    seats: [{ llm: {}, token: activeToken, relay: 'http://relay.test', until: '2027-01-04T14:59:59Z' }],
+    seats: [{ grant: 'grant_0123456789ac', jobs: [], llm: {}, token: activeToken, relay: 'http://relay.test', until: '2027-01-04T14:59:59Z' }],
   }));
   const bytes = await readFile(image);
   const authHeaders: string[] = [];

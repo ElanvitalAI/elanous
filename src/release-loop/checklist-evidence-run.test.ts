@@ -1,11 +1,12 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import type { GateRemoteRunner } from '../self-implement/gate-remote.js';
 import { resolveGateRemoteSettings } from '../self-implement/gate-remote.js';
 import {
-  EVIDENCE_PACKAGE_INSTALL_ARGV, EVIDENCE_RECEIPT_MARKER, EVIDENCE_REMOTE_ENTRY, dispatchEvidenceRun, evidenceRunPlan, owningPackageDir, evidenceRemoteArgv, evidenceTestHosts, outputTail, parseEvidenceReceipt,
+  EVIDENCE_PACKAGE_INSTALL_ARGV, EVIDENCE_RECEIPT_MARKER, EVIDENCE_REMOTE_ENTRY, dispatchEvidenceRun, evidenceRunTimeoutMs, evidenceCommandParts, evidenceRunPlan, owningPackageDir, evidenceRemoteArgv, evidenceTestHosts, outputTail, parseEvidenceReceipt,
   registryHostName, runEvidenceReceipt, runInIsolatedUniverse, type EvidenceRunRequest, type EvidenceSpawn, type RegistryHostEntry,
 } from './checklist-evidence-run.js';
 
@@ -40,7 +41,7 @@ test('remote argv is bun + the repo entry + request fields + the allow-listed te
 });
 
 function fakeRunner(receiptJson: string) {
-  const scripts: { host: string; script: string }[] = [];
+  const scripts: { host: string; script: string; timeoutMs?: number }[] = [];
   const pushes: string[][] = [];
   const runner: GateRemoteRunner = {
     local(cmd, args) {
@@ -50,8 +51,8 @@ function fakeRunner(receiptJson: string) {
       if (cmd === 'git' && args[0] === 'push') { pushes.push(args); return { rc: 0, stdout: '', stderr: '' }; }
       return { rc: 1, stdout: '', stderr: 'unexpected' };
     },
-    ssh(host, script) {
-      scripts.push({ host, script });
+    ssh(host, script, timeoutMs) {
+      scripts.push({ host, script, timeoutMs });
       return { rc: 0, stdout: `${EVIDENCE_RECEIPT_MARKER}${receiptJson}\n`, stderr: ' 3 pass\n 0 fail\n\n__GATE_REMOTE_RC=0\n' };
     },
   };
@@ -70,6 +71,19 @@ test('dispatchEvidenceRun reuses runOnRemote: pushes the HQ commit, checks it ou
   const runLine = script.split('\n').find((line) => line.includes(`'${EVIDENCE_REMOTE_ENTRY}'`))!;
   expect(runLine).toContain(`ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${evidenceRemoteArgv(request).map((arg) => `'${arg}'`).join(' ')} </dev/null`);
   expect(runLine).not.toMatch(/'(?:sh|bash)' '-c'/u);
+});
+
+test('SIM-RUNNER-WALL-CAP: the remote evidence run is capped by the e4-evidence timeout_min, not the 120-minute gate default', () => {
+  const receipt = { ...request, selfReportedHost: 'MacStudioB1', command: 'bun test src/els/', rc: SUCCESS_RC, durationMs: 0, at };
+  const { runner, scripts } = fakeRunner(JSON.stringify(receipt));
+  dispatchEvidenceRun(request, process.cwd(), { settings: resolveGateRemoteSettings(undefined), runner });
+  const cap = evidenceRunTimeoutMs();
+  const kind = (parseYaml(readFileSync('graphs/policies/job-kinds.yaml', 'utf8')) as { kinds: Record<string, { timeout_min: number }> }).kinds['e4-evidence']!;
+  expect(cap).toBe(kind.timeout_min * 60_000);
+  expect(scripts[0]!.timeoutMs).toBe(cap);
+  const budget = Number(/"\$started" (\d+(?:\.\d+)?); \}/u.exec(scripts[0]!.script)?.[1]);
+  expect(Number.isFinite(budget)).toBe(true);
+  expect(budget * 1000).toBeLessThan(cap);
 });
 
 test('dispatchEvidenceRun reports an unreachable host (push/ssh failure) without a receipt', () => {
@@ -151,6 +165,22 @@ test('evidence plan: a package path runs from the package dir with the path rewr
   expect(evidenceRunPlan(repoFixture({ pwaInstalled: true }), ['bun', 'test', pwaTest])).toMatchObject({ packageDir: 'apps/pwa', install: false });
   // A package with no lockfile of its own is never installed by the run.
   expect(evidenceRunPlan(root, ['bun', 'test', 'apps/desktop/src/main.test.ts'])).toEqual({ packageDir: 'apps/desktop', argv: ['bun', 'test', './src/main.test.ts'], install: false });
+});
+
+test('CHECKLIST-PROOF-AMEND: a command spanning the root and a package is one part per package, and each part plans on its own', () => {
+  const root = repoFixture();
+  const argv = ['bun', 'test', 'src/els/herdr-import.test.ts', 'apps/desktop/src/main.test.ts'];
+  expect(evidenceCommandParts(argv, root)).toEqual([
+    { packageDir: null, argv: ['bun', 'test', 'src/els/herdr-import.test.ts'] },
+    { packageDir: 'apps/desktop', argv: ['bun', 'test', 'apps/desktop/src/main.test.ts'] },
+  ]);
+  const parts = evidenceCommandParts(argv, root).map((part) => evidenceRunPlan(root, part.argv));
+  expect(parts).toEqual([
+    { packageDir: null, argv: ['bun', 'test', './src/els/herdr-import.test.ts'], install: false },
+    { packageDir: 'apps/desktop', argv: ['bun', 'test', './src/main.test.ts'], install: false },
+  ]);
+  // one package is still one part — the old single-package plan is unchanged
+  expect(evidenceCommandParts(['bun', 'test', 'apps/desktop/src/main.test.ts'], root)).toEqual([{ packageDir: 'apps/desktop', argv: ['bun', 'test', 'apps/desktop/src/main.test.ts'] }]);
 });
 
 test('evidence plan: root paths become explicit Bun path arguments', () => {

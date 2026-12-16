@@ -91,6 +91,7 @@ photocraft:
   max_image_bytes: 134217728
   max_edge_px: 16384
   max_pixels: 60000000
+  min_dpi: 50  # 대형 벽면을 떨어져서 보는 거리를 고려한 인쇄 품질 하한
   max_layers: 5
   max_text_characters: 500
   notices: [LICENSE-MIT, LICENSE-APACHE, NOTICE, ATTRIBUTION.md, OFL-nanum-gothic.txt]

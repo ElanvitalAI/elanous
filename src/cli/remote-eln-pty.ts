@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { hostname } from 'node:os';
 import { getUserConfig } from '../user-config/reader.js';
+import { missingSshMessage, resolveSshExecutable, type SshHostEnv } from '../platform/ssh-command.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
 import { debug } from '../debug/log.js';
 import { listPtyManifestRows, listPtySidetabRegistrations, readPtySidetabRegistrationsReadOnly, registerPtySidetabEntry, unregisterPtySidetabEntry, type PtyManifestRow, type PtySidetabRegistration, PTY_MANIFEST_STALE_MS } from '../pty-shell/pty-manifest.js';
@@ -31,12 +32,24 @@ const execFileAsync = promisify(execFile);
 
 export type RemoteElnSshExec = (host: string, command: string) => Promise<string>;
 
-const defaultRemoteElnSshExec: RemoteElnSshExec = async (host, command) => {
-  const { stdout } = await execFileAsync('ssh', [
-    '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ControlPath=none', '--', host, command,
-  ], { encoding: 'utf8', timeout: 7_000, maxBuffer: 4 * 1024 * 1024 });
-  return stdout;
-};
+export function createRemoteElnSshExec(
+  hostEnv: SshHostEnv = {},
+  execImpl: typeof execFileAsync = execFileAsync,
+): RemoteElnSshExec {
+  return async (host, command) => {
+    if (!host.trim() || host.trim().startsWith('-')) {
+      throw new Error('invalid ssh target: host must be non-empty and not start with "-"');
+    }
+    const bin = resolveSshExecutable('ssh', hostEnv);
+    if (!bin) throw new Error(missingSshMessage('ssh'));
+    const { stdout } = await execImpl(bin, [
+      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=3', '-o', 'ControlPath=none', '--', host, command,
+    ], { encoding: 'utf8', timeout: 7_000, maxBuffer: 4 * 1024 * 1024 });
+    return stdout;
+  };
+}
+
+const defaultRemoteElnSshExec: RemoteElnSshExec = createRemoteElnSshExec();
 
 export async function queryRemoteHostInventory(
   host: string,

@@ -1,3 +1,5 @@
+import { loadChaosCatalog } from '../../kit/chaos-drill/catalog';
+import { drillLedgerPath, readDrillLedger } from '../../kit/chaos-drill/executor';
 import { afterAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +22,25 @@ const call = async (method: string, path: string, root: string, body?: unknown) 
 };
 
 describe('weave-play door', () => {
+  test('Play validates the graph and entire card batch before any sim injection', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'weave-play-api-')); roots.push(root);
+    const path = WEAVE_PLAY_ROUTES.play('weave-play-demo');
+    const ledger = drillLedgerPath(root, loadChaosCatalog());
+    const card = { node: 'fetch', monkey: 'chaos.cos-down' };
+    const post = (extra: object) => call('POST', path, root, { yaml, chaosCards: [card], ...extra });
+    expect((await post({ yaml: 'graph: { id: weave-play-demo }\nnodes: [{ id: fetch }]' })).json.error).toBe('graph-invalid');
+    expect((await post({ universe: 'live' })).status).toBe(400);
+    expect((await post({ chaosCards: [card, null] })).status).toBe(400);
+    expect((await post({ chaosCards: [card, { ...card, monkey: 'unknown' }] })).status).toBe(400);
+    expect(readDrillLedger(ledger)).toEqual([]);
+    const result = await post({});
+    expect(result.status).toBe(200);
+    expect(result.json.play).toMatchObject({ chaos: { selfHealPct: 100, cards: [{ node: 'fetch', monkey: 'chaos.cos-down', verdict: 'PASS' }] } });
+    expect(readDrillLedger(ledger).filter(r => r.phase === 'verdict')).toMatchObject([
+      { weaveNode: 'fetch', monkey: 'chaos.cos-down', universe: 'sim', verdict: 'PASS' },
+    ]);
+  });
+
   test('routes: play · assumptions · past play are this door; run is not', () => {
     expect(isWeavePlayRoute(WEAVE_PLAY_ROUTES.play('g'))).toBe(true);
     expect(isWeavePlayRoute(WEAVE_PLAY_ROUTES.assumptions('g'))).toBe(true);
@@ -29,7 +50,7 @@ describe('weave-play door', () => {
 
   test('assumptions: GET default · PUT validated · stored doc played · stored graph untouched', async () => {
     const root = mkdtempSync(join(tmpdir(), 'weave-play-api-')); roots.push(root);
-    const seeded = seedCanvasGraph(yaml, { by: 'test', why: 'seed' }, { root });
+    const seeded = seedCanvasGraph(readFileSync(join(FIX, '../../author/fixtures/scenarios/telegram-link-to-slack.yaml'), 'utf8').replace('id: telegram-link-to-slack', 'id: weave-play-demo'), { by: 'test', why: 'seed' }, { root });
     expect(seeded.ok).toBe(true);
     const before = pinActiveGraph('weave-play-demo', { root })!;
     const empty = await call('GET', WEAVE_PLAY_ROUTES.assumptions('weave-play-demo'), root);

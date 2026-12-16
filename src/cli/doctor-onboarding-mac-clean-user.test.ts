@@ -117,3 +117,16 @@ describe('macOS clean user — onboarding doctor scene (minih 12-10)', () => {
     expect(formatOnboardingReport(r).find((l) => l.includes('Antigravity app'))).toContain('✗ you Antigravity app');
   });
 });
+
+test('darwin doctor omits Windows WSL, Build Tools and Store Codex rows', () => {
+  const deps = macDeps([], '/usr/bin:/bin');
+  const probes: string[] = [];
+  const report = buildOnboardingReport({ ...deps, run(cmd, args, ...rest) {
+    probes.push([cmd, ...args].join(' '));
+    return deps.run(cmd, args, ...rest);
+  } }, policy);
+  expect(probes.join('\n')).not.toMatch(/Get-AppxPackage|vswhere|wsl\.exe/i);
+  expect([...report.env.map(row => row.id), ...report.tools.map(row => row.tool)]
+    .filter(id => /wsl|build[-_ ]?tools|store.*codex|codex.*store/i.test(id))).toEqual([]);
+  expect(formatOnboardingReport(report).join('\n')).not.toMatch(/WSL|Build Tools|Store Codex|Codex Store/i);
+});

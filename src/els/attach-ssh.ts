@@ -9,7 +9,7 @@
 // stdout are both a terminal, e.g. `ssh -t`). Over a plain ssh pipe the attach is view-only.
 import { spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsoluteSshPath, missingSshMessage, resolveSshExecutable, sshNullDevice, type SshHostEnv } from '../platform/ssh-command.js';
 import { createLineDecoder } from './wire.js';
 import type { AttachFrame, AttachHandlers } from './attach-client.js';
 import { isTailnetOrLoopback, type FederatedHost, type HostRegistry } from './hosts.js';
@@ -28,13 +28,15 @@ export interface SshSpawnHandlers {
 }
 
 export interface SshAttachDeps {
-  readonly spawn: (argv: readonly string[], handlers: SshSpawnHandlers) => SshChild;
+  readonly spawn: (argv: readonly string[], handlers: SshSpawnHandlers, executable?: string) => SshChild;
+  readonly host?: SshHostEnv;
+  readonly statFile?: (path: string) => { isFile(): boolean; mode: number };
 }
 
 /** Default ssh transport: `ssh <host> -- elanous side attach-stdio <pane> <cols> <rows>`. */
 const defaultDeps: SshAttachDeps = {
-  spawn: (argv, handlers) => {
-    const child = spawn('ssh', [...argv], { stdio: ['pipe', 'pipe', 'pipe'] });
+  spawn: (argv, handlers, executable = 'ssh') => {
+    const child = spawn(executable, [...argv], { stdio: ['pipe', 'pipe', 'pipe'] });
     let exited = false;
     child.stdout.on('data', (chunk: Buffer) => handlers.onStdout(chunk));
     child.stderr.on('data', (chunk: Buffer) => handlers.onStderr(chunk));
@@ -87,24 +89,31 @@ export function resolveSshAttach(registry: HostRegistry, ref: string): { host: F
   return { host, pane: address.pane };
 }
 
-export function pinnedElsSshArgv(host: FederatedHost): string[] {
+export interface SshAttachHostOpts {
+  readonly platform?: NodeJS.Platform;
+  readonly statFile?: (path: string) => { isFile(): boolean; mode: number };
+}
+
+export function pinnedElsSshArgv(host: FederatedHost, opts: SshAttachHostOpts = {}): string[] {
   const config = host.attach;
   if (!config) throw new Error('els attach: pinned SSH attach transport required');
+  const platform = opts.platform ?? process.platform;
   const url = new URL(host.baseUrl);
   const urlHost = url.hostname.toLowerCase();
   const targetHost = config.sshTarget.slice(config.sshTarget.indexOf('@') + 1);
   if (!/^[a-z_][a-z0-9_-]*@[A-Za-z0-9._-]+$/i.test(config.sshTarget) || targetHost.toLowerCase() !== urlHost)
     throw new Error('els attach: SSH HostName differs from registered URL host');
-  if (!isAbsolute(config.knownHostsFile) || /[\s%\0]/.test(config.knownHostsFile)) throw new Error('els attach: one absolute pinned known_hosts file required');
-  const file = lstatSync(config.knownHostsFile);
-  if (!file.isFile() || (file.mode & 0o022) !== 0) throw new Error('els attach: pinned known_hosts must be a regular, non-writable-by-group file');
-  return ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${config.knownHostsFile}`,
-    '-o', 'GlobalKnownHostsFile=/dev/null', '-o', `HostName=${targetHost}`, '-o', 'ConnectTimeout=10', '--', config.sshTarget];
+  if (!isAbsoluteSshPath(config.knownHostsFile, platform) || /[\s%\0]/.test(config.knownHostsFile)) throw new Error('els attach: one absolute pinned known_hosts file required');
+  const file = (opts.statFile ?? lstatSync)(config.knownHostsFile);
+  if (!file.isFile() || (platform !== 'win32' && (file.mode & 0o022) !== 0)) throw new Error('els attach: pinned known_hosts must be a regular, non-writable-by-group file');
+  const nullDev = sshNullDevice(platform);
+  return ['-F', nullDev, '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${config.knownHostsFile}`,
+    '-o', `GlobalKnownHostsFile=${nullDev}`, '-o', `HostName=${targetHost}`, '-o', 'ConnectTimeout=10', '--', config.sshTarget];
 }
 
 export function sshAttachArgv(host: FederatedHost, pane: string, cols: number, rows: number,
-  address?: { readonly ws: string; readonly tab: string }): string[] {
-  const argv = pinnedElsSshArgv(host);
+  address?: { readonly ws: string; readonly tab: string }, opts?: SshAttachHostOpts): string[] {
+  const argv = pinnedElsSshArgv(host, opts);
   const url = new URL(host.baseUrl);
   if (!SAFE_PANE.test(pane)) throw new Error('els attach: invalid pane');
   if (address && (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(address.ws)
@@ -123,11 +132,10 @@ export function attachElsOverSsh(
   address?: { readonly ws: string; readonly tab: string },
 ): AttachedSsh {
   let argv: string[];
-  try { argv = sshAttachArgv(host, pane, Math.max(1, Math.trunc(size.cols) || 80), Math.max(1, Math.trunc(size.rows) || 24), address); }
-  catch (error) {
-    queueMicrotask(() => handlers.onEnd(2, error instanceof Error ? error.message : String(error)));
-    return inert;
-  }
+  try { argv = sshAttachArgv(host, pane, Math.max(1, Math.trunc(size.cols) || 80), Math.max(1, Math.trunc(size.rows) || 24), address, { platform: deps.host?.platform, statFile: deps.statFile }); }
+  catch (error) { queueMicrotask(() => handlers.onEnd(2, error instanceof Error ? error.message : String(error))); return inert; }
+  const executable = resolveSshExecutable('ssh', deps.host);
+  if (!executable) { queueMicrotask(() => handlers.onEnd(1, missingSshMessage('ssh'))); return inert; }
   const cols = Math.max(1, Math.trunc(size.cols) || 80);
   const rows = Math.max(1, Math.trunc(size.rows) || 24);
   const lines = createLineDecoder((line) => {
@@ -183,6 +191,7 @@ export function attachElsOverSsh(
           overflow ? 'els attach: SSH output exceeded limit' : (message || stderr.trim().slice(0, 400)));
       },
     },
+    executable,
   );
   child.write(wire({ op: 'attach', cols, rows }));
   return {

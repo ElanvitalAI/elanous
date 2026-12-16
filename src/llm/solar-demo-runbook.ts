@@ -114,10 +114,12 @@ export function evaluateSolarDemoRehearsal(input: {
   const allowedPairs = allowedSolarPairsFromProfile(input.profile);
   if (allowedPairs.size === 0) globalReasons.push('SOLAR_PROFILE_ALLOWLIST_EMPTY');
 
+  const duplicates = new Set<SolarDemoSceneId>();
   const byScene = new Map<SolarDemoSceneId, SolarSceneReceiptInput>();
   for (const receipt of input.receipts) {
     if (byScene.has(receipt.sceneId)) {
       globalReasons.push(`DUPLICATE_SCENE_RECEIPT:${receipt.sceneId}`);
+      duplicates.add(receipt.sceneId);
     } else {
       byScene.set(receipt.sceneId, receipt);
     }
@@ -146,6 +148,10 @@ export function evaluateSolarDemoRehearsal(input: {
 
     const reasons: string[] = [];
     let verdict: SolarSceneVerdictStatus = receipt.reportedStatus;
+    if (duplicates.has(sceneId) || !rehearsalId || !environmentId || allowedPairs.size === 0) {
+      reasons.push(duplicates.has(sceneId) ? 'DUPLICATE_SCENE_RECEIPT' : 'REHEARSAL_CONTEXT_UNVERIFIED');
+      verdict = 'unmeasured';
+    }
 
     if (receipt.rehearsalId.trim() !== rehearsalId) {
       reasons.push('REHEARSAL_ID_MISMATCH');
@@ -167,10 +173,10 @@ export function evaluateSolarDemoRehearsal(input: {
       verdict = 'fail';
     }
 
-    const requiresCall = receipt.requiresLlmCall ?? (sceneId !== 'onboarding');
+    const requiresCall = sceneId !== 'onboarding' || receipt.requiresLlmCall === true;
     if (requiresCall && receipt.llmCalls.length === 0) {
       reasons.push('PROVENANCE_MISSING');
-      verdict = 'unmeasured';
+      if (verdict === 'pass') verdict = 'unmeasured';
     }
 
     let verifiedCalls = 0;

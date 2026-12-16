@@ -15,6 +15,7 @@ capabilities:
       en: Connect an AI — sign in to ChatGPT (Codex), enter your OpenRouter key, or enter a class code.
       ko: AI 를 연결하세요 — ChatGPT(Codex) 로그인, 내 OpenRouter 키, 또는 실습 코드.
   gen3d: # photo / text → 3D (Atelier · elanous-studio gen3d)
+    choices: [meshy, runpod, higgsfield, code]
     providers:
       runpod: { sources: [own-key, seat], key_ref: RUNPOD_API_KEY, seat_jobs: [image-to-3d] }
       meshy: { sources: [own-key, seat], key_ref: MESHY_API_KEY, seat_jobs: [image-to-3d-meshy, text-to-3d] }

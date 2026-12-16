@@ -11,7 +11,7 @@ test('seat video never overwrites a movie and authenticates only a relay downloa
     const seatsPath = join(outDir, 'seats.json');
     const relay = 'https://relay.test';
     const save = (until: string) => writeFileSync(seatsPath, JSON.stringify({ seats: [
-      { jobs: [videoJob], until, relay, token: 'fixture' },
+      { grant: 'grant_fixture', jobs: [videoJob], until, relay, token: 'fixture' },
     ] }));
     writeFileSync(imagePath, Buffer.from('iVBORw0KGgo=', 'base64'));
     let videoUrl: string | undefined;

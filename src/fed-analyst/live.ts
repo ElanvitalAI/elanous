@@ -111,7 +111,7 @@ export async function gatherInputs(o: GatherOpts = {}): Promise<{ inputs: Inputs
     const rr = req<typeof import('../kit/mail-door/readers.js')>('../kit/mail-door/readers.js');
     const reg = rr.readReaderRegistry();
     // the same live probe the store uses (a revived OPC tab reads its mail → not dormant)
-    const live = req<typeof import('../msg/dormant-reroute.js')>('../msg/dormant-reroute.js').liveByWake();
+    const live = req<typeof import('../kit/mail-door/loop-liveness.js')>('../kit/mail-door/loop-liveness.js').readerLiveProbe();
     const revived = new Set([...reg.rows.values()].filter((r) => r.probe && live(r.address)).map((r) => r.address));
     dormantTable = [...new Set([...dormantTable.filter((a) => !revived.has(a)), ...[...reg.rows.keys()].filter((a) => !rr.readsMail(reg, a, live))])];
   } catch (e) { unread.push(`reader-registry(${why(e)})`); }

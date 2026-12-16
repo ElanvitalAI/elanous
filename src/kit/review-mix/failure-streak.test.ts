@@ -1,6 +1,6 @@
 // LAND-CAPACITY-AUTOSCALE ⑤ — a reviewer on a failure streak leaves the mix for a while (uses.yaml review.blocked.failure_streak).
 // Literal expectations (OPS-RULES 11) — the 12-02 gemini-acp rows (failed=failed · overload false), not built from the product.
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -9,6 +9,10 @@ import { parse } from 'yaml';
 import { decideReviewer, loadReviewMixPolicy, reviewFailureStreaks, type ReviewSignals } from './index.js';
 import { liveReviewFailureBlocks } from './live.js';
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, requestReview } from '../stage-ledger/review.js';
+import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 // CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): the shipped no-subscription column is agy alone now (claude-acp 0) — this file tests the
 // decision logic over the two-ACP pair, so it pins that pair here instead of reading it from the shipped pack.
@@ -84,9 +88,11 @@ test('three refusal ledger rows followed by gpt-6.1-terra success leave zero ter
 test('subscription phase (CLAUDE-OFF-PAID-CREDITS 12-13 · CEO 14:0x): terra 50 : agy 50 by PR number · claude-acp 0 · one out → the other · both out → grok', () => {
   const roles = parse(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/llm/roles.yaml'), 'utf8')) as { tiers: { review: { subscription: { mix: Record<string, number>; fallback: string[] } } } };
   // CEO 12-13 14:0x «ACP claude 리뷰는 쓰지 않도록 · agy · codex 로» → agy (gemini-acp · neon) is terra's pair · grok last (70 % cap)
-  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 50, 'gemini-acp': 50 });
-  expect(roles.tiers.review.subscription.fallback).toEqual(['grok']);
-  const shipped = roles.tiers.review.subscription;
+  // REVIEW-SUPPLY-ADAPTIVE (대표 12-17): the shipped row is the allowed set ⊕ base (the split is adaptive · supply.sim.test.ts) — this test
+  // keeps the 12-13 terra : agy pair's decision logic on that fixed column.
+  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 25, 'claude-acp': 25, 'gemini-acp': 25, grok: 25 });
+  expect(roles.tiers.review.subscription.fallback).toEqual([]);
+  const shipped = { mix: { terra: 50, 'gemini-acp': 50 }, fallback: ['grok'] };
   const sub: typeof policy = { ...policy, mix: shipped.mix as typeof policy.mix, whenBlocked: shipped.fallback as unknown as typeof policy.whenBlocked };
   // even PR → terra · odd PR → gemini-acp (sticky: the head is never an input) · the fingerprint names the pair's weights · never claude-acp
   expect(decideReviewer({ pr: 46006, policy: sub, signals: ok }).reviewer).toBe('terra');

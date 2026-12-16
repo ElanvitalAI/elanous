@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,16 +59,79 @@ test('a stalled member-token mint is bounded and cancellation aborts the request
 });
 
 test('reads only a private regular member key file', () => {
+  const root = fs.realpathSync(mkdtempSync(join(tmpdir(), 'relay-member-key-')));
+  try {
+    const key = join(root, 'key');
+    writeFileSync(key, 'emk_testMemberKey\n', { mode: 0o600 });
+    expect(readRelayMemberKeyFile(key, { configDir: root, profile: root })).toBe('emk_testMemberKey');
+    expect(() => readRelayMemberKeyFile(root, { configDir: root, profile: root })).toThrow('relay member key unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform === 'win32')('POSIX rejects symlinks and permissive member keys', () => {
   const root = mkdtempSync(join(tmpdir(), 'relay-member-key-'));
   try {
     const key = join(root, 'key');
     writeFileSync(key, 'emk_testMemberKey\n', { mode: 0o600 });
-    expect(readRelayMemberKeyFile(key)).toBe('emk_testMemberKey');
     const link = join(root, 'link');
     symlinkSync(key, link);
     expect(() => readRelayMemberKeyFile(link)).toThrow('relay member key unavailable');
     const broad = join(root, 'broad');
     writeFileSync(broad, 'emk_testMemberKey\n', { mode: 0o644 });
+    fs.chmodSync(broad, 0o644); // A restrictive umask can turn the requested creation mode into 0600.
     expect(() => readRelayMemberKeyFile(broad)).toThrow('relay member key unavailable');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('r4 Windows relay key needs no POSIX flags and rejects links', () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-win-'));
+  try {
+    const file = join(root, 'key');
+    const options = { platform: 'win32', constants: { O_RDONLY: 0 }, configDir: root } as const;
+    writeFileSync(file, 'emk_fixture', { mode: 0o644 });
+    expect(readRelayMemberKeyFile(file, options).length).toBe(11);
+    const linked = fs.lstatSync(file);
+    linked.isSymbolicLink = () => true;
+    const stat = spyOn(fs, 'lstatSync');
+    try {
+      stat.mockReturnValueOnce(linked);
+      expect(() => readRelayMemberKeyFile(file, options)).toThrow('unavailable');
+      expect(stat).toHaveBeenCalledWith(file);
+    } finally { stat.mockRestore(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('r4 relay refuses outside both roots', () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-size-'));
+  try {
+    const file = join(root, 'key');
+    fs.mkdirSync(join(root, 'other'));
+    fs.mkdirSync(join(root, 'config'));
+    const options = { platform: 'win32', profile: join(root, 'other'), configDir: join(root, 'config') } as const;
+    writeFileSync(file, 'emk_fixture', { mode: 0o600 });
+    expect(() => readRelayMemberKeyFile(file, options)).toThrow('unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('r4 oversized relay file is rejected even with valid trimmed content', () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-size-'));
+  try {
+    const file = join(root, 'key');
+    const options = { platform: 'win32' } as const;
+    writeFileSync(file, 'emk_fixture'.padEnd(4097), { mode: 0o600 });
+    expect(() => readRelayMemberKeyFile(file, { ...options, profile: root })).toThrow('unavailable');
+    expect(() => readRelayMemberKeyFile(file)).toThrow('unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('r6 relay rejects growth beyond 4 KiB after fstat', () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-growth-'));
+  const path = join(root, 'member.key');
+  const stat = spyOn(fs, 'fstatSync');
+  try {
+    writeFileSync(path, 'emk_Fixture', { mode: 0o600 });
+    stat.mockReturnValueOnce(fs.statSync(path));
+    fs.appendFileSync(path, ' '.repeat(4096));
+    expect(() => readRelayMemberKeyFile(path, { configDir: root, profile: root })).toThrow('relay member key unavailable');
+  } finally { stat.mockRestore(); rmSync(root, { recursive: true, force: true }); }
 });

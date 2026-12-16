@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE
+    module: src/ux-sim/sim-world/land/smart-merge-llm-no-push-on-own-change.ts

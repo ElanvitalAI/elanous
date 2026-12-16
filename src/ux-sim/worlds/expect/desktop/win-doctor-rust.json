@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-RUST": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-RUST",
+      "reason": "Only doctor --add rust installs user Rust and requests one MSVC approval. Default doctor and onboarding omit Rust. A failed or declined installation keeps the linker retry visible."
+    }
+  }
+}

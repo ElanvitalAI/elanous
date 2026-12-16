@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-403759": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-403759",
+      "reason": "OP follow-up is routed with ownership, evidence and blocking boundaries."
+    }
+  }
+}

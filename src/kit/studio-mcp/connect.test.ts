@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { studioFixture } from '../../ux-sim/sim-world/desktop/atelier-mcp-surface-min.js';
 import * as studio from './connect.js';
@@ -489,4 +490,110 @@ test('injected rollback failure during shared-owner connect reports inconsistent
     status: 'connected',
     owners: ['elanous-desktop', 'atelier'],
   });
+}));
+
+const symlinkSkipReason = (() => {
+  if (process.platform !== 'win32') return null;
+  const probeDir = mkdtempSync(join(tmpdir(), 'codex-symlink-probe-'));
+  try {
+    const target = join(probeDir, 'target.toml');
+    writeFileSync(target, '');
+    symlinkSync(target, join(probeDir, 'link.toml'), 'file');
+    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EPERM') return 'skipped on Windows: EPERM creating symlink';
+    throw error;
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+})();
+
+const symlinkTest = (name: string, fn: () => void | Promise<void>) => (
+  symlinkSkipReason ? test.skip(`${name} (${symlinkSkipReason})`, fn) : test(name, fn)
+);
+
+symlinkTest('symlinked Codex config.toml stays a symlink across connect, shared connect, and exact restore', () => studioFixture(async ({ cwd, codexHome, path, desktopDeps, atelierDeps }) => {
+  const original = await readFile(path);
+  const dotfilesDir = join(cwd, 'dotfiles');
+  await mkdir(dotfilesDir, { recursive: true });
+  const target = join(dotfilesDir, 'codex-config.toml');
+  await writeFile(target, original);
+  await rm(path);
+  symlinkSync(target, path, process.platform === 'win32' ? 'file' : undefined);
+
+  const desktopSeats = join(cwd, 'desktop-seats.json');
+  const atelierSeats = join(cwd, 'atelier-seats.json');
+
+  expect(await studio.connectCodex('elanous-desktop', { ...desktopDeps, seatsPath: desktopSeats })).toEqual({
+    ok: true, changed: true, owners: ['elanous-desktop'],
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  expect(realpathSync(path)).toBe(realpathSync(target));
+  expect(await readFile(target, 'utf8')).toContain(`[mcp_servers.${studio.studioServerKey}]`);
+  expect(readdirSync(dotfilesDir)).toEqual(['codex-config.toml']);
+
+  expect(await studio.connectCodex('elanous-desktop', { ...desktopDeps, seatsPath: desktopSeats })).toEqual({
+    ok: true, changed: false, owners: ['elanous-desktop'],
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+
+  expect(await studio.connectCodex('atelier', { ...atelierDeps, seatsPath: atelierSeats })).toEqual({
+    ok: true, changed: true, owners: ['elanous-desktop', 'atelier'],
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  expect(readArgs(await readFile(target, 'utf8'))).toEqual([desktopDeps.entry, '--seats', desktopSeats, '--seats', atelierSeats]);
+
+  expect(await studio.disconnectCodex('elanous-desktop', desktopDeps)).toEqual({
+    restored: false, owners: ['atelier'],
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  expect(readArgs(await readFile(target, 'utf8'))).toEqual([desktopDeps.entry, '--seats', atelierSeats]);
+
+  expect(await studio.disconnectCodex('atelier', atelierDeps)).toEqual({
+    restored: true, owners: [],
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  expect(await readFile(target)).toEqual(original);
+  expect(readdirSync(dotfilesDir)).toEqual(['codex-config.toml']);
+  expect(readdirSync(codexHome)).toEqual(['config.toml']);
+}));
+
+symlinkTest('dangling Codex config.toml symlink refuses with config-error without creating any file', () => studioFixture(async ({ cwd, codexHome, path, atelierDeps }) => {
+  await rm(path);
+  const missingTarget = join(cwd, 'missing-dotfiles', 'config.toml');
+  symlinkSync(missingTarget, path, process.platform === 'win32' ? 'file' : undefined);
+
+  expect(await studio.connectCodex('atelier', atelierDeps)).toEqual({
+    ok: false,
+    code: 'config-error',
+    message: studio.connectRefusalMessage('config-error', 'en'),
+    owners: [],
+  });
+  expect(lstatSync(path).isSymbolicLink()).toBe(true);
+  expect(existsSync(join(cwd, 'missing-dotfiles'))).toBe(false);
+  expect(readdirSync(codexHome)).toEqual(['config.toml']);
+}));
+
+symlinkTest('symlinked CODEX_HOME gives the same state across link and real paths', () => studioFixture(async ({ cwd, codexHome, path, atelierDeps }) => {
+  const original = await readFile(path);
+  const codexLink = join(cwd, 'codex-link');
+  symlinkSync(codexHome, codexLink, process.platform === 'win32' ? 'dir' : undefined);
+  const linkDeps = {
+    ...atelierDeps,
+    kitDeps: { ...atelierDeps.kitDeps, env: { ...atelierDeps.kitDeps.env, CODEX_HOME: codexLink } },
+  };
+
+  expect(await studio.connectCodex('atelier', linkDeps)).toEqual({ ok: true, changed: true, owners: ['atelier'] });
+  expect(await studio.connectCodex('atelier', atelierDeps)).toEqual({ ok: true, changed: false, owners: ['atelier'] });
+  expect(await studio.codexStatus(atelierDeps)).toEqual({ status: 'connected', activeOwner: 'atelier', owners: ['atelier'] });
+  expect(await studio.disconnectCodex('atelier', atelierDeps)).toEqual({ restored: true, owners: [] });
+  expect(await readFile(path)).toEqual(original);
+  expect(lstatSync(codexLink).isSymbolicLink()).toBe(true);
+
+  expect(await studio.connectCodex('atelier', atelierDeps)).toEqual({ ok: true, changed: true, owners: ['atelier'] });
+  expect(await studio.connectCodex('atelier', linkDeps)).toEqual({ ok: true, changed: false, owners: ['atelier'] });
+  expect(await studio.codexStatus(linkDeps)).toEqual({ status: 'connected', activeOwner: 'atelier', owners: ['atelier'] });
+  expect(await studio.disconnectCodex('atelier', linkDeps)).toEqual({ restored: true, owners: [] });
+  expect(await readFile(path)).toEqual(original);
+  expect(lstatSync(codexLink).isSymbolicLink()).toBe(true);
 }));

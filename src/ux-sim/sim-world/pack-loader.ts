@@ -3,13 +3,15 @@ import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { discoverShardPackScenarios } from './shard-registry.js';
 import type { SimWorldPack, SimWorldPackId } from './types.js';
-import { DEFAULT_SIM_WORLD_PACK_ROOT } from './world-registry.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-registry.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 
 /** One pack's registered scenes (also read by the judge kit: a scene id named in a doneCriterion / PR body is a registered one).
  *  Supports monolithic `sim-world-<world>.yaml` and/or per-supervisor shards under `packs/<world>/*.yaml` (SIM-SUPERVISORS-SHARD). */
-export function loadSimWorldPack(world: SimWorldPackId, packRoot: string): SimWorldPack {
+export function loadSimWorldPack(world: SimWorldPackId, packRoot: string,
+  onScene?: (id: string, source: string, module?: string) => void,
+): SimWorldPack {
   const file = join(packRoot, `sim-world-${world}.yaml`);
   const shardDir = join(packRoot, 'packs', world);
   const expectShardDir = join(packRoot, 'expect', world);
@@ -36,6 +38,7 @@ export function loadSimWorldPack(world: SimWorldPackId, packRoot: string): SimWo
       }
       ids.add(row.id);
       scenarios.push(row);
+      onScene?.(row.id, packPath);
     }
   };
   if (hasFile) loadPackFile(file, false);
@@ -51,7 +54,7 @@ export function loadSimWorldPack(world: SimWorldPackId, packRoot: string): SimWo
   if (hasExpectShards) {
     const autoDiscovered = discoverShardPackScenarios(world, packRoot, {
       repoRoot: packRoot === DEFAULT_SIM_WORLD_PACK_ROOT ? REPO_ROOT : resolve(packRoot, '../../..'),
-      existingIds: ids,
+      existingIds: ids, onScene,
     });
     for (const row of autoDiscovered) {
       ids.add(row.id);
@@ -59,4 +62,22 @@ export function loadSimWorldPack(world: SimWorldPackId, packRoot: string): SimWo
     }
   }
   return { schema: 1, world, scenarios };
+}
+
+// Use the kernel's final registrations, including implicit expect/module pairs.
+// A pregate diff selects owners to check, never the set of possible peers.
+export function lintSimPackOwners(packRoot: string, changed?: ReadonlySet<string>): string[] {
+  const owners = new Map<string, { source: string; touched: boolean }>();
+  const errors: string[] = [];
+  for (const world of discoverSimWorldIds(packRoot)) {
+    loadSimWorldPack(world, packRoot, (id, source, module) => {
+      const touched = !changed || changed.has(source) || (module !== undefined && changed.has(module));
+      const previous = owners.get(id);
+      if (previous && (previous.touched || touched)) {
+        errors.push(`Duplicate sim scene ${id} in ${previous.source} and ${source}; keep one registration`);
+      }
+      if (!previous || touched) owners.set(id, { source, touched });
+    });
+  }
+  return errors;
 }

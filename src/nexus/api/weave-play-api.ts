@@ -131,6 +131,7 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     const recipes = readStoredRecipes(id, { ...deps, root });
     const out = await playWeave({ yaml, root, policy, by: 'canvas', ...(recipes !== undefined ? { recipes } : {}),
       ...(ask.universe !== undefined ? { universe: ask.universe } : {}),
+      ...(ask.chaosCards !== undefined ? { chaosCards: ask.chaosCards } : {}),
       ...(ask.set !== undefined ? { set: ask.set } : {}),
       ...(stored ? { stored } : {}), ...(ask.assumptions ? { assumptions: ask.assumptions } : {}),
       ...(ask.from !== undefined ? { from: ask.from } : {}), ...(ask.recordedPlayId !== undefined ? { recordedPlayId: ask.recordedPlayId } : {}),

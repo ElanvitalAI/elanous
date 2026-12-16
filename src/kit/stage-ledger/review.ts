@@ -283,6 +283,8 @@ export interface ReviewStageEntry extends ReviewProof {
   readonly trainAskedAt?: string | null;
   /** Checkout selected by the train, preserved through assignment and results. */
   readonly trainRepo?: string | null;
+  /** Requested delta base for this exact PR and head. */
+  readonly since?: string;
 }
 
 export interface ReviewLedgerProjection {
@@ -325,6 +327,7 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
     const resetForNewAttempt = state === 'requested' && prev && (prev.state === 'running' || prev.state === 'assigned');
     const next: ReviewStageEntry = {
       subject,
+      ...(strOrNull(meta.since) || prev?.since ? { since: strOrNull(meta.since) ?? prev?.since } : {}),
       pr: parsed.pr,
       head: parsed.head,
       state: state === 'consumed' && prev && prev.state !== 'result' && prev.state !== 'consumed' ? prev.state : state,
@@ -484,7 +487,7 @@ export function requestReview(
   io: ReviewIo,
   input: { pr: number; head: string; actor: string; via: ReviewVia; reason?: string; refreshAfterMs?: number;
     /** JUD-KINGDOM-LOOP-TAKEOVER: `security-4` = a security-only judgment (the judge butler · a landed head) · `cell` = the cell it judges. */
-    scope?: string; cell?: string; trainRepo?: string },
+    scope?: string; cell?: string; trainRepo?: string; since?: string },
   now: Date = new Date(),
 ): ReviewTransitionResult {
   return appendTransition(io, {
@@ -496,7 +499,7 @@ export function requestReview(
     reason: input.reason ?? 'review-required',
     phase: 'request',
     ...(input.refreshAfterMs !== undefined ? { refreshAfterMs: input.refreshAfterMs } : {}),
-    meta: { ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}), ...(input.trainRepo ? { trainRepo: portableByLayout(input.trainRepo) } : {}) },
+    meta: { ...(input.since ? { since: input.since } : {}), ...(input.scope ? { scope: input.scope } : {}), ...(input.cell ? { cell: input.cell } : {}), ...(input.trainRepo ? { trainRepo: portableByLayout(input.trainRepo) } : {}) },
   }, now);
 }
 

@@ -16,6 +16,9 @@
 //          path · outcomes) — nothing guessed / 수복과 인계 = a refused ask returns `{ ok:false, error }` (universe ≠ sim · unknown
 //          node · nothing to continue) before any run starts; process.env is never touched.
 import { createHash, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
+import { chaosReport, drillLedgerPath, readDrillLedger, runDrill } from '../../kit/chaos-drill/executor.js';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -26,7 +29,7 @@ import type { GraphNodeLifecycleEvent, GraphRunOptions, GraphRunState } from '..
 import type { RunStep } from '../../self-implement/run-step-types.js';
 import { mergeAssumptions, pickSet } from '../../ux-sim/simkit/assumptions.js';
 import type {
-  PlayAssumptionSet, PlayAssumptionsDoc, PlayIntervention, PlayOutput, PlayOverride, PlayResult, PlayUniverse,
+  ChaosCard, PlayAssumptionSet, PlayAssumptionsDoc, PlayIntervention, PlayOutput, PlayOverride, PlayResult, PlayUniverse,
 } from '../../nexus/api/weave-play-wire.js';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
 import { lowerGraphV2 } from '../lower.js';
@@ -39,6 +42,7 @@ const sha256 = (text: string): string => createHash('sha256').update(text).diges
 const PLAY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export interface PlayWeaveInput {
+  readonly chaosCards?: readonly ChaosCard[];
   /** The v2 graph text to play (a draft or the stored active version — the caller reads it). */
   readonly yaml: string;
   /** Instance root; Plays live under `<root>/weave-play/<playId>/`. */
@@ -364,6 +368,10 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   try { graph = loadPlayGraph(yaml); }
   catch (error) { return { ok: false, error: 'graph-invalid', lines: error instanceof PlayGraphError ? error.lines : [String(error)] }; }
   const { template, graphId, nodeIds, terminals, format } = graph;
+  if (input.chaosCards !== undefined) {
+    try { validateChaosCards(nodeIds, input.chaosCards, loadChaosCatalog()); }
+    catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+  }
   // IR sidecar: read before anything is written, so a broken one is a refusal with no state change.
   let recipesText: string | undefined;
   const recipeWarnings: PlayOutput[] = [];
@@ -508,7 +516,19 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const steps = [...priorSteps, ...stepsOf(state.nodes, startIdx, [], times, seq0, clock.now().toISOString())];
   const lastNode = state.path.at(-1) ?? null;
   const pausedAt = status === 'paused' ? (stopBefore ?? undefined) : undefined;
+  let chaos: PlayResult['chaos'];
+  if (input.chaosCards) {
+    try {
+      const yard = await injectPlayChaos({ yaml, root: input.root, cards: input.chaosCards });
+      chaos = { cards: yard.results.map(({ node, drill }) => ({ node, monkey: drill.monkey, drill: drill.drill, verdict: drill.verdict })),
+        selfHealPct: yard.report.selfHealPct };
+    } catch (error) {
+      ledgerRow(dir, { kind: 'error', playId, error: String(error) });
+      return { ok: false, error: 'play-failed: chaos drill failed' };
+    }
+  }
   const result: PlayResult = {
+    ...(chaos ? { chaos } : {}),
     playId, runId: state.runId, graphId, graphHash, universe: universe as PlayUniverse, set: set.name, status,
     ...(pausedAt ? { pausedAt, pausedWith: nodeWith(readFileSync(graphFile, 'utf8'), format, pausedAt) } : {}),
     ...(input.from ? { from: input.from } : prior?.result.from ? { from: prior.result.from } : {}),
@@ -532,4 +552,32 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const visitCaps: Record<string, number> = {};
   for (const node of template.nodes) visitCaps[node.nodeId] = node.maxVisits;
   return { ok: true, play: result, detail: { calls: world.calls, visits, visitCaps, terminals, lastNode, stubbedHandlers: [...world.stubbedHandlers] } };
+}
+
+function validateChaosCards(nodes: ReadonlySet<string>, cards: readonly ChaosCard[], catalog: ReturnType<typeof loadChaosCatalog>) {
+  if (!Array.isArray(cards) || !cards.length) throw new Error('Expected a non-empty chaos card list');
+  for (const card of cards) {
+    if (!isObj(card) || typeof card.node !== 'string' || typeof card.monkey !== 'string') throw new Error('Invalid chaos card');
+    if (!nodes.has(card.node)) throw new Error(`unknown weave node ${card.node}`);
+    const monkey = catalog.monkeys.find(m => m.id === card.monkey);
+    if (!monkey || !monkey.universes.includes('sim')) throw new Error(`unknown sim monkey ${card.monkey}`);
+  }
+}
+
+/** Validate the entire batch before running disposable sim drills. Only the training ledger persists. */
+export async function injectPlayChaos(input: {
+  readonly yaml: string; readonly root: string; readonly cards: readonly ChaosCard[];
+}) {
+  const { nodeIds } = loadPlayGraph(input.yaml);
+  const catalog = loadChaosCatalog();
+  validateChaosCards(nodeIds, input.cards, catalog);
+  const results = [];
+  for (const card of input.cards) {
+    const state = mkdtempSync(join(tmpdir(), 'weave-chaos-'));
+    try {
+      results.push({ node: card.node, drill: await runDrill(catalog, card.monkey,
+        { universe: 'sim', root: state, ledgerRoot: input.root, weaveNode: card.node, now: new Date() }) });
+    } finally { rmSync(state, { recursive: true, force: true }); }
+  }
+  return { results, report: chaosReport(readDrillLedger(drillLedgerPath(input.root, catalog)), 0) };
 }

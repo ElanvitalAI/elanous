@@ -875,9 +875,36 @@ if [ -z "$INSTALLED_VERSION" ] && [ "$RUN_SETUP" -eq 1 ] && { [ "$INTERACTIVE" -
 
 # Bootstrap selects only non-sudo tools and PATH; sudo items are printed as a short plan.
 if ELANOUS_INSTALL_PREFIX="$PREFIX" PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/elanous" bootstrap >"$TMP/bootstrap.out" 2>"$TMP/bootstrap.err"; then
-  cat "$TMP/bootstrap.out"
+  sed '/^Remaining fixable: /d' "$TMP/bootstrap.out"
   cat "$TMP/bootstrap.err" >&2
-  echo "$(t 'Setup: prerequisite repairs completed.' '설정: 필수 환경 복구를 완료했습니다.')"
+  # Repair non-sudo prerequisites, including the managed Python environment.
+  # A failed repair is nonfatal; the independent doctor check below reports it.
+  ELANOUS_INSTALL_PREFIX="$PREFIX" PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/elanous" doctor --json >"$TMP/before.json" 2>"$TMP/before.err" || true
+  if bun -e '
+    const report = await Bun.file(process.argv[1]).json();
+    if (!report.readiness?.items?.some(i => i.id === "python-env" && i.status === "fixable")) process.exit(1);
+  ' "$TMP/before.json" 2>/dev/null; then
+    ELANOUS_INSTALL_PREFIX="$PREFIX" PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/elanous" python setup --yes >"$TMP/python.out" 2>"$TMP/python.err" || true
+  fi
+  REMAINING_FIXABLE=""
+  ELANOUS_INSTALL_PREFIX="$PREFIX" PATH="$PREFIX/bin:$PATH" "$PREFIX/bin/elanous" doctor --json >"$TMP/doctor.json" 2>"$TMP/doctor.err" || true
+  if REMAINING_FIXABLE="$(bun -e '
+      const report = await Bun.file(process.argv[1]).json();
+      if (!report.ok || !Array.isArray(report.readiness?.items)) process.exit(1);
+      process.stdout.write(report.readiness.items.filter(i => i.status === "fixable").map(i => i.id).join(", "));
+    ' "$TMP/doctor.json")"; then
+    :
+  else
+    REMAINING_FIXABLE="doctor-check"
+  fi
+  if [ -n "$REMAINING_FIXABLE" ]; then
+    # Shell-quoted so the printed command runs as copied even when the prefix has spaces.
+    FIX_BIN=""
+    printf -v FIX_BIN '%q' "$PREFIX/bin/elanous"
+    echo "$(t "Setup: prerequisite repairs remain: $REMAINING_FIXABLE — run: $FIX_BIN doctor --fix --yes" "설정: 남은 필수 환경 복구: $REMAINING_FIXABLE — 실행: $FIX_BIN doctor --fix --yes")"
+  else
+    echo "$(t 'Setup: prerequisite repairs completed.' '설정: 필수 환경 복구를 완료했습니다.')"
+  fi
 else
   cat "$TMP/bootstrap.out"
   cat "$TMP/bootstrap.err" >&2

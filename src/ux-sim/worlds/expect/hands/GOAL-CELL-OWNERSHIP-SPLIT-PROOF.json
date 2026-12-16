@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/GOAL-CELL-OWNERSHIP-SPLIT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 CELL-OWNERSHIP-SPLIT",
+      "reason": "A cell's owner is its accountable seat, not its executor: on the shipped work-pull policy hands pull ready code cells whoever is accountable (the coordinator stays owner, the hand writes) even when that coordinator has no live body, never pull *-MAIL-* / LAND-REPAIR-* lane cells or a crown-marked cell, a supervisor seat takes no pool lease, the board supply KPI counts writer claims without the mail / incident lanes, and split: false restores the pre-split pull."
+    }
+  }
+}

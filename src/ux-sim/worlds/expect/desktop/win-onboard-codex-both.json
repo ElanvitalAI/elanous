@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ONBOARD-CODEX-BOTH": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-ONBOARD-CODEX-DESKTOP-BOTH",
+      "reason": "Doctor distinguishes the Store app and CLI, checks sign-in on each CLI side and offers the older side's update. Store and saved user PATH probes work without PowerShell on PATH. Unavailable shells leave the Store row fixable."
+    },
+    "desktop/WIN-ONBOARD-CODEX-BOTH-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-ONBOARD-CODEX-DESKTOP-BOTH",
+      "reason": "A junction failure leaves interactive install guidance without leaking installer output. Broken versions remain unknown and POSIX rows stay unchanged."
+    }
+  }
+}

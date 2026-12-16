@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-REMOTE-FEDERATION
+    module: src/ux-sim/sim-world/desktop/win-native-remote-federation.ts
+  - id: WIN-NATIVE-REMOTE-FEDERATION-EDGES
+    module: src/ux-sim/sim-world/desktop/win-native-remote-federation.ts

@@ -310,7 +310,9 @@ export function collectOrganView(i: CollectOrganInput): OrganViewSnapshot {
     const metric = str(ep.metric);
     const due = str(ep.due_at);
     const over = due && Date.parse(due) < i.now.getTime();
-    blocker = `✕ 가장 앞 빨강 = ${str(ep.stage) ?? '?'} · ${metric ?? '?'}${metric && num(metrics[metric]) !== null ? ` ${num(metrics[metric])}` : ''} · 주인 ${str(ep.owner) ?? '?'} · 처방 ${one(ep.action) || '?'}${due ? ` · 기한 ${hhmm(due)}${over ? ' 지남' : ''}` : ''}${num(ep.failures) ? ` · 실패 ${num(ep.failures)}` : ''}${str(ep.verify) ? ` · 확인 ${str(ep.verify)}` : ''}`;
+    const exhausted = ep.exhausted_requested === true;
+    const ageMin = exhausted && num(ep.opened) !== null ? Math.max(0, Math.round((i.now.getTime() - num(ep.opened)!) / 60_000)) : null;
+    blocker = `✕ 가장 앞 빨강 = ${str(ep.stage) ?? '?'} · ${metric ?? '?'}${metric && num(metrics[metric]) !== null ? ` ${num(metrics[metric])}` : ''} · 주인 ${str(ep.owner) ?? '?'} · 처방 ${one(ep.action) || '?'}${due ? ` · 기한 ${hhmm(due)}${over ? ' 지남' : ''}` : ''}${num(ep.failures) ? ` · 실패 ${num(ep.failures)}` : ''}${str(ep.verify) ? ` · 확인 ${str(ep.verify)}` : ''}${ageMin !== null ? ` · 사다리 소진 ${ageMin}분` : ''}`;
   }
   // KPI chips (violated first is the renderer's · here: one line each with its own target)
   const feedLast = (id: string | null): Record<string, unknown> | null => {

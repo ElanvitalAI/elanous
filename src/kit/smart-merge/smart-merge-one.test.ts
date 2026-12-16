@@ -65,6 +65,17 @@ describe('SUP-SMART-MERGE-ONE · LLM step (async engine)', () => {
     w.onMain({ 'src/t.ts': `const t = 'main${n}';\n` });
     return h;
   };
+  test('r1ed #46943: main edits both context lines · the LLM drops the PR line · a later equal line does not stand in → card, branch unchanged', async () => {
+    const w = world({ 'src/r.ts': 'setup();\nrun();\ntail();\nregister(x);\nrun();\n' });
+    const h = w.onBranch('f', { 'src/r.ts': 'setup();\nregister(x);\nrun();\ntail();\nregister(x);\nrun();\n' }, 'pr', 'main');
+    w.onMain({ 'src/r.ts': 'setup2();\nrun2();\ntail();\nregister(x);\nrun();\n' });
+    const r = await refresh({ repo: w.land, pr: 777, head: h, branch: 'f', lockDir: w.lockDir, handBusyCheck: FREE, policy: POLICY,
+      llm: async () => 'setup2();\nrun2();\ntail();\nregister(x);\nrun();\n' });
+    // refused before any push — by the revert guard (own hunk lost) or by the own-change check; either way push 0 · a card
+    expect(['conflict', 'guard']).toContain(r.result);
+    expect('card' in r && !!r.card).toBe(true);
+    expect(w.remoteHead('f')).toBe(h);
+  });
   for (const seed of SEEDS) {
     test(`seed ${seed}: small hunk within the cap → LLM resolves with BOTH features' context`, async () => {
       const w = world({ 'src/t.ts': "const t = 'base';\n" });
@@ -72,10 +83,43 @@ describe('SUP-SMART-MERGE-ONE · LLM step (async engine)', () => {
       const seen: Array<string | undefined> = [];
       const r = await refresh({ repo: w.land, pr: 300 + seed, head: h, branch: 'f', lockDir: w.lockDir, handBusyCheck: FREE, policy: POLICY,
         feature: { block: `cell A wants t=${seed}0 · cell B wants t=${seed}1 for a different caller` },
-        llm: async (_p, _t, _wt, ctx) => { seen.push(ctx); return `const t = ${seed}0;\nconst t2 = ${seed}1;\n`; } });
+        // SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE: the resolution keeps the PR's own line and adds main's beside it
+        llm: async (_p, _t, _wt, ctx) => { seen.push(ctx); return `const t = 'pr${seed}';\nconst t2 = 'main${seed}';\n`; } });
       expect(r.result).toBe('merged');
       expect(seen).toEqual([`cell A wants t=${seed}0 · cell B wants t=${seed}1 for a different caller`]);
-      expect(w.show('f', 'src/t.ts')).toBe(`const t = ${seed}0;\nconst t2 = ${seed}1;`);
+      expect(w.show('f', 'src/t.ts')).toBe(`const t = 'pr${seed}';\nconst t2 = 'main${seed}';`);
+    });
+    test(`seed ${seed}: a 20 000-line new file beside an LLM conflict → a verdict, never an exception (explicit stack)`, async () => {
+      const w = world({ 'src/t.ts': "const t = 'base';\n" });
+      const big = Array.from({ length: 20_000 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
+      const h = w.onBranch('f', { 'src/t.ts': `const t = 'pr${seed}';\n`, 'src/big.ts': big }, 'pr', 'main');
+      w.onMain({ 'src/t.ts': `const t = 'main${seed}';\n` });
+      const r = await refresh({ repo: w.land, pr: 600 + seed, head: h, branch: 'f', lockDir: w.lockDir, handBusyCheck: FREE, policy: POLICY,
+        llm: async () => `const t = 'pr${seed}';\nconst t2 = 'main${seed}';\n` });
+      expect(r.result).toBe('merged');
+    });
+    test(`seed ${seed}: a merged-result read failure at the entry point → conflict card · nothing pushed (fail closed)`, async () => {
+      const w = world({ 'src/t.ts': "const t = 'base';\n" });
+      const h = sameLine(w, seed);
+      // r1bd #46943 ②: `git show <merged sha>:<path>` fails inside smartRefresh (the own-change check's read) — never a push
+      const mainSha = w.remoteHead('main');
+      const known = [h, mainSha, w.a(['merge-base', h, mainSha])]; // head · main · merge-base reads stay real (semantic guard) — only the merged result fails
+      const failShow = (cwd: string) => { const g = gitAt(cwd); return (args: readonly string[], o?: Parameters<typeof g>[1]) =>
+        args[0] === 'show' && /^[0-9a-f]{40}:/u.test(args[1] ?? '') && !known.some((k) => (args[1] ?? '').startsWith(k)) ? { status: 128, stdout: '', stderr: 'fatal: injected' } : g(args, o); };
+      const r = await refresh({ repo: w.land, pr: 500 + seed, head: h, branch: 'f', lockDir: w.lockDir, handBusyCheck: FREE, policy: POLICY, gitFor: failShow,
+        llm: async () => `const t = 'pr${seed}';\nconst t2 = 'main${seed}';\n` });
+      expect(r).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+      expect('card' in r ? r.card : '').toContain('unreadable');
+      expect(w.show('f', 'src/t.ts')).toBe(`const t = 'pr${seed}';`);
+    });
+    test(`seed ${seed}: LLM resolution that rewrites the PR's own line → conflict card · nothing pushed (#46890)`, async () => {
+      const w = world({ 'src/t.ts': "const t = 'base';\n" });
+      const h = sameLine(w, seed);
+      const r = await refresh({ repo: w.land, pr: 400 + seed, head: h, branch: 'f', lockDir: w.lockDir, handBusyCheck: FREE, policy: POLICY,
+        llm: async () => `const t = ${seed}0;\nconst t2 = ${seed}1;\n` });
+      expect(r).toMatchObject({ result: 'conflict', ownChangeMoved: true });
+      expect('card' in r ? r.card : '').toContain(`src/t.ts:1: const t = 'pr${seed}';`);
+      expect(w.show('f', 'src/t.ts')).toBe(`const t = 'pr${seed}';`);
     });
     test(`seed ${seed}: hunk over llm_cap.max_hunk_lines → card, the LLM is never called, nothing pushed`, async () => {
       const big = (tag: string) => Array.from({ length: 8 }, (_, i) => `const x${i} = '${tag}${seed}';`).join('\n') + '\n';

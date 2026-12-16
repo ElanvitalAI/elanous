@@ -1,3 +1,6 @@
+import { syncParentDirectory } from "../platform/durable-dir.js";
+import { isCanonicalPolicyPath, privateWindowsPolicyParent, windowsPolicyFile } from "../platform/windows-credential-root.js";
+import { openToOthers } from "../platform/private-mode.js";
 import { createHash } from "node:crypto";
 import { debug } from "../debug/log.js";
 import {
@@ -8,7 +11,6 @@ import {
   lstatSync,
   openSync,
   readFileSync,
-  realpathSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -320,6 +322,11 @@ function recoverPendingUpdate(
   return true;
 }
 
+function exclusivePolicyFlags(): number {
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL;
+  return process.platform === "win32" ? flags : flags | constants.O_NOFOLLOW;
+}
+
 function atomicPrivateFile(
   path: string,
   raw: Buffer,
@@ -333,17 +340,10 @@ function atomicPrivateFile(
     parent,
     ".auto-apps-" + process.pid + "-" + Math.random().toString(16).slice(2),
   );
-  const syncParent = () => {
-    const directory = openSync(
-      parent,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-    );
-    try {
-      syncDirectory(directory);
-    } finally {
-      closeSync(directory);
-    }
-  };
+  const syncParent = () => syncParentDirectory(path, {
+    flags: constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    fsync: syncDirectory,
+  });
   // The marker is durable before rename. A persistent post-rename fsync fault
   // therefore blocks reload and restart instead of exposing an unacknowledged row.
   if (existingMarker) lstatSync(marker);
@@ -354,14 +354,7 @@ function atomicPrivateFile(
       JSON.stringify({ version: 1, raw: recoveryRaw.toString("base64") }) +
         "\n",
     );
-    const mark = openSync(
-      marker,
-      constants.O_WRONLY |
-        constants.O_CREAT |
-        constants.O_EXCL |
-        constants.O_NOFOLLOW,
-      0o600,
-    );
+    const mark = openSync(marker, exclusivePolicyFlags(), 0o600);
     try {
       let offset = 0;
       while (offset < markerRaw.length) {
@@ -383,14 +376,7 @@ function atomicPrivateFile(
   let renamed = false;
   try {
     syncParent();
-    const fd = openSync(
-      temporary,
-      constants.O_WRONLY |
-        constants.O_CREAT |
-        constants.O_EXCL |
-        constants.O_NOFOLLOW,
-      0o600,
-    );
+    const fd = openSync(temporary, exclusivePolicyFlags(), 0o600);
     try {
       let offset = 0;
       while (offset < raw.length) {
@@ -445,7 +431,7 @@ export function ensureRelayAutoRegistrationFile(
   if (
     !isAbsolute(path) ||
     resolve(path) !== path ||
-    realpathSync(dirname(path)) !== dirname(path)
+    !isCanonicalPolicyPath(dirname(path))
   ) {
     throw new Error("auto registration path is not canonical");
   }
@@ -453,8 +439,9 @@ export function ensureRelayAutoRegistrationFile(
   if (
     !parent.isDirectory() ||
     parent.isSymbolicLink() ||
-    parent.mode & 0o022 ||
-    (process.getuid && parent.uid !== process.getuid())
+    (process.platform === "win32"
+      ? !privateWindowsPolicyParent(dirname(path))
+      : (parent.mode & 0o022) || (process.getuid && parent.uid !== process.getuid()))
   )
     throw new Error("auto registration parent refused");
   recoverPendingUpdate(path, syncDirectory);
@@ -464,29 +451,16 @@ export function ensureRelayAutoRegistrationFile(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const fd = openSync(
-    path,
-    constants.O_WRONLY |
-      constants.O_CREAT |
-      constants.O_EXCL |
-      constants.O_NOFOLLOW,
-    0o600,
-  );
+  const fd = openSync(path, exclusivePolicyFlags(), 0o600);
   try {
     writeSync(fd, Buffer.from('{"apps":[]}\n'));
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
-  const directory = openSync(
-    dirname(path),
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
-  try {
-    fsyncSync(directory);
-  } finally {
-    closeSync(directory);
-  }
+  syncParentDirectory(path, {
+    flags: constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  });
 }
 
 /** Only an already authenticated host owner can add an app to its pinned handle. */
@@ -816,23 +790,25 @@ function privateFile(
   path: string,
   maxBytes = 64 * 1024,
 ): { raw: Buffer; stamp: string } {
-  if (
+  const entry = process.platform === "win32" ? windowsPolicyFile(path) : undefined;
+  if (!entry && (
     typeof constants.O_NOFOLLOW !== "number" ||
     typeof constants.O_NONBLOCK !== "number"
-  ) {
+  )) {
     throw new Error("relay policy safe open unavailable");
   }
   const fd = openSync(
     path,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    entry ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
   );
   try {
     const before = fstatSync(fd);
     if (
       !before.isFile() ||
       before.nlink !== 1 ||
-      (before.mode & 0o077) !== 0 ||
-      (process.getuid && before.uid !== process.getuid()) ||
+      (entry && (entry.dev !== before.dev || entry.ino !== before.ino)) ||
+      openToOthers(before.mode) ||
+      (!entry && process.getuid && before.uid !== process.getuid()) ||
       before.size > maxBytes
     ) {
       throw new Error("relay policy file metadata refused");

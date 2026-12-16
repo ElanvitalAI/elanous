@@ -1,3 +1,6 @@
+import { simWorldScenarios } from '../ux-sim/sim-world/land/STALE-BASE-REVERT-SPLIT-AWARE.js';
+import { createSimWorldRecorder } from '../ux-sim/sim-world/recorder.js';
+
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -142,5 +145,39 @@ test('a file the PR\'s own commit deleted is intended (no body line) · the same
     r.run('checkout', '-q', '-b', 'stale', 'feature~1');
     r.write('t.test.ts', 'other\n'); r.commit('stale copy');
     expect(detectStaleBaseRevert(r.dir, 'main', 'stale').ok).toBe(false);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+for (const seed of [1, 2, 3]) {
+  test(`land/STALE-BASE-REVERT-SPLIT-AWARE seed ${seed}`, async () => {
+    const scenario = simWorldScenarios[0]!;
+    const root = mkdtempSync(join(tmpdir(), 'split-world-'));
+    try {
+      const args = { world: 'land', scenario: scenario.id, seed, engine: 'legacy' as const };
+      const result = await scenario.run({
+        ...args, scenarioId: scenario.id, universeRoot: root,
+        recorder: createSimWorldRecorder({ ...args, dir: join(root, 'rec') }),
+        random: () => 0.5, device: () => { throw new Error('no devices'); },
+      });
+      expect(result).toEqual({ ok: true });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test('a text split keeps a Git-detected rename in the union and refuses one missing line', () => {
+  const r = repo();
+  try {
+    r.write('source.txt', twelve.join('\n') + '\n');
+    const owner = r.commit('main content');
+    r.run('switch', '-qc', 'split');
+    r.run('rm', '-q', 'source.txt');
+    r.write('first.txt', twelve.slice(0, -3).join('\n') + '\n');
+    r.write('last.txt', twelve.slice(-3).join('\n') + '\n');
+    const good = detectStaleBaseRevert(r.dir, 'main', r.commit('split'));
+    expect(good.moved?.map(h => h.commit)).toEqual([owner]);
+    expect(good.ok).toBe(true);
+    r.write('last.txt', twelve.slice(-3, -1).join('\n') + '\n');
+    const bad = detectStaleBaseRevert(r.dir, 'main', r.commit('lost line'));
+    expect(bad.hits.map(h => [h.commit, h.missing])).toEqual([[owner, ['lima']]]);
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });

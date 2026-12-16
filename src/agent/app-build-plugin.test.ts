@@ -5,7 +5,8 @@ import { expect, test } from 'bun:test';
 import { applyDeferredTools } from '../session-runtime/tier-flip.js';
 import { buildSharedAppTools } from './shared-app-tools.js';
 import { APP_BUILD_PLUGIN_ID, appBuildPluginSpecs, runAppBuild } from './app-build-plugin.js';
-import { appBuildDeclinedFailure } from '../plugins/core/app-build-decline-guard.js';
+import { bashApprovalFinding } from '../tool-runtime/bash-approval.js';
+import { appBuildDeclinedFailure, createAppBuildDeclineTurnGuard } from '../plugins/core/app-build-decline-guard.js';
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 
 const shared = buildSharedAppTools();
@@ -202,4 +203,70 @@ test('APP-BUILD-LOCAL-PATH: a local host builds locally without a member and rep
   const external = await runAppBuild('app_build', { ask: '번역 서비스 만들어줘' }, { surface: 'tui', requestOrigin: 'external-agent' }, {
     localAppBuild: async () => { throw new Error('must not run'); } });
   expect(external.status).toBe('rejected');
+});
+
+// APP-BUILD-START-WITHOUT-MEMBER-BINDING — the owner device's daemon turn carries a working directory but no
+// verified member. Start, plan, choice card and local build must not need the binding; only publishing does.
+const localOutput = (workspace: string) => ({ kind: 'app-build' as const, tool: 'app_build' as const, status: 'local-build' as const,
+  mode: 'local' as const, memberConnected: false as const, buildComplete: true, workspace, files: [],
+  capabilities: [], choices: [], run: { started: true, localUrl: 'http://127.0.0.1:31500/' }, message: '로컬로 만들었습니다' });
+
+test('APP-BUILD-START-WITHOUT-MEMBER-BINDING: an unbound owner-device turn with a working directory starts a local build, not needs_connection', async () => {
+  const seen: Array<{ ask: string; cwd: string }> = [];
+  const out = await runAppBuild('app_build', { ask: ASK }, { surface: 'tui', cliToolCwd: '/work/dir' }, {
+    localRun: async input => { seen.push(input); return localOutput('/work/dir/ski'); },
+  });
+  expect(out).toMatchObject({ status: 'local-build', buildComplete: true, local: { workspace: '/work/dir/ski' } });
+  expect(out.needsConnection).toBeUndefined();
+  expect(out.code).toBeUndefined();
+  expect(seen).toEqual([{ ask: ASK, cwd: '/work/dir' }]);
+  // Publishing is the only step that asks for the binding — said honestly, no top-level gate code.
+  expect(out.publish).toMatchObject({ status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED' });
+  expect(out.publish?.error).toContain('needs_connection');
+  expect(out.publish?.message).toContain('회원 연결 필요');
+});
+
+test('APP-BUILD-START-WITHOUT-MEMBER-BINDING: member and anonymous app sessions, external agents and a missing cwd never build locally', async () => {
+  const never = { localRun: async () => { throw new Error('must not run'); } };
+  for (const context of [
+    { surface: 'tui', cliToolCwd: '/work/dir', appDeploymentSession: 'member' },
+    { surface: 'tui', cliToolCwd: '/work/dir', appDeploymentSession: 'anonymous' },
+    { surface: 'tui', cliToolCwd: '/work/dir', requestOrigin: 'external-agent' },
+  ] as ToolRuntimeContext[]) {
+    const out = await runAppBuild('app_build', { ask: ASK }, context, never);
+    expect(['needs_connection', 'rejected']).toContain(out.status);
+  }
+  const noCwd = await runAppBuild('app_build', { ask: ASK }, { surface: 'tui' }, never);
+  expect(noCwd).toMatchObject({ status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED' });
+  // app_build_plan has no local path: still the gate.
+  const plan = await runAppBuild('app_build_plan', { ask: ASK }, { surface: 'tui', cliToolCwd: '/work/dir' }, never);
+  expect(plan).toMatchObject({ status: 'needs_connection', code: 'VERIFIED_OWNER_REQUIRED' });
+});
+
+test('APP-BUILD-START-WITHOUT-MEMBER-BINDING: the shared daemon dispatch with only a working directory reaches the local build', async () => {
+  const out = await shared.dispatch('app_build', { ask: ASK }, { surface: 'tui', cliToolCwd: '/definitely/not/a/dir/' + Date.now() }) as { status?: string; code?: string };
+  // The local build runs (and may fail honestly on the unusable directory) — it is never the member gate.
+  expect(out.status).not.toBe('needs_connection');
+  expect(out.code).not.toBe('VERIFIED_OWNER_REQUIRED');
+  expect(['local-build', 'failed']).toContain(out.status as string);
+});
+
+test('declined or unanswered build blocks direct builds and exposure, and exposure needs approval', async () => {
+  for (const answer of [false, undefined]) {
+    const result = await runAppBuild('app_build', { ask: ASK },
+      { surface: 'tui', verifiedOwner: OWNER, confirmChannels: [] }, {
+        requestConfirmation: async () => answer,
+        dispatchGraph: async () => { throw new Error('must not run'); },
+      });
+    const guard = createAppBuildDeclineTurnGuard(() => 'turn');
+    guard.observe(result);
+    expect(result.error).toContain('ask the user');
+    expect(guard.refuse('Bash', { command: 'npm run build' })?.refused).toBe(true);
+    expect(guard.refuse('RunShell', { script: 'bun run build' })?.refused).toBe(true);
+    expect(guard.refuse('Bash', { command: 'tailscale serve --bg 3000' })?.refused).toBe(true);
+    expect(guard.refuse('Bash', { command: 'echo hello' })).toBeNull();
+  }
+  expect(bashApprovalFinding('tailscale serve --bg 3000', 'dangerous')).not.toBeNull();
+  expect(bashApprovalFinding('tailscale funnel 3000', 'dangerous')).not.toBeNull();
+  expect(bashApprovalFinding('echo hello', 'dangerous')).toBeNull();
 });

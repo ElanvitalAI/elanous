@@ -151,7 +151,12 @@ export function writeSituation(
     let blockResolveP50Min: number | null = null;
     let fleetGoalsToPrRatio: number | null = null;
     const version = tp.supplyVersion?.version ?? tp.version;
-    try { if (version) readyToClaimPerH = readyClaimsPerHour(listChecklist(version, releaseLedgerRoot()).history, nowMs); } catch { /* checklist unavailable */ }
+    try { if (version) {
+      // CELL-OWNERSHIP-SPLIT C3 — the board supply rate counts board cells only (mail / incident lanes off · work-pull.yaml ownership).
+      const wp = require('../work-pull/index.js') as typeof import('../work-pull/index.js');
+      const own = wp.livePullPolicy().policy.ownership;
+      readyToClaimPerH = readyClaimsPerHour(listChecklist(version, releaseLedgerRoot()).history, nowMs, own?.split ? { offPool: (id) => !!wp.offPoolLane(id, own), writerClaims: true } : {});
+    } } catch { /* checklist unavailable */ }
     try { blockResolveP50Min = blockResolveLatency(readCellBlockRows(cellBlocksPath(stateRoot)), nowMs); } catch { /* ledger unavailable */ }
     try {
       const tick = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'fleet-conductor', 'last-tick.json'), 'utf8'));

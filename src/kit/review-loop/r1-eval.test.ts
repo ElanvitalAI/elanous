@@ -166,3 +166,13 @@ describe('same claim as an r1 core', () => {
     expect(same(CORE2, `앞 지적(직전 head must #2): ${CORE2} — 근거: wait.ts:12`)).toBe(true);
   });
 });
+
+test('confirmation eligibility requires a warn, model fail, and a late finding', async () => {
+  const { isLateFindingConfirmation } = await import('./r1-eval.js');
+  const row = { verdict: 'warn', modelVerdict: 'fail', r1Gate: { late: [{ text: 'late' }] } };
+  expect(isLateFindingConfirmation(row)).toBe(true);
+  expect(isLateFindingConfirmation({ ...row, verdict: 'fail' })).toBe(false);
+  expect(isLateFindingConfirmation({ ...row, verdict: 'pass' })).toBe(false);
+  expect(isLateFindingConfirmation({ ...row, modelVerdict: 'pass' })).toBe(false);
+  expect(isLateFindingConfirmation({ ...row, r1Gate: { late: [] } })).toBe(false);
+});

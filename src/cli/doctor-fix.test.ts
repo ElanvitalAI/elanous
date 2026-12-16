@@ -55,7 +55,7 @@ describe('doctor git installation consent', () => {
       const program = new Command();
       registerDoctorCommand(program, {
         repositoryRoot: '/repo', platform: 'linux', readiness: { distro: 'debian' },
-        readFile: (path) => path === '/repo/.env.example' ? 'ONE_KEY=\n' : path === '/repo/catalog/external-commands.yaml' ? 'commands:\n  - name: git\n    tier: required\n' : '',
+        readFile: (path) => path === join('/repo', '.env.example') ? 'ONE_KEY=\n' : path === join('/repo', 'catalog', 'external-commands.yaml') ? 'commands:\n  - name: git\n    tier: required\n' : '',
         commandExists: (name) => name === 'sudo' || name === 'apt-get' || (name === 'git' && installed),
         userConfig: { registry: { discovery: { firecrawl: {} } } } as never,
         env: {}, gitInteractive: false,
@@ -100,7 +100,8 @@ describe('doctor git installation consent', () => {
     expect(unrelated).not.toHaveProperty('permissionDenied');
   });
 
-  test('streams large sudo diagnostics and still recognizes a trailing authorization denial', async () => {
+  // 실제 sudo 대역은 /bin/sh와 /dev/zero, 실행 비트에 의존한다.
+  test.skipIf(process.platform === 'win32')('streams large sudo diagnostics and still recognizes a trailing authorization denial', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'elanous-doctor-sudo-stream-'));
     const sudo = join(dir, 'sudo');
     writeFileSync(sudo, '#!/bin/sh\nhead -c 1100000 /dev/zero >&2\nprintf "sudo: a password is required\\n" >&2\nexit 1\n', { mode: 0o755 });
@@ -209,7 +210,7 @@ test('a codex whose host cannot execute is not reported as fixed even when codex
     installStaticTool: (name) => { calls.push(`install ${name}`); return { ok: true, detail: name }; },
     smokeCheck: (name, dest) => {
       calls.push(`smoke ${name}`);
-      expect(dest).toEndWith(`/${name}`);
+      expect(dest).toEndWith(join('/', name));
       return name !== 'codex-code-mode-host';
     },
   }, true, new Set(['static-tools']));
@@ -246,7 +247,8 @@ describe('doctor --fix', () => {
     expect(result.items.find((item) => item.id === 'key-cache-permissions')).toMatchObject({ result: 'skipped', reason: 'not selected' });
     expect(f.writes).toEqual([]);
   });
-  test('dry run lists exact installer block, file and permissions without writes or cache contents', () => {
+  // zsh 시작 파일의 export 블록과 chmod 계획을 함께 검증한다.
+  test.skipIf(process.platform === 'win32')('dry run lists exact installer block, file and permissions without writes or cache contents', () => {
     const f = fixture();
     const plan = planDoctorFixes(f.deps);
     expect(plan.items).toMatchObject([
@@ -263,7 +265,8 @@ describe('doctor --fix', () => {
     expect(JSON.stringify(plan)).not.toContain('/cache/');
   });
 
-  test('SSH zsh PATH repair targets .zshenv, preserves existing PATH order and is idempotent', () => {
+  // SSH로 실행한 zsh의 .zshenv 로딩 순서를 검증한다.
+  test.skipIf(process.platform === 'win32')('SSH zsh PATH repair targets .zshenv, preserves existing PATH order and is idempotent', () => {
     const interactive = 'interactive startup stays untouched\n';
     const nonInteractive = 'export PATH="/custom/bin:/usr/bin:$PATH"\n';
     const zshConfig = '/home/test/zsh config';
@@ -314,7 +317,8 @@ describe('doctor --fix', () => {
     expect(planDoctorFixes(f.deps).items[0]?.path).toBe('C:\\custom\\profile.ps1');
   });
 
-  test('application backs up original, appends installer block and rechecks permissions without reading secrets', () => {
+  // 실제 설치용 .zshrc 블록과 POSIX 권한 재검사를 검증한다.
+  test.skipIf(process.platform === 'win32')('application backs up original, appends installer block and rechecks permissions without reading secrets', () => {
     const f = fixture();
     const result = applyDoctorFixes(f.deps, true);
     expect(result.exitCode).toBe(0);
@@ -331,7 +335,8 @@ describe('doctor --fix', () => {
     expect(JSON.stringify(result)).not.toContain('/cache/');
   });
 
-  test('a private startup file keeps its mode on the backup', () => {
+  // 백업이 .zshrc의 POSIX 모드 비트를 보존해야 한다.
+  test.skipIf(process.platform === 'win32')('a private startup file keeps its mode on the backup', () => {
     const f = fixture();
     f.files.get('/home/test/.zshrc')!.mode = 0o600;
     expect(applyDoctorFixes(f.deps, true).items[0]?.result).toBe('fixed');
@@ -354,7 +359,8 @@ describe('doctor --fix', () => {
     expect(JSON.stringify(plan) + JSON.stringify(result)).not.toContain('OTHER-SECRET');
   });
 
-  test('default cache root (~/.cache) repairs only credential-named files and leaves other programs\' files alone', () => {
+  // 기본 캐시에서 자격 파일만 chmod 600으로 바꾸는지 검증한다.
+  test.skipIf(process.platform === 'win32')('default cache root (~/.cache) repairs only credential-named files and leaves other programs\' files alone', () => {
     const f = fixture();
     f.deps.cacheDir = undefined;
     f.deps.env = { SHELL: '/bin/zsh' };
@@ -382,7 +388,8 @@ describe('doctor --fix', () => {
     expect(JSON.stringify(result)).not.toContain('OTHER-SECRET');
   });
 
-  test('conflicting prefix skips PATH write, even when cache repair is independently possible', () => {
+  // zsh export 충돌과 별도의 chmod 수리를 함께 검증한다.
+  test.skipIf(process.platform === 'win32')('conflicting prefix skips PATH write, even when cache repair is independently possible', () => {
     const original = '# >>> elanous installer PATH >>>\nexport PATH=\'/old/bin\':"$PATH"\n# <<< elanous installer PATH <<<\n';
     const f = fixture(original);
     const result = applyDoctorFixes(f.deps, true);
@@ -392,7 +399,8 @@ describe('doctor --fix', () => {
     expect(f.files.has('/home/test/.zshrc.elanous-doctor.bak')).toBe(false);
   });
 
-  test('existing backup stays private until replacement; temporary contents start private', () => {
+  // 임시 파일과 .zshrc 백업의 POSIX 모드 전환을 검증한다.
+  test.skipIf(process.platform === 'win32')('existing backup stays private until replacement; temporary contents start private', () => {
     const f = fixture();
     const backup = '/home/test/.zshrc.elanous-doctor.bak';
     const temporary = `${backup}.temporary`;
@@ -409,7 +417,8 @@ describe('doctor --fix', () => {
     expect(f.files.get(backup)).toEqual({ text: 'existing startup\n', mode: 0o644 });
   });
 
-  test('special permission bits are repaired and rechecked without reading key contents', () => {
+  // POSIX 특수 권한 비트까지 제거해야 한다.
+  test.skipIf(process.platform === 'win32')('special permission bits are repaired and rechecked without reading key contents', () => {
     const f = fixture();
     f.files.get('/cache/one_key')!.mode = 0o4600;
     expect(planDoctorFixes(f.deps).items[1]).toMatchObject({ path: 'one_key', status: 'fixable' });
@@ -418,7 +427,8 @@ describe('doctor --fix', () => {
     expect(f.reads).not.toContain('/cache/one_key');
   });
 
-  test('conflicting marked prefix wins over a matching unmarked PATH line', () => {
+  // zsh export 구문에서 기존 설치 접두사의 우선순위를 검증한다.
+  test.skipIf(process.platform === 'win32')('conflicting marked prefix wins over a matching unmarked PATH line', () => {
     const original = `${block.split('\n')[1]}\n# >>> elanous installer PATH >>>\nexport PATH='/old/bin':"$PATH"\n# <<< elanous installer PATH <<<\n`;
     const f = fixture(original);
     expect(applyDoctorFixes(f.deps, true).items[0]).toMatchObject({ result: 'skipped', reason: 'PATH block already points to a different installation prefix' });
@@ -429,12 +439,13 @@ describe('doctor --fix', () => {
   test('no fixable entries yields success and no writes', () => {
     const f = fixture();
     f.deps.readiness = { installPrefix: '/install/elanous', pathEntries: ['/install/elanous/bin'] };
-    f.files.get('/cache/one_key')!.mode = 0o600;
+    f.files.set(join('/cache', 'one_key'), { text: 'SECRET-VALUE', mode: 0o600 });
     expect(applyDoctorFixes(f.deps, true)).toMatchObject({ items: [], exitCode: 0 });
     expect(f.writes).toEqual([]);
   });
 
-  test('failed backup prevents startup modification and returns failure', () => {
+  // 백업 실패 시 .zshrc는 보존하고 chmod 수리는 계속해야 한다.
+  test.skipIf(process.platform === 'win32')('failed backup prevents startup modification and returns failure', () => {
     const f = fixture();
     f.deps.writeFile = (path, text) => {
       if (path.endsWith('.elanous-doctor.bak.temporary')) throw new Error('secret-not-reported');
@@ -450,7 +461,8 @@ describe('doctor --fix', () => {
   });
 
   // 🆕 2026-09-24 — 로드맵 8번 F4: 리눅스 TMPDIR/bun 캐시 분리를 셸 시작 파일 블록으로 고친다(백업 이름은 PATH 와 따로).
-  test('bun-tmpdir: dry run plans the TMPDIR block; --yes appends it with its own backup; a second run skips', () => {
+  // Linux의 TMPDIR과 bun 캐시 파일시스템 차이를 zsh 시작 파일에서 수리한다.
+  test.skipIf(process.platform === 'win32')('bun-tmpdir: dry run plans the TMPDIR block; --yes appends it with its own backup; a second run skips', () => {
     const f = fixture();
     f.deps.readiness = { installPrefix: null, pathEntries: ['/usr/bin'], platform: 'linux', tmpdirSameFsAsBunCache: false };
     const plan = planDoctorFixes(f.deps);
@@ -482,7 +494,8 @@ describe('doctor --fix', () => {
     expect(f.files.get('/cache/one_key')?.mode).toBe(0o644);
   });
 
-  test('chmod failure is per-item and gives exit code 1', () => {
+  // POSIX chmod 실패가 항목별로 보고되는지 검증한다.
+  test.skipIf(process.platform === 'win32')('chmod failure is per-item and gives exit code 1', () => {
     const f = fixture();
     const chmod = f.deps.chmod!;
     f.deps.chmod = (path, mode) => { if (path === '/cache/one_key') throw new Error('SECRET-VALUE'); chmod(path, mode); };
@@ -493,7 +506,8 @@ describe('doctor --fix', () => {
     expect(JSON.stringify(result)).not.toContain('/cache/');
   });
 
-  test('missing startup is created with an empty backup under an injected home', () => {
+  // 새 .zshrc에 POSIX export 블록을 설치한다.
+  test.skipIf(process.platform === 'win32')('missing startup is created with an empty backup under an injected home', () => {
     const f = fixture();
     f.files.delete('/home/test/.zshrc');
     const result = applyDoctorFixes(f.deps, true);
@@ -502,7 +516,8 @@ describe('doctor --fix', () => {
     expect(f.files.get('/home/test/.zshrc')?.text).toBe(`\n${block}\n`);
   });
 
-  test('already-installed marker avoids duplicate block and backup', () => {
+  // 기존 .zshrc 블록을 보존하고 캐시 chmod만 실행한다.
+  test.skipIf(process.platform === 'win32')('already-installed marker avoids duplicate block and backup', () => {
     const f = fixture(`existing startup\n\n${block}\n`);
     const result = applyDoctorFixes(f.deps, true);
     expect(result.items[0]).toMatchObject({ id: 'install-path', result: 'skipped' });
@@ -510,7 +525,8 @@ describe('doctor --fix', () => {
     expect(f.files.has('/home/test/.zshrc.elanous-doctor.bak')).toBe(false);
   });
 
-  test('startup override and POSIX quote match installer; no changes when PATH already present', () => {
+  // POSIX 셸의 작은따옴표 이스케이프와 export 구문을 검증한다.
+  test.skipIf(process.platform === 'win32')('startup override and POSIX quote match installer; no changes when PATH already present', () => {
     const f = fixture();
     f.deps.env = { SHELL: '/bin/bash', ELANOUS_SHELL_STARTUP: '/override', ELANOUS_KEY_CACHE_DIR: '/empty' };
     f.deps.readiness = { installPrefix: "/prefix/it's", pathEntries: ['/usr/bin'] };
@@ -523,7 +539,8 @@ describe('doctor --fix', () => {
     expect(planDoctorFixes(f.deps).items).toEqual([]);
   });
 
-  test('registered doctor --fix --yes reports a failed item and exits 1', async () => {
+  // CLI에서 POSIX chmod 실패와 종료 코드를 검증한다.
+  test.skipIf(process.platform === 'win32')('registered doctor --fix --yes reports a failed item and exits 1', async () => {
     const f = fixture();
     f.deps.readiness = { installPrefix: '/install/elanous', pathEntries: ['/install/elanous/bin'] };
     const logs: string[] = [];
@@ -551,6 +568,7 @@ describe('doctor --fix', () => {
 
   test('registered doctor --restart needs --fix --yes, and then runs the injected restart after the other repairs', async () => {
     const f = fixture();
+    f.files.set(join('/cache', 'one_key'), f.files.get('/cache/one_key')!);
     f.deps.readiness = { installPrefix: '/install/elanous', pathEntries: ['/install/elanous/bin'], codeRevision: 'abc123', platform: 'darwin', health: { daemonSha: 'fff' } };
     const logs: string[] = [];
     const errors: string[] = [];
@@ -561,7 +579,7 @@ describe('doctor --fix', () => {
       registerDoctorCommand(program, {
         ...f.deps,
         repositoryRoot: '/repo',
-        readFile: (path) => path === '/repo/.env.example' ? 'ONE_KEY=\n' : f.deps.readFile!(path),
+        readFile: (path) => path === join('/repo', '.env.example') ? 'ONE_KEY=\n' : f.deps.readFile!(path),
         getUserConfig: () => ({ registry: { discovery: { firecrawl: {} } } }) as never,
         commandExists: () => false,
         discoverChromeBinary: () => null,
@@ -582,7 +600,8 @@ describe('doctor --fix', () => {
     expect(codes.at(-1)).toBe(1);
   });
 
-  test('registered doctor command preserves ordinary output; fix dry-run and yes JSON use the engine', async () => {
+  // Linux 설치 경로의 .zshrc 블록과 chmod 항목을 함께 검증한다.
+  test.skipIf(process.platform === 'win32')('registered doctor command preserves ordinary output; fix dry-run and yes JSON use the engine', async () => {
     const f = fixture();
     const logs: string[] = [];
     const codes: number[] = [];
@@ -680,7 +699,8 @@ describe('doctor --fix — service file (T2 · 2026-09-24)', () => {
   });
 });
 
-test('plist provider keys migrate only on cache match or absence; backup, mode, output and unrelated env remain safe', () => {
+// macOS launchd plist와 백업의 POSIX 모드 보존을 검증한다.
+test.skipIf(process.platform === 'win32')('plist provider keys migrate only on cache match or absence; backup, mode, output and unrelated env remain safe', () => {
   const f = fixture();
   const openai = 'unique-openai-plain-value';
   const xai = 'unique-xai-plain-value';
@@ -720,7 +740,7 @@ test('registered doctor emits neither provider value in JSON or human output', a
   const xai = 'private-xai-for-cli';
   const original = `<plist><dict><key>EnvironmentVariables</key><dict><key>OPENAI_API_KEY</key><string>${openai}</string><key>XAI_API_KEY</key><string>${xai}</string></dict></dict></plist>`;
   f.files.set(path, { text: original, mode: 0o644 });
-  f.files.set('/cache/xai_api_key', { text: 'different-cache-value\n', mode: 0o600 });
+  f.files.set(join('/cache', 'xai_api_key'), { text: 'different-cache-value\n', mode: 0o600 });
   f.deps.readiness = { serviceFile: { path, text: original } };
   f.deps.mkdir = (dir) => { expect(dir).toBe('/cache'); };
   const logs: string[] = [];
@@ -729,7 +749,7 @@ test('registered doctor emits neither provider value in JSON or human output', a
     registerDoctorCommand(program, {
       ...f.deps,
       repositoryRoot: '/repo',
-      readFile: (file) => file === '/repo/.env.example' ? 'OPENAI_API_KEY=\nXAI_API_KEY=\n' : f.deps.readFile!(file),
+      readFile: (file) => file === join('/repo', '.env.example') ? 'OPENAI_API_KEY=\nXAI_API_KEY=\n' : f.deps.readFile!(file),
       getUserConfig: () => ({ registry: { discovery: { firecrawl: {} } } }) as never,
       commandExists: () => false,
       discoverChromeBinary: () => null,
@@ -755,13 +775,14 @@ test('plist XML entities are decoded for the cache without exposing or rewriting
   f.deps.mkdir = (dir) => { expect(dir).toBe('/cache'); };
   const result = applyDoctorFixes(f.deps, true);
   expect(result.items.find((item) => item.id === 'service-secrets')?.result).toBe('fixed');
-  expect(f.files.get('/cache/openai_api_key')?.text).toBe('abc&def\n');
+  expect(f.files.get(join('/cache', 'openai_api_key'))?.text).toBe('abc&def\n');
   expect(f.files.get(path)?.text).toContain('<key>ELANOUS_PWA_STATIC_DIR</key><string>/public</string>');
   expect(JSON.stringify(result)).not.toContain('abc&def');
   expect(JSON.stringify(result)).not.toContain('abc&amp;def');
 });
 
-test('an existing empty cache receives a key in mode 600 before its service entry is removed', () => {
+// systemd 키 제거 전에 캐시의 POSIX 모드 0600을 검증한다.
+test.skipIf(process.platform === 'win32')('an existing empty cache receives a key in mode 600 before its service entry is removed', () => {
   const f = fixture();
   const path = '/unit/elanous-nexus.service';
   const original = '[Service]\nEnvironment="OPENAI_API_KEY=private-empty-cache-value"\n';
@@ -776,7 +797,8 @@ test('an existing empty cache receives a key in mode 600 before its service entr
   expect(JSON.stringify(result)).not.toContain('private-empty-cache-value');
 });
 
-test('a real empty cache is populated without changing the service until cache verification succeeds', () => {
+// 실제 파일시스템의 chmod와 lstat으로 0600을 확인한다.
+test.skipIf(process.platform === 'win32')('a real empty cache is populated without changing the service until cache verification succeeds', () => {
   const dir = mkdtempSync(join(tmpdir(), 'elanous-doctor-service-'));
   try {
     const path = join(dir, 'elanous-nexus.service');
@@ -800,7 +822,7 @@ test('a conflicting cache leaves the only service key and does not create a back
   const path = '/unit/elanous-nexus.service';
   const original = '[Service]\nEnvironment="XAI_API_KEY=private-xai-value"\n';
   f.files.set(path, { text: original, mode: 0o644 });
-  f.files.set('/cache/xai_api_key', { text: 'different-cache-value\n', mode: 0o600 });
+  f.files.set(join('/cache', 'xai_api_key'), { text: 'different-cache-value\n', mode: 0o600 });
   f.deps.readiness = { serviceFile: { path, text: original } };
   const result = applyDoctorFixes(f.deps, true);
   expect(result.items.find((item) => item.id === 'service-secrets')).toMatchObject({ result: 'skipped' });
@@ -846,9 +868,9 @@ test('systemd migrated Environment line is removed and existing backup is not ov
 describe('doctor --fix — node-pty rebuild (RFC #20265 P2)', () => {
   const base = (distro: 'debian' | 'amzn2') => ({
     readiness: { installPrefix: '/i/elanous', nodePty: 'missing' as const, buildToolchain: { make: true, cxx20: true }, distro },
-    realpath: (path: string) => path === '/i/elanous/current' ? '/i/elanous/versions/1.0.0-abc' : path,
+    realpath: (path: string) => path === join('/i/elanous', 'current') ? '/i/elanous/versions/1.0.0-abc' : path,
     readFile: (path: string) => {
-      if (path === '/i/elanous/versions/1.0.0-abc/node_modules/elanous/package.json') return JSON.stringify({ elanousOptionalIntegrations: { 'node-pty': '^1.1.0' } });
+      if (path === join('/i/elanous/versions/1.0.0-abc', 'node_modules', 'elanous', 'package.json')) return JSON.stringify({ elanousOptionalIntegrations: { 'node-pty': '^1.1.0' } });
       throw new Error('missing');
     },
   });
@@ -860,7 +882,8 @@ describe('doctor --fix — node-pty rebuild (RFC #20265 P2)', () => {
       .toContain('CC=gcc10-gcc CXX=gcc10-g++ PYTHON=python3.8 bun add');
   });
 
-  test('--yes runs bun add in that folder and verifies the module loads; a failed build is reported, not folded into success', () => {
+  // 실제 빌드 심은 node 심볼릭 링크와 실행 가능한 /bin/sh 스크립트를 만든다.
+  test.skipIf(process.platform === 'win32')('--yes runs bun add in that folder and verifies the module loads; a failed build is reported, not folded into success', () => {
     const calls: Array<{ command: string; args: readonly string[]; cwd: string; cc?: string }> = [];
     const ok = applyDoctorFixes({ ...base('amzn2'), runCommand: (command, args, opts) => { calls.push({ command, args, cwd: opts.cwd, cc: opts.env.CC }); return { status: 0, stderr: '' }; }, verifyNodePty: () => true }, true);
     expect(ok.items.find((item) => item.id === 'node-pty-rebuild')).toMatchObject({ result: 'fixed' });
@@ -1004,7 +1027,7 @@ describe('node-pty rebuild uses the native build shim', () => {
       verifyNodePty: () => true,
     }, true);
     expect(result.items.find((i) => i.id === 'node-pty-rebuild')).toMatchObject({ result: 'fixed' });
-    expect(removed).toEqual(['/opt/elanous/versions/1.0.0/node_modules/node-pty']);
+    expect(removed).toEqual([join('/opt/elanous/versions/1.0.0', 'node_modules', 'node-pty')]);
     expect(seenPath.startsWith('/tmp/shim-x')).toBe(true);
   });
 });
@@ -1034,4 +1057,77 @@ describe('applyGitInstall — pre-commands and waiting for the macOS installer',
     expect(result.ok).toBe(true);
     expect(gitCalls).toBe(3);
   });
+});
+
+test('Windows without winget gates MinGit extraction on consent and SHA-256', async () => {
+  const plan = gitInstallPlan({ platform: 'win32', has: () => false });
+  expect(plan.command).toEqual(['tar.exe', '-xf']);
+  const downloads: string[] = [];
+  const commands: string[] = [];
+  const deps = {
+    env: { LOCALAPPDATA: 'C:/Users/test/AppData/Local', SystemRoot: 'C:/Windows' },
+    fetchArchive: async (url: string) => { downloads.push(url); return new Response('corrupt'); },
+    run: (command: string) => { commands.push(command); return { status: 0 }; },
+  };
+  expect((await applyGitInstall(plan, deps)).ran).toBe(false);
+  expect(downloads).toEqual([]);
+  expect(await applyGitInstall(plan, { ...deps, yes: true })).toEqual({
+    ran: true, ok: false, detail: 'MinGit SHA-256 mismatch',
+  });
+  expect(downloads).toEqual(['https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip']);
+  expect(commands).toEqual([]);
+});
+
+test('win32 ACL: key cache never retries chmod on 0666 files', () => {
+  const f = fixture();
+  f.deps.readiness = { platform: 'win32' };
+  f.deps.env = { ELANOUS_LANG: 'ko', ELANOUS_KEY_CACHE_DIR: '/cache' };
+  f.files.get('/cache/one_key')!.mode = 0o666;
+  f.deps.chmod = path => { f.writes.push(path); };
+  for (const pass of ['initial', 'repeat']) {
+    const result = applyDoctorFixes(f.deps, true, new Set(['key-cache-permissions']));
+    expect(result.items.find(item => item.id === 'key-cache-permissions'), pass).toMatchObject({
+      status: 'warn', result: 'skipped', reason: 'Windows 에서 미검증 — 소유자 전용 ACL 검사는 아직 없음 · 폴더 속성 › 보안 탭에 본인 계정과 SYSTEM(그리고 Administrators)만 있는지 직접 확인하세요',
+    });
+    expect(result.exitCode).toBe(0);
+  }
+  expect(f.writes).toEqual([]);
+  expect(f.reads).toEqual([]);
+});
+
+test('win32 ACL: doctor reports both unverified checks as warnings without counting a repair', async () => {
+  const f = fixture();
+  const logs: string[] = [];
+  const codes: number[] = [];
+  const run = async (...args: string[]) => {
+    const program = new Command();
+    registerDoctorCommand(program, {
+      ...f.deps, platform: 'win32', readiness: { platform: 'win32' },
+      localLlmInventory: async () => ({ nodes: [], models: [], at: 0, cached: false, warnings: [] }),
+      env: { ELANOUS_LANG: 'en', ELANOUS_STATE_DIR: '/state', ELANOUS_KEY_CACHE_DIR: '/cache' },
+      // An existing user-owned venv needs manual attention, never an automatic Python install.
+      exists: path => path === '/state' || path === '/cache' || path === join('/home/test', '.local', 'share', 'elanous', 'python', 'venv'),
+      lstat: path => f.deps.lstat!(path === '/state' ? '/cache' : path),
+      repositoryRoot: '/repo', readFile: path => path === '/repo/.env.example' ? 'ONE_KEY=' : '', commandExists: () => false,
+      userConfig: { registry: { discovery: { firecrawl: {} } } } as never,
+      out: { log: line => logs.push(line) }, setExitCode: code => codes.push(code),
+    });
+    await program.parseAsync(['doctor', ...args], { from: 'user' });
+    return logs.at(-1)!;
+  };
+  const expected = [
+    { id: 'key-cache-permissions', status: 'warn' },
+    { id: 'private-files', status: 'warn' },
+  ];
+  expect(JSON.parse(await run('--json')).warnings).toMatchObject(expected);
+  const output = JSON.parse(await run('--fix', '--yes', '--json'));
+  expect(output.report.warnings).toMatchObject(expected);
+  expect(output.plan.manual).toContainEqual(expect.objectContaining({ id: 'python-env', status: 'manual' }));
+  expect(output.plan.items).toMatchObject(expected);
+  expect(output.results.items).toMatchObject(expected.map(item => ({ ...item, result: 'skipped' })));
+  expect(output.results.exitCode).toBe(0);
+  expect(codes).toEqual([0]);
+  const human = await run();
+  expect(human).not.toContain('Nothing to do.');
+  for (const { id } of expected) expect(human).toContain(`${id}: warn — Not verified on Windows`);
 });

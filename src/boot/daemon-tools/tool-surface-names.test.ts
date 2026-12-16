@@ -21,6 +21,7 @@ import * as ptyRegistry from '../../pty-shell/registry.js';
 import { ptyAvailable } from '../../pty-shell/registry.js';
 import { isDevHarnessModelSurfaceEnabled } from '../../skills/tools/dev-harness.js';
 import * as elsControlTool from '../../els/els-control-tool.js';
+import * as registry from '../../tool-runtime/registry.js';
 import { createChildPluginRoutes, routeOnlyHostToolSpecs } from '../../cli/child-plugin-runtime.js';
 import { DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST } from './plugin-routes.js';
 
@@ -56,8 +57,15 @@ const CHAT_CORE = [
   // #42881 quoted Higgsfield creative CLI tools ride shared-app-tools after app_deploy.
   ...CREATIVE_CLI,
 ];
-// The browser contract is probed at listing time and may be absent on headless hosts.
-const PROBED_BROWSER_RUNTIMES = new Set(['browser_bodies', 'browser_act', 'browser_move']);
+// Live MCP tools are appended after each static catalog, so they are not part of the chat prefix.
+function staticNames(kind: 'chat' | 'webterm'): string[] {
+  const runtimes = spyOn(registry, 'listToolRuntimes').mockReturnValue([]);
+  try {
+    return toolSurface(kind, financeOff).specs.map(spec => spec.name);
+  } finally {
+    runtimes.mockRestore();
+  }
+}
 const CHAT_PTY_EXTRA = ['ElanousHold', 'PtyControl'];
 // APP-BUILD-TOOLS-IN-DAEMON-TURN — the plugin route tools merged from the same bridge and helper the Next TUI
 // uses (one source, R-TST38), limited on member turns to DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST (OP security verdict
@@ -67,9 +75,9 @@ const CHAT_PLUGIN_ROUTES = routeOnlyHostToolSpecs(
   TUI_ROUTE_TOOLS.filter((tool) => DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST.has(tool.name)), new Set(CHAT_CORE),
 ).map((spec) => spec.name);
 const APP_BUILD_FAMILY = ['app_build_plan', 'app_build', 'app_deploy'];
-// Route tools with external side effects, host-filesystem writes (app_create, r2) or out-of-cell scope that a
+// Route tools with external side effects, out-of-cell scope that a
 // member turn must never receive.
-const MEMBER_DENIED_NAMES = ['app_create', 'scrap_add', 'brief_today', 'gcp_architect_expand'];
+const MEMBER_DENIED_NAMES = ['scrap_add', 'brief_today', 'gcp_architect_expand'];
 const MEMBER_DENIED_PREFIXES = ['bookforge_', 'Observe', 'Release', 'suggest_'];
 // webterm 이 chat 위에 항상 더하는 것(pty 무관) — 자율tool 3종(nest-cap off 전제) + 웹터미널/카메라.
 const WEBTERM_ALWAYS_EXTRA = [
@@ -134,9 +142,8 @@ describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피�
       for (const available of [false, true]) {
         const pty = spyOn(ptyRegistry, 'ptyAvailable').mockReturnValue(available);
         try {
-          const names = toolSurface('chat', financeOff).specs.map((s) => s.name)
-            .filter((name) => !PROBED_BROWSER_RUNTIMES.has(name));
-          expect(names).toEqual([...CHAT_CORE, ...(available ? CHAT_PTY_EXTRA : []), ...CHAT_PLUGIN_ROUTES]);
+          const names = staticNames('chat');
+          expect(names).toEqual([...CHAT_CORE, ...(available ? CHAT_PTY_EXTRA : []), 'app_create']);
         } finally {
           pty.mockRestore();
         }
@@ -150,10 +157,9 @@ describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피�
     const names = toolSurface('chat', financeOff).specs.map((s) => s.name);
     expect(new Set(names).size).toBe(names.length);
     expect(names.filter((name) => APP_BUILD_FAMILY.includes(name)).sort()).toEqual([...APP_BUILD_FAMILY].sort());
-    expect([...DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST].sort()).toEqual([...APP_BUILD_FAMILY].sort());
+    expect([...DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST].sort()).toEqual([...APP_BUILD_FAMILY, 'app_create'].sort());
     // Every route tool the surface adds is on the allowlist; app_deploy comes from shared-app-tools, not the route.
-    for (const name of CHAT_PLUGIN_ROUTES) expect(DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST.has(name)).toBe(true);
-    expect(CHAT_PLUGIN_ROUTES).not.toContain('app_deploy');
+    expect(CHAT_PLUGIN_ROUTES).toEqual(['app_create']);
     // Same spec fields the TUI REPL adds, so the shared route pin can find app_build by plugin id.
     const appBuild = toolSurface('chat', financeOff).specs.find((s) => s.name === 'app_build');
     expect(appBuild?.pluginId).toBe('elanous-app-build');
@@ -194,10 +200,8 @@ describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피�
   });
 
   test("'webterm' ⊇ 'chat' + 자율tool/웹터미널 (+ pty 가용 시 PtyShell·헤드리스)", () => {
-    const chat = toolSurface('chat', financeOff).specs.map((s) => s.name)
-      .filter((name) => !PROBED_BROWSER_RUNTIMES.has(name));
-    const wt = toolSurface('webterm', financeOff).specs.map((s) => s.name)
-      .filter((name) => !PROBED_BROWSER_RUNTIMES.has(name));
+    const chat = staticNames('chat');
+    const wt = staticNames('webterm');
     expect(wt.slice(0, chat.length)).toEqual(chat);
     for (const n of WEBTERM_ALWAYS_EXTRA) expect(wt).toContain(n);
     const extra = wt.filter((n) => !chat.includes(n));

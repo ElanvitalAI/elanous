@@ -33,7 +33,7 @@ test('generic registry at the approval node fails with the typed resume instruct
     nodeId: 'publish-approval', input: nodeInput, outputs: {}, graphInput: input, nodeInput,
     verifiedOwnerId: 'owner-a', signal: new AbortController().signal }, registryWithPublish());
   expect(result.ok).toBe(false);
-  expect(result.error).toStartWith('APP_BUILD_APPROVAL_UNTRUSTED_RESUME: 신뢰 경로로 재개 필요: eln graph run');
+  expect(result.error).toStartWith('APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: Trusted resume required: eln graph run');
   expect(result.error).toContain('--resume run-a --from publish-approval');
   expect(result.error).not.toBe('contract-exhausted');
   // An undeclared code from another provider is still masked.
@@ -90,7 +90,9 @@ test('real failed run: generic resume refused, trusted CLI predicate accepts sav
       deps: { root: stateRoot, capabilityProviders: registry } });
     expect(failed.status).toBe('failed');
     const approval = failed.nodes.find(node => node.nodeId === 'publish-approval')!;
-    expect(approval.error).toStartWith('APP_BUILD_APPROVAL_UNTRUSTED_RESUME:');
+    expect(approval.error).toStartWith('APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: Trusted resume required:');
+    expect(approval.error).not.toContain('contract-exhausted');
+    expect(readGraphRun('app-build', runId, stateRoot).nodes.find(node => node.nodeId === 'publish-approval')?.error).toBe(approval.error);
     expect(publishes).toBe(0);
 
     // The generic CLI resume refuses loudly and leaves the failed run untouched.
@@ -129,7 +131,7 @@ test('real failed run: generic resume refused, trusted CLI predicate accepts sav
     expect(resumed.status).toBe('done');
     expect(publishes).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 30_000); // The persisted graph and CLI round trip took 10.1s on a loaded repair host.
 
 test('generic resume is refused only when it restarts at the approval node', () => {
   const read = () => snapshot;
@@ -202,6 +204,8 @@ test('trusted resume restarts an approval visit that failed untrusted or with th
   const untrusted = failedState({ error: 'APP_BUILD_APPROVAL_UNTRUSTED_RESUME: 신뢰 경로로 재개 필요' });
   expect(savedAppBuildApprovalResumeInput(untrusted, graphFile, Date.now(), reader()))
     .toEqual({ input, executionId: 'v3' });
+  const previous = failedState({ error: 'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: 신뢰 경로 재개 필요: eln graph run' });
+  expect(savedAppBuildApprovalResumeInput(previous, graphFile, Date.now(), reader()).executionId).toBe('v3');
   for (const reason of ['verified owner approval required', 'owner approval unavailable or refused']) {
     const legacy = failedState({ error: 'contract-exhausted', output: legacyOutput(reason) });
     expect(savedAppBuildApprovalResumeInput(legacy, graphFile, Date.now(), reader()).executionId).toBe('v3');
@@ -210,6 +214,7 @@ test('trusted resume restarts an approval visit that failed untrusted or with th
 
 test('ordinary contract-exhausted failures, missing review approval and owner drift stay refused', () => {
   const check = (state: GraphRunState, read = reader()) => () => savedAppBuildApprovalResumeInput(state, graphFile, Date.now(), read);
+  expect(check(failedState({ error: 'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: unknown' }))).toThrow();
   // Plain contract-exhausted with no approval-provider evidence.
   expect(check(failedState({ error: 'contract-exhausted' }))).toThrow();
   expect(check(failedState({ error: 'contract-exhausted', output: legacyOutput('provider-error') }))).toThrow();

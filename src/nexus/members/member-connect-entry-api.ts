@@ -44,8 +44,11 @@ export interface MemberConnectEntryOptions {
   readonly bodyReadTimeoutMs?: number;
 }
 
-function response(body: unknown, status: number): Response {
-  return Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
+function response(body: unknown, status: number, responseAtNs?: bigint): Response {
+  return Response.json(body, { status, headers: {
+    'cache-control': 'private, no-store',
+    ...(responseAtNs === undefined ? {} : { 'x-member-connect-response-at-ns': responseAtNs.toString() }),
+  } });
 }
 
 function busy(retryMs: number): Response {
@@ -240,16 +243,18 @@ export function createMemberConnectEntry(options: MemberConnectEntryOptions): {
       }
       try {
         const decision = options.store.withActiveForAuth(memberId, () => {
-          // The deletion transaction cannot commit between this decision and response creation.
+          // Stamp the response before COMMIT. A concurrent DELETE stays blocked on this
+          // write lock, so its commit-complete marker cannot precede this timestamp.
+          const responseAtNs = process.hrtime.bigint();
           if (pending.get(id) !== item || item.expiresAt <= now() || item.previewMemberId !== memberId || !item.code)
-            return response({ error: 'not-found' }, 404);
-          const delivered = response({ code: item.code, state: item.state }, 200);
+            return response({ error: 'not-found' }, 404, responseAtNs);
+          const delivered = response({ code: item.code, state: item.state }, 200, responseAtNs);
           pending.delete(id);
           return delivered;
         });
         if (!decision.active) {
           pending.delete(id);
-          return response({ error: 'unauthorized' }, 401);
+          return response({ error: 'unauthorized' }, 401, process.hrtime.bigint());
         }
         return decision.value;
       } catch { return response({ error: 'member-state-unavailable' }, 503); }

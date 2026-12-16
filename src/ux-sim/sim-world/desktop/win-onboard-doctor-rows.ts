@@ -1,6 +1,6 @@
 // WIN-ONBOARD-DOCTOR-NATIVE-WSL — `eln doctor --onboarding` through the real CLI entry on synthetic machines (no real host):
 //   WIN-ONBOARD-DOCTOR-ROWS   clean Windows (WSL feature on · no distribution · nothing installed) → env rows + one row per tool,
-//                             every row a fix or a person step (no dead end) · the WSL row installs a distribution without «WSL missing»
+//                             every row a fix or a person step (no dead end) · only --wsl offers a distribution install
 //   WIN-ONBOARD-DOCTOR-ROWS-2 `--fix --yes` runs each fix line once (never a person step) · the WSL side reports agy off PATH as
 //                             installed with a PATH fix and keeps the personal-Google-account note
 import assert from 'node:assert/strict';
@@ -51,16 +51,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const r = JSON.parse((await runDoctor(['--onboarding', '--json'], cleanWindows())).join('\n')) as Report;
       assert.equal(r.side, 'native');
       const wsl = r.env.find((e) => e.id === 'wsl');
-      assert.ok(wsl && wsl.status === 'fixable' && /-d Ubuntu/.test(wsl.fix ?? ''), 'WSL on without a distribution → install a distribution, not «WSL missing»');
+      assert.deepEqual(wsl, { id: 'wsl', status: 'info', value: 'WSL is optional' });
+      const requested = JSON.parse((await runDoctor(['--onboarding', '--wsl', '--json'], cleanWindows())).join('\n')) as Report;
+      assert.deepEqual(requested.env.find(e => e.id === 'wsl'), {
+        id: 'wsl', status: 'fixable', value: 'WSL is on but has no Linux distribution', fix: 'wsl --install -d Ubuntu --no-launch',
+      });
       for (const id of ['codex-cli', 'codex-desktop', 'claude-desktop', 'claude-code', 'antigravity-cli', 'antigravity-app', 'elanous-desktop']) {
         const row = r.tools.find((t) => t.tool === id);
         assert.ok(row, `row ${id}`);
         assert.equal(row.installed, false);
         assert.ok(row.fix || row.human || row.status === 'missing', `${id} has a next step`);
       }
-      // PowerShell 7 (대표 12-10 22:3x): optional, never an administrator step, never a to-do — winget missing → the ZIP line
+      // PowerShell 7 (대표 12-10 22:3x): required user step — winget missing → the ZIP line
       const pwsh = r.tools.find((t) => t.tool === 'powershell-7') as { fix?: string; optional?: boolean } | undefined;
-      assert.ok(pwsh && pwsh.optional === true && /PowerShell\\7/.test(pwsh.fix ?? ''), 'PowerShell 7 row: optional, ZIP into the user folder when winget is missing');
+      assert.ok(pwsh && !pwsh.optional && /PowerShell\\7/.test(pwsh.fix ?? ''), 'PowerShell 7 row: required, ZIP into the user folder when winget is missing');
       const human = await runDoctor(['--classroom'], cleanWindows());
       assert.ok(human.at(-1)?.startsWith('To do:'), 'the --classroom alias prints the same report with a to-do line');
       ctx.recorder.event('onboarding.doctor.rows', { side: r.side, todo: r.todo, tools: r.tools.map((t) => `${t.tool}:${t.status}`) });
@@ -76,6 +80,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.ok(r.ran && r.ran.length > 0, 'fix lines ran');
       assert.equal(new Set(ranLines).size, ranLines.length, 'each fix line once');
       assert.ok(!ranLines.some((l) => /sign in|open the app/i.test(l)), 'person steps are never run');
+      assert.ok(!ranLines.some(line => /wsl/i.test(line)));
+      const explicit: string[] = [];
+      // WIN-WSL-UPGRADE-PATH (#46894): bare `doctor --wsl` is now the native→WSL switch · the WSL install line belongs to `--onboarding --wsl`
+      await runDoctor(['--onboarding', '--wsl', '--fix', '--yes', '--json'], cleanWindows(), line => {
+        explicit.push(line);
+        return { code: 0, output: '' };
+      });
+      assert.deepEqual(explicit.filter(line => /wsl/i.test(line)), ['wsl --install -d Ubuntu --no-launch']);
       const w = JSON.parse((await runDoctor(['--onboarding', '--json'], wslSide())).join('\n')) as Report;
       assert.equal(w.side, 'wsl');
       const agy = w.tools.find((t) => t.tool === 'antigravity-cli');

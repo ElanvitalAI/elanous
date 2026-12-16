@@ -17,6 +17,7 @@ import {
 } from '../claude-hands/index.js';
 import {
   decideReviewer,
+  adaptiveReviewPolicy,
   MIX_REVIEWERS,
   mixSlot,
   nextWeekday,
@@ -32,6 +33,7 @@ import {
   type Reviewer,
   type ReviewMixPolicy,
 } from '../review-mix/index.js';
+import type { PaceFact, ReviewerSupplyRow } from '../review-mix/supply.js';
 import { buildLoaded, type LlmAccountPack, type LoadedPack } from '../resource-facts/llm-accounts.js';
 import type { LlmAccountDecision } from '../resource-facts/llm-decide.js';
 
@@ -87,6 +89,8 @@ export interface ReviewRoutingAllocation {
   readonly grokUsable: boolean;
   readonly geminiBlocked: string | null;
   readonly forbid: readonly string[];
+  /** REVIEW-SUPPLY-ADAPTIVE: the split's decision basis (kit/review-mix adaptiveReviewPolicy) — absent = the fixed mix. */
+  readonly supply?: readonly ReviewerSupplyRow[];
 }
 
 export interface LlmAllocationSnapshot {
@@ -122,6 +126,8 @@ export interface ComputeLlmAllocationInput {
   readonly now: Date;
   readonly prev?: LlmAllocationSnapshot | null;
   readonly defaultClaudeHome?: string;
+  /** REVIEW-SUPPLY-ADAPTIVE: the usage pace rows (llm-mix livePacing) — absent/null = unmeasured (fail-closed for paced reviewers). */
+  readonly paceRows?: readonly PaceFact[] | null;
 }
 
 export interface HandAllocationChoice {
@@ -301,10 +307,12 @@ export function computeLlmAllocation(input: ComputeLlmAllocationInput): LlmAlloc
     maxAgeMin: claudeHands.fuel.sampleMaxAgeMin,
     now: nowMs,
   });
+  // REVIEW-SUPPLY-ADAPTIVE (#47055 r1 m2): the pool pick is the only door — no pick = no Claude reviewer (an unmeasured account, the
+  // OP seat's default included, is never revived by a «first review-eligible» fallback).
   const activeClaudeReview =
     claudePick.account && claudeRotation.some((a) => a.account === claudePick.account && a.reviewEligible)
       ? claudeRotation.find((a) => a.account === claudePick.account)!
-      : claudeRotation.find((a) => a.reviewEligible) ?? null;
+      : null;
 
   // 2. Evaluate Codex, OpenRouter, and Grok accounts from Guardian's llmAccountDecision
   const codexAccounts: CodexAccountAllocation[] = llmDecision.accounts
@@ -336,25 +344,30 @@ export function computeLlmAllocation(input: ComputeLlmAllocationInput): LlmAlloc
   // 3. Build Review Routing under Guardian authority (using review-mix policy, strictly forbidding GLM)
   const defaultClaudeHome = input.defaultClaudeHome ?? accountHome('default', claudeHands);
   const geminiBlocked = input.geminiBlocked ?? null;
+  const reviewSignals = {
+    codexLevel: lowestCodexLevel,
+    claude: {
+      account: activeClaudeReview?.account ?? null,
+      home: activeClaudeReview?.home ?? null,
+      looked: claudePick.looked,
+      unmeasured: claudePick.unmeasured,
+    },
+    grokUsable: input.grokUsable,
+    geminiBlocked,
+  };
+  // REVIEW-SUPPLY-ADAPTIVE: the same split function as the live decision (one rule · one source).
+  const adapted = adaptiveReviewPolicy({ policy: reviewMix, signals: reviewSignals, claudeAccounts: eligibleReviewStates,
+    stopAt: claudeHands.fuel.stopAt, paceRows: input.paceRows ?? null, now: nowMs });
   const samplePrDecision = decideReviewer({
     pr: 1,
-    policy: reviewMix,
+    policy: adapted.policy,
     defaultHome: defaultClaudeHome,
-    signals: {
-      codexLevel: lowestCodexLevel,
-      claude: {
-        account: activeClaudeReview?.account ?? null,
-        home: activeClaudeReview?.home ?? null,
-        looked: claudePick.looked,
-        unmeasured: claudePick.unmeasured,
-      },
-      grokUsable: input.grokUsable,
-      geminiBlocked,
-    },
+    signals: reviewSignals,
   });
 
   const reviewRouting: ReviewRoutingAllocation = {
-    mix: { ...reviewMix.mix },
+    mix: { ...adapted.policy.mix },
+    ...(adapted.supply ? { supply: adapted.supply.rows } : {}),
     sticky: reviewMix.sticky,
     blocked: { ...samplePrDecision.blocked },
     activeClaudeAccount: activeClaudeReview?.account ?? null,
@@ -554,7 +567,7 @@ export function decideReviewFromAllocation(snapshot: LlmAllocationSnapshot, pr: 
   const glmErr = assertNoForbiddenReviewers(rr.forbid, rr);
   if (glmErr) throw new Error(`llm-allocation review refused: ${glmErr}`);
 
-  const { reviewer: primary, slot, total } = mixSlot(pr, rr.mix);
+  const { reviewer: primary, slot, total } = mixSlot(pr, rr.mix, !!rr.supply);
   const blocked: Partial<Record<Reviewer, string>> = { ...rr.blocked };
   const weighted: MixReviewer[] = [primary, ...MIX_REVIEWERS.filter((r) => r !== primary && weightOf(rr.mix, r) > 0)];
   const order: Reviewer[] = weighted.filter((r) => !blocked[r]);

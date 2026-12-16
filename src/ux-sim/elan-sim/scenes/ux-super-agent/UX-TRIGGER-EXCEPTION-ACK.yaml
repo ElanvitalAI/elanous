@@ -1,0 +1,21 @@
+# TC-SUPER-ELAN-YAML 공용 정책 엣지(#47051 r1 should ②) — coordinator-organs.yaml mail_route.ack_only_body 의 «[graph-trigger exception]»
+# 접두는 TC·UX·MK 세 기관이 같이 쓴다. full_claim_senders 의 GRAPH-TRIGGER(전문 claim)와의 경계:
+#   ① 접두가 줄 맨 앞인 예외 우편 → 받음 확인만(행 0 · 칸 0 · 답 0)
+#   ② 같은 GRAPH-TRIGGER 가 보낸 다른 요청(접두 없음) → 그대로 칸 1(전문 claim · 주인 DSP) · 답 1
+#   ③ 접두가 줄 맨 앞이 아니면(인용) ack 아님 → 칸 1
+schema: elan-sim-scene@1
+id: UX-TRIGGER-EXCEPTION-ACK
+title: UX 앞 트리거 예외 우편 → 받음 확인만 · 같은 발신자의 다른 요청·인용은 칸
+agent: ux-super-agent
+assumptions: { seed: 21, clock: "2026-12-17T04:30:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 2101, from: GRAPH-TRIGGER, kind: request, body: "[graph-trigger exception] ux-super-agent window 2026-12-16T19:20:00.000Z (live) failed 2/2 attempts: goal not met by deadline. Owner supervisor: loop:ux-super-agent" }
+      - { id: 2102, from: GRAPH-TRIGGER, kind: request, body: "[graph-trigger stalled] ux-super-agent lastStatus retry-wait 3h — 감독자 재등록 필요" }
+      - { id: 2103, from: OP, kind: request, body: "아래 우편 원인 확인: [graph-trigger exception] ux-super-agent window 2026-12-16T19:20:00.000Z" }
+expect:
+  - { tick: 1, kind: acted, row: seen, to: GRAPH-TRIGGER, count: 2 }   # ① 예외 = 받음 확인만 · ② 칸을 낸 뒤의 받음 확인
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 2 }
+  - { tick: 1, kind: mail, to: GRAPH-TRIGGER, count: 1 }
+  - { tick: 1, kind: mail, to: OP, count: 1 }

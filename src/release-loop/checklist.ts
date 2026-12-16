@@ -606,9 +606,9 @@ function mutate(v: string, apply: (data: Checklist, otherItems: (id: string) => 
   return decodeWriterHistory(decodeMustHistory(decodeClaimHistory(store.mutate(v, store.releasedVersion(), devVersion(), apply))));
 }
 
-function change(data: Checklist, id: string, field: string, from: unknown, to: unknown, by: string, at: string): void {
-  data.history.push({ at, by, id, field, from: from ?? null, to: to ?? null, released: data.released, dev: data.dev });
-  debug.log('release-loop.checklist', 'change', { version: data.version, id, field, from: from ?? null, to: to ?? null, by });
+function change(data: Checklist, id: string, field: string, from: unknown, to: unknown, by: string, at: string, reason?: string): void {
+  data.history.push({ at, by, id, field, from: from ?? null, to: to ?? null, released: data.released, dev: data.dev, ...(reason ? { reason } : {}) });
+  debug.log('release-loop.checklist', 'change', { version: data.version, id, field, from: from ?? null, to: to ?? null, by, ...(reason ? { reason } : {}) });
 }
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -1159,7 +1159,7 @@ function parseBulkMarkdown(lines: string[]): ChecklistAddInput[] {
   });
 }
 
-export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; contract?: GoalContract; origin?: CellOrigin; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null }, by: string): Checklist {
+export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; contract?: GoalContract; origin?: CellOrigin; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null; reason?: string }, by: string): Checklist {
   const out = setItemGuarded(v, id, patch, by);
   recordCellFacts(v, [id], patch, by);
   return out;
@@ -1275,6 +1275,8 @@ function recordCellFacts(v: string, ids: readonly string[], patch: { status?: Ch
 }
 
 function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof'>>, signature = false): Checklist {
+  // CHECKLIST-PROOF-AMEND: a proof or contract amendment names who and why on its history rows.
+  const amendReason = originalPatch.reason?.trim() || undefined;
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
   ids.forEach(assertNoOuterWhitespaceCellId);
   const replays = new Map<string, { snapshot: ChecklistItem; evidence: string; receipt: string }>();
@@ -1303,7 +1305,10 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract)) ||
         (Object.hasOwn(expected, 'doneProof') && !isDeepStrictEqual(item.doneProof, expected.doneProof))))
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');
-      if (((patch.status === 'green' || patch.status === 'done') || (patch.status === undefined && patch.contract && (item.status === 'green' || item.status === 'done'))) && (item.contract || patch.contract) && !id.startsWith('LAND-REPAIR-') &&
+      // CHECKLIST-PROOF-AMEND: replacing the proof command of a signed cell is not a green write — the cell reopens to yellow
+      // below. A contract write on a signed cell still needs the judge (a contract change can itself be a green claim).
+      const amendsSignedProof = patch.status === undefined && patch.doneProof !== undefined && (item.status === 'green' || item.status === 'done');
+      if (((patch.status === 'green' || patch.status === 'done') || (patch.status === undefined && patch.contract && (item.status === 'green' || item.status === 'done') && !amendsSignedProof)) && (item.contract || patch.contract) && !id.startsWith('LAND-REPAIR-') &&
           !(signature && patch.status === 'green' && patch.contract === undefined && by === 'JUDGE-BUTLER' && expected && Object.hasOwn(expected, 'contract') && Object.hasOwn(expected, 'doneProof') && Object.hasOwn(expected, 'doneCriterion')))
         throw new CliUserError('Contract cell green = judge-butler signature; use the judge door');
       if (patch.status !== undefined && !['green', 'yellow', 'red', 'done'].includes(patch.status)) throw new CliUserError(`잘못된 상태: ${patch.status}`);
@@ -1408,6 +1413,10 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         cellDoor({ id, title: item.title, body: patch.body ?? item.body, existingCard: patch.dispatchKind === undefined || patch.dispatchKind === item.dispatchKind, contract: patch.contract ?? item.contract, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}), ...(checksDoneProof && patch.origin ? { origin: patch.origin } : {}) }, 'set');
       }
       const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'contract', 'dataPointer', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'nature', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
+      // CHECKLIST-PROOF-AMEND E1: amending the proof or the contract of a signed (green) cell reopens it — the old signature
+      // judged the old proof, so the cell is yellow until the judge signs again. An explicit status in the same patch wins.
+      const amendsProof = fields.includes('doneProof') || fields.includes('contract');
+      if (amendsProof && (item.status === 'green' || item.status === 'done') && patch.status === undefined && !fields.includes('status')) fields.push('status');
       if (fields.length === 0) continue;
       if (fields.includes('owner') && patch.owner) {
         guardHandPush(data, { id, status: patch.status ?? item.status, dispatchKind: patch.dispatchKind ?? item.dispatchKind },
@@ -1417,12 +1426,13 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       const at = new Date().toISOString();
       for (const field of fields) {
         const from = item[field];
-        const to = field === 'dataPointer' && patch.dataPointer !== null && patch.dataPointer !== undefined ? normalizeCellDataPointer(patch.dataPointer) : patch[field]!;
+        const reopened = field === 'status' && patch.status === undefined;
+        const to = reopened ? 'yellow' : field === 'dataPointer' && patch.dataPointer !== null && patch.dataPointer !== undefined ? normalizeCellDataPointer(patch.dataPointer) : patch[field]!;
         if ((field === 'accelerator' || field === 'reserve' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'dataPointer' || field === 'source' || field === 'nature') && to === null) delete (item as unknown as Record<string, unknown>)[field];
         else (item as unknown as Record<string, unknown>)[field] = to;
         item.updatedAt = at;
         item.updatedBy = by;
-        change(data, id, field, from, to, by, at);
+        change(data, id, field, from, to, by, at, amendsProof ? (amendReason ?? `amended by ${by}`) : undefined);
       }
     }
     return changed;

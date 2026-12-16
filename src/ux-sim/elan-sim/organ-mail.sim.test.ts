@@ -8,12 +8,12 @@ import { parseElanSimScene } from './scene.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 
-test('registered organ scenes: one per coordinator super Elan', () => {
+test('registered organ scenes: the mail scene per coordinator super Elan ⊕ the TC super Elan suite (TC-SUPER-ELAN §5)', () => {
   expect(['tc-super-agent', 'ux-super-agent', 'mk-super-agent'].map(a => registeredScenes(a).map(f => f.split('/').pop()))).toEqual([
-    ['TC-MAIL-TO-GOAL.yaml'], ['UX-MAIL-RECEIPT-NO-LOOP.yaml'], ['MK-MAIL-TO-GOAL.yaml']]);
+    ['TC-MAIL-TO-GOAL.yaml', 'TC-S01-MAIL-DRAIN.yaml', 'TC-S02-MACHINE-MAIL-NO-CELL.yaml', 'TC-S03-RX-NOT-SELF.yaml', 'TC-S04-REJECT-SIG-TO-REPAIR.yaml', 'TC-S05-REVIEW-PATTERN-CELL.yaml', 'TC-S06-STAGE-JAM-JUDGE.yaml', 'TC-S07-RUNAWAY-CAP.yaml', 'TC-S08-BRAIN-DOWN.yaml', 'TC-S09-COUNCIL-CARD.yaml', 'TC-S10-DECISION-TO-COS.yaml', 'TC-S11-TICK-STOP-DEPUTY.yaml', 'TC-S12-CONFORMITY-V2-REMOVED.yaml', 'TC-S13-PHASE-RETARGET.yaml'], ['UX-MAIL-RECEIPT-NO-LOOP.yaml', 'UX-TRIGGER-EXCEPTION-ACK.yaml'], ['MK-MAIL-TO-GOAL.yaml', 'MK-TRIGGER-EXCEPTION-ACK.yaml']]);
 });
 
-for (const [agent, file] of [['tc-super-agent', 'TC-MAIL-TO-GOAL'], ['ux-super-agent', 'UX-MAIL-RECEIPT-NO-LOOP'], ['mk-super-agent', 'MK-MAIL-TO-GOAL']] as const) {
+for (const [agent, file] of [['tc-super-agent', 'TC-MAIL-TO-GOAL'], ['tc-super-agent', 'TC-S02-MACHINE-MAIL-NO-CELL'], ['tc-super-agent', 'TC-S03-RX-NOT-SELF'], ['tc-super-agent', 'TC-S07-RUNAWAY-CAP'], ['tc-super-agent', 'TC-S08-BRAIN-DOWN'], ['tc-super-agent', 'TC-S10-DECISION-TO-COS'], ['ux-super-agent', 'UX-TRIGGER-EXCEPTION-ACK'], ['mk-super-agent', 'MK-TRIGGER-EXCEPTION-ACK'], ['ux-super-agent', 'UX-MAIL-RECEIPT-NO-LOOP'], ['mk-super-agent', 'MK-MAIL-TO-GOAL']] as const) {
   test(`${file}: passes on the elan-organ.observe binder`, async () => {
     const r = await runElanSimFile(join(REPO, `src/ux-sim/elan-sim/scenes/${agent}/${file}.yaml`), agent);
     const x = r.receipt!;

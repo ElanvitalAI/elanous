@@ -295,3 +295,54 @@ describe('MERGE-CONFLICT-AUTO — synthetic repo: main changed the same line fir
     expect(prompts[0]).not.toContain('충돌 블록 1/1');
   });
 });
+
+// SMART-MERGE-HUNK-FIRST (12-17): smart-merge.jsonl 12-10~12-17 — whole-file rewrites of 10–60k-char TS files under the input
+// cap came back «one-side» · «invalid» · «dropped N main line(s)» on every brain (LLM step ok 0 of 30+). A file at or over
+// `hunkFirstMinChars` is resolved block by block: main's lines outside the blocks cannot be dropped, one side cannot be copied.
+describe('SMART-MERGE-HUNK-FIRST — a mid-size file under the cap goes block by block', () => {
+  const big = [filler('mainOnly', 120), '<<<<<<< HEAD', 'export const shared = "pr";', '=======', 'export const shared = "main";', '>>>>>>> origin/main', filler('tail', 40), ''].join('\n');
+
+  test('hunkFirstMinChars: the LLM sees only the block, every byte outside it survives', async () => {
+    expect(big.length).toBeLessThan(DEFAULT_MERGE_CONFLICT_INPUT_MAX_CHARS);
+    const prompts: string[] = [];
+    const stream = (async (msgs: Array<{ content: string }>) => { prompts.push(msgs[0]!.content); return 'export const shared = "pr+main";'; }) as unknown as Stream;
+    const out = await defaultLlmResolve('src/big.ts', big, 'origin/main', { stream, mode: 'off', siblingIntent: 'off', mergeConflictAuto: true, hunkFirstMinChars: 4000 });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('충돌 블록 1/1');
+    expect(prompts[0]!.length).toBeLessThan(big.length);
+    expect(out).toBe(big.replace(/<<<<<<< HEAD\n[\s\S]*?>>>>>>> origin\/main/, 'export const shared = "pr+main";'));
+    // all 120 main-only lines are still there (the whole-file path is where they went missing)
+    for (let i = 0; i < 120; i++) expect(out).toContain(`export const mainOnly${i} = ${i};`);
+  });
+
+  test('without the option the old order holds (whole-file prompt under the cap)', async () => {
+    const prompts: string[] = [];
+    const stream = (async (msgs: Array<{ content: string }>) => { prompts.push(msgs[0]!.content); return big.replace(/<<<<<<< HEAD\n[\s\S]*?>>>>>>> origin\/main\n/, ''); }) as unknown as Stream;
+    await defaultLlmResolve('src/big.ts', big, 'origin/main', { stream, mode: 'off', siblingIntent: 'off', mergeConflictAuto: true });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!).toContain('mainOnly119');
+  });
+
+  test('a small file below the threshold keeps the whole-file prompt', async () => {
+    const small = ['a', '<<<<<<< HEAD', 'o', '=======', 't', '>>>>>>> origin/main', 'b', ''].join('\n');
+    const prompts: string[] = [];
+    const stream = (async (msgs: Array<{ content: string }>) => { prompts.push(msgs[0]!.content); return 'a\nm\nb\n'; }) as unknown as Stream;
+    expect(await defaultLlmResolve('s.ts', small, 'origin/main', { stream, mode: 'off', siblingIntent: 'off', mergeConflictAuto: true, hunkFirstMinChars: 4000 })).toBe('a\nm\nb\n');
+    expect(prompts[0]).not.toContain('충돌 블록 1/1');
+  });
+});
+
+test('SMART-MERGE-HUNK-FIRST r1 m1: a block answer that keeps markers falls back to the whole-file prompt', async () => {
+  const big = [filler('mainOnly', 120), '<<<<<<< HEAD', 'export const shared = "pr";', '=======', 'export const shared = "main";', '>>>>>>> origin/main', ''].join('\n');
+  const whole = big.replace(/<<<<<<< HEAD\n[\s\S]*?>>>>>>> origin\/main/, 'export const shared = "pr+main";');
+  const prompts: string[] = [];
+  const stream = (async (msgs: Array<{ content: string }>) => {
+    prompts.push(msgs[0]!.content);
+    return prompts.length === 1 ? '<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> origin/main' : whole;
+  }) as unknown as Stream;
+  const out = await defaultLlmResolve('src/big.ts', big, 'origin/main', { stream, mode: 'off', siblingIntent: 'off', mergeConflictAuto: true, hunkFirstMinChars: 4000 });
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).toContain('충돌 블록 1/1');
+  expect(prompts[1]).toContain('mainOnly119');
+  expect(out).toBe(whole);
+});

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ATELIER-D1-CONNECT-UNDO-FAIL
+    module: src/ux-sim/sim-world/desktop/atelier-d1-connect-undo-fail.ts

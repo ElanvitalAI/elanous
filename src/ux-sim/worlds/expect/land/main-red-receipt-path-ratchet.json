@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-RED-RECEIPT-PATH-RATCHET": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Spot reads GREEN minutes and lists GREEN before RED. The conductor reads the same local RED archive."
+    }
+  }
+}

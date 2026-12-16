@@ -4,7 +4,8 @@
 // Reading it is one readdir — cheap enough for a 1/min watch and for an fs.watch trigger on the same directory.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { customerNameRefusal } from '../kit/receipt/customer-name.js';
 import { projectHostReadiness } from '../resource-ledger/host-readiness.js';
 import { readResourceLedgerShared, resourceLedgerPath, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
 import type { WorldLedgerEvent } from '../resource-ledger/world-ledger-events.js';
@@ -29,7 +30,7 @@ const LANE = /^(\d+)-([0-9a-f]{12})-([\w.-]+)$/;
 const LANE_TOKEN = /(?:^|\/)(\d+)-([0-9a-f]{12})-([\w.-]+)(?:$|\/|\s)/;
 const UNREACHABLE_HEALTH_STATES = new Set(['unhealthy', 'dead', 'down', 'unreachable', 'off', 'stopped', 'terminated']);
 
-export type PregateReceiptRejectReason = 'stale-receipt' | 'host-unreachable';
+export type PregateReceiptRejectReason = 'stale-receipt' | 'host-unreachable' | 'customer-name';
 
 export interface PregateReceiptCandidate {
   lane: string;
@@ -73,6 +74,7 @@ export function listPregateReceiptCandidates(dir: string, pr: number, head?: str
     const lanePath = join(dir, lane);
     const receiptPath = join(lanePath, 'receipt.json');
     let host = m[3]!;
+    let receiptHead = m[2]!;
     let recordedAtMs: number | null = null;
     if (existsSync(receiptPath)) {
       let parsed: Record<string, unknown>;
@@ -83,9 +85,11 @@ export function listPregateReceiptCandidates(dir: string, pr: number, head?: str
       } catch {
         continue;
       }
+      if (typeof parsed.head === 'string') receiptHead = parsed.head;
       if (parsed.pr !== undefined && Number(parsed.pr) !== pr) continue;
       if (want !== undefined && typeof parsed.head === 'string' && !parsed.head.toLowerCase().startsWith(want)) continue;
-      if (typeof parsed.status === 'string' && /red|fail|error/i.test(parsed.status)) continue;
+      // The final letters of REVIEW_REQUIRED are not a RED verdict.
+      if (typeof parsed.status === 'string' && parsed.status !== 'GATES_PASS_REVIEW_REQUIRED' && /red|fail|error/i.test(parsed.status)) continue;
       const actualHost = typeof parsed.actualHost === 'string' ? parsed.actualHost.trim() : '';
       const declaredHost = typeof parsed.host === 'string' ? parsed.host.trim() : '';
       if (actualHost) host = actualHost;
@@ -102,6 +106,7 @@ export function listPregateReceiptCandidates(dir: string, pr: number, head?: str
     } else {
       recordedAtMs = statSync(lanePath).mtimeMs;
     }
+    if (customerNameRefusal(join(dirname(dir), 'PREGATE-RED'), pr, receiptHead)) continue;
     candidates.push({ lane, path: lanePath, host, recordedAtMs });
   }
   return candidates.sort((a, b) => b.recordedAtMs - a.recordedAtMs || b.lane.localeCompare(a.lane));
@@ -167,6 +172,11 @@ export async function evaluatePregateReceipts(input: {
   sinceIso?: string;
   isHostReachable?: (host: string) => boolean | Promise<boolean>;
 }): Promise<PregateReceiptEvalResult> {
+  const refusal = input.head && customerNameRefusal(join(dirname(input.dir), 'PREGATE-RED'), input.pr, input.head.toLowerCase());
+  if (refusal) return {
+    met: false, reason: 'customer-name', evidence: `customer-name: pregate RED ${refusal.dir}`,
+    candidate: { lane: basename(refusal.dir), path: refusal.dir, host: refusal.host, recordedAtMs: refusal.at },
+  };
   const candidates = listPregateReceiptCandidates(input.dir, input.pr, input.head);
   if (candidates.length === 0) return { met: false, evidence: '' };
   const sinceMs = input.sinceIso !== undefined ? Date.parse(input.sinceIso) : Number.NEGATIVE_INFINITY;
@@ -213,10 +223,6 @@ export async function evaluatePregateReceipts(input: {
 /** The lane directory name proving a GREEN pregate for `pr` (at `head` when given — any 7..12-char prefix), or null. */
 export function findPregateReceipt(dir: string, pr: number, head?: string): string | null {
   if (!existsSync(dir)) return null;
-  const want = head?.toLowerCase().slice(0, 12);
-  const hits = readdirSync(dir).filter((name) => {
-    const m = LANE.exec(name);
-    return m !== null && Number(m[1]) === pr && (want === undefined || m[2]!.startsWith(want));
-  }).sort();
+  const hits = listPregateReceiptCandidates(dir, pr, head).map(c => c.lane).sort();
   return hits.length > 0 ? hits[hits.length - 1]! : null;
 }

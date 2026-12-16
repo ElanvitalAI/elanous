@@ -7,6 +7,7 @@
 #
 # Item kinds (one per item):
 #   action: <id>          a feature's action · label / accelerator here win over the action's own (browser keys: browser-keymap.ts)
+#   items: [...]         one submenu level, hidden when all children are filtered out
 #   slot: <id>            items a feature computes at build time (routes from desktop-menu-tree.yaml `menu:` · installed apps …)
 #   separator: true
 #   role: <electron role> a native item (quit) · label optional
@@ -45,7 +46,11 @@ menus:
       # DESKTOP-MEMBER-RESTORE — «Settings › Account» of the design: the only place a «Not now» person signs in later.
       - { action: first-run.sign-in, label: "Sign in to Elanous…" }
       # ONBOARD-WSL-PRECHECK-ADD-LATER — Settings › Environment › WSL: the precondition checklist · Add WSL · Windows Update guide.
-      - { action: first-run.wsl, label: "Linux side (WSL)…", platforms: [win32] }
+      - label: Development environment
+        label_ko: 개발 환경
+        items:
+          - { action: doctor.add.rust, label: "Add Rust development environment…", label_ko: "Rust 개발 환경 추가…", platforms: [win32] }
+          - { action: first-run.wsl, label: "Linux side (WSL)…", platforms: [win32] }
   - { id: edit, role: editMenu }
   - id: browser
     label: Browser

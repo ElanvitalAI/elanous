@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SELF-UPDATE-PREV-CLEANUP": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-SELF-UPDATE-PREV-CLEANUP",
+      "reason": "Relink clears stale links, preserves live links, directories, versions and install.json, and completes the swap after one EBUSY debug event."
+    }
+  }
+}

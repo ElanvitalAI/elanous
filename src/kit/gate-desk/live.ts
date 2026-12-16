@@ -171,7 +171,7 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
 }
 
 /** LAND-REHOME-NO-REGATE-GREEN: the seat-state same-head GREEN read (kit/receipt) for the desk's answer check · unreadable → none. */
-function liveSameHeadGreen(): (pr: number, head: string) => SameHeadReceipt | null {
+export function liveSameHeadGreen(): (pr: number, head: string) => SameHeadReceipt | null {
   let seatState: string | null = null;
   try { seatState = (require('../../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../../loop-agent/bodies/run-lifecycle-shared.js')).seatStateRoot(); } catch { seatState = null; }
   return (pr, head) => {
@@ -208,7 +208,7 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now(), boundary?: {
       } catch { return new Set<string>(); }
     },
     launch: boundary?.launch ?? ((job) => liveLaunch(job)),
-    answered: (job) => answeredBySameHead(job, liveSameHeadGreen()),
+    answered: (job) => answeredBySameHead(job, liveSameHeadGreen(), kinds.kinds.get(job.kind)?.reaskTokens ?? []),
   });
   recordTestStageSignal(store, report, stateRoot, nowMs, capacity.laneCap('pregate'));
   mkdirSync(deskRoot(stateRoot), { recursive: true });
@@ -559,11 +559,45 @@ interface RemotePregatePayload {
   readonly deltaParent?: string;
   readonly grade?: string;
   readonly focused?: readonly string[];
-  readonly steps?: ReadonlyArray<{ readonly name: string; readonly exit: number }>;
+  readonly steps?: ReadonlyArray<{ readonly name: string; readonly exit: number; readonly signal?: string; readonly sec?: number }>;
   readonly focusedRaw?: string;
   readonly failureTail?: string;
   readonly changedTscRaw?: string;
   readonly failure?: string | null;
+}
+
+/**
+ * PREGATE-INFRA-ERROR-NOT-RED (OP 12-16 11:0x KST · #46892 · #46929 · #46933 · #46913): a pregate whose only failing step measured nothing
+ * about the head is an infra outcome, not a RED verdict. 12-15 13:42 → 12-16 11:00 an orphan minim5 slot ledger lock (holder pid gone)
+ * made every changed-tsc there wait 601 s → «no-free-slot: ledger lock busy» → RED sealed under the job's dedupe key, and #46913's
+ * ratchet step was SIGKILLed at its 300 s cap (30 lines of output) → RED on a head that later landed. Sealed REDs blocked the same-key
+ * re-ask and the land graph read them as code failures. Unmeasured = (a) changed-tsc failed with a «TSC_SLOT refused … no-free-slot»
+ * line or a kill signal and printed no `error TS…` line, or (b) the ratchet runner was killed (signal · its time cap).
+ * Any other failing step (a real focused failure, a TS error, a ratchet assertion) keeps the RED. Pure.
+ */
+export function pregateUnmeasuredWhy(
+  steps: ReadonlyArray<{ readonly name: string; readonly exit: number; readonly signal?: string; readonly sec?: number }>,
+  failure: string | null,
+  changedTscRaw: string | undefined,
+  ratchetTimeoutSec: number | null,
+): string | null {
+  if (!failure) return null;
+  const failing = steps.filter((s) => s.exit !== 0);
+  if (failing.length !== 1 || failing[0]!.name !== failure) return null;
+  const step = failing[0]!;
+  if (failure === 'changed-tsc') {
+    const raw = changedTscRaw ?? '';
+    if (/\berror TS\d+/u.test(raw)) return null;
+    if (step.signal) return `changed-tsc killed (${step.signal}) before any TS diagnostic`;
+    const refused = /TSC_SLOT refused [^\n]*reason=no-free-slot[^\n]*/u.exec(raw);
+    return refused ? `changed-tsc unmeasured: ${refused[0].slice(0, 160)}` : null;
+  }
+  if (failure === 'ratchet') {
+    // Only the kill signal proves the cut (spawnSync timeout ⊕ killSignal sets it) — the rounded `sec` near the cap does not (r1 #46939:
+    // an assertion failure at 299.5 s rounds to 300).
+    if (step.signal) return `ratchet runner killed (${step.signal}) after ${step.sec ?? '?'}s${ratchetTimeoutSec !== null ? ` (cap ${ratchetTimeoutSec}s)` : ''} — output cut`;
+  }
+  return null;
 }
 
 const prDigitsRe = /^\d+$/u;
@@ -635,7 +669,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     "for (const f of codeFiles) {",
     "  if (/\\.test\\.[cm]?[jt]sx?$/u.test(f) && existsSync(f)) { focusedSet.add(f); continue; }",
     "  const stem = f.replace(/\\.[cm]?[jt]sx?$/u, '');",
-    "  for (const cand of [`${stem}.test.ts`, `${stem}.test.tsx`, join(dirname(f), `${basename(dirname(f))}.test.ts`)]) {",
+    "  for (const cand of [`${stem}.test.ts`, `${stem}.test.tsx`, `${stem}.sim.test.ts`, `${stem}.sim.test.tsx`, join(dirname(f), `${basename(dirname(f))}.test.ts`)]) {",
     "    if (existsSync(cand)) focusedSet.add(cand);",
     "  }",
     "}",
@@ -672,7 +706,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], tscBase ? { TSC_BASE_REF: tscBase } : undefined);",
     "  changedTscRaw = (tRun.stdout || '') + (tRun.stderr || '');",
     "  if (tscTree === 'main-merge') run('git', ['checkout', '-q', '--detach', head]);",
-    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1, tree: tscTree });",
+    "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1, tree: tscTree, ...(tRun.signal ? { signal: tRun.signal } : {}) });",
     "  outputs['changed-tsc'] = outputTail(tRun);",
     "  if ((tRun.status ?? 1) !== 0 && !failure) failure = 'changed-tsc';",
     "}",
@@ -699,7 +733,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
       "  const t0 = Date.now();",
       `  const rRun = spawnSync('bun', ${JSON.stringify(['run', 'test:deterministic', ...(typeof ratchet.perTestTimeoutSec === 'number' && Number.isInteger(ratchet.perTestTimeoutSec) && ratchet.perTestTimeoutSec >= 1 ? [`--timeout=${ratchet.perTestTimeoutSec * 1000}`] : [])])}.concat(ratchetTests), { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: ${ratchet.timeoutSec * 1000}, killSignal: 'SIGKILL', env: { ...process.env, ...(base ? { ELANOUS_GATE_BASE_SHA: base } : {}), ...(workItem && !process.env.ELANOUS_REVIEW_WORK_ITEM ? { ELANOUS_REVIEW_WORK_ITEM: workItem } : {}) } });`,
       "  outputs.ratchet = outputTail(rRun);",
-      "  steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
+      "  steps.push({ name: 'ratchet', exit: rRun.status ?? 1, sec: Math.round((Date.now() - t0) / 1000), ...(rRun.signal ? { signal: rRun.signal } : {}), ...(ratchetMissing.length ? { missing: ratchetMissing } : {}) });",
       "  if ((rRun.status ?? 1) !== 0) { focusedRaw += '\\n--- ratchet ---\\n' + (rRun.stdout || '').slice(-20000) + (rRun.stderr || '').slice(-8000); if (!failure) failure = 'ratchet'; }",
       "}",
     ] : []),
@@ -771,7 +805,8 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
   const ensured = deps.ensureCommit(prNum, head);
   if (!ensured.ok) return { rc: null, why: ensured.why ?? `commit ${head.slice(0, headPrefixLen)} unavailable`, failed: true };
   const delta = deps.delta?.(prNum, head) ?? null;
-  const remote = deps.runRemote(head, buildPregateLightScript(deps.ratchet === undefined ? loadPregateRatchet() : deps.ratchet, delta), deps.timeoutMs);
+  const ratchetPolicy = deps.ratchet === undefined ? loadPregateRatchet() : deps.ratchet;
+  const remote = deps.runRemote(head, buildPregateLightScript(ratchetPolicy, delta), deps.timeoutMs);
   if (remote.kind === 'busy') return { busy: `host ${job.host} busy (${remote.occupied ?? '?'} slots)` };
   if (remote.kind === 'infra') return { rc: null, why: `infra ${remote.reason}${remote.stage ? ` @${remote.stage}` : ''}`, failed: true };
   const m = /__GATE_DESK_PREGATE_BEGIN__\r?\n([\s\S]*?)\r?\n__GATE_DESK_PREGATE_END__/u.exec(remote.stdout);
@@ -781,7 +816,7 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     return { rc: remote.rc || 1, why: 'pregate-light output JSON malformed', outTail: tail(`${remote.stdout}${remote.stderr}`, 400), failed: true };
   }
   const resolvedHead = typeof parsed.head === 'string' && hexHeadRe.test(parsed.head) ? parsed.head : head;
-  const steps = Array.isArray(parsed.steps) ? parsed.steps.filter((s): s is { name: string; exit: number } => !!s && typeof s.name === 'string' && typeof s.exit === 'number') : [];
+  const steps = Array.isArray(parsed.steps) ? parsed.steps.filter((s): s is { name: string; exit: number; signal?: string; sec?: number } => !!s && typeof s.name === 'string' && typeof s.exit === 'number') : [];
   const focused = Array.isArray(parsed.focused) ? parsed.focused.filter((f): f is string => typeof f === 'string') : [];
   const grade = typeof parsed.grade === 'string' && parsed.grade ? parsed.grade : (focused.length ? 'L2' : 'L0');
   const failure = typeof parsed.failure === 'string' && parsed.failure ? parsed.failure : null;
@@ -790,6 +825,10 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     return { rc: 1, why: 'delta pregate evidence does not bind to its parent and head', failed: true };
   }
   const deltaLink = parsed.deltaParent ? delta : null;
+  // PREGATE-INFRA-ERROR-NOT-RED: nothing measured about the head → an infra outcome (the desk re-queues it on another host · no attempt
+  // burnt · no RED lane dir sealed under this pr/head).
+  const unmeasured = pregateUnmeasuredWhy(steps, failure, typeof parsed.changedTscRaw === 'string' ? parsed.changedTscRaw : undefined, ratchetPolicy?.timeoutSec ?? null);
+  if (unmeasured) return { rc: null, why: `infra pregate-unmeasured on ${job.host}: ${unmeasured}`, outTail: tail(typeof parsed.failureTail === 'string' ? parsed.failureTail : '', 400), failed: true };
   const passed = !failure && steps.length > 0 && steps.every((s) => s.exit === 0);
   const lane: PregateLane = passed ? 'PREGATE-GREEN' : 'PREGATE-RED';
   const status = passed ? 'LIGHT_PASS_NOT_FULL_GATE' : 'RED';
@@ -1223,25 +1262,30 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const room: Record<string, number> = {}; const hostRoom: Record<string, number> = {}; const capRoom: Record<string, number | null> = {};
   const capacity = boundary ?? liveDispatchRoom(stateRoot, now);
   const kindHostRoom: Record<string, number> = {};
+  const kindHostFree: Record<string, Record<string, number>> = {};
+  const laneHostFree: Record<string, Record<string, number>> = {}; // DESK-ROOM-AVOID-HONEST: per-host room so avoided hosts are not room
   const running = jobs.filter((j) => j.status === 'running');
   for (const lane of lanes) {
     const hosts = capacity.room(lane).map((h) => ({ ...h, tags: h.tags && [...h.tags] }));
     const r = dispatchLaneRoom(lane, hosts, running, kinds, capacity.laneCap(lane));
     for (const kind of kinds.kinds.values()) {
       if (kind.lane !== lane || kind.room !== 'lane' || !kind.wired || (!kind.requiredHostTag && !kind.excludedHostTag)) continue;
+      kindHostFree[kind.id] = {};
       kindHostRoom[kind.id] = hosts.reduce((sum, h) => {
         const free = r.free.get(h.host) ?? 0;
-        return sum + (free >= kind.slots && matchesHostTags(kind, h.tags) ? free : 0);
+        if (free >= kind.slots && matchesHostTags(kind, h.tags)) kindHostFree[kind.id]![h.host] = free;
+        return sum + (kindHostFree[kind.id]![h.host] ?? 0);
       }, 0);
     }
     room[lane] = r.total;
     hostRoom[lane] = [...r.free.values()].reduce((a, b) => a + b, 0);
     capRoom[lane] = r.budget ?? null;
+    laneHostFree[lane] = Object.fromEntries(r.free);
   }
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');
   let state: ScaleState = { lanes: {} };
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as ScaleState; } catch { /* first tick */ }
-  const plan = planScale({ jobs, kinds, policy, room, hostRoom, kindHostRoom, capRoom, rows, state, nowMs: now });
+  const plan = planScale({ jobs, kinds, policy, room, hostRoom, kindHostRoom, kindHostFree, capRoom, laneHostFree, rows, state, nowMs: now });
   appendCapRows(stateRoot, plan.requests);
   atomicJson(statePath, plan.state);
   const report: ScaleTickReport = { at: new Date(now).toISOString(), lanes: plan.lanes, requested: plan.requests.map((r) => ({ id: r.id, kind: r.kind, lane: r.lane, slots: r.slots })),
@@ -1264,15 +1308,10 @@ export function parseRefusalIncidentPolicy(text: string): RefusalIncidentPolicy 
   return Number.isFinite(count) && count >= 1 && Number.isFinite(windowMin) && windowMin > 0 ? { count, windowMin } : null;
 }
 export function refusalStreaks(rows: readonly CapRow[], nowMs: number, p: RefusalIncidentPolicy): Array<{ lane: string; key: string; refused: number; whys: string[] }> {
-  const by = new Map<string, string[]>();
-  for (const r of rows) {
-    if (r.type !== 'response' || r.requestKind !== 'scale-up' || r.decision !== 'refused') continue;
-    const t = Date.parse(r.at);
-    if (!Number.isFinite(t) || t > nowMs || nowMs - t > p.windowMin * 60_000) continue; // not-policy: unit conversion
-    by.set(r.lane, [...(by.get(r.lane) ?? []), r.why]);
-  }
-  const day = new Date(nowMs + 9 * 3_600_000).toISOString().slice(0, 10); // not-policy: KST offset for the day key
-  return [...by].filter(([, whys]) => whys.length >= p.count).map(([lane, whys]) => ({ lane, key: `gate-desk-scale-refused:${lane}:${day}`, refused: whys.length, whys: [...new Set(whys.map((w) => w.slice(0, 120)))] }));
+  const { capacityRefusalStreaks } = require('../capacity-door/live.js') as typeof import('../capacity-door/live.js');
+  const day = new Date(nowMs + 9 * 3_600_000).toISOString().slice(0, 10); // KST day
+  return capacityRefusalStreaks(rows, nowMs, p).map(s => ({ lane: s.lane,
+    key: `gate-desk-scale-refused:${s.purpose}:${day}`, refused: s.refused, whys: s.whys.map(w => w.slice(0, 120)) }));
 }
 
 /** The guardian pulse's answer pass: every unanswered desk request → one response (signed plan · budget · flap cooldown · lease). */

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COUNCIL-TERRAIN-PRESSURE-PROOF, module: src/ux-sim/sim-world/supervisors/COUNCIL-TERRAIN-PRESSURE-PROOF.ts }

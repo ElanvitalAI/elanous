@@ -97,7 +97,9 @@ describe('BRD-LOOP-AGENT · the plugin and its rights table', () => {
     expect(parseRightsTurnSpec({ rights: '/etc/passwd', measure: 'readyCells' }).spec).toBeNull();
     expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyCells', tab: 'brd tab!' }).spec).toBeNull();
     expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyToClaimPerH', pull: { stock: 'readyCells', action: 'cell-move', then: 'ask-dsp' } }).spec?.pull)
-      .toEqual({ stock: 'readyCells', action: 'cell-move', then: 'ask-dsp', priorities: ['P0', 'P1'], max: 30 });
+      .toEqual({ stock: 'readyCells', action: 'cell-move', then: 'ask-dsp', priorities: ['P0', 'P1'], max: 30, boards: 1 });
+    expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyToClaimPerH', pull: { stock: 'readyCells', action: 'cell-move', boards: 5 } }).spec).toBeNull();
+    expect(rightsTurnSpecOf('brd').pull?.boards).toBe(2);   // BRD-SUPPLY-PULL-ACTS: next ⊕ next-next
     expect(parseRightsTurnSpec({ rights: 'graphs/policies/brd.yaml#rights', measure: 'readyToClaimPerH', pull: { stock: 'readyCells', action: 'cell-move', max: 500 } }).spec).toBeNull();
     expect(parseTurn('잡음 {"summary":"당김","commands":[{"cmd":"cell-move"},{"x":1}]}')).toEqual({ summary: '당김', commands: [{ cmd: 'cell-move' }] });
   });

@@ -4,8 +4,9 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { reclaimWorktrees, type ReclaimRun } from './worktree-reclaim.js';
 import { readAllOpenPrs } from '../work-pull/open-pr-pages.js';
 
 export interface AbsorbedTriggerSpec {
@@ -885,4 +886,93 @@ export function scanAndCleanGitWorktreesPaged(
     removed,
     skipped,
   };
+}
+
+export interface SourceWorktreePolicy {
+  readonly repositories: readonly string[];
+  readonly producerPatterns: readonly string[];
+  readonly minAgeHours: number;
+  readonly maxRemovePerRepo: number;
+  readonly openPrTimeoutMs: number;
+  readonly gitTimeoutMs: number;
+  readonly salvageDir: string;
+}
+
+export function parseSourceWorktreePolicy(text: string): SourceWorktreePolicy {
+  const raw = (parseYaml(text) as Record<string, unknown> | null)?.source_worktree_reap as Record<string, unknown> | undefined;
+  const paths = (key: string): string[] => {
+    const value = raw?.[key];
+    if (!Array.isArray(value) || !value.length || !value.every((v): v is string =>
+      typeof v === 'string' && !isAbsolute(v) && v.split('/').every(part => part && part !== '.' && part !== '..'))) {
+      throw new Error(`source_worktree_reap.${key}: expected home-relative paths`);
+    }
+    return value;
+  };
+  const positive = (key: string): number => {
+    const value = reqPosNumber(raw?.[key], `source_worktree_reap.${key}`);
+    if (!Number.isSafeInteger(value) || value === 0) throw new Error(`source_worktree_reap.${key}: expected positive integer`);
+    return value;
+  };
+  const salvageDir = raw?.salvage_dir;
+  if (typeof salvageDir !== 'string' || isAbsolute(salvageDir)
+    || !salvageDir.split('/').every(part => /^[\w-]+$/u.test(part))) {
+    throw new Error('source_worktree_reap.salvage_dir: expected state-relative directory');
+  }
+  return {
+    repositories: paths('repositories'),
+    producerPatterns: paths('producer_patterns'),
+    minAgeHours: positive('min_age_hours'),
+    maxRemovePerRepo: positive('max_remove_per_repo'),
+    openPrTimeoutMs: positive('open_pr_timeout_ms'),
+    gitTimeoutMs: positive('git_timeout_ms'),
+    salvageDir,
+  };
+}
+
+export function loadSourceWorktreePolicy(): SourceWorktreePolicy {
+  return parseSourceWorktreePolicy(readFileSync(DEFAULT_MACROPHAGE_HYGIENE_POLICY_PATH, 'utf8'));
+}
+
+function sourceOpenHeads(repo: string, timeoutMs: number): ReadonlySet<string> {
+  const origin = execFileSync('git', ['-C', repo, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: timeoutMs }).trim();
+  const slug = /^(?:https?:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/u.exec(origin)?.[1];
+  if (!slug) throw new Error('source worktree origin is not a GitHub repository');
+  const raw = readAllOpenPrs({ cwd: repo, args: ['--repo', slug] }, timeoutMs);
+  if (!Array.isArray(raw) || raw.some(row => typeof row?.headRefName !== 'string' || !row.headRefName
+    || typeof row?.headRefOid !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(row.headRefOid))) {
+    throw new Error('source worktree open PR inventory is incomplete');
+  }
+  return new Set(raw.flatMap(pr => [pr.headRefName as string, pr.headRefOid as string]));
+}
+
+/** The detached guardian host pass. Unknown HQ identity or per-repo protection keeps checkouts untouched. */
+export function runSourceWorktreePass(i: {
+  home: string; stateRoot: string; host: string; hqHost: string | null; apply: boolean; nowMs: number; policy: SourceWorktreePolicy;
+}, deps: {
+  openHeads?: typeof sourceOpenHeads;
+  cwds?: () => readonly string[] | null;
+} = {}): Array<ReclaimRun | { repoGit: string; error: string }> {
+  if (!i.hqHost || i.host.toLowerCase() === i.hqHost.toLowerCase()) return [];
+  return i.policy.repositories.flatMap<ReclaimRun | { repoGit: string; error: string }>(relativeRepo => {
+    const repoGit = join(i.home, relativeRepo);
+    if (!existsSync(repoGit)) return [];
+    let openHeads: ReadonlySet<string> | null = null;
+    try { openHeads = (deps.openHeads ?? sourceOpenHeads)(repoGit, i.policy.openPrTimeoutMs); } catch { /* fail closed */ }
+    try {
+      return [reclaimWorktrees({
+        repoGit, stateRoot: i.stateRoot, nowMs: i.nowMs, apply: i.apply,
+        originMain: '', // Source checkouts are recoverable independently of a local main ref.
+        policy: { minAgeH: i.policy.minAgeHours, maxPerRun: i.policy.maxRemovePerRepo, keepPrefixes: [], countMax: i.policy.maxRemovePerRepo },
+        source: {
+          home: i.home, pathPatterns: i.policy.producerPatterns, openHeads,
+          salvageDir: i.policy.salvageDir, gitTimeoutMs: i.policy.gitTimeoutMs,
+        },
+        ...(deps.cwds ? { cwds: deps.cwds } : process.platform === 'linux' ? { cwds: () => {
+          try { return collectLinuxProcCwdPaths(); } catch { return null; }
+        } } : {}),
+      })];
+    } catch (error) {
+      return [{ repoGit, error: error instanceof Error ? error.message : String(error) }];
+    }
+  });
 }

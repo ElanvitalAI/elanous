@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DOCTOR-AUDIT-PARK-INPUT": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "After install the doctor cause follows the park distribution (land-park-review-hold), the open OP ACCEL target 30 survives later renewals, and non-candidate audit rows are recorded as excluded."
+    }
+  }
+}

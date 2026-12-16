@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-RECOVERED-TRIGGER": {
+      "expect": "green",
+      "greenSince": "2026-12-16 HOST-RECOVERED-TRIGGER",
+      "reason": "The real health tick and recovery graph start only authorized waiting experiments, debounce repeat recovery and hold untagged hosts."
+    }
+  }
+}

@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { elanousStudioLocation, resolveStudioMcpServer, type StudioMcpLocateInput } from './locate.js';
-import { seatsFile } from '../compute-grant/client.js';
+import { seatsFile, type Gen3dRefusal } from '../compute-grant/client.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import product from '../../../graphs/policies/atelier-product.yaml';
 import studioPolicy from '../../../graphs/policies/studio-mcp.yaml';
 import { removeManagedBlock } from '../../codex-config/managed-block.js';
@@ -17,7 +18,7 @@ export type StudioLocale = 'en' | 'ko';
 export type StudioText = Record<StudioLocale, string>;
 export type StudioOwner = 'elanous-desktop' | 'atelier';
 export type Gen3dQuality = 'preview' | 'high';
-export type Gen3dRefusal = 'no-credit' | 'seat-ended' | 'engine-unavailable' | 'bad-image';
+export type { Gen3dRefusal };
 export type CodexConnectRefusal = 'server-key-taken' | 'config-error';
 export type SeatJobSpec = {
   id: string;
@@ -34,7 +35,7 @@ const policy = studioPolicy as {
   default_quality: Gen3dQuality;
   qualities: Gen3dQuality[];
   title: StudioText;
-  refusals: Record<Gen3dRefusal, StudioText>;
+  refusals: Record<Exclude<Gen3dRefusal, 'provider-credit-out'>, StudioText>;
   connect_refusals: Record<CodexConnectRefusal, StudioText>;
   seat_jobs: SeatJobSpec[];
 };
@@ -311,14 +312,157 @@ export function resolveActiveOwner(config: string, state: StateRead, ledger: Own
   return 'unknown';
 }
 
+type ConfigTarget =
+  | { kind: 'absent'; target: string }
+  | { kind: 'file'; target: string }
+  | { kind: 'symlink'; target: string }
+  | { kind: 'invalid' };
+
+function resolveCanonicalDir(dir: string): string | null {
+  const tail: string[] = [];
+  let cur = dir;
+  for (;;) {
+    try {
+      lstatSync(cur);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return null;
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      tail.push(basename(cur));
+      cur = parent;
+      continue;
+    }
+    try {
+      const real = realpathSync(cur);
+      if (!statSync(real).isDirectory()) return null;
+      return tail.length ? join(real, ...tail.reverse()) : real;
+    } catch {
+      return null;
+    }
+  }
+}
+
+function resolveConfigTarget(path: string): ConfigTarget {
+  let entry;
+  try {
+    entry = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { kind: 'absent', target: path };
+    return { kind: 'invalid' };
+  }
+  if (entry.isSymbolicLink()) {
+    try {
+      const real = realpathSync(path);
+      return statSync(real).isFile() ? { kind: 'symlink', target: real } : { kind: 'invalid' };
+    } catch {
+      return { kind: 'invalid' };
+    }
+  }
+  return entry.isFile() ? { kind: 'file', target: path } : { kind: 'invalid' };
+}
+
+function writeBytesAtomic(target: string, data: Buffer | string): void {
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.${process.pid}.eln-tmp`;
+  try {
+    writeFileSync(tmp, data, { mode: 0o600 });
+    renameSync(tmp, target);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+function withStagedCodexTarget<T>(
+  target: string,
+  kitDeps: CodexSetupDeps,
+  fn: (stagedDeps: CodexSetupDeps) => T,
+): T {
+  const statePath = codexMcpStatePath(studioServerKey, kitDeps);
+  const stageDir = mkdtempSync(join(tmpdir(), 'eln-codex-link-'));
+  try {
+    const stagedConfig = join(stageDir, 'config.toml');
+    const stagedState = join(stageDir, basename(statePath));
+    const beforeConfig = readFileSync(target);
+    writeFileSync(stagedConfig, beforeConfig, { mode: 0o600 });
+    const beforeState = existsSync(statePath) ? readFileSync(statePath) : undefined;
+    if (beforeState !== undefined) writeFileSync(stagedState, beforeState, { mode: 0o600 });
+
+    const result = fn({
+      ...kitDeps,
+      env: { ...kitDeps.env, CODEX_HOME: stageDir },
+    });
+
+    const nextConfig = existsSync(stagedConfig) ? readFileSync(stagedConfig) : undefined;
+    const nextState = existsSync(stagedState) ? readFileSync(stagedState) : undefined;
+    const configChanged = nextConfig === undefined || !nextConfig.equals(beforeConfig);
+    const stateChanged = (nextState === undefined) !== (beforeState === undefined)
+      || (nextState !== undefined && beforeState !== undefined && !nextState.equals(beforeState));
+
+    if (configChanged) {
+      if (nextConfig === undefined) rmSync(target, { force: true });
+      else writeBytesAtomic(target, nextConfig);
+    }
+    if (stateChanged) {
+      try {
+        if (nextState === undefined) rmSync(statePath, { force: true });
+        else writeBytesAtomic(statePath, nextState);
+      } catch (error) {
+        if (configChanged) {
+          try { writeBytesAtomic(target, beforeConfig); } catch { /* best-effort rollback */ }
+        }
+        throw error;
+      }
+    }
+    return result;
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
+function applyCodexServer(spec: McpServerSpec, kitDeps: CodexSetupDeps, owner: StudioOwner, target: ConfigTarget) {
+  if (target.kind !== 'symlink') return applyCodexMcpServer(studioServerKey, spec, kitDeps, owner);
+  try {
+    return withStagedCodexTarget(target.target, kitDeps, (staged) =>
+      applyCodexMcpServer(studioServerKey, spec, staged, owner));
+  } catch (error) {
+    return {
+      ok: false as const,
+      changed: false as const,
+      owners: readState(kitDeps).owners,
+      detail: `could not write ${target.target}: ${String((error as Error)?.message ?? error)}`,
+    };
+  }
+}
+
+function updateCodexServerArgs(args: readonly string[], kitDeps: CodexSetupDeps, target: ConfigTarget) {
+  if (target.kind !== 'symlink') return updateCodexMcpServerArgs(studioServerKey, args, kitDeps);
+  try {
+    return withStagedCodexTarget(target.target, kitDeps, (staged) =>
+      updateCodexMcpServerArgs(studioServerKey, args, staged));
+  } catch (error) {
+    return {
+      ok: false as const,
+      changed: false as const,
+      detail: `could not write ${target.target}: ${String((error as Error)?.message ?? error)}`,
+    };
+  }
+}
+
+function undoCodexServer(kitDeps: CodexSetupDeps, owner: StudioOwner, target: ConfigTarget) {
+  if (target.kind !== 'symlink') return undoCodexMcpServer(studioServerKey, kitDeps, owner);
+  return withStagedCodexTarget(target.target, kitDeps, (staged) =>
+    undoCodexMcpServer(studioServerKey, staged, owner));
+}
+
 // The ledger commits by rename last, so a failed write already preserves the previous bytes.
 // Undo removes a new owner but leaves merged args intact when another owner remains.
 function rollbackConnect(
   owner: StudioOwner, kit: CodexSetupDeps, previousOwners: StudioOwner[], prevConfig: string | undefined,
-  spec: McpServerSpec, registered: string | undefined,
+  spec: McpServerSpec, registered: string | undefined, target: ConfigTarget,
 ): boolean {
   try {
-    if (!previousOwners.includes(owner)) undoCodexMcpServer(studioServerKey, kit, owner);
+    if (!previousOwners.includes(owner)) undoCodexServer(kit, owner, target);
     const priorOwner = previousOwners[0];
     if (priorOwner && prevConfig) {
       const args = readManagedArgs(prevConfig);
@@ -326,12 +470,12 @@ function rollbackConnect(
       if (!args || !command) return false;
       // A sole owner may have moved its executable since the last registration.
       if (command !== registered) {
-        const restored = applyCodexMcpServer(studioServerKey, { ...spec, command, args }, kit, priorOwner);
+        const restored = applyCodexServer({ ...spec, command, args }, kit, priorOwner, target);
         if (!restored.ok) return false;
       }
-      if (!updateCodexMcpServerArgs(studioServerKey, args, kit).ok) return false;
+      if (!updateCodexServerArgs(args, kit, target).ok) return false;
     }
-    const path = codexConfigPath(kit.home, kit.env);
+    const path = target.kind === 'invalid' ? codexConfigPath(kit.home, kit.env) : target.target;
     return prevConfig === undefined ? !existsSync(path) : readFileSync(path, 'utf8') === prevConfig;
   } catch { return false; }
 }
@@ -382,14 +526,31 @@ export async function connectCodex(owner: StudioOwner, deps: CodexConnectDeps): 
     deps.seatsPath !== undefined ? { seatsPath: deps.seatsPath } : undefined,
   );
   const configPath = codexConfigPath(deps.kitDeps.home, deps.kitDeps.env);
+  if (codexHomeProblem(deps.kitDeps.env) || !resolveCanonicalDir(dirname(configPath))) {
+    return {
+      ok: false,
+      code: 'config-error',
+      message: connectRefusalMessage('config-error', deps.locale ?? 'en'),
+      owners: [],
+    };
+  }
+  const target = resolveConfigTarget(configPath);
+  if (target.kind === 'invalid') {
+    return {
+      ok: false,
+      code: 'config-error',
+      message: connectRefusalMessage('config-error', deps.locale ?? 'en'),
+      owners: readState(deps.kitDeps).owners,
+    };
+  }
   let prevConfig: string | undefined;
   try {
-    prevConfig = readFileSync(configPath, 'utf8');
+    prevConfig = readFileSync(target.target, 'utf8');
   } catch { prevConfig = undefined; }
   const previousOwners = readState(deps.kitDeps).owners;
   const prev = readOwnerLedger(deps.kitDeps);
-  const normalized = !codexHomeProblem(deps.kitDeps.env) && normalizeManagedBlockCrlf(configPath);
-  const result = applyCodexMcpServer(studioServerKey, spec, deps.kitDeps, owner);
+  const normalized = normalizeManagedBlockCrlf(target.target);
+  const result = applyCodexServer(spec, deps.kitDeps, owner, target);
   const owners = knownOwners(result.owners);
   if (result.ok) {
     const commands: Partial<Record<StudioOwner, string>> = {};
@@ -413,7 +574,7 @@ export async function connectCodex(owner: StudioOwner, deps: CodexConnectDeps): 
     // A request the kit declined to write (changed:false with another command in place) keeps the earlier record.
     let currentConfig: string | undefined;
     try {
-      currentConfig = readFileSync(codexConfigPath(deps.kitDeps.home, deps.kitDeps.env), 'utf8');
+      currentConfig = readFileSync(target.target, 'utf8');
     } catch { currentConfig = undefined; }
     const registered = currentConfig ? readManagedCommand(currentConfig) : undefined;
     if (registered === spec.command) {
@@ -431,7 +592,7 @@ export async function connectCodex(owner: StudioOwner, deps: CodexConnectDeps): 
     const registeredEntry = currentConfig ? readManagedArgs(currentConfig)?.[0] : undefined;
     const nextArgs = mergedServerArgs(registeredEntry ?? deps.entry, owners, seatsPaths);
     try {
-      const argsUpdate = updateCodexMcpServerArgs(studioServerKey, nextArgs, deps.kitDeps);
+      const argsUpdate = updateCodexServerArgs(nextArgs, deps.kitDeps, target);
       if (argsUpdate.ok) {
         writeOwnerLedger(deps.kitDeps, {
           v: 1,
@@ -444,7 +605,7 @@ export async function connectCodex(owner: StudioOwner, deps: CodexConnectDeps): 
       }
     } catch { /* Both post-apply failures need the same rollback. */ }
 
-    const restored = rollbackConnect(owner, deps.kitDeps, previousOwners, prevConfig, spec, registered);
+    const restored = rollbackConnect(owner, deps.kitDeps, previousOwners, prevConfig, spec, registered, target);
     const actualOwners = readState(deps.kitDeps).owners;
     const consistent = restored && actualOwners.length === previousOwners.length
       && previousOwners.every(o => actualOwners.includes(o));
@@ -461,10 +622,15 @@ export async function connectCodex(owner: StudioOwner, deps: CodexConnectDeps): 
 
 export async function disconnectCodex(owner: StudioOwner, deps: CodexDisconnectDeps): Promise<CodexDisconnectResult> {
   assertOwner(owner);
-  if (!codexHomeProblem(deps.kitDeps.env)) {
-    normalizeManagedBlockCrlf(codexConfigPath(deps.kitDeps.home, deps.kitDeps.env));
+  const configPath = codexConfigPath(deps.kitDeps.home, deps.kitDeps.env);
+  const target = !codexHomeProblem(deps.kitDeps.env) && resolveCanonicalDir(dirname(configPath))
+    ? resolveConfigTarget(configPath)
+    : { kind: 'invalid' as const };
+  if (target.kind === 'invalid') {
+    return { restored: false, owners: readState(deps.kitDeps).owners };
   }
-  const result = undoCodexMcpServer(studioServerKey, deps.kitDeps, owner);
+  normalizeManagedBlockCrlf(target.target);
+  const result = undoCodexServer(deps.kitDeps, owner, target);
   const owners = knownOwners(result.owners);
   const outcome: CodexDisconnectResult = { restored: result.restored, owners };
   if (result.restored || owners.length === 0) {
@@ -483,9 +649,9 @@ export async function disconnectCodex(owner: StudioOwner, deps: CodexDisconnectD
     const activeOwner = prev.activeOwner && owners.includes(prev.activeOwner) ? prev.activeOwner : undefined;
     if (prev.seatsPaths !== undefined) {
       try {
-        const config = readFileSync(codexConfigPath(deps.kitDeps.home, deps.kitDeps.env), 'utf8');
+        const config = readFileSync(target.target, 'utf8');
         const entry = readManagedArgs(config)?.[0];
-        if (!entry || !updateCodexMcpServerArgs(studioServerKey, mergedServerArgs(entry, owners, seatsPaths), deps.kitDeps).ok) {
+        if (!entry || !updateCodexServerArgs(mergedServerArgs(entry, owners, seatsPaths), deps.kitDeps, target).ok) {
           outcome.warning = 'args-not-updated';
         }
       } catch { outcome.warning = 'args-not-updated'; }
@@ -587,6 +753,24 @@ function serverList(mcp: unknown) {
   return servers;
 }
 
+type GuardConfigWrite = typeof import('../config-overwrite-guard/index.js').guardConfigWrite;
+
+function writeStudioConfig(
+  api: ConfigApi,
+  target: ConfigTarget,
+  cfg: Parameters<ConfigApi['writeUserConfig']>[0],
+  guardConfigWrite: GuardConfigWrite,
+): void {
+  if (target.kind !== 'symlink') {
+    api.writeUserConfig(cfg);
+    return;
+  }
+  const text = JSON.stringify(cfg, null, 2);
+  guardConfigWrite(target.target, text, { what: 'write the NEXUS user config' });
+  writeBytesAtomic(target.target, text);
+  try { chmodSync(target.target, 0o600); } catch { /* best-effort */ }
+}
+
 export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<ElanousResult> {
   const refuse = (code: ElanousRefusal): ElanousResult => ({
     ok: false, code, message: studioPolicy.elanous_connect_refusals[code][opts.locale ?? 'en'].replace('{key}', studioServerKey),
@@ -594,20 +778,27 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
   try {
     const located = resolveStudioMcpServer(opts.locate ?? elanousStudioLocation());
     if ('missing' in located || !existsSync(located.command) || !existsSync(located.entry)) return refuse('server-missing');
-    const files = studioPaths(opts.configDir);
+    if (!isAbsolute(opts.configDir) || opts.configDir !== opts.configDir.trim()) throw new Error('Expected absolute config directory');
+    const canonicalDir = resolveCanonicalDir(opts.configDir);
+    if (!canonicalDir) return refuse('config-error');
+    const files = studioPaths(canonicalDir);
+    if (resolveConfigTarget(files.path).kind === 'invalid') return refuse('config-error');
     const { command, args, env } = studioServerSpec(located.command, located.entry, {
-      seatsPath: opts.seatsPath ?? seatsFile(opts.configDir),
+      seatsPath: opts.seatsPath ?? seatsFile(canonicalDir),
     });
-    const [{ gen3d }, { openInAtelier }, { boothPlace }, { panelGenerate }] = await Promise.all([
+    const [{ gen3d }, { openInAtelier }, { boothPlace }, { panelGenerate }, { guardConfigWrite }] = await Promise.all([
       import('./commands/gen3d.js'), import('./commands/open-in-atelier.js'), import('./commands/booth-place.js'), import('./commands/panel-generate.js'),
+      import('../config-overwrite-guard/index.js'),
     ]);
     const server = {
       id: studioServerKey, enabled: true, transport: 'stdio', command: [command, ...args], env,
       authorizedTools: [gen3d.id, openInAtelier.id, boothPlace.id, panelGenerate.id],
     };
-    mkdirSync(opts.configDir, { recursive: true });
+    mkdirSync(canonicalDir, { recursive: true });
     return await withStudioConfig<ElanousResult>(files, api => {
       const { path, ledger, backup } = files;
+      const target = resolveConfigTarget(path);
+      if (target.kind === 'invalid') return refuse('config-error');
       const cfg = api.readUserConfig({ strict: true });
       const mcp = cfg.mcp ?? {};
       const servers = serverList(mcp);
@@ -620,7 +811,7 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
         const [row] = matching;
         // A user toggle alone preserves ownership. Never persist the comparison copy.
         const ownedRow = row.enabled === false ? { ...row, enabled: true } : row;
-        if (state.after !== digest(readFileSync(path)) && !isDeepStrictEqual(state.server, ownedRow)) {
+        if (state.after !== digest(readFileSync(target.target)) && !isDeepStrictEqual(state.server, ownedRow)) {
           return refuse('server-key-taken');
         }
         if (row.enabled === false) return refuse('mcp-disabled');
@@ -630,7 +821,7 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
       // No row means a previous prepare never committed, or undo already
       // committed. Always take the current user's bytes as the next baseline.
       clearOwnership(files);
-      const original = existsSync(path) ? readFileSync(path) : null;
+      const original = target.kind === 'absent' ? null : readFileSync(target.target);
       if (original) {
         writeFileSync(backup + '.tmp', original, { flag: 'wx', mode: 0o600 });
         opts.afterWrite?.('backup-temp');
@@ -643,7 +834,7 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
       opts.afterWrite?.('ledger-temp');
       renameSync(ledger + '.tmp', ledger);
       opts.afterWrite?.('ledger');
-      api.writeUserConfig(cfg);
+      writeStudioConfig(api, target, cfg, guardConfigWrite);
       opts.afterWrite?.('config');
       return { ok: true, changed: true };
     });
@@ -652,12 +843,18 @@ export async function connectElanousStudio(opts: ElanousStudioOptions): Promise<
 
 export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick<ElanousStudioOptions, 'configDir' | 'locale'>) {
   try {
+    if (!isAbsolute(configDir) || configDir !== configDir.trim()) return { restored: false };
+    const canonicalDir = resolveCanonicalDir(configDir);
+    if (!canonicalDir) return { restored: false };
+    const files = studioPaths(canonicalDir);
+    if (resolveConfigTarget(files.path).kind === 'invalid') return { restored: false };
     const [{ restoreUserConfig }, { guardConfigWrite }] = await Promise.all([
       import('../../user-config.js'), import('../config-overwrite-guard/index.js'),
     ]);
-    const files = studioPaths(configDir);
     return await withStudioConfig(files, api => {
       const { path, backup } = files;
+      const target = resolveConfigTarget(path);
+      if (target.kind === 'invalid') return { restored: false };
       const cfg = api.readUserConfig({ strict: true });
       const servers = serverList(cfg.mcp);
       const matching = servers.filter(row => row?.id?.trim() === studioServerKey);
@@ -667,16 +864,20 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
       }
       const state = readOwnership(files);
       if (!state) return { restored: false };
-      if (state.after === digest(readFileSync(path))) {
-        guardConfigWrite(path, state.before === null ? '{}' : readFileSync(backup, 'utf8'), { intent: 'restore' });
-        if (state.before === null) rmSync(path);
+      if (target.kind !== 'absent' && state.after === digest(readFileSync(target.target))) {
+        guardConfigWrite(target.target, state.before === null ? '{}' : readFileSync(backup, 'utf8'), { intent: 'restore' });
+        if (state.before === null) rmSync(target.target);
         else {
           if (digest(readFileSync(backup)) !== state.before) return { restored: false };
-          const staged = backup + '.tmp';
+          const staged = `${target.target}.${process.pid}.eln-tmp`;
           rmSync(staged, { force: true });
           writeFileSync(staged, '', { flag: 'wx', mode: 0o600 });
-          if (!restoreUserConfig(staged, backup)) return { restored: false };
-          renameSync(staged, path);
+          try {
+            if (!restoreUserConfig(staged, backup)) return { restored: false };
+            renameSync(staged, target.target);
+          } finally {
+            rmSync(staged, { force: true });
+          }
         }
       } else {
         if (matching.length !== 1 || !isDeepStrictEqual(matching[0], state.server)) {
@@ -684,7 +885,7 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
           return { restored: false, code, message: studioPolicy.elanous_connect_refusals[code][locale].replace('{key}', studioServerKey) };
         }
         servers.splice(servers.indexOf(matching[0]), 1);
-        api.writeUserConfig(cfg);
+        writeStudioConfig(api, target, cfg, guardConfigWrite);
       }
       clearOwnership(files);
       return { restored: true };

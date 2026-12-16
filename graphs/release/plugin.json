@@ -64,6 +64,10 @@
               "repair-recovery",
               "publish-command",
               "desktop-build",
+              "desktop-win-sign",
+              "desktop-win-feed-stage",
+              "desktop-feed-publish",
+              "win-signed-upload",
               "desktop-assets-upload",
               "desktop-feed-release",
               "npm-publish",
@@ -127,7 +131,8 @@
             "approve-continue",
             "gate-repair-recovery",
             "gate-heal-decision",
-            "approve-cloud-elastic"
+            "approve-cloud-elastic",
+            "approve-win-signed-upload"
           ],
           "terminal": {
             "done": "success",

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-REAL-MACHINE-SPIKE": {
+      "expect": "green",
+      "greenSince": "2026-12-16 RTCU-REAL-MACHINE-SPIKE",
+      "reason": "UIA replay checks the same-head Windows gate for pass, failed expectation, timeout, malformed evidence and UAC without a receipt."
+    }
+  }
+}

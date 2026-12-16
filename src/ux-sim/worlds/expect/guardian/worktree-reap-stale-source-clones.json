@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/WORKTREE-REAP-STALE-SOURCE-CLONES": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The guardian host pass reaps stale producer worktrees in both source repositories after saving recoverable bundles and keeps protected worktrees."
+    }
+  }
+}

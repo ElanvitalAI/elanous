@@ -53,6 +53,8 @@ export interface UsageCliDeps {
   /** 계정 이름 → CODEX_HOME. ⛔ 여기 없는 이름은 «거부»한다(모르는 곳에 쓰지 않는다). */
   readonly homes?: Readonly<Record<string, string>>;
   readonly exit?: (code: number) => never;
+  /** OPS-AUTH-TEST-ISOLATION: non-terminating exit code seam (default: process.exitCode = code). */
+  readonly setExitCode?: (code: number) => void;
   /** 런 원장 결과 표. 시험은 디렉터리를 주입한다. */
   readonly outcomes?: (sinceDays: number) => UsageOutcomesReport;
   readonly outcomeDeps?: UsageOutcomesDeps;
@@ -464,6 +466,7 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
   const out = deps.out ?? { log: (s: string) => console.log(s) };
   const collect = deps.collect ?? collectUnifiedUsage;
   const exit = deps.exit ?? ((code: number) => process.exit(code));
+  const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
   const usage = program
     .command('usage')
     .description('계정마다 행으로 「지금 쓸 수 있는 것이 얼마나 남았나」를 본다 (크레딧 축 ≠ 구독 축)')
@@ -480,8 +483,10 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       try { authoringPay = (deps.authoringPay ?? (() => readAuthoringPayDay(nowMs)))(); } catch { /* unreadable — no line */ }
       // No authoring call today → no line (the output stays as before).
       if (authoringPay && authoringPay.credit + authoringPay.acp + authoringPay.subscription === 0) authoringPay = null;
+      const hasRedCodexHome = report.rows.some((row) => row.codexHomeHealth?.status === 'red');
       if (opts.json) {
         out.log(JSON.stringify({ ...report, codexCreditPlan: creditPlan, authoringPay, measuredApiSpend: spend }, null, 2));
+        if (hasRedCodexHome) setExitCode(1);
         return;
       }
       out.log(formatUnifiedUsage(report));
@@ -489,6 +494,7 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       out.log(formatMeasuredApiSpend(spend));
       const pacing = deps.pacingLines ?? (deps.collect ? null : livePacingLines);
       if (pacing) { try { const lines = pacing(report, nowMs); if (lines.length) out.log(['', ...lines].join('\n')); } catch { /* observation only */ } }
+      if (hasRedCodexHome) setExitCode(1);
     });
 
   usage

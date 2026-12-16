@@ -25,7 +25,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { classificationAudit, isUncategorizedSecurityHold } from './security-hold-policy.js';
 import { liveSecurityReviewState } from '../land-graph/security-review-policy.js';
-import { loadReviewHoldPolicy, parseScopedReviewFile, SAME_HEAD_REREVIEW_SCOPE, savedReviewCountUnknown, scopedReviewFile } from '../land-graph/review-hold.js';
+import { loadReviewHoldPolicy, parseRouteReviewFile, parseScopedReviewFile, SAME_HEAD_REREVIEW_SCOPE, savedReviewCountUnknown, scopedReviewFile } from '../land-graph/review-hold.js';
 
 /** SECURITY-PRE-LAND-GATE-REMOVE: is the security review post-land now? (the one switch · unreadable → the standing post-land rule) */
 function securityReviewPostLandNow(): boolean {
@@ -60,7 +60,7 @@ import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } fr
 import { createReceiptIdentity, identityGroups, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptIdentity } from '../kit/receipt-identity/index.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { classifyFinding, findingClaim, loadInterRoundPolicy, type InterRoundPolicy } from '../kit/review-loop/inter-round.js';
-import { consolidateDeltaPrior, sameDeltaClaim, type DeltaPriorConsolidation } from '../kit/review-loop/delta-prior.js';
+import { assessDeltaEdges, consolidateDeltaPrior, deltaPriorEdges, sameDeltaClaim, sameDeltaWording, type DeltaEdgeAssessment, type DeltaPriorConsolidation } from '../kit/review-loop/delta-prior.js';
 import { isLandGateWaiver } from '../kit/review-loop/land-gate-waiver.js';
 import { applyR1Door, diffSize, loadR1DoorPolicies, observeR1Round, r1CapState, recordR1Door, type R1DoorResult } from './review-r1-door.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
@@ -468,7 +468,7 @@ export function isSavedReviewReusable(
   return { reusable: true };
 }
 
-export function selectSavedReviewForDelta(pr: string, selector?: string, root = effectiveInstanceRoot()):
+export function selectSavedReviewForDelta(pr: string, selector?: string, root = effectiveInstanceRoot(), adoptionSince?: string):
   | { review: SavedReviewForDelta }
   | { error: string } {
   const dir = join(root, 'review-results');
@@ -478,6 +478,7 @@ export function selectSavedReviewForDelta(pr: string, selector?: string, root = 
   if (selector !== undefined && !token) return { error: 'saved-review-selector-empty' };
   const records: Array<SavedReviewForDelta & { mtimeMs: number }> = [];
   let sawPolicyInvalidCandidate = false;
+  let openFail = false;
   for (const name of names) {
     // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review is never a delta base (it judged part of the change).
     if (!name.toLowerCase().endsWith('.json') || parseScopedReviewFile(name)) continue;
@@ -489,6 +490,7 @@ export function selectSavedReviewForDelta(pr: string, selector?: string, root = 
       : Number.isSafeInteger(row.pr) ? String(row.pr) : undefined;
     if (recordPr !== pr || row.reviewed !== true || !['pass', 'warn', 'fail'].includes(String(row.verdict))
       || typeof row.headCommit !== 'string' || !COMMIT_OID.test(row.headCommit)) continue;
+    if (adoptionSince && row.verdict === 'fail' && sameHeadOpenMusts(row).length) openFail = true;
     const named = name === token || name === `${token}.json` || name.startsWith(`${token}-${pr}-`);
     const byHead = token !== undefined && /^[a-f0-9]{7,64}$/i.test(token) && row.headCommit.toLowerCase().startsWith(token.toLowerCase());
     if (token !== undefined && !named && !byHead) continue;
@@ -511,7 +513,11 @@ export function selectSavedReviewForDelta(pr: string, selector?: string, root = 
   }
   const distinctHeads = [...new Set(records.map((record) => record.headCommit))];
   if (token !== undefined && distinctHeads.length > 1) return { error: 'saved-review-selector-ambiguous' };
-  const selected = records.sort((a, b) => b.mtimeMs - a.mtimeMs)[0];
+  records.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  // A fleet hint cannot filter out another head's unresolved findings.
+  const hinted = adoptionSince && selector === undefined && !openFail
+    ? records.find(record => record.headCommit === adoptionSince) : undefined;
+  const selected = hinted ?? records[0];
   if (selected) return { review: selected };
   if (token !== undefined && sawPolicyInvalidCandidate) return { error: 'saved-review-invalid-under-policy' };
   return { error: 'saved-review-not-found-or-missing-efficiency-receipt' };
@@ -1279,8 +1285,14 @@ function scopeDeltaPrior(base: SavedReviewForDelta, pr: string, current: DiffRea
   return { ...base, mustFix, result };
 }
 
-export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNewFindings = false, fullDiff = false): string {
+/** REVIEW-DELTA-RESOLVE-PRIOR: the saved round's open edge (should) rows, numbered E1… for the prompt and the parser alike. */
+export function deltaBaseEdges(base: SavedReviewForDelta): string[] {
+  return deltaPriorEdges(readReviewProof(base.result ?? {}).findings, isUnparsedFailPlaceholder);
+}
+
+export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNewFindings = false, fullDiff = false, sameHead = false): string {
   const priorFindings = deltaPriorFindings(base);
+  const priorEdges = deltaBaseEdges(base);
   const findings = priorFindings.length
     ? priorFindings.map((finding, index) => `앞 지적(직전 head must #${index + 1})${base.security?.[index] ? ' [보안4 · 반드시 판정]' : ''}: ${finding}`).join('\n')
     : '(직전 mustFix 없음 — 새 정확성·안전·데이터 손실 문제만 확인)';
@@ -1291,20 +1303,31 @@ export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNew
     'DELTA REVIEW — 직전 저장 리뷰와 현재 head 사이의 변경만 판정한다.',
     ...(fullDiff ? ['아래 diff 는 PR 전체 변경이다(델타를 고정할 수 없었다). 직전 지적의 해소 여부와, 직전 리뷰 뒤 바뀐 부분이 만든 새 정확성·안전·데이터 손실 문제만 판정한다. 직전 리뷰가 지적하지 않은 기존 코드의 새 의견은 만들지 않는다(보안 4종 실결함은 예외 — [NEW-SAFETY]).'] : []),
     '직전 mustFix 각각을 REQUIREMENTS 항목에 `DELTA-FINDING <번호>: FIXED|OPEN` 형식으로 정확히 한 번 기록한다. <번호>는 아래 목록의 앞 지적 번호와 같다.',
-    '각 항목은 앞 지적(직전 head must #<번호>)이므로 새 diff에서 해소 여부를 재판정한다. 해소되었으면 `DELTA-FINDING <번호>: FIXED` 한 줄로만 기록한다. 여전히 성립하면 `DELTA-FINDING <번호>: OPEN | <근거>` 형식으로, 새 diff에서 그 지적이 여전히 성립하는 구체적 근거(파일:줄 또는 코드 조각)를 같은 줄의 `| <근거>`에 반드시 적는다. 근거 없는 OPEN은 invalid로 분류되어 이월되지 않는다.',
+    // REVIEW-SAME-HEAD-FULL-NO-LOWER: on the head the FAIL was measured on, nothing changed since — a FIXED names its evidence.
+    ...(sameHead ? ['같은 head 재판정 — 직전 FAIL 을 받은 head 와 같은 코드다(그 뒤 바뀐 줄이 없다). 이 판정은 head 판정을 바꾸지 않고 옆에 저장된다(head 의 FAIL 은 새 PR 변경 또는 CROWN/OP 서명으로만 풀린다). 해소되었다고 보면 `DELTA-FINDING <번호>: FIXED | <근거>` 형식으로, 그 지적이 이 head 에서 성립하지 않음을 보이는 구체 근거(파일:줄 · 코드 조각 · 시험 이름)를 같은 줄의 `| <근거>`에 적는다 — 서명하는 사람이 읽는 증거다.'] : []),
+    '각 항목은 앞 지적(직전 head must #<번호>)이므로 새 diff에서 해소 여부를 재판정한다. 해소되었으면 `DELTA-FINDING <번호>: FIXED` 한 줄로만 기록한다' + (sameHead ? '(같은 head 재판정은 위의 `| <근거>` 를 붙인다)' : '') + '. 여전히 성립하면 `DELTA-FINDING <번호>: OPEN | <근거>` 형식으로, 새 diff에서 그 지적이 여전히 성립하는 구체적 근거(파일:줄 또는 코드 조각)를 같은 줄의 `| <근거>`에 반드시 적는다. 근거 없는 OPEN은 invalid로 분류되어 이월되지 않는다.',
     ...(base.partialAssessment ? ['목록은 같은 지적을 한 줄로 합친 것이다. 다 판정하지 못하면 판정한 번호만 적어도 된다 — 적지 않은 번호는 실패가 아니라 다음 라운드로 그대로 이월된다. 단 [보안4 · 반드시 판정] 표시 지적은 반드시 FIXED 또는 OPEN 으로 적는다. 앞 지적과 같은 내용을 새 MUST-FIX 로 다시 적지 않는다(그 번호의 OPEN 으로 적는다).'] : []),
     newFindingRule,
     '새 SHOULD-FIX나 스타일·범위 확장 지적은 만들지 않는다. 직전 findings를 다시 리뷰 전체로 확장하지 않는다.',
     '직전 mustFix:', findings,
+    // REVIEW-DELTA-RESOLVE-PRIOR: the saved should rows are judged row by row — never re-raised as text (the tool carries OPEN rows).
+    ...(priorEdges.length ? [
+      '직전 shouldFix(엣지 · 착지를 막지 않는다) 각각을 REQUIREMENTS 항목에 `DELTA-EDGE <번호>: RESOLVED | <파일:줄 근거>` (고쳐짐) · `DELTA-EDGE <번호>: OPEN | <파일:줄 근거>` (여전히 성립) · `DELTA-EDGE <번호>: N/A | <파일:줄 근거>` (더는 해당 없음) 중 하나로 정확히 한 번 기록한다. 근거는 열 수 있는 파일 위치(`파일:줄` 또는 `파일 §절`)를 담아야 한다 — 근거 없는 줄 · 위치 없는 근거 · 같은 번호를 두 번 적은 줄은 무효로 세고 그 엣지는 그대로 이월된다. 이 목록의 지적을 새 MUST-FIX·SHOULD-FIX 문장으로 다시 적지 않는다 — OPEN 이면 도구가 이월한다.',
+      '직전 shouldFix:', priorEdges.map((edge, index) => `앞 엣지(E${index + 1}): ${findingClaim(edge)}`).join('\n'),
+    ] : []),
   ].join('\n\n');
 }
 
 export function assessDeltaReview(review: ReviewResult, previous: SavedReviewForDelta, preserveUnmarkedNewFindings = false, securityPostLand = false):
-  | { valid: true; mustFix: string[]; deltaFindings: Array<{ finding: string; status: 'fixed' | 'open' }>; excludedNewFindings: number; deltaAssessmentInvalid: Array<{ n: number; raw: string }>; unassessed: string[]; unparsedCurrent: number }
+  | { valid: true; mustFix: string[]; deltaFindings: Array<{ finding: string; status: 'fixed' | 'open'; evidence?: string }>; excludedNewFindings: number; deltaAssessmentInvalid: Array<{ n: number; raw: string }>; unassessed: string[]; unparsedCurrent: number;
+      /** REVIEW-DELTA-RESOLVE-PRIOR: the prior edge rows (E1…) and the reviewer's row-by-row judgment of them. */
+      priorEdges: string[]; edgeAssessment: DeltaEdgeAssessment; foldedResolved: number }
   | { valid: false; reason: string; unassessedSecurity?: number[]; deltaAssessmentInvalid?: Array<{ n: number; raw: string }> } {
   const priorFindings = deltaPriorFindings(previous);
   const statuses = new Map<number, 'fixed' | 'open'>();
   const rationales = new Map<number, string>();
+  // REVIEW-SAME-HEAD-FULL-NO-LOWER: a FIXED row's `| <근거>` is kept (the same-head save closes a stored must only with it).
+  const fixEvidence = new Map<number, string>();
   const deltaAssessmentInvalid: Array<{ n: number; raw: string }> = [];
   for (const item of review.requirements ?? []) {
     const raw = item.trim();
@@ -1321,8 +1344,11 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
     if (statuses.has(index) || (status === 'open' && !rationale)) deltaAssessmentInvalid.push({ n: index, raw });
     if (status === 'open' || !statuses.has(index)) statuses.set(index, status);
     if (status === 'open' && rationale && !rationales.has(index)) rationales.set(index, rationale);
+    if (status === 'fixed' && rationale && !fixEvidence.has(index)) fixEvidence.set(index, rationale);
   }
   const judged = (n: number) => statuses.get(n) === 'fixed' || rationales.has(n);
+  const priorEdges = deltaBaseEdges(previous);
+  const edgeAssessment = assessDeltaEdges(review.requirements, priorEdges);
   // REVIEW-MUSTFIX-INFLATION: with partial assessment a prior the reviewer left unjudged is carried unchanged (not a failed round) —
   // except a security-4 prior, which must be judged. Without it (policy absent/false) the round is all-or-fail as before.
   const missing = priorFindings.flatMap((_, index) => judged(index + 1) ? [] : [index + 1]);
@@ -1347,7 +1373,8 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
   }
   const unassessed = [...missing.map((n) => priorFindings[n - 1]!), ...(previous.carried ?? [])];
   const deltaFindings = priorFindings.flatMap((finding, index) => judged(index + 1)
-    ? [{ finding, status: statuses.get(index + 1)! }] : []);
+    ? [{ finding, status: statuses.get(index + 1)!,
+      ...(statuses.get(index + 1) === 'fixed' && fixEvidence.has(index + 1) ? { evidence: fixEvidence.get(index + 1)! } : {}) }] : []);
   // ⛔ 원문 단독 이월 금지(칸74): 이월 must는 «앞 지적(직전 head must #<번호>): <직전 원문> — 근거: <새 diff 근거 줄>»로 조립한다.
   // REVIEW-MUSTFIX-INFLATION: the carried text is the claim (findingClaim) so «앞 지적(…): 앞 지적(…): …» never nests.
   const openFindings = priorFindings.flatMap((finding, index) => {
@@ -1375,11 +1402,20 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
       mustNew.push(finding);
     }
   }
+  // REVIEW-DELTA-RESOLVE-PRIOR: a new finding equal to a row this same answer closed (DELTA-FINDING FIXED · DELTA-EDGE RESOLVED/N/A)
+  // is that closed row re-printed, not a new one — the reviewer's row judgment wins and the text is folded into it.
+  const closedThisRound = [
+    ...priorFindings.filter((_, index) => statuses.get(index + 1) === 'fixed'),
+    ...edgeAssessment.judged.filter((e) => e.status !== 'open').map((e) => e.finding),
+  ];
+  const beforeFold = mustNew.length;
+  mustNew = mustNew.filter((finding) => !closedThisRound.some((closed) => sameDeltaWording(closed, finding)));
+  const foldedResolved = beforeFold - mustNew.length;
   const excludedNewFindings = review.mustFix.length - unparsedCurrent - mustNew.length;
   // A carried row (cap overflow) can still be a placeholder from an older save — drop it here too.
   const unassessedKept = unassessed.filter((finding) => !isUnparsedFailPlaceholder(finding));
   return { valid: true, mustFix: [...openFindings, ...unassessedKept, ...mustNew], deltaFindings, excludedNewFindings, deltaAssessmentInvalid,
-    unassessed: unassessedKept, unparsedCurrent };
+    unassessed: unassessedKept, unparsedCurrent, priorEdges, edgeAssessment, foldedResolved };
 }
 
 export function classifyMainMergeOnlyCapExemptHead(
@@ -2477,6 +2513,8 @@ interface AuthoredEvidence {
   authoredBase?: string;
   /** 저작 범위 시작점의 출처. */
   authoredBaseKind?: 'merge-base' | 'pr-first-parent';
+  /** REVIEW-EVIDENCE-MERGE-BASE-FALLBACK: how the merge-base was obtained — local fetch, or GitHub compare (fetch refused). */
+  authoredBaseVia?: 'fetch' | 'compare-api';
   /** 안 좁힌 이유(좁혔으면 undefined). 부재와 미지를 가른다. */
   skipped?: 'no-git-seam' | 'base-unknown' | 'fetch-failed' | 'head-missing' | 'merge-base-unknown' | 'merged-range-unknown' | 'diff-failed' | 'nothing-to-narrow';
   excludedMainMergeFiles?: number;
@@ -2530,21 +2568,41 @@ export function narrowEvidenceToAuthored(pr: string, headSha: string, prDiff: st
   };
 
   // ⛔ `git fetch origin <branch>` 는 remote-tracking 갱신을 보장하지 않는다 — **FETCH_HEAD** 로 판정한다.
-  if (git(['fetch', 'origin', `refs/heads/${baseRef}`], 30_000).status !== 0) return { ...full, skipped: 'fetch-failed' };
-  const baseSha = git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'], 10_000);
-  if (baseSha.status !== 0 || !baseSha.stdout.trim()) return { ...full, skipped: 'fetch-failed' };
-  const baseCommit = baseSha.stdout.trim();
+  // REVIEW-EVIDENCE-MERGE-BASE-FALLBACK (#46257 4a12a135 · OP 12-17): the shared checkout's base fetch can be refused (ref lock held by
+  // the land train · a concurrent review's FETCH_HEAD). The review then showed the WHOLE three-dot diff (36 files, 12 PR-own) and the
+  // reviewer called main's merged files «scope expansion». The merge-base is also answerable without a fetch — GitHub compare
+  // (prMergeBaseCommit, the same anchor the merge-base-review door uses) — so a refused fetch falls back to it before giving up.
+  const baseFetched = git(['fetch', 'origin', `refs/heads/${baseRef}`], 30_000).status === 0;
+  const baseSha = baseFetched ? git(['rev-parse', '--verify', 'FETCH_HEAD^{commit}'], 10_000) : undefined;
+  const baseCommit = baseSha && baseSha.status === 0 ? baseSha.stdout.trim() : '';
+  const compareBase = (): string => {
+    const anchor = prMergeBaseCommit(pr, headSha, deps);
+    if ('error' in anchor) return '';
+    if (git(['rev-parse', '--verify', `${anchor.mergeBase}^{commit}`], 10_000).status !== 0) {
+      git(['fetch', 'origin', anchor.mergeBase], 30_000);
+      if (git(['rev-parse', '--verify', `${anchor.mergeBase}^{commit}`], 10_000).status !== 0) return '';
+    }
+    return anchor.mergeBase;
+  };
 
   if (git(['rev-parse', '--verify', `${headSha}^{commit}`], 10_000).status !== 0) {
     git(['fetch', 'origin', headSha], 30_000);
     if (git(['rev-parse', '--verify', `${headSha}^{commit}`], 10_000).status !== 0) return { ...full, skipped: 'head-missing' };
   }
 
-  const mergeBase = git(['merge-base', baseCommit, headSha], 10_000);
-  if (mergeBase.status !== 0 || !COMMIT_OID.test(mergeBase.stdout.trim())) {
-    return { ...full, skipped: 'merge-base-unknown' };
+  let mergeBaseCommit = '';
+  let authoredBaseVia: AuthoredEvidence['authoredBaseVia'] = 'fetch';
+  if (baseCommit) {
+    const mergeBase = git(['merge-base', baseCommit, headSha], 10_000);
+    if (mergeBase.status !== 0 || !COMMIT_OID.test(mergeBase.stdout.trim())) {
+      return { ...full, skipped: 'merge-base-unknown' };
+    }
+    mergeBaseCommit = mergeBase.stdout.trim();
+  } else {
+    mergeBaseCommit = compareBase();
+    if (!mergeBaseCommit) return { ...full, skipped: 'fetch-failed' };
+    authoredBaseVia = 'compare-api';
   }
-  const mergeBaseCommit = mergeBase.stdout.trim();
   let authoredBase = mergeBaseCommit;
   let authoredBaseKind: AuthoredEvidence['authoredBaseKind'] = 'merge-base';
   if (mergeBaseCommit === headSha) {
@@ -2567,10 +2625,10 @@ export function narrowEvidenceToAuthored(pr: string, headSha: string, prDiff: st
   // -z 로 받는다(리뷰 must-fix) — 기본 출력은 특수 경로를 **인용**하고 개행조차 담을 수 있어
   //   줄 단위 + trim() 파싱이 합법 경로를 손상시킨다. NUL 구분이면 인용도 손상도 없다.
   const authoredDiff = git(['diff', '--name-only', '-z', `${authoredBase}..${headSha}`], 30_000);
-  if (authoredDiff.status !== 0) return { ...full, authoredBase, authoredBaseKind, skipped: 'diff-failed' };
+  if (authoredDiff.status !== 0) return { ...full, authoredBase, authoredBaseKind, authoredBaseVia, skipped: 'diff-failed' };
   const authored = new Set(authoredDiff.stdout.split('\0').filter((x) => x.length > 0));
   const keep = paths3.filter((p) => authored.has(p));
-  if (keep.length === paths3.length) return { ...full, authoredBase, authoredBaseKind, authoredFiles: keep.length, skipped: 'nothing-to-narrow' };
+  if (keep.length === paths3.length) return { ...full, authoredBase, authoredBaseKind, authoredBaseVia, authoredFiles: keep.length, skipped: 'nothing-to-narrow' };
 
   const kept = new Set(keep);
   const chunks = splitDiffByFile(prDiff).filter((c) => {
@@ -2579,7 +2637,7 @@ export function narrowEvidenceToAuthored(pr: string, headSha: string, prDiff: st
     const p = diffHeaderPath(header);
     return p !== null && kept.has(p);
   });
-  return { diff: chunks.join(''), evidence: 'authored-only', prDiffFiles: paths3.length, authoredFiles: keep.length, authoredBase, authoredBaseKind };
+  return { diff: chunks.join(''), evidence: 'authored-only', prDiffFiles: paths3.length, authoredFiles: keep.length, authoredBase, authoredBaseKind, authoredBaseVia };
 }
 
 /** 리뷰 입력 머리에 붙는 증거 출처 한 줄 — 리뷰어가 **무엇을 보고 있는지** 알아야 한다. */
@@ -3143,26 +3201,71 @@ export function requestSavedClassification(input: {
 
 /**
  * REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE (0.4.17 P0 · 12-16 #46741): would saving `next` at the head's own file lower a verdict the land
- * reads? = the file is `pr-<PR>-<head12>.json` of this head holding a reviewed, known-count FAIL with open musts (not a carry) and `next`
- * does not still block the head — judged by its open core set, never by its verdict word (#46773 r1: a «fail» with no open core —
- * edge-only · musts dropped — clears in the admission like a warn). Only these replace the file: a result that still blocks (a classified
- * open core · an unknown finding count), this same head's delta assessment (E1: a later full review whose assessment closes every open
- * must releases the head), and the door's conscious fresh review of an undetermined base (`sameHeadFresh`). Unreadable file = no.
+ * reads? = the head holds a stored FAIL (below) and `next` does not still block the head — judged by its open core set, never by its
+ * verdict word (#46773 r1: a «fail» with no open core — edge-only · musts dropped — clears in the admission like a warn).
+ * REVIEW-SAME-HEAD-FULL-NO-LOWER (0.4.17 P0 · 12-16 #46780): on 03:45 KST a delta review of head d29c9bb9 stored FAIL (M3 open · in the
+ * head file and in the router's route-terra-third-46780-d29c9bb930fd.json); at 03:47 a `--full` re-ask of the same head took that FAIL as
+ * its delta base (#46773 ②), the reviewer wrote a bare `DELTA-FINDING 1: FIXED` (no code changed · no caller sends 'delete'), and the
+ * save trusted «a same-head delta assessment that closes every must» (#46773 E1) and replaced the head file with warn. r1 (#46793): an
+ * evidence line is model output too — a «FIXED | <path:line>» can be written to order. So a same-head re-review never lowers: the code
+ * the FAIL judged has not changed, and the stored FAILs (the head file ⊕ every route file of the head · `sameHeadStoredFails`) stand
+ * until a new head's delta review clears them (or a CROWN/OP signature answers them). Only a result that still blocks (a classified
+ * open core · an unknown finding count) replaces the head file — in any mode (a delta assessment, `--full`, the door's fresh review of
+ * an undetermined base `sameHeadFresh`, an explicit older `--since-review`). Anything else is saved beside (`sameHeadUnclosed` names
+ * the stored FAILs and the musts it leaves open). No stored FAIL = the head file is written as before (E1). A route file is guarded the
+ * same way (llm-route/route-cli.ts). Unreadable files are skipped.
  */
 export function sameHeadLowering(path: string, pr: string | number, head: string, next: Record<string, unknown>): boolean {
-  if (basename(path) !== `pr-${pr}-${head.slice(0, 12)}.json`) return false;
-  if (next.reviewed !== true || typeof next.sameHeadFresh === 'string') return false;
+  return sameHeadLoweringOf(path, pr, head, next).lowering;
+}
+
+export interface SameHeadLowering {
+  /** true = the save would lower a stored FAIL of this head → save beside. */
+  readonly lowering: boolean;
+  /** The stored FAILs (file ⊕ open musts) a lowering result leaves open (written as `sameHeadUnclosed` on the beside file). */
+  readonly unclosed: ReadonlyArray<{ readonly file: string; readonly open: readonly string[] }>;
+}
+
+export function sameHeadLoweringOf(path: string, pr: string | number, head: string, next: Record<string, unknown>): SameHeadLowering {
+  const none: SameHeadLowering = { lowering: false, unclosed: [] };
+  const name = basename(path);
+  const head12 = head.slice(0, 12).toLowerCase();
+  const route = parseRouteReviewFile(name);
+  if (name !== `pr-${pr}-${head.slice(0, 12)}.json` && !(route && route.pr === Number(pr) && route.head12 === head12)) return none;
+  if (next.reviewed !== true) return none;
   const nextProof = readReviewProof(next);
   const stillBlocks = String(next.verdict ?? '').toLowerCase() === 'fail'
     // an unknown count or an invalid classification blocks in the admission (fail closed) · a valid one blocks with an open core
     && (savedReviewCountUnknown(next) || nextProof.invalidFindings === true || (!!nextProof.findings && sameHeadOpenMusts(next).length > 0));
-  if (stillBlocks) return false;
-  if (next.deltaOutcome === 'reviewed' && typeof next.basedOn === 'string' && next.basedOn.toLowerCase() === head.toLowerCase()) return false;
-  let saved: Record<string, unknown>;
-  try { saved = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>; } catch { return false; }
-  if (saved.reviewed !== true || typeof saved.headCommit !== 'string' || saved.headCommit.toLowerCase() !== head.toLowerCase()
-    || String(saved.verdict ?? '').toLowerCase() !== 'fail' || isCarriedForwardRow(saved) || savedReviewCountUnknown(saved)) return false;
-  return sameHeadOpenMusts(saved).length > 0;
+  if (stillBlocks) return none;
+  const stored = sameHeadStoredFails(dirname(path), pr, head);
+  return stored.length ? { lowering: true, unclosed: stored } : none;
+}
+
+/** REVIEW-SAME-HEAD-FULL-NO-LOWER: the stored FAILs of one head a save could lower — `pr-<PR>-<head12>.json` ⊕ every
+ *  `route-<route>-<PR>-<head12>.json` holding a reviewed, known-count FAIL with open musts (not a carry) · unreadable = skipped. */
+export function sameHeadStoredFails(dir: string, pr: string | number, head: string): Array<{ file: string; open: string[] }> {
+  const head12 = head.slice(0, 12).toLowerCase();
+  const own = `pr-${pr}-${head.slice(0, 12)}.json`;
+  let names: string[];
+  try {
+    names = readdirSync(dir).filter(n => {
+      if (n === own) return true;
+      const r = parseRouteReviewFile(n);
+      return !!r && r.pr === Number(pr) && r.head12 === head12;
+    }).sort();
+  } catch { return []; }
+  const out: Array<{ file: string; open: string[] }> = [];
+  for (const file of names) {
+    let saved: Record<string, unknown>;
+    try { saved = JSON.parse(readFileSync(join(dir, file), 'utf8')) as Record<string, unknown>; } catch { continue; }
+    if (!saved || typeof saved !== 'object' || saved.reviewed !== true || typeof saved.headCommit !== 'string'
+      || saved.headCommit.toLowerCase() !== head.toLowerCase() || String(saved.verdict ?? '').toLowerCase() !== 'fail'
+      || isCarriedForwardRow(saved) || savedReviewCountUnknown(saved)) continue;
+    const open = sameHeadOpenMusts(saved);
+    if (open.length) out.push({ file, open });
+  }
+  return out;
 }
 
 /** The open musts of a saved review row (a classified row: its open core findings · else its mustFix) — the parse placeholder and a
@@ -3205,7 +3308,9 @@ export async function persistReviewedResult(input: {
   // is saved beside the head's verdict (scoped-<kind>-<PR>-<head12>.json) with no stage-ledger row on the head and no must-fix signal: the
   // head's own file and the review ledger keep the strictest verdict for every land reader.
   const declared = typeof enriched.reviewScope === 'string' && enriched.reviewScope ? enriched.reviewScope : null;
-  const scope = declared ?? (sameHeadLowering(input.canonicalResultPath, pr, pinnedHead, enriched) ? SAME_HEAD_REREVIEW_SCOPE : null);
+  // REVIEW-SAME-HEAD-FULL-NO-LOWER: the stored FAILs are the head file ⊕ every route file of the head · a same-head re-review never lowers them.
+  const lowered = declared ? null : sameHeadLoweringOf(input.canonicalResultPath, pr, pinnedHead, enriched);
+  const scope = declared ?? (lowered?.lowering ? SAME_HEAD_REREVIEW_SCOPE : null);
   const canonicalResultPath = scope ? join(dirname(input.canonicalResultPath), scopedReviewFile(scope, pr, pinnedHead)) : input.canonicalResultPath;
   const stageReview = scope ? undefined : input.stageReview;
   const lessonSignal = scope ? false : input.lessonSignal ?? true;
@@ -3227,7 +3332,8 @@ export async function persistReviewedResult(input: {
     ...normalized.result,
     ...(securityFindings !== undefined ? { securityFindings } : {}),
     ...(resolvedLedgerId ? { ledgerId: resolvedLedgerId, reviewId: resolvedLedgerId } : {}),
-    ...(scope ? { reviewScope: scope, ...(declared ? {} : { sameHeadKept: basename(input.canonicalResultPath) }) } : {}),
+    ...(scope ? { reviewScope: scope, ...(declared ? {} : { sameHeadKept: basename(input.canonicalResultPath),
+      sameHeadUnclosed: (lowered?.unclosed ?? []).map(u => ({ file: u.file, open: u.open.map(m => m.slice(0, 400)) })) }) } : {}),
   };
   const output: Record<string, unknown> = { ...baseResult, classificationAudit: classificationAudit(baseResult) };
   // LAND-SMART-MERGE-NOT-REFUSE ③(c) REVIEW-LOOP: the overlap record's smart-merge forecast rides on the review result —
@@ -3921,8 +4027,12 @@ async function runSelfReviewCliCommandPinned(
     const r1Cap = previousRoundCount >= REVIEW_CAP_R5_LIMIT && capExemptHead === undefined && !opts.reviewerMixCapClaimed
       ? r1CapState(pr, effectiveInstanceRoot(), 'author') : null;
     const r1CoreOpen = (r1Cap?.open ?? 0) > 0;
-    if (r1Cap && !r1CoreOpen && !(opAllowed && reason)) {
-      const message = `PR ${pr}: all r1 cores are closed (r1 ${r1Cap.r1Head.slice(0, 12)}). After the review cap (${REVIEW_CAP_R5_LIMIT}), an extra round requires an open r1 core or an OP allowlist entry and --over-cap-reason <reason>.`;
+    // One new round only. Pin it to the preflight head so a moving PR cannot inherit the exception.
+    const confirmationHead = previousRoundCount === REVIEW_CAP_R5_LIMIT && r1Cap?.lateWarningHead
+      && previousHeads.includes(r1Cap.lateWarningHead) && !previousHeads.includes(capPolicyHead)
+      && !savedEvidence.unreadableFiles.length && COMMIT_OID.test(capPolicyHead) ? capPolicyHead : undefined;
+    if (r1Cap && !r1CoreOpen && !confirmationHead && !(opAllowed && reason)) {
+      const message = `PR ${pr}: all r1 cores are closed (r1 ${r1Cap.r1Head.slice(0, 12)}). After the review cap (${REVIEW_CAP_R5_LIMIT}), an extra round requires an open r1 core, a new head confirming a late warning at the cap, or an OP allowlist entry and --over-cap-reason <reason>.`;
       deps.observeDoctorReview?.('cap-refused', { pr, head: capPolicyHead, previousRoundCount, round: previousRoundCount + 1, reason: 'r1-core-closed' }, { level: 'info' });
       deps.log('review.r1-cap', { pr, head: capPolicyHead, decision: 'r1-core-closed', previousRoundCount, r1Head: r1Cap.r1Head }, { level: 'info' });
       try { const pol = loadR1DoorPolicies(); if (pol) recordR1Door(effectiveInstanceRoot(), pol, [{ at: new Date(deps.now()).toISOString(), kind: 'cap', pr: Number(pr), head: capPolicyHead, decision: 'r1-core-closed', open: 0, previousRounds: previousRoundCount }], new Date(deps.now())); } catch { /* observation only */ }
@@ -3939,7 +4049,7 @@ async function runSelfReviewCliCommandPinned(
     const capPreflightPolicy = decideReviewCapPolicy({ pr, head: capPolicyHead,
       previousReviewCount: previousRoundCount, opAllowlisted: opAllowed, overCapReason: reason,
       priorAuthorization: authorization !== undefined && opAllowed, capClaimed: opts.reviewerMixCapClaimed,
-      mainMergeReviewInherited: capExemptHead !== undefined, r1CoreOpen });
+      mainMergeReviewInherited: capExemptHead !== undefined, r1CoreOpen, confirmationHead });
     if (previousRoundCount >= REVIEW_CAP_R5_LIMIT) {
       deps.observeDoctorReview?.('cap-attempt', { pr, previousRoundCount, round: previousRoundCount + 1, reasonProvided: Boolean(reason), opAllowed, mainMergeExempt: capExemptHead !== undefined }, { level: 'warn' });
     }
@@ -3984,7 +4094,26 @@ async function runSelfReviewCliCommandPinned(
         { level: fetched.status === 0 ? 'info' : 'warn' });
     }
     if (!opts.full || deltaFromR2) {
-      const selected = selectSavedReviewForDelta(pr, opts.sinceReview);
+      // A fleet adoption requests a delta on the exact new head. Preserve explicit options,
+      // same-head rounds and all existing saved-review validity / ancestry checks.
+      let adoptionSince: string | undefined;
+      if (!opts.full && !opts.scope && opts.sinceReview === undefined && capPreflightHead && !previousHeads.includes(capPreflightHead)) {
+        const { fileReviewLedgerStore, projectReviewLedger, reviewSubject } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+        const read = fileReviewLedgerStore(effectiveInstanceRoot()).read();
+        if (read.ok) {
+          const subject = reviewSubject(Number(pr), capPreflightHead);
+          const request = read.rows.slice().reverse().find(row => row.subject === subject && row.meta?.state === 'requested');
+          if (request?.actor === 'FLEET-CONDUCTOR' && request.reason === 'proposal adopted' && typeof request.meta?.since === 'string' && COMMIT_OID.test(request.meta.since)) {
+            const entries = projectReviewLedger(read.rows).entries;
+            const current = entries.get(subject);
+            if (current && ['requested', 'assigned', 'running'].includes(current.state) &&
+                ![...entries.values()].some(e => e.pr === Number(pr) && e.verdict === 'fail' && (e.must.length || e.disposition !== 'clear'))) {
+              adoptionSince = request.meta.since.toLowerCase();
+            }
+          }
+        }
+      }
+      const selected = selectSavedReviewForDelta(pr, opts.sinceReview, effectiveInstanceRoot(), adoptionSince);
       if ('error' in selected && opts.full) {
         // --full with no saved review: a first full review (nothing to assess).
       } else if ('error' in selected) {
@@ -4292,6 +4421,13 @@ async function runSelfReviewCliCommandPinned(
       continue;
     }
     const diffRead = diffResult.read;
+    if (confirmationHead && (diffRead.stale || diffRead.headCommit.toLowerCase() !== confirmationHead)) {
+      const message = `PR ${pr}: confirmation head changed. Retry on the current head.`;
+      deps.error(message);
+      if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, refusal: 'stale-head' });
+      failed += 1;
+      continue;
+    }
     let mainMergeCapExempt = false;
     if (capExemptHead !== undefined && !opts.reviewerMixPrimaryLane && !opts.reviewerMixCapClaimed) {
       const actualAnchors = prCompareAnchors(pr, deps);
@@ -4305,7 +4441,7 @@ async function runSelfReviewCliCommandPinned(
       const pinnedCapPolicy = decideReviewCapPolicy({ pr, head: diffRead.headCommit,
         previousReviewCount: previousRoundCount, opAllowlisted: opAllowed, overCapReason: reason,
         priorAuthorization: authorization !== undefined && opAllowed, capClaimed: opts.reviewerMixCapClaimed,
-        mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen });
+        mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen, confirmationHead });
       if (!pinnedCapPolicy.allowed) {
         const message = `PR ${pr}: pinned diff head가 main-merge-only 예외를 충족하지 않아 r5 상한 예외가 필요합니다.`;
         if (COMMIT_OID.test(diffRead.headCommit)) writeReviewLoopBreakerLock(pr, diffRead.headCommit, 'review-cap-exceeded');
@@ -4340,7 +4476,7 @@ async function runSelfReviewCliCommandPinned(
     const loopPolicy = decideReviewCapPolicy({ pr, head: diffRead.headCommit, previousReviewCount: previousRoundCount,
       opAllowlisted: opAllowed, overCapReason: reason,
       priorAuthorization: authorization !== undefined && opAllowed, capClaimed: opts.reviewerMixCapClaimed,
-      mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen,
+      mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen, confirmationHead,
       ...(loopLock ? { loopBreaker: { reason: String(loopLock.reason ?? 'review-loop-lock-corrupt'),
         ...(typeof loopLock.head === 'string' ? { head: loopLock.head } : {}) } } : {}),
     });
@@ -4391,7 +4527,7 @@ async function runSelfReviewCliCommandPinned(
     let mergeOnlyDeltaRange: { base: string; head: string } | undefined;
     // REVIEW-TRIAGE-AT-HAND-DOOR (#46362 terra r1 #3): an open r1 core admits the round itself — an old OP grant of another head is not
     // this round's authority, so its merge-only proof is not asked (a reason given now still takes the OP path).
-    if (authorization && authorization.head !== diffRead.headCommit.toLowerCase() && !opts.reviewerMixCapClaimed && !(r1CoreOpen && !reason)) {
+    if (authorization && authorization.head !== diffRead.headCommit.toLowerCase() && !opts.reviewerMixCapClaimed && !((r1CoreOpen || confirmationHead) && !reason)) {
       const git = deps.git;
       if (!git || diffRead.source !== 'sha-pinned' || diffRead.headCommitState !== 'known'
         || diffRead.currentHeadCommitState !== 'known' || diffRead.stale || diffRead.diff.status !== 0) {
@@ -4486,7 +4622,7 @@ async function runSelfReviewCliCommandPinned(
     // REVIEW-TRIAGE-AT-HAND-DOOR (#46362 terra r1 #3): an open r1 core admits the round past the cap with no person — an old OP
     // cap-override of an earlier head must not send it back into the OP claim flow (only a reason given now asks for the claim).
     const needsCapClaim = !opts.reviewerMixCapClaimed
-      && (loopWaiverClaimRequired || (previousRoundCount >= REVIEW_CAP_R5_LIMIT && Boolean(authorization || reason) && !(r1CoreOpen && !reason)));
+      && (loopWaiverClaimRequired || (previousRoundCount >= REVIEW_CAP_R5_LIMIT && Boolean(authorization || reason) && !((r1CoreOpen || confirmationHead) && !reason)));
     if (needsCapClaim) {
       const head = diffRead.headCommit.toLowerCase();
       const dir = join(effectiveInstanceRoot(), 'review-results');
@@ -4681,7 +4817,8 @@ async function runSelfReviewCliCommandPinned(
     if (deltaBase) deltaBase = scopeDeltaPrior(deltaBase, pr, diffRead, fullDiffForContextualDelta || assessFullDiff !== undefined, deps);
     if (deltaBase && opts.sinceReview === undefined) deltaBase = consolidateDeltaBase(deltaBase, savedEvidence.fixedFindings);
     if (deltaBase) {
-      intent = deltaReviewIntent(deltaBase, opts.sinceReview === undefined, assessFullDiff !== undefined);
+      intent = deltaReviewIntent(deltaBase, opts.sinceReview === undefined, assessFullDiff !== undefined,
+        deltaBase.headCommit.toLowerCase() === diffRead.headCommit.toLowerCase());
       intentTruncation = {};
       intentSource = 'fallback';
     } else if (opts.intent !== undefined) {
@@ -4798,6 +4935,7 @@ async function runSelfReviewCliCommandPinned(
       evidence: evidence.evidence, prDiffFiles: evidence.prDiffFiles,
       ...(evidence.authoredFiles !== undefined ? { authoredFiles: evidence.authoredFiles } : {}),
       ...(evidence.authoredBase ? { evidenceAuthoredBase: evidence.authoredBase } : {}),
+      ...(evidence.authoredBaseVia ? { evidenceAuthoredBaseVia: evidence.authoredBaseVia } : {}),
       ...(evidence.authoredBaseKind ? { evidenceAuthoredBaseKind: evidence.authoredBaseKind } : {}),
       ...(evidence.skipped ? { evidenceSkipped: evidence.skipped } : {}),
       goalLoaded: goalAcceptance.goalLoaded,
@@ -5019,7 +5157,9 @@ async function runSelfReviewCliCommandPinned(
       && [...review.mustFix, ...review.shouldFix].includes(f.text)).map(f => f.text);
     const modelFailReasons = [...review.mustFix, ...review.shouldFix];
     let deltaReceipt: Record<string, unknown> = {};
-    let deltaFindingsForLoop: Array<{ finding: string; status: 'fixed' | 'open' }> = [];
+    let deltaFindingsForLoop: Array<{ finding: string; status: 'fixed' | 'open'; evidence?: string }> = [];
+    // REVIEW-DELTA-RESOLVE-PRIOR: prior edge rows this round closed (RESOLVED · N/A with evidence) — not carried into the new result.
+    let deltaEdgesClosed: string[] = [];
     // An unreviewed failure has no loop-breaker assessment; do not report a false `clear` round.
     let loopBreakerOutput: Record<string, unknown> = {};
     if (deltaBase) {
@@ -5063,6 +5203,7 @@ async function runSelfReviewCliCommandPinned(
           ...(deltaBase.consolidation ? { deltaPrior: deltaBase.consolidation } : {}) };
       } else {
         deltaFindingsForLoop = assessed.deltaFindings;
+        deltaEdgesClosed = assessed.edgeAssessment.judged.filter((e) => e.status !== 'open').map((e) => e.finding);
         review = { ...review, reviewed: true, verdict: assessed.mustFix.length ? 'fail' : 'pass',
           mustFix: assessed.mustFix, shouldFix: [] };
         deltaReceipt = { basedOn: deltaBase.headCommit, basedOnReview: deltaBase.file,
@@ -5070,6 +5211,16 @@ async function runSelfReviewCliCommandPinned(
           ...(modelVerdictRaw === 'fail' || modelVerdictRaw === 'warn' ? { modelFailReasons } : {}),
           deltaInputChars: reviewInputChars, deltaDurationMs: reviewDurationMs, deltaEfficiency, deltaOutcome: 'reviewed',
           ...(assessed.unassessed.length ? { deltaUnassessed: assessed.unassessed.length } : {}),
+          ...(assessed.priorEdges.length || assessed.foldedResolved ? { deltaEdges: {
+            input: assessed.priorEdges.length,
+            resolved: assessed.edgeAssessment.judged.filter((e) => e.status === 'resolved').length,
+            notApplicable: assessed.edgeAssessment.judged.filter((e) => e.status === 'n/a').length,
+            open: assessed.edgeAssessment.judged.filter((e) => e.status === 'open').length,
+            unjudged: assessed.priorEdges.length - assessed.edgeAssessment.judged.length,
+            invalid: assessed.edgeAssessment.invalid.length,
+            foldedResolved: assessed.foldedResolved,
+            rows: assessed.edgeAssessment.judged.map((e) => ({ n: e.n, status: e.status, finding: safeLogText(e.finding, 300), evidence: safeLogText(e.evidence, 300) })),
+          } } : {}),
           ...(deltaBase.unparsedDropped || assessed.unparsedCurrent
             ? { deltaUnparsed: { priorDropped: deltaBase.unparsedDropped ?? 0, currentDropped: assessed.unparsedCurrent } } : {}),
           ...(deltaBase.consolidation ? { deltaPrior: deltaBase.consolidation } : {}) };
@@ -5109,7 +5260,7 @@ async function runSelfReviewCliCommandPinned(
       opAllowlisted: opAllowed, overCapReason: reason,
         priorAuthorization: authorization !== undefined && opAllowed,
         capClaimed: capReviewClaimed && previousRoundCount >= REVIEW_CAP_R5_LIMIT,
-        mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen,
+        mainMergeReviewInherited: mainMergeCapExempt, r1CoreOpen, confirmationHead,
         ...(nextStreak >= 2 ? { loopBreaker: { reason: 'two-consecutive-stale-reopen-rounds', head: diffRead.headCommit } } : {}),
       });
       if (nextStreak >= 2 && !postReviewLoopPolicy.allowed) {
@@ -5401,6 +5552,8 @@ async function runSelfReviewCliCommandPinned(
     for (const f of priorProof.findings ?? []) {
       if (isUnparsedFailPlaceholder(f.text)) continue; // never a prior claim (see selectSavedReviewForDelta)
       if (f.class === 'edge') {
+        // REVIEW-DELTA-RESOLVE-PRIOR: an edge the reviewer closed row by row (DELTA-EDGE RESOLVED/N/A) is not carried again.
+        if (deltaEdgesClosed.some(t => sameDeltaWording(t, f.text))) continue;
         if (!findings.has(f.text)) findings.set(f.text, f);
         continue;
       }
@@ -5413,8 +5566,16 @@ async function runSelfReviewCliCommandPinned(
         && ![...deltaBase!.mustFix, ...(deltaBase!.carried ?? [])].some(t => sameDeltaClaim(t, f.text))
         && savedEvidence.fixedFindings.some(t => sameDeltaClaim(t, f.text));
       if (consolidatedPrior && !fixedNow && f.fixed !== true && currentCore.some(t => sameDeltaClaim(t, f.text))) continue;
+      // REVIEW-DELTA-RESOLVE-PRIOR (#47052 r1c · `--since-review` = no consolidation): a still-open prior is counted once — the current
+      // round's OPEN row (same claim word for word, wrapper and evidence aside) is that prior; its older wrapper and raw original are not
+      // carried beside it (r1c showed the same 2 musts 3× each: raw r1 · r1b wrapper · r1c wrapper).
+      if (!fixedNow && f.fixed !== true && currentCore.some(t => sameDeltaWording(t, f.text))) continue;
       const fixed = f.fixed === true || fixedNow || fixedEarlier;
       findings.set(f.text, fixed ? { ...f, fixed: true } : f);
+    }
+    // REVIEW-DELTA-RESOLVE-PRIOR: a closed edge re-printed by this round's own structured findings is the closed row, not a new edge.
+    if (deltaEdgesClosed.length) for (const [text, f] of [...findings]) {
+      if (f.class === 'edge' && deltaEdgesClosed.some(t => sameDeltaWording(t, text))) findings.delete(text);
     }
     for (const f of review.securityFindings ?? []) {
       findings.set(f.text, { ...findings.get(f.text), text: f.text, class: 'core' });

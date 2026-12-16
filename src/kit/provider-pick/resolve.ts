@@ -16,6 +16,8 @@ export interface ResolveCtx {
   locale?: Locale;
   /** a person's explicit pick for this capability (Settings) — tried first, alone */
   pinned?: { provider: string; source?: string };
+  /** (provider, source) pairs already tried and failed — skipped, so the next call is the fallback */
+  exclude?: readonly { provider: string; source: string }[];
   now?: () => number;
 }
 
@@ -32,6 +34,7 @@ export async function resolve(capability: string, ctx: ResolveCtx): Promise<Reso
     if (ctx.pinned?.source && ctx.pinned.source !== source) continue;
     for (const p of providers) {
       if (!p.sources.includes(source)) continue;
+      if (ctx.exclude?.some((x) => x.provider === p.id && x.source === source)) continue;
       if (source === 'own-key' && p.keyRef && await ctx.keys.has(p.keyRef)) return { provider: p.id, source, handle: { source, keyRef: p.keyRef } };
       if (source === 'seat') {
         for (const job of p.seatJobs) {

@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { parse } from 'yaml';
+import { ALWAYS_RATCHETS_POLICY_PATH } from '../../scripts/ratchets/always-ratchets.js';
+import type { Plan } from './hand-ratchets.js';
 import * as bundledHost from '../../scripts/ratchets/host-literals-new.js';
 import * as bundledLlm from '../../scripts/ratchets/llm-catalog-literals.js';
 import * as bundledResource from '../../scripts/ratchets/resource-facts-literals.js';
@@ -165,4 +168,50 @@ export function runPushRatchetPreflight(repoRoot: string, options?: { baseRef?: 
   ].join('\n');
 
   return { ok: false, repoRoot, violations, message };
+}
+
+export function handRatchetPolicy() {
+  const policy = parse(readFileSync(new URL('../../graphs/policies/hand-pre-pr-ratchet-light.yaml', import.meta.url), 'utf8'));
+  if (!Number.isSafeInteger(policy.timeoutMs) || policy.timeoutMs <= 0) throw new Error('invalid light ratchet budget');
+  return policy as { timeoutMs: number; allowlist: string; baseline: string; fixtureDir: string; rules: string };
+}
+
+/** Called after the manager stages the candidate, before its commit and first push. */
+export function prepareHandPr(root: string, branch: string, ref?: string): Plan {
+  const skip = (reason: string): Plan => ({ edits: [], notes: ['skip rules-and-ratchets light · ' + reason] });
+  if (!existsSync(join(root, ALWAYS_RATCHETS_POLICY_PATH))) return { edits: [], notes: [] };
+  const base = resolveDiffMergeBase(root, ref);
+  if (!base) return skip('merge base unavailable');
+  let plan: Plan;
+  try {
+    const worker = createRequire(import.meta.url).resolve('./hand-ratchets.js');
+    const raw = execFileSync('bun', [worker, realpathSync(root), base, process.env.ELANOUS_REVIEW_WORK_ITEM || process.env.GITHUB_HEAD_REF || branch], {
+      encoding: 'utf8', timeout: handRatchetPolicy().timeoutMs, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    plan = JSON.parse(raw);
+    if (plan.edits.length) {
+      // An excluded or concurrently modified file must never ride along with an automatic edit.
+      const unstaged = execFileSync('git', ['--literal-pathspecs', 'diff', '--name-only', '-z', '--', ...plan.edits.map(e => e.file)],
+        { cwd: root, encoding: 'utf8' });
+      if (unstaged) return skip('repair target has unstaged changes');
+    }
+  } catch (error) {
+    return skip((error as NodeJS.ErrnoException).code ?? 'local worker unavailable');
+  }
+  root = realpathSync(root);
+  for (const { file, before } of plan.edits) {
+    const path = join(root, file);
+    let parent = dirname(path);
+    while (!existsSync(parent)) parent = dirname(parent);
+    if (!path.startsWith(root + '/') || realpathSync(parent) !== parent
+      || (before === null ? existsSync(path) : realpathSync(path) !== path || readFileSync(path, 'utf8') !== before)) {
+      throw new Error('ratchet repair target changed: ' + file);
+    }
+  }
+  for (const { file, before, after } of plan.edits) {
+    const path = join(root, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, after, { flag: before === null ? 'wx' : 'w' });
+  }
+  return plan;
 }

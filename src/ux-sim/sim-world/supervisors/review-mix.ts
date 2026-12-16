@@ -30,7 +30,10 @@ import { llmPackView } from '../../../kit/resource-facts/llm-pack.js';
 
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const mixDoc = llmPackView('review-mix');
-export const policy = parseReviewMixPolicy(mixDoc);
+// REVIEW-SUPPLY-ADAPTIVE (대표 12-17): the shipped review split is adaptive (roles.yaml review = allowed set ⊕ base) — these scenes test the
+// decision LOGIC (slot · sticky · blocked → other half → when_blocked · Claude pool · agy block) over the 12-01 ACP pair column, pinned
+// here (claude-acp 50 : gemini-acp 50 ⇢ grok ⇢ terra · fixed). The adaptive split has its own scenes (kit/review-mix/supply.sim.test.ts).
+export const policy = { ...parseReviewMixPolicy(mixDoc), mix: { terra: 0, 'claude-acp': 50, 'gemini-acp': 50 }, whenBlocked: ['grok', 'terra'] as const, adaptive: undefined };
 const handsDoc = llmPackView('claude-hands');
 const hands = parseClaudeHandsPolicy(handsDoc);
 const MIN = 60_000; // not-policy: one minute in ms (scenario clock unit)
@@ -131,25 +134,32 @@ async function pool(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutco
     ['P3-overage-next', pick([acct('mon', true, sample('mon', 0.3 + noise, 2 * DAY)), acct('wed', true, sample('wed', 0.1, 1 * DAY, { overage: true }))]), 'mon'],
     ['P4-rejected-next', pick([acct('mon', true, sample('mon', 0.3 + noise, 2 * DAY)), acct('wed', true, sample('wed', 0.5, 1 * DAY, { status: 'rejected', windows: { seven_day: { used: 0.5, resetsAt: T0 + DAY, status: 'rejected' } } }))]), 'mon'],
     ['P5-unlogged-skipped', pick([acct('fri', false, sample('fri', 0.1, DAY / 2)), acct('mon', true, sample('mon', 0.3 + noise, 2 * DAY))]), 'mon'],
-    // No samples: the reset_hint weekday orders (Monday 09:00 KST now → wed before fri).
-    ['P6-hint-orders', pick([acct('fri', true, null, 'fri'), acct('wed', true, null, 'wed')]), 'wed'],
+    // REVIEW-CLAUDE-DEFAULT-1217: no sample at all = fail-closed (an unmeasured window is never spent blind) — a measured account wins.
+    ['P6-no-sample-skipped', pick([acct('fri', true, null, 'fri'), acct('wed', true, null, 'wed')]), null],
+    ['P6b-measured-over-unmeasured', pick([acct('wed', true, null, 'wed'), acct('mon', true, sample('mon', 0.3 + noise, 2 * DAY))]), 'mon'],
+    // REVIEW-CLAUDE-DEFAULT-1217: five_hour used ≥ five_hour_hold (0.90) skips the account (the OP seat's 5-hour window).
+    ['P6c-five-hour-hold', pick([acct('wed', true, sample('wed', 0.2, 1 * DAY, { windows: { seven_day: { used: 0.2, resetsAt: T0 + DAY, status: 'allowed' }, five_hour: { used: 0.93, resetsAt: T0 + 2 * 3_600_000, status: 'allowed' } } })), acct('mon', true, sample('mon', 0.3 + noise, 2 * DAY))]), 'mon'],
     ['P7-all-out', pick([acct('mon', true, sample('mon', 0.97, 2 * DAY)), acct('wed', false, null, 'wed')]), null],
   ];
   for (const [id, got, want] of rows) if (got.account !== want) return fail(id, { got: got.account, want, looked: got.looked });
-  if (!rows[0]![1].looked.map((l) => `${l.account}:${l.verdict}`).join(' | ').startsWith('fri:not logged in — skipped | wed:ok — chosen | mon:ok — later reset'))
+  if (!rows[0]![1].looked.map((l) => `${l.account}:${l.verdict}`).join(' | ').startsWith('wed:ok — chosen | mon:ok — later reset | fri:not logged in — skipped'))
     return fail('P8-looked', rows[0]![1].looked);
   // Every account out → the claude-acp half is blocked → its PRs go to gemini-acp.
   const prs = prsFrom(ctx);
-  const ds = prs.map((pr) => decideReviewer({ pr, policy, signals: signals({ claude: rows[6]![1] }) }));
+  const ds = prs.map((pr) => decideReviewer({ pr, policy, signals: signals({ claude: rows.find((r) => r[0] === 'P7-all-out')![1] }) }));
   if (tally(ds) !== 'terra 0 · claude-acp 0 · gemini-acp 10 · grok 0 · none 0') return fail('P9-pool-out-gemini', tally(ds));
   // The live adapter: the shipped table (default · third), only ~/.claude logged in → third skipped; a missing sample is probed once,
   // and the probe's sample decides (the unlogged named account is never probed); a non-default account's home rides the ACP child env.
   const probes: string[] = [];
+  // REVIEW-SUPPLY-ADAPTIVE: a writable scratch root — the probe claim is written under a lock before the probe (#43194), and an
+  // unwritable root claims nothing (no probe), so '/nonexistent-sim-root' measured no account at all.
+  const probeRoot = mkdtempSync(join(tmpdir(), 'review-mix-probe-'));
   const live = liveReviewDecision(prs[1]!, {
-    stateRoot: '/nonexistent-sim-root', now: T0, policy, hands,
+    stateRoot: probeRoot, now: T0, policy, hands,
     loggedIn: (home, isDefault) => isDefault, codexLevel: () => 'L0', grokUsable: () => true, geminiBlocked: () => null,
     probe: (account, home, _isDefault, model) => { probes.push(`${account}@${home.split('/').pop()} ${model}`); return sample(account, 0.01, 3 * DAY); },
   });
+  rmSync(probeRoot, { recursive: true, force: true });
   if (probes.join(',') !== 'default@.claude haiku') return fail('L1-probe-once', probes);
   if (live.reviewer !== (prs[1]! % 2 ? 'gemini-acp' : 'claude-acp') || live.claudeAccount !== 'default' || Object.keys(live.env).length) return fail('L2-live', live);
   const looked = pickClaudeAccount({ accounts: [acct('default', true, sample('default', 0.01, 3 * DAY)), acct('second', false, null)], fuel, maxAgeMin: fuel.sampleMaxAgeMin, now: T0 }).looked;

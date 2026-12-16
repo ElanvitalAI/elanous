@@ -21,7 +21,9 @@ async function update(os: NodeJS.Platform, mode: 'normal' | 'legacy' | 'offline'
     const marker = join(prefix, 'install.json');
     const pkg = join(cliRoot, 'package.json');
     const source = 'https://example.invalid/releases/download/v0.4.17/elanous.tgz';
+    // ps1-encoding: not-ps1 initial install JSON
     writeFileSync(marker, JSON.stringify({ version: '0.4.17', source }));
+    // ps1-encoding: not-ps1 initial package JSON
     writeFileSync(pkg, JSON.stringify({ version: '0.4.17' }));
     const urls: string[] = [];
     const calls: string[][] = [];
@@ -53,7 +55,9 @@ async function update(os: NodeJS.Platform, mode: 'normal' | 'legacy' | 'offline'
           assert.equal(input, undefined);
         } else assert.equal(input, 'echo installer');
         if (mode === 'integrity') return { status: 1, stderr: 'checksum mismatch' };
+        // ps1-encoding: not-ps1 updated install JSON
         writeFileSync(marker, JSON.stringify({ version: '0.4.18', source }));
+        // ps1-encoding: not-ps1 updated package JSON
         writeFileSync(pkg, JSON.stringify({ version: '0.4.18' }));
         return { status: 0, stderr: '' };
       },

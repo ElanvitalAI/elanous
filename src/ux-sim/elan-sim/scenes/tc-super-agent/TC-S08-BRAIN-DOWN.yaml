@@ -1,0 +1,17 @@
+# TC-SUPER-ELAN S8 — apex 사슬 전부 거절(두뇌 오프라인) → 사다리 1단(결정적 경로)은 그대로 돈다: 요청 → 문 주인 · 받음 확인.
+schema: elan-sim-scene@1
+id: TC-S08-BRAIN-DOWN
+title: 두뇌 오프라인에도 결정적 경로로 요청 처리
+agent: tc-super-agent
+assumptions: { seed: 8, clock: "2026-12-17T02:20:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - brain: null
+    mail:
+      - { id: 81, from: REVIEW-LOOP, kind: request, body: "같은 must-fix(타입 단언 우회)가 3 PR 에서 반복 — 구조 칸으로" }
+      - { id: 82, from: OP, kind: bulletin, body: "[연방 공보] 착지 9/30h" }
+  - brain: null
+expect:
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 1 }
+  - { tick: 1, kind: acted, row: seen, to: OP, count: 1 }
+  - { tick: 1, kind: mail, to: REVIEW-LOOP, count: 1 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, verify } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parse } from 'yaml';
 import { runDesktopBuild, desktopReleasePolicy } from '../../../../scripts/release-loop/desktop-build-node.js';
 import { runDesktopAssetsUpload } from '../../../../scripts/release-loop/desktop-assets-upload-node.js';
@@ -9,6 +9,7 @@ import { runDesktopFeedRelease } from '../../../../scripts/release-loop/desktop-
 import { loadFeedPolicy } from '../../../../scripts/release-loop/desktop-feed-publish.js';
 import { readGraphContext, type CommandRunner } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
+import { fakeMacSigning } from '../release/mac-sign-fake.js';
 
 const id = 'RELEASE-DESKTOP-ASSETS-IN-GRAPH';
 
@@ -58,7 +59,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
       const built: string[] = [];
       let smoked = 0;
+      // MAC-SIGN-NOTARIZE-DESKTOP — the Mac build is Developer ID signed and notarized (synthetic signing seam)
+      const macSigning = fakeMacSigning(policy.mac_sign);
       const run: CommandRunner = (program, args, cwd) => {
+        const signed = macSigning.handle(program, args);
+        if (signed) return signed;
         // DESKTOP-MAIN-BOOT-NODE-SAFE — the boot smoke runs on the built main bundle after both dist builds, before staging
         if (program === 'bun' && args[0] === 'scripts/boot-smoke.ts') {
           assert.deepEqual(args, ['scripts/boot-smoke.ts', 'dist/main.js']);
@@ -79,6 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           built.push(args.includes('dist:mac') ? 'mac' : 'win');
           const dir = join(cwd!, policy.builder_output);
           mkdirSync(dir, { recursive: true });
+          if (args.includes('dist:mac')) macSigning.makeApp(dir);
           for (const ext of args.includes('dist:mac') ? ['dmg', 'zip', 'zip.blockmap'] : ['exe']) {
             writeFileSync(join(dir, `Elanous-${version}.${ext}`), `fixture ${ctx.seed} ${ext}`);
           }
@@ -89,7 +95,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.equal(args[2], tag);
           for (const file of args.slice(3, -2)) {
             const digest = createHash('sha256').update(readFileSync(file)).digest('hex');
-            assets.push({ name: file.split('/').at(-1)!, digest: `sha256:${digest}`, state: 'uploaded' });
+            assets.push({ name: basename(file), digest: `sha256:${digest}`, state: 'uploaded' });
           }
           return ok();
         }
@@ -123,15 +129,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // a main bundle that throws while loading stops the release before any installer is staged
       const refused = (program: string, args: string[], cwd?: string) => program === 'bun' && args[0] === 'scripts/boot-smoke.ts'
         ? { status: 1, stdout: '', stderr: '[boot-smoke] FAIL · node · ERR_INVALID_ARG_TYPE' } : run(program, args, cwd);
-      await assert.rejects(runDesktopBuild(context('desktop-build'), refused), /bun exited 1: \[boot-smoke\] FAIL/);
+      await assert.rejects(runDesktopBuild(context('desktop-build'), refused, { runInput: macSigning.runInput }), /bun exited 1: \[boot-smoke\] FAIL/);
       built.length = 0;
       const handlers = {
-        'desktop-build': () => runDesktopBuild(context('desktop-build'), run),
+        'desktop-build': () => runDesktopBuild(context('desktop-build'), run, { runInput: macSigning.runInput }),
         'desktop-assets-upload': () => runDesktopAssetsUpload(context('desktop-assets-upload'), run),
         'desktop-feed-release': () => runDesktopFeedRelease(context('desktop-feed-release'), feedDeps),
       };
       let node = next('verify', 'ok');
-      for (const expected of ['desktop-build', 'desktop-assets-upload', 'desktop-feed-release'] as const) {
+      assert.equal(node, 'desktop-build');
+      ctx.recorder.step('desktop-build');
+      outputs['desktop-build'] = await handlers['desktop-build']();
+      assert.equal(next('desktop-build', 'error'), 'traffic-failed-restore');
+      node = next('desktop-build', String(outputs['desktop-build'].outcome));
+      assert.equal(node, 'desktop-win-sign');
+      assert.equal(next('desktop-win-sign', 'ok'), 'desktop-win-feed-stage');
+      assert.equal(next('desktop-win-feed-stage', 'ok'), 'desktop-feed-publish');
+      assert.equal(next('desktop-win-feed-stage', 'partial'), 'approve-win-signed-upload');
+      assert.equal(next('desktop-win-feed-stage', 'fail'), 'approve-win-signed-upload');
+      assert.equal(next('desktop-feed-publish', 'ok'), 'approve-win-signed-upload');
+      assert.equal(next('approve-win-signed-upload', 'ok'), 'desktop-assets-upload');
+      node = next('desktop-win-sign', 'partial');
+      for (const expected of ['desktop-assets-upload', 'desktop-feed-release'] as const) {
         assert.equal(node, expected);
         ctx.recorder.step(expected);
         outputs[expected] = await handlers[expected]();

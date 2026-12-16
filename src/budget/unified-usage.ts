@@ -23,7 +23,7 @@ import {
 import { resolveGrokCredential } from '../grok/credential.js';
 import { getOpenRouterApiKey } from '../config.js';
 import { listCodexAccountsInStore } from '../oauth/codex-account-store.js';
-import { authStorePath, loadTokens } from '../oauth/store.js';
+import { authStorePath, defaultCodexHome, inspectCodexHomePath, loadTokens } from '../oauth/store.js';
 import { codexAccountReadStorePath } from '../oauth/codex-owner-mirror.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { describeResetCreditExpiry } from './codex-reset-credit-state.js';
@@ -61,6 +61,8 @@ export interface UnifiedUsageDeps {
   /** Test seam — same injection convention as listCodexAccounts. */
   readonly resolveGrokCredential?: () => unknown;
   readonly loadCodexHome?: (storeKey: string) => string | undefined;
+  /** OPS-AUTH-TEST-ISOLATION: validate codexHome (/tmp or missing -> RED) even with an injected fetchCodex. */
+  readonly validateCodexHome?: boolean;
   /** KEYS-PROACTIVE-REFRESH: `<home>/auth.json` text (test seam · default = the file). */
   readonly readCodexAuth?: (home: string) => string;
   readonly fetchCodex?: (opts: CodexFetcherOpts) => Promise<UsageSnapshot>;
@@ -431,11 +433,39 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
   const warningWindowMs = deps.resetCreditExpiryWarningMs ?? configuredResetCreditExpiryWarningMs();
   const nowMs = (deps.now ?? Date.now)();
 
+  // live reads validate; an injected fetcher (tests) validates only when it asks (validateCodexHome: true)
+  const shouldValidateHome = deps.validateCodexHome ?? !deps.fetchCodex;
+
   const rows: AccountUsageRow[] = [];
   // an injected fetcher (tests) never reads the host — fake homes are not «stale»
   const homeExists = deps.codexHomeExists ?? (deps.fetchCodex ? () => true : existsSync);
   for (const account of accounts) {
     const storedHome = loadHome(account.storeKey);
+    // OPS-AUTH-TEST-ISOLATION: when validation is on (live reads, or a test that asks), a /tmp or missing codexHome is RED first.
+    {
+      const homeToCheck = storedHome ?? (account.name === 'default' && shouldValidateHome ? defaultCodexHome() : undefined);
+      if (shouldValidateHome && homeToCheck) {
+        const health = inspectCodexHomePath(homeToCheck, {
+          ...(deps.codexHomeExists ? { exists: deps.codexHomeExists } : {}),
+        });
+        if (health.status === 'red') {
+          rows.push({
+            provider: 'codex',
+            accountName: account.name,
+            accountCount,
+            soleAccount,
+            credits: { status: 'error', detail: `invalid-codex-home:${health.reason} (${health.home})` },
+            subscription: { status: 'unavailable', reason: 'query-does-not-supply' },
+            resetCredits: { status: 'unavailable', detail: `invalid-codex-home:${health.reason}` },
+            codexHomeHealth: { status: 'red', reason: health.reason, home: health.home },
+            note: health.reason === 'temp-path'
+              ? `⛔ RED: codexHome 이 임시 경로(${health.home})를 가리킴 — 테스트 오염 의심 · elanous login openai-codex 로 복구`
+              : `⛔ RED: codexHome 경로 없음(${health.home}) — elanous login openai-codex 로 복구`,
+          });
+          continue;
+        }
+      }
+    }
     // ⛔⭐ CODEX-DEFAULT-TEST-LEAK (12-06): a stored home that no longer exists made `codex app-server` exit 1 —
     //   the row said only «exited (code=1)» and rotation skipped the account. The default account's home has a rule
     //   (CODEX_HOME || ~/.codex), so a vanished stored home falls back to it; a named account says what is wrong.
@@ -863,6 +893,11 @@ export function formatUnifiedUsage(report: UnifiedUsageReport): string {
       - (b.subscription.status === 'available' ? b.subscription.resetsAt : Infinity)
       || `${a.provider}/${a.accountName}`.localeCompare(`${b.provider}/${b.accountName}`));
   if (resetOrder.length > 0) lines.push(`  리셋 순서: ${resetOrder.map((row) => `${row.provider}/${safeUsageAccountName(row.accountName)}`).join(' → ')}`);
+  const redCodexHomes = report.rows.filter((row) => row.codexHomeHealth?.status === 'red');
+  for (const row of redCodexHomes) {
+    const h = row.codexHomeHealth!;
+    lines.push(`  ⛔ RED codexHome (${safeUsageAccountName(row.accountName)}): ${h.reason} (${h.home})`);
+  }
   return lines.join('\n');
 }
 

@@ -83,6 +83,9 @@ function assertNoTokenLeak(payload: unknown, tokens: readonly string[]): void {
   }
 }
 
+// 0.4.20 네이티브로 범위 안 needs-wsl 0건 — 새 needs-wsl 행은 이 단언을 깨뜨려야 한다.
+const REMAINING_NEEDS_WSL = [] as const;
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'WIN-NATIVE-BROWSER',
@@ -155,11 +158,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           env: { NODE_ENV: 'test', ELANOUS_WINDOWS_LIMITED_REASONS: 'policy', ELANOUS_LANG: 'en' },
         });
         assert.ok(report?.rows);
+        assert.deepEqual(caps.filter((row) => row.status === 'needs-wsl').map((row) => row.id), [...REMAINING_NEEDS_WSL]);
         assert.deepEqual(
           report.rows.filter((row) => row.status === 'needs-wsl').map((row) => row.id),
-          ['remote-federation', 'dynamic-app-permissions'],
+          [...REMAINING_NEEDS_WSL],
         );
-        assert.equal(report.line, '2 capabilities need WSL. Turn on WSL for every feature.');
+        assert.equal(report.line, '0 capabilities need WSL. Turn on WSL for every feature.');
 
         ctx.recorder.event('win-native-browser.roundtrip', {
           discoveryDir: seam.observedDirs[0],

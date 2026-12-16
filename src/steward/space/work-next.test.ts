@@ -535,3 +535,13 @@ describe('WORK-NEXT-HINTED-COORD-CELL-PULL — a coordinator cell hinted to this
     expect((rows.at(-1)?.skipped as Record<string, unknown> | undefined)?.['coordinator-hold']).toEqual(['HELD']);
   });
 });
+
+test('empty names both coordinator reservation and missing contract on a yellow cell', () => {
+  const rows: Record<string, unknown>[] = [];
+  const cell: BoardCell = { id: 'RESERVED-NO-SPEC', title: 'work', status: 'yellow', owner: 'TC', updatedAt: '2026-11-01T00:00:00Z' };
+  const result = workNext('TC-1', deps({ cells: () => [cell], isCoordinator: (s) => s === 'TC' }, rows), { handPull: true });
+  expect(result.code).toBe(3);
+  expect(result.code === 3 && result.breakdown).toContain('RESERVED-NO-SPEC');
+  expect(result.code === 3 && result.breakdown).toContain('coordinator-owned');
+  expect(result.code === 3 && result.breakdown).toContain('needs-spec');
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ONBOARD-NATIVE-FIRST-WSL-ADD": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-ONBOARD-NATIVE-FIRST-WSL-ADD",
+      "reason": "Windows is ready before the optional WSL kit and still opens after deferral or declined elevation."
+    }
+  }
+}

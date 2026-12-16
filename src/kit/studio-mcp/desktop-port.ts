@@ -153,7 +153,7 @@ export function createClaudeStudioMcpPort(owner: StudioOwner, deps: ClaudePortDe
   };
 }
 
-export type ElanousState = 'missing' | 'disabled' | 'connected' | 'disconnected';
+export type ElanousState = 'disconnectFailed' | 'missing' | 'disabled' | 'connected' | 'disconnected';
 type ElanousResult = { state: ElanousState; error?: string };
 
 export function createElanousStudioPort(
@@ -163,36 +163,48 @@ export function createElanousStudioPort(
   const path = join(options.configDir, 'config.json');
   const ledger = join(options.configDir, `.eln-mcp-${studioServerKey}.json`);
 
+  let disconnectFailed = false;
+
   // Atelier also stores seats under this root. The directory alone is not evidence of Elanous.
   function status(): ElanousState {
     if (installed && !installed()) return 'missing';
     if (!existsSync(path)) return installed ? 'disconnected' : 'missing';
     try {
       const { mcp } = JSON.parse(readFileSync(path, 'utf8'));
-      if (mcp?.enabled === false) return 'disabled';
       const rows = mcp?.servers?.filter((row: { id?: string }) => row?.id === studioServerKey);
+      // Keep the refusal across focus changes until the user removes the row or retries,
+      // even if the removal guide led the user to switch MCP off meanwhile.
+      if (disconnectFailed && rows?.length) return 'disconnectFailed';
+      disconnectFailed = false;
+      if (mcp?.enabled === false) return 'disabled';
       if (rows?.length !== 1 || !existsSync(ledger)) return 'disconnected';
       const [row] = rows;
       const record = JSON.parse(readFileSync(ledger, 'utf8'));
       if (record.key !== studioServerKey || !isDeepStrictEqual(record.server, { ...row, enabled: true })) return 'disconnected';
       return row.enabled === false ? 'disabled' : 'connected';
-    } catch { return 'disconnected'; } // The writer validates strictly and supplies localized guidance.
+    } catch { return disconnectFailed ? 'disconnectFailed' : 'disconnected'; } // The writer validates strictly and supplies localized guidance.
   }
 
   return {
     status,
+    configPath: path,
     async connect(): Promise<ElanousResult> {
       if (status() === 'missing') return { state: 'missing' };
       const result = await connectElanousStudio(options);
-      if (result.ok) return { state: status() };
+      if (result.ok) {
+        disconnectFailed = false;
+        return { state: status() };
+      }
       if (result.code === 'mcp-disabled') return { state: 'disabled' };
       return { state: status(), error: result.message };
     },
     async disconnect(): Promise<ElanousResult> {
       const state = status();
-      if (state !== 'connected') return { state };
+      // An edited row no longer compares equal. Let the guarded writer check ownership.
+      if (state === 'missing' || state === 'disabled' || (state === 'disconnected' && !existsSync(ledger))) return { state };
       const result = await disconnectElanousStudio(options);
-      return { state: status(), ...('message' in result && { error: result.message }) };
+      disconnectFailed = !result.restored;
+      return { state: disconnectFailed ? 'disconnectFailed' : status() };
     },
   };
 }

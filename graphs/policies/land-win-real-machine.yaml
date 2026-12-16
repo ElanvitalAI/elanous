@@ -1,0 +1,66 @@
+enabled: true
+carry: patch_id
+# Relative to the active instance (~/.elanous by default).
+receipt_dir: land-graph/win-real-machine
+actor: OP
+public_hosts: [elangram]
+reason_max: 240
+windows_paths:
+  - scripts/win/**
+  - '**/*.ps1'
+  - src/nexus/config/secrets/file-backend.ts
+  - src/shell-runner/file-engine.ts
+  - src/plugin-hooks/shell-hook.ts
+  - '**/{win,win32,windows,wsl}/**'
+  - '**/{win,win32,windows,wsl}.*'
+  - '**/{win,win32,windows,wsl}-*'
+  - '**/*-{win,win32,windows,wsl}.*'
+  - '**/*-{win,win32,windows,wsl}-*'
+  - '**/dpapi*'
+  - src/platform/ssh-command*
+  - src/platform/{default-shell,private-mode,process-tree,process-tree-probe,git-command}.ts
+  - apps/desktop/src/{main,auto-update,first-run-host,first-run-setup,project-folders,utility-folder-pick,app-runner-sandbox,app-deploy-one}.ts
+  - apps/desktop/src/credit-redeem/code-brain.ts
+  - graphs/policies/shell-profiles.yaml
+exclude:
+  - '**/*.test.ts'
+  - '**/*.test.ps1'
+  - .rules/**
+  - catalog/ux-sim/**
+  - plugins/*/sims/**
+  - '**/*.fixture.ts'
+  - src/ux-sim/**
+  - docs/**
+  - test/**
+runner:
+  host_role: win-test   # role:test is a gate-review-hand candidate (pregate · test-run · review) — a Windows real machine is not
+  host_tag: os:windows
+  remote_root: C:/Temp/land-win
+  shared_modules: C:/land-shared/node_modules
+  main_root: C:/land-shared/main
+  bun_exe: C:/land-shared/bun/bun.exe
+  timeout_sec: 600
+  max_attempts: 3
+  backoff_sec: 300
+  tests_per_pr_max: 16
+  limits: { timeout_sec: 1800, max_attempts: 10, backoff_sec: 86400, tests_per_pr_max: 32 }
+  git_buffer_bytes: 16777216
+  archive_exclude: [apps/pwa, apps/web, web, assets, '**/assets/**', seat-state, '**/seat-state/**', '.env*', '**/.env*', 'node_modules/**', '**/node_modules/**']
+  scene_worlds: [desktop, land]
+  handoff:
+    ko: 실기 불가 · OP waive 필요
+    en: Machine unavailable · OP waiver required
+scenario:
+  # Dedicated logged-in test account. Stage the signed, auto-start installer by commit.
+  installer: C:/land-shared/installers/{head}/Atelier.exe
+  python: C:/land-shared/uia-venv/Scripts/python.exe
+  cli: "%LOCALAPPDATA%/elanous/bin/elanous.cmd"
+  poll_ms: 250
+  hash_prefix: 12
+  evidence_labels: [Atelier, 아뜰리에, Getting started, 시작하기, Setting up Elanous, OK, PASS, FAIL, Done]
+  timeout_sec:
+    install: 120
+    first_window: 90
+    check: 15
+    doctor: 180
+    atelier: 90

@@ -539,6 +539,13 @@ host-change-react:
 host-change-react-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-change.ts" verify'
   timeout_ms: 30000 # one report read ⊕ one ledger read.
+# HOST-RECOVERED-TRIGGER (graphs/triggers/host-liveness-recovered.yaml · graphs/loop-agents/guardian/nodes/host-recovered.ts).
+host-recovered-react:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-recovered.ts" react'
+  timeout_ms: 120000 # one trigger-ledger read ⊕ one world-ledger read ⊕ ≤ 4 detached spawns per event ⊕ one msg post (≤ 30 s) per event.
+host-recovered-react-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-recovered.ts" verify'
+  timeout_ms: 30000 # one file read.
 # ORGANS-LIVE-FROM-SOURCE (graphs/triggers/land-repair-organ.yaml · src/kit/elan-organ/form-source.ts · organ-run-nodes.ts) — No shadow mode.
 land-repair-organ-run:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" begin land-repair && bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" elan organs --run land-repair --json'

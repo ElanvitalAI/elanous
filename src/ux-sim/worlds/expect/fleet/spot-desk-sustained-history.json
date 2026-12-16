@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-DESK-SUSTAINED-HISTORY": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "With the earlier desk ask of the lane refused inside desk_ask_max_age_min, a spot tick that lands on the newest re-ask still awaiting its answer reads sustained local pressure and the guard allows the launch; a lane's first ask with no answer stays the L1-first hold.",
+      "redReason": "a desk re-ask awaiting its answer hid the refusals before it — the guard denied «local pressure not observed sustained»"
+    }
+  }
+}

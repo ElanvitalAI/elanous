@@ -1,0 +1,41 @@
+graph_id: host-liveness-recovered
+version: 1
+# HOST-RECOVERED-TRIGGER (0.4.18 P1 · 대표 12-16 «기기(mbpo 등)가 돌아오면 통합관제에 트리거되는 것 구현돼 있나?») — the «back» half of
+# host-liveness-absent.yaml. The guardian health tick (src/kit/host-liveness/observations.ts) lifts a host down → ready and emits one
+# `host.recovered` event (host · down_min · recovered_at · debounced per host · graphs/policies/host-liveness.yaml `recovered:`);
+# this graph wakes on it, starts the host's waiting experiments (world ledger `world-host-experiment` · `eln world host experiment`)
+# only on an `experiment:allowed` host, and posts one control line to OP. Node kinds: code (agent · cmd) = react · judge = verify.
+# The recipe owns its safety (snapshot · revert); the trigger only starts it. No shadow mode.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Host recovered → waiting experiments start ⊕ control line (host.recovered · experiment:allowed only)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    On every host.recovered event: GUARDIAN reads the experiments waiting for that host in the world ledger, starts each allowed
+    recipe (graphs/policies/host-liveness.yaml recovered.recipes) as a detached eln child when the host carries experiment:allowed,
+    records one start / hold row per experiment, and posts «<host> 복귀(꺼짐 N분) · 대기 실험 K개 시작» (or «알림만») to OP.
+  owner: GUARDIAN
+  trigger:
+    condition:
+      when:
+        event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: host.recovered } }
+      cooldown_min: 1
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/host-registry/recovered/last.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [30]
+entry_node: react
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: react, kind: agent, recipe: 'cmd:host-recovered-react', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:host-recovered-react-verify', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: react, on: outcome, map: { ok: verify, fail: verify, error: failed } }
+  - { from: verify, on: outcome, map: { ok: done, fail: failed, error: failed } }

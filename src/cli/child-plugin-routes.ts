@@ -12,6 +12,7 @@ import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 import type { GraphRunOptions } from '../graph-runner/runner.js';
 import type { GraphCapabilityRegistry } from '../graph-runner/capabilities.js';
 import { randomUUID } from 'node:crypto';
+import { parse as parseYaml } from 'yaml';
 import { createGraphProgressCollector, type GraphProgressObservation } from '../graph-runner/graph-progress-observation.js';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -57,7 +58,16 @@ export function assertSafeNonOrdinaryGraphDispatch(input: {
     'app-build.publish@1',
   ] as const;
   const source = readFileSync(input.graphFile, 'utf8');
-  if (protectedCapabilities.some(cap => source.includes(cap))) {
+  // Inspect decoded YAML too: quoted escapes and aliases must not hide a capability.
+  // Keep the raw check for existing conservative treatment of comments and malformed files.
+  const seen = new WeakSet<object>();
+  const containsProtected = (value: unknown): boolean => {
+    if (typeof value === 'string') return protectedCapabilities.some(cap => value.includes(cap));
+    if (!value || typeof value !== 'object' || seen.has(value)) return false;
+    seen.add(value);
+    return Object.entries(value).some(([key, child]) => containsProtected(key) || containsProtected(child));
+  };
+  if (protectedCapabilities.some(cap => source.includes(cap)) || containsProtected(parseYaml(source))) {
     throw new Error('APP_BUILD_FORGED_GRAPH_REFUSED');
   }
   if (input.args.appSlug !== undefined) {
@@ -305,6 +315,12 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
         // The owner gets the full publish-approval window here (not the short shell window); running out of
         // it, or a cancelled turn, leaves the node waiting and resumable instead of recording a refusal.
         const decision = await decideWith(state.pending.message, turnSignal, APP_BUILD_OWNER_APPROVAL_WINDOW_MS);
+        // Do not consume the decision when the seat cap closes the turn at the review boundary.
+        // The durable, still-undecided card can be presented again on the next turn.
+        if (turnSignal?.aborted && isSeatTurnCapAbort(turnSignal.reason)) {
+          return { ...state, graphObservation: progress.snapshot(),
+            approvalHold: approvalHold(state, APP_BUILD_REVIEW_PUBLISH_NODE, 'turn-cancelled') };
+        }
         if (dispatchContext?.signal?.aborted && !isApprovalHold(decision)) throw new Error('APP_BUILD_OWNER_PRESENTATION_REFUSED');
         if (isApprovalHold(decision)) {
           return { ...state, graphObservation: progress.snapshot(),

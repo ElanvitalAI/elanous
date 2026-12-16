@@ -1,0 +1,14 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-RESOLVE-PYTHON-WIN
+    module: src/ux-sim/sim-world/desktop/win-resolve-python-win.ts
+fixture:
+  home: 'C:\Users\Test User'
+  venv: 'C:\Users\Test User\.local\share\elanous\python\venv\Scripts\python.exe'
+  declared: '3.12.12'
+  pinned: 'C:\Users\Test User\.pyenv\pyenv-win\versions\3.12.12\python.exe'
+  empty: 'C:\Empty\python.exe'
+  search: 'C:\Empty;D:\Python'
+  onPath: 'D:\Python\python.exe'
+  version: [3, 12, 12]

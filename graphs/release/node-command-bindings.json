@@ -76,5 +76,14 @@
   "desktop-feed-release": {
     "recipe": "cmd:desktop-feed-release",
     "command": "bun scripts/release-loop/desktop-feed-release-node.ts"
+  },
+  "desktop-win-feed-stage": { "recipe": "cmd:desktop-win-feed-stage", "command": "bun scripts/release-loop/desktop-win-sign-node.ts" },
+  "desktop-feed-publish": { "recipe": "cmd:desktop-feed-publish", "command": "bun scripts/release-loop/desktop-win-sign-node.ts" },
+  "desktop-win-sign": {
+    "recipe": "cmd:desktop-win-sign",
+    "command": "bun scripts/release-loop/desktop-win-sign-node.ts"
+  },
+  "approve-win-signed-upload": {
+    "recipe": "approval:win-signed-upload"
   }
 }

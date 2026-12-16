@@ -22,7 +22,8 @@ export function createChildPluginRuntimeContract(options: ChildPluginRuntimeOpti
     runtimeTools: listToolRuntimes('tui'),
     getToolRuntime,
     dispatchToolRuntime: (name, args, signal) => dispatchToolByName(name, args, { ...context, signal }),
-    dispatchPluginTool: routes.dispatchPluginTool,
+    // Forward the caller’s turn signal to the graph approval boundary unchanged.
+    dispatchPluginTool: (name, args, signal) => routes.dispatchPluginTool(name, args, signal),
   };
 }
 

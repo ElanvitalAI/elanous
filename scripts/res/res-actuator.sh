@@ -17,7 +17,7 @@
 #   state       → cloud-vm.sh status <host> (read-only · the 6th column is the cloud state) · GUARDIAN-VM-AUTOSCALE-ONOFF verify
 #   image       → TODO actuator (golden image snapshot) — exits 3 until an image API is wired
 set -u
-export PATH=$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin   # /snap/bin = gcloud on a Linux HQ (12-04: without it the gcp roster probe failed and the VM budget pace missed every GCP VM)
+export PATH=${ELANOUS_CLOUD_CLI_DIR:+$ELANOUS_CLOUD_CLI_DIR:}$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin   # /snap/bin = gcloud on a Linux HQ (12-04: without it the gcp roster probe failed and the VM budget pace missed every GCP VM)
 step=${1:?step}; host=${2:?host}; lease=${3:-manual}
 SS=${ELANOUS_SEAT_STATE:-$HOME/elanous-hq/seat-state}
 ssh_() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" "$@"; }
@@ -63,10 +63,20 @@ case $step in
   map) exec "$SS/OP/tools/cloud-vm.sh" map ;;
   roster)
     setopt pipefail   # a failed cloud CLI must surface as #probe-failed, not as awk exit 0
-    GPROJ=${ELANOUS_GCP_PROJECT:-pearlplaygroud}; GSA=${ELANOUS_GCP_SA:-elanous-ops-automation@$GPROJ.iam.gserviceaccount.com}
+    # the roster READS — its legacy (human-session) SA is the reader (guardian-sa · compute.viewer), never the actor
+    GPROJ=${ELANOUS_GCP_PROJECT:-pearlplaygroud}; GSA=${ELANOUS_GCP_SA:-guardian-sa@$GPROJ.iam.gserviceaccount.com}
     AWSR=${ELANOUS_AWS_REGION:-ap-northeast-2}; AZRG=${ELANOUS_AZ_RG:-RG-ELANOUS-PROOF}; bad=0
-    gcloud compute instances list --project "$GPROJ" --impersonate-service-account="$GSA" --format='value(name,status,machineType.basename())' 2>/dev/null \
-      | awk -F'\t' 'NF>=2{printf "gcp\t%s\t%s\t%s\n",$1,tolower($2),$3}' || { print "#probe-failed\tgcp"; bad=$((bad+1)); }
+    # GCP-KEYLESS-AUTOMATION-AUTH: the reader SA by WIF (no human session) when configured · unmeasurable → #probe-failed (never 0 VMs)
+    # fail closed: helper not run / crashed / no mode = #probe-failed (never the human session · never 0 VMs)
+    GCP_AUTH_MODE=; kl=
+    if [[ -n ${ELANOUS_GCP_KEYLESS_ENV:-} ]]; then kl=$("$ELANOUS_GCP_KEYLESS_ENV" --role reader 2>/dev/null) || GCP_AUTH_MODE=unmeasurable
+    else kl=$(bun "${0:A:h}/../lib/gcp-keyless-env.ts" --role reader 2>/dev/null) || GCP_AUTH_MODE=unmeasurable; fi
+    [[ -z $GCP_AUTH_MODE ]] && eval "$kl"
+    [[ ${GCP_AUTH_MODE:-} == wif ]] && GSA=
+    [[ ${GCP_AUTH_MODE:-} == wif || ${GCP_AUTH_MODE:-} == legacy ]] || GCP_AUTH_MODE=unmeasurable
+    if [[ ${GCP_AUTH_MODE:-} == unmeasurable ]]; then print "#probe-failed\tgcp"; bad=$((bad+1))
+    else gcloud compute instances list --project "$GPROJ" ${GSA:+--impersonate-service-account=$GSA} --format='value(name,status,machineType.basename())' 2>/dev/null \
+      | awk -F'\t' 'NF>=2{printf "gcp\t%s\t%s\t%s\n",$1,tolower($2),$3}' || { print "#probe-failed\tgcp"; bad=$((bad+1)); }; fi
     aws ec2 describe-instances --region "$AWSR" --filters Name=instance-state-name,Values=pending,running,stopping \
       --query 'Reservations[].Instances[].[Tags[?Key==`Name`].Value|[0],State.Name,InstanceType,InstanceId,Tags[?Key==`elanous-keep-off`].Value|[0]]' --output text 2>/dev/null \
       | awk -F'\t' 'NF>=3{n=($1=="None"||$1=="")?$4:$1; printf "aws\t%s\t%s\t%s\t%s\n",n,$2,$3,($5==""?"None":$5)}' || { print "#probe-failed\taws"; bad=$((bad+1)); }

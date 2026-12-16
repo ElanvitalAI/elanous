@@ -54,15 +54,16 @@ export function worldRowsFor(s: HandWorkspaceStatus, hostKey: string, at: string
 
 /** `gc --worktrees` (HAND-WORKTREE-AGE-HYGIENE · kit reap/hand-wt-age): the host pass · `--last [--detach]` = the guardian's
  *  harvest (last receipt ⊕ free now) and the next pass started detached. One pass at a time (lock beside the receipt). */
-async function handWorktreeAgeGc(o: { last?: boolean; detach?: boolean; hqRoot?: string; apply?: boolean; json?: boolean }): Promise<void> {
+async function handWorktreeAgeGc(o: { last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean }): Promise<void> {
   const k = await import('../reap/hand-wt-age.js');
-  const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+  const { effectiveInstanceRoot, prodInstanceRoot } = await import('../../instance/resolve.js');
   const { handRoot } = await import('./index.js');
   const policy = k.loadHandWtAgePolicy();
   const root = handRoot(o.hqRoot ? { hqRoot: o.hqRoot } : {});
-  const receiptFile = k.handWtAgeReceiptPath(effectiveInstanceRoot());
+  const stateRoot = effectiveInstanceRoot();
+  const receiptFile = k.handWtAgeReceiptPath(stateRoot);
   if (o.last) {
-    const argv = [process.execPath, process.argv[1]!, 'hand', 'workspace', 'gc', '--worktrees', '--apply', '--json', ...(o.hqRoot ? ['--hq-root', o.hqRoot] : [])];
+    const argv = [process.execPath, process.argv[1]!, 'hand', 'workspace', 'gc', '--worktrees', '--apply', '--json', ...(o.hqRoot ? ['--hq-root', o.hqRoot] : []), ...(o.hqHost ? ['--hq-host', o.hqHost] : [])];
     const a = o.detach ? k.answerAndStart({ root, receiptFile, argv, policy })
       : { schema: 'hand-wt-age-answer/1' as const, root, freeMbNow: k.liveHandWtAgeDeps.freeMb(root), last: k.readHandWtAgeReceipt(receiptFile), running: k.handWtAgeRunning(receiptFile, policy), started: false };
     out(o.json, a, () => `${a.root}: free ${a.freeMbNow ?? '?'}MB · last pass ${a.last ? `${a.last.at} ${a.last.mode} removed ${a.last.removed.length} salvaged ${a.last.salvaged.length} freed ${Math.round(a.last.freedBytes / 2 ** 20)}MB` : 'none'}`
@@ -75,8 +76,17 @@ async function handWorktreeAgeGc(o: { last?: boolean; detach?: boolean; hqRoot?:
   }
   try {
     const r = k.runHandWtAge({ root, apply: !!o.apply, policy });
-    if (o.apply) k.writeHandWtAgeReceipt(receiptFile, r);
-    out(o.json, r, () => `${o.apply ? 'removed' : 'would remove'} ${r.removed.length} hand trees (salvaged ${r.salvaged.length}) of ${r.trees} · ${r.mode} mode (cutoff ${r.cutoff})`
+    const { declaredHqHost } = await import('../../hq/declaration.js');
+    const { hqLocalHostName } = await import('../../hq/hq.js');
+    const { homedir } = await import('node:os');
+    const { loadSourceWorktreePolicy, runSourceWorktreePass } = await import('../reap/hygiene.js');
+    const sourceWorktrees = stateRoot === prodInstanceRoot() ? runSourceWorktreePass({
+      home: homedir(), stateRoot, host: hqLocalHostName(), hqHost: o.hqHost ?? declaredHqHost(),
+      apply: !!o.apply, nowMs: Date.now(), policy: loadSourceWorktreePolicy(),
+    }) : [];
+    const receipt = sourceWorktrees.length ? { ...r, sourceWorktrees } : r;
+    if (o.apply) k.writeHandWtAgeReceipt(receiptFile, receipt);
+    out(o.json, receipt, () => `${o.apply ? 'removed' : 'would remove'} ${r.removed.length} hand trees (salvaged ${r.salvaged.length}) of ${r.trees} · ${r.mode} mode (cutoff ${r.cutoff})`
       + ` · kept ${Object.entries(r.kept).map(([w, n]) => `${w} ${n}`).join(' · ') || '0'}${r.caches.length ? ` · caches ${r.caches.length}` : ''}`
       + ` · free ${r.freeMbBefore ?? '?'} → ${r.freeMbAfter ?? '?'}MB${r.refused ? ` · REFUSED ${r.refused}` : ''}`);
     if (r.refused) process.exitCode = 1;
@@ -159,9 +169,10 @@ export function registerHandCommands(program: Command): void {
     .option('--worktrees', 'the host pass over every hand tree under this host\'s hand root (HAND-WORKTREE-AGE-HYGIENE)')
     .option('--last', 'with --worktrees: print the last pass receipt and free space now (the guardian\'s harvest)')
     .option('--detach', 'with --worktrees --last: also start the next pass (--apply) detached when none runs')
+    .option('--hq-host <host>', 'HQ identity carried by the guardian host sweep')
     .option('--hq-root <dir>', 'HQ folder (default ~/elanous-hq)')
     .option('--apply').option('--json')
-    .action(async (o: { seat?: string; worktrees?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; apply?: boolean; json?: boolean }) => {
+    .action(async (o: { seat?: string; worktrees?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean }) => {
       if (o.worktrees) { await handWorktreeAgeGc(o); return; }
       if (!o.seat) { process.stderr.write('hand workspace gc: --seat <seat> (tmp pass) or --worktrees (hand tree age pass)\n'); process.exitCode = 1; return; }
       const seatName = o.seat;

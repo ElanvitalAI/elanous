@@ -1,3 +1,4 @@
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { Database } from 'bun:sqlite';
@@ -71,8 +72,7 @@ export function appendSeatRequestRows<T>(path: string, rows: readonly T[],
     closeSync(fd);
     fd = undefined;
     renameSync(temp, path);
-    const directory = openSync(dirname(path), 'r');
-    try { fsyncSync(directory); } finally { closeSync(directory); }
+    syncParentDirectory(path);
   } catch (error) {
     if (fd !== undefined) closeSync(fd);
     try { unlinkSync(temp); } catch { /* temp was not created or already renamed */ }

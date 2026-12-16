@@ -74,9 +74,36 @@ function persistVerifiedReview(route: string, engine: string, pr: string, head: 
     // REVIEW-MIX-CLAUDE-ACP-HALF ②: reviewer = the engine (terra | claude-acp) · the route (account) rides beside it · fingerprint.
     const fp = fingerprint ? { reviewerFingerprint: fingerprint.replace(/^reviewer=\S+/u, `reviewer=${engine === 'grok' ? 'grok(fallback)' : engine}`) } : {};
     const tagged = engine === 'grok' ? { ...result, reviewer: 'grok(fallback)', reviewerRoute: route, fallbackReason: why.slice(0, 600), ...fp } : { ...result, reviewer: engine, reviewerRoute: route, ...fp };
+    // REVIEW-SAME-HEAD-FULL-NO-LOWER C1: the router's copy never lowers a stored FAIL of this head either (the head file ⊕ every route file) —
+    // a lowering (or scoped) result was already saved beside by `self review` (its own save goes through the same judgement); the route file stays.
+    const kept = routeCopyKeepsFail(file, pr, head, tagged);
+    if (kept) { console.error(`[review route] kept ${file} — ${kept}`); return; }
     writeFileSync(file, `${JSON.stringify(tagged)}\n`);
     console.error(`[review route] saved ${file}${engine === 'grok' ? ' · reviewer=grok(fallback)' : ''}`);
   } catch (e) { console.error(`[review route] verdict not saved: ${e instanceof Error ? e.message : String(e)}`); }
+}
+
+/** REVIEW-SAME-HEAD-FULL-NO-LOWER: why the router must not write `result` at `file` · null = write. A declared scoped review is never a
+ *  route verdict (self review saved it beside the head's) · a same-head re-review never lowers a stored FAIL of the head (the head file ⊕
+ *  every route file — the same judgement as the self review save). A judgement that cannot run keeps an existing FAIL at `file`. */
+export function routeCopyKeepsFail(file: string, pr: string, head: string, result: Record<string, unknown>): string | null {
+  if (typeof result.reviewScope === 'string' && result.reviewScope) return `scoped review (${result.reviewScope}) — it stands beside the head verdict, never a route verdict`;
+  try {
+    const { sameHeadLoweringOf } = require('../agent-substrate/self-review-cli.js') as typeof import('../agent-substrate/self-review-cli.js');
+    const l = sameHeadLoweringOf(file, pr, head, result);
+    if (!l.lowering) return null;
+    const open = l.unclosed.reduce((n, u) => n + u.open.length, 0);
+    return `same-head lowering (stored FAIL ${l.unclosed.map(u => u.file).join(' · ')} · open must ${open}) — the result stands beside, the head keeps its FAIL`;
+  } catch (e) {
+    try {
+      const { readFileSync } = require('node:fs') as typeof import('node:fs');
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as { verdict?: unknown };
+      if (String(saved.verdict ?? '').toLowerCase() === 'fail' && String(result.verdict ?? '').toLowerCase() !== 'fail') {
+        return `same-head judgement unavailable (${e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120)}) — the stored FAIL is kept`;
+      }
+    } catch { /* no stored file — nothing to lower */ }
+    return null;
+  }
 }
 
 /** Drop a caller's --save: the router persists only after the head re-check. */

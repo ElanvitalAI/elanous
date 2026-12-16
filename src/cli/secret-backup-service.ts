@@ -1,7 +1,7 @@
 /** Member-scoped, client-encrypted static-secret backup. The Nexus API only sees signed ciphertext. */
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { constants } from 'node:fs';
 import { createBackupRecoveryKeyPair, createBackupSenderKeyPair, decryptMemberBackup, encryptMemberBackup,
   MAX_BACKUP_WIRE_BYTES, type EncryptedMemberBackup } from '../nexus/members/cloud-backup-e2e.js';
@@ -85,7 +85,6 @@ function readIdentity(path: string, organizationScope?: string): BackupIdentity 
   return value as unknown as BackupIdentity;
 }
 function writeIdentity(path: string, value: BackupIdentity, sync: (fd: number) => void = fsyncSync): void {
-  const directory = dirname(path); // Caller supplies an existing private directory; no undurable recursive mkdir.
   if (existsSync(path)) {
     const prior = readIdentity(path, value.organizationScope);
     if (prior.id !== value.id || prior.recoveryPublicKey !== value.recoveryPublicKey
@@ -98,9 +97,7 @@ function writeIdentity(path: string, value: BackupIdentity, sync: (fd: number) =
     try { writeFileSync(fd, JSON.stringify(value)); sync(fd); } finally { closeSync(fd); }
     chmodSync(temporary, 0o600);
     renameSync(temporary, path);
-    if (process.platform === 'win32') return;
-    const directoryFd = openSync(directory, constants.O_RDONLY);
-    try { sync(directoryFd); } finally { closeSync(directoryFd); }
+    syncParentDirectory(path, { fsync: sync });
   }
   finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
@@ -110,9 +107,7 @@ function readDurableIdentity(path: string, scope?: string, sync: (fd: number) =>
   // both durability edges before relying on the identity for any upload or restore.
   const fd = openSync(path, (process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW);
   try { sync(fd); } finally { closeSync(fd); }
-  if (process.platform === 'win32') return identity;
-  const directoryFd = openSync(dirname(path), constants.O_RDONLY);
-  try { sync(directoryFd); } finally { closeSync(directoryFd); }
+  syncParentDirectory(path, { fsync: sync });
   return identity;
 }
 async function withIdentityLock<T>(path: string, deps: SecretBackupDeps, action: (assertHeld: () => void) => Promise<T>): Promise<T> {
@@ -259,8 +254,7 @@ export async function drillSecretBackup(
         writeFileSync(fd, `${JSON.stringify({ action: 'drill', at, ...result })}\n`);
         fsyncSync(fd);
       } finally { closeSync(fd); }
-      const directoryFd = openSync(dirname(options.ledgerFile), constants.O_RDONLY);
-      try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
+      syncParentDirectory(options.ledgerFile);
       return result;
     } finally { current.plaintext.fill(0); }
   });

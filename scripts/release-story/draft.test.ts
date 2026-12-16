@@ -228,6 +228,19 @@ test('missing brand rules mark every release story draft and the returned result
   for (const file of measured.files) expect(readFileSync(file, 'utf8')).not.toContain('규칙 없음 — 측정 불가');
 });
 
+test('empty release story reports the Atelier skip exactly once only without a receipt', () => {
+  const options = fixture();
+  writeFileSync(options.nextPath, '');
+  for (const present of [false, true]) {
+    const outputs = { publish: { outcome: 'ok' }, verify: { outcome: 'ok' },
+      'desktop-win-feed-stage': { notes: present ? [] : ['atelier skipped: no receipt'] } };
+    const result = runReleaseStory({ input: { version, previousVersion: '9.8.6' }, outputs },
+      (input) => draftReleaseStory({ ...input, ...options }));
+    expect(result).toMatchObject({ outcome: 'ok', status: 'skipped: no-user-facing-change', files: [] });
+    expect(result.summary.split('\n').filter((line) => line === 'atelier: skipped (no receipt)')).toHaveLength(present ? 0 : 1);
+  }
+});
+
 test('empty public input and zero green cells skip all files', () => {
   const options = fixture();
   writeFileSync(options.nextPath, '# Next\n## Internal\n- internal only\n');

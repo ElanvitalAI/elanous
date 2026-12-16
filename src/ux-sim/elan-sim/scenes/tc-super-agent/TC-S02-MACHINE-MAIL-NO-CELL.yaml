@@ -1,0 +1,16 @@
+# TC-SUPER-ELAN S2 — 트리거 예외 우편 1통(주인 감독자가 본문에 있음) → TC 는 칸을 만들지 않는다. 사건 원장 주인(loop:judge-butler)이 가진다.
+# YAML 만으로 GREEN: coordinator-organs.yaml mail_route.ack_only_body 에 «[graph-trigger exception]» 접두 — 받음 확인만 · 행 0 · 칸 0.
+# (다른 기계 발신자는 발신자 축이 필요해 S1 의 코드 칸 MACHINE-MAIL-NOT-CELL 로 남는다.)
+schema: elan-sim-scene@1
+id: TC-S02-MACHINE-MAIL-NO-CELL
+title: GRAPH-TRIGGER 예외 우편 → 새 칸 0 · 받음 확인 1
+agent: tc-super-agent
+assumptions: { seed: 2, clock: "2026-12-17T01:46:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 412693, from: GRAPH-TRIGGER, kind: request, body: "[graph-trigger exception] judge-butler window 2026-12-16T16:40:00.000Z (live) failed 2/2 attempts: graph run failed: no-reason: node tick routed to failed (outcome fail) without a reason. Owner supervisor: loop:judge-butler" }
+expect:
+  - { kind: acted, row: fleet-goal, none: true }
+  - { kind: acted, row: prescribe, none: true }
+  - { tick: 1, kind: acted, row: seen, to: GRAPH-TRIGGER, count: 1 }

@@ -49,3 +49,7 @@ test('reads routes from health and holds pages if the ledger is unavailable', ()
   expect(needsWsl('/term', degraded?.needsWslRoutes)).toBe(true);
   expect(needsWsl('/synthetic', degraded?.needsWslRoutes)).toBe(true);
 });
+
+test('empty capabilities cannot verify that no routes need WSL', () => {
+  expect(limitedModeFromHealth({ limitedMode: { reasons: ['native'], needsWslRoutes: [], winNativeCaps: [] } })).not.toBeNull();
+});

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { parseStimulusPolicy, type StimulusPolicy } from './stimulus.js';
+import { parseOwnershipPolicy, type OwnershipPolicy } from './ownership.js';
 
 export type ProgressSignal = 'claim' | 'cell-change' | 'activity' | 'pr-update';
 export type BlockResolve = 'reply-to' | 'cell-ref' | 'cell-touch' | 'addressed-mail';
@@ -47,6 +48,8 @@ export interface PullPolicy {
    *  interval; after a «일감 0» the next pull waits interval × 2^streak up to empty_backoff_max (a claim resets it).
    *  Absent = {@link KNOCK_DEFAULT}. */
   readonly knock?: KnockPolicy;
+  /** CELL-OWNERSHIP-SPLIT — `ownership:` (owner = accountable · executor = the leased hand). Absent = the pre-split pull. */
+  readonly ownership?: OwnershipPolicy;
 }
 
 export interface PanesCachePolicy { readonly ttlMs: number; readonly maxStaleMs: number; /** how long `work next` waits for a refresh before it walks on what it has */ readonly refreshWaitMs?: number }
@@ -152,6 +155,7 @@ export function parsePullPolicy(text: string): PullPolicy {
   const intervalMs = seconds(knockRaw, 'interval_s', KNOCK_DEFAULT.intervalMs, 1);
   const knock: KnockPolicy = { intervalMs, emptyBackoffMaxMs: seconds(knockRaw, 'empty_backoff_max_s', intervalMs, 1) };
   if (knock.emptyBackoffMaxMs < knock.intervalMs) throw new Error('work-pull policy: knock.empty_backoff_max_s must be ≥ knock.interval_s');
+  const ownership = parseOwnershipPolicy(raw.ownership);
   return {
     coordinatorDepths: depths as number[],
     priorities: strings(order.priorities, 'order.priorities'),
@@ -163,7 +167,7 @@ export function parsePullPolicy(text: string): PullPolicy {
     doorPrHoldMin: prHold,
     fallthroughBoards: nextBoards,
     blockClock, blockKinds, blockRefuseKinds, blockDefaultKind, blockMaxOpenPerHand: cap as number | null, reofferAfterReblock: reoffer,
-    stimulus, coordinatorHoldMin: hold, panesCache, knock,
+    stimulus, coordinatorHoldMin: hold, panesCache, knock, ...(ownership ? { ownership } : {}),
   };
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-SIGNED-HOST-FIX": {
+      "expect": "green",
+      "greenSince": "2026-12-16 DESKTOP-WIN-SIGNED-HOST-FIX",
+      "reason": "Windows passes quoted NSIS defines directly to makensis.exe and checks current-user DPAPI before signed packaging."
+    }
+  }
+}

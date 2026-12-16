@@ -1,3 +1,5 @@
+import type { ConductorDeps, Ledger } from './graph-nodes.js';
+
 // FLEET-NO-PUSH-FOREIGN-PR (0.4.13 P0 · 12-13 08:2x KST).
 //
 // S: the fleet conductor turns every refused PR into a LAND-REPAIR-<pr> goal, and its repair mission is told to push the
@@ -9,7 +11,8 @@
 // C: a push to a branch someone else owns throws away that owner's pregate receipt and review, which are bound to the head, and
 //    it races the owner's own next push.
 // Q: who may push to an open PR's branch?
-// A: only the PR's owner. The fleet owns only the branches it opened (`own_branch`), or a branch its owner handed over with a
+// A: only the PR's owner during repair. After harvest, sweepProposals can fast-forward a verified draft under the idle policy.
+//    The fleet owns only the branches it opened (`own_branch`), or a branch its owner handed over with a
 //    delegate label. For any other PR, the repair works on the PR head but pushes to a proposal branch, opens a draft PR on top of
 //    the owner's branch and leaves one comment on the original PR. A PR that sits on hq-lane with a receipt at its current head is
 //    never touched: no repair, no proposal. Every word and pattern lives in graphs/policies/fleet-conductor.yaml `foreign_pr`.
@@ -20,6 +23,10 @@
 
 /** The policy block `foreign_pr` in graphs/policies/fleet-conductor.yaml. */
 export interface ForeignPrPolicy {
+  readonly idleMin: number;
+  readonly autoAcceptOwners: readonly string[];
+  readonly sweepLimit: number;
+  readonly openScanLimit: number;
   /** Branches the fleet itself opened (goal PRs · salvage drafts): the fleet may push to these. */
   readonly ownBranch: RegExp;
   /** A label the owner puts on a PR to hand its branch to the fleet. */
@@ -62,7 +69,16 @@ export function parseForeignPrPolicy(raw: unknown): ForeignPrPolicy {
   });
   const proposalBranch = str('proposal_branch');
   if (!proposalBranch.includes('{pr}') || !proposalBranch.includes('{head}')) throw new Error('fleet-conductor policy: foreign_pr.proposal_branch needs {pr} and {head}');
+  const positive = (key: string): number => {
+    const n = o[key];
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n <= 0) throw new Error(`foreign_pr.${key} must be a positive integer`);
+    return n;
+  };
+  const owners = o.auto_accept_owners;
+  if (!Array.isArray(owners) || owners.some(x => typeof x !== 'string' || !x.trim())) throw new Error('invalid foreign_pr.auto_accept_owners');
   const policy: ForeignPrPolicy = {
+    idleMin: positive('idle_min'), autoAcceptOwners: owners.map(x => x.trim()),
+    sweepLimit: positive('sweep_limit'), openScanLimit: positive('open_scan_limit'),
     ownBranch: re('own_branch'), delegateLabels: labels.map(x => String(x).trim()), ownerTitle: re('owner_title'),
     hqLaneQueue: str('hq_lane_queue'), proposalBranch, proposalHand: str('proposal_hand'), goalRewrite, comment: str('comment'),
   };
@@ -149,4 +165,188 @@ export function prePushHook(branch: string, pr: number, owner: string, proposal:
     'exit 0',
     '',
   ].join('\n');
+}
+
+export interface OpenProposal {
+  number: number; headRefName: string; baseRefName: string; headRefOid: string;
+  isDraft: boolean; isCrossRepository: boolean; createdAt: string;
+}
+export interface ProposalPorts {
+  openProposals?(): OpenProposal[] | null;
+  closeProposal?(pr: number): boolean;
+  proposalGit?(args: string[]): { status: number | null; stdout: string; stderr?: string };
+  sealedGreen?(pr: number, head: string): boolean;
+  ownerBusy?(seat: string, branch: string): boolean | null;
+  prepareActivity?(): Promise<void>;
+  deltaReview?(pr: number, head: string, since?: string): boolean;
+}
+export interface ProposalOutcome {
+  pr: number; head: string; since?: string; why: string; checkedAt: string;
+  refusedRef?: string; recheckHead?: string; pushedFrom?: string; adopted?: boolean; reviewRequested?: boolean; commented?: boolean; closed?: boolean; stale?: boolean; landed?: boolean; ownerClosed?: boolean;
+}
+export interface ProposalSweep {
+  rows: Record<string, ProposalOutcome>;
+  counts?: { adopted: number; 'landed-after-adopt': number; 'closed-stale': number; open: number; oldestOpenMin: number };
+}
+
+/** Discover pre-upgrade drafts too. Persist successful pushes before any fallible follow-up.
+ * Revisit unfinished handoffs and count the owner's merge once, even after the draft disappears. */
+export function sweepProposals(d: ConductorDeps, ledger: Ledger, save: () => void, log: (row: Rec) => void): void {
+  const { ports, now } = d;
+  if (!ports.openProposals) return;
+  const p = d.policy.foreignPr;
+  let list: OpenProposal[] | null;
+  try { list = ports.openProposals(); } catch { list = null; }
+  if (!list) {
+    if (ledger.proposalSweep) delete ledger.proposalSweep.counts;
+    log({ kind: 'proposal-list-unread' });
+    return;
+  }
+  const sweep = (ledger.proposalSweep ??= { rows: {} } as ProposalSweep);
+  const rows = sweep.rows;
+  const pattern = new RegExp('^' + p.proposalBranch.replace(/[.*+?^${}|()[\]\\]/g, '\\$&')
+    .replace('\\{pr\\}', '(?<pr>[1-9][0-9]*)').replace('\\{head\\}', '(?<base>[a-f0-9]{12})') + '$');
+  const open = new Map<number, OpenProposal>();
+  for (const item of list) {
+    if (item.isCrossRepository === false && item.isDraft && Number.isSafeInteger(item.number) && pattern.test(item.headRefName)
+        && /^[0-9a-f]{40}$/.test(item.headRefOid)) open.set(item.number, item);
+  }
+  const at = now.toISOString();
+  const pending = new Set(open.keys());
+  for (const [id, row] of Object.entries(rows)) {
+    if (row.why === 'moved-during-adopt' && !row.reviewRequested) pending.add(Number(id));
+    if (row.adopted && ((!row.landed && !row.ownerClosed) || !row.commented || !row.reviewRequested)) pending.add(Number(id));
+  }
+  const queue = [...pending].sort((a, b) => (rows[a]?.checkedAt ?? '').localeCompare(rows[b]?.checkedAt ?? ''));
+  for (const id of queue.slice(0, p.sweepLimit)) {
+    const item = open.get(id);
+    const groups = item && pattern.exec(item.headRefName)!.groups!;
+    const pr = groups ? Number(groups.pr) : rows[id]!.pr;
+    if (!Number.isSafeInteger(pr) || pr === id) continue;
+    const row = rows[id] ??= { pr, head: item!.headRefOid, why: 'pending', checkedAt: at };
+    row.checkedAt = at;
+    const note = (why: string) => {
+      row.why = why;
+      log({ kind: 'proposal-outcome', proposalPr: id, ...row });
+    };
+    const recheckOwner = () => {
+      if (row.refusedRef) {
+        const current = ports.proposalGit?.(['ls-remote', '--refs', d.policy.ship.remote, row.refusedRef]);
+        if (current?.status !== 0) return;
+        const [oid, ref] = current.stdout.trim().split('\t');
+        if (!oid || !/^[a-f0-9]{40}$/.test(oid) || ref !== row.refusedRef) return;
+        row.recheckHead = oid;
+      }
+      row.reviewRequested = ports.deltaReview?.(pr, row.recheckHead ?? row.head) === true;
+    };
+    const finish = () => {
+      if (!row.reviewRequested) row.reviewRequested = ports.deltaReview?.(pr, row.head, row.since!) === true;
+      if (!row.commented) {
+        row.commented = ports.prComment?.(id, `Adopted ${row.head} into #${pr}.`) === true;
+        save();
+      }
+      row.closed = !item || (row.commented && ports.closeProposal?.(id) === true);
+      if (row.closed) open.delete(id);
+      note(row.landed ? 'landed-after-adopt' : 'adopted');
+    };
+    try {
+      if (row.why === 'moved-during-adopt') {
+        if (!row.reviewRequested) {
+          recheckOwner();
+          save();
+        }
+        // Never repeat the push or claim adoption on a later tick.
+        if (!row.reviewRequested || !item) continue;
+      }
+      const owner = ports.prView(pr);
+      if (row.why === 'moved-during-adopt' && owner?.state !== 'MERGED' && owner?.state !== 'CLOSED') continue;
+      if (row.adopted) {
+        if (owner?.state === 'MERGED') row.landed = true;
+        if (owner?.state === 'CLOSED') row.ownerClosed = true;
+        finish();
+        continue;
+      }
+      if (!item || !groups || !owner) { note('owner-unread'); continue; }
+      row.head = item.headRefOid;
+      const branch = item.baseRefName;
+      const ended = owner.state === 'MERGED' || owner.state === 'CLOSED';
+      if (!ended && (owner.state !== 'OPEN' || owner.branch !== branch || owner.isCrossRepository !== false ||
+          !SAFE_BRANCH.test(branch) || branch.startsWith('-') || branch.includes('..') || !/^[a-f0-9]{40}$/.test(owner.head))) {
+        note('owner-unverified'); continue;
+      }
+      if (ended || !owner.head.startsWith(groups.base!)) {
+        const why = ended ? `owner-${owner.state.toLowerCase()}` : 'owner-moved';
+        row.closed = ports.closeProposal?.(id) === true;
+        if (row.closed) { row.stale = true; open.delete(id); }
+        note(row.closed ? why : `close-failed:${why}`);
+        continue;
+      }
+      const seat = p.ownerTitle.exec(owner.title ?? '')?.[1] ?? branch.split('/')[0]!;
+      const delegated = p.autoAcceptOwners.includes(seat);
+      // PR updatedAt includes pushes and may also delay adoption on other activity.
+      if (!delegated && !(now.getTime() - Date.parse(owner.updatedAt ?? '') >= p.idleMin * 60_000)) { note('recent-or-unknown-activity'); continue; }
+      if (!delegated && (ports.ownerBusy?.(seat, branch) !== false || Object.values(ledger.batches).some(b =>
+          b.state === 'placed' && (b.adopted?.branch === branch || b.adopted?.seat === seat || Object.values(b.repairHeads ?? {}).includes(owner.head))))) {
+        note('owner-busy-or-unknown'); continue;
+      }
+      if (!ports.sealedGreen?.(id, row.head)) { note('no-sealed-green'); continue; }
+      const git = ports.proposalGit;
+      const remote = d.policy.ship.remote;
+      if (!git || row.head === owner.head || git(['fetch', '-q', '--no-tags', remote, row.head]).status !== 0 ||
+          git(['merge-base', '--is-ancestor', owner.head, row.head]).status !== 0) { note('ancestry-unverified'); continue; }
+      const draft = ports.prView(id);
+      if (!draft?.isDraft || draft.state !== 'OPEN' || draft.isCrossRepository !== false ||
+          draft.head !== row.head || draft.branch !== item.headRefName || draft.base !== branch) {
+        note('proposal-changed'); continue;
+      }
+      const ref = 'refs/heads/' + branch;
+      const lane = ports.hqLaneText?.();
+      const receipt = lane == null ? null : hqLaneHead(lane, pr);
+      if (lane == null || (receipt && owner.head.startsWith(receipt))) { note('lane-held-or-unread'); continue; }
+      const previous = ledger.pregates[pr];
+      if (previous?.state === 'running') { note('owner-pregate-running'); continue; }
+      const refs = git(['ls-remote', '--refs', remote, ref, 'refs/heads/' + item.headRefName]);
+      const lines = refs.stdout.trim().split('\n');
+      if (refs.status !== 0 || !lines.includes(owner.head + '\t' + ref) ||
+          !lines.includes(row.head + '\trefs/heads/' + item.headRefName)) { note('remote-moved'); continue; }
+      // Adoption only: merge-base proved this exact 40-hex owner OID is an ancestor.
+      // Pin the same OID in the remote CAS so even an intermediate owner push wins.
+      const pushed = git(['push', '--force-with-lease=' + ref + ':' + owner.head, remote, row.head + ':' + ref]);
+      // Git can also report success without updating anything (already up to date).
+      // An unconfirmed update needs a fresh owner head, never a retry of the push.
+      const summary = /^ +([a-f0-9]+)\.\.([a-f0-9]+)\s+\S+ -> (\S+)\s*$/m.exec(
+        [pushed.stderr, pushed.stdout].join('\n'));
+      const confirmed = pushed.status === 0 && summary && owner.head.startsWith(summary[1]!) && row.head.startsWith(summary[2]!) &&
+        (summary[3] === branch || summary[3] === ref);
+      row.pushedFrom = summary?.[1];
+      // The proposal receipt cannot travel to a different PR. Keep existing board/lane
+      // ownership, and never ready a foreign draft merely because verification passed.
+      ledger.pregates[pr] = {
+        ...(previous ?? { cell: null, world: null, version: null }),
+        pr, state: 'queued', tried: [], requeues: 0, head: null, at, verifyOnly: true,
+      };
+      delete ledger.pregates[pr]!.repairCell;
+      if (!confirmed) {
+        row.why = 'moved-during-adopt';
+        row.refusedRef = ref;
+        save();
+        if (pushed.status !== 0) log({ kind: 'push-refused', proposalPr: id, pr, ref });
+        recheckOwner();
+        note(row.why);
+        continue;
+      }
+      row.adopted = true;
+      row.since = owner.head;
+      save();
+      finish();
+    } catch { note(row.why === 'moved-during-adopt' ? row.why : 'proposal-io-error'); }
+    finally { if (row.adopted || row.closed || row.why === 'moved-during-adopt') save(); }
+  }
+  const all = Object.values(rows);
+  sweep.counts = {
+    adopted: all.filter(r => r.adopted).length, 'landed-after-adopt': all.filter(r => r.landed).length,
+    'closed-stale': all.filter(r => r.stale).length, open: open.size,
+    oldestOpenMin: Math.max(0, ...[...open.values()].map(x => Math.floor((now.getTime() - Date.parse(x.createdAt)) / 60_000) || 0)),
+  };
+  log({ kind: 'proposal-counts', ...sweep.counts });
 }

@@ -1,0 +1,6 @@
+# Bound the read-only planner well inside the harness PR step.
+timeoutMs: 10000
+allowlist: scripts/ratchets/test-interference-patterns.allowlist.txt
+baseline: scripts/ratchets/policy-constants.baseline.json
+fixtureDir: fixtures
+rules: .rules

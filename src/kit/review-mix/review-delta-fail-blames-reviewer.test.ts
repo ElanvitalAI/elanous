@@ -1,6 +1,6 @@
 // REVIEW-DELTA-FAIL-BLAMES-REVIEWER: delta-assessment-incomplete/invalid on one PR must never trigger reviewer failure_streak.
 // Only that PR is held by review-loop retry exhaustion; other PRs keep the reviewer.
-import { expect, test } from 'bun:test';
+import { afterAll, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -10,6 +10,10 @@ import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult, reque
 import { stageLedgerPath } from '../stage-ledger/index.js';
 import { decideReviewer, loadReviewMixPolicy, type ReviewSignals, type Reviewer } from './index.js';
 import { liveReviewDecision, liveReviewFailureBlocks } from './live.js';
+import { pinFixedReviewColumn } from './fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 const HEAD = 'b'.repeat(40);
 const OTHER_HEAD = 'c'.repeat(40);
@@ -72,7 +76,8 @@ test('same PR hitting delta-assessment-incomplete 3 times blocks 0 reviewers, ho
       grokUsable: () => true,
       geminiBlocked: () => null,
       loggedIn: () => true,
-      probe: () => null,
+      // REVIEW-CLAUDE-DEFAULT-1217: an account with no sample is fail-closed — the probe measures it (room left) so only the streak decides
+      probe: (account) => ({ account, at: checkAt, status: 'allowed', overage: false, windows: { seven_day: { used: 0.1, resetsAt: checkAt + 86_400_000, status: 'allowed' } } }),
     });
     expect(otherDecision.reviewer).not.toBeNull();
     for (const r of ['terra', 'claude-acp', 'gemini-acp'] as const) {

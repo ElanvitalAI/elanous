@@ -152,7 +152,7 @@ export async function harvestScene(root: string) {
         shipped.push({ cell: i.goalId, title: i.title, draft: i.draft, repo: i.repo });
         const pr = PR[i.goalId]!;
         views.set(pr, { draft: i.draft !== false, head: HEAD[i.goalId]! });
-        return { ok: true as const, pr, head: HEAD[i.goalId]! };
+        return { ok: true as const, pr, head: HEAD[i.goalId]!, created: true };
       },
       pregateStart: (pr: number, host: string) => {
         started[String(pr)] = host;

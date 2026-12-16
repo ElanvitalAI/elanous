@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-WAITING-STUCK-SPLIT": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-WAITING-STUCK-SPLIT",
+      "reason": "A post-land ask held at the same-head run cap counts as review_stuck 1 and review_waiting 0, still held with its incident."
+    },
+    "supervisors/REVIEW-WAITING-STUCK-SPLIT-LANDED": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-WAITING-STUCK-SPLIT",
+      "reason": "A landing after the last review-required decision drops the wait; a landing before a later decision keeps it."
+    },
+    "supervisors/REVIEW-WAITING-STUCK-SPLIT-SLOT-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-WAITING-STUCK-SPLIT",
+      "reason": "A wait held only for a free slot still counts as review_waiting 1."
+    },
+    "supervisors/REVIEW-WAITING-STUCK-SPLIT-DEAD-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-16 REVIEW-WAITING-STUCK-SPLIT",
+      "reason": "A cap-held wait with exhausted retries is subtracted once: dead row 1 · stuck 1 · waiting 0."
+    }
+  }
+}

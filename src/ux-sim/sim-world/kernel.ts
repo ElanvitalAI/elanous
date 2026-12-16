@@ -57,6 +57,8 @@ export interface SimWorldRunOptions extends Omit<SimWorldPackRequest, 'world' | 
   readonly recorderFs?: SimWorldRecorderOptions['fs'];
   /** Per-world wall budget; defaults to SIM_WORLD_WALL_BUDGET_MS. */
   readonly wallBudgetMs?: number;
+  /** SIM-RUNNER-WALL-CAP: hard wall cap for one sandboxed pack process; past it the runner is killed (default SIM_WORLD_PACK_KILL_MS). */
+  readonly packKillMs?: number;
   /** Repository whose refs/remotes/origin/main is recorded as summary.mainSha; defaults to this checkout. */
   readonly mainRefRoot?: string;
   /** Sandbox pack runner; defaults to the OS network-zero runner (tests inject a failing one). */
@@ -214,21 +216,60 @@ async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, run
   finally { for (const [key, value] of prior) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
 }
 
+/** SIM-RUNNER-WALL-CAP: one pack process past this wall time is killed (a hung scene must not spin a gate slot for hours). */
+export const SIM_WORLD_PACK_KILL_MS = 900_000;
+
+// SIM-RUNNER-WALL-CAP: live sandbox runners of this process, each the leader of its own process group (spawned detached, so a
+// Linux unshare/bwrap fork's grandchildren die with it). When the parent ends — normal exit, or SIGTERM/SIGINT/SIGHUP from a
+// gate supervisor or timeout, where Node does not run 'exit' by default — every live group is killed first.
+// 12-16 a runner outlived its killed parent as an orphan at 150% CPU (ppid 1).
+const liveSandboxRunners = new Set<number>();
+const REAP_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
+let reapOnExitArmed = false;
+function killRunnerGroup(pid: number): void {
+  try { process.kill(-pid, 'SIGKILL'); } catch { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+}
+function reapLiveRunners(): void { for (const pid of liveSandboxRunners) killRunnerGroup(pid); liveSandboxRunners.clear(); }
+function armReapOnExit(): void {
+  if (reapOnExitArmed) return;
+  reapOnExitArmed = true;
+  process.once('exit', reapLiveRunners);
+  for (const signal of REAP_SIGNALS) {
+    const onSignal = () => {
+      reapLiveRunners();
+      // Keep the process's own shutdown: another listener (the CLI's graceful shutdown) handles the signal as before;
+      // with none, restore the default action and re-raise so the process still ends by that signal.
+      if (process.listenerCount(signal) === 1) { process.removeListener(signal, onSignal); process.kill(process.pid, signal); }
+    };
+    process.on(signal, onSignal);
+  }
+}
+
 /** Same JSON request through the network-zero runner (scripts/sim-world-runner.ts). */
-function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
-  const runner = join(REPO_ROOT, 'scripts/sim-world-runner.ts');
+export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string, extraEnv: Readonly<Record<string, string>> = {},
+  killMs: number = SIM_WORLD_PACK_KILL_MS, runnerPath: string = join(REPO_ROOT, 'scripts/sim-world-runner.ts')): Promise<{ rows: Row[]; events: SimWorldKernelEvent[] }> {
+  const runner = runnerPath;
   const sandbox = sandboxedRunnerCommand(stateRoot, process.cwd());
   const { command, args } = sandbox;
   return new Promise((resolveRun, reject) => {
-    const child = spawn(command, [...args, runner], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'],
+    const child = spawn(command, [...args, runner], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], detached: true,
       env: { ...process.env, ...(sandbox.env ?? {}), ...extraEnv, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
+    armReapOnExit();
+    const pid = child.pid;
+    if (pid !== undefined) liveSandboxRunners.add(pid);
+    let capped = false;
+    // The child leads its own group: the kill reaches the runner and anything the sandbox wrapper forked.
+    const cap = setTimeout(() => { capped = true; if (pid !== undefined) killRunnerGroup(pid); else child.kill('SIGKILL'); }, killMs);
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
     child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
-    child.once('error', reject);
+    child.once('error', (error) => { clearTimeout(cap); if (pid !== undefined) liveSandboxRunners.delete(pid); reject(error); });
     child.once('close', (code) => {
+      clearTimeout(cap);
+      if (pid !== undefined) liveSandboxRunners.delete(pid);
       const isoTail = sandboxIsolationEvents(sandbox).map((e) => ` [${e.kind}: ${e.detail}]`).join('');
+      if (capped) return reject(new Error(`sandbox runner killed at wall cap ${killMs}ms (scene hung · ${request.world}${request.only ? `/${request.only}` : ''}): ${firstLine(stderr || stdout) || 'no output'}${isoTail}`));
       if (code !== 0) return reject(new Error(`sandbox runner exited ${code}: ${firstLine(stderr || stdout)}${isoTail}`));
       try {
         const out = JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as { rows: Row[]; events: SimWorldKernelEvent[] };
@@ -321,7 +362,7 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
       result = { rows: [], events: local };
     } else if (inline) result = await withEnv(options.env, () => runSimWorldPackInProcess(request, options.recorderFs));
     else {
-      try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot, options.env)))(request); }
+      try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot, options.env, options.packKillMs)))(request); }
       catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         kernelEvent(local, 'sandbox-failed', world, detail);

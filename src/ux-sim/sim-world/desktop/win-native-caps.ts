@@ -1,3 +1,4 @@
+import { REMAINING_NEEDS_WSL, verifyNativeCaps } from './win-caps-unlock.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -85,10 +86,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const native = await runDoctor(ctx.universeRoot, 'win32');
       const report = JSON.parse(native.line);
       const caps = winNativeCaps();
-      assert.deepEqual(report.winNativeCaps.map(({ id, status }: { id: string; status: string }) => [id, status]),
-        caps.map(({ id, status }) => [id, status]));
-      const count = caps.filter(row => row.status === 'needs-wsl').length;
-      assert.ok((await runDoctor(ctx.universeRoot, 'win32', { json: false })).line.includes(`${count}개 기능에 WSL 이 필요합니다`));
+      verifyNativeCaps(caps);
+      assert.equal(report.winNativeCaps.length, 18);
+      assert.deepEqual(report.winNativeCaps.map(({ id, status }: { id: string; status: string }) => [id, status]), [
+        ['install', 'ok'], ['install-pwsh7', 'ok'], ['vendor-desktop-practice', 'ok'], ['daemon', 'ok'],
+        ['open-project-folder', 'ok'], ['chat-ai', 'ok'], ['vault', 'ok'],
+        ['terminal-workbench', 'ok'], ['script-shell', 'limited'], ['harness', 'ok'],
+        ['git-worktree', 'ok'], ['remote-federation', 'ok'], ['automations', 'limited'],
+        ['weave-shell', 'ok'], ['plugin-market', 'ok'], ['updates', 'ok'],
+        ['browser', 'ok'], ['dynamic-app-permissions', 'ok'],
+      ]);
+      for (const { id, status, unlock } of caps) {
+        const row = report.winNativeCaps.find((entry: { id: string }) => entry.id === id);
+        assert.equal(row?.status, status, id);
+        assert.equal(row?.unlock, unlock, id);
+      }
+      assert.match(
+        (await runDoctor(ctx.universeRoot, 'win32', { json: false })).line,
+        /0개 기능에 WSL 이 필요합니다/,
+      );
       for (const platform of ['darwin', 'linux'] as const) {
         assert.equal('winNativeCaps' in JSON.parse((await runDoctor(ctx.universeRoot, platform)).line), false);
       }
@@ -140,11 +156,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.match(human.line, /Windows 네이티브 능력 원장을 읽을 수 없습니다 .*max_file_bytes exceeded/);
 
       const good = JSON.parse((await runDoctor(ctx.universeRoot, 'win32')).line);
-      for (const { id: capability } of winNativeCaps().filter(row => row.status === 'needs-wsl')) {
-        const row = good.winNativeCaps.find(({ id }: { id: string }) => id === capability);
-        assert.equal(row.status, 'needs-wsl', capability);
-        assert.match(row.evidence, /unmeasured/);
-      }
+      const goodNeedsWsl = good.winNativeCaps.filter(({ status }: { status: string }) => status === 'needs-wsl');
+      assert.deepEqual(goodNeedsWsl.map(({ id }: { id: string }) => id), [...REMAINING_NEEDS_WSL]);
+      assert.equal(
+        good.winNativeCaps.every(({ evidence }: { evidence: unknown }) => typeof evidence === 'string' && evidence.trim().length > 0),
+        true,
+      );
       return { ok: true };
     },
   },

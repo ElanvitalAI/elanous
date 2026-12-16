@@ -200,6 +200,7 @@ function buildMachineWslResumeTaskWrapper(input: {
 function writeResumeTaskDefinition(filePath: string, xml: string, writer = (target: string, contents: string) => {
   mkdirSync(dirname(filePath), { recursive: true });
   // Source: A blank Hyper-V Windows 11 guest rejects UTF-8 schtasks /XML input; UTF-16LE with BOM registers successfully.
+  // ps1-encoding: not-ps1 Task Scheduler XML requires UTF-16LE
   writeFileSync(filePath, Buffer.from(`\uFEFF${contents}`, 'utf16le'));
 }): void {
   writer(filePath, xml);
@@ -207,6 +208,7 @@ function writeResumeTaskDefinition(filePath: string, xml: string, writer = (targ
 
 function writeResumeTaskWrapper(filePath: string, script: string, writer = (target: string, contents: string) => {
   mkdirSync(dirname(filePath), { recursive: true });
+  // ps1-encoding: not-ps1 ASCII resume wrapper encodes variable data as base64
   writeFileSync(target, contents, 'utf8');
 }): void {
   writer(filePath, script);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIM-HQ-MOVE-DATE-SPAWN": {
+      "expect": "green",
+      "greenSince": "SIM-HQ-MOVE-DATE-SPAWN",
+      "reason": "HQ move completes and a changed fake target fails without network access."
+    }
+  }
+}

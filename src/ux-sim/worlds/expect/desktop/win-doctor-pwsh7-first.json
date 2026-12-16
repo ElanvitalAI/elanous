@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-PWSH7-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-PWSH7-FIRST",
+      "reason": "Doctor verifies the user installation first and continues with isolated 5.1 if verification fails."
+    }
+  }
+}

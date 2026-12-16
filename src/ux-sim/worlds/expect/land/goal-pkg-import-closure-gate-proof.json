@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-PKG-IMPORT-CLOSURE-GATE-PROOF": {
+      "expect": "green",
+      "reason": "The gate names omitted runtime imports and a failed rail boot restores the previous install with one guardian incident.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

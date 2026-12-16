@@ -12,6 +12,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+export const ROOM_MESSAGE_TOPIC = 'surface.room.message';
+
 export type EventScalar = string | number | boolean;
 export interface TriggerEventRow { id: string; at: string; topic: string; [field: string]: EventScalar }
 
@@ -22,10 +24,10 @@ export const triggerEventLedgerPath = (stateRoot: string): string => join(stateR
 const TOPIC = /^[a-z][\w.:-]{0,79}$/u;
 
 /** Append one event row (O_APPEND — concurrent producers never interleave a line). Throws on a bad topic or a reserved field. */
-export function appendTriggerEvent(ledger: string, topic: string, fields: Record<string, EventScalar>, now = new Date()): TriggerEventRow {
+export function appendTriggerEvent(ledger: string, topic: string, fields: Record<string, EventScalar>, now = new Date(), eventId: string = randomUUID()): TriggerEventRow {
   if (!TOPIC.test(topic)) throw new Error(`event topic must match ${TOPIC.source}: ${topic}`);
   for (const k of Object.keys(fields)) if (k === 'id' || k === 'at' || k === 'topic') throw new Error(`event field ${k} is reserved`);
-  const row: TriggerEventRow = { ...fields, id: randomUUID(), at: now.toISOString(), topic };
+  const row: TriggerEventRow = { ...fields, id: eventId, at: now.toISOString(), topic };
   mkdirSync(dirname(ledger), { recursive: true });
   appendFileSync(ledger, `${JSON.stringify(row)}\n`);
   return row;

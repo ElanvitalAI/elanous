@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLASS-CODE-CLEANUP-RETRY-IDEMPOTENT": {
+      "expect": "green",
+      "greenSince": "CLASS-CODE-CLEANUP-RETRY-IDEMPOTENT",
+      "reason": "First undo restores a leftover-tagged original config and fails on a damaged .env end marker; the retry, after the marker is fixed, clears the key and drops the restore state while the original config bytes stay exactly as restored."
+    }
+  }
+}

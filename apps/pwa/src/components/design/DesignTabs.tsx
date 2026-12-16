@@ -1,12 +1,12 @@
-// DESIGN-RAIL-HOME — the Design screen's tabs: Home (/design) · Check (/design-check · the craft/direction check,
-// formally inside Design · 대표 12-12). Plain links: both are static pages and the rail lights 🎨 Design on either.
+// The Design rail opens Canvas. Board lists the active project's boards and Check opens design review.
 
 import Link from 'next/link';
 
-export type DesignTab = 'home' | 'check';
+export type DesignTab = 'canvas' | 'board' | 'check';
 
 export const DESIGN_TABS: readonly { readonly id: DesignTab; readonly label: string; readonly href: string }[] = [
-  { id: 'home', label: 'Home', href: '/design' },
+  { id: 'canvas', label: 'Canvas', href: '/design' },
+  { id: 'board', label: 'Board', href: '/design/board' },
   { id: 'check', label: 'Check', href: '/design-check' },
 ];
 

@@ -23,6 +23,25 @@ coordinator_depths: [1, 2]
 # window > 0 would make idle-with-work hands for its length. Raise it only when coordinators need time to shape a cell.
 coordinator_hold_min: 0
 
+# CELL-OWNERSHIP-SPLIT (0.4.18 P0 · 대표 12-17 01:5x «TC·OP 소유권 구조 자체가 맞나 · 이름 지정됐다고 못 돌아가는 건 이상») —
+# owner = ACCOUNTABLE seat · executor = the hand holding the lease (writer ⊕ nexus lease). 12-17 01:4x: hand pulls skipped
+# every coordinator-owned cell unless hinted → 16 hands on 0 cells · 348/400 pulls empty · OP 494 / TC 689 yellow.
+# split            true = a hand pull takes a ready code cell whoever is accountable (the coordinator stays owner, the hand
+#                  becomes writer) · false = the pre-split rule (unhinted coordinator cells skipped) — the rollback switch.
+# supervisor_seats never take an execution lease from the pool (E3 · they hold accountability, not work).
+# off_pool_lanes   id globs of incident / mail-conversion lanes: kept off the hand pool and the board supply KPI
+#                  (ready_to_claim) — COS mail ledger / TRAIN-MANAGER repair lane own them (C3).
+# requires         C2 adapter: today's marks read as capability tags. A coordinator-owned cell carrying one is taken only by a
+#                  hand whose skills include the tag (no hand has `crown` → 대표 cells stay with their accountable seat).
+ownership:
+  split: true
+  supervisor_seats: [OP, CLAUDE-OP]
+  off_pool_lanes: ['*-MAIL-*', 'LAND-REPAIR-*']
+  requires:
+    crown: ["\U0001F451", "[crown]"]   # the crown emoji, escaped (PUBLIC-EXPORT)
+    real-machine: ['실기']
+    security4-human: ['보안4', 'security4']
+
 # The one claim order: roster cells first (OP's roster rank · `eln work roster`), then these priorities in this order,
 # then cells without one. Consumer tie-breaks (deadline version · oldest change · id) come after.
 order:

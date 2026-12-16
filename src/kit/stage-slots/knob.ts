@@ -40,7 +40,7 @@ export function gateStageSlots(o: { snapshot: StageSlotsSnapshot; policy: StageS
     const v = qs ? rowOf(qs)?.queueDepth : ds ? rowOf(ds)?.doneInWindow : undefined;
     return typeof v === 'number' && Number.isFinite(v) ? v : null;
   };
-  const swept = sweepKnobs(o.ledger, o.now, read, o.elanPolicy, () => o.parent);
+  const swept = sweepKnobs(o.ledger.filter(r => r.elan === o.elan && STAGES.some(s => r.knob === stageKnob(s))), o.now, read, o.elanPolicy, () => o.parent);
   const rows: KnobRow[] = [...swept.rows]; const held: Stage[] = [];
   const stages: Record<string, unknown> = { ...o.snapshot.stages };
   for (const s of STAGES) {

@@ -20,13 +20,43 @@ scenarios:
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: MK-MAIL-TO-GOAL
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: MK-TRIGGER-EXCEPTION-ACK
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: SUP-AUDIT-FALSE-NORMAL
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: TC-MAIL-TO-GOAL
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S01-MAIL-DRAIN
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S02-MACHINE-MAIL-NO-CELL
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S03-RX-NOT-SELF
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S04-REJECT-SIG-TO-REPAIR
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S05-REVIEW-PATTERN-CELL
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S06-STAGE-JAM-JUDGE
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S07-RUNAWAY-CAP
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S08-BRAIN-DOWN
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S09-COUNCIL-CARD
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S10-DECISION-TO-COS
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S11-TICK-STOP-DEPUTY
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S12-CONFORMITY-V2-REMOVED
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-S13-PHASE-RETARGET
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: TRIGGER-SHARE-CADENCE
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: UX-MAIL-RECEIPT-NO-LOOP
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: UX-TRIGGER-EXCEPTION-ACK
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts

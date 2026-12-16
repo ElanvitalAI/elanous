@@ -13,18 +13,25 @@ export function isValidMemberBoardAppSlug(value: unknown): value is string {
 }
 
 function normalizeMemberBoardSession(value: unknown): MemberBoardSession | undefined {
+  try {
+    return readMemberBoardSession(value);
+  } catch { return undefined; }
+}
+
+function readMemberBoardSession(value: unknown): MemberBoardSession | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const row = value as Partial<MemberBoardSession>;
-  if (typeof row.nexusUrl !== 'string' || !row.nexusUrl || typeof row.sessionToken !== 'string' || !row.sessionToken) {
+  const { nexusUrl, sessionToken, appSlug } = row;
+  if (typeof nexusUrl !== 'string' || !nexusUrl || typeof sessionToken !== 'string' || !sessionToken) {
     return undefined;
   }
-  if (row.appSlug !== undefined && !isValidMemberBoardAppSlug(row.appSlug)) {
+  if (appSlug !== undefined && !isValidMemberBoardAppSlug(appSlug)) {
     return undefined;
   }
   return {
-    nexusUrl: row.nexusUrl,
-    sessionToken: row.sessionToken,
-    ...(row.appSlug !== undefined ? { appSlug: row.appSlug } : {}),
+    nexusUrl,
+    sessionToken,
+    ...(appSlug !== undefined ? { appSlug } : {}),
   };
 }
 

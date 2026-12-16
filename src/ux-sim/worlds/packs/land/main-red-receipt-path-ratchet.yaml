@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MAIN-RED-RECEIPT-PATH-RATCHET
+    module: src/ux-sim/sim-world/land/main-red-receipt-path-ratchet.ts

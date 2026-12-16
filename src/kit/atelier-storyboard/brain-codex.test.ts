@@ -160,6 +160,7 @@ test('pickBrain selects Codex subscription when signed in, reports pending when 
       JSON.stringify({
         seats: [
           {
+            grant: 'grant_0123456789ab',
             seat: 'seat-fixture',
             relay: 'https://relay.test.invalid',
             jobs: ['llm-key'],

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PS1-ENCODING-GUARD": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-PS1-ENCODING-GUARD",
+      "reason": "The elevated script preserves the Korean TEMP path and starts with a UTF-8 BOM. Removing the BOM must fail the script encoding check."
+    }
+  }
+}

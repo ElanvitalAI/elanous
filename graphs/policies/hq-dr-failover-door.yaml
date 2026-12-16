@@ -1,0 +1,87 @@
+# DR-FAILOVER-DOOR (0.4.17 · P0 · owner GUARDIAN · 대표 12-16 05:2x 호주 출장 중)
+# «통합관제 dream 머신에 본부 이상시 cloud vm 으로 이전 시작을 바로 트리거할 CLI 등 직통 장치를 마련해 달라»
+#
+# S: the control host (gcp-dream) already holds every piece of the unattended cloud start — the lease file (arbiter), the signed
+#    decision listener the cloud HQ VM pulls at boot, a start-only service account for that one VM, and the DR bot's YES/NO card.
+# C: nothing on the control host joined them: the ladder writes decisions but never starts the VM, and a person had to hand-write a
+#    decision from the office HQ (drill-decision.sh over ssh) — the one machine that is gone in a real outage.
+# Q: one line on the control host (or one YES on the DR card) that starts the cloud move, and refuses everything else?
+# A: src/hq/dr-failover-door.ts — status → dry-run plan (default) → confirm token (or crown YES) → decision file + VM start + ledger + telegram.
+#    It opens only when the HQ is down by the ladder's own rule (lease renewal stale ∧ nexus not 200 ∧ no ping), no hold file,
+#    and the cloud VM is stopped. Reader: src/hq/dr-failover-door.ts (one reader). Runbook: 내부 문서 `HQ-MOVE` §11.6.
+# 세 얼굴: 관측 = `hq-failover status` · 판단 근거 = the guards below (printed one per line) · 수복과 인계 = door ledger ⊕ DR ledger ⊕
+#          DR telegram channel · the VM's startup-script runs dr-promote with the decision (the move itself is not this door's).
+# No host names here: the target = graphs/policies/hq-dr-ladder.yaml promotion.cloud_target · the HQ = the lease holder.
+# No shadow mode — the dry-run is the plan of the real apply; the apply is gated by the confirm token or a crown YES.
+version: 1
+
+# Where the cloud HQ VM lives (the start-only SA cannot list — a wrong zone is a refused describe, never a guess).
+vm:
+  project: pearlplaygroud
+  zone: asia-northeast3-a
+  # Control-host gcloud dir holding only the start-only SA (custom role hqCloudStarter = compute.instances.start/get on that VM).
+  gcloud_config: .config/elanous-dr/gcloud
+
+# The typed signature for a person at the control host (the same token the failover graph CLI asks for). A tokenless apply reads this
+# file only (to learn the token name) and stops: no probe · no write · no VM call.
+confirm:
+  env: DR_FAILOVER_CONFIRM
+  value: TRANSFER
+
+# «HQ down» needs the ladder's renewal + nexus evidence AND no answer to every one of these tailnet pings (one lost packet never opens
+# the door) · an unmeasured probe is never evidence of death.
+probe:
+  hq_ping_attempts: 3
+
+decision:
+  # The VM accepts a decision this fresh (decision-verify --max-age-min on the startup pull). A B_CLOUD decision younger than this whose
+  # fence is the current lease holder ⊕ generation is reused (the door only starts the VM again) — never two decisions for one move.
+  fresh_min: 30
+
+request:
+  # A crown card unanswered this long expires — nothing moves. Expiry is judged first: a tick at or past expiry closes the request
+  # whatever the answer (a late approval = a new card), and only answers stamped before expiry are read at all.
+  ttl_min: 30
+  # The control host's existing DR card door (YES/NO buttons · its poller records answers in crown-answers.jsonl · NO also writes the
+  # ladder's hold file). Reused — no second card door. `~/` = the control host user's home.
+  # The hold on a NO belongs to the card poller: the door never creates or removes it, and a standing hold refuses every door apply.
+  card_command: [python3, '~/elanous-dr/dr-tg.py', card]
+
+# Files under the ladder's paths.state_dir.
+files:
+  door_ledger: failover-door.jsonl
+  request: failover-request.json
+  crown_answers: crown-answers.jsonl
+
+# DR-PHONE-TRIGGER (0.4.18 · P0 · 대표 12-16 «옮길 수 있는 트리거 길이 늘 살아 있어야 · 폰에서 편하게 dream 에 트리거») —
+# the crown types `/hq_move [reason]` to the DR bot → src/hq/dr-bot-poller.ts (the bot's one consumer, systemd --user on the control
+# host) sends one summary card with three buttons. [dry-run] = the door's dry-run plan · [real move] = doorRequest's FOV card, whose
+# YES is the second confirmation the tick applies · [cancel] = the menu closes, nothing moves.
+# Who may ask: the chat and allowed users of telegram.channels[name=<channel>] in the control host config — values live there, never
+# here or in code. Every other chat · user · text is ignored without a reply.
+phone:
+  channel: dr
+  command: /hq_move
+  # A menu's buttons (nonce ⊕ HMAC tag bound to the menu message) expire after this; [real move] and [cancel] are single-use.
+  menu_ttl_min: 10
+  # Shown on the card as the expected outage — not proven by a live drill yet (say so).
+  expected_gap: "boot + restore + services ≈ tens of minutes (unproven on a live drill)"
+  # Under the ladder's paths.state_dir: the getUpdates offset (shared with the retired dr-tg.py poll) · the open menu · the poller ledger.
+  files:
+    offset: tg-dr-state.json
+    menu: hq-move-menu.json
+    ledger: dr-bot-poller.jsonl
+
+# DR-TRIGGER-LIVENESS-DAILY (0.4.18 · P0 · owner GUARDIAN) — `hq-failover liveness` measures the trigger path read-only once a day on
+# the control host and posts one DR card only when a ring is broken (all green = one ledger row, no card).
+# Backup RPO limits are not repeated here: they are read from graphs/policies/hq-backup-chain.yaml rpo (one source).
+liveness:
+  ladder_max_age_min: 10          # the ladder's newest live tick row
+  poller_unit: elanous-dr-tg      # systemd --user unit of the DR bot poller
+  golden_max_age_h: 26            # newest hq golden image (guardian-daily-golden.yaml hq role family)
+  cred_uri: gs://elanous-ops-hq-cred   # the credential bundle bucket (scripts/dr/cred-snapshot.sh default)
+  cred_max_age_min: 60
+  standby_view_max_min: 30        # the standby's heartbeat view in the lease file (ladder obs)
+  ledger: liveness.jsonl          # under the ladder's paths.state_dir
+  # unmeasured rings (a probe tool or a read failed) are reported; they alert only when this is true.
+  alert_on_unmeasured: false

@@ -1,11 +1,12 @@
 // kit/compute-grant — `eln grant …`. Sharer: create · share · list · usage · revoke · serve. Seat holder: redeem · me · run.
 // 🔗 내부 문서 `COMPUTE-GRANT` §5
 import type { Command } from 'commander';
-import { writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { ownerOnly } from './owner-only.js';
 import { spawn } from 'node:child_process';
 import { constants as httpStatus } from 'node:http2';
-import { homedir, hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { hostname } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { debug } from '../../debug/log.js';
 import { getDefaultLogStore } from '../../mss/logging/log-store.js';
@@ -15,7 +16,7 @@ import { GrantFiles } from './files.js';
 import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, untilLocal, type SeatEntry } from './client.js';
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
 import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, pickClassModel, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy, type LlmKeyProviderSpec } from './policy.js';
-import { applyClassLlm, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
+import { applyClassLlm, localCodexDeps, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
 import { mintSheet, writeSecretFile, openRouterKeysClient, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import type { GrantRow } from './store.js';
 import { higgsfieldAdapter, meshyAdapter, runpodAdapter, runpodServerlessAdapter } from './providers.js';
@@ -48,8 +49,7 @@ export async function llmKeysClientFor(policy: GrantPolicy, grant: GrantRow): Pr
   return mgmt ? openRouterKeysClient(mgmt, { apiBase: spec.apiBase, workspace: grant.workspace ?? spec.workspace }) : null;
 }
 
-/** Where the class setup writes on this device (~/.codex). */
-export const localCodexDeps = (): CodexSetupDeps => ({ home: homedir(), platform: process.platform, env: process.env });
+export { localCodexDeps };
 
 /** The Elanous brain on this device (DESKTOP-WIN-CODE-BRAIN-WSL): the vault ⊕ ai-connect.yaml key rows (`key_provider` → `key_env`). */
 export function liveBrainDeps(seatsPath: string): BrainSetupDeps {
@@ -102,10 +102,14 @@ export interface ReleaseClassSeatDeps {
 /** CLI `eln grant release [grant]` core: restore Codex when owned by this grant, hand the seat back, and leave foreign-owned Codex setups untouched. */
 export async function releaseClassSeat(deps: ReleaseClassSeatDeps): Promise<{ ok: true; seat: SeatEntry; notOwner?: boolean; claudeCodeError?: string } | { ok: false; message: string }> {
   const seats = readSeats(deps.seatsPath);
-  const seat = deps.grant
+  const selected = deps.grant
     ? seats.find((x) => x.grant === deps.grant || x.seat === deps.grant)
-    : (seats.find((x) => x.llm) ?? seats.find((x) => x.benefit && x.benefit.kind !== 'credits'));
-  if (!seat) return { ok: false, message: 'No class credit on this device.' };
+    : (seats.find((x) => x.llm) ?? seats.find((x) => x.benefit && x.benefit.kind !== 'credits') ?? seats.find(x => x.bundle));
+  if (!selected) return { ok: false, message: 'No class credit on this device.' };
+  const group = selected.bundle && selected.code
+    ? seats.filter(s => s.bundle && s.code === selected.code && s.relay === selected.relay)
+    : [selected];
+  const seat = group.find(s => s.llm) ?? selected;
   // device first: the seat (and its record) is given back only once Codex is restored (Terra #44400 ⓒ)
   const u = seat.llm
     ? await undoClassLlm(seat.llm.envKey, deps.codexDeps, seat.grant)
@@ -115,6 +119,12 @@ export async function releaseClassSeat(deps: ReleaseClassSeatDeps): Promise<{ ok
   // the seat still goes back (its token then works nowhere) — a Claude Code setup that could not be undone is said, not hidden
   let claudeCodeError: string | undefined;
   try { claudeCodeError = undoClaudeCode(deps.codexDeps, seat.grant).error; } catch (e) { claudeCodeError = String((e as Error)?.message ?? e); }
+  // Keep the primary as the retry target if any bundled seat could not be returned.
+  for (const member of group) {
+    if (member === seat) continue;
+    const back = await releaseSeat(member, deps.seatsPath, deps.fetch);
+    if (!back.ok) return { ok: false, message: back.message };
+  }
   const r = await releaseSeat(seat, deps.seatsPath, deps.fetch);
   if (!r.ok) return { ok: false, message: r.message };
   // the brain key this code put in the vault goes too (a key the person saved stays)
@@ -450,6 +460,91 @@ export function createClassCode(store: GrantStore, policy: GrantPolicy, spec: Ll
   }).immediate();
 }
 
+interface IssueOptions {
+  codeOut?: string; printCode?: boolean; json?: boolean; qrPng?: string; base?: string;
+  sheet?: string; sheetHtml?: string;
+}
+
+function issueOptions(command: Command) {
+  return command.option('--code-out <path>', 'new owner-only file for the code and link (default: compute-grant/codes/<grant>.txt)')
+    .option('--print-code', 'also expose the code and link on stdout (with terminal QR in text mode)')
+    .option('--json', 'write issuance metadata as JSON');
+}
+
+// Keep the descriptor from exclusive creation through the write. A collision must roll back issuance too.
+function issuePrivate(store: GrantStore, o: IssueOptions, policy: GrantPolicy, make: () => { grant: GrantRow; code: string | null }) {
+  const created: string[] = [];
+  function save(path: string, data: string | Buffer) {
+    const fd = openSync(path, 'wx', 0o600);
+    created.push(path);
+    try {
+      if (process.platform === 'win32') ownerOnly(process.platform)(path);
+      else fchmodSync(fd, 0o600);
+      writeFileSync(fd, data);
+    } finally { closeSync(fd); }
+  }
+  try {
+    return store.db.transaction(() => {
+      const { grant, code } = make();
+      if (!code) return { grant, delivery: null };
+      const codes = join(dirname(grantDbPath()), 'codes');
+      // Default path: one fresh file per issue (a second share on the same grant must not collide) · an explicit --code-out stays exclusive.
+      let codeFile = o.codeOut ? resolve(o.codeOut) : join(codes, grant.id + '.txt');
+      const qrFile = o.qrPng ? resolve(o.qrPng) : undefined;
+      // Checked against the final code path too (a default fallback like <grant>-2.txt must not be a sheet path either).
+      const conflicts = (file: string | undefined) => [o.sheet, o.sheetHtml].some(p => p && file && resolve(p) === file);
+      if (conflicts(codeFile) || conflicts(qrFile)) throw new Error('output-path-conflict');
+      const base = relayBase(policy, o.base);
+      const origin = new URL(base).origin;
+      const link = `${base}/g/${code}`;
+      if (!o.codeOut) mkdirSync(codes, { recursive: true, mode: 0o700 });
+      for (let n = 2; ; n++) {
+        try { save(codeFile, `${code}\n${link}\n`); break; } catch (error) {
+          if (o.codeOut || (error as NodeJS.ErrnoException).code !== 'EEXIST' || n > 999) throw error;
+          codeFile = join(codes, `${grant.id}-${n}.txt`);
+          if (conflicts(codeFile)) throw new Error('output-path-conflict');
+        }
+      }
+      if (qrFile) save(qrFile, qrPng(link));
+      const terminal = o.printCode && !o.json ? qrText(link) : undefined;
+      return { grant, delivery: { code, link, origin, codeFile, qrFile, terminal } };
+    }).immediate();
+  } catch (error) {
+    for (const path of created) {
+      try { unlinkSync(path); } catch { /* retain the original failure */ }
+    }
+    store.close();
+    const e = error as NodeJS.ErrnoException;
+    if (e.code === 'EEXIST') return fail('code-file-exists: that file already holds a code — nothing was issued · issue again with --code-out <new file>');
+    if (e.message === 'output-path-conflict') return fail(e.message);
+    if (error instanceof ClassInputError) return fail(error.message);
+    return fail('code-issue-failed: check the relay URL and output paths');
+  }
+}
+
+class ClassInputError extends Error {}
+
+function reportIssue(result: ReturnType<typeof issuePrivate>, o: IssueOptions, seats: number, until: string, sheets?: string[]) {
+  const { grant, delivery } = result;
+  const metadata = { grant: grant.id, seats, until, codeFile: delivery?.codeFile, qrFile: delivery?.qrFile, sheets };
+  if (o.json) {
+    out(JSON.stringify(o.printCode && delivery ? { ...metadata, code: delivery.code, link: delivery.link } : metadata));
+    return;
+  }
+  out(`grant ${grant.id} · ${seats} seats · until ${until}`);
+  if (delivery) {
+    out(`file  ${delivery.codeFile}`);
+    if (delivery.qrFile) out(`qr    ${delivery.qrFile}`);
+    if (o.printCode) {
+      out(`code  ${delivery.code}`);
+      out(`link  ${delivery.link}`);
+      out(`app   elanous://grant/${delivery.code}?relay=${encodeURIComponent(delivery.origin)}`);
+      out(delivery.terminal!);
+    }
+  }
+  for (const path of sheets ?? []) out(`sheet ${path}`);
+}
+
 export function registerGrantCommands(program: Command): void {
   const g = program.command('grant').description('Share your compute credit (e.g. a RunPod key) without handing anyone the key — COMPUTE-GRANT');
 
@@ -511,8 +606,8 @@ export function registerGrantCommands(program: Command): void {
       out(`next: eln grant share ${row.id} --seats <n>`);
     });
 
-  g.command('share <grant>')
-    .description('Mint a code for N seats — prints the code, the link and a QR of the link')
+  issueOptions(g.command('share <grant>'))
+    .description('Mint a code for N seats — save the code and link privately')
     .requiredOption('--seats <n>', 'how many people may redeem this code')
     .option('--expires <date>', 'code ends earlier than the grant')
     .option('--base <url>', 'relay address people reach (default: compute-grant.yaml relay.public_base)')
@@ -524,14 +619,9 @@ export function registerGrantCommands(program: Command): void {
       const grant = store.grant(grantId) ?? fail(`no grant ${grantId}`);
       if (grant.status !== 'active') fail('grant is revoked');
       const expires = o.expires ? (/^\d{4}-\d{2}-\d{2}$/.test(o.expires) ? `${o.expires}T23:59:59.000Z` : new Date(o.expires).toISOString()) : null;
-      const c = store.share(grantId, seats, expires);
+      const result = issuePrivate(store, o, loadGrantPolicy(), () => ({ grant, code: store.share(grantId, seats, expires).code }));
       store.close();
-      const link = `${relayBase(loadGrantPolicy(), o.base)}/g/${c.code}`;
-      out(`code  ${c.code}   (${seats} seats${expires ? ` · until ${expires}` : ''})`);
-      out(`link  ${link}`);
-      out(`app   elanous://grant/${c.code}?relay=${encodeURIComponent(new URL(link).origin)}`);
-      if (o.qrPng) { const p = resolve(o.qrPng); writeFileSync(p, qrPng(link)); out(`qr    ${p}`); }
-      out(qrText(link));
+      reportIssue(result, o, seats, expires && expires < grant.expires_at ? expires : grant.expires_at);
     });
 
   g.command('list').description('Your grants').action(() => {
@@ -606,7 +696,7 @@ export function registerGrantCommands(program: Command): void {
       out(`${r.made} key(s) → ${wrote.join(' · ')} (0600 · the files hold the keys: hand them out, then delete them · withdraw all: eln grant revoke ${grantId})${r.stopped ? ` · stopped: ${r.stopped}` : ''}`);
     });
 
-  g.command('class').description('A class in one line (OpenRouter keys): grant ⊕ redeem code for N seats ⊕ optional printed key sheet')
+  issueOptions(g.command('class')).description('A class in one line (OpenRouter keys): grant ⊕ redeem code for N seats ⊕ optional printed key sheet')
     .option('--provider <id>', 'key provider from compute-grant.yaml llm_keys', 'openrouter')
     .requiredOption('--seats <n>', 'people who redeem the code in the Elanous desktop')
     .requiredOption('--per-seat-limit <amount>', 'hard limit of each key, e.g. 2 or 2800krw')
@@ -646,27 +736,41 @@ export function registerGrantCommands(program: Command): void {
       if (from && Date.parse(from) >= Date.parse(until)) fail('--valid-from must be before --valid-until');
       if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(o.keyPrefix)) fail('--key-prefix: lowercase letters, digits, dashes');
       const store = openStore();
-      const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: o.workspace ?? spec.workspace, model: o.model }, seats, credits);
-      if (!made.ok) { store.close(); fail(made.message); }
-      const { grant, model, code } = made as Extract<typeof made, { ok: true }>;
+      const result = issuePrivate(store, o, policy, () => {
+        const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: o.workspace ?? spec.workspace, model: o.model }, seats, credits);
+        if (!made.ok) throw new ClassInputError(made.message);
+        return made;
+      });
+      const { grant } = result;
+      const sheetOnly = !result.delivery && !o.json;
       const k = policy.display.krwPerUsd;
-      out(`grant ${grant.id} · ${grant.label} · ${o.provider} keys ${o.keyPrefix}-001… · model ${model} · per seat ${usdKrw(per, k)} · budget ${usdKrw(budget, k)}${from ? ` · opens ${from}` : ''} · ends ${until}`);
-      if (credits.length) out(`included credits: ${credits.map((credit) => `${credit.provider} ${usdKrw(credit.perSeatMicros ?? per, k)}`).join(' · ')} per seat`);
-      if (code) {
-        const link = `${relayBase(policy, o.base)}/g/${code}`;
-        out(`code  ${code}   (${seats} seats — students enter it in the Elanous desktop · keys are made on redeem, so \`eln grant serve\` must run then)`);
-        out(`link  ${link}`);
-        if (o.qrPng) { const p = resolve(o.qrPng); writeFileSync(p, qrPng(link)); out(`qr    ${p}`); }
+      if (sheetOnly) {
+        const model = grant.model;
+        out(`grant ${grant.id} · ${grant.label} · ${o.provider} keys ${o.keyPrefix}-001… · model ${model} · per seat ${usdKrw(per, k)} · budget ${usdKrw(budget, k)}${from ? ` · opens ${from}` : ''} · ends ${until}`);
       }
+      let sheets: string[] | undefined;
+      // The grant and code file are committed above. A sheet failure must still say what exists and how to end it (never the code itself).
+      const issuedAlready = (why: string): never => {
+        store.close();
+        const files = [result.delivery?.codeFile, result.delivery?.qrFile].filter(Boolean).join(' · ');
+        return fail(`${why}: grant ${grant.id} is already issued${files ? ` · code file ${files}` : ''} · hand it out as is, or withdraw: eln grant end ${grant.id}`);
+      };
       if (sheetCount > 0) {
-        const client = await llmKeysClientFor(policy, grant);
-        if (!client) { store.close(); fail('management key unreadable'); }
-        const r = await mintSheet(store, client!, spec, grant, sheetCount, 'sheet', (t) => qrPng(t, 4));
-        out(`sheet ${r.made} key(s) → ${writeSheetFiles(r, o.sheet, o.sheetHtml).join(' · ')} (0600)${r.stopped ? ` · stopped: ${r.stopped}` : ''}`);
+        let r: Awaited<ReturnType<typeof mintSheet>>;
+        try {
+          const client = await llmKeysClientFor(policy, grant);
+          if (!client) return issuedAlready('sheet-issuance-failed (management key unreadable)');
+          r = await mintSheet(store, client, spec, grant, sheetCount, 'sheet', (t) => qrPng(t, 4));
+          sheets = writeSheetFiles(r, o.sheet, o.sheetHtml);
+        } catch { return issuedAlready('sheet-issuance-failed'); }
+        if (sheetOnly) out(`sheet ${r.made} key(s) → ${sheets.join(' · ')} (0600)${r.stopped ? ` · stopped: ${r.stopped}` : ''}`);
+        else if (r.stopped) { process.stderr.write('sheet-issuance-stopped\n'); process.exitCode = 1; }
       }
       store.close();
-      out(`watch: eln grant keys ${grant.id}   ·   withdraw all: eln grant end ${grant.id}`);
-      out(`fence 2: set the provider workspace budget cap to ≤ ${usdKrw(budget, k)} in its console`);
+      if (sheetOnly) {
+        out(`watch: eln grant keys ${grant.id}   ·   withdraw all: eln grant end ${grant.id}`);
+        out(`fence 2: set the provider workspace budget cap to ≤ ${usdKrw(budget, k)} in its console`);
+      } else reportIssue(result, o, seats, until, sheets);
     });
 
   g.command('revoke <grant>').description('Stop a grant now (or one seat / one code) — the next call is refused')
@@ -791,8 +895,24 @@ export function registerGrantCommands(program: Command): void {
 
   g.command('codex').description('Class credit in Codex desktop: --undo removes what redeem set up (config section ⊕ environment variable)')
     .option('--undo')
+    .option('--undo-own-key', 'undo the personal key setup')
+    .option('--own-key <provider>', 'configure a direct provider key read from stdin (never argv)')
     .action(async (o) => {
+      if (o.ownKey && (o.undo || o.undoOwnKey)) { fail('choose --own-key or --undo'); return; }
+      if (o.ownKey) {
+        const input = await new Promise<string>((resolve) => { let text = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (d) => { text += d; }); process.stdin.on('end', () => resolve(text)); });
+        const { applyOwnCodexKey } = await import('../../codex/setup.js');
+        const result = await applyOwnCodexKey(o.ownKey, input.trim(), localCodexDeps());
+        if (!result.ok) { fail('reason' in result ? result.reason : result.detail ?? 'Could not configure Codex'); return; }
+        out('Codex direct key configured · undo with eln grant codex --undo-own-key');
+        return;
+      }
       const seat = readSeats(seatsPath()).find((s) => s.llm);
+      if (o.undoOwnKey) {
+        const u = await undoClassLlm('', localCodexDeps(), 'personal-key');
+        out(u.notOwner ? 'Codex is set up by another code — left as it is.' : 'Personal Codex setup undone.');
+        return;
+      }
       if (!o.undo) { out(seat?.llm ? `Codex uses ${seat.llm.provider} (${seat.llm.model}) as its default provider · key ${seat.llm.envKey} in its .env · until ${seat.llm.expiresAt ?? seat.until}` : 'No class credit on this device.'); return; }
       const envKey = seat?.llm?.envKey ?? Object.values(loadGrantPolicy().llmKeys)[0]?.codex.envKey ?? 'ELANOUS_OPENROUTER_KEY';
       const u = await undoClassLlm(envKey, localCodexDeps(), seat?.grant);

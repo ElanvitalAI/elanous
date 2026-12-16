@@ -89,3 +89,80 @@ export function consolidateDeltaPrior(
   return { shown, carried, receipt: { input: mustFix.length, shown: shown.length, merged, droppedFixed, carried: carried.length,
     maxFindings: policy.deltaPrior?.maxFindings ?? 0 } };
 }
+
+// REVIEW-DELTA-RESOLVE-PRIOR (0.4.18 P0 · OP 12-17) — the prior should/edge rows a delta round judges.
+// S: a delta round carried every saved edge (should) row into its own result — the reviewer was never shown them and could not
+//    close them, so a fixed should came back word for word every round (#47019 r1b · #47021 r1b · #47022 r1b~d · #47044 r1c).
+// C: a prompt line «해소된 지적 재출력 금지» did nothing — the carry was the tool's, not the model's.
+// A: the edges are a numbered structured list (E<n> · claim · cited path) and the reviewer answers
+//    `DELTA-EDGE <n>: RESOLVED|OPEN|N/A | <path:line 근거>`; only OPEN or unjudged rows are carried, RESOLVED/N/A rows close,
+//    and a new finding equal to a row this round closed is that row (folded), not a new one. Edges never fail a round.
+// 세 얼굴: 관측 = the review row's `deltaEdges` receipt (input · resolved · open · unjudged · invalid · folded) /
+//          판단 근거 = the reviewer's DELTA-EDGE rows (evidence required) ⊕ sameDeltaWording (word-for-word, not the symbol key) /
+//          수복과 인계 = an unjudged or evidence-less row carries unchanged to the next round (never silently lost).
+
+/**
+ * Same wording = the claim re-printed (case · spacing · trailing punctuation aside). Stricter than sameDeltaClaim on purpose: the
+ * symbol key folds two different findings that cite one symbol (#45073 replay: two distinct `ensureInstance` musts), and a folded
+ * real finding would be lost — only a word-for-word re-print of a closed row is folded into it.
+ */
+export function sameDeltaWording(a: string, b: string): boolean {
+  const norm = (t: string) => findingClaim(t).toLowerCase().replace(/\s+/gu, ' ').replace(/[\s.。!?]+$/u, '').trim();
+  return norm(a) === norm(b) && norm(a).length > 0;
+}
+
+/** The saved round's open edge rows in a stable order (one row per claim) — the numbering the prompt and the parser share. */
+export function deltaPriorEdges(findings: ReadonlyArray<{ text?: unknown; class?: unknown; fixed?: unknown }> | undefined,
+  skip: (text: string) => boolean = () => false): string[] {
+  const out: string[] = [];
+  for (const f of findings ?? []) {
+    if (!f || f.class !== 'edge' || f.fixed === true || typeof f.text !== 'string' || !f.text.trim() || skip(f.text)) continue;
+    if (out.some((t) => sameDeltaWording(t, f.text as string))) continue;
+    out.push(f.text);
+  }
+  return out;
+}
+
+export type DeltaEdgeStatus = 'resolved' | 'open' | 'n/a';
+export interface DeltaEdgeAssessment {
+  /** One entry per judged edge row (index = 1-based E number). */
+  readonly judged: ReadonlyArray<{ n: number; finding: string; status: DeltaEdgeStatus; evidence: string }>;
+  /** Malformed rows: out of range · duplicate · no evidence. The row stays carried. */
+  readonly invalid: ReadonlyArray<{ n: number; raw: string }>;
+}
+
+/**
+ * A usable 근거 names a file the reader can open: `path.ext:line`, or `path.ext §n` for a doc section. A bare word («x», «done»),
+ * a backticked word (`x`) or a section with no file (`§6`) is not evidence — the row is invalid and the edge carries (#47052 r1d).
+ */
+export function deltaEdgeEvidenceCites(evidence: string): boolean {
+  return /[\w./@-]+\.[A-Za-z0-9]+:\d+/u.test(evidence) || /[\w./@-]+\.[A-Za-z0-9]+\s*§\s*\d/u.test(evidence);
+}
+
+/**
+ * Parse `DELTA-EDGE <n>: RESOLVED|OPEN|N/A | <근거>` rows (FIXED = RESOLVED · STILL-OPEN = OPEN). Every status needs a citing 근거.
+ * A number is judged only when it has exactly one row and that row is valid. Any invalid row naming n (unknown status · no citing
+ * 근거) or a second row for n — in any order — leaves n unjudged (carried) and every row of n is counted invalid.
+ */
+export function assessDeltaEdges(requirements: readonly string[] | undefined, edges: readonly string[]): DeltaEdgeAssessment {
+  const rows = new Map<number, Array<{ ok: boolean; status?: DeltaEdgeStatus; evidence: string; raw: string }>>();
+  const invalid: Array<{ n: number; raw: string }> = [];
+  for (const item of requirements ?? []) {
+    const raw = item.trim();
+    if (!/^DELTA-EDGE\b/i.test(raw)) continue;
+    const m = /^DELTA-EDGE\s+E?(\d+)\s*:\s*(RESOLVED|FIXED|OPEN|STILL-OPEN|N\/A)(?:\s*[|—]\s*(.*?))?\s*$/i.exec(raw);
+    const n = Number(m?.[1] ?? /^DELTA-EDGE\s+E?(\d+)/i.exec(raw)?.[1] ?? 0);
+    if (n < 1 || n > edges.length) { invalid.push({ n, raw }); continue; }
+    const word = m?.[2]?.toUpperCase();
+    const status: DeltaEdgeStatus | undefined = !word ? undefined
+      : word === 'OPEN' || word === 'STILL-OPEN' ? 'open' : word === 'N/A' ? 'n/a' : 'resolved';
+    const evidence = (m?.[3] ?? '').trim();
+    rows.set(n, [...(rows.get(n) ?? []), { ok: !!status && deltaEdgeEvidenceCites(evidence), status, evidence, raw }]);
+  }
+  const judged: Array<{ n: number; finding: string; status: DeltaEdgeStatus; evidence: string }> = [];
+  for (const [n, answers] of [...rows].sort((a, b) => a[0] - b[0])) {
+    if (answers.length !== 1 || !answers[0]!.ok) { for (const a of answers) invalid.push({ n, raw: a.raw }); continue; }
+    judged.push({ n, finding: edges[n - 1]!, status: answers[0]!.status!, evidence: answers[0]!.evidence });
+  }
+  return { judged, invalid };
+}

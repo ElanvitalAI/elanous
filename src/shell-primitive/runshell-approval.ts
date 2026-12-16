@@ -1,3 +1,5 @@
+import { openToOthers } from '../platform/private-mode.js';
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -68,13 +70,13 @@ export function consumeRunShellApproval(input: {
   const root = join(getElanousConfigDir(), 'runshell', 'consumed');
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const st = lstatSync(root);
-  if (!st.isDirectory() || (st.mode & 0o077) !== 0
+  if (!st.isDirectory() || openToOthers(st.mode)
     || (typeof process.getuid === 'function' && st.uid !== process.getuid())) throw new Error('unsafe RunShell nonce ledger');
-  const fd = openSync(join(root, p.nonce), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  const path = join(root, p.nonce);
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
   try { fsyncSync(fd); } finally { closeSync(fd); }
   // Durably record the directory entry before any process can be spawned.
-  const dir = openSync(root, constants.O_RDONLY);
-  try { fsyncSync(dir); } finally { closeSync(dir); }
+  syncParentDirectory(path);
   if (input.signal?.aborted || p.expiresAt <= Date.now()) throw new Error('RunShell approval expired or cancelled');
   const actual = createHash('sha256').update(readFileSync(input.executablePath)).digest('hex');
   if (actual !== p.bytesSha256) throw new Error('RunShell executable changed');

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DESIGN-TERM-I18N
+    module: src/ux-sim/sim-world/supervisors/DESIGN-TERM-I18N.ts

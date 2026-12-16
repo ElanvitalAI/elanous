@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { codexStatus, studioServerKey } from './connect.js';
@@ -125,7 +125,7 @@ test('Claude desktop port covers not-installed, disconnected, connected, failed,
 });
 
 test('Elanous installation, disabled feature and managed registration are re-read in order', async () => {
-  const configDir = mkdtempSync(join(tmpdir(), 'elanous-port-'));
+  const configDir = mkdtempSync(join(realpathSync(tmpdir()), 'elanous-port-'));
   try {
     const path = join(configDir, 'config.json');
     const port = createElanousStudioPort({ configDir });
@@ -153,5 +153,29 @@ test('Elanous installation, disabled feature and managed registration are re-rea
     expect(readFileSync(path, 'utf8')).toBe('{}');
     writeFileSync(path, JSON.stringify({ mcp: { servers: [{ id: studioServerKey }] } }));
     expect(port.status()).toBe('disconnected');
+  } finally { rmSync(configDir, { recursive: true, force: true }); }
+});
+
+test('a failed disconnect stays visible and retryable after the user turns MCP off in Elanous', async () => {
+  const configDir = mkdtempSync(join(realpathSync(tmpdir()), 'elanous-port-off-'));
+  try {
+    const path = join(configDir, 'config.json');
+    const staged = join(configDir, `.eln-mcp-${studioServerKey}.json.bak.tmp`);
+    writeFileSync(path, '{}');
+    const port = createElanousStudioPort({ configDir }, () => true);
+    expect(await port.connect()).toEqual({ state: 'connected' });
+    mkdirSync(staged);
+    expect(await port.disconnect()).toEqual({ state: 'disconnectFailed' });
+    // The removal guide can lead the user to switch MCP off while the managed row is still there.
+    const config = JSON.parse(readFileSync(path, 'utf8'));
+    config.mcp.enabled = false;
+    writeFileSync(path, JSON.stringify(config));
+    expect(port.status()).toBe('disconnectFailed');
+    rmdirSync(staged);
+    expect(await port.disconnect()).toEqual({ state: 'disabled' });
+    const after = JSON.parse(readFileSync(path, 'utf8'));
+    expect(after.mcp.enabled).toBe(false);
+    expect((after.mcp.servers ?? []).filter((row: { id?: string }) => row?.id === studioServerKey)).toHaveLength(0);
+    expect(port.status()).toBe('disabled');
   } finally { rmSync(configDir, { recursive: true, force: true }); }
 });

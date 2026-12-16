@@ -15,6 +15,9 @@
 //   topics [--json]                                 the YAML topics with the hosts each selector picks now
 //   observe <host> --signal s --ok|--fail [--rc n]  HOST-HEALTH-ONE-WRITER: one observation into the guardian's stream (any observer)
 //   health-tick [--json]                            GUARDIAN: one tick of the one writer of registry health
+//   experiment <host> --id x --recipe r --reason t  HOST-RECOVERED-TRIGGER: an experiment waits for <host> to come back (writers only ·
+//              [--cancel]                           recipe from host-liveness.yaml recovered.recipes) · --cancel withdraws it
+//   experiments [--host h] [--json]                 the waiting experiments (per host)
 // Writers: host-registry.yaml `writers` (GUARDIAN · CROWN · loop:guardian). Anyone else's write lands as a proposal (exit 4).
 import type { Command } from 'commander';
 import type { HostOp, HostWrite, HostWritePlan } from './host-registry.js';
@@ -124,7 +127,50 @@ export function registerHostSubcommands(world: Command): void {
       console.log(`host-health ${r.at} · probed ${r.probed.join(',') || '-'} · applied ${r.applied.map(t => `${t.host}→${t.to}`).join(',') || '-'} · failed ${r.failed.map(t => `${t.host}→${t.to}`).join(',') || '-'}${r.commonFailure ? ' · COMMON FAILURE hold' : ''}`);
       for (const t of [...r.applied, ...r.failed]) console.log(`  ${t.host} ${t.from ?? '-'}→${t.to} · ${t.reason}`);
       for (const h of r.held) console.log(`  held ${h.host} · ${h.why}`);
+      // GUARDIAN-HOST-HEAL: no quiet down — every down host with its age · class · repair owner (RED past silent_down_red_min)
+      for (const a of r.downAging ?? []) console.log(`  ${a.red ? 'RED ' : ''}down ${a.host} · ${a.downMin === null ? 'since ?' : `${a.downMin}m`} · class ${a.class ?? '-'}${a.alt ? ` · ${a.alt}` : ''} · repair ${a.owner ?? '-'}${a.action ? ` — ${a.action}` : ''}`);
+      for (const h of r.recoveredEvents ?? []) console.log(`  host.recovered ${h}`);
+      for (const h of r.recoveredSkipped ?? []) console.log(`  host.recovered skipped ${h.host} · ${h.why}`);
       process.exitCode = r.failed.length ? 1 : 0;
+    });
+
+  // HOST-RECOVERED-TRIGGER: the waiting-experiment ledger (graphs/triggers/host-liveness-recovered.yaml starts them on host.recovered).
+  host.command('experiment <host>').description('An experiment waits for <host> to come back (host.recovered starts it on an experiment:allowed host) · --cancel withdraws it')
+    .requiredOption('--id <id>', 'experiment id (unique per host)').option('--recipe <id>', 'recipe id from graphs/policies/host-liveness.yaml recovered.recipes')
+    .option('--cancel', 'withdraw the waiting experiment').requiredOption('--reason <text>', 'why (audited)').option('--by <who>', 'writer (default ELANOUS_ACTOR, ELANOUS_TRACK, else OP)').option('--json')
+    .action(async (name: string, o: { id: string; recipe?: string; cancel?: boolean; reason: string; by?: string; json?: boolean }) => {
+      const rc = await import('../kit/host-liveness/recovered.js'); const tags = await import('../kit/resource-facts/host-tags.js');
+      const r = await import('./resource-ledger.js'); const w = await import('./world-registry.js'); const hr = await import('./host-registry.js');
+      const by = writer(o);
+      const fail = (why: string, code = 3) => { if (o.json) console.log(JSON.stringify({ result: 'refused', why })); else console.error(`refused · ${why}`); process.exitCode = code; };
+      if (!tags.loadHostTagSchema().writers.includes(by)) return fail(`${by} is not a registry writer (graphs/policies/host-registry.yaml writers)`);
+      const events = r.readResourceLedger();
+      if (!hr.hostRowOf(w.foldWorld(events, new Date()).actors, name)?.registered) return fail(`${name} is not in the registry`);
+      const waiting = rc.waitingExperiments(events, name).find(x => x.experiment === o.id);
+      let row;
+      try {
+        if (o.cancel) {
+          if (!waiting) return fail(`no waiting experiment ${o.id} on ${name}`);
+          row = rc.experimentRow({ host: name, experiment: o.id, recipe: waiting.recipe, op: 'cancel', reason: o.reason, by });
+        } else {
+          if (!o.recipe) return fail('--recipe required (or --cancel)', 2);
+          if (!rc.recipeArgs(rc.loadRecoveredPolicy(), o.recipe, name)) return fail(`recipe ${o.recipe} is not in host-liveness.yaml recovered.recipes`);
+          if (waiting) { if (o.json) console.log(JSON.stringify({ result: 'already', waiting })); else console.log(`already · ${name} ${o.id} waits since ${waiting.since}`); return; }
+          row = rc.experimentRow({ host: name, experiment: o.id, recipe: o.recipe, op: 'wait', reason: o.reason, by });
+        }
+      } catch (e) { return fail((e as Error).message, 2); }
+      r.recordWorldEvents([row as never]);
+      if (o.json) console.log(JSON.stringify({ result: 'applied', row })); else console.log(`applied · ${name} ${o.id} ${row.op} (${row.recipe})`);
+    });
+  host.command('experiments').description('Experiments waiting for a host to come back (host.recovered starts them)').option('--host <h>').option('--json')
+    .action(async (o: { host?: string; json?: boolean }) => {
+      const rc = await import('../kit/host-liveness/recovered.js'); const r = await import('./resource-ledger.js');
+      const events = r.readResourceLedger();
+      const hosts = o.host ? [o.host] : [...new Set(events.filter(e => (e as { event: string }).event === 'world-host-experiment').map(e => String((e as unknown as { host: string }).host)))].sort();
+      const out = hosts.flatMap(h => rc.waitingExperiments(events, h));
+      if (o.json) { console.log(JSON.stringify(out)); return; }
+      if (!out.length) { console.log('no waiting experiment'); return; }
+      for (const x of out) console.log(`${x.host.padEnd(20)} ${x.experiment.padEnd(28)} ${x.recipe.padEnd(22)} since ${x.since} — ${x.reason}`.slice(0, 220));
     });
 
   host.command('proposals').description('Proposal / refusal rows (newest first)').option('--host <h>').option('--json')

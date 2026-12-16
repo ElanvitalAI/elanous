@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DIR-FSYNC-REST": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DIR-FSYNC-REST",
+      "reason": "Four verified writes (seat append, nonce consumption, deployment grant and relay registration) survive Windows directory EPERM. POSIX directory failures reject each write, revoke failed grants and leave relay routes unpublished."
+    }
+  }
+}

@@ -18,8 +18,8 @@ import { resolve } from 'node:path';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { parsePluginManifest } from '../plugins/core/manifest.js';
 import { withCapabilityDiscoveryDescription } from '../plugins/core/capability-discovery.js';
-import { autofillAppBuildArgs, isAppBuildRoute } from '../plugins/core/app-build-autofill.js';
-import { isAppBuildDeclined } from '../plugins/core/app-build-decline-guard.js';
+import { APP_BUILD_MEMBER_CONNECTION_ERROR, APP_BUILD_PUBLISH_NEEDS_CONNECTION, autofillAppBuildArgs, isAppBuildRoute } from '../plugins/core/app-build-autofill.js';
+import { appBuildDeclinedFailure, isAppBuildDeclined } from '../plugins/core/app-build-decline-guard.js';
 import { requestConfirmation as confirmOnChannels } from '../hitl/confirm.js';
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 
@@ -65,6 +65,9 @@ export type AppBuildOutput = {
   /** APP-BUILD-LOCAL-PATH — local-build: the one truthful status line and the local run (workspace · URL · choices). */
   message?: string;
   local?: import('../graph-runner/app-build/local-build.js').LocalAppBuildOutput;
+  /** APP-BUILD-START-WITHOUT-MEMBER-BINDING — local-build only: the publish step's honest gate. Starting, planning,
+   *  the choice card and the local build need no member binding; publishing does (needs_connection, 회원 연결 필요). */
+  publish?: typeof APP_BUILD_PUBLISH_NEEDS_CONNECTION;
 };
 
 /** 시험·호스트 주입 실행기 — route adapter 의 dispatchGraph seam 과 같은 서명(재사용). */
@@ -76,6 +79,23 @@ export interface AppBuildDeps {
   /** APP-BUILD-LOCAL-PATH — local hosts (agent CLI) only: app_build without a member connection builds locally
    *  instead of ending at needs_connection. The daemon never passes it. */
   localAppBuild?: (args: Record<string, unknown>) => Promise<import('../graph-runner/app-build/local-build.js').LocalAppBuildOutput>;
+  /** Test seam for the default local build an unbound owner-device turn gets from its working directory. */
+  localRun?: (input: { ask: string; capabilities?: unknown; cwd: string }) => Promise<import('../graph-runner/app-build/local-build.js').LocalAppBuildOutput>;
+}
+
+/** APP-BUILD-START-WITHOUT-MEMBER-BINDING — the local build an unbound owner-device turn may start: no verified member
+ *  (the caller checked), a working directory from the server dispatch, and an owner path — never an external agent,
+ *  never a member or anonymous app session. The daemon passes no localAppBuild, so without this it ended at needs_connection. */
+function defaultLocalBuild(context: ToolRuntimeContext | undefined, deps: AppBuildDeps | undefined):
+  ((args: Record<string, unknown>) => Promise<import('../graph-runner/app-build/local-build.js').LocalAppBuildOutput>) | undefined {
+  if (deps?.localAppBuild) return deps.localAppBuild;
+  const cwd = context?.cliToolCwd;
+  if (!cwd || context?.requestOrigin === 'external-agent'
+    || context?.appDeploymentSession === 'member' || context?.appDeploymentSession === 'anonymous') return undefined;
+  return async args => {
+    const run = deps?.localRun ?? (await import('../graph-runner/app-build/local-build.js')).runLocalAppBuild;
+    return run({ ask: String(args.ask), capabilities: args.capabilities, cwd });
+  };
 }
 
 /** graph id 는 manifest handler(graph:app-build · graph:app-build-plan)에서 유도한다 — src 하드코딩은
@@ -156,7 +176,7 @@ function translateGraphState(toolName: 'app_build' | 'app_build_plan', base: App
 function translateRouteResult(toolName: 'app_build' | 'app_build_plan', base: AppBuildBase, result: unknown): AppBuildOutput {
   if (isAppBuildDeclined(result)) {
     return { ...base, status: 'rejected', buildComplete: false, code: 'APP_BUILD_DECLINED',
-      error: 'app_build confirmation was declined' };
+      error: appBuildDeclinedFailure(toolName, 'declined').error };
   }
   const record = result && typeof result === 'object' ? result as Record<string, unknown> : {};
   if (record.ok === false) {
@@ -201,10 +221,12 @@ export async function runAppBuild(
   // 멤버 게이트 — needs_connection 명시 상태. app_build 는 route adapter 와 같은 autofill 게이트
   // 전체(소유자·슬롯·ask), app_build_plan 은 그래프 라우트 공통 게이트(검증 소유자)를 쓴다.
   const owner = effectiveOwner(context);
-  if (!owner?.id && toolName === 'app_build' && deps?.localAppBuild) {
+  const localBuild = !owner?.id && toolName === 'app_build' ? defaultLocalBuild(context, deps) : undefined;
+  if (localBuild) {
     try {
-      const local = await deps.localAppBuild(args);
-      return { ...base, status: 'local-build', buildComplete: local.buildComplete, message: local.message, local };
+      const local = await localBuild(args);
+      return { ...base, status: 'local-build', buildComplete: local.buildComplete, message: local.message, local,
+        publish: APP_BUILD_PUBLISH_NEEDS_CONNECTION };
     } catch (error) {
       return { ...base, status: 'failed', buildComplete: false, error: `local app build failed: ${String(error)}` };
     }
@@ -212,7 +234,7 @@ export async function runAppBuild(
   if (!owner?.id) {
     return needsConnection(
       toolName === 'app_build'
-        ? 'needs_connection: verified member connection required before app_build (eln member connect)'
+        ? APP_BUILD_MEMBER_CONNECTION_ERROR
         : 'graph route requires a verified owner context',
       'VERIFIED_OWNER_REQUIRED',
     );
@@ -256,7 +278,7 @@ export async function runAppBuild(
       asked = false;
     }
     const approved = typeof asked === 'boolean' ? asked : (asked as { answer?: unknown } | undefined)?.answer === true;
-    if (!approved) return reject('app_build confirmation was declined', 'APP_BUILD_DECLINED');
+    if (!approved) return reject(appBuildDeclinedFailure(toolName, 'declined').error, 'APP_BUILD_DECLINED');
   }
   try {
     return translateGraphState(toolName, base,

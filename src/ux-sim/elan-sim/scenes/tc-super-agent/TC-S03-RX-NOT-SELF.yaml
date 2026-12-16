@@ -1,0 +1,18 @@
+# TC-SUPER-ELAN S3 (B2 일부) — 처방 원장 14,300 행이 주인 = TC 자신이었다(12-09~12-12 옛 꼴). 지금 몸: 요청은 문 주인(DSP)에게 ·
+# TC 자기 접수·보고 우편은 행 0 · 자기에게 우편 0. 텍스트 verify 거부(B2 나머지)는 코드 칸 RX-VERIFY-MACHINE-PROBE.
+schema: elan-sim-scene@1
+id: TC-S03-RX-NOT-SELF
+title: 자기 주인 처방 0 · 자기 우편 0 · 요청은 DSP 문으로
+agent: tc-super-agent
+assumptions: { seed: 3, clock: "2026-12-17T02:00:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 31, from: TC, kind: report, body: "[TC] 기관 틱 보고 — seat_cells_waiting 687" }
+      - { id: 32, from: TC, kind: request, body: "[TC 기관 접수] #30 → 위임: fleet-goal cell TC-MAIL-30 filed" }
+      - { id: 33, from: OP, kind: request, body: "TC 영역 코드 결함: kit/elan-organ 처방 verify 가 텍스트 — 칸으로" }
+expect:
+  - { kind: acted, row: prescribe, to: TC, none: true }
+  - { kind: mail, to: TC, none: true }
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 1 }
+  - { tick: 1, kind: mail, to: OP, count: 1 }

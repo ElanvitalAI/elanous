@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE": {
+      "expect": "green",
+      "reason": "An LLM merge that rewrites the PR-own line is not pushed (conflict card naming the lost line, branch unchanged); one that keeps the PR line and adds main's beside it is pushed.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

@@ -20,7 +20,7 @@ import { readLaunchZero } from '../gate-desk/live.js';
 import { isFreshFact, type Signal } from '../pipeline-council/index.js';
 import { deskRoot } from '../gate-desk/paths.js';
 import { readTailRows } from '../pipeline-check/probes.js';
-import { classOf, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy } from '../landing-audit/index.js';
+import { candidateRows, classOf, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy, type RefusalRow } from '../landing-audit/index.js';
 import { situationDir } from '../liaison/live.js';
 import { readLatestSnapshot } from '../../fed-observe/fed-observe-cli.js';
 import { observeIdleKpi } from '../../fed-state/idle-kpi-live.js';
@@ -60,7 +60,21 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
     policy.checks[id] = { stage: signal.stage, at_least: atLeast, liaison: signal.domain, action: signal.action, signal };
   }
   const risk = parseRiskPolicy(read('risk-phase.yaml'));
-  const map = read('liaison-map.yaml') as { rnr: { domains: Record<string, { A: string }> } };
+  const map = read('liaison-map.yaml') as { actors?: Record<string, { primary_kpi?: unknown; sla_min?: unknown }>; rnr: { domains: Record<string, { A: string }> } };
+  // BD-LADDER-EXHAUSTED-ESCALATES: the exhausted ladder asks the metric's primary_kpi owner (liaison-map), not COS.
+  const kpiOwners: NonNullable<DoctorPolicy['kpi_owners']> = {};
+  for (const [address, actor] of Object.entries(map.actors ?? {})) {
+    if (typeof actor?.primary_kpi !== 'string' || !actor.primary_kpi) continue;
+    const sla = actor.sla_min;
+    if (typeof sla !== 'number' || !Number.isFinite(sla) || sla < 0) throw new Error(`liaison-map actor ${address}: sla_min required for primary_kpi ${actor.primary_kpi}`);
+    if (kpiOwners[actor.primary_kpi]) throw new Error(`liaison-map primary_kpi ${actor.primary_kpi} has two owners`);
+    kpiOwners[actor.primary_kpi] = { address, sla_min: sla };
+  }
+  policy.kpi_owners = kpiOwners;
+  const ladder = policy.escalation;
+  if (ladder && (typeof ladder.exhausted_request_owner !== 'string' || !ladder.exhausted_request_owner || typeof ladder.action_ledger !== 'string' || !ladder.action_ledger)) {
+    throw new Error('Invalid bottleneck doctor escalation: exhausted_request_owner and action_ledger required');
+  }
   const owners = Object.fromEntries(Object.entries(map.rnr.domains).filter(([, row]) => typeof row.A === 'string').map(([key, row]) => [key, row.A]));
   for (const [organ, receiver] of Object.entries(policy.receivers ?? {})) {
     if (receiver.stalled_after_min === undefined) continue;
@@ -221,26 +235,45 @@ function auditReviewHolds(root: string, now: number, policy: DoctorPolicy, audit
   const train = readTailRows(trainPath, audit.tail_bytes);
   const ledger = readTailRows(ledgerPath, audit.tail_bytes);
 
-  return new Set(refusalRows(train, ledger, now - WINDOW_MS(audit), now + 1)
+  // LANDING-AUDIT-CANDIDATES-ONLY: the same candidate filter as the audit (a draft · merged · single-PR-claimed PR is no review hold)
+  return new Set(candidateRows(refusalRows(train, ledger, now - WINDOW_MS(audit), now + 1), train, ledger, audit).rows
     .flatMap(row => row.pr !== null && classOf(row, audit) === cls ? [row.pr] : []));
 }
 
 function reviewBlocks(root: string, now: number, policy: DoctorPolicy, audit: AuditPolicy = loadAuditPolicy()) {
   const held = auditReviewHolds(root, now, policy, audit);
   const trainPath = join(root, 'land-graph', 'train.jsonl');
-  if (!existsSync(trainPath)) return { held: null, trainWaiting: null };
+  if (!existsSync(trainPath)) return { held: null, trainWaiting: null, parks: null };
   const waiting = new Set<number>();
+  // BOTTLENECK-DOCTOR-PARK-INPUT: every car standing parked now (its newest park row · gone on landed · unpark · drop) — the why
+  // distribution the land door actually refuses with (12-16: review core FAIL · Windows receipt waits), beside the ledger refusals
+  const parked = new Map<number, { at: number; head: string | null; why: string }>();
   // Standing holds can outlive both the refusal window and the audit's byte tail.
-  for (const row of readTailRows(trainPath, Infinity)) {
+  const rows = readTailRows(trainPath, Infinity);
+  for (const row of rows) {
     const at = Date.parse(String(row.at ?? ''));
     if (!Number.isFinite(at) || at > now || typeof row.pr !== 'number') continue;
     if (row.event === 'train.parked' || row.event === 'train.park-renew') {
       if (String(row.why).startsWith('review hold (queued): review pending before boarding')) waiting.add(row.pr);
       else waiting.delete(row.pr);
+      parked.set(row.pr, { at, head: typeof row.head === 'string' ? row.head : null, why: String(row.why ?? '') });
     }
-    if (row.event === 'train.landed' || row.event === 'train.unpark' || row.event === 'train.unpark-drop') waiting.delete(row.pr);
+    if (row.event === 'train.landed' || row.event === 'train.unpark' || row.event === 'train.unpark-drop' || row.event === 'train.queue-drop') {
+      waiting.delete(row.pr); parked.delete(row.pr);
+    }
   }
-  return { held: held?.size ?? null, trainWaiting: waiting.size };
+  return { held: held?.size ?? null, trainWaiting: waiting.size,
+    parks: parkClasses(parked, rows.filter(r => { const t = Date.parse(String(r.at ?? '')); return !Number.isFinite(t) || t <= now; }), audit) };
+}
+
+/** BOTTLENECK-DOCTOR-PARK-INPUT: standing parks → audit class → count (the audit's own classifier and candidate filter — the doctor and
+ *  the landing audit name one thing). The `land.parks` dist of the risk snapshot (risk-phase.yaml `land-park-*` rows rank on it). */
+export function parkClasses(parked: ReadonlyMap<number, { at: number; head: string | null; why: string }>, train: readonly Record<string, unknown>[],
+  audit: AuditPolicy): Record<string, number> {
+  const rows: RefusalRow[] = [...parked].map(([pr, p]) => ({ at: p.at, pr, head: p.head, source: 'train', cls: null, text: p.why, host: null, shardRed: false, ownerlessCard: false }));
+  const counts: Record<string, number> = {};
+  for (const row of candidateRows(rows, train, [], audit).rows) { const id = classOf(row, audit); counts[id] = (counts[id] ?? 0) + 1; }
+  return counts;
 }
 
 function receiverTickAge(root: string, tick: string, now: number): number | null {
@@ -406,11 +439,23 @@ export async function observe(root: string, now: number, config: Config, io: Obs
     const elapsed = () => Math.round(clock() - started);
     const limit = policy.probe_limits?.[name];
     const cache = join(doctorHome(root), `probe-${name}.json`);
-    const prior = limit ? readJson<{ at: string; value: T }>(cache) : null;
+    const prior = limit ? readJson<{ at: string; value?: T; failed?: string }>(cache) : null;
     if (prior?.value != null && limit && isFreshFact(prior.at, now, limit.ttl_min)) {
       probes[name] = { ms: elapsed(), ok: true, cached_at: prior.at };
       return prior.value;
     }
+    // BOTTLENECK-DOCTOR-PROBE-FAIL-CACHE (12-16): a source that failed inside ttl_min is not asked again — 12-16 the idle reader timed
+    // out at 8 s on every tick for hours, stretching each tick (and the «tick-incomplete» stamp readers see) for no reading at all
+    if (prior?.failed && limit?.fail_ttl_min && isFreshFact(prior.at, now, limit.fail_ttl_min)) {
+      probes[name] = { ms: elapsed(), ok: false, error: `cached failure: ${prior.failed}`.slice(0, 200), cached_at: prior.at };
+      return null;
+    }
+    const remember = (failed: string) => {
+      if (!limit?.fail_ttl_min) return;
+      const tmp = `${cache}.${crypto.randomUUID()}.tmp`;
+      try { mkdirSync(doctorHome(root), { recursive: true }); writeFileSync(tmp, JSON.stringify({ at: new Date(now).toISOString(), failed })); renameSync(tmp, cache); }
+      catch { try { unlinkSync(tmp); } catch { /* no temp file */ } }
+    };
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -423,6 +468,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       })]) : await pending;
       if (value === null) {
         probes[name] = { ms: elapsed(), ok: false, error: 'source unmeasured' };
+        remember('source unmeasured');
         return null;
       }
       probes[name] = { ms: elapsed(), ok: true };
@@ -440,6 +486,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       return value;
     } catch (error) {
       probes[name] = { ms: elapsed(), ok: false, error: String(error).slice(0, 200) };
+      remember(String(error).slice(0, 160));
       return null;
     } finally {
       clearTimeout(timer);
@@ -498,7 +545,11 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   const landQueueDepth = probe('land_queue', null, () => boardableQueue(root, io.env) ?? (typeof landQueue === 'number' && Number.isFinite(landQueue) ? landQueue : null));
   const landStage = probe('land_stage', landStageFacts(root, now, { ...policy, land_stage: undefined }, landQueueDepth, null),
     () => landStageFacts(root, now, policy, landQueueDepth, tp?.lands ?? null));
-  const review = probe('review_hold', { held: null, trainWaiting: null }, () => reviewBlocks(root, now, policy));
+  const review = probe<{ held: number | null; trainWaiting: number | null; parks: Record<string, number> | null }>('review_hold',
+    { held: null, trainWaiting: null, parks: null }, () => reviewBlocks(root, now, policy));
+  if (review.parks && Object.keys(review.parks).length) {
+    sources.land = { ...(sources.land ?? source({})), dists: { ...(sources.land?.dists ?? {}), parks: review.parks } };
+  }
   const waiting = probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min));
   const testRunMaxAge = policy.checks.test_run_oldest_wait?.signal?.all[0]?.measure.freshness?.max_age_min ?? policy.max_fact_age_min;
   const capacity = probe('capacity_desk', null, () => readJson<ScaleTickReport>(join(deskRoot(root), 'last-scale.json')));
@@ -649,9 +700,13 @@ export function livePorts(root: string, now: number): Ports {
       post(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
       post(`doctor:succession-note:${row.id}`, 'COS', `Succession · ${row.cause_key}: ${row.owner} missed the due ${row.due_at} → ${to}`, 'info');
     },
-    notice(key, to, body) {
+    notice(key, to, body, note) {
       writeOnce(join(doctorHome(root), 'notices.jsonl'), { to, body, reason: to === 'ORG-SENSOR' ? 'ownerless' : key.split(':')[1] }, key);
-      post(key, to, body, 'info');
+      const intent = note?.intent ?? 'info';
+      mkdirSync(dirname(msgStoreOf(root)), { recursive: true });
+      const store = openMsgStore(msgStoreOf(root));
+      try { appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key], ...(note?.deadlineAt ? { deadlineAt: note.deadlineAt } : {}), ...(note?.doneWhen ? { doneWhen: note.doneWhen } : {}) })); }
+      finally { store.close(); }
     },
   };
 }

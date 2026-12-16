@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CHECKLIST-PROOF-AMEND
+    module: src/ux-sim/sim-world/ops/checklist-proof-amend.ts

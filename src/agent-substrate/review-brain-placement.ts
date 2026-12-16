@@ -100,7 +100,9 @@ export function explicitReviewerOf(opts: { model?: string; acp?: boolean; acpMod
 
 /** The mix orders reviewers. The brain door resolves accounts on the execution hosts. */
 export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boolean; acpModel?: string; acpBackend?: string },
-  env: NodeJS.ProcessEnv): { brain?: ReviewBrainRequest; refusal?: string } {
+  env: NodeJS.ProcessEnv,
+  /** REVIEW-SUPPLY-ADAPTIVE: the live split for the primary (kit/review-mix/live liveAdaptivePolicy) — absent = the policy's fixed mix. */
+  adapt?: (policy: ReviewMixPolicy) => ReviewMixPolicy): { brain?: ReviewBrainRequest; refusal?: string } {
   const model = opts.model?.trim();
   const envModel = env.ELANOUS_PR_REVIEW_MODEL?.trim();
   if ([model || (!opts.acp ? envModel : undefined), opts.acpModel].some(id => id && /(?:^|[/:])(?:glm(?:[-\d.]|$)|z-ai\/glm(?:[-\d.]|$))/iu.test(id))) {
@@ -110,7 +112,10 @@ export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boo
   if (!pack.raw) throw new Error(`llm policy pack: ${pack.errors.join(' · ')}`);
   // The execution hosts' facts determine whether Codex can run, even when the caller is in the Codex-out phase.
   const mix = parseReviewMixPolicy(composeReviewMix(pack.raw, 'subscription'));
-  const policy = { ...mix, whenBlocked: mix.whenBlocked.filter(reviewer => reviewer === 'grok') };
+  const fixed = { ...mix, whenBlocked: mix.whenBlocked.filter(reviewer => reviewer === 'grok') };
+  const policy = adapt ? adapt(fixed) : fixed;
+  // REVIEW-SUPPLY-ADAPTIVE: no reviewer has room (every share 0) → refuse (reviewer-mix-none · the review waits), never a sentinel primary.
+  if (adapt && Object.values(policy.mix).every((w) => !w) && !opts.acpBackend && !opts.model) return { refusal: 'reviewer-mix-none: no reviewer has supply room (adaptive split all 0)' };
   const decision = decideReviewer({ pr, policy, signals: null });
   // REVIEW-CAP-ZERO-1209: the reviewer the caller named runs first (placement still falls through the mix order when it cannot).
   const explicit = explicitReviewerOf(opts, policy, r => { try { return reviewerModel(r, policy); } catch { return null; } });

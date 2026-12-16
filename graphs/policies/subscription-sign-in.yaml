@@ -67,4 +67,30 @@ plans:
 # Node.js for the tools around the brain (vendor installers, MCP servers). The newest LTS is read live from the official index.
 node:
   index_url: https://nodejs.org/dist/index.json
-  minimum_major: 22
+  minimum_major: 22  # doctor-node-lts fallback only when the live LTS index is unavailable
+  # WIN-DOCTOR-NODE-NATIVE: user-space Active LTS zip install on Windows native (no admin, no WSL).
+  win_native:
+    min_major: 26  # Windows native practice floor, independent of index availability
+    version: 'v26.15.0'
+    lts: 'Lithium'
+    dist_base_url: 'https://nodejs.org/dist'
+    shasums_file: 'SHASUMS256.txt'
+    shasums_sig_file: 'SHASUMS256.txt.sig'
+    archive_template: 'node-{version}-win-{arch}.zip'
+    install_rel_dir: 'elanous\tools\node'
+    supported_arches: [x64, arm64]
+    system_paths:
+      - '%ProgramFiles%\nodejs\node.exe'
+      - '%ProgramFiles(x86)%\nodejs\node.exe'
+      - '%LOCALAPPDATA%\Programs\nodejs\node.exe'
+    nvm_env_vars: [NVM_SYMLINK, NVM_HOME]
+    nvm_paths:
+      - '%NVM_SYMLINK%\node.exe'
+      - '%APPDATA%\nvm\nodejs\node.exe'
+    timeouts_ms:
+      download: 300000
+      probe: 15000
+      broadcast: 5000
+    timeout_bounds_ms:
+      min: 1000
+      max: 900000

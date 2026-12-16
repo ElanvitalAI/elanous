@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { aggregateSupervisorMetrics } from '../agent-mission/supervisor-metrics.js';
 import { prodInstanceRoot } from '../instance/resolve.js';
 import { isInsideOpsRoot, setOpsRootsForTesting } from '../instance/test-write-guard.js';
@@ -584,16 +584,18 @@ describe('desktop doctor checks', () => {
     }
   });
   test('checks the Windows application signature instead of skipping it', async () => {
+    const isPowerShell = (file: string) => ['powershell.exe', 'pwsh.exe'].includes(win32.basename(file).toLowerCase());
     const calls: Array<{ file: string; args: string[] }> = [];
     const checks = await doctorVisitModule.checkDesktopDoctor({ appPath: 'C:/Elanous/Elanous.exe', daemonUrl: 'http://127.0.0.1:1234', writablePath: 'C:/data', port: 1234, platform: 'win32',
       command: async (file, args) => {
         calls.push({ file, args });
-        return file === 'powershell.exe' ? { code: 1, stdout: '', stderr: 'signature is not valid' } : { code: 0, stdout: '', stderr: '' };
+        return isPowerShell(file) ? { code: 1, stdout: '', stderr: 'signature is not valid' } : { code: 0, stdout: '', stderr: '' };
       },
       fetch: async () => Response.json({ ok: true, nexusVersion: '1.2.3' }), checkPort: async () => {}, checkPermission: async () => {},
     });
     expect(checks.find((check) => check.id === 'signature')).toEqual({ id: 'signature', status: 'failed', cause: 'Signature verification failed: signature is not valid; reinstall a signed app.' });
-    const signatureCommand = calls.find((call) => call.file === 'powershell.exe');
+    const signatureCommand = calls.find((call) => isPowerShell(call.file));
+    expect(win32.isAbsolute(signatureCommand!.file)).toBe(true);
     expect(signatureCommand?.args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
     expect(Buffer.from(signatureCommand!.args[3]!, 'base64').toString('utf16le')).toContain('QwA6AC8ARQBsAGEAbgBvAHUAcwAvAEUAbABhAG4AbwB1AHMALgBlAHgAZQA=');
   });

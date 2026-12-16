@@ -26,6 +26,7 @@ import { deadlineRule, judgePinWith } from '../pin-liveness/index.js';
 import { cellLeaseSpec, workBlockSpec, type CellLeaseFacts, type WorkBlockFacts } from '../pin-liveness/kinds.js';
 import type { BlockClock, ProgressSignal, PullPolicy } from './policy.js';
 export { legacyPullPolicy, livePullPolicy, loadPullPolicy, parsePullPolicy, pullPolicyPath, type BlockClock, type BlockResolve, type ProgressSignal, type PullPolicy } from './policy.js';
+export { isSupervisorSeat, missingRequires, offPoolLane, parseOwnershipPolicy, requiresOf, type OwnershipPolicy } from './ownership.js';
 
 /** BLOCK-CHURN-AT-DOOR ④ — where a case owned by `owner` climbs: the first ladder rung that is not the owner itself (a block
  *  awaiting OP is owned by OP — «climb to OP» was a dead end). Undefined = no rung above the owner (no climb mail). */

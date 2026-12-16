@@ -10,6 +10,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { discoverSimWorldIds } from './world-registry.js';
 import { parseSimWorldExpectTable } from './expect.js';
 import type { SimWorldExpectEntry, SimWorldExpectTable, SimWorldPack, SimWorldPackId } from './types.js';
 
@@ -61,6 +62,7 @@ export function discoverShardPackScenarios(
   opts: {
     readonly repoRoot?: string;
     readonly existingIds?: ReadonlySet<string>;
+    readonly onScene?: (id: string, source: string, module: string) => void;
   } = {},
 ): SimWorldPackScenarioEntry[] {
   const expectShardDir = join(packRoot, 'expect', world);
@@ -73,6 +75,8 @@ export function discoverShardPackScenarios(
     .filter(name => name.endsWith('.json'))
     .sort();
 
+  // The registered worlds are stable during this synchronous scan.
+  const knownWorlds = discoverSimWorldIds();
   for (const fileName of shardFiles) {
     const slug = fileName.slice(0, -'.json'.length);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug)) continue;
@@ -81,7 +85,7 @@ export function discoverShardPackScenarios(
     if (!existsSync(absModule)) continue;
 
     const shardPath = join(expectShardDir, fileName);
-    const table = parseSimWorldExpectTable(readFileSync(shardPath, 'utf8'));
+    const table = parseSimWorldExpectTable(readFileSync(shardPath, 'utf8'), { knownWorlds });
     const scenarioIds = new Set<string>();
     for (const key of Object.keys(table.entries)) {
       if (!key.startsWith(`${world}/`)) continue;
@@ -92,6 +96,7 @@ export function discoverShardPackScenarios(
       if (seen.has(id)) continue;
       seen.add(id);
       discovered.push({ id, module: relModule });
+      opts.onScene?.(id, shardPath, absModule);
     }
   }
 

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLASS-MODEL-LUNA-TERRA
+    module: src/ux-sim/sim-world/ops/class-model-luna-terra.ts

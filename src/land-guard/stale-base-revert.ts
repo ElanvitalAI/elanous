@@ -12,13 +12,18 @@
  * wipe check; anything undeclared still refuses. The card suggests the line. A file deleted by the PR's own commit needs
  * no line (an explicit deletion is intent; a stale copy is lines silently missing).
  *
+ * For a split, compare each deleted main value or text line against the new files before applying the ordinary
+ * deletion exemption or move ratio. A single missing key is reportable with the commit that owned it.
+ *
  * CLI: bun src/land-guard/stale-base-revert.ts <mainRef> <headRef> [--repo <dir>] [--window-hours 48] [--min-lines 3] [--pr-body-file <f>] [--json]
  * exit 0 = clean · 1 = refused (card on stdout) · 2 = usage / git error (fail closed: callers treat ≠0 as STOP).
  */
 import { spawnSync } from 'node:child_process';
+import { extname } from 'node:path';
+import { isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 
-export interface RevertHit { file: string; commit: string; subject: string; lines: number }
+export interface RevertHit { file: string; commit: string; subject: string; lines: number; missing?: string[] }
 export interface DeclaredRemovals { paths: string[]; prs: number[] }
 
 /** `의도된 삭제: <path|#PR>[, <path|#PR>…] (<reason>)` lines of a PR body (reason required — an undeclared «why» is no declaration). */
@@ -73,6 +78,81 @@ export function deletedRanges(unifiedZero: string): Array<[number, number]> {
   return out;
 }
 
+interface Entry { line: number; key: string; value: unknown; label: string }
+
+/** Keep path segments distinct (a literal dotted key is common in locale tables). */
+function entries(body: string, yaml: boolean): Entry[] {
+  if (yaml) {
+    const counter = new LineCounter();
+    const doc = parseDocument(body, { lineCounter: counter });
+    const out: Entry[] = [];
+    function visit(node: unknown, path: string[]): boolean {
+      if (isSeq(node)) return node.items.every((item, index) => visit(item, [...path, String(index)]));
+      if (isScalar(node) && node.range) {
+        out.push({ line: counter.linePos(node.range[0]).line, key: JSON.stringify(path),
+          value: node.value, label: path.join('.') });
+        return true;
+      }
+      if (!isMap(node)) return false;
+      for (const { key, value } of node.items) {
+        if (!isScalar(key) || !key.range) return false;
+        const parts = [...path, String(key.value)];
+        if (!visit(value, parts)) return false;
+      }
+      return true;
+    }
+    if (!doc.errors.length && visit(doc.contents, [])) return out;
+    return [];
+  }
+  return body.split('\n').flatMap((text, i) => text.trim()
+    ? [{ line: i + 1, key: text.trim(), value: text.trim(), label: text.trim() }] : []);
+}
+
+/** Git may label the largest shard a rename. Leave ordinary renames out of the legacy wipe check. */
+function splitLookup(repo: string, main: string, tree: string) {
+  const changes = git(repo, ['diff', '--name-status', '-z', '--diff-filter=AMDR', main, tree]).split('\0');
+  const added: string[] = [];
+  const sources = new Map<string, string>();
+  for (let i = 0; i < changes.length && changes[i];) {
+    const kind = changes[i++]![0]!;
+    const path = changes[i++]!;
+    if (kind === 'A') added.push(path);
+    else sources.set(path, kind);
+    if (kind === 'R') added.push(changes[i++]!);
+  }
+  const cache = new Map<string, Entry[]>();
+  const isYaml = (f: string) => /\.ya?ml$/i.test(f);
+  function lookup(file: string, deleted: Set<number>) {
+    const yaml = isYaml(file);
+    const files = added.filter(f => yaml ? isYaml(f) : extname(f) === extname(file));
+    if (files.length < 2) return;
+    const source = entries(git(repo, ['show', main + ':' + file]), yaml).filter(e => deleted.has(e.line));
+    if (!source.length) return;
+    const keys = new Set(source.map(e => e.key));
+    const union = new Map<string, Set<unknown>>();
+    let destinations = 0;
+    const folder = file.slice(0, file.length - extname(file).length) + '/';
+    // Prefer an explicit shard directory so an unrelated new file cannot mask a missing key.
+    const siblings = files.filter(f => f.startsWith(folder));
+    for (const f of siblings.length >= 2 ? siblings : files) {
+      const rows = cache.get(f) ?? entries(git(repo, ['show', tree + ':' + f]), yaml);
+      cache.set(f, rows);
+      if (!f.startsWith(folder) && !rows.some(e => keys.has(e.key) && (yaml || /\w/.test(e.key)))) continue;
+      destinations++;
+      for (const e of rows) {
+        const values = union.get(e.key) ?? new Set();
+        values.add(e.value);
+        union.set(e.key, values);
+      }
+    }
+    if (destinations < 2) return;
+    // Repeated boilerplate in several unrelated files is not a split.
+    if (siblings.length < 2 && source.filter(e => union.has(e.key)).length < 2) return;
+    return { source, union };
+  }
+  return { sources, lookup };
+}
+
 export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: string, opts: { windowHours?: number; minLines?: number; minCommitLines?: number; nowSec?: number; declared?: DeclaredRemovals; movedRatio?: number } = {}): StaleRevertResult {
   const windowSec = (opts.windowHours ?? 48) * 3600;
   const minLines = opts.minLines ?? 3;
@@ -83,20 +163,25 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   const mergeBase = git(repo, ['merge-base', main, head]).trim();
   const tree = mergeTree((args) => git(repo, args), main, head, [], []).split('\n')[0]!.trim();
   const ownCommits = new Set(git(repo, ['log', '--format=%H', `${main}..${head}`]).split('\n').filter(Boolean));
-  // Explicit deletion by an own non-merge commit retains the existing exemption.
+  // Explicit deletion retains its exemption unless the PR redistributed the file.
   const ownDeleted = new Set(git(repo, ['log', '--no-merges', '--diff-filter=D', '--name-only', '--format=', `${main}..${head}`]).split('\n').map((x) => x.trim()).filter(Boolean));
+  const { sources, lookup } = splitLookup(repo, main, tree);
+  const splitHits: RevertHit[] = [];
+  const moved: RevertHit[] = [];
   const counts = new Map<string, RevertHit>();
   /** (file\0commit) → the deleted line texts (main's copy) — the move check reads them. */
   const goneText = new Map<string, string[]>();
-  for (const file of git(repo, ['diff', '--name-only', '--diff-filter=MD', main, tree]).split('\n').filter(Boolean)) {
-    if (ownDeleted.has(file)) continue;
+  for (const [file, kind] of sources) {
     const ranges = deletedRanges(git(repo, ['diff', '-U0', main, tree, '--', file]));
     if (ranges.length === 0) continue;
     const deleted = new Set<number>();
     for (const [s0, n] of ranges) for (let i = 0; i < n; i += 1) deleted.add(s0 + i);
+    const split = lookup(file, deleted);
+    if (!split && (kind === 'R' || ownDeleted.has(file))) continue;
     // Blame the whole file on main: a commit is «wiped» when every line it still owns in main is gone from the result.
     const porcelain = git(repo, ['blame', '--line-porcelain', main, '--', file]);
     const owned = new Map<string, { total: number; gone: number; time?: number; subject?: string; text: string[] }>();
+    const owners = new Map<number, string>();
     let cur = '';
     let curGone = false;
     for (const line of porcelain.split('\n')) {
@@ -106,7 +191,10 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
         const row = owned.get(cur) ?? { total: 0, gone: 0, text: [] };
         row.total += 1;
         curGone = deleted.has(Number(h[2]));
-        if (curGone) row.gone += 1;
+        if (curGone) {
+          row.gone += 1;
+          if (split) owners.set(Number(h[2]), cur);
+        }
         owned.set(cur, row);
         continue;
       }
@@ -119,6 +207,15 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
     }
     for (const [commit, row] of owned) {
       if (ownCommits.has(commit) || row.time === undefined || now - row.time > windowSec) continue;
+      if (split) {
+        const removed = split.source.filter(e => owners.get(e.line) === commit);
+        if (!removed.length) continue;
+        const missing = removed.filter(e => !split.union.get(e.key)?.has(e.value)).map(e => e.label);
+        const hit = { file, commit, subject: row.subject ?? '', lines: removed.length };
+        if (missing.length) splitHits.push({ ...hit, lines: missing.length, missing });
+        else moved.push(hit);
+        continue;
+      }
       if (row.gone < minLines || row.gone < row.total) continue;
       counts.set(`${file}\0${commit}`, { file, commit, subject: row.subject ?? '', lines: row.gone });
       goneText.set(`${file}\0${commit}`, row.text);
@@ -133,7 +230,6 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   // SMART-MERGE-GRAPH (12-04 · #42412 refused for 12 lines it MOVED to another file): a deletion the PR's own change re-adds
   // (in any file) is a move, not a revert. «Own change» = merge-base..head — a stale copy does not ADD the lines back, it only
   // keeps the old ones, so a stale restore of a moved block never reads as a move.
-  const moved: RevertHit[] = [];
   let hits = candidates;
   if (candidates.length) {
     const ratio = opts.movedRatio ?? movedRatioFromPolicy();
@@ -152,13 +248,14 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
       return true;
     });
   }
+  hits = hits.concat(splitHits.filter(h => !isDeclared(h)));
   if (hits.length === 0) return { ok: true, mergeBase, hits, ...(moved.length ? { moved } : {}) };
-  const rows = hits.map((h) => `  - ${h.file}: ${h.lines} lines from ${h.commit.slice(0, 9)} ${h.subject}`);
+  const rows = hits.map((h) => `  - ${h.file}: ${h.lines} lines from ${h.commit.slice(0, 9)} ${h.subject}${h.missing ? ` · missing: ${h.missing.join(', ')}` : ''}`);
   const ownModified = new Set(git(repo, ['log', '--no-merges', '--diff-filter=M', '--name-only', '--format=', `${main}..${head}`]).split('\n').map((x) => x.trim()).filter(Boolean));
   const suggestions = [...new Set(hits.map((h) => h.file))].filter((file) => ownModified.has(file))
     .map((file) => `의도된 삭제: ${file} (PR 수정으로 기존 줄 대체; 의도 확인 후 사용)`);
   const card = [
-    `REFUSE stale-base-revert: landing ${head.slice(0, 12)} would wipe out every line other recent PRs own in these files — a stale copy in the branch (merge-base ${mergeBase.slice(0, 12)}).`,
+    `REFUSE stale-base-revert: landing ${head.slice(0, 12)} would remove recent main content in these files — a stale copy in the branch (merge-base ${mergeBase.slice(0, 12)}).`,
     ...rows,
     ...(suggestions.length ? [`PR 수정 파일의 선언 후보 · HEAD ${head} (승인 아님; 사용자 확인 필요; HEAD 변경 시 후보 무효):`, ...suggestions] : []),
     'Fix: rebase/merge main first (git fetch origin main && git merge origin/main), keep their lines, push, then land again.',

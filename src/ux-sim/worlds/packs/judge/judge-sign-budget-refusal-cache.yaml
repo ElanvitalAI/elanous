@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-SIGN-BUDGET-REFUSAL-CACHE
+    module: src/ux-sim/sim-world/judge/judge-sign-budget-refusal-cache.ts

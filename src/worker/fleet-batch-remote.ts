@@ -19,6 +19,33 @@ import { debug } from '../debug/log.js';
 
 const capsuleCommand = 'run-capsule';
 
+// REPAIR-PLACEMENT-NEEDS-PR-READ (0.4.17 P0 · Claude OP 12-16 03:2x · 12-16 00:17–00:29 KST six of twelve review-reject repair batches
+// were placed on a spot host and refused «child-harness spawn: repair target #N: the PR could not be read»): a goal that names the open
+// PR it repairs (`pr`) reads that PR and pushes its branch from the capsule (capsule-repair-target.ts) — so its batch is placed only on
+// a host that can. A preemptible host (the guardian's `preemptible` fact · never a host name) has no GitHub access by design
+// (SPOT-SHIP-VIA-HQ · credentials are never copied to it), so it is skipped with that reason; no capable host with room = the batch
+// waits («waiting for room» · the repair owner relaunches it later · src/land-graph/repair-attempt.ts).
+export const PR_ACCESS_GAP = 'preemptible — no GitHub access by design (a PR repair reads and pushes its PR)';
+
+/** A batch with a goal that repairs an open PR needs hosts that can read and push it. */
+export function batchNeedsPrAccess(goals: readonly { readonly pr?: number }[]): boolean {
+  return goals.some((g) => typeof g.pr === 'number' && Number.isSafeInteger(g.pr) && g.pr > 0);
+}
+
+/** The hosts of `hosts` that can read and push a PR — for the census placement path. Fail-closed: a host with no fact, or a
+ *  preemptible one, is dropped (fresh facts — a spot host that just booted is known as preemptible). */
+export function prAccessHosts(hosts: readonly string[], facts: ResourceFacts = resourceFacts({ fresh: true })): string[] {
+  const short = (h: string) => h.toLowerCase().split('.')[0]!;
+  const ok = new Set(facts.hosts.filter((h) => h.preemptible !== true).map((h) => short(h.host)));
+  return hosts.filter((h) => ok.has(short(h)));
+}
+
+/** C2: the one host every goal of the batch prefers (a stranded repair's retry) · undefined = none / not all the same. */
+export function batchPreferHost(goals: readonly { readonly preferHost?: string }[]): string | undefined {
+  const first = goals[0]?.preferHost;
+  return first && goals.every((g) => g.preferHost === first) ? first : undefined;
+}
+
 /** Size remote room with the same CPU/RAM policy used by the batch on the worker. */
 export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options: {
   readonly facts?: ResourceFacts;
@@ -26,6 +53,10 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
   readonly now?: Date;
   /** HQ-IDENTITY-ALIAS-HOSTNAME: admit only hosts verified distinct from the HQ (fleetIdentity.remote). Absent: every ledger hand. */
   readonly admit?: (host: string) => boolean;
+  /** REPAIR-PLACEMENT-NEEDS-PR-READ: the batch repairs open PRs — a host that cannot read and push a PR is skipped (PR_ACCESS_GAP). */
+  readonly prAccess?: boolean;
+  /** C2: run only on this host (its checkout holds a stranded fix commit) — no room there = no room (the batch waits). */
+  readonly prefer?: string;
 } = {}): BatchRemoteRoom {
   const now = options.now ?? new Date();
   const facts = options.facts ?? resourceFacts({ fresh: true, now });
@@ -40,6 +71,7 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     if (!hands.has(host) || fact.source !== 'ledger' || fact.hq
       || host.toLowerCase().split('.')[0] === local.toLowerCase().split('.')[0]) continue;
     if (options.admit && !options.admit(host)) { skipped.push(`${host}: identity not verified distinct from HQ`); continue; }
+    if (options.prAccess && fact.preemptible === true) { skipped.push(`${host}: ${PR_ACCESS_GAP}`); continue; }
     const hold = holds[host];
     const unavailable = hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
       : newWorkHold(host, facts) ?? (fact.health !== 'healthy' ? `health ${fact.health}` : null);
@@ -50,6 +82,12 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     const room = batchSlots(capacity, policy);
     if (room.slots > 0) slots[host] = room.slots;
     else skipped.push(`${host}: no ${room.limitedBy.toUpperCase()} slots`);
+  }
+  if (options.prefer) {
+    const want = options.prefer.toLowerCase().split('.')[0];
+    const hit = Object.keys(slots).find((h) => h.toLowerCase().split('.')[0] === want);
+    const others = Object.keys(slots).filter((h) => h !== hit).map((h) => `${h}: not ${options.prefer} (the batch's stranded commit is on that host)`);
+    return { slots: hit ? { [hit]: slots[hit]! } : {}, skipped: [...skipped, ...others, ...(hit ? [] : [`${options.prefer}: the preferred host has no room — waiting`])] };
   }
   return { slots, skipped };
 }

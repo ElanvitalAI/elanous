@@ -54,3 +54,8 @@ test('Next IPC member session roundtrips valid appSlug and rejects malformed or 
     expect(await requestMemberBoardSession(ipc as unknown as typeof process, 100)).toBeUndefined(); // 출처: #37943 IPC test timeout
   }
 });
+
+test('host session with a throwing appSlug accessor stays anonymous', () => {
+  const session = { nexusUrl: 'https://nexus.example.test', sessionToken: 'test-session', get appSlug(): string { throw new Error('bad session'); } };
+  expect(answerMemberBoardSessionCall(() => session, { type: 'elanous.member-board-session.call', callId: 'test' }).session).toBeUndefined();
+});

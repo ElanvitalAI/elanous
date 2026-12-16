@@ -242,7 +242,7 @@ test('video caller receives the relay job id without writing a movie on failure'
   try {
     const seatsPath = seatsFile(root);
     mkdirSync(dirname(seatsPath));
-    writeFileSync(seatsPath, JSON.stringify({ seats: [{ jobs: [id], relay: api.apiBase, token: 'fixture' }] }));
+    writeFileSync(seatsPath, JSON.stringify({ seats: [{ grant: 'grant_fixture', jobs: [id], relay: api.apiBase, token: 'fixture' }] }));
     const result = await runVideoOnSeat({
       seatsPath, outDir: root, image: new Blob([Buffer.from(input.image_b64, 'base64')]),
       prompt: input.prompt, seconds: input.seconds,

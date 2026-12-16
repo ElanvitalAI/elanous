@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ROOM-EVENT-TRIGGER-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "A Rooms mention and its redelivery fire one graph run, which posts one approval card in the original thread."
+    }
+  }
+}

@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { createHash, createHmac } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,9 +42,12 @@ test('Nexus run seal survives SDK expiry but rejects other run/app, tampering an
   writeFileSync(seal, bytes.replace('synthetic-owner', 'foreign-owner'));
   expect(authority.resolve('run-1', 'synthetic-app', grant.sourceHead)).toBeNull();
   writeFileSync(seal, bytes);
-  chmodSync(seal, 0o644);
-  expect(authority.resolve('run-1', 'synthetic-app', grant.sourceHead)).toBeNull();
-  chmodSync(seal, 0o600);
+  // Windows ACLs do not expose group/other bits through chmod or stat.
+  if (process.platform !== 'win32') {
+    chmodSync(seal, 0o644);
+    expect(authority.resolve('run-1', 'synthetic-app', grant.sourceHead)).toBeNull();
+    chmodSync(seal, 0o600);
+  }
   rmSync(keyPath);
   expect(authority.resolve('run-1', 'synthetic-app', grant.sourceHead)).toBeNull();
   writeFileSync(keyPath, 'emk_ReplacedKey123', { mode: 0o600 });
@@ -367,7 +371,11 @@ test('reserve can precede relay connection; first C check binds the key and reti
   expect(authority.resolve('run-1', 'synthetic-app', grant.sourceHead)).toBeNull();
 });
 
-test('Nexus signing key persists privately and refuses a world-readable replacement', () => {
+// These fixtures exercise raw POSIX keys and file symlinks. Windows keys use DPAPI
+// under the Nexus root and creating file symlinks can require elevated privileges.
+const posixKeyTest = test.skipIf(process.platform === 'win32');
+
+posixKeyTest('Nexus signing key persists privately and refuses a world-readable replacement', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
   const path = join(root, 'nexus', 'run-authority.key');
   const first = loadAppBuildRunAuthorityKey(path);
@@ -377,7 +385,7 @@ test('Nexus signing key persists privately and refuses a world-readable replacem
   expect(() => loadAppBuildRunAuthorityKey(path)).toThrow('BUILD_RUN_AUTHORITY_REFUSED');
 });
 
-test('Nexus signing key is created and reloaded through a symlink state root', () => {
+posixKeyTest('Nexus signing key is created and reloaded through a symlink state root', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
   const state = join(root, 'state');
   const alias = join(root, 'state-link');
@@ -392,7 +400,7 @@ test('Nexus signing key is created and reloaded through a symlink state root', (
   expect(() => loadAppBuildRunAuthorityKey(path)).toThrow('BUILD_RUN_AUTHORITY_REFUSED');
 });
 
-test('Nexus refuses a signing key file symlink even when its target is private', () => {
+posixKeyTest('Nexus refuses a signing key file symlink even when its target is private', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
   const target = join(root, 'target.key');
   loadAppBuildRunAuthorityKey(target);
@@ -401,7 +409,7 @@ test('Nexus refuses a signing key file symlink even when its target is private',
   expect(() => loadAppBuildRunAuthorityKey(path)).toThrow('BUILD_RUN_AUTHORITY_REFUSED');
 });
 
-test('run authority issues through a symlink state root and refuses a linked seal', () => {
+posixKeyTest('run authority issues through a symlink state root and refuses a linked seal', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'app-build-authority-'))); roots.push(root);
   const state = join(root, 'state');
   const alias = join(root, 'state-link');
@@ -479,7 +487,7 @@ test('server deployment credential stays private; session refresh, revocation an
   wrongApprovalId = false;
   valid = true;
   expect(await provider.issue(input)).toEqual(publicBinding);
-  expect(statSync(join(path, 'grant-a.json')).mode & 0o077).toBe(0);
+  if (process.platform !== 'win32') expect(statSync(join(path, 'grant-a.json')).mode & 0o077).toBe(0);
   expect(readFileSync(join(path, 'grant-a.json'), 'utf8')).not.toContain(sessionToken);
   expect(requests[0]).toMatchObject({ method: 'POST', url: 'https://api.elanous.ai/v1/members/deployment-grants',
     authorization: 'Bearer aps_synthetic_first' });
@@ -488,7 +496,8 @@ test('server deployment credential stays private; session refresh, revocation an
   const stored = join(path, 'grant-a.json');
   const target = join(state, 'saved-grant.json');
   renameSync(stored, target);
-  symlinkSync(target, stored, 'file');
+  if (process.platform === 'win32') symlinkSync(state, stored, 'junction');
+  else symlinkSync(target, stored, 'file');
   const requestCount = requests.length;
   expect(await provider.introspect('grant-a')).toBeNull();
   expect(requests).toHaveLength(requestCount);
@@ -562,4 +571,89 @@ test('lost one-time deployment credential is not recovered through an active-gra
     approvalId: '14bcb6e5-1338-4253-a746-e520595d5604',
     expiresAt: new Date(Date.now() + 60_000).toISOString() })).rejects.toThrow('DEPLOYMENT_GRANT_REFUSED');
   expect(await provider.introspect('grant-a')).toBeNull();
+});
+
+test('r4 oversized Windows envelope fails at file check before reading', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'authority-size-'))); roots.push(root);
+  const path = join(root, 'app-build-authority.key');
+  writeFileSync(path, Buffer.alloc(16 * 1024 + 1));
+  const warnings: string[] = [];
+  const read = spyOn(fs, 'readSync');
+  try {
+    expect(loadAppBuildRunAuthorityKey(path, { root, platform: 'win32', warn: msg => warnings.push(msg) })).toBeUndefined();
+    expect(read.mock.calls.length).toBe(0);
+    expect(warnings).toEqual(['[nexus] build run authority disabled: unsafe key file']);
+  } finally { read.mockRestore(); }
+});
+
+function windowsKeyFixture(beforeCreate?: (path: string) => void) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'authority-win-'))); roots.push(root);
+  const path = join(root, 'app-build-authority.key');
+  const warnings: string[] = [];
+  const reverse = (bytes: Uint8Array) => Buffer.from(bytes).reverse();
+  const boot = () => loadAppBuildRunAuthorityKey(path, {
+    root, platform: 'win32', warn: line => warnings.push(line),
+    dpapi: {
+      available: () => true,
+      protect(bytes) {
+        // Publish the competing file after the absence check so the real wx fails with EEXIST.
+        beforeCreate?.(path);
+        return reverse(bytes);
+      },
+      unprotect: reverse,
+    },
+  });
+  return { path, boot, warnings };
+}
+
+test('r5 Windows wx EEXIST reuses the winning envelope without warning', () => {
+  const winner = Buffer.alloc(32, 7);
+  const { boot, warnings } = windowsKeyFixture(path => {
+    const binding = Buffer.from(sha('app-build-authority\0' + path), 'hex');
+    writeFileSync(path, Buffer.concat([Buffer.from('NEXUS-DPAPI-v1\0'), Buffer.concat([binding, winner]).reverse()]));
+  });
+  expect(boot() === winner.toString('hex')).toBe(true);
+  expect(warnings).toEqual([]);
+});
+
+test('r5 Windows wx EEXIST rejects an oversized winner before reading', () => {
+  const { boot, warnings } = windowsKeyFixture(path => writeFileSync(path, Buffer.alloc(16 * 1024 + 1)));
+  const read = spyOn(fs, 'readSync');
+  try {
+    expect(boot()).toBeUndefined();
+    expect(read.mock.calls.length).toBe(0);
+    expect(warnings).toEqual(['[nexus] build run authority disabled: unsafe key file']);
+  } finally { read.mockRestore(); }
+});
+
+test('r5 Windows legacy migration logs one reason without key or path, then stays silent', () => {
+  const { path, boot, warnings } = windowsKeyFixture();
+  const legacy = Buffer.alloc(32, 9);
+  writeFileSync(path, legacy);
+  expect(boot() === legacy.toString('hex')).toBe(true);
+  expect(warnings.splice(0)).toEqual(['[nexus] migrated plaintext build run authority key to DPAPI for current-user protection']);
+  expect(boot() === legacy.toString('hex')).toBe(true);
+  expect(warnings).toEqual([]);
+});
+
+test('r6 Windows rejects growth beyond 16 KiB after fstat before DPAPI', () => {
+  const { path, boot, warnings } = windowsKeyFixture();
+  expect(!!boot()).toBe(true);
+  const stat = spyOn(fs, 'fstatSync').mockReturnValueOnce(statSync(path));
+  try {
+    fs.appendFileSync(path, Buffer.alloc(16 * 1024));
+    expect(!!boot()).toBe(false);
+    expect(warnings).toEqual(['[nexus] build run authority disabled: unsafe key file']);
+  } finally { stat.mockRestore(); }
+});
+
+test('r6 Windows partial winner fails closed until restart', () => {
+  const { path, boot, warnings } = windowsKeyFixture(file => writeFileSync(file, '', { flag: 'wx' }));
+  expect(!!boot()).toBe(false);
+  expect(warnings).toHaveLength(1);
+  const winner = Buffer.alloc(32, 7);
+  const binding = Buffer.from(sha('app-build-authority\0' + path), 'hex');
+  writeFileSync(path, Buffer.concat([Buffer.from('NEXUS-DPAPI-v1\0'), Buffer.concat([binding, winner]).reverse()]));
+  expect(boot() === winner.toString('hex')).toBe(true);
+  expect(warnings).toHaveLength(1);
 });

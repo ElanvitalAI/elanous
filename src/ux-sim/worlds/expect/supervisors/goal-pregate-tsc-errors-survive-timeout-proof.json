@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-TSC-ERRORS-SURVIVE-TIMEOUT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Timeout and denied baseline slots retain bounded diagnostic evidence and retry only without errors"
+    }
+  }
+}

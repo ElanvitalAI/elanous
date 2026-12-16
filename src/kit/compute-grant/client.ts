@@ -6,6 +6,7 @@ import grantPolicy from '../../../graphs/policies/compute-grant.yaml';
 import tour from '../../../graphs/policies/booth-studio-tour-video.yaml';
 import { dirname, join, parse } from 'node:path';
 import type { MissingBenefit } from './class-bundle.js';
+import { clearEndedClassEnv, type CodexSetupDeps } from './codex-setup.js';
 import { parseShareInput } from './policy.js';
 
 export interface SeatEntry { relay: string; grant: string; seat: string; token: string; from: string; jobs: string[]; until: string; redeemedAt: string;
@@ -41,7 +42,12 @@ function readState(path: string, strict: boolean): SeatState {
   }
   try {
     const v = JSON.parse(text) as Partial<SeatState>;
-    if (Array.isArray(v.seats)) return { seats: v.seats, pending: Array.isArray(v.pending) ? v.pending : [] };
+    // Keep usable entries in file order. Only a normal update persists the filtered state.
+    if (Array.isArray(v.seats)) return {
+      seats: v.seats.filter(s => s !== null && typeof s === 'object' && typeof s.grant === 'string' && Array.isArray(s.jobs)),
+      pending: Array.isArray(v.pending) ? v.pending.filter(p => p !== null && typeof p === 'object'
+        && typeof p.code === 'string' && typeof p.relay === 'string' && typeof p.key === 'string') : [],
+    };
   } catch { /* fall through */ }
   if (strict) throw new Error('seat file is not valid — left untouched');
   return { seats: [], pending: [] };
@@ -263,13 +269,25 @@ export async function adoptSeat(entry: SeatEntry, seatsPath: string): Promise<vo
   await updateState(seatsPath, (st) => ({ ...st, seats: [...st.seats.filter((s) => s.grant !== entry.grant), entry] }));
 }
 
-export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch, now: () => Date = () => new Date()) {
+function observeSeatEnd(seat: SeatEntry, codex?: CodexSetupDeps, response?: { body: any }) {
+  if (!seat.llm) return;
+  const code = response?.body?.error?.code;
+  if (response && code !== 'unknown-seat' && code !== 'seat-revoked' && code !== 'grant-revoked' && code !== 'grant-expired') return;
+  try { clearEndedClassEnv(seat.grant, codex); }
+  catch { console.warn('[compute-grant] Codex .env cleanup failed; retry: eln grant me'); }
+}
+
+export async function seatBadge(seat: SeatEntry, fetchImpl: Fetch = fetch, now: () => Date = () => new Date(), codex?: CodexSetupDeps) {
   const r = await call(fetchImpl, `${seat.relay}/v1/grant/me`, { method: 'GET', headers: { authorization: `Bearer ${seat.token}` } });
-  if (r.status !== 200) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? '') };
+  if (r.status !== 200) {
+    observeSeatEnd(seat, codex, Date.parse(seat.until) <= now().getTime() ? undefined : r);
+    return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? '') };
+  }
   // CLASS-CODE-EDGES-1212: the relay names the grant's status and this seat's own withdrawal — a withdrawn or ended credit is
   // never shown as money left (the student's key is already off at the provider)
   const b = r.body.badge as { from: string; jobs: string[]; left: string; leftMicros?: number; until: string; status?: string; revoked?: boolean; ended?: 'withdrawn' | 'expired' };
-  const ended = b.status === 'revoked' || b.revoked ? 'withdrawn' as const : b.until && Date.parse(b.until) <= now().getTime() ? 'expired' as const : null;
+  const ended = b.status === 'revoked' || b.revoked ? 'withdrawn' as const : b.status === 'expired' || b.until && Date.parse(b.until) <= now().getTime() ? 'expired' as const : null;
+  if (ended || b.ended) observeSeatEnd(seat, codex);
   return { ok: true as const, badge: ended ? { ...b, left: '$0.00', leftMicros: 0, ended } : b };
 }
 
@@ -288,8 +306,9 @@ export function untilLocal(iso: string, timeZone?: string): string {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${p.timeZoneName}`;
 }
 
-export async function runOnSeat(seat: SeatEntry, job: string, input: Record<string, unknown> | undefined, fetchImpl: Fetch = fetch) {
+export async function runOnSeat(seat: SeatEntry, job: string, input: Record<string, unknown> | undefined, fetchImpl: Fetch = fetch, codex?: CodexSetupDeps) {
   const r = await call(fetchImpl, `${seat.relay}/v1/grant/run`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: JSON.stringify({ job, input }) });
+  if (r.status !== 200) observeSeatEnd(seat, codex, r);
   if (r.status === 200) return { ok: true as const, ...r.body };
   return {
     ok: false as const, status: r.status, code: String(r.body?.error?.code ?? r.status),
@@ -301,11 +320,12 @@ export async function runOnSeat(seat: SeatEntry, job: string, input: Record<stri
 /** GRANT-MESHY-IN-CODEX · ATELIER-MCP-SURFACE-MIN — the seat path of the elanous-studio `gen3d` command: one photo → one GLB file
  *  next to it (outDir), through a seat whose credit allows `job` (image-to-3d · image-to-3d-meshy). The seat token is read from the
  *  seats file and sent only to that seat's relay — never returned, never to another origin. Refusals use the command's named codes. */
-export type Gen3dRefusal = 'no-credit' | 'seat-ended' | 'engine-unavailable' | 'bad-image';
+export type Gen3dRefusal = 'provider-credit-out' | 'no-credit' | 'seat-ended' | 'engine-unavailable' | 'bad-image';
 export type Gen3dSeatResult =
   | { ok: true; glbPath: string; seconds: number; left?: string; job: string }
   | { ok: false; refusal: Gen3dRefusal; message: string; requestId?: string };
 const GEN3D_REFUSAL: Record<string, Gen3dRefusal> = {
+  'provider-credit-out': 'provider-credit-out',
   'seat-cap-reached': 'no-credit', 'budget-exhausted': 'no-credit', 'rate-limited': 'no-credit',
   'unknown-seat': 'seat-ended', 'seat-revoked': 'seat-ended', 'grant-revoked': 'seat-ended', 'grant-expired': 'seat-ended', 'not-yet-open': 'seat-ended',
   'too-large': 'bad-image',
@@ -338,7 +358,7 @@ export async function runGen3dOnSeat(opts: { seatsPath: string; imagePath: strin
   const now = (opts.now ?? Date.now)();
   let photo: Buffer;
   try { photo = readFileSync(opts.imagePath); } catch { return { ok: false, refusal: 'bad-image', message: `cannot read ${opts.imagePath}` }; }
-  const seat = readSeats(opts.seatsPath).find((s) => s.jobs.includes(opts.job) && (!s.until || Date.parse(s.until) > now));
+  const seat = readSeats(opts.seatsPath).find((s) => s?.jobs?.includes(opts.job) && (!s.until || Date.parse(s.until) > now));
   if (!seat) return { ok: false, refusal: 'no-credit', message: `no class seat on this device allows ${opts.job}` };
   const started = Date.now();
   const r = await runOnSeat(seat, opts.job, { image_b64: photo.toString('base64'), ...(opts.stage ? { model: opts.stage } : {}) }, fetchImpl);
@@ -401,17 +421,19 @@ const IMAGE_REFUSAL: Record<string, ImageRefusal> = {
   'seat-cap-reached': 'no-credit', 'budget-exhausted': 'no-credit', busy: 'no-credit',
   'unknown-seat': 'seat-ended', 'seat-revoked': 'seat-ended', 'grant-revoked': 'seat-ended', 'grant-expired': 'seat-ended', 'not-yet-open': 'seat-ended',
 };
-export async function runImageOnSeat(opts: { seatsPath: string; prompt: string; outDir: string; name?: string; size?: string; fetch?: Fetch; now?: () => number }): Promise<ImageSeatResult> {
+export async function runImageOnSeat(opts: { codex?: CodexSetupDeps; seatsPath: string; prompt: string; outDir: string; name?: string; size?: string; fetch?: Fetch; now?: () => number }): Promise<ImageSeatResult> {
   const now = (opts.now ?? Date.now)();
   const prompt = String(opts.prompt ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
   if (!prompt || prompt.length > 4000) return { ok: false, refusal: 'bad-prompt', message: 'give a prompt of 1–4000 characters' };
   const llmSeats = readSeats(opts.seatsPath).filter((s) => !!s.llm);
+  for (const s of llmSeats) if (Date.parse(s.until) <= now) observeSeatEnd(s, opts.codex);
   const seat = llmSeats.find((s) => !s.until || Date.parse(s.until) > now);
   // a model seat that is only past its end → the session ended (review r1 · #46549), not «no credit»
   if (!seat) return llmSeats.length ? { ok: false, refusal: 'seat-ended', message: 'the class session has ended' } : { ok: false, refusal: 'no-credit', message: 'no class seat with a model credit on this device' };
   const r = await call(opts.fetch ?? fetch, `${seat.relay}/llm/openai/v1/images`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` },
     body: JSON.stringify({ prompt, ...(opts.size && /^\d{2,4}x\d{2,4}$/.test(opts.size) ? { size: opts.size } : {}) }) });
   if (r.status !== 200) {
+    observeSeatEnd(seat, opts.codex, r);
     const code = String(r.body?.error?.code ?? '');
     const refusal = IMAGE_REFUSAL[code] ?? (r.status === 402 ? 'no-credit' : 'engine-unavailable');
     return { ok: false, refusal, message: String(r.body?.error?.message ?? `the picture could not be made (${r.status})`) };
@@ -464,7 +486,7 @@ export async function releaseSeat(seat: SeatEntry, seatsPath: string, fetchImpl:
   const r = await call(fetchImpl, `${seat.relay}/v1/grant/release`, { method: 'POST', headers: { authorization: `Bearer ${seat.token}` }, body: '{}' });
   // 401 = the relay no longer knows this seat (already given back) · anything else but 200 keeps the seat for a retry
   if (r.status !== 200 && r.status !== 401) return { ok: false as const, code: String(r.body?.error?.code ?? r.status), message: String(r.body?.error?.message ?? 'Could not reach the credit.') };
-  await updateState(seatsPath, (st) => ({ ...st, seats: st.seats.filter((s) => s.seat !== seat.seat) }));
+  await updateState(seatsPath, (st) => ({ ...st, seats: st.seats.filter((s) => s.seat !== seat.seat || s.relay !== seat.relay || s.token !== seat.token) }));
   return { ok: true as const };
 }
 

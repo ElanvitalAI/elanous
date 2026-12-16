@@ -328,7 +328,7 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
     return { sourceRoot, ownerId: owner.memberId, userSlug: owner.userSlug, runId, appSlug,
       issuerExpiresAt, sourceHead: options.issuerSourceHead };
   };
-  const sourceFor = (owner: DynamicOwner, runId: string, appSlug: string): { sourceRoot: string; issuerExpiresAt: string } => {
+  const sourceFor = (owner: DynamicOwner, runId: string, appSlug: string): { sourceRoot: string; issuerExpiresAt: string; issuedAt: string } => {
     const item = slot(owner, runId, appSlug);
     const stat = lstatSync(item.claim);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 2048 || openToOthers(stat.mode)) refuse();
@@ -349,13 +349,14 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
       if (typeof claim.signature !== 'string' || !/^[a-f0-9]{64}$/u.test(claim.signature)
         || !timingSafeEqual(Buffer.from(claim.signature, 'hex'), Buffer.from(signClaim(claim), 'hex'))) refuse();
     }
-    return { sourceRoot, issuerExpiresAt: claim.issuerExpiresAt };
+    return { sourceRoot, issuerExpiresAt: claim.issuerExpiresAt, issuedAt: claim.issuedAt as string };
   };
   /** Reopen the server-held claim before a trusted materializer writes any source bytes. */
-  const attest = (owner: DynamicOwner, runId: string, appSlug: string) => ({
-    ...sourceFor(owner, runId, appSlug), ownerId: owner.memberId, userSlug: owner.userSlug,
-    runId, appSlug, sourceHead: options.issuerSourceHead,
-  });
+  const attest = (owner: DynamicOwner, runId: string, appSlug: string) => {
+    const { sourceRoot, issuerExpiresAt } = sourceFor(owner, runId, appSlug);
+    return { sourceRoot, issuerExpiresAt, ownerId: owner.memberId, userSlug: owner.userSlug,
+      runId, appSlug, sourceHead: options.issuerSourceHead };
+  };
   const sealFor = async (owner: DynamicOwner, runId: string, appSlug: string,
     stillAuthorized: () => boolean | Promise<boolean>) =>
     await sealAppSource({ sourceRoot: sourceFor(owner, runId, appSlug).sourceRoot, sealRoot: seals,
@@ -378,7 +379,13 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
     const sealed = await sealAppSource({ sourceRoot: source.sourceRoot, sealRoot: seals,
       ownerId: owner.memberId, runId, stillAuthorized });
     if (!await stillAuthorized() || !await options.approveArtifact(owner, runId, appSlug, sealed.artifactDigest)) refuse();
-    const expiresAt = options.verifiedMemberIssuer === true ? source.issuerExpiresAt : options.testApprovalExpiresAt!;
+    // The build claim authorizes issuance for two hours; it is not the
+    // deployment's requested lifetime. Pin the request to claim creation so
+    // approval start, polling and publication compare identical bytes. The
+    // server may shorten this request when the owner confirms it.
+    const expiresAt = options.verifiedMemberIssuer === true
+      ? new Date(Date.parse(source.issuedAt) + 24 * 60 * 60 * 1_000).toISOString()
+      : options.testApprovalExpiresAt!;
     return { ownerId: owner.memberId, memberId: owner.memberId, appSlug, runId,
       sourceHead: options.issuerSourceHead!, artifactDigest: sealed.artifactDigest,
       relayKeyId, expiresAt };
@@ -463,7 +470,7 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
       && await options.approveArtifact(owner, runId, appSlug, sealed.artifactDigest);
     if (!await approvedArtifact() || !transactionActive()) refuse();
     const effectiveExpiresAt = options.verifiedMemberIssuer === true
-      ? source.issuerExpiresAt
+      ? new Date(Date.parse(source.issuedAt) + 24 * 60 * 60 * 1_000).toISOString()
       : options.testApprovalExpiresAt;
     const approvalExpiresAt = Date.parse(effectiveExpiresAt ?? '');
     const issuedAt = Date.now();

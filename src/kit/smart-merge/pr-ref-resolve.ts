@@ -205,6 +205,21 @@ export function resolvePrViaLsRemote(repo: string, pr: number, opts: ResolvePrVi
         why: `git ls-remote ${remote} ${prRef} returned no ref`,
       };
     }
+    // A known same-repository branch may advance before GitHub updates the pull ref.
+    // Only accept a proven fast-forward; an unavailable object or rewritten branch
+    // must not silently select either head.
+    const branchHead = [...parsedFast.headsBySha].find(([, branches]) => branches.includes(hintBranch))?.[0];
+    if (branchHead && branchHead !== parsedFast.prHead) {
+      const ancestor = git(repo, ['merge-base', '--is-ancestor', parsedFast.prHead, branchHead], timeoutMs);
+      if (!ancestor.ok) return {
+        ok: false, pr, head: branchHead, branch: hintBranch, state: 'UNKNOWN',
+        reason: 'no-matching-branch', why: `pull-ref-diverged ${parsedFast.prHead.slice(0, 12)} ≠ ${branchHead.slice(0, 12)}`,
+      };
+      const merged = checkLanded(branchHead, hintBranch);
+      if (merged) return merged;
+      return { ok: true, pr, head: branchHead, branch: hintBranch, state: 'OPEN', source: 'git-ls-remote',
+        fallbackWhy: `pull-ref-stale ${parsedFast.prHead.slice(0, 12)} ≠ ${branchHead.slice(0, 12)}` };
+    }
     if (parsedFast.headsBySha.get(parsedFast.prHead)?.includes(hintBranch)) {
       const merged = checkLanded(parsedFast.prHead, hintBranch);
       if (merged) return merged;

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-MCP-NO-SEATS-ARG": { "expect": "green", "reason": "CLI and device seats work over stdio without --seats, with exclusive overrides and safe refusals.", "greenSince": "2026-12-16" }
+  }
+}

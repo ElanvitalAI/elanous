@@ -63,3 +63,11 @@ test('verified main-merge inheritance releases a same-head stale-reopen lock', (
     loopBreaker: { reason: 'two-consecutive-stale-reopen-rounds', head: HEAD } });
   expect(inherited).toMatchObject({ allowed: true, releasePath: 'main-merge-review-inheritance' });
 });
+
+test('late confirmation releases only the pinned sixth round and never a stale-reopen lock', () => {
+  const input = { pr: PR, head: HEAD, previousReviewCount: 5, opAllowlisted: false, confirmationHead: HEAD };
+  expect(decideReviewCapPolicy(input).releasePath).toBe('late-finding-confirmation');
+  expect(decideReviewCapPolicy({ ...input, head: 'b'.repeat(40) }).allowed).toBe(false);
+  expect(decideReviewCapPolicy({ ...input, previousReviewCount: 6 }).allowed).toBe(false);
+  expect(decideReviewCapPolicy({ ...input, loopBreaker: { reason: 'two-consecutive-stale-reopen-rounds', head: HEAD } }).allowed).toBe(false);
+});

@@ -126,7 +126,10 @@ describe('app-build natural route pin', () => {
     expect(appBuildRouteMode(line)).toBe('force');
   });
 
-  test('WEBCHAT-ONE-LINE-APP-BUILD: with web tools in the pool (web chat, TUI) the one-line app request still forces app_build — research is not entered', async () => {
+  test.each([
+    ['TUI', [] as string[]],
+    ['web chat', ['WebSearch', 'WebFetch']],
+  ])('WEBCHAT-ONE-LINE-APP-BUILD: %s forces the same one-line app request without research', async (_surface, webTools) => {
     const researchRuns: string[] = [];
     const routes: Record<string, unknown>[] = [];
     (debug.log as unknown as { mockImplementation: (fn: (c: string, e: string, d: unknown) => void) => void }).mockImplementation((category, event, data) => {
@@ -136,14 +139,14 @@ describe('app-build natural route pin', () => {
     current = { called: [], pool: [] };
     await runCoreTurn({
       sessionId: 'route-pin-web', messages: [{ role: 'user', content: DEMO_LINE }],
-      tools: [plain('WebSearch'), plain('WebFetch'), plain('Bash'), appDeploy, appBuild],
+      tools: [...webTools.map(plain), plain('Bash'), appDeploy, appBuild],
       dispatchTool: async (name) => { current.called.push(name); return { ok: true }; },
       signal, userText: DEMO_LINE,
     }, { runResearch: async () => { researchRuns.push('research'); return { ok: true, output: 'fake evidence' }; } });
     expect(current.toolChoice).toEqual({ name: 'app_build' });
     expect(current.called).toEqual(['app_build']);
     expect(researchRuns).toEqual([]);
-    expect(routes).toContainEqual(expect.objectContaining({ route: 'skipped', by: 'prefilter', reason: 'route-pin-forced' }));
+    if (webTools.length) expect(routes).toContainEqual(expect.objectContaining({ route: 'skipped', by: 'prefilter', reason: 'route-pin-forced' }));
   });
 
   test.each([

@@ -1,8 +1,9 @@
+import { runSimWorldPackInProcess } from '../ux-sim/sim-world/kernel.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
-import { runPushRatchetPreflight } from './ratchet-preflight.js';
+import { prepareHandPr, runPushRatchetPreflight } from './ratchet-preflight.js';
 import { createTempGitRepo } from '../ux-sim/temp-git-repo.js';
 import * as bundledResource from '../../scripts/ratchets/resource-facts-literals.js';
 
@@ -116,14 +117,14 @@ describe('runPushRatchetPreflight', () => {
   // (older) registry and refused `graphs/policies/land-review-hold.yaml: expiry 1 > 0` on every push after #45511.
   describe('judges the pushed tree with its own ratchet rules (GIT-PUSH-RATCHET-EXPIRY-REGRESSION)', () => {
     const REAL = readFileSync(join(import.meta.dir, '../../scripts/ratchets/resource-facts-literals.ts'), 'utf8');
-    const REGISTRY_ANCHOR = "'graphs/policies/land-review-hold.yaml']),";
+    const REGISTRY_ANCHOR = "'graphs/policies/land-review-hold.yaml'";
     const RULES = 'scripts/ratchets/resource-facts-literals.ts';
     const POLICY = (name: string) => `graphs/policies/${name}.yaml`;
     const EXPIRY_ROW = "  expires_at: '2026-12-12T06:20:00+09:00'\n";
 
     test('a newer pushed tree that registers its delegation policy passes although the running CLI rules would refuse it', () => {
       expect(REAL.includes(REGISTRY_ANCHOR)).toBe(true);
-      const newer = REAL.replace(REGISTRY_ANCHOR, "'graphs/policies/land-review-hold.yaml', 'graphs/policies/new-delegation.yaml']),");
+      const newer = REAL.replace(REGISTRY_ANCHOR, "'graphs/policies/land-review-hold.yaml', 'graphs/policies/new-delegation.yaml'");
       const fixture = createTempGitRepo({
         branch: 'feat/newer-tree',
         commits: [{ message: trailerMsg('newer tree registers its delegation expiry'), files: { [RULES]: newer, [POLICY('new-delegation')]: EXPIRY_ROW } }],
@@ -141,7 +142,7 @@ describe('runPushRatchetPreflight', () => {
     });
 
     test('an older pushed tree is judged by its own (older) rules too — the same verdict its own ratchet gives', () => {
-      const older = REAL.replace(REGISTRY_ANCHOR, ']),');
+      const older = REAL.replace(REGISTRY_ANCHOR, "'graphs/policies/unrelated.yaml'");
       const fixture = createTempGitRepo({
         branch: 'feat/older-tree',
         commits: [{ message: trailerMsg('older tree without the registry row'), files: { [RULES]: older, [POLICY('land-review-hold')]: EXPIRY_ROW } }],
@@ -183,7 +184,7 @@ describe('runPushRatchetPreflight', () => {
       });
       try {
         expect(runPushRatchetPreflight(fixture.repo).violations).toEqual(['[resource] graphs/policies/new-delegation.yaml: expiry 1 > 0']);
-        writeFileSync(join(fixture.repo, RULES), REAL.replace(REGISTRY_ANCHOR, "'graphs/policies/land-review-hold.yaml', 'graphs/policies/new-delegation.yaml']),"));
+        writeFileSync(join(fixture.repo, RULES), REAL.replace(REGISTRY_ANCHOR, "'graphs/policies/land-review-hold.yaml', 'graphs/policies/new-delegation.yaml'"));
         expect(runPushRatchetPreflight(fixture.repo).ok).toBe(true);
       } finally {
         fixture.cleanup();
@@ -208,4 +209,28 @@ describe('runPushRatchetPreflight', () => {
       }
     });
   });
+});
+
+test('C1 E1 U1 — hand repairs before pushing and describes the pushed head', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'hand-ratchets-'));
+  const packRoot = join(import.meta.dir, '../ux-sim/worlds');
+  const only = 'GOAL-HAND-PRE-PR-RATCHET-LIGHT-PROOF';
+  try {
+    const result = await runSimWorldPackInProcess({
+      world: 'supervisors', packRoot, only, seed: 1, engine: 'both', runDir,
+      expectFile: join(packRoot, 'expect/supervisors', only + '.json'), expectBaseFile: null,
+    });
+    expect(result.rows.map(row => [row.engine, row.actual, row.verdict])).toEqual([
+      ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
+    ]);
+  } finally { rmSync(runDir, { recursive: true, force: true }); }
+});
+
+test('E1 — an unavailable comparison base is reported without writing a fix', () => {
+  const fixture = createTempGitRepo({ files: { 'graphs/policies/always-ratchets.yaml': 'schema: 1' } });
+  try {
+    const plan = prepareHandPr(fixture.repo, 'hand', 'missing-base');
+    expect(plan.edits).toEqual([]);
+    expect(plan.notes).toEqual(['skip rules-and-ratchets light · merge base unavailable']);
+  } finally { fixture.cleanup(); }
 });

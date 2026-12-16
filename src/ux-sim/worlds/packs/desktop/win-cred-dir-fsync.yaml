@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-CRED-DIR-FSYNC
+    module: src/ux-sim/sim-world/desktop/win-cred-dir-fsync.ts

@@ -2,11 +2,25 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { lt, valid } from 'semver';
+import { gt, lt, prerelease, valid } from 'semver';
+import { readWindowsFeedSecrets, validateWindowsFeed, windowsPolicy } from './desktop-win-feed-stage.js';
 import { parse } from 'yaml';
 import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
 
 export interface FeedPolicy {
+  windows_authenticode: {
+    osslsigncode: string; powershell: string; verify_script: string;
+    trust_bundle: { system: string | string[]; root_pem: string; sha256: string };
+  };
+  windows_stable_path: string;
+  scopedApp?: 'atelier';
+  windows_manifest: string;
+  windows_first_stable: string;
+  windows_receipts: Record<'elanous' | 'atelier', string>;
+  atelier_signing: { product_policy: string; verified_event: string };
+  atelier_paths: { win32: string };
+  standing_approvals: Array<{ id: string; scope: string; apps: string[]; platforms: string[];
+    require: { authenticode: string; timestamped: boolean; publisher_cn_from: string } }>;
   bucket: string;
   feed_prefix: string;
   public_feed_base: string;
@@ -19,7 +33,15 @@ export interface FeedPolicy {
 
 interface Pointer {
   v: 1;
-  channels: Record<string, { version: string }>;
+  channels: Record<string, {
+    version: string;
+    darwin?: { version?: string };
+    linux?: { version?: string };
+    win32?: {
+      version?: string;
+      signature: string; timestamped: boolean; sha256: string; publisherName?: string; app: string; url: string;
+    };
+  }>;
   published_at: string;
   kid?: string;
   signature?: string;
@@ -38,6 +60,7 @@ interface Manifest {
   version: string;
   zip: string;
   sha512?: string;
+  fullInstaller?: boolean;
 }
 
 interface ExpectedFeed {
@@ -51,6 +74,7 @@ export interface PublishPlan extends ExpectedFeed {
   uploads: Upload[];
   rollback: boolean;
   stable: boolean;
+  approvalId?: string;
 }
 
 class FeedFailure extends Error {
@@ -93,7 +117,10 @@ function requireFile(path: string, reason: string): void {
   if (!existsSync(path) || !lstatSync(path).isFile()) throw new FeedFailure(reason, path);
 }
 
-export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: LivePointer): PublishPlan {
+export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: LivePointer,
+  env: Record<string, string | undefined> = {}, app: 'elanous' | 'atelier' = 'elanous'): PublishPlan {
+  policy = windowsPolicy(policy, app);
+  let approvalId: string | undefined;
   if (policy.rollout_percent !== 100) throw new FeedFailure('unsupported-rollout', 'P0 requires 100 percent');
   const pointerPath = resolve(stagedDir, 'pointer.json');
   requireFile(pointerPath, 'pointer-missing');
@@ -106,7 +133,8 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
   for (const [channel, entry] of Object.entries(live?.pointer.channels ?? {})) {
     const staged = pointer.channels[channel];
     if (!staged) throw new FeedFailure('channel-removed', channel);
-    if (lt(staged.version, entry.version)) rollback = true;
+    if (lt(staged.version, entry.version) || (staged.win32 && lt(staged.win32.version ?? staged.version,
+      entry.win32?.version ?? entry.version))) rollback = true;
   }
   if (rollback && !signed(pointer)) throw new FeedFailure('unsigned-rollback', 'A rollback requires a signed pointer');
 
@@ -115,7 +143,8 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
   const manifests: Manifest[] = [];
   const archivePaths = new Map<string, string>();
   const hasNewVersion = Object.entries(pointer.channels).some(
-    ([name, staged]) => live?.pointer.channels[name]?.version !== staged.version,
+    ([name, staged]) => live?.pointer.channels[name]?.version !== staged.version ||
+      live?.pointer.channels[name]?.win32?.version !== staged.win32?.version,
   );
   let stable = false;
   for (const [channel, entry] of Object.entries(pointer.channels)) {
@@ -134,12 +163,21 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
       if (!existsSync(file)) continue;
       requireFile(file, 'invalid-manifest');
       const item = manifest(readFileSync(file, 'utf8'), path);
-      if (item.version !== entry.version) throw new FeedFailure('version-mismatch', path);
+      const targetVersion = target.name.startsWith('win-') ? entry.win32?.version : entry.darwin?.version;
+      if (item.version !== (targetVersion ?? entry.version)) throw new FeedFailure('version-mismatch', path);
       found = true;
       if (hasNewVersion && unchanged) continue;
       stable ||= channel === 'stable';
       manifests.push(item);
-      for (const name of [item.zip, `${item.zip}.blockmap`]) {
+      if (folder === policy.windows_stable_path) {
+        const installer = resolve(stagedDir, folder, item.zip);
+        requireFile(installer, 'artifact-missing');
+        if (entry.win32) {
+          approvalId = validateWindowsFeed(pointer, policy, app, env, installer, readFileSync(file, 'utf8'));
+          item.fullInstaller = true; // signing rail returns the signed NSIS installer only
+        }
+      }
+      for (const name of item.fullInstaller ? [item.zip] : [item.zip, `${item.zip}.blockmap`]) {
         const source = resolve(stagedDir, folder, name);
         requireFile(source, name.endsWith('.blockmap') ? 'blockmap-missing' : 'artifact-missing');
         if (name === item.zip && item.sha512 && createHash('sha512').update(readFileSync(source)).digest('base64') !== item.sha512) {
@@ -165,7 +203,14 @@ export function planFeedPublish(stagedDir: string, policy: FeedPolicy, live?: Li
     requireFile(notices, 'invalid-notices');
     metadata.push({ file: notices, object: policy.feed_prefix + 'notices.json', cacheControl: policy.cache_control.metadata });
   }
-  return { pointer, manifests, rollback, stable, uploads: [...artifacts, ...metadata, {
+  if (manifests.length === 1 && manifests[0]?.path.startsWith('stable/win-') && !manifests[0].fullInstaller)
+    throw new FeedFailure('unsigned-installer', 'Missing trusted Windows signing receipt');
+  const prior = live?.pointer.channels.stable?.win32?.version ?? live?.pointer.channels.stable?.version;
+  const next = pointer.channels.stable?.win32?.version ?? pointer.channels.stable?.version;
+  if (rollback || !next || prerelease(next) || lt(next, policy.windows_first_stable) || (prior && !gt(next, prior)) ||
+      manifests.length !== 1 || existsSync(notices) || Object.entries(pointer.channels).some(([name, value]) =>
+        name !== 'stable' && !isDeepStrictEqual(value, live?.pointer.channels[name]))) approvalId = undefined;
+  return { pointer, manifests, rollback, stable, ...(approvalId ? { approvalId } : {}), uploads: [...artifacts, ...metadata, {
     file: pointerPath, object: policy.feed_prefix + 'pointer.json', cacheControl: policy.cache_control.metadata,
     generation: live ? live.generation : '0',
   }] };
@@ -199,6 +244,14 @@ export async function verifyLiveFeed(policy: FeedPolicy, expected: ExpectedFeed,
     requireStatus(yml, 200, item.path);
     const actual = manifest(await yml.text(), item.path);
     if (actual.version !== item.version || actual.zip !== item.zip) throw new FeedFailure('version-mismatch', item.path);
+    if (item.fullInstaller) {
+      if (actual.sha512 !== item.sha512) throw new FeedFailure('artifact-digest-mismatch', item.path);
+      const artifact = item.path.replace(/[^/]+$/, encodeURIComponent(item.zip));
+      const installer = await get(policy, fetchFeed, artifact);
+      await installer.body?.cancel();
+      requireStatus(installer, 200, artifact);
+      continue;
+    }
     const blockmap = item.path.replace(/[^/]+$/, encodeURIComponent(item.zip) + '.blockmap');
     const response = await get(policy, fetchFeed, blockmap);
     await response.body?.cancel();
@@ -282,13 +335,13 @@ export async function verifyUntilVisible(policy: FeedPolicy, plan: ExpectedFeed,
 interface Context {
   graphId: string;
   nodeId: string;
-  input: { stagedDir?: unknown };
+  input: { stagedDir?: unknown; app?: unknown };
   outputs: Record<string, Record<string, unknown>>;
 }
 
 export async function runDesktopFeedGraphNode({
-  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode,
-}: { env?: NodeJS.ProcessEnv; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode } = {}): Promise<number> {
+  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret,
+}: { env?: NodeJS.ProcessEnv; runSecret?: Parameters<typeof readWindowsFeedSecrets>[1]; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode } = {}): Promise<number> {
   let node = '';
   try {
     const location = env.ELANOUS_GRAPH_CONTEXT;
@@ -302,7 +355,9 @@ export async function runDesktopFeedGraphNode({
       return finish(node, '', { outcome: 'ok', verdict: 'pass', failureClass, summary: String(failed?.summary ?? failureClass) });
     }
 
-    const policy = loadFeedPolicy();
+    const app = context.input?.app ?? 'elanous';
+    if (app !== 'atelier' && app !== 'elanous') throw new FeedFailure('invalid-input', 'Unknown desktop product');
+    const policy = windowsPolicy(loadFeedPolicy(), app);
     if (node === 'verify-cdn') {
       const expected = context.outputs.upload?.expected as ExpectedFeed | undefined;
       if (!expected) throw new FeedFailure('upload-receipt-missing', 'CDN verification requires an upload receipt');
@@ -315,25 +370,29 @@ export async function runDesktopFeedGraphNode({
       throw new FeedFailure('invalid-input', 'stagedDir must be an absolute path');
     }
     const live = await readLivePointer(policy, fetchFeed);
-    const plan = planFeedPublish(stagedDir, policy, live);
+    const secrets = existsSync(resolve(stagedDir, policy.windows_stable_path, policy.windows_manifest))
+      ? readWindowsFeedSecrets(policy, runSecret, app) : undefined;
+    const plan = planFeedPublish(stagedDir, policy, live, secrets, app);
+    if (plan.manifests.some(m => m.path.includes('/win-') && !m.fullInstaller))
+      throw new FeedFailure('unsigned-installer', 'Missing trusted Windows signing receipt');
     const fingerprint = await planFingerprint(plan, policy, live);
     if (node === 'plan') {
       return finish(node, '', { outcome: 'ok', verdict: 'pass', eligible: true,
-        rollback: plan.rollback, stable: plan.stable, fingerprint, channels: plan.pointer.channels,
+        rollback: plan.rollback, stable: plan.stable, standing: Boolean(plan.approvalId), approvalId: plan.approvalId, fingerprint, channels: plan.pointer.channels,
         summary: 'Desktop feed upload plan validated' });
     }
     if (node !== 'upload') throw new Error(`Unexpected desktop feed node: ${node}`);
     if (context.outputs.plan?.fingerprint !== fingerprint) {
       throw new FeedFailure('plan-changed', 'Staging, policy, or live pointer changed. Start a fresh run.');
     }
-    const choice = plan.rollback || plan.stable ? 'rollback-approval' : 'publish';
+    const choice = plan.rollback || (plan.stable && !plan.approvalId) ? 'rollback-approval' : 'publish';
     if (context.outputs.route?.choice !== choice ||
       (choice === 'rollback-approval' && context.outputs['desktop-feed-approval']?.outcome !== 'approved')) {
       throw new FeedFailure('approval-required', 'The upload requires the matching route and approval');
     }
     await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run));
     const expected = { pointer: plan.pointer, manifests: plan.manifests };
-    return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, summary: 'Desktop feed pointer uploaded' });
+    return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId, summary: 'Desktop feed pointer uploaded' });
   } catch (error) {
     const failureClass = error instanceof FeedFailure ? error.reason : 'feed-operation-error';
     return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass,

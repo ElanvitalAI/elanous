@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PHASE-EXPIRY-RESTORES-PRIOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 PHASE-EXPIRY-RESTORES-PRIOR",
+      "reason": "At guardian expiry OP's remaining window, targets and reason return. Expired and same-writer replacements stay closed."
+    }
+  }
+}

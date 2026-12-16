@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-OPTIONAL-DEFAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-WSL-OPTIONAL-DEFAULT r3",
+      "reason": "No Korean or English WSL approval guide or admin step without --wsl. An incomplete WSL setup offers resume or native."
+    },
+    "desktop/WIN-NATIVE-NO-WSL-ONBOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-WSL-OPTIONAL-DEFAULT",
+      "reason": "Windows starts natively, applies a class code and offers WSL only for a blocked capability."
+    }
+  }
+}

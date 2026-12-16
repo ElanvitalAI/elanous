@@ -90,6 +90,15 @@ const runGraph: typeof runGraphActual = (path, options = {}) => {
           return { ...result, stdout: JSON.stringify(output) };
         } catch { /* Preserve malformed fixture output so the graph still fails closed. */ }
       }
+      // DESKTOP-WIN-SIGN-RAIL: historical fixtures have no Windows signing host; default desktop-win-sign to its unsigned_fallback (partial) route unless the fixture explicitly returns signed: true.
+      if (context?.graphId === 'release-loop' && context.nodeId === 'desktop-win-sign' && result.exitCode === 0) {
+        try {
+          const output = JSON.parse(result.stdout) as Record<string, unknown>;
+          if (output.outcome === 'ok' && output.signed !== true) {
+            return { ...result, stdout: JSON.stringify({ ...output, outcome: 'partial', signed: false, fallback: 'unsigned_fallback' }) + '\n' };
+          }
+        } catch { /* Preserve malformed fixture output so the graph still fails closed. */ }
+      }
       return result;
     } } } : {}),
   });
@@ -103,10 +112,10 @@ test('release graph CLI dry-run previews automatic route without executing comma
     });
     expect(run.exitCode).toBe(0);
     const output = JSON.parse(run.stdout.trim().split('\n').at(-1)!) as { status: string; path: string[]; plannedPath?: string[]; executed: number; pending?: { nodeId: string; message: string } };
-    expect(output.status).toBe('done');
-    expect(output.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
-    expect(output.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
-    expect(output.pending).toBeUndefined();
+    expect(output.status).toBe('awaiting-approval');
+    expect(output.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(output.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(output.pending?.nodeId).toBe('approve-win-signed-upload');
     expect(output.executed).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -117,10 +126,10 @@ test('graph dry-run previews automatic path without executing commands', async (
     const state = await runGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), {
       input: { version: '9.9.9', previousVersion: '0.2.3' }, deps: { root, runBash: async () => { throw new Error('dry-run executed command'); } }, dryRun: true,
     });
-    expect(state.status).toBe('done');
-    expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
-    expect(state.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
-    expect(state.pending).toBeUndefined();
+    expect(state.status).toBe('awaiting-approval');
+    expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(state.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
     expect(state.executed).toBe(0);
     expect(state.nodes.every((node) => !node.executed)).toBe(true);
     expect(JSON.parse(readFileSync(state.statePath, 'utf8')).plannedPath).toEqual(state.plannedPath);
@@ -320,7 +329,7 @@ test('mac-smoke fail and error are warning-only: the graph continues to pwa and 
         stdout: JSON.stringify(body.includes('mac-smoke-node.ts') ? { outcome, verdict: 'fail', summary: '측정 불가' } : { outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '',
       }) } });
       expect(state.status).toBe('done');
-      expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
+      expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -513,7 +522,7 @@ test('ops-upgrade runs after verify and a failed host does not undo publication 
         : { outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '',
     }) } });
     expect(state.status).toBe('done');
-    expect(state.path.slice(-14)).toEqual(['publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
+    expect(state.path.slice(-15)).toEqual(['publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
     expect(state.fanOuts?.['traffic-npm-published:ok']?.branches['version-dev-bump']).toMatchObject({ status: 'done' });
     expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'ops-upgrade')?.output))).toMatchObject({ outcome: 'fail', hosts: [{ host: 'msb1', ok: false }] });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -1088,7 +1097,7 @@ describe('RELEASE-GRAPH-SELFHEAL: TDD 무대: 같은 production graph runner를 
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
   const fullPassPath = ['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed',
     'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish',
-    'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done'];
+    'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done'];
 
   function loadGraph() {
     return yaml(readFileSync(graphPath, 'utf8')) as {
@@ -1219,9 +1228,9 @@ test('approval resumes through publish, docs land, verify and dev bump with fake
     decideGraphApproval(first.graphId, first.runId, 'approved', 'fake-approver', root);
     const resumed = await runGraph(graph, { resumeRunId: first.runId, deps: { root, runBash: fake } });
     expect(resumed.status).toBe('done');
-    expect(resumed.path.slice(-15)).toEqual(['approve-publish', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
-    // The resumed graph runs three desktop commands after CLI verification.
-    expect(commands).toHaveLength(39);
+    expect(resumed.path.slice(-16)).toEqual(['approve-publish', 'publish', 'npm-publish', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
+    // The resumed graph runs four desktop commands after CLI verification (build, win-sign, upload, feed-release).
+    expect(commands).toHaveLength(40);
     expect(commands.some((command) => command.includes('publish-node.ts'))).toBe(true);
     expect(commands.some((command) => command.includes('npm-publish-node.ts'))).toBe(true);
     expect(commands.some((command) => command.includes('version-node.ts dev-bump'))).toBe(true);
@@ -1248,17 +1257,23 @@ const args = process.argv.slice(2);
 const tool = path.basename(process.argv[1]);
 fs.appendFileSync(path.join(root, 'calls'), tool + ' ' + args.join(' ') + '\\n');
 const sha = 'a'.repeat(40);
+// A158: prepare and verify both carry an installed-package Nexus first-run receipt for 0.2.4.
+const nexusFirstRun = {ok:true,versionLine:'0.2.4 261121_0855 '+'e'.repeat(40),health:200,healthOk:true,app:200,testUniverse:true,pid:12345,ownPidStopped:true,forcedKill:false,exitCode:0};
 if (tool === 'git') {
   if (args[0] === 'rev-parse') {
     const revision = args.includes('v0.2.3^{commit}') ? 'b'.repeat(40) : fs.existsSync(path.join(root,'dev-bump.done')) ? 'd'.repeat(40) : fs.existsSync(path.join(root,'release.done')) ? sha : 'c'.repeat(40);
     if (args[1] === 'HEAD' && JSON.parse(fs.readFileSync(path.join(process.cwd(),'package.json'),'utf8')).version === '0.2.5-dev.0') fs.writeFileSync(path.join(root,'dev-bump-head'), revision);
     console.log(revision);
   }
+  else if (args[0] === 'ls-tree') {} // the fixture repo tracks no server.json / ACP agent.json manifests
   else if (args[0] === 'show-ref') process.exit(1); // first docs attempt has no local release-docs branch
   else if (args[0] === 'ls-remote') {} // first docs attempt has no remote release-docs branch
   else if (args[0] === 'diff') console.log('release/public/docs/releases/0.2.4.md');
   else if (args[0] === 'show') {
-    if (args[1] === 'origin/main:package.json') console.log(JSON.stringify({version:fs.existsSync(path.join(root,'dev-bump.done')) ? '0.2.5-dev.0' : fs.existsSync(path.join(root,'release.done')) ? '0.2.4' : '0.2.4-dev.0'}));
+    // version-node reads package.json at the resolved origin/main sha (versionAt(repo, before)), not only at the ref name.
+    if (args[1] === 'origin/main:package.json' || /^[0-9a-f]{40}:package\.json$/.test(args[1])) console.log(JSON.stringify({version:fs.existsSync(path.join(root,'dev-bump.done')) ? '0.2.5-dev.0' : fs.existsSync(path.join(root,'release.done')) ? '0.2.4' : '0.2.4-dev.0'}));
+    // verifyDevBumpManifests reads the bumped bun.lock root version at the merged main sha.
+    else if (/^[0-9a-f]{40}:bun\.lock$/.test(args[1])) console.log(JSON.stringify({workspaces:{'':{name:'fixture',version:fs.existsSync(path.join(root,'dev-bump.done')) ? '0.2.5-dev.0' : fs.existsSync(path.join(root,'release.done')) ? '0.2.4' : '0.2.4-dev.0',dependencies:{}}}}));
     else if (args[1].endsWith(':website/pages.json')) console.log(JSON.stringify({pages:[{id:'using-elanous/tasks-and-intake', source:'release/public/docs/tasks-and-intake.md'}]}));
     else console.log('# 0.2.4\\n\\n[Tasks and intake](tasks-and-intake.md)');
   } else if (args[0] === 'worktree' && args[1] === 'add') {
@@ -1270,7 +1285,8 @@ if (tool === 'git') {
     fs.writeFileSync(path.join(tree,'package.json'),JSON.stringify({name:'fixture',version:fs.existsSync(path.join(root,'release.done')) ? '0.2.4' : '0.2.4-dev.0'},null,2)+'\\n');
     fs.writeFileSync(path.join(tree,'bun.lock'),JSON.stringify({workspaces:{'':{name:'fixture',version:fs.existsSync(path.join(root,'release.done')) ? '0.2.4' : '0.2.4-dev.0',dependencies:{}}}}));
   } else if (args[0] === 'worktree' && args[1] === 'remove') fs.rmSync(args.at(-1),{recursive:true,force:true});
-  else if (!['fetch','add','commit','push'].includes(args[0])) process.exit(1);
+  // status: the dev-bump fail-closed stray-untracked probe; the fixture worktree is clean.
+  else if (!['fetch','add','commit','push','status'].includes(args[0])) process.exit(1);
 } else if (tool === 'bun') {
   if (args.includes('prepare')) {
     const out = args[args.indexOf('--out')+1];
@@ -1279,12 +1295,13 @@ if (tool === 'git') {
     fs.writeFileSync(path.join(out,'dist/elanous.tgz'),'candidate');
     for (const name of ['manifest.json','runtime.js','cli.js','package.json']) fs.writeFileSync(path.join(out,'dist',name),'fixture');
     fs.writeFileSync(path.join(root,'release/0.2.4/manifest.json'),JSON.stringify({version:'0.2.4',cutoff:{sha},in:[{sha:'a',title:'Release change',kind:'feat',line:'Release change'}]}));
-    console.log(JSON.stringify({manifest:{version:'0.2.4',sourceCommit:sha,distDir:path.join(out,'dist')}}));
+    console.log(JSON.stringify({manifest:{version:'0.2.4',sourceCommit:sha,distDir:path.join(out,'dist'),publicCommit:'e'.repeat(40),e2e:{ran:true,ok:true,nexusFirstRun}}}));
   } else if (args.includes('publish')) {
     if (!fs.existsSync(path.join(args[args.indexOf('--dir')+1],'dist/elanous.tgz'))) process.exit(1);
     if (!fs.readFileSync(args[args.indexOf('--notes-file')+1],'utf8').includes('https://docs.elanous.ai/using-elanous/tasks-and-intake')) process.exit(1);
     console.log(JSON.stringify({ok:true,published:true,tag:'v0.2.4',assets:[]}));
-  } else if (args.includes('verify')) console.log(JSON.stringify({ok:true,notesPage:'ok'}));
+  } else if (args.includes('verify')) console.log(JSON.stringify({ok:true,notesPage:'ok',
+    nexusFirstRun:fs.existsSync(path.join(root,'omit-nexus')) ? undefined : nexusFirstRun}));
   else if (args[1] === 'gh' && args[2] === 'pr' && args[3] === 'ready') console.log('✓ ready: 42');
   else if (args.includes('land') && args.includes('--hold')) console.log('✓ find: NONE\\n✓ upsert-ready: https://github.com/example/repo/pull/42 (새 PR)\\n✓ hold: https://github.com/example/repo/pull/42');
   else if (args.includes('land') && args.includes('--pr')) {
@@ -1319,6 +1336,10 @@ if (tool === 'git') {
       if (body.includes('npm-publish-node.ts')) {
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', npm: 'published', summary: 'isolated npm publish fixture' }) + '\n', stderr: '' };
       }
+      // Desktop build/upload/feed (RELEASE-DESKTOP-ASSETS-IN-GRAPH) run electron-builder and cloud uploads; their own tests cover them.
+      if (body.includes('desktop-build-node.ts') || body.includes('desktop-assets-upload-node.ts') || body.includes('desktop-feed-release-node.ts')) {
+        return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'isolated desktop release fixture' }) + '\n', stderr: '' };
+      }
       if (body.includes('node-verdict.ts') || body.includes('gate-node.ts') || body.includes('gate-file-receipt-audit-node.ts') || body.includes('export-check-node.ts') || body.includes('pwa-formal-update-node.ts')) {
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'isolated costly check' }) + '\n', stderr: '' };
       }
@@ -1338,7 +1359,7 @@ if (tool === 'git') {
       .filter(([, branch]) => branch.output !== undefined)
       .map(([branchId, branch]) => [branchId, JSON.parse(String(branch.output).trim().split('\n').at(-1)!)] as const));
     const outputs = Object.fromEntries([...nodeOutputs, ...branchOutputs]);
-    expect(outputs['version-release'].commit).toBe(sha);
+    expect(outputs['cut-branch'].commit).toBe(sha);
     expect(outputs.prepare.commit).toBe(sha);
     expect(outputs.prepare.candidate).toEndWith('dist/elanous.tgz');
     expect(outputs.docs.worktree).toEndWith('/tree');
@@ -1365,6 +1386,18 @@ if (tool === 'git') {
     const published = JSON.parse(String(resumed.nodes.find((node) => node.nodeId === 'publish')?.output).trim().split('\n').at(-1)!);
     expect(published.tag).toBe('v0.2.4');
     expect(transcript).toContain('release verify --version 0.2.4');
+    // Replay the real verify entrypoint with live notes but no installed-package proof.
+    writeFileSync(join(root, 'omit-nexus'), '');
+    const verifyContext = join(root, 'verify-without-nexus.json');
+    writeFileSync(verifyContext, JSON.stringify({
+      input: { version: '0.2.4', previousVersion: '0.2.3' },
+      outputs: { 'docs-land': { outcome: 'ok' }, publish: published },
+    }));
+    const unproven = await real('bun scripts/release-loop/verify-node.ts', { env: { ELANOUS_GRAPH_CONTEXT: verifyContext } });
+    expect(unproven.exitCode).toBe(1);
+    expect(JSON.parse(unproven.stdout.trim().split('\n').at(-1)!)).toMatchObject({
+      outcome: 'fail', verdict: 'fail', summary: 'verify failed: A158 Nexus first-run receipt missing or failed',
+    });
     expect(resumed.nodes.find((node) => node.nodeId === 'prepare')?.executed).toBe(true);
     const missing = { input: { version: '0.2.4', previousVersion: '0.2.3' }, outputs: { 'version-release': { commit: sha }, prepare: { outcome: 'ok', commit: sha } } };
     const badContext = join(root, 'missing-context.json');
@@ -1537,6 +1570,15 @@ test('publish refuses failed upgrade before running any release command', () => 
   } finally { if (prior === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = prior; rmSync(root, { recursive: true, force: true }); }
 });
 
+/** A158 Nexus first-run receipt as `release prepare` writes it for an installed package. */
+function nexusFirstRunProof(version: string) {
+  const publicCommit = 'e'.repeat(40);
+  return { publicCommit, e2e: { ran: true, ok: true, nexusFirstRun: {
+    ok: true, versionLine: `${version} 261121_0855 ${publicCommit}`, health: 200, healthOk: true, app: 200,
+    testUniverse: true, pid: 12345, ownPidStopped: true, forcedKill: false, exitCode: 0,
+  } } };
+}
+
 test('prepare uses prior tag commit and release commit from graph context', () => {
   const root = mkdtempSync(join(tmpdir(), 'release-prepare-'));
   const prior = process.env.ELANOUS_GRAPH_CONTEXT;
@@ -1547,13 +1589,19 @@ test('prepare uses prior tag commit and release commit from graph context', () =
     const result = runPrepare((cmd, args) => {
       calls.push(`${cmd} ${args.join(' ')}`);
       return cmd === 'git' ? { status: 0, stdout: `${'b'.repeat(40)}\n`, stderr: '' }
-        : { status: 0, stdout: JSON.stringify({ manifest: { version: '0.2.4', sourceCommit: sha, distDir: join(args[args.indexOf('--out') + 1]!, 'dist') } }), stderr: '' };
+        : { status: 0, stdout: JSON.stringify({ manifest: { version: '0.2.4', sourceCommit: sha, distDir: join(args[args.indexOf('--out') + 1]!, 'dist'), ...nexusFirstRunProof('0.2.4') } }), stderr: '' };
     });
     expect(result.outcome).toBe('ok');
     expect(result.commit).toBe(sha);
     expect(calls[0]).toBe('git rev-parse --verify v0.2.3^{commit}');
     expect(calls[1]).toContain(`--source ${sha} --notes-from ${'b'.repeat(40)}`);
     expect(calls[1]).toContain('--out ');
+    expect(() => runPrepare((cmd, args) => cmd === 'git'
+      ? { status: 0, stdout: 'b'.repeat(40), stderr: '' }
+      : { status: 0, stdout: JSON.stringify({ manifest: {
+          version: '0.2.4', sourceCommit: sha, distDir: join(args[args.indexOf('--out') + 1]!, 'dist'),
+          publicCommit: 'e'.repeat(40), e2e: { ran: true, ok: true },
+        } }), stderr: '' })).toThrow('prepare A158 Nexus first-run receipt missing or failed');
   } finally { if (prior === undefined) delete process.env.ELANOUS_GRAPH_CONTEXT; else process.env.ELANOUS_GRAPH_CONTEXT = prior; rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -1670,6 +1718,8 @@ test('pr land creates a missing docs PR before merging it', async () => {
       if (args[1] === 'view') return { ok: false, out: '' };
     }
     if (command === 'git' && args.includes('push')) calls.push('git push');
+    // landCurrentHead re-reads the checked-out branch right before push.
+    if (command === 'git' && args.includes('symbolic-ref')) return { ok: true, out: 'refs/heads/release-docs/0.2.4' };
     return { ok: true, out: command === 'git' && args.includes('rev-list') ? '1' : command === 'git' && args[0] === 'remote' && args[1] === 'get-url' ? 'https://github.com/example/repo.git' : '' };
   };
   const code = await runPrLand({ cwd }, {
@@ -1714,8 +1764,11 @@ test('verify requires deployed docs and a live release notes page', () => {
     expect(() => runVerify(() => { throw new Error('called before deploy'); })).toThrow('docs must land');
     context.outputs['docs-land'].outcome = 'ok';
     process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify(context);
-    expect(runVerify(() => ({ status: 0, stdout: JSON.stringify({ ok: true, notesPage: 'missing' }), stderr: '' })).outcome).toBe('fail');
-    expect(runVerify(() => ({ status: 0, stdout: JSON.stringify({ ok: true, notesPage: 'ok' }), stderr: '' })).outcome).toBe('ok');
+    const { nexusFirstRun } = nexusFirstRunProof('0.2.4').e2e;
+    expect(runVerify(() => ({ status: 0, stdout: JSON.stringify({ ok: true, notesPage: 'missing', nexusFirstRun }), stderr: '' })).outcome).toBe('fail');
+    // A158: a live notes page alone is not enough — the installed package must also pass the Nexus first run.
+    expect(runVerify(() => ({ status: 0, stdout: JSON.stringify({ ok: true, notesPage: 'ok' }), stderr: '' })).outcome).toBe('fail');
+    expect(runVerify(() => ({ status: 0, stdout: JSON.stringify({ ok: true, notesPage: 'ok', nexusFirstRun }), stderr: '' })).outcome).toBe('ok');
     context.outputs.publish.tag = 'v0.2.5';
     process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify(context);
     expect(() => runVerify(() => { throw new Error('verify called for wrong tag'); })).toThrow('published tag/version mismatch');

@@ -67,7 +67,7 @@ test('phone tabs show one full-width pane, selection opens canvas, and resizing 
   await act(async () => {
     renderer.root.findAllByType('button').find((button) => button.props.title === 'demo.yaml')!.props.onClick();
   });
-  expect(tab('캔버스').props['aria-selected']).toBe(true);
+  expect(tab('Graph').props['aria-selected']).toBe(true);
   expect(renderer.root.findAllByType('section')).toHaveLength(1);
   expect(panes()).toHaveLength(0);
 

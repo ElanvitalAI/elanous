@@ -17,7 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ELANOUS_WINDOWS_SIGNING_ACCOUNT: 'fixture',
       ELANOUS_WINDOWS_SIGNING_PROFILE: 'fixture',
       ELANOUS_WINDOWS_SIGNING_PUBLISHER: 'Elanous',
-    }, 'win32');
+    }, 'win32', undefined, () => '{"dpapi":true,"logonType":"Interactive","next":"continue"}');
     const checks = [
       base.productName === 'Elanous', pkg.author === 'Elanous',
       base.win.signAndEditExecutable === true, signed.win.signAndEditExecutable === true,

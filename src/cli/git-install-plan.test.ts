@@ -18,7 +18,7 @@ test('git installation commands are platform-specific argv and unknown hosts get
     expect(plan('linux', distro, [manager])).toMatchObject({ command: null, needsSudo: false, display: expect.stringContaining('https://git-scm.com/downloads') });
     expect(plan('linux', distro, ['sudo'])).toMatchObject({ command: null, needsSudo: false, display: expect.stringContaining('https://git-scm.com/downloads') });
   }
-  expect(plan('win32', undefined, [])).toMatchObject({ command: null, needsSudo: false, display: expect.stringContaining('https://git-scm.com/downloads') });
+  expect(plan('win32', undefined, [])).toMatchObject({ command: ['tar.exe', '-xf'], minGit: true, needsSudo: false });
 });
 
 describe('gitInstallPlan — root containers, fresh apt lists, macOS installer window', () => {

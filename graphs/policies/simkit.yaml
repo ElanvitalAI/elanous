@@ -32,6 +32,10 @@ run:
   wall_budget_ms: 600000
   # scene runs (seed × scene) in flight at once — each is one network-zero sandbox process
   parallel: 4
+  # SIM-RUNNER-WALL-CAP — hard wall cap for ONE scene process (seed × scene): past it the runner is killed and the row is
+  # infra-error «wall cap». wall_budget_ms only warns; without this a hung scene spun 4 runners at 120% CPU for 1h45 per
+  # remote gate slot (12-16 · load 317). Each scene finishes in seconds; 5 min leaves room for a loaded host.
+  scene_kill_ms: 300000
 
 # `eln sim ab <pack> --a <ref> --b <ref>` — one receipt that compares two branches / configs on the same scenes and seeds.
 # Metric events: a scene may record `simkit.metric` events (recorder.event('simkit.metric', { completed, hints, costUsd, calls, … }));

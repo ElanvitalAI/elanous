@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DIR-FSYNC-REST
+    module: src/ux-sim/sim-world/desktop/win-dir-fsync-rest.ts

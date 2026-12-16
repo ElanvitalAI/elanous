@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-403109": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-403109",
+      "reason": "TC delegates the report exception with evidence and no retry."
+    }
+  }
+}

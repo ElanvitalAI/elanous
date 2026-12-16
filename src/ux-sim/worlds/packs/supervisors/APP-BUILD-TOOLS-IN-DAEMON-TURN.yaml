@@ -1,0 +1,10 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-BUILD-TOOLS-IN-DAEMON-TURN
+    module: src/ux-sim/sim-world/supervisors/APP-BUILD-TOOLS-IN-DAEMON-TURN.ts
+fixture:
+  request: 예약 앱 만들어줘
+  unrelated: 오늘 날씨 알려줘
+  expected: app_build
+  create: app_create

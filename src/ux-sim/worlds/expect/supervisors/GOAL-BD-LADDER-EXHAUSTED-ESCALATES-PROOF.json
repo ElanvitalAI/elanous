@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "ready_to_claim_per_hour exhausted past rung 4 raises one request (deadline and done condition) to its liaison-map primary_kpi owner BRD and to OP; the next tick adds no mail; the phase readout shows the open item with its age; recovery below the lands target closes it."
+    },
+    "supervisors/GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-EDGE": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "The KPI owner's mailbox backed up past its liaison-map SLA is named in the escalation, and one owner action row closes the exhausted case without another mail."
+    },
+    "supervisors/GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-NO-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "A cause with no primary_kpi owner in liaison-map escalates to OP alone, names the missing owner as the gap, and a repeated exhausted tick adds no mail."
+    }
+  }
+}

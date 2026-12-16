@@ -1,0 +1,17 @@
+# TC-SUPER-ELAN S10 (대화 수준) — 사람 판단이 필요한 질문·결정은 칸이 아니라 COS 카드 한 장(우편 핑퐁 0 · 칸 0).
+schema: elan-sim-scene@1
+id: TC-S10-DECISION-TO-COS
+title: UX 상향 결정 요청 → COS 카드 1 · 칸 0 · 답 1
+agent: tc-super-agent
+assumptions: { seed: 10, clock: "2026-12-17T02:30:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - mail:
+      - { id: 1001, from: UX, kind: decision, body: "데스크톱 채팅 위젯 두 안 중 어느 쪽으로 갈지 결정 필요(Figma 시안 2)" }
+      - { id: 1002, from: UX, kind: question, body: "Windows 첫 실행 UAC 안내를 데스크톱에 둘까 doctor 에 둘까?" }
+  - {}
+expect:
+  - { tick: 1, kind: card, to: COS, count: 2 }
+  - { kind: acted, row: fleet-goal, none: true }
+  - { kind: mail, to: UX, count: 2 }
+  - { kind: alarm, alarm: pingpong, none: true }

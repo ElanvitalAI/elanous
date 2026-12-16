@@ -113,3 +113,24 @@ describe('WEB-DEPLOY-ONE-PLACE (0.4.18): canonical web-sites ledger & Vercel doc
     ).toThrow('still references a retired legacy target');
   });
 });
+
+describe('public deployment inventory lint', () => {
+  test('warns about discovered deployments not in the ledger', async () => {
+    const { lintPublicDeployments } = await import('./web-sites-ledger.js');
+    expect(lintPublicDeployments(REPO_ROOT, ['docs.elanous.ai', 'unregistered.example.org', 'pub.elanous.ai']))
+      .toEqual(['unregistered public deployment: unregistered.example.org', 'unregistered public deployment: pub.elanous.ai']);
+  });
+
+  test('fails on unreadable and empty ledger rather than silently passing', async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { lintPublicDeployments } = await import('./web-sites-ledger.js');
+    const root = mkdtempSync(join(tmpdir(), 'web-sites-'));
+    try {
+      expect(() => lintPublicDeployments(root, [])).toThrow();
+      mkdirSync(join(root, 'graphs', 'policies'), { recursive: true });
+      writeFileSync(join(root, 'graphs', 'policies', 'web-sites.yaml'), 'version: 1\nsites: []\n');
+      expect(() => lintPublicDeployments(root, [])).toThrow('at least one site');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

@@ -28,9 +28,14 @@ export const APP_BUILD_APPROVAL_UNTRUSTED_RESUME = 'APP_BUILD_APPROVAL_UNTRUSTED
 /** Codes contract dispatch must not mask; the trusted CLI resume keys on them. */
 export const APP_BUILD_APPROVAL_PRESERVED_FAILURES = [APP_BUILD_APPROVAL_UNTRUSTED_RESUME,
   'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE', BUILD_MEMBER_SESSION_EXPIRING] as const;
+const TRUSTED_RESUME_REQUIRED = 'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: Trusted resume required:';
+export function requiresTrustedApprovalResume(error?: string): boolean {
+  return !!error && (error.startsWith(TRUSTED_RESUME_REQUIRED)
+    || error.startsWith('APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: 신뢰 경로 재개 필요:'));
+}
 export function appBuildUntrustedResumeError(runId: string): string {
   const id = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(runId) ? runId : '<runId>';
-  return `${APP_BUILD_APPROVAL_UNTRUSTED_RESUME}: 신뢰 경로로 재개 필요: eln graph run <app-build.yaml> --resume ${id} --from publish-approval`;
+  return `${TRUSTED_RESUME_REQUIRED} eln graph run <app-build.yaml> --resume ${id} --from publish-approval`;
 }
 async function bounded<T>(signal: AbortSignal, invoke: () => Promise<T>): Promise<T> {
   if (signal.aborted) refuse();
@@ -192,7 +197,7 @@ export function registerAppBuildPublishApprovalProvider(registry: GraphCapabilit
 
 /** Manifest factory for the ordinary app-build graph. The TUI binds the trusted
  * owner presenter and deadline before running it; this default fails approval with
- * APP_BUILD_APPROVAL_UNTRUSTED_RESUME so the run stays resumable on the trusted CLI path. */
+ * a trusted resume instruction so the run stays resumable on the trusted CLI path. */
 export function createSourceBuildWithApprovalRegistry(): GraphCapabilityRegistry {
   return registerAppBuildPublishApprovalProvider(createSourceBuildRegistry());
 }

@@ -1,3 +1,4 @@
+import { requiresTrustedApprovalResume } from './capability-providers/app-build-publish-approval.js';
 import type { Command } from 'commander';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -1073,6 +1074,11 @@ export function registerGraphCommands(program: Command, runsDeps: {
           useCurrentGraph: opts.useCurrentGraph, deps: { root: runsDeps.root } });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${state.path.join(' → ')}, executed: ${state.executed})`);
+        if (!opts.json && state.status === 'failed') {
+          const approvalError = state.nodes.find(node => node.ok === false
+            && requiresTrustedApprovalResume(node.error))?.error;
+          if (approvalError) console.error(approvalError);
+        }
         if (state.status !== 'done' && state.status !== 'awaiting-approval') process.exitCode = 1;
         warning(unreadable);
       } catch (error) {

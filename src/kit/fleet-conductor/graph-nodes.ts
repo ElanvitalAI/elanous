@@ -40,7 +40,7 @@ import { missionDoorFor, relayPreparationFor, type MissionDoor, type MissionDoor
 import { fleetBoards } from './release-line.js';
 import { classifyPregateRed, readPregateRed } from './pregate-red.js';
 import { readTar } from '../../land-graph/autofix.js';
-import { findSameHeadPregateReceipt } from '../receipt/index.js';
+import { findSameHeadPregateReceipt, pregateLaneDir } from '../receipt/index.js';
 import { loadRepairCellPolicy, repairCellContract } from '../../land-graph/repair-cell.js';
 import type { ChecklistAddInput } from '../../release-loop/checklist.js';
 import { compareVersions } from '../../directives/version-at.js';
@@ -51,8 +51,9 @@ import { hostPathAbsolute } from '../../worker/host-layout.js';
 import { contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 import { coreContract, liveCellAdd, loadGoalSizePolicy, planCoreEdgeSplit, type CoreEdgeSplitPolicy, type EdgeCell } from './core-edge-split.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
+import { droppedHeadOf, queueDropFile, queueDropReader } from '../../land-graph/train/queue-drop.js';
 import { claimHolds, fillHarvest, harvestVerdict, landedPrOf, lanePriority, loadMissionHarvestPolicy, missionInMainOf, missionTriesOf, openPrNumberOf, pendingLaneWrites, readMissionInbox, relaunchVerdict, type MissionHarvestPolicy, type MissionInMain, type MissionTry } from './mission-harvest.js';
-import { hqLaneHead, prePushHook, proposalComment, proposalGoalText, repairPushRight, type PushRight, type RepairPrFacts } from './foreign-pr.js';
+import { sweepProposals, type ProposalPorts, type ProposalSweep, hqLaneHead, prePushHook, proposalComment, proposalGoalText, repairPushRight, type PushRight, type RepairPrFacts } from './foreign-pr.js';
 import { cellBusyWhy, claimsFromHistory, evidencePrNumbers, holdingPr, loadCellBusyPolicy, openPrCellMap, type CellBusyFacts, type CellBusyPolicy, type CellLease, type ClaimHistoryRow, type OpenPrLike } from '../cell-busy/index.js';
 import { liveCellLeases } from '../cell-busy/leases-live.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
@@ -88,7 +89,7 @@ type MissionRead =
       /** MISSION-AUTO-HARVEST C2: the worker's body tries (structural · shape-checked) */ tried?: readonly MissionTry[] }
   | { unreachable: string };
 
-export interface ConductorPorts {
+export interface ConductorPorts extends ProposalPorts {
   authorCap?(now: number): number | null;
   authorSignal?(row: Record<string, unknown>): boolean;
   missionAvailable?(host: string): MissionDoorDecision;
@@ -137,7 +138,7 @@ export interface ConductorPorts {
   pregateRedEvidence?(pr: number, host: string, path: string, timeoutMs?: number): { receipt: string; focused: string } | null;
   addPregateRepair?(version: string, cell: ChecklistAddInput, checkBudget: () => void): string | void;
   /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
-  prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; labels?: readonly string[] } | null;
+  prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; body?: string; updatedAt?: string; isCrossRepository?: boolean; labels?: readonly string[] } | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: the train's hq-lane queue text (policy foreign_pr.hq_lane_queue) · null = unreadable · absent = no lane */
   hqLaneText?(): string | null;
   /** FLEET-NO-PUSH-FOREIGN-PR: one comment on a PR (the proposal note on the owner's PR) · true = posted */
@@ -155,7 +156,7 @@ export interface ConductorPorts {
   shipToHq?(input: { readonly host: string; readonly branch: string; readonly goalId: string; readonly title: string; readonly body: string;
     /** MISSION-AUTO-HARVEST: fetch from this checkout on the host (a supervisor mission's worktree) · `draft` false = a ready PR */
     readonly repo?: string; readonly draft?: boolean }):
-    { readonly ok: true; readonly pr: number; readonly head: string } | { readonly ok: false; readonly detail: string };
+    { readonly ok: true; readonly pr: number; readonly head: string; readonly created?: boolean } | { readonly ok: false; readonly detail: string };
   /** MISSION-AUTO-HARVEST: a registered mission's branch on its host — commits ahead of `base` ⊕ the branch head · error = unread now */
   missionBranch?(host: string, checkout: string, branch: string, base: string): { ahead: number; head: string } | { error: string };
   /** MISSION-AUTO-HARVEST: the newest `n` first-parent main subjects · null = unreadable · MISSION-HARVEST-LANDED-BY-COMMIT: read
@@ -169,6 +170,7 @@ export interface ConductorPorts {
   openPrForBranch?(branch: string): number | null | { error: string };
   /** MISSION-AUTO-HARVEST: the GREEN pregate receipt (its dir name) of exactly this PR head · null = none yet */
   greenReceipt?(pr: number, head: string): string | null;
+  laneDropped?(pr: number, head: string): boolean;
   /** MISSION-AUTO-HARVEST: one hq-lane line `pr|note` under the train's queue locks (the line of that PR is replaced) · true = written */
   laneAdd?(pr: number, note: string): boolean;
   /** MISSION-AUTO-HARVEST: one line appended to a cell's evidence (the checklist door · never overwrites) · true = written */
@@ -223,7 +225,7 @@ export type GoalStatus = 'routed' | 'written' | 'verified' | 'placed' | 'autopsy
 export interface ShipRow { host: string; branch: string; tries: number; pr?: number; head?: string; why?: string; at?: string;
   /** MISSION-AUTO-HARVEST: the supervisor mission's checkout (fetched from) · its seat · the open PR it is stacked on (→ a draft) ·
    *  MISSION-HARVEST-LANDED-BY-COMMIT: its goal when not the cell · the commit it ended on · its batch (the stranded report names them) */
-  repo?: string; mission?: { seat: string; stackedOn?: number; goal?: string; head?: string; batch?: string } }
+  repo?: string; mission?: { seat: string; stackedOn?: number; goal?: string; head?: string; batch?: string; summaryFirstLine?: string; summaryNotices?: string[] } }
 export interface GoalRow {
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string;
   route: Route; why: string; status: GoalStatus; attempts: number; at: string;
@@ -301,15 +303,17 @@ export interface PushGuard { readonly pr: number; readonly branch: string; reado
   readonly head: string }
 export type PregateState = 'queued' | 'running' | 'pass' | 'merged' | 'red' | 'error' | 'handled' | 'closed';
 export interface PregateRow {
+  /** Fresh check after adoption on a foreign PR. Its owner retains the ready decision. */
+  verifyOnly?: boolean;
   pr: number; cell: string | null; world: string | null; version: string | null; state: PregateState; tried: string[];
   host?: string; head?: string | null; startedAt?: string; requeues: number; why?: string; at: string; repairCell?: string; timeoutRetry?: boolean;
   /** MISSION-AUTO-HARVEST: a harvested mission PR — on GREEN it rides hq-lane by the cell priority (never while stacked: it stays a
    *  draft until the parent lands) · `queued` / `evidenced` = what is written · `tries` = pass ticks that left a write undone */
-  lane?: { priority: string; stackedOn?: number; queued?: true; evidenced?: true; tries?: number; /** the head `queued`/`evidenced` were written for */ head?: string };
+  lane?: { priority: string; stackedOn?: number; openedStackedDraft?: true; readiedByHarvest?: true; queued?: true; evidenced?: true; tries?: number; /** the head `queued`/`evidenced` were written for */ head?: string };
 }
 /** FLEET-INFRA-FAILURE-NO-ATTEMPT: a host out of placement until `until` (a host fault seen on it · infra_failure.host_cooldown_min). */
 export interface HostHold { until: string; why: string; at: string }
-export interface Ledger { goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; pregateNextPoll?: number; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> };
+export interface Ledger { proposalSweep?: ProposalSweep; goals: Record<string, GoalRow>; batches: Record<string, BatchRow>; pregates: Record<string, PregateRow>; pregateNextPoll?: number; hostHolds?: Record<string, HostHold>; hostHoldCounts?: Record<string, number>; missionDoors?: { run: string; hosts: Record<string, MissionDoorDecision> };
   /** MISSION-AUTO-HARVEST: the inbox bytes already adopted */
   missionInbox?: number }
 type Out = Record<string, unknown> & { outcome: string };
@@ -319,7 +323,7 @@ function writeJson(p: string, v: unknown): void { mkdirSync(dirname(p), { recurs
 export const ledgerPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'ledger.json');
 export function readLedger(d: Pick<ConductorDeps, 'dir'>): Ledger {
   const l = readJson<Partial<Ledger>>(ledgerPath(d), {});
-  return { goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, pregateNextPoll: l.pregateNextPoll, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors, ...(l.missionInbox !== undefined ? { missionInbox: l.missionInbox } : {}) };
+  return { ...(l.proposalSweep ? { proposalSweep: l.proposalSweep } : {}), goals: l.goals ?? {}, batches: l.batches ?? {}, pregates: l.pregates ?? {}, pregateNextPoll: l.pregateNextPoll, hostHolds: l.hostHolds ?? {}, hostHoldCounts: l.hostHoldCounts ?? {}, missionDoors: l.missionDoors, ...(l.missionInbox !== undefined ? { missionInbox: l.missionInbox } : {}) };
 }
 const saveLedger = (d: ConductorDeps, l: Ledger): void => writeJson(ledgerPath(d), l);
 function event(d: ConductorDeps, row: Record<string, unknown>): void {
@@ -1528,10 +1532,12 @@ function shipPending(d: ConductorDeps, l: Ledger, queued: number[]): Record<stri
     const r = !d.ports.shipToHq ? { ok: false as const, detail: 'no ship port in this world' } : mission ? d.ports.shipToHq({
       host: s.host, branch: s.branch, goalId: g.id, repo: s.repo, draft: !!mission.stackedOn,
       title: fillHarvest(d.missionHarvest!.title, { seat: mission.seat, priority: g.priority.toLowerCase(), cell: g.id, goal: mission.goal ?? g.id, title: g.title }),
-      body: [`칸: ${g.id}`, ...(mission.goal && mission.goal !== g.id ? [`골: ${mission.goal}`] : []), '',
+      body: [...(mission.summaryNotices ?? (mission.summaryFirstLine?.includes('질문 미응답') ? [mission.summaryFirstLine] : [])), `칸: ${g.id}`, ...(mission.goal && mission.goal !== g.id ? [`골: ${mission.goal}`] : []), '',
         `Harvested by the HQ fleet conductor (MISSION-AUTO-HARVEST): the ${mission.seat} supervisor mission on ${s.host} ended with commits on \`${s.branch}\`${mission.head ? ` (head ${mission.head.slice(0, 12)})` : ''} that are not in main — HQ pushed it and opened this PR.`,
         ...(mission.stackedOn ? ['', `Stacked on #${mission.stackedOn} — stays a draft until the parent lands.`] : []),
-        '', `Cell (${g.version} · ${g.priority}): ${g.title.slice(0, 300)}`, '', `Mission end: ${(g.summary ?? '').slice(-300)}`, '', 'No shadow mode.', '', '지도 갱신 메모: none'].join('\n'),
+        '', `Cell (${g.version} · ${g.priority}): ${g.title.slice(0, 300)}`,
+        ...(mission.summaryFirstLine && !(g.summary ?? '').slice(-300).includes(mission.summaryFirstLine) ? ['', `Mission first line: ${mission.summaryFirstLine}`] : []),
+        '', `Mission end: ${(g.summary ?? '').slice(-300)}`, '', 'No shadow mode.', '', '지도 갱신 메모: none'].join('\n'),
     }) : d.ports.shipToHq({
       host: s.host, branch: s.branch, goalId: g.id,
       title: `${d.policy.ship.titlePrefix} ${firstLine}`,
@@ -1545,7 +1551,11 @@ function shipPending(d: ConductorDeps, l: Ledger, queued: number[]): Record<stri
       const isCell = isCellGoal(d, g);
       queuePregate(d, l, g, { id: g.id, pr: r.pr, head: r.head, world: isCell ? g.world : null, cell: isCell ? g.id : null }, queued);
       const row = l.pregates[String(r.pr)];
-      if (mission && row && !row.lane) row.lane = { priority: g.priority, ...(mission.stackedOn ? { stackedOn: mission.stackedOn } : {}) };
+      if (mission && row && !row.lane) row.lane = {
+        priority: g.priority,
+        ...(mission.stackedOn ? { stackedOn: mission.stackedOn } : {}),
+        ...(r.created ? (mission.stackedOn ? { openedStackedDraft: true } : { readiedByHarvest: true }) : {}),
+      };
       recordOutput(l, g, r.pr, r.head, false);
       event(d, { kind: 'hq-shipped', cell: g.id, host: s.host, branch: s.branch, pr: r.pr, head: r.head });
       out[g.id] = `#${r.pr}`;
@@ -1676,7 +1686,9 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
   }
   g.status = 'ship';
   g.ship = { host: b.host, branch: a.branch, tries: 0, repo: a.checkout,
-    mission: { seat: a.seat, ...(stackedOn ? { stackedOn } : {}), ...(a.goal ? { goal: a.goal } : {}), head: br.head, batch: b.id } };
+    mission: { seat: a.seat, ...(stackedOn ? { stackedOn } : {}), ...(a.goal ? { goal: a.goal } : {}), head: br.head, batch: b.id,
+      summaryFirstLine: m.summary.split(/\r?\n/, 1)[0]!.slice(0, 300),
+      summaryNotices: m.summary.split(/\r?\n/).filter(line => line.startsWith('질문 미응답 · 기본값 ')) } };
   event(d, { kind: 'mission-harvest-ship', batch: b.id, goal, cell: a.cell, host: b.host, branch: a.branch, ahead: br.ahead, head: br.head, stackedOn,
     missing: inMain && !inMain.landed ? inMain.missing : null, cellPr });
 }
@@ -1685,7 +1697,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
   const l = readLedger(d);
   // FLEET-NO-PUSH-FOREIGN-PR: an owner comment that failed on an earlier harvest is posted now (once — `commented` keeps it so)
   for (const b of Object.values(l.batches)) for (const [id, p] of Object.entries(b.proposals ?? {})) {
-    if (p.proposalPr && p.commented === false && postProposalComment(d, p, b.repairHeads?.[id] ?? '')) event(d, { kind: 'foreign-pr-comment-retried', cell: id, pr: p.pr });
+    if (p.proposalPr && !l.proposalSweep?.rows[p.proposalPr]?.closed && p.commented === false && postProposalComment(d, p, b.repairHeads?.[id] ?? '')) event(d, { kind: 'foreign-pr-comment-retried', cell: id, pr: p.pr });
   }
   const batchYields: Array<ReturnType<typeof batchYield>> = [];
   const harvested: string[] = []; const failures: string[] = []; const refused: string[] = []; const queued: number[] = [];
@@ -1871,6 +1883,8 @@ export function nodeHarvest(d: ConductorDeps): Out {
   saveLedger(d, l);   // FLEET-SPOT-IDLE-LOST-BATCH: what was harvested is kept even if a ship below outruns the node's bound
   const shipped = shipPending(d, l, queued);
   saveLedger(d, l);
+  sweepProposals(d, l, () => saveLedger(d, l), row => event(d, row));
+  if (l.proposalSweep) saveLedger(d, l);
   const yieldTotal = batchYields.reduce((a, y) => ({ goals: a.goals + y.goals, usable: a.usable + y.usable, scaffold: a.scaffold + y.scaffold, partial: a.partial + y.partial }), { goals: 0, usable: 0, scaffold: 0, partial: 0 });
   const out = { harvested, refused, failures, queued, ...(Object.keys(shipped).length ? { shipped } : {}),
     ...(yieldTotal.goals ? { yield: { ...yieldTotal, ratio: Math.round((yieldTotal.usable / yieldTotal.goals) * 1000) / 1000 } } : {}) };
@@ -2040,7 +2054,7 @@ export function nodePregate(d: ConductorDeps): Out {
     if (!res) continue;
     const v = pregateVerdict(res.rc, res.lastLine, d.policy);
     r.why = v.why; r.head = v.head ?? r.head ?? null;
-    if (v.verdict === 'pass') r.state = 'pass';
+    if (v.verdict === 'pass') r.state = r.verifyOnly ? 'handled' : 'pass';
     else if (v.verdict === 'merged') r.state = 'merged';   // FLEET-PREGATE-MERGED-IS-DONE: the pass node writes the evidence, never a requeue
     else if (v.verdict === 'closed') r.state = 'closed';
     else if (v.verdict === 'red') r.state = 'red';
@@ -2108,6 +2122,12 @@ export function fleetPrHeld(stateRoot: string, pr: number, view: { title?: strin
   return mark ?? (h ? `land hold by ${h.by}: ${h.reason}`.slice(0, 160) : null);
 }
 
+/** The same last-drop and abbreviated-head semantics as train intake. */
+export function missionLaneDropped(queue: string): (pr: number, head: string) => boolean {
+  const drops = queueDropReader(queueDropFile(queue));
+  return (pr, head) => droppedHeadOf(drops(), pr, head);
+}
+
 // ── pass (subgraph-shaped per-PR handling: view → ready → evidence) ─────────────────────────────────────────────────
 export async function nodePass(d: ConductorDeps): Promise<Out> {
   const l = readLedger(d);
@@ -2161,14 +2181,43 @@ export async function nodePass(d: ConductorDeps): Promise<Out> {
       r.state = 'queued'; r.tried = []; r.head = null;
       continue;
     }
+    // HARVEST-RESPECT-HOLD: a draft observed after our own ready (creation or prReady) proves
+    // a conversion back to draft. This history belongs to the PR, even across head changes.
+    if (r.lane) {
+      const why = (() => {
+        if (/\[hold\]/i.test(view.title ?? '')) return '[hold] title';
+        if (/\[hold\]/i.test(view.body?.split(/\r?\n/, 1)[0] ?? '')) return '[hold] body';
+        if (view.isDraft) {
+          if (r.lane.readiedByHarvest) return 'converted_to_draft';
+          // Only our own initial stacked draft may advance after unstacking and a fresh GREEN.
+          if (r.lane.openedStackedDraft !== true) return 'draft-without-harvest-ready-record';
+        }
+        try {
+          if (d.ports.laneDropped?.(r.pr, view.head)) return 'dropped';
+          return d.ports.held?.(r.pr, view) ?? null;
+        } catch { return 'hold state unreadable'; }
+      })();
+      if (why) {
+        const reason = `held: ${why}`;
+        if (r.why !== reason) event(d, { kind: 'mission-harvest-held', pr: r.pr, cell: r.cell, head: view.head, why });
+        r.why = skipped[String(r.pr)] = reason;
+        continue;
+      }
+      if (r.why?.startsWith('held: ')) delete r.why;
+    }
     // TRAIN-HONOR-LAND-HOLD (12-15 #45678: a held draft was readied by a harvester that read no hold): a held draft stays a draft —
     // the row stays «pass», so the first tick after the unhold readies it (the PR triage keep rule · land-review-hold.yaml held)
-    const hold = view.isDraft ? (() => { try { return d.ports.held?.(r.pr, view) ?? null; } catch { return 'hold state unreadable'; } })() : null;
+    const hold = !r.lane && view.isDraft ? (() => { try { return d.ports.held?.(r.pr, view) ?? null; } catch { return 'hold state unreadable'; } })() : null;
     if (hold) { skipped[String(r.pr)] = `held: ${hold}`.slice(0, 200); continue; }
     const receipt = r.lane ? d.ports.greenReceipt?.(r.pr, view.head) ?? null : null;
     if (r.lane && !receipt) { skipped[String(r.pr)] = 'no GREEN receipt at this head yet — next tick'; continue; }
     const readied = view.isDraft ? d.ports.prReady(r.pr) : false;
     if (view.isDraft && !readied) { skipped[String(r.pr)] = 'gh pr ready failed — next tick'; continue; }
+    if (readied && r.lane) {
+      delete r.lane.openedStackedDraft;
+      r.lane.readiedByHarvest = true;
+      saveLedger(d, l); // persist before evidence or lane writes can fail
+    }
     const evidence = await evidenceFor(r);
     // MISSION-AUTO-HARVEST: the GREEN head rides hq-lane by the cell priority with its receipt · the cell evidence names PR · head · receipt
     // #46668 r1 ①: a write that failed is retried on the next ticks (only the part still missing — a lane line written once is never
@@ -2227,6 +2276,7 @@ export function nodeReport(d: Omit<ConductorDeps, 'ports'>): Out {
     && run.nodes?.find(node => node.nodeId === pregateFailureNodeId && node.ok === false);
   const pregateFailure = failedPregate ? (failedPregate.reason?.split(/\r?\n/, 1)[0] || 'Pregate recipe failed') : null;
   const line = { ts: d.now.toISOString(), run: d.runId, goals: count(Object.values(l.goals)), batches: count(Object.values(l.batches)),
+    ...(l.proposalSweep?.counts ? { proposals: l.proposalSweep.counts } : {}),
     pregates: count(Object.values(l.pregates)), ...(pregateFailure ? { pregateFailure } : {}) };
   writeJson(join(d.dir, 'last.json'), line);
   // FLEET-YIELD-KPI: the funnel → the owner's agent home (its agent.yaml kpis read it · a write failure never fails the report)
@@ -2255,7 +2305,7 @@ export async function runConductorNode(command: string, d: ConductorDeps): Promi
     case 'verify': return nodeVerify(d);
     case 'execution': return nodeExecution(d);
     case 'place': return nodePlace(d);
-    case 'harvest': return nodeHarvest(d);
+    case 'harvest': await d.ports.prepareActivity?.(); return nodeHarvest(d);
     case 'autopsy': return nodeAutopsy(d);
     case 'cards': return nodeCards(d);
     case 'pregate': return nodePregate(d);
@@ -2331,7 +2381,7 @@ const lastLineOf = (t: string): string => t.trim().split('\n').filter(Boolean).a
  *  alias · BatchMode) → `git push <remote> <head>:refs/heads/<branch>` (never forced · a non-fast-forward is a failure, not an
  *  overwrite) → the open PR of that branch, else `gh pr create --draft` — all with HQ's own git remote and gh (the gh door). */
 export function liveShipToHq(input: { host: string; branch: string; goalId: string; title: string; body: string; expectedHead?: string; repo?: string; draft?: boolean }, policy: FleetConductorPolicy, cwd: string):
-  { ok: true; pr: number; head: string; url?: string } | { ok: false; detail: string } {
+  { ok: true; pr: number; head: string; url?: string; created?: boolean } | { ok: false; detail: string } {
   const sh = policy.ship;
   if (!SAFE.test(input.host) || !SAFE.test(input.goalId) || !/^[A-Za-z0-9._/-]+$/.test(input.branch) || input.branch.includes('..')) return { ok: false, detail: 'unsafe host, goal or branch' };
   const git = (args: string[], env: Record<string, string> = {}) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000, env: { ...process.env, ...env } });
@@ -2364,19 +2414,19 @@ export function liveShipToHq(input: { host: string; branch: string; goalId: stri
   const text = `${made.stdout.toString('utf8')}\n${made.stderr?.toString('utf8') ?? ''}`;
   const url = /(https?:\/\/[^\s]+\/pull\/(\d+))/.exec(text);
   if (!url || !(made.ok || /already exists/.test(text))) return { ok: false, detail: `pr create: ${text.trim().slice(0, 240)}` };
-  return { ok: true, pr: Number(url[2]), head, url: url[1] };
+  return { ok: true, pr: Number(url[2]), head, url: url[1], created: made.ok };
 }
 
 /** #46686 r1 rule 3: a `gh pr view --json state,isDraft,headRefOid,…` answer → the view the nodes read, only when its shape holds (state ·
  *  draft flag · a 40-hex head; the optional fields typed) · anything else = null (unreadable: the callers wait for the next tick). */
-export function prViewOf(stdout: string): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; labels: string[] } | null {
+export function prViewOf(stdout: string): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; body?: string; labels: string[] } | null {
   let j: Record<string, unknown>;
   try { const v = JSON.parse(stdout) as unknown; if (!v || typeof v !== 'object' || Array.isArray(v)) return null; j = v as Record<string, unknown>; } catch { return null; }
   const opt = (k: string): string | undefined => (typeof j[k] === 'string' ? j[k] as string : undefined);
   if (typeof j.state !== 'string' || !j.state || typeof j.isDraft !== 'boolean' || typeof j.headRefOid !== 'string' || !/^[0-9a-f]{40}$/.test(j.headRefOid)) return null;
   if (j.labels !== undefined && !Array.isArray(j.labels)) return null;
   const labels = ((j.labels ?? []) as unknown[]).map(x => (x && typeof x === 'object' && typeof (x as { name?: unknown }).name === 'string' ? (x as { name: string }).name : '')).filter(Boolean);
-  return { state: j.state, isDraft: j.isDraft, head: j.headRefOid, branch: opt('headRefName'), base: opt('baseRefName'), title: opt('title'), labels };
+  return { state: j.state, isDraft: j.isDraft, head: j.headRefOid, branch: opt('headRefName'), base: opt('baseRefName'), title: opt('title'), body: opt('body'), labels };
 }
 
 /** MISSION-AUTO-HARVEST (#46668 r1 ③): main's newest `n` first-parent subjects in an HQ checkout, read only after fetching main —
@@ -2435,6 +2485,25 @@ export function liveMissionInMain(input: { readonly host: string; readonly check
 export function greenReceiptOf(seatState: string, pr: number, head: string): string | null {
   const r = findSameHeadPregateReceipt(seatState, pr, head);
   return r?.dir ? basename(r.dir) : null;
+}
+
+export function proposalLedgerPorts(stateRoot: string, seatState: string, policy: FleetConductorPolicy):
+    Pick<ProposalPorts, 'sealedGreen' | 'deltaReview'> {
+  return {
+    sealedGreen: (pr, head) => {
+      const receipt = findSameHeadPregateReceipt(seatState, pr, head);
+      if (!receipt?.dir || receipt.status !== policy.pregate.passStatus) return false;
+      const { verifyReceiptSecurity } = require('../../land-graph/review-hold.js') as typeof import('../../land-graph/review-hold.js');
+      const verified = verifyReceiptSecurity(receipt.dir, pr, undefined, { securityOptional: true });
+      return verified.kind === 'local' && verified.head === head;
+    },
+    deltaReview: (pr, head, since) => {
+      const { liveReviewIo } = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');
+      const { requestReview } = require('../stage-ledger/review.js') as typeof import('../stage-ledger/review.js');
+      const io = liveReviewIo(stateRoot);
+      return !!io && requestReview(io, { pr, head, since, actor: 'fleet-conductor', via: 'other', reason: since ? 'proposal adopted' : 'moved-during-adopt' }).ok;
+    },
+  };
 }
 
 /** `override.policy` = the same live ports on another policy (a test swaps placement.ssh_argv for a local fake hop · never a host). */
@@ -2514,7 +2583,51 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   // Each live recipe has its own deps, so these snapshots live for one pregate tick.
   const pregateBoards = new Map<string, Set<string>>();
   let pregateVersions: string[] | undefined;
+  const cwd = at(policy.ship.cwd);
+  let activity: ((seat: string, branch: string) => boolean) | undefined;
+  let laneDropped: ConductorPorts['laneDropped'];
   const ports: ConductorPorts = {
+    prepareActivity: async () => {
+      activity = undefined;
+      try {
+        const { federationPanesForPool } = require('../../els/federation-client.js') as typeof import('../../els/federation-client.js');
+        const { paneSeatOf, paneStatesOf } = require('../../seat/hand-pool-live.js') as typeof import('../../seat/hand-pool-live.js');
+        const panes = await federationPanesForPool();
+        if (!panes) return;
+        const states = paneStatesOf(panes);
+        const unknown = new Set(panes.map(paneSeatOf).filter(s => s && !states.has(s)));
+        const missions = join(stateRoot, 'agent-missions');
+        const active: string[] = [];
+        for (const name of readdirSync(missions)) {
+          if (!name.endsWith('.json')) continue;
+          const m = JSON.parse(readFileSync(join(missions, name), 'utf8')) as import('../../agent-mission/mission-out.js').MissionOutRecord;
+          if (m.status === 'running' || Date.now() - Date.parse(m.updatedAt) < policy.foreignPr.idleMin * 60_000)
+            active.push(m.cwd + '\n' + m.prompt);
+        }
+        activity = (seat, branch) => {
+          const pane = states.get(seat.toUpperCase());
+          return unknown.has(seat.toUpperCase()) || !!(pane && (pane.state !== 'EXITED' || Date.now() - pane.since < policy.foreignPr.idleMin * 60_000))
+            || active.some(text => text.includes(branch) || text.includes('/seats/' + seat + '\n') || text.includes('[' + seat + ']'));
+        };
+      } catch { /* unknown activity holds adoption */ }
+    },
+    ownerBusy: (seat, branch) => activity?.(seat, branch) ?? null,
+    openProposals: () => {
+      const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
+      const r = runGhCliWithResult(['pr', 'list', '--state', 'open', '--draft', '--limit', String(policy.foreignPr.openScanLimit),
+        '--json', 'number,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,createdAt'], { cwd });
+      try {
+        const list = r.ok && JSON.parse(r.stdout.toString('utf8'));
+        return Array.isArray(list) ? list : null;
+      } catch { return null; }
+    },
+    closeProposal: pr => {
+      const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
+      return runGhCliWithResult(['pr', 'close', String(pr)], { cwd }).ok;
+    },
+    // git-spawn-allow: one guarded fast-forward attempt only, never replay a push after a lock error.
+    proposalGit: args => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: policy.ship.timeoutSec * 1000 }),
+    ...proposalLedgerPorts(stateRoot, seatState, policy),
     boards: (lookahead) => {
       try { return fleetBoards(lookahead); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
     },
@@ -2797,7 +2910,7 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       try {
         const log = readFileSync(join(pgDir, `${pr}.log`), 'utf8');
         const kept = /^PREGATE_RED_KEPT (.+)$/m.exec(log)?.[1];
-        const root = join(seatState, 'RES', 'evidence', 'PREGATE-RED');
+        const root = pregateLaneDir('PREGATE-RED', seatState);
         if (kept && dirname(kept) === root && /^[a-zA-Z0-9_-]+$/.test(kept.slice(root.length + 1))) {
           const files = readTar(readFileSync(join(kept, 'red.tar')));
           const receipt = files.get('receipt.json');
@@ -2850,8 +2963,11 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
       // FLEET-GH-CWD (12-07): the trigger runs in the installed package dir (no .git) — gh there cannot resolve the repo, every view
       // was null and every mission PR was carded «PR/head could not be verified». gh runs in the HQ checkout (ship.cwd) instead.
-      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,title,labels'], { cwd: at(policy.ship.cwd), timeoutMs });
-      return r.ok ? prViewOf(r.stdout.toString('utf8')) : null;
+      const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'state,isDraft,headRefOid,headRefName,baseRefName,title,body,labels,updatedAt,isCrossRepository'], { cwd: at(policy.ship.cwd), timeoutMs });
+      const view = r.ok ? prViewOf(r.stdout.toString('utf8')) : null;
+      if (!view) return null;
+      const { updatedAt, isCrossRepository } = JSON.parse(r.stdout.toString('utf8'));
+      return { ...view, updatedAt, isCrossRepository };
     },
     // FLEET-NO-PUSH-FOREIGN-PR: the train's own queue file · a missing file = no car on the lane · unreadable = null
     hqLaneText: () => {
@@ -2902,6 +3018,14 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
       return openPrNumberOf(r.ok, r.stdout.toString('utf8'), String(r.stderr ?? ''));
     },
     greenReceipt: (pr, head) => greenReceiptOf(seatState, pr, head),
+    laneDropped: (pr, head) => {
+      if (!laneDropped) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const q = require('../../land-graph/train/queue.js') as typeof import('../../land-graph/train/queue.js');
+        laneDropped = missionLaneDropped(q.landTrainQueuePath(stateRoot));
+      }
+      return laneDropped(pr, head);
+    },
     laneAdd: (pr, note) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const q = require('../../land-graph/train/queue.js') as typeof import('../../land-graph/train/queue.js');

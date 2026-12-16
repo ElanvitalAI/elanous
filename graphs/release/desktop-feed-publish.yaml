@@ -1,5 +1,5 @@
 # Manual input: stagedDir is an absolute path to a staged desktop feed folder.
-# Stable promotions and rollbacks require approval here. release-loop publishes only dev forward updates.
+# Only verified Windows forward releases may bypass stable approval.
 # The plan receipt records channel versions and approval requirements. The autopsy
 # receipt records the failure class for operators before the graph ends.
 graph_id: desktop-feed-publish
@@ -19,6 +19,7 @@ nodes:
       rules:
         - { when: 'plan_eligible != true', choice: refuse }
         - { when: 'plan_rollback == true', choice: rollback-approval }
+        - { when: 'plan_standing == true', choice: publish }
         - { when: 'plan_stable == true', choice: rollback-approval }
         - { when: 'plan_eligible == true', choice: publish }
       default_choice: refuse

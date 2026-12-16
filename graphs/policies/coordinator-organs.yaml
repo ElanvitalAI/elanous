@@ -24,7 +24,10 @@ mail_route:
   # never an answer — this alone ends the receipt ping-pong). A mail from the organ's own address is always this kind.
   ack_only_kinds: [reply, info, bulletin, report, status, receipt, digest]
   # an organ receipt is an answer whatever kind it came as (UX ↔ MK traded 540 receipts each in 24 h as new mail)
-  ack_only_body: '^\[[A-Z][A-Z0-9_-]* 기관 접수\]'
+  # TC-SUPER-ELAN-YAML (S2 · 12-17 실측: TC 앞 GRAPH-TRIGGER 예외 1,427통 → TC-MAIL 칸) — a graph-trigger exception names its own owner
+  # supervisor and retry door (trigger-registry) · the organ copy is a notice, never a cell. Other machine senders stay a code cell
+  # (MACHINE-MAIL-NOT-CELL · mail_route has no sender axis) — LAND-GRAPH incident mails still carry finisher work (goal_guidance).
+  ack_only_body: '^\[(?:[A-Z][A-Z0-9_-]* 기관 접수|graph-trigger exception)\]'
   # addresses with no body that reads an organ ledger — a row naming one is refused when written · a legacy chain skips it
   no_reader_actors: [DIRECTOR, CLAUDE-OP]
   # a peer that answers a receipt with a new request still gets at most this many receipts in the window (then silence · the row stays)
@@ -35,9 +38,101 @@ mail_route:
   # Keep the full fleet-goal claim in the prescription for diagnostic, graph-trigger exception and land-graph incident requests.
   # The owner needs the upstream mail reference and every outstanding check when reading the ledger. A land-graph pregate-red
   # incident names the red step to re-run (e.g. changed-tsc=1) after the 160-char symptom cut, so the cut hid the one fact the fix needs.
-  full_claim_senders: [RUN-DOCTOR, GRAPH-TRIGGER, LAND-GRAPH, JUDGE-BUTLER, DSP, GUARDIAN]
+  # COS dependency waits include the original hand's request after the escalation header.
+  full_claim_senders: [RUN-DOCTOR, GRAPH-TRIGGER, LAND-GRAPH, JUDGE-BUTLER, DSP, GUARDIAN, COS, RELEASE-ROCKET]
   # Send the fleet author the evidence needed to investigate recovery breaches.
   goal_guidance:
+    - sender: COS
+      body_pattern: 'c-f0c7c175.*hand-05-desktop-env-402810\.md'
+      text: >-
+        msg:403852 원문과 약속 c-f0c7c175의 현재 상태·주인·기한 및 원문에 지정된 OP 증거 파일을 확인한다.
+        증거가 약속의 완료를 입증하고 권한이 있으면 eln commitment done c-f0c7c175 --evidence <증거>로 닫는다.
+        완료할 수 없으면 구체적인 사유와 확인 가능한 근거를 담아 eln commitment blocked c-f0c7c175 --evidence <사유와_근거>로 기록한다.
+        이미 닫힌 약속은 중복 변경하지 않고 상태와 증거를 확인한다. 파일이나 원장에 접근할 수 없거나 권한이 없으면
+        누락된 근거, 책임자와 다음 단계를 남기고 미결로 유지한다. 접수나 위임만으로 완료를 주장하지 않는다.
+    - sender: RELEASE-ROCKET
+      body_pattern: 'GRAPH-TRIGGER mail#403094: 18:42Z els-update-all window 예외 mail #403094:'
+      text: >-
+        msg:403109 및 원본 GRAPH-TRIGGER mail #403094와 이전 #402868을 대조한다. 18:42Z els-update-all 창의
+        실행 기록과 report 노드 입력·출력, 실패 분기 및 오류를 확인해 같은 보고 형태와 실제 원인을 구분한다.
+        해당 실행 전후 wave.json의 내용·갱신 여부와 시각을 원본 기록으로 확인하고 증거를 남긴다.
+        재시도하지 않으며 wave.json이나 실행 기록을 직접 수정하지 않는다. 확인된 사실과 미확인 사항을
+        RELEASE-ROCKET에 회신한다. 기록 또는 권한이 없거나 원인이나 갱신 여부를 증명할 수 없으면
+        누락 근거, 담당자와 다음 단계를 남겨 미결로 유지한다. 접수나 위임만으로 해결을 주장하지 않는다.
+    - sender: HAND-02
+      body_pattern: 'NEED HUMAN.*HAND-02.*OP.*work next.*work block.*봉인.*RED'
+      text: >-
+        msg:403762 원문과 OP 소유 칸, HAND-02의 work next 배정 및 work block 거부 사유를 확인한다.
+        OP에게 HAND-02 배정과 봉인 RED 영수의 권한 있는 접근 경로를 결정하도록 요청하고 재개/중단/다른 방법 중
+        결정을 기록해 HAND-02에 회신한다. 봉인을 우회하거나 영수 내용을 추측하지 않는다.
+        기존 미커밋 WIP는 소유자에게 한 줄 알리고 30분 무응답이면 wip-keep/<seat>-<날짜> 가지 또는
+        git stash push -u -m 및 SHA 기록으로 보존한 뒤 인수한다. 24시간 넘게 손대지 않은 WIP는 묻지 않고
+        같은 방식으로 보존 후 인수한다. 읽기·복사는 언제나 허용한다. 기존 작업이나 영수를 덮어쓰지 않는다.
+        배정과 접근 권한 및 결정이 확인되지 않으면 누락 근거, 책임자와 다음 단계를 남겨 미결로 유지한다.
+        접수나 위임만으로 해결을 주장하지 않는다.
+    - sender: OP
+      body_pattern: '#403246.*LAND-REPAIR-40558-3.*HAND-09.*v3/evolve\.ts'
+      text: >-
+        msg:403759와 BRD #403666 정본 및 기존 LAND-REPAIR-40558-3 원장을 대조하고 선행 LAND-REPAIR-40558-2의
+        차단과 HAND-09의 현재 소유·작업 및 v3/evolve.ts 범위 밖 의존을 확인한다. 기존 작업을 보존하고 이미 배정된
+        수행선을 중복 배정하지 않는다. 기존 소유자와 권한을 확인해 경계를 조정하고 다음 단계와 책임자를 기존 원장에
+        20:40Z까지 기록한다. 선행 조건과 의존의 해결 및 검증 영수를 확인한 경우에만 칸을 green으로 전환한다.
+        정본, 권한, 선행 결과 또는 검증이 없으면 구체적 차단과 책임자, 다음 단계를 원장에 남기고 미결로 유지한다.
+        접수나 위임만으로 완료를 주장하지 않는다. 회신은 필요 없다.
+    - sender: GUARDIAN
+      body_pattern: '^\[HQ CPU\] other: 10706\.944521508813 CPU-s/h > 3600 CPU-s/h'
+      text: >-
+        msg:403046 원문과 집계 시각·시간 창 및 HQ CPU other 범주의 정의를 확인하고 10706.944521508813 CPU-s/h와
+        3600 CPU-s/h 임계값을 원본 측정과 대조한다. other를 프로세스·호스트·작업 및 소유자별로 분해해 기여도를 증명한다.
+        가장 큰 부하를 안전하게 줄이거나 적합한 외부 호스트로 옮기되 용량, 권한, 비용과 서비스 영향을 소유자와 확인한다.
+        조치 전후 동일한 시간 창과 단위로 HQ other CPU-s/h를 재측정해 임계값 이하인지 검증하고 부작용도 확인한다.
+        원본 또는 권한이 없거나 조치·검증에 실패하면 누락 근거와 소유자를 남겨 미결로 유지하고 GUARDIAN에 회신한다.
+        접수나 위임만으로 부하 감소 또는 해결을 주장하지 않는다.
+    - sender: GRAPH-TRIGGER
+      body_pattern: '^\[graph-trigger exception\] dsp-agent window 2026-12-15T19:42:00\.000Z \(live\) failed 2/2 attempts: graph run failed: tick: Command failed: timed out after 600000 ms:'
+      text: >-
+        msg:403673 원문과 두 시도 및 loop:dsp 실행 기록을 대조해 timeout 원인과 supply watermark, refill 및 큐 상태를 확인한다.
+        소유자와 중복 실행 위험을 확인하고 안전하면 원문에 지정된 eln loop trigger retry dsp-agent --window 2026-12-15T19:42:00.000Z 를 실행한다.
+        {stateRoot}/loop-agents/dsp/last-tick.json의 재시도 전후 mtime과 트리거의 해당 window goal 판정을 확인해 증거를 남긴다.
+        파일을 직접 건드려 mtime을 바꾸거나 접수·주입·재시도만으로 성공을 주장하지 않는다.
+        기록이나 권한이 없거나 안전하지 않거나 재시도·검증이 실패하면 이유와 소유자를 남겨 미결로 유지한다.
+    - sender: GRAPH-TRIGGER
+      body_pattern: '^\[graph-trigger exception\] op-pulse window 2026-12-15T19:16:00\.000Z \(live\) failed 2/2 attempts: goal not met by deadline:'
+      text: >-
+        msg:403631 원문과 트리거 실행 기록을 대조해 두 시도, 기한 및 실패 원인을 확인한다.
+        loop:guardian 소유자와 op-pulse의 해당 창 및 stateRoot 원장을 확인하고 안전하면 원문에 지정된
+        eln loop trigger retry 명령을 같은 window로 실행한다. 재시도 결과와 원장에서 정확히 해당 window의
+        goal met 행을 검증해 증거를 기록한다. 원장에 성공 행을 직접 쓰거나 접수·재시도만으로 성공을 주장하지 않는다.
+        기록이나 실행 권한이 없거나 재시도·검증이 실패하면 이유와 소유자를 남겨 미결로 유지한다.
+    - sender: OP
+      body_pattern: '^\[pulse 2026-12-15T19:00:00Z\] 발행 창\(컷→공개\+30분\): 새 일 0, 발행 결함만\. 기존 L-REPAIR 충돌 28건 수리선 유지; 현황 한 줄 공유\. 완료는 충돌 head 20개 미만 실측\.'
+      text: >-
+        msg:403056의 발행 창은 컷부터 공개+30분까지다. 이 창에는 새 일을 시작하거나 배정하지 않고 발행 결함만 처리한다.
+        기존 L-REPAIR 충돌 28건의 수리선을 유지하고 실제 현황을 확인해 OP에게 한 줄로 공유한다.
+        충돌 head의 현재 수를 원본에서 실측하고 측정 시각과 근거를 남긴다. 20개 미만이 확인된 경우에만 완료한다.
+        측정이나 근거가 없거나 20개 이상이면 미결로 유지하고 미확인 또는 실측값과 담당자를 알린다.
+        접수, 위임 또는 기존 28건이라는 수치만으로 완료를 추정하지 않는다.
+    - sender: OP
+      body_pattern: '^\[pulse 2026-12-15T19:00:00Z\] 발행 창\(컷→공개\+30분\): 새 일 0, 발행 결함만\. 기존 작업 현황 한 줄 공유\.'
+      text: >-
+        msg:403057의 발행 창은 컷부터 공개+30분까지다. 이 창에는 새 일을 시작하거나 배정하지 않고 발행 결함만 처리한다.
+        기존 작업의 실제 현황을 확인해 OP에게 한 줄로 공유한다. 근거가 없으면 미확인으로 표시하고 완료를 추정하지 않는다.
+        이 우편을 신규 구현 요청이나 추가 작업 발주로 해석하지 않는다.
+    - sender: COS
+      body_pattern: '^\[COS · 확인 요청 · 규칙 dependency-wait\].*기다리는 손 HAND-05.*#403059.*#402988'
+      text: >-
+        msg:403070과 상향 #403059 및 HAND-05 원요청 #402988을 대조해 발사 기록, 수행선과 결과 좌표를 확인한다.
+        사라진 실행 worktree의 기존 영수와 HEAD 결속을 원본 원장, 실행 기록 및 커밋에서 검증한다.
+        확인된 좌표와 결속 근거를 HAND-05에게 한 줄로 회신하거나 칸에 근거를 남긴다.
+        기록이나 결속을 복원할 수 없거나 결정·결과가 없으면 누락 근거, 담당자와 다음 단계를 남겨 미결로 유지한다.
+        영수나 HEAD를 추측하거나 새로 만들어 기존 실행에 결속하지 않으며 접수만으로 해결 처리하지 않는다.
+    - sender: COS
+      body_pattern: '^\[COS · 확인 요청 · 규칙 dependency-wait\].*기다리는 손 HAND-\d+'
+      text: >-
+        COS 우편에서 상향 보고와 손의 원요청 번호를 따라가 발사 기록, 수행선, 결과 좌표를 원장에서 대조한다.
+        재할당 요청이면 해당 손의 소유 목록과 COS의 실제 재할당 결정을 확인한다.
+        확인한 좌표를 기다리는 손에게 한 줄로 회신하거나 칸에 근거를 남긴다.
+        결정이나 결과가 없으면 누락된 근거와 담당자를 명시해 미결로 남긴다. 접수만으로 해결 처리하지 않는다.
     - sender: GUARDIAN
       body_pattern: 'OP #374511:.*elangram.*elangram-wsl.*elanous-svc-grant-relay.*17/204.*324'
       text: >-
@@ -46,6 +141,14 @@ mail_route:
         감독자 결손 17/204의 대상 목록과 기대·실행 상태를 대조하고, 미분류 사망 324의 원본 사건을 유형·호스트·시각별로 분류해 집계한다.
         호스트 미응답, 감독자 결손, 사망 간 인과는 사건 ID와 시간순 증거로 검증하며 증거 없는 원인은 미확인으로 남긴다.
         복구 소유자와 안전한 조치 및 재검증 결과를 수호자에게 회신하고, 원본이나 관측이 없으면 결손을 명시해 미결로 남긴다.
+    - sender: LAND-GRAPH
+      body_pattern: 'pr-45056-tsc.*#45056@2bda56f3f17a'
+      text: >-
+        msg:403054 원문과 사건 원장 및 #45056의 현재 head와 착지 상태를 확인한다.
+        해당 브랜치의 merge 결과에서 TS5097을 재현하고 release-heavy-steps-remote.test.ts의 import를 확인한다.
+        origin/main을 병합하고 타입 오류를 최소 수정한 뒤 동일 tsc preflight와 관련 시험 및 pregate를 재실행한다.
+        기존 수정이 있으면 실제 head와 검사 증거를 대조한다. 원인 정상화와 재검증이 확인된 뒤에만 resolve한다.
+        원본, 브랜치, 권한 또는 검사 증거가 없거나 검사가 실패하면 이유와 소유자를 기록해 미결로 남기고 LAND-GRAPH에 회신한다.
     - sender: LAND-GRAPH
       body_pattern: 'pr-44185-tsc.*#44185@1d1c95caa03c'
       text: >-

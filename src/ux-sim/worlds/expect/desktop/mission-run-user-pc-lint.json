@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MISSION-RUN-USER-PC-LINT": { "expect": "green", "reason": "Plain and partial prompts resolve outside the source tree. HQ still refuses missing contracts.", "greenSince": "2026-12-16" }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SELF-UPDATE-FIXTURE-MODULE-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-16 SELF-UPDATE-FIXTURE-MODULE-MISSING",
+      "reason": "The real-installer catch-up tests pass without skips and the desktop relink scene remains green."
+    }
+  }
+}

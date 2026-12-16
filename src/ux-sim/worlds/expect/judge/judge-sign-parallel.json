@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-SIGN-PARALLEL": {
+      "expect": "green",
+      "greenSince": "JUDGE-SIGN-PARALLEL-3",
+      "reason": "Real signing tick assesses concurrently, persists in order, degrades under outage and refuses stale receipts."
+    }
+  }
+}

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote, type GateRemoteRunner, type GateRemoteSettings } from '../self-implement/gate-remote.js';
+import { parseJobKinds } from '../kit/gate-desk/index.js';
 
 // JUD #39237 ⓒ1: 칸 제목은 여러 자리가 쓰는 원장 텍스트다 — 셸로 돌리지 않는다. 시험 경로와 시뮬레이션 참조만 argv 로 허용한다.
 const EVIDENCE_PATH_ARG = /^(?:\.\/)?[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
@@ -28,6 +29,16 @@ export interface EvidenceCommandPolicy { readonly simRunOptions: Readonly<Record
 /** The floor when the policy file cannot be read: the allow-list before the policy existed (`eln sim elan … --scene <id>` only). */
 export const EVIDENCE_COMMAND_POLICY_FLOOR: EvidenceCommandPolicy = { simRunOptions: {}, simElanOptions: { scene: 'identifier' } };
 const judgingPolicyFile = fileURLToPath(new URL('../../graphs/policies/judging.yaml', import.meta.url));
+const jobKindsPolicyFile = fileURLToPath(new URL('../../graphs/policies/job-kinds.yaml', import.meta.url));
+
+/** SIM-RUNNER-WALL-CAP: the remote evidence run's wall cap = the e4-evidence kind's timeout_min (job-kinds.yaml). Before, the
+ *  remote supervisor fell back to the 120-minute gate default while the desk reaped the job at 10+2 min and launched it
+ *  again — 12-16 two runs of one cell overlapped on one host for 1h+ each. */
+export function evidenceRunTimeoutMs(file: string = jobKindsPolicyFile): number {
+  const kind = parseJobKinds(readFileSync(file, 'utf8')).kinds.get('e4-evidence');
+  if (!kind) throw new Error(`job-kinds policy has no e4-evidence kind: ${file}`);
+  return kind.timeoutMin * 60_000;
+}
 function optionRules(raw: unknown): Record<string, EvidenceOptionRule> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out: Record<string, EvidenceOptionRule> = {};
@@ -131,6 +142,27 @@ export function owningPackageDir(root: string, path: string, fs: EvidencePackage
 }
 
 export type EvidenceRunPlan = { packageDir: string | null; argv: string[]; install: boolean } | { refused: string };
+
+/** One package's slice of a `bun test` argv: its repo-relative directory (null = repo root) and the paths that live there. */
+export interface EvidencePackagePart { readonly packageDir: string | null; readonly argv: readonly string[] }
+
+/**
+ * CHECKLIST-PROOF-AMEND C2: a `bun test` command whose paths span packages (the repo root and a workspace package, or two
+ * packages) is one part per package, in first-seen order. One package stays one part. A non-test argv (an `eln sim` scene)
+ * is one part as given. A part is never a refusal — the per-package plan still refuses a symlink that leaves the repo.
+ */
+export function evidenceCommandParts(argv: readonly string[], root: string, fs: EvidencePackageFs = nodePackageFs): readonly EvidencePackagePart[] {
+  const [binary, sub, ...paths] = argv;
+  if (binary !== 'bun' || sub !== 'test') return [{ packageDir: null, argv }];
+  const parts: EvidencePackagePart[] = [];
+  for (const path of paths) {
+    const packageDir = owningPackageDir(root, path, fs);
+    const last = parts.at(-1);
+    if (last && last.packageDir === packageDir) parts[parts.length - 1] = { packageDir, argv: [...last.argv, path] };
+    else parts.push({ packageDir, argv: ['bun', 'test', path] });
+  }
+  return parts;
+}
 
 /**
  * Where an allow-listed `bun test <paths…>` runs: every path under one workspace package → cwd = that package directory and the paths
@@ -293,9 +325,10 @@ export type EvidenceDispatchOutcome =
   | { kind: 'unreachable'; reason: string };
 
 /** Reuses gate-remote runOnRemote: pushes the exact HQ commit to the host's mirror, checks it out detached in a scratch dir, runs argv quoted (no shell interpolation). */
-export function dispatchEvidenceRun(request: EvidenceRunRequest, repo: string, deps: { settings?: GateRemoteSettings; runner?: GateRemoteRunner } = {}): EvidenceDispatchOutcome {
+export function dispatchEvidenceRun(request: EvidenceRunRequest, repo: string, deps: { settings?: GateRemoteSettings; runner?: GateRemoteRunner; timeoutMs?: number } = {}): EvidenceDispatchOutcome {
   const settings = deps.settings ?? resolveGateRemoteSettings(undefined);
-  const outcome = runOnRemote({ repo, host: request.host, mirror: settings.mirror, commit: request.commit, argv: evidenceRemoteArgv(request), hostCap: gateRemoteHostCap(settings, request.host) },
+  const outcome = runOnRemote({ repo, host: request.host, mirror: settings.mirror, commit: request.commit, argv: evidenceRemoteArgv(request), hostCap: gateRemoteHostCap(settings, request.host),
+    timeoutMs: deps.timeoutMs ?? evidenceRunTimeoutMs() },
     deps.runner ?? realGateRemoteRunner);
   if (outcome.kind === 'busy') return { kind: 'unreachable', reason: `busy${outcome.occupied !== undefined ? ` (${outcome.occupied} slots)` : ''}` };
   if (outcome.kind === 'infra') return { kind: 'unreachable', reason: outcome.reason };

@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startAtelierApp } from '../../../../apps/desktop/src/atelier-app/app-shell.js';
 import { t } from '../../../../apps/desktop/src/booth-studio/booth-strings.js';
@@ -70,6 +70,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await invoke('elanousStatus', 'connected');
     await invoke('elanousDisconnect', 'disconnected');
     assert.ok(readFileSync(path).equals(original));
+
+    // Dotfiles symlink: settings IPC connect and disconnect keep the link intact and restore target bytes.
+    const dotfilesDir = join(home, 'dotfiles');
+    mkdirSync(dotfilesDir, { recursive: true });
+    const target = join(dotfilesDir, 'elanous-config.json');
+    writeFileSync(target, original);
+    rmSync(path);
+    let linked = false;
+    try {
+      symlinkSync(target, path, process.platform === 'win32' ? 'file' : undefined);
+      linked = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EPERM') throw error;
+    }
+    if (linked) {
+      await invoke('elanousStatus', 'disconnected');
+      await invoke('elanousConnect', 'connected');
+      assert.equal(lstatSync(path).isSymbolicLink(), true);
+      assert.equal(JSON.parse(readFileSync(target, 'utf8')).mcp.servers.at(-1).id, studioServerKey);
+      await invoke('elanousDisconnect', 'disconnected');
+      assert.equal(lstatSync(path).isSymbolicLink(), true);
+      assert.ok(readFileSync(target).equals(original));
+    }
     return { ok: true };
   },
 }];

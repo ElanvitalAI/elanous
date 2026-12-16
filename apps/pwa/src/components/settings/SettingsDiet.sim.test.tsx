@@ -14,6 +14,7 @@ test('settings route renders the retained provider, credential and theme control
   expect(html).toContain('Default provider');
   expect(html).toContain('연결 토큰');
   expect(html).toContain('type="password"');
+  expect(html).toContain('>Appearance</h2>');
   expect(html).toContain('Mermaid theme');
   expect(html).not.toContain('Embedding + Vision');
   expect(html).not.toContain('Show hidden navigation');

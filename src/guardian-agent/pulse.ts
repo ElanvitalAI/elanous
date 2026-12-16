@@ -44,6 +44,7 @@ import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, readMemory, readQ
 
 import { codexHomeMeta, liveCredentials } from '../kit/guardian-pulse/pulse-credentials.js';
 import { liveFuelPhasePorts, liveFuelRoutes } from '../kit/guardian-pulse/pulse-fuel.js';
+import { reconcileGuardianDelegations } from '../kit/guardian-delegation/index.js';
 
 export { codexHomeMeta, liveCredentials, liveFuelPhasePorts, liveFuelRoutes };
 import { fileQueue, resilientLedger, resolveGuardianPolicy, type GuardianPolicy, type LocalQueue } from '../kit/guardian-pulse/hardening.js';
@@ -1145,6 +1146,19 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     catch { return null; }
   })();
   const hqLoad = hqSample && hqLoadPolicy ? recordHqLoad(hqLoadPolicy, hqSample, prev?.hqLoad) : undefined;
+  try {
+    const delegation = reconcileGuardianDelegations({ stateRoot: d.stateRoot, now: d.now });
+    for (const takeover of delegation.takeovers) {
+      mem.appendCase({
+        at,
+        kind: 'elan-organ',
+        subject: takeover.prescriptionId,
+        why: takeover.missingOrgan.why,
+        decidedBy: GUARDIAN_SEAT,
+        supervisedBy: GUARDIAN_SUPERVISOR,
+      });
+    }
+  } catch { /* fail-open: delegation policy unreadable never blocks pulse */ }
   const elapsedMs = clock() - t0;
   const limitSec = gp('pulse_budget_sec');
   // Source: ms-per-sec unit conversion (내부 문서 `LOOP-AGENT-V4`)
@@ -1320,7 +1334,8 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
         ? [ob.hostObservation({ host: p.host, signal: 'tailnet', ok: false, source: 'guardian:lease-probe', by: 'GUARDIAN', at: now.toISOString(), detail: p.why })]
         : [ob.hostObservation({ host: p.host, signal: 'probe', ok: p.reachable, source: 'guardian:lease-probe', by: 'GUARDIAN', at: now.toISOString(), ...(p.why ? { detail: p.why } : {}) })]));
       const r = ob.liveHostHealthTick(now);
-      try { debug.log('guardian.host-health', 'tick', { probed: r.probed.join(','), applied: r.applied.map(t => `${t.host}→${t.to}`).join(','), failed: r.failed.map(t => `${t.host}→${t.to}`).join(','), held: r.held.length, commonFailure: r.commonFailure }); } catch { /* observe only */ }
+      try { debug.log('guardian.host-health', 'tick', { probed: r.probed.join(','), applied: r.applied.map(t => `${t.host}→${t.to}`).join(','), failed: r.failed.map(t => `${t.host}→${t.to}`).join(','), held: r.held.length, commonFailure: r.commonFailure,
+        downRed: (r.downAging ?? []).filter(a => a.red).map(a => `${a.host}:${a.downMin ?? '?'}m:${a.class ?? '-'}`).join(',') }, { level: (r.downAging ?? []).some(a => a.red) ? 'warn' : 'info' }); } catch { /* observe only */ }
       return r.applied.length;
     },
     hostProposals: (post) => {

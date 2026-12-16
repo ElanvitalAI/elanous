@@ -33,6 +33,7 @@ export interface RailPolicy extends StagePolicyBase {
   readonly actorEnv: readonly string[];
   readonly terminalHuman: boolean;
   readonly incident: { readonly keyPrefix: string; readonly severity: string };
+  readonly boot: { windowMs: number; pollMs: number; owner: string; severity: string };
   readonly kpis: readonly RailKpi[];
 }
 
@@ -62,6 +63,12 @@ export function parseRailPolicy(doc: unknown): { policy: RailPolicy | null; erro
   const inc = isObj(d.incident) ? d.incident : {};
   const keyPrefix = typeof inc.key_prefix === 'string' && SLUG_RE.test(inc.key_prefix) ? inc.key_prefix : null;
   if (!keyPrefix) errors.push('incident.key_prefix: a slug');
+  const boot = isObj(d.boot) ? d.boot : {};
+  const { window_ms: windowMs, poll_ms: pollMs, owner, severity } = boot;
+  if (typeof windowMs !== 'number' || !Number.isSafeInteger(windowMs) || windowMs <= 0
+    || typeof pollMs !== 'number' || !Number.isSafeInteger(pollMs) || pollMs <= 0 || pollMs > windowMs
+    || typeof owner !== 'string' || !ADDR_RE.test(owner) || typeof severity !== 'string' || !severity)
+    return { policy: null, errors: [...errors, 'boot: positive window_ms and poll_ms, owner and severity required'] };
   const kpis: RailKpi[] = [];
   for (const [i, raw] of (Array.isArray(d.kpis) ? d.kpis : []).entries()) {
     const k = isObj(raw) ? raw : {};
@@ -75,7 +82,7 @@ export function parseRailPolicy(doc: unknown): { policy: RailPolicy | null; erro
     kpis.push({ name, kinds: kk, outcome, agg, windowH });
   }
   if (errors.length || !base.policy) return { policy: null, errors };
-  return { errors: [], policy: { ...base.policy, title: typeof d.title === 'string' ? d.title : RAIL_STAGE, kinds, installKinds, subscribers, actorEnv, parkLedgerLockFile,
+  return { errors: [], policy: { ...base.policy, title: typeof d.title === 'string' ? d.title : RAIL_STAGE, kinds, installKinds, subscribers, actorEnv, parkLedgerLockFile, boot: { windowMs, pollMs, owner, severity },
     terminalHuman: actor.terminal_human === true, incident: { keyPrefix: keyPrefix!, severity: typeof inc.severity === 'string' ? inc.severity : 'P1' }, kpis } };
 }
 

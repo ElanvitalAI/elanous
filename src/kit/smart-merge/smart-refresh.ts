@@ -37,10 +37,227 @@ export type RefreshMethod = 'rebuild' | 'merge';
 export type SmartRefreshResult =
   | { result: 'up-to-date' }
   | { result: 'merged' | 'rebuilt'; newHead: string; method: RefreshMethod; parents?: string[]; resolved: LadderResult['resolved']; pushed: boolean }
-  | { result: 'conflict'; method: RefreshMethod; card: string; remaining: FileConflict[]; llmCapped?: string; featureClash?: boolean }
+  | { result: 'conflict'; method: RefreshMethod; card: string; remaining: FileConflict[]; llmCapped?: string; featureClash?: boolean; ownChangeMoved?: true }
   | { result: 'needs-llm'; method: RefreshMethod; files: string[] }
   | { result: 'guard'; method: RefreshMethod; card: string }
   | { result: 'head-moved' | 'closed' | 'busy' | 'error' | 'hand-busy' | 'needs-force'; why: string };
+
+/** Lines the merged result may insert between two of the PR's own consecutive added lines (main's line beside the PR's · #40165). */
+const OWN_RUN_GAP = 3; // Source: #40165 shape — main inserts one assertion inside the PR's added test block.
+
+/**
+ * SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE (0.4.17 P0 · OP 12-16 11:4x KST · #46890): the land finisher's LLM capsule resolved #46890's
+ * main-merge conflict and pushed it; the result changed what the PR does (windows-uv.ts:144 asset undefined · pregate focused 19 fail)
+ * and the train rode that head. An LLM resolution is pushed only when it keeps the PR-own change in place:
+ *  - every run of consecutive lines the PR adds (diff(merge-base(main, head), head) · VERBATIM — indentation is meaning in YAML/Python)
+ *    appears in the merged file in order, at most OWN_RUN_GAP inserted lines apart (main's line beside the PR's is fine · #40165);
+ *  - every line of the run sits under the same enclosing lines by indentation as at head (the YAML parent-key chain · the code
+ *    block headers) — a block moved under another parent keeps its lines but not this chain; a merged line serves one PR line only
+ *    (two equal PR runs never share one merged block) · the search backtracks (A,B,x,x,x,B,C is still found);
+ *  - the run is held by the head's nearest non-blank context lines right before and right after it (only blank lines between) — one
+ *    side may be missing only when that context line is itself main's edit (merge-base..main changed it · the conflict) · when every
+ *    context line is main's edit nothing proves the position → not kept · the same lines elsewhere in main never stand in for the PR's;
+ *  - every read (merge-base · diff · each `git show`) that fails is «not kept» (fail closed: never push what could not be compared).
+ * A block moved under another parent (re-indented) or a rewritten value is lost → nothing pushed · the author gets the merge request.
+ * Returns the card · null = kept (push).
+ */
+export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merged: string): string | null {
+  const notPushed = (why: string) => `LLM merge not pushed: ${why} — the author merges main ${main.slice(0, 12)} into the branch (the conflict needs the PR's intent, not a guess).`;
+  const mb = git(['merge-base', main, head]);
+  const base = mb.status === 0 ? mb.stdout.trim().toLowerCase() : '';
+  if (!SHA40.test(base)) return notPushed(`merge-base(main, ${head.slice(0, 12)}) unreadable`);
+  const d = git(['diff', '--no-ext-diff', '--no-color', '--no-renames', '-U0', base, head]);
+  if (d.status !== 0) return notPushed('PR-own diff unreadable');
+  // runs of added lines per file, with the head line number of the run's first line
+  const runs: Array<{ path: string; at: number; lines: string[] }> = [];
+  let path = ''; let next = 0; let cur: { path: string; at: number; lines: string[] } | null = null;
+  let header = false;
+  const prHunks = new Map<string, Array<{ b: number; c: number; d: number }>>();
+  for (const line of d.stdout.split('\n')) {
+    // `+++ ` names the file only in the header (after `diff --git`, before the first `@@`) — an added line `++ x` is a body line
+    if (line.startsWith('diff --git ')) { header = true; path = ''; cur = null; continue; }
+    if (header && line.startsWith('+++ ')) { path = line === '+++ /dev/null' ? '' : line.slice(4).replace(/^"?b\//u, '').replace(/"$/u, ''); continue; }
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+    if (h) {
+      header = false; next = Number(h[3]); cur = null;
+      if (path) { const list = prHunks.get(path) ?? []; list.push({ b: h[2] === undefined ? 1 : Number(h[2]), c: Number(h[3]), d: h[4] === undefined ? 1 : Number(h[4]) }); prHunks.set(path, list); }
+      continue;
+    }
+    if (header) continue;
+    if (!path || !line.startsWith('+')) { if (!line.startsWith('+')) cur = null; continue; }
+    if (!cur) { cur = { path, at: next, lines: [] }; runs.push(cur); }
+    cur.lines.push(line.slice(1)); next++;
+  }
+  const files = new Map<string, { head: string[]; merged: string[] } | null>();
+  const read = (p: string) => {
+    if (!files.has(p)) {
+      const a = git(['show', `${head}:${p}`]); const b = git(['show', `${merged}:${p}`]);
+      files.set(p, a.status === 0 && b.status === 0 ? { head: a.stdout.split('\n'), merged: b.stdout.split('\n') } : null);
+    }
+    return files.get(p)!;
+  };
+  const mainFiles = new Map<string, string[] | null>();
+  const readMain = (p: string) => {
+    if (!mainFiles.has(p)) { const m = git(['show', `${main}:${p}`]); mainFiles.set(p, m.status === 0 ? m.stdout.split('\n') : null); }
+    return mainFiles.get(p)!;
+  };
+  const indent = (l: string) => l.length - l.trimStart().length;
+  // the enclosing lines by indentation (nearest earlier line with less indent, and so up) — the YAML parent-key chain · the code block
+  // header chain. A block moved under another parent keeps its own lines but not this chain (#46890: `uv:` under another platform).
+  const parents = (lines: readonly string[], idx: number): string[] => {
+    const out: string[] = [];
+    let level = indent(lines[idx] ?? '');
+    for (let k = idx - 1; k >= 0 && level > 0; k--) {
+      const l = lines[k]!;
+      if (!l.trim()) continue;
+      if (indent(l) < level) { out.push(l); level = indent(l); }
+    }
+    return out;
+  };
+  // r1dd #46943 ③: a one-sided anchor is allowed only when the other anchor line is itself main's edit (merge-base..main changed it)
+  let mainDiff: Map<string, Array<{ a: number; b: number; n: number }>> | null | undefined;
+  const loadMainDiff = (): void => {
+    if (mainDiff === undefined) {
+      const md = git(['diff', '--no-ext-diff', '--no-color', '--no-renames', '-U0', base, main]);
+      if (md.status !== 0) mainDiff = null;
+      else {
+        mainDiff = new Map(); let mp = ''; let hd = false;
+        for (const line of md.stdout.split('\n')) {
+          if (line.startsWith('diff --git ')) { hd = true; mp = ''; continue; }
+          if (hd && line.startsWith('--- ')) { mp = line === '--- /dev/null' ? '' : line.slice(4).replace(/^"?a\//u, '').replace(/"$/u, ''); continue; }
+          const mh = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
+          if (mh) { hd = false; if (mp) { const l = mainDiff.get(mp) ?? []; l.push({ a: Number(mh[1]), b: mh[2] === undefined ? 1 : Number(mh[2]), n: mh[3] === undefined ? 1 : Number(mh[3]) }); mainDiff.set(mp, l); } }
+        }
+      }
+    }
+  };
+  // head line (0-based) → base line (1-based) through the PR's own hunks before it
+  const baseLineOf = (p: string, headIdx: number): number => {
+    let baseLine = headIdx + 1;
+    for (const hk of prHunks.get(p) ?? []) if ((hk.d > 0 ? hk.c + hk.d - 1 : hk.c) < headIdx + 1) baseLine -= hk.d - hk.b;
+    return baseLine;
+  };
+  const mainChangedAt = (p: string, headIdx: number): boolean | null => {
+    loadMainDiff();
+    if (mainDiff === null || mainDiff === undefined) return null;
+    const baseLine = baseLineOf(p, headIdx);
+    return (mainDiff.get(p) ?? []).some((r) => r.b > 0 && baseLine >= r.a && baseLine < r.a + r.b);
+  };
+  // r1fd #46943 (SMART-MERGE-ANCHOR-POSITION): where a head line lands in the merged file — the head index shifted by main's own
+  // hunks above it (merge-base..main) — and how far an LLM resolution may move it (every line main changed in the file · the gap)
+  const mergedWindow = (p: string, headIdx: number): [number, number] | null => {
+    loadMainDiff();
+    if (mainDiff === null || mainDiff === undefined) return null;
+    const baseLine = baseLineOf(p, headIdx);
+    let shift = 0; let slack = OWN_RUN_GAP;
+    for (const r of mainDiff.get(p) ?? []) {
+      slack += r.b + r.n;
+      if ((r.b > 0 ? r.a + r.b - 1 : r.a) < baseLine) shift += r.n - r.b;
+    }
+    return [headIdx + shift - slack, headIdx + shift + slack];
+  };
+  const lost: string[] = [];
+  const used = new Map<string, Set<number>>();
+  const memo = new Map<string, string>();
+  const chainAt = (side: 'head' | 'merged', p: string, lines: readonly string[], idx: number): string => {
+    const key = `${side}\0${p}\0${idx}`;
+    let v = memo.get(key);
+    if (v === undefined) { v = parents(lines, idx).join('\n'); memo.set(key, v); }
+    return v;
+  };
+  for (const run of runs) {
+    const f = read(run.path);
+    if (!f) return notPushed(`${run.path} unreadable at head or in the merged result`);
+    // each non-blank PR line with its head index (0-based)
+    const own = run.lines.map((text, k) => ({ text, at: run.at - 1 + k })).filter((x) => x.text.trim() !== '');
+    if (!own.length) continue;
+    // the run is held in place by the head's nearest non-blank context line before it and after it (lines the PR did not add) —
+    // the same top-level line elsewhere in main never stands in for the PR's (r1cd #46943 ③) · file start / end = no anchor that side
+    const first = run.at - 1; const last = run.at - 2 + run.lines.length;
+    let bi = first - 1; while (bi >= 0 && f.head[bi]!.trim() === '') bi--;
+    let ai = last + 1; while (ai < f.head.length && f.head[ai]!.trim() === '') ai++;
+    const before = bi >= 0 ? { text: f.head[bi]!, at: bi } : null;
+    const after = ai < f.head.length && f.head[ai]!.trim() !== '' ? { text: f.head[ai]!, at: ai } : null;
+    const taken = used.get(run.path) ?? new Set<number>();
+    // Both context sides hold the run · a side whose line main itself edited may be missing (that is the conflict · #46890 KEPT).
+    let variants: Array<Array<{ text: string; at: number }>>;
+    if (before && after) {
+      const bc = mainChangedAt(run.path, before.at); const ac = mainChangedAt(run.path, after.at);
+      if (bc === null || ac === null) return notPushed(`main's own diff unreadable for ${run.path}`);
+      // both anchors are main's edits → nothing holds the run in place → not kept (fail closed · r1ed #46943)
+      if (bc && ac) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)} (both context lines are main's edits — position unprovable)`); continue; }
+      variants = [[before, ...own, after], ...(bc ? [[...own, after]] : []), ...(ac ? [[before, ...own]] : [])];
+    } else if (before || after) {
+      const one = (before ?? after)!;
+      const changed = mainChangedAt(run.path, one.at);
+      if (changed === null) return notPushed(`main's own diff unreadable for ${run.path}`);
+      if (changed) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)} (its only context line is main's edit — position unprovable)`); continue; }
+      variants = [before ? [before, ...own] : [...own, after!]];
+    } else variants = [own]; // no context at all (a new file or a whole-file run): the run itself is the position
+    // every line sits at the same text under the same enclosing chain · a merged line serves one PR line only · backtracking with a
+    // failure memo (O(lines × (gap+1)) — a long run of `}` never blows up the train) · the context anchors may be shared
+    // the first line of the sequence is searched only near where its head line lands in the merged file (r1fd #46943)
+    // ONE matcher for the merged search and the duplicate counts at head / in main (r1gd #46943: the counts allow the same gap)
+    // `inMerged` adds the merged-only rules (the enclosing chain · a merged line serves one PR line) · `max` placements with distinct starts
+    const placeSeq = (lines: readonly string[], seq: ReadonlyArray<{ text: string; at: number }>, win: [number, number], max: 1 | 2, inMerged: boolean, ignoreTaken = false): number[][] => {
+      const anchorAt = (si: number) => (seq[0] === before && si === 0) || (seq[seq.length - 1] === after && si === seq.length - 1);
+      const fits = (si: number, k: number) => k < lines.length && lines[k] === seq[si]!.text
+        && (!inMerged || ((anchorAt(si) || ignoreTaken || !taken.has(k)) && chainAt('merged', run.path, lines, k) === chainAt('head', run.path, f.head, seq[si]!.at)));
+      const failed = new Set<number>();
+      const keyOf = (si: number, k: number) => si * (lines.length + 1) + k;
+      const span = (si: number, prev: number): [number, number] => {
+        if (si === 0) return [Math.max(0, win[0]), Math.min(lines.length - 1, win[1])];
+        // a context anchor touches the run (only blank lines between) — only main lines INSIDE the PR's run may sit between (#40165)
+        const touch = anchorAt(si) || anchorAt(si - 1);
+        let nb = prev + 1; while (touch && nb < lines.length && lines[nb]!.trim() === '') nb++;
+        return [prev + 1, Math.min(lines.length - 1, touch ? nb : prev + 1 + OWN_RUN_GAP)];
+      };
+      // explicit stack (a 20 000-line new file never overflows the call stack) · a failed (si,k) is never tried again
+      const pos: number[] = [];
+      let si = 0; let k = span(0, -1)[0];
+      // r1fd #46943: past the first placement the search goes on for another one with another start (max 2 = is it ambiguous?)
+      const placed: number[][] = [];
+      for (;;) {
+        if (si === seq.length) {
+          placed.push(pos.slice());
+          if (placed.length >= max) break;
+          si = 0; k = pos[0]! + 1; pos.length = 0; continue;
+        }
+        const [, to] = span(si, si ? pos[si - 1]! : -1);
+        let hit = -1;
+        for (; k <= to; k++) if (!failed.has(keyOf(si, k)) && fits(si, k)) { hit = k; break; }
+        if (hit >= 0) { pos[si] = hit; si++; if (si < seq.length) k = span(si, hit)[0]; continue; }
+        if (si === 0) break;
+        si--; const back = pos[si]!; failed.add(keyOf(si, back)); pos.length = si; k = back + 1;
+      }
+      return placed.map((p) => p.filter((_, si) => !anchorAt(si)));
+    };
+    const whole = (lines: readonly string[]): [number, number] => [0, lines.length - 1];
+    let at: number[] | null = null; let ambiguous = false;
+    for (const v of variants) {
+      const win = mergedWindow(run.path, v[0]!.at);
+      if (!win) return notPushed(`main's own diff unreadable for ${run.path}`);
+      // r1fd/r1id #46943 (SMART-MERGE-ANCHOR-POSITION): a sequence held by context lines (one side or both) proves its position only
+      // when nothing else can produce it — the same «context + PR lines» twice at head, or at all in main's file (main's copy would
+      // stand in for a dropped PR line) → ambiguous · a run with no context (a new file) has no main copy to read
+      if (v.length > own.length) {
+        const m = readMain(run.path);
+        if (!m) return notPushed(`${run.path} unreadable on main`);
+        if (placeSeq(f.head, v, whole(f.head), 2, false).length > 1 || placeSeq(m, v, whole(m), 1, false).length > 0) { ambiguous = true; break; }
+      }
+      // Count across the entire merged file, not just the positional window: a distant duplicate is still ambiguous.
+      if (v.length > own.length && placeSeq(f.merged, v, whole(f.merged), 2, true, true).length > 1) { ambiguous = true; break; }
+      const got = placeSeq(f.merged, v, win, 1, true);
+      at ??= got[0] ?? null;
+    }
+    if (ambiguous) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)} (the same lines with their context appear more than once — position unprovable)`); continue; }
+    if (!at) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)}`); continue; }
+    for (const k of at) taken.add(k);
+    used.set(run.path, taken);
+  }
+  if (!lost.length) return null;
+  return notPushed(`the resolution drops, rewrites or moves ${lost.length} run(s) of lines the PR adds — e.g. ${lost.slice(0, 3).map((l) => JSON.stringify(l)).join(' · ')}`);
+}
 
 /** LLM step bounds (policy.yaml llm_cap): hunks over these go straight to the card — the LLM never sees them. */
 export interface LlmCap { maxHunkLines: number; maxFiles: number; maxHunks: number }
@@ -276,6 +493,11 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
     if (!g.ok) return { result: 'guard', method, card: g.card ?? 'revert guard refused' };
     const done = { result: method === 'rebuild' ? 'rebuilt' as const : 'merged' as const, newHead, method, ...(parents.length ? { parents } : {}), resolved };
     if (o.push === false) return { ...done, pushed: false };
+    // SMART-MERGE-LLM-NO-PUSH-ON-OWN-CHANGE: an LLM-resolved merge is pushed only when it keeps the PR-own change.
+    if (resolved.some((r) => r.rule === 'llm')) {
+      const moved = llmOwnChangeMoved(repo, main, head, newHead);
+      if (moved) return { result: 'conflict', method, card: moved, remaining: [], ownChangeMoved: true };
+    }
     if (o.stillOpen && !o.stillOpen()) return { result: 'closed', why: `PR #${o.pr} closed during the smart-merge — nothing pushed` };
     const ls = repo(['ls-remote', 'origin', `refs/heads/${o.branch}`]);
     const now = ls.stdout.trim().split(/\s+/)[0]?.toLowerCase() ?? '';

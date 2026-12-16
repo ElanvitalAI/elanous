@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-DESKTOP-FEED-ROW": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-DESKTOP-FEED-ROW",
+      "reason": "Windows onboarding directs users to the install guide for test or stale feeds and only offers downloads from a current feed."
+    }
+  }
+}

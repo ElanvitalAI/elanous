@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-SAME-HEAD-FULL-NO-LOWER": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Real persistence and land admission preserve the strictest same-head verdict."
+    }
+  }
+}

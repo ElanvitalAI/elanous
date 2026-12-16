@@ -5,7 +5,8 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+// Bun ships a YAML parser; avoid requiring an installed dependency for ledger checks.
+const parseYaml = (text: string): unknown => Bun.YAML.parse(text);
 
 export type WebSiteHosting = 'vercel' | 'cloudflare-pages';
 export type WebSiteStatus = 'active' | 'retired';
@@ -171,4 +172,22 @@ export function checkRetiredWebTarget(
     return normalized === retiredNorm || normalized.startsWith(`${retiredNorm}/`);
   });
   return match ? { retired: true, entry: match } : { retired: false };
+}
+
+/** Compare independently discovered public deployment domains against the ledger.
+ * Unknown public deployments are warnings, not permission to deploy them.
+ * Failure to read or validate the ledger is deliberately propagated to the caller.
+ */
+export function lintPublicDeployments(repoRoot: string, observedDomains: readonly string[]): string[] {
+  const ledger = loadWebSitesLedger(repoRoot);
+  const raw = parseYaml(readFileSync(join(repoRoot, WEB_SITES_LEDGER_REL_PATH), 'utf8')) as {
+    externalInventory?: { domain?: string }[];
+  };
+  const known = new Set([
+    ...ledger.sites.map(site => site.domain),
+    ...(raw.externalInventory ?? []).map(site => site.domain?.toLowerCase()),
+    ...ledger.retiredPaths.map(path => path.target.toLowerCase()),
+  ]);
+  return observedDomains.filter(domain => !known.has(domain.trim().toLowerCase()))
+    .map(domain => `unregistered public deployment: ${domain}`);
 }

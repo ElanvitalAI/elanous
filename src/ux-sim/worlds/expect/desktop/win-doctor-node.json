@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-NODE-NATIVE",
+      "reason": "Windows native doctor --onboarding shows the Node.js row (en/ko, source), --fix installs policy Active LTS into LOCALAPPDATA after SHASUMS256 verification with deduped User PATH + WM_SETTINGCHANGE (no admin/WSL), re-run is idempotent, checksum/download failures install nothing and keep fixable, wrong archive versions fail verification, and older system/nvm-windows Node is preserved alongside managed Node while supported versions require no changes. Missing HKCU Path is created as ExpandString. Machine Node 20 stays first in a fresh shell while managed Codex MCP servers inherit the Elanous child PATH unless they declare a PATH, which receives managed Node first. User MCP bytes survive repair and undo, zero managed servers is valid, healthy system Node keeps priority, broken managed Node stays fixable, and staging passes the cross-volume rename guard."
+    }
+  }
+}

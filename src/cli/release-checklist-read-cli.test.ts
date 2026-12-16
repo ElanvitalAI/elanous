@@ -732,11 +732,25 @@ test('evidence run dispatch of a package test: the test host receipt names the s
   expect(mismatch.appended).toEqual([]);
 });
 
-test('evidence run refuses a command mixing the root and a package — nothing executed, logged or written', () => {
+test('CHECKLIST-PROOF-AMEND: a command spanning the root and a package runs once per package and passes only when every part exits 0', () => {
   const cell = { ...pwaCell, title: `- 완료 경계 증거 명령: bun test src/els/herdr-import.test.ts ${pwaCellTest}` };
+  const cwds: string[] = [];
   const fake = evidenceRunFake({ status: SUCCESS_RC, cell });
-  expect(() => runChecklistEvidence('0.3.31', cell.id, { ...fake.deps, cwd: pkgRepo })).toThrow('서로 다른 패키지');
-  expect([fake.executed, fake.logged, fake.appended]).toEqual([[], [], []]);
+  const deps: ChecklistEvidenceRunDeps = { ...fake.deps, cwd: pkgRepo, execute: (argv, cwd) => { fake.executed.push(argv); cwds.push(cwd); return { status: SUCCESS_RC }; } };
+  const result = runChecklistEvidence('0.3.31', cell.id, deps);
+  expect(fake.executed).toEqual([['bun', 'test', './src/els/herdr-import.test.ts'], ['bun', 'test', './src/app/intake/page.test.tsx']]);
+  expect(cwds).toEqual([pkgRepo, join(pkgRepo, 'apps/pwa')]);
+  expect(result.rc).toBe(SUCCESS_RC);
+  expect(result.parts).toEqual([{ rc: 0 }, { cwd: 'apps/pwa', rc: 0 }]);
+  expect(fake.appended).toHaveLength(1);
+  // one part failing fails the run and writes no evidence line, and the other part still ran
+  const failing = evidenceRunFake({ status: SUCCESS_RC, cell });
+  const failDeps: ChecklistEvidenceRunDeps = { ...failing.deps, cwd: pkgRepo, execute: (argv, cwd) => { failing.executed.push(argv); return { status: cwd === pkgRepo ? 1 : SUCCESS_RC }; } };
+  const failed = runChecklistEvidence('0.3.31', cell.id, failDeps);
+  expect(failed.rc).toBe(1);
+  expect(failed.parts).toEqual([{ rc: 1 }, { cwd: 'apps/pwa', rc: 0 }]);
+  expect(failing.appended).toEqual([]);
+  expect(failing.executed).toHaveLength(2);
 });
 
 test('nexusRegisteredHost trusts only hosts in the nexus host ledger (aliases included) and nobody when the ledger is unreadable', () => {

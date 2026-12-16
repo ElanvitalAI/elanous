@@ -23,6 +23,7 @@ import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTar
 import { registerSimSuggestCommand } from './sim-suggest-cli.js';
 import { registerSimBusReplayCommands } from './sim-bus-replay-cli.js';
 import { isSimKitRunTarget, registerSimKitCommands, runSimKitCli, type SimKitRunCliOptions } from './simkit-cli.js';
+import { lintSimPackOwners } from '../ux-sim/sim-world/pack-loader.js';
 import { SIM_WORLD_PACK_ROOT, isReservedSimWorldId, runSimWorlds, simWorldReplayOptions } from '../ux-sim/sim-world/kernel.js';
 import { lintSimWorldDirectory, lintSimWorldYaml, runDeclarativeUserWorld } from '../ux-sim/sim-world/world-yaml-schema.js';
 import { prepareSimWorldApproval } from '../ux-sim/sim-world/expect-approve.js';
@@ -643,8 +644,9 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         const result = isDir
           ? lintSimWorldDirectory(path)
           : lintSimWorldYaml(readFileSync(path, 'utf8'), target ?? path);
-        console.log(JSON.stringify(result));
-        if (!result.ok) process.exitCode = 1;
+        const duplicates = isDir && result.ok ? lintSimPackOwners(path) : [];
+        console.log(JSON.stringify(duplicates.length ? { ...result, ok: false, duplicates } : result));
+        if (!result.ok || duplicates.length) process.exitCode = 1;
       } catch (error) {
         console.error(`sim world lint: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 2;

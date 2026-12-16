@@ -1,5 +1,6 @@
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { readFileSync, statSync, watch, watchFile, unwatchFile } from 'node:fs';
+import { customerNameRefusal } from '../../kit/receipt/customer-name.js';
 import { indexPregateReceiptDirs, readPregateReceipt } from '../../kit/receipt/index.js';
 import { fileQueueStore, isP0Line, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
 import type { RoundTriage } from '../../kit/review-loop/inter-round.js';
@@ -21,7 +22,7 @@ export type GreenCarries = (pr: number, receiptHead: string, head: string, recor
 /** `reviewFail` = REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the land admission's review FAIL on this head (its why names the open must and
  *  the review that raised it) — the intake never queues it; a new head (or a CROWN/OP waiver) is judged again. */
 export type GreenPr = { head: string; state: string; draft: boolean; roundCap: boolean; roundVerdict?: RoundTriage | null; held?: string | null; reviewFail?: string | null };
-type Skip = 'draft' | 'held' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap' | 'stale-evicted' | 'dropped' | 'review-fail' | 'stale-overwrite' | 'stale-overwrite-unmeasured';
+type Skip = 'customer-name' | 'draft' | 'held' | 'landed' | 'stale-head' | 'round-cap' | 'in-queue' | 'repeat-cap' | 'stale-evicted' | 'dropped' | 'review-fail' | 'stale-overwrite' | 'stale-overwrite-unmeasured';
 /** `reserved` = an admission whose intent is in the ledger but whose commit is not (yet): its repeat is already counted. */
 type History = { departed?: number; departedHead?: string; admitted?: number; repeats?: number; card?: boolean; cardPending?: boolean; cardAttempt?: number;
   reserved?: { receipt: string; head: string; at: number; repeats: number; prior: number };
@@ -385,6 +386,11 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
             why = 'stale-head';
             identity = measured.live ?? { same: false, unmeasured: true, reason: 'Current PR unavailable' };
           }
+        }
+        // A title can change after the scan. Check the target head under the queue lock, including carried GREENs.
+        if (why === 'admit' && customerNameRefusal(join(dirname(d.dir), 'PREGATE-RED'), r.pr, pr.head)) {
+          why = 'customer-name';
+          heldReceipts.add(r.receipt);
         }
         if (why === 'admit' && d.reviewFailNow) {
           // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (#46773 r2 TOCTOU): the review FAIL is read again under the queue lock, right before

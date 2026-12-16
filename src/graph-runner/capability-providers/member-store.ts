@@ -1,6 +1,7 @@
+import { syncParentDirectory } from '../../platform/durable-dir.js';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { withPrivateFileLock } from '../../nexus/api/private-file-lock.js';
 import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
@@ -89,10 +90,6 @@ function readJournal(path: string): JournalRow[] {
       return { collection: row.collection, key: row.key, value };
     });
   } finally { closeSync(fd); }
-}
-function syncParentDirectory(path: string): void {
-  const directoryFd = openSync(dirname(path), constants.O_RDONLY);
-  try { fsyncSync(directoryFd); } finally { closeSync(directoryFd); }
 }
 function appendJournal(path: string, row: JournalRow, syncParent: (path: string) => void): void {
   const bytes = Buffer.from(`${JSON.stringify(row)}\n`, 'utf8');

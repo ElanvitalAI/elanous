@@ -1,5 +1,5 @@
 // REVIEW-NATIVE-ACP-CHANNELS — the shared rules (read-only · subscription-only) and the channel order policy.
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertNativeReviewSubscription, isReadOnlyReviewTool, NATIVE_REVIEW_PROVIDER } from './review-channel.js';
@@ -7,6 +7,10 @@ import { isReadOnlyReviewTool as acpRule } from './acp-reviewer.js';
 import { loadReviewMixPolicy, parseReviewMixPolicy, reviewChannels, type ReviewMixPolicy } from '../kit/review-mix/index.js';
 import { llmPackView } from '../kit/resource-facts/llm-pack.js';
 import { grokSubscriptionOnlyRefusal } from '../grok/credential.js';
+import { pinFixedReviewColumn } from '../kit/review-mix/fixed-column.fixture.js';
+// REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
+const restoreFixedReviewColumn = pinFixedReviewColumn();
+afterAll(restoreFixedReviewColumn);
 
 describe('read-only: one rule for both channels', () => {
   test('the ACP approver uses the same function the native channel is documented against', () => {

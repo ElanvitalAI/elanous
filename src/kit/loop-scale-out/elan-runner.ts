@@ -20,6 +20,7 @@
 //   lease expired) aborts the Elan (stop) and the executor requeues.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { customerNameRefusal } from '../receipt/customer-name.js';
 import type { CapsuleDoorInvocation, CapsuleDoorOutcome, CapsuleDoorRunner, CapsuleDoorRunnerContext } from './capsule-executor.js';
 import type { LeasedCapsule } from './index.js';
 
@@ -71,11 +72,16 @@ export function capsuleElanGoal(lease: LeasedCapsule, inv: CapsuleDoorInvocation
 /** Pure-ish: a pregate receipt dir for this PR@head written since `sinceMs` — GREEN = ok · RED = a red verdict (a real result). */
 export function pregateEvidence(dirs: { readonly green: string; readonly red: string }, pr: number, head: string, sinceMs: number): CapsuleDoorOutcome | null {
   const prefix = `${pr}-${head12(head)}-`;
+  const refusal = customerNameRefusal(dirs.red, pr, head);
+  if (refusal) return refusal.at < sinceMs ? null : {
+    ok: false, exitCode: 1, summary: `pregate RED customer-name ${refusal.dir}`, receiptPath: refusal.dir,
+    verdict: 'red', reason: 'pregate-red', outcomeClass: 'judged',
+  };
   const newest = (dir: string): string | null => {
     if (!existsSync(dir)) return null;
     let best: { p: string; m: number } | null = null;
     for (const n of readdirSync(dir)) {
-      if (!n.startsWith(prefix)) continue;
+      if (!n.startsWith(prefix) || n.startsWith(prefix + 'customer-name.')) continue;
       const p = join(dir, n); let m = 0; try { m = statSync(p).mtimeMs; } catch { continue; }
       if (m >= sinceMs && (!best || m > best.m)) best = { p, m };
     }

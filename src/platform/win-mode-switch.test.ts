@@ -1,0 +1,219 @@
+import { runUpgrade, wslFixturePath } from '../ux-sim/sim-world/desktop/win-wsl-upgrade-path.js';
+import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { adoptSeat, readSeats, seatsFile } from '../kit/compute-grant/client.js';
+import { readUserConfig, writeUserConfig } from '../nexus/config/user-config.js';
+import { createFileBackend, readSecretsFileRaw } from '../nexus/config/secrets/file-backend.js';
+import { ProjectStore } from '../project/project-store.js';
+import { existsSync, readdirSync, readFileSync, utimesSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, win32 } from 'node:path';
+import { simWorldScenarios } from '../ux-sim/sim-world/desktop/win-wsl-keep-native-ready.js';
+import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
+import { expect, test } from 'bun:test';
+import { Command } from 'commander';
+import { registerDoctorCommand } from '../cli/doctor-cli.js';
+import { windowsModeRequest } from '../cli/doctor-onboarding.js';
+import { parseSetupAction } from '../../apps/desktop/src/first-run-setup.js';
+
+test('doctor registers --native and distinguishes a WSL switch from an onboarding probe', () => {
+  const program = new Command();
+  registerDoctorCommand(program);
+  const flags = program.commands.find(cmd => cmd.name() === 'doctor')?.options.map(o => o.long);
+  expect(flags).toContain('--native');
+  expect(flags).toContain('--continue-native');
+  expect(flags).toContain('--wsl');
+  expect(windowsModeRequest({ wsl: true })).toBe('wsl');
+  expect(windowsModeRequest({ wsl: true, onboarding: true })).toBeUndefined();
+  expect(windowsModeRequest({ wsl: true, native: true })).toBe('invalid');
+});
+
+test('Settings accepts the return action', () => {
+  expect(parseSetupAction('elanous-setup://wsl?op=native')).toEqual({ action: 'wsl', op: 'native' });
+});
+
+for (const flag of ['--native', '--wsl']) {
+  test(`doctor ${flag} previews before confirmation and stops on refusal`, async () => {
+    const events: string[] = [];
+    const program = new Command();
+    registerDoctorCommand(program, {
+      platform: 'win32', env: { ...process.env, ELANOUS_LANG: 'en' },
+      out: { log: (line: string) => { events.push(line); } },
+      confirmWindowsMode: async question => { events.push(question); return false; },
+      setExitCode: code => { events.push(String(code)); },
+    });
+    await program.parseAsync(['doctor', flag], { from: 'user' });
+    expect(events[0]).toMatch(flag === '--wsl' ? /settings, seats, vault and projects/ : /Windows originals/);
+    if (flag === '--wsl') expect(events[0]).toContain('WSL values will be updated to match Windows.');
+    expect(events.slice(1)).toEqual(['Continue? [y/N] ', 'Switch cancelled. Use --yes to confirm non-interactively.', '1']);
+  });
+}
+
+test('WSL keeps four native tools, PATH, configuration and Codex bytes and returns without install or elevation', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'keep-native-'));
+  const receipts: unknown[] = [];
+  try {
+    const recorder = { event(_name: string, data: unknown) { receipts.push(data); } } as unknown as SimWorldScenarioContext['recorder'];
+    const scene = simWorldScenarios[0]!;
+    expect(await scene.run({ world: 'desktop', scenarioId: scene.id, engine: 'legacy', seed: 1, universeRoot,
+      random: () => 0, device: () => { throw new Error('unexpected device'); }, recorder })).toEqual({ ok: true });
+    expect(receipts).toEqual([{ status: 'ok', mode: 'native', launches: 0 }]);
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});
+
+for (const conflict of [true, false]) {
+  test(conflict ? 're-upgrade refreshes matching WSL records and archives a changed secret'
+    : 're-upgrade preserves WSL-only records', async () => {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'wsl-repeat-'));
+    try {
+      await runUpgrade({ universeRoot } as SimWorldScenarioContext, undefined, async ({ execute, selectSide, lines }) => {
+        const other = crypto.randomUUID();
+        if (conflict) {
+          // Without a saved marker the same collision must still block the first transfer.
+          selectSide('wsl');
+          await createFileBackend().set('EXA_API_KEY', other);
+          selectSide('windows');
+          expect(await execute('--wsl')).toBe(1);
+          selectSide('wsl');
+          expect(readSecretsFileRaw().secrets.EXA_API_KEY === other).toBe(true);
+          await createFileBackend().delete('EXA_API_KEY');
+          selectSide('windows');
+        }
+        expect(await execute('--wsl')).toBe(0);
+        expect(await execute('--native')).toBe(0);
+        selectSide('wsl');
+        const path = seatsFile(getElanousConfigDir());
+        const seat = readSeats(path)[0]!;
+        const store = new ProjectStore();
+        const project = store.list()[0]!;
+        const original = readSecretsFileRaw().secrets.EXA_API_KEY;
+        if (conflict) {
+          writeUserConfig({ version: 1, global: { tools: 'none' }, tabs: {} });
+          await adoptSeat({ ...seat, seat: 'old' }, path);
+          writeFileSync(join(store.dir, project.id + '.yaml'), JSON.stringify({ ...project, name: 'old' }));
+          await createFileBackend().set('EXA_API_KEY', other);
+        } else {
+          writeUserConfig({ version: 1, global: {}, tabs: { local: {} } });
+          await adoptSeat({ ...seat, grant: 'local', seat: 'local' }, path);
+          store.create({ name: 'local' });
+          await createFileBackend().set('LOCAL_ONLY', other);
+        }
+        selectSide('windows');
+        expect(await execute('--wsl')).toBe(0);
+        selectSide('wsl');
+        const vault = readSecretsFileRaw().secrets;
+        expect(vault.EXA_API_KEY === original).toBe(true);
+        expect(readUserConfig().global.tools).toBe('readonly');
+        expect(readSeats(path).find(s => s.grant === 'grant_lab')?.seat).toBe('seat-A');
+        expect(store.get(project.id)?.name).toBe('연습');
+        if (conflict) {
+          const backup = Object.keys(vault).find(id => /^EXA_API_KEY\.wsl-prev-\d{8}T\d{6}Z$/.test(id));
+          expect(!!backup && vault[backup] === other).toBe(true);
+        } else {
+          expect(readUserConfig().tabs.local).toEqual({});
+          expect(readSeats(path).some(s => s.grant === 'local')).toBe(true);
+          expect(store.list().some(p => p.name === 'local')).toBe(true);
+          expect(vault.LOCAL_ONLY === other).toBe(true);
+        }
+        expect(lines.every(line => !line.includes(other))).toBe(true);
+        selectSide('windows');
+        expect(await execute('--native')).toBe(0);
+      });
+    } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+  });
+}
+
+for (const scenario of ['decline', 'yes', 'windows', 'equal', 'generation', 'generation-decline', 'accept', 'backup-failure'] as const) {
+  test(`repeat WSL upgrade protects newer state · ${scenario}`, async () => {
+    const generations = scenario.startsWith('generation');
+    const refuse = scenario === 'decline' || scenario === 'generation-decline';
+    const universeRoot = mkdtempSync(join(tmpdir(), 'wsl-generation-'));
+    try {
+      await runUpgrade({ universeRoot } as SimWorldScenarioContext, undefined, async ({ execute, selectSide, lines, events, mode }) => {
+        expect(await execute('--wsl')).toBe(0);
+        expect(await execute('--native')).toBe(0);
+        selectSide('wsl');
+        const root = getElanousConfigDir();
+        const store = new ProjectStore();
+        const project = store.list()[0]!;
+        const file = join(store.dir, project.id + '.yaml');
+        const seat = readSeats(seatsFile(root))[0]!;
+        await adoptSeat({ ...seat, seat: 'previous' }, seatsFile(root));
+        writeFileSync(file, JSON.stringify({ ...project, name: 'previous' }));
+        writeUserConfig({ ...(generations ? { stateGeneration: refuse ? 3 : 1 } : {}), version: 1, global: { tools: 'none' }, tabs: {} });
+        const future = new Date('2035-01-01T00:00:00Z');
+        utimesSync(file, future, future);
+        const backups = join(root, 'backups');
+        const snapshot = () => [file, seatsFile(root), join(root, 'config.json'), join(root, 'secrets.json')].map(f => readFileSync(f));
+        if (scenario === 'backup-failure') writeFileSync(backups, 'blocked');
+        const before = snapshot();
+        selectSide('windows');
+        if (scenario === 'windows' || scenario === 'equal' || scenario === 'generation-decline') {
+          const time = scenario === 'equal' ? future : new Date('2036-01-01T00:00:00Z');
+          utimesSync(join(getElanousConfigDir(), 'config.json'), time, time);
+        }
+        events.length = 0;
+        const questions: string[] = [];
+        const code = await execute('--wsl', scenario === 'yes' || scenario === 'backup-failure' ? true : q => { questions.push(q); return scenario === 'accept' || questions.length === 1; });
+        if (scenario === 'backup-failure') {
+          expect(code).toBe(1);
+          expect(mode()).toBe('native');
+          expect(snapshot().every((bytes, i) => bytes.equals(before[i]!))).toBe(true);
+          return;
+        }
+        if (refuse) {
+          expect(code).toBe(1);
+          expect(questions[1]).toMatch(/WSL.*newer.*y\/N/);
+          expect(lines.at(-1)).toContain('cancelled');
+          expect(events).toEqual([]);
+          expect(mode()).toBe('native');
+          expect(snapshot().every((bytes, i) => bytes.equals(before[i]!))).toBe(true);
+          expect(existsSync(backups)).toBe(false);
+          return;
+        }
+        expect(code).toBe(0);
+        expect(questions.length).toBe(scenario === 'yes' ? 0 : scenario === 'accept' ? 2 : 1);
+        const names = readdirSync(backups);
+        expect(names).toHaveLength(1);
+        expect(names[0]).toMatch(/^wsl-prev-\d{8}T\d{6}Z$/);
+        const saved = join(backups, names[0]!);
+        const windowsBackup = win32.join('C:\\fixture', 'backups', names[0]!);
+        expect(win32.basename(windowsBackup)).not.toMatch(/[<>:"/\\|?*]/);
+        expect(win32.basename(windowsBackup)).toBe(names[0]!);
+        expect(wslFixturePath(windowsBackup)).toBe('/mnt/c/fixture/backups/' + names[0]);
+        expect(lines.at(-1)).toContain(wslFixturePath(saved));
+        expect(readSeats(seatsFile(saved)).find(s => s.grant === 'grant_lab')?.seat).toBe('previous');
+        expect(JSON.parse(readFileSync(join(saved, 'config.json'), 'utf8')).global.tools).toBe('none');
+        expect(JSON.parse(readFileSync(join(saved, file.slice(root.length)), 'utf8')).name).toBe('previous');
+        selectSide('wsl');
+        expect(store.get(project.id)?.name).toBe('연습');
+        expect(readUserConfig().global.tools).toBe('readonly');
+        expect(readSeats(seatsFile(root)).find(s => s.grant === 'grant_lab')?.seat).toBe('seat-A');
+        selectSide('windows');
+        expect(await execute('--native')).toBe(0);
+      }, generations ? 2 : undefined);
+    } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+  });
+}
+
+for (const reason of ['state-read', 'presence-unknown', 'kit-failed:user', 'native-mismatch'] as const) {
+  test(`doctor --json reports only a fixed failure code · ${reason}`, async () => {
+    const output: string[] = [];
+    const program = new Command();
+    registerDoctorCommand(program, {
+      platform: 'win32', home: tmpdir(), env: { ELANOUS_LANG: 'en' },
+      queryWslService: async () => reason === 'presence-unknown' ? null : 0,
+      windowsHost: {
+        upgradePending() {
+          if (reason === 'state-read') throw new Error('private fixture');
+          return false;
+        },
+        mode: () => 'native',
+        runKit: async () => ({ ok: reason === 'native-mismatch', native: true, detail: 'private fixture' }),
+      } as unknown as import('../../apps/desktop/src/first-run-win-native.js').WindowsFallbackHost,
+      out: { log: (line: string) => { output.push(line); } }, setExitCode: () => {},
+    });
+    await program.parseAsync(['doctor', '--wsl', '--yes', '--json'], { from: 'user' });
+    expect(output).toHaveLength(1);
+    expect(JSON.parse(output[0]!)).toEqual({ ok: false, status: 'failed', reason });
+  });
+}

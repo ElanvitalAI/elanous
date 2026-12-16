@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEXUS-UPGRADE-AUTHORITY-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "NEXUS-UPGRADE-AUTHORITY-HANDOFF: a warming worker defers while the predecessor lives, then adopts its orphaned queued/running app jobs right after the predecessor is killed; exclusive-owner startup is unchanged."
+    }
+  }
+}

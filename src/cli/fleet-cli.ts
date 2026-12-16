@@ -219,13 +219,15 @@ export function registerFleetCommands(program: Command): void {
       const onHq = hqIdentity === 'hq';
       const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
         && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
-      const remoteRoom = measureRemote
-        ? (await import('../worker/fleet-batch-remote.js')).batchRemoteRoom(host.hostname, policy, { admit: identity.remote })
-        : undefined;
+      // REPAIR-PLACEMENT-NEEDS-PR-READ: a batch that repairs open PRs goes only to hosts that can read and push them
+      const remoteMod = await import('../worker/fleet-batch-remote.js');
+      const prAccess = remoteMod.batchNeedsPrAccess(goals);
+      const prefer = remoteMod.batchPreferHost(goals);
+      const remoteRoom = measureRemote ? remoteMod.batchRemoteRoom(host.hostname, policy, { admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}) }) : undefined;
       const byHost = remoteRoom || placedWorker ? {}
         : await batchCensus(identity, async () => (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost);
       const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
-        ? (await import('../kit/resource-facts/index.js')).hostsByTag('role:hand').filter(identity.remote)
+        ? ((hands) => (prAccess ? remoteMod.prAccessHosts(hands) : hands))((await import('../kit/resource-facts/index.js')).hostsByTag('role:hand').filter(identity.remote))
         : undefined;
       // FLEET-BATCH-POOL-GATE: an agy:* brain burns the fleet-pool payer «agy» — its gate (concurrency × live pace) caps the capsules
       const payer = goals.map((g) => batch.batchBrainPayer(g.brain ?? opts.brain)).find((p) => p !== null) ?? null;
@@ -399,14 +401,14 @@ export function registerFleetCommands(program: Command): void {
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; contract?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -421,6 +423,7 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
       return [{ goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
         ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}),
+        ...(typeof o.preferHost === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(o.preferHost) ? { preferHost: o.preferHost } : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
         ...(o.indivisible === true ? { indivisible: true } : {}),
         ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(brain ? { brain } : {}),

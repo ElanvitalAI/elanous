@@ -462,7 +462,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
       const alarms = detectAll([...rec.trace, ...trace], [], policy.detectors);
       const events = [...rec.events, ...alarms.map(a => ({ tick: a.t, kind: 'alarm' as const, alarm: a.alarm, detail: a.detail }))];
       const expect = scene.expect.map(e => matchExpect(e, events));
-      return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: { ok: lint.ok, errors: [] }, ticks: tickRows, expect, alarms, warnings }, [tmp]);
+      return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: { ok: lint.ok, errors: [] }, ticks: tickRows, expect, alarms, warnings }, [tmp], scene);
     }
     const config = behaviorConfig(join(cards, scene.agent));
     const behavior = config && lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent);

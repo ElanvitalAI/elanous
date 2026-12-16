@@ -24,7 +24,7 @@
 # ⛔ Never touches an instance without the owner=guardian-spot mark (ownership guard · cloud-vm.sh hosts are never here).
 # ⛔ No pkill. Secrets never printed, never in argv.
 set -u
-export PATH=$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin
+export PATH=${ELANOUS_CLOUD_CLI_DIR:+$ELANOUS_CLOUD_CLI_DIR:}$HOME/.bun/bin:$HOME/.local/bin:$HOME/.local/share/elanous/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/snap/bin
 step=${1:?step}; host=${2:?host}; offer=${3:-'{}'}
 OWNER=guardian-spot
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -38,6 +38,25 @@ JOIN_REGION=$(j .joinRegion); [[ -n $JOIN_REGION ]] || JOIN_REGION=$region
 # the one-time tailnet join key object(s) of a host (spot-join/<host>/) — deleted at join, on a failed launch and at terminate
 join_key_drop() { local b; b=$(j .joinBucket); [[ -n $b ]] || return 0; timeout 60 aws s3 rm "s3://$b/spot-join/$1/" --recursive --only-show-errors --region "$JOIN_REGION" >/dev/null 2>&1 || true; }
 die() { local rc=$1; shift; printf '%s\n' "$*" >&2; jq -nc --arg e "$*" '{error:$e}'; exit "$rc"; }
+# GCP-KEYLESS-AUTOMATION-AUTH: the actor SA by Workload Identity Federation (no human session · src/fleet/gcp-keyless-auth.ts) when this
+# host has the WIF config — the impersonation flag is then dropped (the config already IS the SA) · no config = the old path ·
+# configured but a credential missing = «측정 불가» (exit 1), never a quiet empty answer. ELANOUS_GCP_KEYLESS_ENV = a fake in sims.
+GCP_AUTH_MODE=; GCP_KEEP_ON_LABELS=
+keyless_helper() { if [[ -n ${ELANOUS_GCP_KEYLESS_ENV:-} ]]; then "$ELANOUS_GCP_KEYLESS_ENV" "$@"; else bun "$HERE/../lib/gcp-keyless-env.ts" "$@"; fi; }
+# fail closed: a helper that did not run (bun missing · crash) or printed no mode = refused, never the human session
+gcp_keyless_init() {
+  local out
+  out=$(keyless_helper --role actor 2>/dev/null) || die 1 "GCP 측정 불가 (keyless auth helper failed)"
+  eval "$out"
+  case ${GCP_AUTH_MODE:-} in
+    wif) gsa= ;;
+    legacy) ;;
+    unmeasurable) die 1 "GCP 측정 불가 (keyless auth): ${GCP_AUTH_REASON:-unknown}" ;;
+    *) die 1 "GCP 측정 불가 (keyless auth mode empty)" ;;
+  esac
+  [[ -n $GCP_KEEP_ON_LABELS ]] || die 1 "GCP keep-on label keys unknown"
+}
+[[ $prov == gcp && $step != price ]] && gcp_keyless_init
 gc() { gcloud "$@" --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet 2>&1; }
 # a JSON read: stderr (the impersonation WARNING) must not land in the answer jq parses
 gcj() { gcloud "$@" --project "$gproj" ${gsa:+--impersonate-service-account=$gsa} --quiet 2>/dev/null; }
@@ -354,6 +373,9 @@ EOS
            lab=$(tail -1 <<<"$lab")
            if (( grc == 0 )); then
              [[ $lab == "$OWNER"*"$host" ]] || die 3 "refused: elanous-$host labels «$lab» are not owner=$OWNER/$host"
+             # keep-on guard (GCP-KEYLESS-AUTOMATION-AUTH E3): the one guard (gcpStopGuard via the helper) · unreadable = refused
+             desc=$(gcj compute instances describe "elanous-$host" --zone "$zone" --format=json) || die 3 "refused: keep-on labels unreadable for elanous-$host"
+             why=$(keyless_helper --stop-guard <<<"$desc" 2>&1) || die 3 "refused: elanous-$host — ${why:-keep-on guard failed}"
              timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || true
              gc compute instances delete "elanous-$host" --zone "$zone" >/dev/null || die 1 "delete failed"
            fi ;;
@@ -375,7 +397,8 @@ EOS
       iid=$(timeout 60 aws ec2 describe-instances --region "$lc" --filters "Name=tag:Name,Values=$nm" Name=instance-state-name,Values=running --query 'Reservations[0].Instances[0].InstanceId' --output text 2>/dev/null) || die 1 "describe failed for $host"
       [[ $iid == i-* ]] && { timeout 30 aws ec2 delete-tags --region "$lc" --resources "$iid" --tags Key=elanous-keep-on >/dev/null 2>&1 || die 1 "keep-on tag removal failed"; }
     elif [[ $p == gcp ]]; then
-      timeout 60 gcloud compute instances remove-labels "$nm" --zone "$lc" --project "${gproj:-pearlplaygroud}" --labels=elanous-keep-on --quiet >/dev/null 2>&1 || die 1 "keep-on label removal failed"
+      [[ -n $GCP_AUTH_MODE ]] || gcp_keyless_init   # the offer may carry no .provider — the host table says gcp
+      timeout 60 gcloud compute instances remove-labels "$nm" --zone "$lc" --project "${gproj:-pearlplaygroud}" ${gsa:+--impersonate-service-account=$gsa} --labels="$GCP_KEEP_ON_LABELS" --quiet >/dev/null 2>&1 || die 1 "keep-on label removal failed"
     else die 2 "provider $p"; fi
     "$SSD/OP/tools/cloud-vm.sh" stop "$host" --apply --reason "$(j .reason)" --source guardian-spot-stepdown >&2 || die 1 "cloud-vm.sh stop $host failed"
     jq -nc --arg h "$host" '{stopped:$h}' ;;

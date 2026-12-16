@@ -29,6 +29,9 @@ const installer = resolve(import.meta.dir, 'install.sh');
 const packageJson = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string; bin: Record<string, string> };
 const fixtures: string[] = [];
 
+// INSTALL-YES-PYTHON-VENV: a real bootstrap in an isolated home may leave python-env (venv) for `doctor --fix --yes` — the installer then says «remain», never «completed».
+const SETUP_DONE_OR_REMAINING = /Setup: prerequisite repairs (completed\.|remain: [\w-]+(, [\w-]+)* — run: \S+ doctor --fix --yes)/;
+
 function packageFixture(destination: string, version = packageJson.version): string {
   return createPackageFixture(destination, version);
 }
@@ -280,13 +283,16 @@ function pack(destination: string): string {
 }
 
 function packReal(destination: string): string {
-  const packed = spawnSync('bun', ['pm', 'pack', '--destination', destination], { cwd: repoRoot, encoding: 'utf8' });
-  expect(packed.status).toBe(0);
+  // The full file list exceeds spawnSync's default buffer. Only the archive and diagnostics are needed.
+  const packed = spawnSync('bun', ['pm', 'pack', '--destination', destination], {
+    cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  expect(packed.status, packed.error?.message ?? packed.stderr).toBe(0);
   return join(destination, readdirSync(destination).find(file => file.endsWith('.tgz'))!);
 }
 
-function tarSync(args: string[]): ReturnType<typeof spawnSync> {
-  return spawnSync('tar', args, { encoding: 'utf8' });
+function tarSync(args: string[], stdout: 'pipe' | 'ignore' = 'pipe'): ReturnType<typeof spawnSync> {
+  return spawnSync('tar', args, { encoding: 'utf8', stdio: ['ignore', stdout, 'pipe'] });
 }
 
 function serveFile(file: string): { port: Promise<string>; stop: () => void } {
@@ -414,13 +420,16 @@ exec /bin/bash "$@"
 
   test('release installer uses the first-run bootstrap command', () => {
     const packed = packReal(fixture());
-    const listing = tarSync(['-tzf', packed]);
+    const listing = tarSync(['-tzf', packed], 'ignore');
     expect(listing.status, `tar list: ${listing.stderr}`).toBe(0);
     expect(readFileSync(installer, 'utf8')).toContain('"$PREFIX/bin/elanous" bootstrap');
   }, 120_000);
 
   test('package bin exposes elanous, eln and els through the same entrypoint, without mda', () => {
-    expect(packageJson.bin).toEqual({ elanous: './bin/elanous.cjs', eln: './bin/elanous.cjs', els: './bin/elanous.cjs' });
+    expect(packageJson.bin).toEqual({
+      elanous: './bin/elanous.cjs', eln: './bin/elanous.cjs', els: './bin/elanous.cjs',
+      'hq-fence': './bin/hq-fence',
+    });
   });
 
   test('--help names every supported argument', () => {
@@ -443,7 +452,7 @@ exec /bin/bash "$@"
     const shortVersion = spawnSync(eln, ['--version'], { encoding: 'utf8', env: { ...process.env, HOME: env.home, XDG_CONFIG_HOME: join(env.home, '.config'), XDG_CACHE_HOME: join(env.home, '.cache') } });
     expect(shortVersion.status, shortVersion.stderr).toBe(0);
     expect(shortVersion.stdout).toBe(version.stdout);
-    expect(result.stdout).toContain('Setup: prerequisite repairs completed.');
+    expect(result.stdout).toMatch(SETUP_DONE_OR_REMAINING);
     expect(result.stdout).toContain('Next:');
     expect(result.stdout).toContain('Run in a terminal:');
     expect(result.stdout).not.toContain('Starting first-time setup');
@@ -463,7 +472,7 @@ exec /bin/bash "$@"
     const installed = run(['--no-modify-path'], env);
     expect(installed.result.status, installed.result.stderr).toBe(0);
     expect(installed.result.stdout.match(/⚠ eln:/g)).toHaveLength(1);
-    expect(installed.result.stdout).toContain('Setup: prerequisite repairs completed.');
+    expect(installed.result.stdout).toMatch(SETUP_DONE_OR_REMAINING);
     expect(installed.result.stdout).toContain('Next:');
     expect(readFileSync(eln, 'utf8')).toBe('#!/bin/sh\necho other\n');
     expect(spawnSync(eln, [], { encoding: 'utf8' }).stdout).toBe('other\n');
@@ -479,7 +488,7 @@ exec /bin/bash "$@"
     const installed = run(['--no-modify-path'], env, `${pathDir}:${process.env.PATH ?? ''}`, repoRoot, { ELANOUS_INSTALL_TEST_REAL: '1' });
     expect(installed.result.status, installed.result.stderr).toBe(0);
     expect(installed.result.stdout.match(/⚠ eln:/g)).toHaveLength(1);
-    expect(installed.result.stdout).toContain('Setup: prerequisite repairs completed.');
+    expect(installed.result.stdout).toMatch(SETUP_DONE_OR_REMAINING);
     expect(installed.result.stdout).toContain('Next:');
     expect(existsSync(join(env.prefix, 'bin', 'eln'))).toBe(false);
     expect(spawnSync(foreign, [], { encoding: 'utf8' }).stdout).toBe('other\n');
@@ -506,7 +515,7 @@ exec /bin/bash "$@"
       env: { HOME: env.home, COLUMNS: '80', XDG_CONFIG_HOME: join(env.home, '.config'), XDG_CACHE_HOME: join(env.home, '.cache') },
     });
     expect(viaSide.exitCode, viaSide.stderr).toBe(0);
-    expect(viaSide.stdout).toContain('Usage: elanous side');
+    expect(viaSide.stdout).toStartWith('Usage: els [options] [command]');
     expect(viaSide.stdout).toMatch(/\n {2}workspace\|ws +Workspaces: list/);
     expect(viaSide.stdout).toContain('Agents: run `els --skill`');
   }, 180_000);
@@ -1174,6 +1183,36 @@ exec /usr/bin/stat "$@"
     expect(fresh.result.stdout).not.toContain('harness command missing');
   }, 180_000);
 
+  test('unattended install repairs a fixable python environment before confirming completion', () => {
+    const env = setup();
+    const { result } = run(['--yes', '--no-modify-path', '--no-setup'], env, undefined, undefined, { ELANOUS_INSTALL_TEST_PYTHON_REPAIR: '1' });
+    expect(result.status).toBe(0);
+    expect(readFileSync(join(env.home, 'python-repaired'), 'utf8')).toBe('yes');
+    expect(result.stdout).toContain('Setup: prerequisite repairs completed.');
+    expect(result.stdout).not.toContain('Setup: prerequisite repairs remain:');
+  });
+
+  test('says which prerequisite repairs remain instead of «completed» when bootstrap leaves fixable rows', () => {
+    const env = setup();
+    const { result } = run(['--no-modify-path', '--no-setup'], env, undefined, undefined, { ELANOUS_INSTALL_TEST_BOOTSTRAP_PENDING: 'python-env' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain('Setup: prerequisite repairs completed.');
+    expect(result.stdout).toMatch(/Setup: prerequisite repairs remain: python-env — run: \S+\/bin\/elanous doctor --fix --yes/);
+    expect(result.stdout).toContain('Next:');
+  }, 180_000);
+
+  test('the «remain» repair command is shell-quoted when the prefix has a space', () => {
+    const env = setup();
+    const spaced = join(env.dir, 'my install');
+    const { result } = run(['--no-modify-path', '--no-setup', '--prefix', spaced], env, undefined, undefined, { ELANOUS_INSTALL_TEST_BOOTSTRAP_PENDING: 'python-env' });
+    expect(result.status, result.stderr).toBe(0);
+    const command = result.stdout.match(/Setup: prerequisite repairs remain: python-env — run: (.+)$/m)?.[1];
+    expect(command).toBeDefined();
+    // bash printf %q form: the space is escaped, so the line is one command word when pasted.
+    expect(command).toEndWith('/my\\ install/bin/elanous doctor --fix --yes');
+    expect(command).not.toContain('/my install/');
+  }, 180_000);
+
   test('automatic setup output preserves the remaining next-step guidance', () => {
     const env = setup();
     const result = run(['--no-modify-path', '--no-setup'], env).result;
@@ -1796,7 +1835,7 @@ esac
 
   test('default prefix is the XDG data dir, not the ~/.elanous state dir', () => {
     const source = readFileSync(installer, 'utf8');
-    expect(source).toContain('PREFIX="${ELANOUS_INSTALL_PREFIX:-${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/elanous}"');
+    expect(source).toContain('PREFIX="${ELANOUS_INSTALL_PREFIX:-${ELANOUS_HOME:-${XDG_DATA_HOME:-${HOME:?HOME is required}/.local/share}/elanous}}"');
     expect(source).not.toMatch(/PREFIX="\$\{ELANOUS_INSTALL_PREFIX:-\$\{HOME[^}]*\}\/\.elanous\}"/);
   });
 });
@@ -1887,7 +1926,7 @@ describe('INST2 — finish in the same window', () => {
     const { prefix, result } = run(['--no-modify-path'], env, process.env.PATH ?? '', repoRoot, { ELANOUS_INSTALL_INTERACTIVE: '0', ELANOUS_INSTALL_SETUP_EXEC: exec, ELANOUS_INSTALL_TEST_REAL: '1', CI: '' });
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(record, 'utf8').trim()).toBe(join(realpathSync(prefix), 'bin', 'elanous'));
-    expect(result.stdout).toContain('Setup: prerequisite repairs completed.');
+    expect(result.stdout).toMatch(SETUP_DONE_OR_REMAINING);
     expect(result.stdout).toContain('Next:');
     expect(result.stdout).toContain('Starting first-time setup');
   }, 180_000);

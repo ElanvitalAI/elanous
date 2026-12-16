@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SMART-MERGE-ANCHOR-POSITION": {
+      "expect": "green",
+      "reason": "The real LLM merge refuses distant or ambiguous anchor combinations without pushing and pushes a unique nearby combination.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

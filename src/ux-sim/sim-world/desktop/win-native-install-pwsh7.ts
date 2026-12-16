@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { firstRunPolicy } from '../../../../apps/desktop/src/first-run-setup.js';
-import { createNativeHost, type Spawn } from '../../../../apps/desktop/src/first-run-win-native.js';
+import { createNativeHost, nativeFallbackPolicy, type Spawn } from '../../../../apps/desktop/src/first-run-win-native.js';
 import type { SimWorldScenario } from '../types.js';
+import { DEFAULT_NEXUS_HTTP_PORT } from '../../../nexus/default-port.js';
 
 const installerLines = [
   'Installed elanous 0.4.16 at C:\\테스트\\bin\\elanous.cmd',
@@ -33,31 +34,37 @@ async function install(mode: 'present' | 'missing' | 'blocked', lines = installe
       assert.deepEqual(args.slice(1), ['nexus', 'run']);
       const runtimeDir = join(home, '.elanous', 'nexus');
       mkdirSync(runtimeDir, { recursive: true });
-      writeFileSync(join(runtimeDir, 'runtime.json'), '{"pid":42,"httpHost":"127.0.0.1","httpPort":31415}');
+      // ps1-encoding: not-ps1 daemon runtime JSON
+      writeFileSync(join(runtimeDir, 'runtime.json'), JSON.stringify({ pid: 42, httpHost: '127.0.0.1', httpPort: DEFAULT_NEXUS_HTTP_PORT }));
       daemonUp = true;
       return Object.assign(new EventEmitter(), { unref() {} });
     }
-    commands.push(command);
+    const [streaming, legacy] = nativeFallbackPolicy().installShells;
+    const shell = win32.basename(command).toLowerCase();
+    const isStreaming = shell === streaming.toLowerCase();
+    const isLegacy = shell === legacy.toLowerCase();
+    assert.ok(isStreaming || isLegacy, command);
+    commands.push(shell);
     assert.deepEqual(args, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-File',
       join(home, 'Elanous', 'native', 'install.ps1'), '-Source', join(home, 'elanous.tgz')]);
     const stdout = new PassThrough();
     const stderr = new PassThrough();
     const child = Object.assign(new EventEmitter(), { stdout, stderr });
     queueMicrotask(() => {
-      if (command === 'powershell.exe' && mode === 'blocked') {
+      if (isLegacy && mode === 'blocked') {
         for (let i = 0; i < 12; i += 1) {
           now += clockInterval;
           tick?.();
           atTick.push(progress.at(-1)!);
         }
       } else {
-        now += command === 'pwsh.exe' && mode === 'blocked' ? 1 : 60_000;
-        if (command === 'powershell.exe') tick?.();
+        now += isStreaming && mode === 'blocked' ? 1 : 60_000;
+        if (isLegacy) tick?.();
       }
-      if (command === 'pwsh.exe' && mode === 'blocked') {
+      if (isStreaming && mode === 'blocked') {
         stderr.write('PSSecurityException: running scripts is disabled\r\n');
         atLine.push(progress.at(-1)!);
-      } else if (command === 'pwsh.exe') {
+      } else if (isStreaming) {
         for (const line of startupDiagnostics) {
           stderr.write(line + '\r\n');
           atLine.push(progress.at(-1)!);
@@ -72,12 +79,14 @@ async function install(mode: 'present' | 'missing' | 'blocked', lines = installe
         }
         const bin = join(home, 'elanous', 'bin');
         mkdirSync(bin, { recursive: true });
+        // ps1-encoding: not-ps1 batch CLI shim
         writeFileSync(join(bin, 'elanous.cmd'), `rem elanous-wrapper\r\n"${bun}" "%~dp0..\\current\\bin\\elanous.mjs" %*\r\n`);
+        // ps1-encoding: not-ps1 install metadata JSON
         writeFileSync(join(home, 'elanous', 'install.json'), '{"version":"0.4.16","channel":"stable"}');
       }
       stdout.end();
       stderr.end();
-      setImmediate(() => child.emit('close', command === 'pwsh.exe' && mode === 'present' ? 0 : 1));
+      setImmediate(() => child.emit('close', isStreaming && mode === 'present' ? 0 : 1));
     });
     return child;
   }) as unknown as Spawn;
@@ -92,6 +101,7 @@ async function install(mode: 'present' | 'missing' | 'blocked', lines = installe
         JSON.stringify({ ok: true, nexusVersion: '0.4.16', setupMode: false }),
       ))) as unknown as typeof fetch,
       which: (name: string) => mode === 'missing' ? null : name,
+      shellExists: () => false,
       installClock: {
         now: () => now,
         every: (fn: () => void, ms: number) => { clockInterval = ms; tick = fn; return () => { tick = undefined; }; },

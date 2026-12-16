@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-WIN-SIGNIN-COPY-BROWSER": {
+      "expect": "green",
+      "greenSince": "2026-12-16 DESKTOP-WIN-SIGNIN-COPY-BROWSER",
+      "reason": "First-run setup sign-in copy guides Windows external-browser users to the new browser window and welcome-screen dismissal without mentioning «on the right», while keeping built-in browser pane copy on macOS."
+    }
+  }
+}

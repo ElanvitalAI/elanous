@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HARVEST-RESPECT-HOLD": {
+      "expect": "green",
+      "greenSince": "HARVEST-RESPECT-HOLD",
+      "reason": "After parent merge and fresh GREEN the first stacked draft advances. Hold markers, a return to draft after harvest ready, and same-head drops block promotion."
+    }
+  }
+}

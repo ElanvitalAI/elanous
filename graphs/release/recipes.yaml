@@ -212,3 +212,14 @@ desktop-feed-verify:
 desktop-feed-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../scripts/release-loop/desktop-feed-publish.ts"'
   timeout_ms: 30000
+desktop-win-feed-stage:
+  command: 'bun scripts/release-loop/desktop-win-sign-node.ts'
+  timeout_ms: 1800000
+desktop-feed-publish:
+  command: 'bun scripts/release-loop/desktop-win-sign-node.ts'
+  timeout_ms: 1800000
+desktop-win-sign:
+  command: 'bun scripts/release-loop/desktop-win-sign-node.ts'
+  timeout_ms: 3600000
+win-signed-upload:
+  approval: 'v{{input.version}} Windows Authenticode 서명 설치본 공개 업로드 — desktop-win-sign 검증 영수(valid · timestamped · sha256)를 확인한 뒤 승인하세요. 거부·시간 초과 시 서명 없는 설치본으로 업로드를 계속합니다.'

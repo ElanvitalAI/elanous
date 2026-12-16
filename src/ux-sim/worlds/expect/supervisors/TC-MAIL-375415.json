@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-375415": {
+      "expect": "green",
+      "greenSince": "0.4.16 TC-MAIL-375415",
+      "reason": "COS dependency wait retains the full escalation and requests ledger evidence once."
+    }
+  }
+}

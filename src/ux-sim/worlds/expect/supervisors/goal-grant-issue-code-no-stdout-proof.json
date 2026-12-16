@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GRANT-ISSUE-CODE-NO-STDOUT-PROOF": {
+      "expect": "green",
+      "reason": "Class and share issue codes to exclusive owner-only files. Only explicit printing exposes a code.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

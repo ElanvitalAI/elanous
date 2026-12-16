@@ -826,7 +826,7 @@ export function buildReplTools(options: {
       // DISPATCH-REGISTRY-ONE — every REPL tool call enters through the registry door (one audit line per call): the
       // REPL's own table first, then mail tools and the session runtime (Agent and the native families) as the fallback.
       const { dispatchThroughToolDoor } = require('../tool-runtime/registry.js') as typeof import('../tool-runtime/registry.js');
-      return await dispatchThroughToolDoor({ scope: 'repl', surface: 'tui-next', table: dispatchByName, name, args,
+      const dispatched = await dispatchThroughToolDoor({ scope: 'repl', surface: 'tui-next', table: dispatchByName, name, args,
         ...(dctx?.signal ? { signal: dctx.signal } : {}),
         fallback: async () => {
         if (isReplMessageTool(name)) return await dispatchReplMessageTool(name, coordinator && name === 'MsgList' ? coordinatorMsgListArgs(args) : args);
@@ -904,6 +904,8 @@ export function buildReplTools(options: {
           },
         });
       } });
+      declineGuard.observe(dispatched);
+      return dispatched;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { error: `dispatch failed: ${msg}` };

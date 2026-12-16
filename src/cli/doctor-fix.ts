@@ -1,19 +1,26 @@
+import { windowsDoctorProbe, windowsDoctorPolicy, windowsDoctorText, windowsRgInstalled, windowsRgLinkPresent, windowsRgPackagePresent } from './doctor-onboarding.js';
+import { usesPosixModes } from '../platform/private-mode.js';
+import { detectLocale } from '../expression/locale.js';
+import { readPs1Profile, writePs1File } from '../platform/win-ps1-write.js';
 import { nativeBuildEnv, nativeBuildShimDir } from '../native/native-build-env.js';
 import { debug } from '../debug/log.js';
 import type { GitInstallPlan } from './git-install-plan.js';
 import { createInterface } from 'node:readline/promises';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { fixPrivateFiles, scanPrivateFiles } from './doctor-private-files.js';
+import { windowsPython, type WindowsPythonRun } from '../platform/windows-uv.js';
 import { checkPythonEnv, runPythonSetup } from './python-cli.js';
 import { remediesFor, toolInstallLine } from './doctor-distro.js';
 import { installManagedPython, installStaticTool, linuxArch, staticToolBinDir, STATIC_TOOLS, type StaticToolName } from './doctor-static-tools.js';
 import { declaredPythonVersion, PYTHON_MIN_SUPPORTED } from '../python/resolve-python.js';
-import { randomUUID } from 'node:crypto';
+import { bundledGitPolicy } from '../platform/default-shell.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { checkInstallPath, checkReadiness, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
+import { isUsableExternalWinNode, ensureWinUserPathDir, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
 
 export interface GitInstallResult {
   ran: boolean;
@@ -38,6 +45,7 @@ export async function applyGitInstall(plan: GitInstallPlan, deps: {
   json?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  fetchArchive?: (url: string) => Promise<Response>;
   waitForGitMs?: number;
   pollMs?: number;
 } = {}): Promise<GitInstallResult> {
@@ -97,6 +105,13 @@ export async function applyGitInstall(plan: GitInstallPlan, deps: {
     if (command === 'sudo' && result.status !== 0 && isSudoPermissionDenied(result.stderr ?? '')) permissionDenied = true;
     return result;
   };
+  if (agreed && plan.command && plan.minGit) {
+    const result = await installMinGit(plan.command, run, deps).catch(() => ({
+      ran: true, ok: false, detail: 'MinGit download or installation failed',
+    }));
+    debug.log('doctor.fix', 'git-install', { platform: 'win32', command: plan.command, ...result });
+    return result;
+  }
   if (agreed && plan.command) {
     ran = true;
     try {
@@ -124,6 +139,52 @@ export async function applyGitInstall(plan: GitInstallPlan, deps: {
   }
   debug.log('doctor.fix', 'git-install', { platform: deps.platform ?? process.platform, command: plan.command, ran, ok });
   return { ran, ok, detail, ...(permissionDenied ? { permissionDenied: true } : {}) };
+}
+
+async function installMinGit(
+  command: string[],
+  run: (command: string, args: readonly string[]) => { status: number | null },
+  deps: { env?: NodeJS.ProcessEnv; fetchArchive?: (url: string) => Promise<Response> },
+): Promise<GitInstallResult> {
+  const ran = true;
+  let ok = false;
+  const env = deps.env ?? process.env;
+  const local = env.LOCALAPPDATA;
+  const system = env.SystemRoot ?? env.SYSTEMROOT;
+  if (!local || !system || !win32.isAbsolute(local) || !win32.isAbsolute(system)) {
+    return { ran, ok: false, detail: 'Missing Windows profile or system directory' };
+  }
+  const git = bundledGitPolicy();
+  const response = await (deps.fetchArchive ?? fetch)(git.url);
+  if (!response.ok || (response.url && new URL(response.url).protocol !== 'https:')) {
+    return { ran, ok: false, detail: 'MinGit download failed' };
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (createHash('sha256').update(bytes).digest('hex') !== git.sha256) {
+    return { ran, ok: false, detail: 'MinGit SHA-256 mismatch' };
+  }
+  const root = join(local, 'Elanous');
+  mkdirSync(root, { recursive: true });
+  const stage = mkdtempSync(join(root, 'mingit-'));
+  const archive = join(stage, 'archive.zip');
+  try {
+    writeFileSync(archive, bytes); // ps1-encoding: not-ps1 MinGit zip archive bytes
+    const [tool, ...args] = command;
+    const extracted = run(win32.join(system, 'System32', tool!), [...args, archive, '-C', stage]);
+    const exe = join(stage, git.git_rel);
+    if (extracted.status !== 0 || !smokeCheck('git', exe, run)) {
+      return { ran, ok: false, detail: 'MinGit extraction or git init failed' };
+    }
+    rmSync(archive);
+    const bin = dirname(exe);
+    const path = ensureWinUserPathDir(bin, { env });
+    if (!path.ok) return { ran, ok: false, detail: path.error ?? 'Cannot update user PATH' };
+    ok = true;
+    env.PATH = [bin, env.PATH].filter(Boolean).join(';');
+    return { ran, ok, detail: 'MinGit installed and git init verified' };
+  } finally {
+    if (!ok) rmSync(stage, { recursive: true, force: true });
+  }
 }
 
 export interface DoctorFixDeps {
@@ -169,24 +230,31 @@ export interface DoctorFixDeps {
   /** 설치 뒤 실제 도구 동작 확인(시험 주입). */
   smokeCheck?: (name: StaticToolName, dest: string) => boolean;
   /** 관리형 파이썬 설치(시험 주입). */
+  runWindowsPython?: WindowsPythonRun;
   installManagedPython?: (minor: string) => { python: string | null; detail: string };
+  /** Windows 네이티브 Node.js 설치 어댑터 seam(시험 주입). */
+  winNode?: WinNodeInstallDeps;
 }
 
 export interface DoctorFixItem {
-  id: 'private-files' | 'install-path' | 'key-cache-permissions' | 'bun-tmpdir' | 'service-file' | 'service-secrets' | 'node-pty-rebuild' | 'python-env' | 'static-tools' | 'python-managed';
+  id: 'private-files' | 'install-path' | 'key-cache-permissions' | 'bun-tmpdir' | 'service-file' | 'service-secrets' | 'node-pty-rebuild' | 'python-env' | 'static-tools' | 'python-managed' | 'rg' | 'win-node';
   path: string;
   action: string;
-  status: 'fixable' | 'skipped' | 'failed';
+  status: 'fixable' | 'skipped' | 'warn' | 'failed';
   reason?: string;
 }
 
-export interface DoctorFixPlan { items: DoctorFixItem[]; manual: ReadinessItem[] }
+export interface DoctorFixPlan {
+  items: DoctorFixItem[];
+  manual: ReadinessItem[];
+  guidance?: { id: string; tier: 'optional' | 'required'; status: 'info'; evidence: string; guide?: string }[];
+}
 export interface DoctorFixResult {
-  items: (DoctorFixItem & { result: 'fixed' | 'skipped' | 'failed' })[];
+  items: (DoctorFixItem & { result: 'fixed' | 'skipped' | 'failed'; recheckInNewShell?: boolean })[];
   exitCode: number;
 }
 
-type IO = Required<Omit<DoctorFixDeps, 'configDir' | 'readiness' | 'keyNames' | 'realpath' | 'runCommand' | 'verifyNodePty' | 'pythonSetup' | 'recheckPythonEnv' | 'shimDir' | 'removeTree' | 'arch' | 'installStaticTool' | 'setupTools' | 'smokeCheck' | 'installManagedPython'>> & { readiness: ReadinessDeps; keyNames: readonly string[] | undefined };
+type IO = { platform: NodeJS.Platform; nativeProfile: boolean } & Required<Omit<DoctorFixDeps, 'configDir' | 'readiness' | 'keyNames' | 'realpath' | 'runCommand' | 'verifyNodePty' | 'pythonSetup' | 'recheckPythonEnv' | 'shimDir' | 'removeTree' | 'arch' | 'installStaticTool' | 'setupTools' | 'smokeCheck' | 'runWindowsPython' | 'installManagedPython' | 'winNode'>> & { readiness: ReadinessDeps; keyNames: readonly string[] | undefined };
 const cachePath = Symbol('cachePath');
 type InternalFixItem = DoctorFixItem & { [cachePath]?: string };
 const START = '# >>> elanous installer PATH >>>';
@@ -194,6 +262,8 @@ const END = '# <<< elanous installer PATH <<<';
 
 function io(deps: DoctorFixDeps): IO {
   return {
+    platform: deps.readiness?.platform ?? process.platform,
+    nativeProfile: deps.readiness?.platform === 'win32' && !deps.readFile,
     env: deps.env ?? process.env,
     home: deps.home ?? homedir(),
     cacheDir: deps.cacheDir ?? ((deps.env ?? process.env).ELANOUS_KEY_CACHE_DIR?.trim() || join(deps.home ?? homedir(), '.cache')),
@@ -201,7 +271,9 @@ function io(deps: DoctorFixDeps): IO {
     readiness: deps.readiness ?? {},
     exists: deps.exists ?? existsSync,
     readFile: deps.readFile ?? ((path) => readFileSync(path, 'utf8')),
+    // ps1-encoding: not-ps1 backup, cache and service text adapter
     writeFile: deps.writeFile ?? ((path, text, mode) => writeFileSync(path, text, mode === undefined ? undefined : { mode, flag: 'wx' })),
+    // ps1-encoding: not-ps1 POSIX shell profile append adapter
     appendFile: deps.appendFile ?? ((path, text) => appendFileSync(path, text)),
     mkdir: deps.mkdir ?? ((path) => mkdirSync(path, { recursive: true })),
     lstat: deps.lstat ?? lstatSync,
@@ -212,6 +284,7 @@ function io(deps: DoctorFixDeps): IO {
     fillEmptyCache: deps.fillEmptyCache ?? (deps.readFile ? ((path, value) => {
       if (deps.readFile!(path) !== '') return false;
       (deps.chmod ?? chmodSync)(path, 0o600);
+      // ps1-encoding: not-ps1 empty cache entry
       (deps.appendFile ?? ((file, text) => appendFileSync(file, text)))(path, `${value}\n`);
       return true;
     }) : fillEmptyCache),
@@ -230,10 +303,12 @@ function startupFile(fs: IO): string {
   return join(fs.home, isZsh ? '.zshrc' : '.bashrc');
 }
 
-function pathBlock(prefix: string, platform?: NodeJS.Platform): string {
+function pathBlock(prefix: string, platform?: NodeJS.Platform, asciiOnly = false): string {
   if (platform === 'win32') {
     const quoted = win32.join(prefix, 'bin').replace(/'/g, "''");
-    return `${START}\n$env:PATH = '${quoted}' + [IO.Path]::PathSeparator + $env:PATH\n${END}`;
+    // ANSI and UTF-8 share ASCII. Emit UTF-16 code units for a non-ASCII path.
+    const value = asciiOnly ? quoted.replace(/[^\x00-\x7f]/g, c => `' + [char]${c.charCodeAt(0)} + '`) : quoted;
+    return `${START}\n$env:PATH = '${value}' + [IO.Path]::PathSeparator + $env:PATH\n${END}`;
   }
   // scripts/install.sh shell_quote uses the POSIX single-quote escape sequence.
   const quoted = `'${join(prefix, 'bin').replace(/'/g, `'"'"'`)}'`;
@@ -266,7 +341,9 @@ function tmpdirItem(fs: IO): DoctorFixItem | undefined {
 
 /** 셸 시작 파일을 (같은 권한으로) 백업한 뒤 블록을 덧붙인다 · 반환 = 덧붙이기 전 내용. */
 function backupAndAppend(fs: IO, path: string, block: string, backupSuffix: string): string {
-  const old = fs.exists(path) ? fs.readFile(path) : '';
+  const exists = fs.exists(path);
+  const profile = fs.nativeProfile && exists ? readPs1Profile(path) : undefined;
+  const old = profile?.text ?? (exists ? fs.readFile(path) : '');
   const mode = fs.exists(path) ? fs.lstat(path).mode & 0o777 : 0o600;
   fs.mkdir(fs.readiness.platform === 'win32' ? win32.dirname(path) : dirname(path));
   const backup = `${path}${backupSuffix}`;
@@ -277,17 +354,31 @@ function backupAndAppend(fs: IO, path: string, block: string, backupSuffix: stri
   const temporary = fs.temporaryPath(backup);
   if (fs.exists(temporary)) throw new Error('temporary backup already exists');
   try {
-    fs.writeFile(temporary, old, 0o600);
-    fs.chmod(temporary, 0o600);
-    if ((fs.lstat(temporary).mode & 0o7777) !== 0o600) throw new Error('temporary backup mode mismatch');
-    fs.chmod(temporary, mode);
+    // ps1-encoding: not-ps1 preserve original profile backup bytes
+    if (profile) writeFileSync(temporary, profile.bytes, { flag: 'wx', mode: 0o600 });
+    // ps1-encoding: not-ps1 text backup for the shell profile
+    else fs.writeFile(temporary, old, 0o600);
+    // Windows inherits the directory ACL. chmod cannot make lstat report POSIX 0600.
+    if (fs.nativeProfile) {
+      const stat = fs.lstat(temporary);
+      if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('unsafe temporary backup');
+    } else {
+      fs.chmod(temporary, 0o600);
+      if ((fs.lstat(temporary).mode & 0o7777) !== 0o600) throw new Error('temporary backup mode mismatch');
+      fs.chmod(temporary, mode);
+    }
     fs.rename(temporary, backup);
   } catch (error) {
     fs.remove(temporary);
     throw error;
   }
-  if ((fs.lstat(backup).mode & 0o7777) !== mode) throw new Error('backup mode mismatch');
-  fs.appendFile(path, `\n${block}\n`);
+  const saved = fs.lstat(backup);
+  if (!saved.isFile() || saved.isSymbolicLink()) throw new Error('unsafe backup');
+  if (!fs.nativeProfile && (saved.mode & 0o7777) !== mode) throw new Error('backup mode mismatch');
+  const addition = `\n${block}\n`;
+  if (profile) profile.append(addition);
+  else if (fs.nativeProfile) writePs1File(path, addition, 'wx');
+  else fs.appendFile(path, addition);
   return old;
 }
 
@@ -296,12 +387,14 @@ function pathItem(fs: IO): DoctorFixItem | undefined {
   if (readiness?.status !== 'fixable' || typeof fs.readiness.installPrefix !== 'string') return undefined;
   const path = startupFile(fs);
   const prefix = fs.readiness.installPrefix.trim().replace(/[\\/]+$/, '');
-  const block = pathBlock(prefix, fs.readiness.platform);
+  let block = pathBlock(prefix, fs.readiness.platform);
   try {
     if (fs.exists(path)) {
       const stat = fs.lstat(path);
       if (!stat.isFile() || stat.isSymbolicLink()) return { id: 'install-path', path, action: block, status: 'skipped', reason: 'startup file is not a regular file' };
-      const text = fs.readFile(path);
+      const profile = fs.nativeProfile ? readPs1Profile(path) : undefined;
+      if (profile?.asciiOnly) block = pathBlock(prefix, fs.readiness.platform, true);
+      const text = profile?.text ?? fs.readFile(path);
       const lines = text.split(/\r?\n/);
       const start = lines.indexOf(START);
       if (start !== -1) {
@@ -337,22 +430,33 @@ function defaultKeyNames(): readonly string[] | undefined {
   }
 }
 
+const aclMessages = {
+  en: { action: 'Inspect permissions', reason: 'Not verified on Windows — owner-only ACL check not implemented yet · in folder Properties › Security, only your account and SYSTEM (and Administrators) should be listed' },
+  ko: { action: '권한 확인', reason: 'Windows 에서 미검증 — 소유자 전용 ACL 검사는 아직 없음 · 폴더 속성 › 보안 탭에 본인 계정과 SYSTEM(그리고 Administrators)만 있는지 직접 확인하세요' },
+};
+
+function aclWarning(fs: IO, id: 'private-files' | 'key-cache-permissions', path: string): DoctorFixItem {
+  return { id, path, status: 'warn', ...aclMessages[detectLocale(fs.env) === 'ko' ? 'ko' : 'en'] };
+}
+
 function cacheItems(fs: IO): InternalFixItem[] {
   // ⛔ 2026-09-24(리뷰 must-fix): 키 캐시 기본 폴더는 `~/.cache` — 다른 프로그램의 캐시가 같이 산다.
   //   ⇒ 알려진 자격 이름(소문자 env 이름)의 파일만 다룬다. 이름 목록을 못 얻으면 아무것도 안 바꾼다.
-  if (!fs.keyNames || fs.keyNames.length === 0) {
+  const posix = usesPosixModes(fs.platform);
+  if (posix && !fs.keyNames?.length) {
     return [{ id: 'key-cache-permissions', path: '(key cache)', action: 'inspect permissions', status: 'failed', reason: 'credential names unknown — nothing changed' }];
   }
-  const allowed = new Set(fs.keyNames.map((name) => name.toLowerCase()));
   try {
     if (!fs.exists(fs.cacheDir)) return [];
     const directory = fs.lstat(fs.cacheDir);
-    if (directory.isSymbolicLink() || directory.isFile()) {
+    if (directory.isSymbolicLink() || directory.isFile() || (!posix && directory.isDirectory?.() === false)) {
       return [{ id: 'key-cache-permissions', path: '(key cache)', action: 'inspect permissions', status: 'failed', reason: 'key cache is not a regular directory' }];
     }
   } catch {
     return [{ id: 'key-cache-permissions', path: '(key cache)', action: 'inspect permissions', status: 'failed', reason: 'could not inspect key cache directory' }];
   }
+  if (!posix) return [aclWarning(fs, 'key-cache-permissions', '(key cache)')];
+  const allowed = new Set(fs.keyNames?.map((name) => name.toLowerCase()));
   let names: string[];
   try {
     names = fs.readdir(fs.cacheDir).sort();
@@ -444,6 +548,7 @@ function migrateServiceSecrets(fs: IO, item: DoctorFixItem): DoctorFixResult['it
       if (fs.exists(path)) {
         if (!fs.fillEmptyCache(path, val)) { differs.add(name); continue; }
       } else {
+        // ps1-encoding: not-ps1 service credential cache entry
         fs.writeFile(path, `${val}\n`, 0o600);
         fs.chmod(path, 0o600);
       }
@@ -466,8 +571,10 @@ function migrateServiceSecrets(fs: IO, item: DoctorFixItem): DoctorFixResult['it
     backup = `${firstBackup}.${Date.now()}`;
     for (let suffix = 1; fs.exists(backup); suffix++) backup = `${firstBackup}.${Date.now()}.${suffix}`;
   }
+  // ps1-encoding: not-ps1 service configuration backup
   fs.writeFile(backup, text, 0o600);
   const temporary = fs.temporaryPath(item.path);
+  // ps1-encoding: not-ps1 staged service configuration
   fs.writeFile(temporary, next, 0o600);
   fs.chmod(temporary, stat.mode & 0o777);
   fs.rename(temporary, item.path);
@@ -563,7 +670,18 @@ function managedPythonMinor(): string {
   return pin.split('.').slice(0, 2).join('.');
 }
 
-function pythonManagedItem(deps: DoctorFixDeps, fs: IO): InternalFixItem | undefined {
+function pythonManagedItem(deps: DoctorFixDeps, fs: IO, manual: ReadinessItem[]): InternalFixItem | undefined {
+  if (fs.readiness.platform === 'win32') {
+    const managed = windowsPython({ ...fs, run: deps.runWindowsPython });
+    const state = managed.inspect();
+    if (state.ok) return undefined;
+    if (state.manual) {
+      manual.push({ id: 'python-env', status: 'manual', evidence: managed.venv, remedy: state.value });
+      return undefined;
+    }
+    return { id: 'python-managed', path: managed.venv, status: managed.pin ? 'fixable' : 'failed',
+      action: `uv ${managed.uvVersion} → Python ${managed.pin ?? '?'} → elanous venv`, reason: state.value };
+  }
   if (!managedPythonNeeded(deps.readiness ?? {})) return undefined;
   const minor = managedPythonMinor();
   const path = '~/.local/share/elanous/python/cpython';
@@ -572,14 +690,86 @@ function pythonManagedItem(deps: DoctorFixDeps, fs: IO): InternalFixItem | undef
   return { id: 'python-managed', path, action: `uv ${STATIC_TOOLS.uv.version} (static · sha256-verified) → python ${minor} (python-build-standalone) → elanous python setup --yes — undo: remove ${path} and the elanous venv`, status: 'fixable' };
 }
 
+/** Windows 네이티브 Node.js Active LTS 사용자 영역 설치 계획(관리자 0 · WSL 0 · 시스템/nvm-windows 건드림 0). */
+function winNodeItem(deps: DoctorFixDeps, fs: IO): InternalFixItem | undefined {
+  const readiness = deps.readiness ?? {};
+  if (readiness.platform !== 'win32') return undefined;
+  if (readiness.nodeOnPath == null) return undefined;
+  const policy = loadWinNativeNodePolicy(deps.winNode?.policyPath);
+  const nodeEnv = deps.winNode?.env ?? fs.env;
+  const run = windowsDoctorProbe.getStore();
+  const probe = detectWinNativeNode({ env: nodeEnv, ...(run ? { run: (cmd, args, env) => run(cmd, [...args], env) } : {}), ...deps.winNode }, policy);
+  if (isUsableExternalWinNode(probe)) return undefined;
+  if (verifyWinNodePaths(probe, { ...deps.winNode, env: nodeEnv }, policy).ok) return undefined;
+  const installDir = winNativeNodeInstallDir(nodeEnv, policy);
+  if (!installDir) {
+    return {
+      id: 'win-node',
+      path: '',
+      action: `install Node.js ${policy.version} into %LOCALAPPDATA%\\${policy.installRelDir}`,
+      status: 'failed',
+      reason: 'LOCALAPPDATA is not set',
+    };
+  }
+  const arch = winNativeNodeArch(deps.arch ?? deps.winNode?.arch, policy);
+  if (!arch) {
+    return {
+      id: 'win-node',
+      path: installDir,
+      action: `install Node.js ${policy.version}`,
+      status: 'skipped',
+      reason: `unsupported architecture ${deps.arch ?? deps.winNode?.arch ?? process.arch}`,
+    };
+  }
+  if ((probe.source === 'elanous' && probe.matchesPolicyVersion) || (probe.belowMinimum && probe.managedInUserPath)) {
+    return {
+      id: 'win-node',
+      path: installDir,
+      action: `verify Node.js ${policy.version} and npx, repair user PATH and Codex MCP PATH for ${installDir}`,
+      status: 'fixable',
+    };
+  }
+  return {
+    id: 'win-node',
+    path: installDir,
+    action: `download Node.js ${policy.version} (${arch} · SHASUMS256 verified) into ${installDir} and add to user PATH (no admin, no WSL)`,
+    status: 'fixable',
+  };
+}
+
 function nodePtyItem(deps: DoctorFixDeps): InternalFixItem | undefined {
   const plan = nodePtyRebuildPlan(deps);
   if (!plan) return undefined;
+  if (deps.readiness?.platform === 'win32') {
+    return { id: 'node-pty-rebuild', path: plan.versionDir, status: 'fixable',
+      action: [...windowsDoctorPolicy().pty_install, plan.spec].join(' ') };
+  }
   const envText = Object.entries(plan.env).map(([key, value]) => `${key}=${value} `).join('');
   return { id: 'node-pty-rebuild', path: plan.versionDir, action: `${envText}bun add ${plan.spec} (in ${plan.versionDir}) — then require('node-pty')`, status: 'fixable' };
 }
 
+// The fix-only PATH probe may omit PATHEXT. Resolve the actual executable before offering installation.
+function windowsExecutable(fs: IO, name: string): string | undefined {
+  const dirs = fs.readiness.pathEntries ?? fs.env.PATH?.split(';') ?? [];
+  return dirs.filter(Boolean).map(dir => join(dir, name + '.exe')).find(path => fs.exists(path));
+}
+
+function windowsRgInstall(fs: IO) {
+  const policy = windowsDoctorPolicy();
+  return windowsRgPackagePresent(fs.env, fs.exists, fs.readdir)
+    ? [...policy.rg_install, ...policy.rg_reinstall_args] : policy.rg_install;
+}
+
+export function doctorPermissionWarnings(deps: DoctorFixDeps): DoctorFixItem[] {
+  if (usesPosixModes(deps.readiness?.platform ?? process.platform)) return [];
+  return buildFixPlan(deps, true).items.filter(item => item.status === 'warn');
+}
+
 export function planDoctorFixes(deps: DoctorFixDeps = {}): DoctorFixPlan {
+  return buildFixPlan(deps, false);
+}
+
+function buildFixPlan(deps: DoctorFixDeps, permissionsOnly: boolean): DoctorFixPlan {
   const fs = io(deps);
   const items: DoctorFixItem[] = [];
   const manual: ReadinessItem[] = [];
@@ -592,14 +782,27 @@ export function planDoctorFixes(deps: DoctorFixDeps = {}): DoctorFixPlan {
       items.push({ id, path: '', action: 'Inspect the reported error', status: 'failed', reason });
     }
   }
-  inspect('install-path', () => pathItem(fs));
-  inspect('bun-tmpdir', () => tmpdirItem(fs));
-  inspect('service-secrets', () => serviceSecretsItem(fs));
-  inspect('service-file', () => serviceItem(fs));
-  inspect('node-pty-rebuild', () => nodePtyItem(deps));
-  inspect('static-tools', () => staticToolsItem(deps, fs));
-  inspect('python-managed', () => pythonManagedItem(deps, fs));
-  inspect('python-env', () => pythonEnvItem(deps));
+  const guidance: NonNullable<DoctorFixPlan['guidance']> = [];
+  const windows = !permissionsOnly && fs.readiness.platform === 'win32' ? windowsDoctorPolicy() : undefined;
+  if (!permissionsOnly) {
+    inspect('install-path', () => pathItem(fs));
+    inspect('bun-tmpdir', () => tmpdirItem(fs));
+    inspect('service-secrets', () => serviceSecretsItem(fs));
+    inspect('service-file', () => serviceItem(fs));
+    inspect('node-pty-rebuild', () => nodePtyItem(deps));
+    if (windows && fs.readiness.rgOnPath === false) inspect('rg', () => {
+      if (windowsExecutable(fs, 'rg') || windowsRgInstalled(fs.env, fs.exists)) return;
+      const [command] = windows.rg_install;
+      const path = windowsExecutable(fs, command);
+      if (path) return { id: 'rg', path, action: windowsRgInstall(fs).join(' '), status: 'fixable' };
+      guidance.push({ id: 'rg', tier: windows.rows.rg.without_winget!, status: 'info',
+        evidence: windowsDoctorText().missing, guide: windows.rows.rg.guide });
+    });
+    inspect('static-tools', () => staticToolsItem(deps, fs));
+    inspect('win-node', () => winNodeItem(deps, fs));
+    inspect('python-managed', () => pythonManagedItem(deps, fs, manual));
+    if (fs.readiness.platform !== 'win32') inspect('python-env', () => pythonEnvItem(deps));
+  }
   inspect('key-cache-permissions', () => cacheItems(fs));
   inspect('private-files', () => {
     const configDir = deps.configDir ?? getElanousConfigDir(fs.env, deps.home);
@@ -608,17 +811,34 @@ export function planDoctorFixes(deps: DoctorFixDeps = {}): DoctorFixPlan {
       manual.push({ id: 'private-files', status: 'manual', evidence: configDir, remedy: scan.manualReason });
       return undefined;
     }
+    if (scan.aclInherited) return aclWarning(fs, 'private-files', configDir);
     if (scan.dirMode === null || (scan.dirMode === 0o700 && scan.loose.length === 0)) return undefined;
     return { id: 'private-files', path: configDir, action: 'chmod directory 700 and restrict private files', status: 'fixable',
       reason: `directory ${scan.dirMode.toString(8)} · files ${scan.loose.length}` };
   });
+  if (permissionsOnly) return { items, manual };
   try {
-    manual.push(...checkReadiness(fs.readiness).items.filter((item) => item.status === 'manual'));
+    const readiness = { ...fs.readiness };
+    if (windows && readiness.rgOnPath === false) {
+      // rg has its own prescription. Keep simultaneous node/codex failures visible.
+      readiness.rgOnPath = null;
+      if (windowsExecutable(fs, 'node')) readiness.nodeOnPath = true;
+      if (windowsExecutable(fs, 'codex')) readiness.codexOnPath = true;
+    }
+    for (const item of checkReadiness(readiness).items) {
+      if (item.status !== 'manual' || (windows && item.id === 'python-env')) continue;
+      const rule = windows?.rows[item.id];
+      if (rule?.tier === 'optional' || (windows && item.id === 'provider-decision' && (readiness.provider === 'auto' || readiness.provider === 'openai-codex'))) {
+        const text = windowsDoctorText();
+        guidance.push({ id: item.id, tier: rule?.tier ?? 'required', status: 'info', guide: rule?.guide,
+          evidence: item.id === 'provider-decision' ? text.provider : item.evidence });
+      } else manual.push(item);
+    }
   } catch (error) {
     const evidence = error instanceof Error ? error.message : String(error);
     manual.push({ id: 'readiness', status: 'manual', evidence, remedy: `Could not complete the readiness checks (${evidence}).` });
   }
-  return { items, manual };
+  return { items, manual, ...(guidance.length ? { guidance } : {}) };
 }
 
 function defaultVerifyNodePty(packageDir: string): boolean {
@@ -646,6 +866,7 @@ export function smokeCheck(name: StaticToolName | 'git', dest: string, run?: (co
   const work = mkdtempSync(join(tmpdir(), name === 'git' ? 'elanous-doctor-git-' : 'elanous-doctor-tool-'));
   try {
     const args = name === 'git' ? ['init', work] : name === 'rg' ? ['doctor smoke', 'smoke.txt'] : name === 'gh' ? ['help'] : ['--help'];
+    // ps1-encoding: not-ps1 ripgrep smoke text
     if (name === 'rg') writeFileSync(join(work, 'smoke.txt'), 'doctor smoke\n');
     return (run ? run(dest, args) : spawnSync(dest, args, { cwd: work, stdio: 'ignore', timeout: 15_000 })).status === 0;
   } finally {
@@ -657,14 +878,14 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
   const fs = io(deps);
   const plan = planDoctorFixes(deps);
   if (!yes) return {
-    items: plan.items.map((item) => only && !only.has(item.id)
+    items: plan.items.map((item) => item.status !== 'warn' && only && !only.has(item.id)
       ? { ...item, result: 'skipped' as const, reason: 'not selected' }
       : { ...item, result: item.status === 'failed' ? 'failed' as const : 'skipped' as const, reason: item.reason ?? 'requires --yes' }),
     exitCode: plan.items.some((item) => item.status === 'failed' && (!only || only.has(item.id))) ? 1 : 0,
   };
   const items: DoctorFixResult['items'] = [];
   for (const item of plan.items) {
-    if (only && !only.has(item.id)) {
+    if (item.status !== 'warn' && only && !only.has(item.id)) {
       items.push({ ...item, result: 'skipped', reason: 'not selected' });
       continue;
     }
@@ -690,12 +911,12 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
       } else if (item.id === 'install-path') {
         // Reinspect immediately before writing; a competing installer may have changed it.
         const current = pathItem(fs);
-        if (current?.status !== 'fixable') {
+        if (current?.status !== 'fixable' || current.action !== item.action) {
           items.push({ ...item, result: current?.status === 'failed' ? 'failed' : 'skipped', reason: current?.reason ?? 'PATH state changed' });
           continue;
         }
         const old = backupAndAppend(fs, item.path, item.action, '.elanous-doctor.bak');
-        const after = fs.readFile(item.path);
+        const after = fs.nativeProfile ? readPs1Profile(item.path).text : fs.readFile(item.path);
         // A startup-file edit only becomes active in a new shell: recheck the
         // persisted block, not the unchanged PATH of this doctor process.
         const verified = after === `${old}\n${item.action}\n` &&
@@ -733,14 +954,39 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
           return { status: r.status, stderr: r.stderr ?? '' };
         });
         // 🩸 09-24 빈 VM: 이미 깔린(잘못 빌드된) node-pty 에는 `bun add` 가 «아무것도 안 한다» — 먼저 지운다.
-        //    그리고 빌드는 심(node=bun · node-gyp=최신)으로 — apt node 가 있는 기계에서 빌드가 bun 과 안 맞았다.
         (deps.removeTree ?? ((path: string) => rmSync(path, { recursive: true, force: true })))(join(plan.versionDir, 'node_modules', 'node-pty'));
+        if (fs.readiness.platform === 'win32') {
+          // The published Windows addon ships prebuilds. Never run node-gyp or the POSIX build shim.
+          const { pty_install: [command, ...args] } = windowsDoctorPolicy();
+          const text = windowsDoctorText();
+          const ran = runCommand(command, [...args, plan.spec], { cwd: plan.versionDir, env: fs.env });
+          const verified = ran.status === 0 && (deps.verifyNodePty ?? defaultVerifyNodePty)(plan.packageDir);
+          items.push({ ...item, result: verified ? 'fixed' : 'failed', reason: verified ? text.pty_ok : text.pty_reinstall });
+          continue;
+        }
+        //    그리고 빌드는 심(node=bun · node-gyp=최신)으로 — apt node 가 있는 기계에서 빌드가 bun 과 안 맞았다.
         const shim = (deps.shimDir ?? (() => nativeBuildShimDir()))();
         const ran = runCommand('bun', ['add', plan.spec], { cwd: plan.versionDir, env: nativeBuildEnv({ ...fs.env, ...plan.env }, shim) });
         const verified = ran.status === 0 && (deps.verifyNodePty ?? defaultVerifyNodePty)(plan.packageDir);
         items.push({ ...item, result: verified ? 'fixed' : 'failed', reason: verified
           ? 'node-pty rebuilt and loads'
           : ran.status === 0 ? 'bun add finished but node-pty still does not load' : `bun add failed: ${ran.stderr.trim().split('\n').at(-1) ?? ran.status}` });
+      } else if (item.id === 'rg') {
+        const [, ...args] = windowsRgInstall(fs);
+        const { timeout_ms } = windowsDoctorPolicy();
+        const result = deps.runCommand
+          ? deps.runCommand(item.path, args, { cwd: fs.home, env: fs.env })
+          : spawnSync(item.path, args, { env: fs.env, encoding: 'utf8', timeout: Math.max(1, timeout_ms) });
+        const available = windowsRgInstalled(fs.env, fs.exists);
+        if (!available && (windowsRgLinkPresent(fs.env, fs.exists) || windowsRgPackagePresent(fs.env, fs.exists, fs.readdir))) {
+          items.push({ ...item, result: 'failed', reason: windowsDoctorText().rg_repair });
+        } else if (result.status !== 0) {
+          items.push({ ...item, result: 'failed', reason: result.stderr?.trim() || String(result.status) });
+        } else if (available) {
+          items.push({ ...item, result: 'fixed' });
+        } else {
+          items.push({ ...item, result: 'skipped', recheckInNewShell: true, reason: windowsDoctorText().rg_recheck });
+        }
       } else if (item.id === 'static-tools') {
         const arch = linuxArch(deps.arch)!;
         // codex 는 짝(`codex-code-mode-host`)과 «한 벌»이다 — 없으면 셸 도구가 못 뜬다(2026-09-25 L2 실측).
@@ -752,7 +998,24 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
         const verified = installed && tools.every((tool) => (deps.smokeCheck ?? smokeCheck)(tool, join(item.path, tool)) &&
           (tool !== 'codex' || (deps.smokeCheck ?? smokeCheck)('codex-code-mode-host', join(item.path, 'codex-code-mode-host'))));
         items.push({ ...item, result: verified ? 'fixed' : 'failed', reason: installed && !verified ? 'installed, but smoke check failed' : outcomes.map((o) => o.detail).join(' · ') || 'nothing to install' });
+      } else if (item.id === 'win-node') {
+        const res = installWinNativeNode({
+          env: fs.env,
+          arch: deps.arch,
+          ...deps.winNode,
+          platform: 'win32',
+        });
+        items.push({
+          ...item,
+          result: !res.ok ? 'failed' : res.status === 'already-present' ? 'skipped' : 'fixed',
+          reason: !res.ok && res.nextAction ? `${res.detail} — ${res.nextAction}` : res.detail,
+        });
       } else if (item.id === 'python-managed') {
+        if (fs.readiness.platform === 'win32') {
+          const state = windowsPython({ ...fs, run: deps.runWindowsPython }, fs.readFile).repair();
+          items.push({ ...item, result: state.ok ? 'fixed' : 'failed', reason: state.value });
+          continue;
+        }
         const got = (deps.installManagedPython ?? ((minor) => installManagedPython(minor, { env: fs.env, home: fs.home })))(managedPythonMinor());
         if (!got.python) { items.push({ ...item, result: 'failed', reason: got.detail }); continue; }
         const code = (deps.pythonSetup ?? (() => runPythonSetup({ yes: true }, { out: { log: () => {}, error: () => {} } })))();
@@ -772,8 +1035,10 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
         }
         const firstBackup = `${item.path}.elanous-doctor.bak`;
         const backup = fs.exists(firstBackup) ? `${firstBackup}.${Date.now()}` : firstBackup;
+        // ps1-encoding: not-ps1 service path repair backup
         fs.writeFile(backup, text, 0o600);
         const temporary = fs.temporaryPath(item.path);
+        // ps1-encoding: not-ps1 staged service path repair
         fs.writeFile(temporary, next, 0o644);
         fs.rename(temporary, item.path);
         const verified = !SERVICE_VERSION_FOLDER.test(fs.readFile(item.path));
@@ -796,7 +1061,16 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
         const repaired = (fs.lstat(fullPath).mode & 0o7777) === 0o600;
         items.push({ ...item, result: repaired ? 'fixed' : 'failed', reason: repaired ? 'permissions are 600' : 'permissions remain different from 600' });
       }
-    } catch {
+    } catch (error) {
+      if (item.id === 'install-path' && fs.nativeProfile && error instanceof Error) {
+        const { syscall, code } = error as NodeJS.ErrnoException;
+        items.push({ ...item, result: 'failed', reason: code ? `${syscall ?? 'profile'}: ${code}` : error.message });
+        continue;
+      }
+      if (item.id === 'node-pty-rebuild' && fs.readiness.platform === 'win32') {
+        items.push({ ...item, result: 'failed', reason: windowsDoctorText().pty_reinstall });
+        continue;
+      }
       items.push({ ...item, result: 'failed', reason: item.id === 'key-cache-permissions' ? 'could not chmod or recheck cache file' : item.id === 'service-secrets' ? 'could not migrate cache or back up, write or recheck service file' : item.id === 'private-files' ? 'could not chmod or recheck private files' : 'could not back up, write or recheck startup file' });
     }
   }
@@ -903,3 +1177,17 @@ export async function applyServiceRestart(deps: ServiceRestartDeps): Promise<Ser
   return { result: 'failed', reason: `restarted, but ${checked.unmeasured ? 'the new daemon could not be measured' : 'the new daemon does not run this code'}: ${checked.reason ?? 'unknown'}` };
 }
 
+
+// WIN-WSL-UPGRADE-PATH. Only the existing desktop kit can install or resume WSL.
+export async function applyWindowsMode(mode: import('../platform/win-mode-switch.js').WindowsModeAction,
+  deps: import('../platform/win-mode-switch.js').WindowsModeDeps) {
+  const { windowsModeText, runWindowsMode } = await import('../platform/win-mode-switch.js');
+  const env = deps.env ?? process.env;
+  const text = windowsModeText(env);
+  try {
+    return await runWindowsMode(mode, deps);
+  } catch {
+    const reason = mode === 'wsl-transfer' ? 'state-transfer' : mode === 'wsl-receive' ? 'state-import' : 'state-read';
+    return { ok: false, reason, line: text.retry };
+  }
+}

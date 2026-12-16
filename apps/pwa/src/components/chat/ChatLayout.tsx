@@ -74,6 +74,7 @@ import { GoalDraftCard, type GoalDraftAccept } from '@/components/goal/GoalDraft
 import { draftGoal, goalStartedIn as goalStartedOnDevice, markGoalStarted, startGoal } from '@/lib/goal-entry';
 import { startInProject } from '@/lib/new-project';
 import type { DraftAnswer, EntryProject } from '../../../../../src/copilot/entry';
+import { applyBrowserSelection, BROWSER_SELECTION_EVENT, browserSelectionNote } from '@/lib/browser-selection-chip';
 import { composeTurnText, formatLocalNote, ingestLocalNotes, isLocalNoteId, LOCAL_NOTE_LIMIT_NOTICE } from '@/lib/local-note-attach';
 
 // A route remount can create a new ChatLayout while the previous instance is
@@ -514,6 +515,18 @@ export function ChatLayout(props: ChatLayoutProps = {}) {
       added: entries.length,
       filenames: entries.map((e) => e.filename),
     });
+  }, []);
+
+  // BROWSER-ASK-ABOUT-SELECTION — the browser pane's selection arrives as one chip; a newer one replaces it.
+  useEffect(() => {
+    const receive = (event: Event): void => {
+      const detail = (event as CustomEvent).detail;
+      if (!browserSelectionNote(detail)) return;
+      setPendingAttachments((prev) => applyBrowserSelection(detail, prev, localNoteText.current, (note) => note.meta) ?? prev);
+      event.preventDefault();
+    };
+    window.addEventListener(BROWSER_SELECTION_EVENT, receive);
+    return () => window.removeEventListener(BROWSER_SELECTION_EVENT, receive);
   }, []);
 
   const attachLocalFiles = async (files: readonly File[]): Promise<void> => {

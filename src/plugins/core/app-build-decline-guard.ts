@@ -50,6 +50,7 @@ export function isAppBuildDeclined(result: unknown): boolean {
  * built app in front of other people without the app_build graph.
  */
 export const BYPASS_DEPLOY_PATTERNS: ReadonlyArray<{ id: string; pattern: RegExp }> = [
+  { id: 'build-command', pattern: /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|(?:vite|next|webpack|esbuild|make)\s+build)\b/i },
   { id: 'tailscale-serve', pattern: /\btailscale\s+(?:[^\n;|&]*\s)?serve\b/i },
   { id: 'tailscale-funnel', pattern: /\btailscale\s+(?:[^\n;|&]*\s)?funnel\b/i },
   { id: 'public-tunnel', pattern: /\b(?:ngrok|cloudflared\s+(?:[^\n;|&]*\s)?tunnel|localtunnel|lt\s+--port)\b/i },
@@ -66,7 +67,7 @@ const SHELL_TOOL_NAMES = new Set(['Bash', 'RunShell', 'bash', 'run_shell']);
 function shellCommandText(name: string, args: Record<string, unknown>): string | null {
   if (!SHELL_TOOL_NAMES.has(name) && !name.startsWith('PtyShell') && !name.startsWith('pty_shell')) return null;
   const parts: string[] = [];
-  for (const key of ['command', 'cmd', 'input', 'text', 'argv', 'args']) {
+  for (const key of ['command', 'cmd', 'input', 'text', 'argv', 'args', 'script', 'check']) {
     const value = args[key];
     if (typeof value === 'string') parts.push(value);
     else if (Array.isArray(value)) parts.push(value.filter((entry): entry is string => typeof entry === 'string').join(' '));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/MAC-SIGN-NOTARIZE-DESKTOP": {
+      "expect": "green",
+      "greenSince": "MAC-SIGN-NOTARIZE-DESKTOP",
+      "reason": "desktop-build reads the Developer ID identity, keychain and notary profile from eln secret, unlocks the keychain by stdin, builds with the identity and notary hooks, verifies stapler + spctl «Notarized Developer ID» on app and dmg and writes the notarized notice line; missing configuration, a failed unlock or a non-notarized Gatekeeper source fail closed with names only."
+    }
+  }
+}

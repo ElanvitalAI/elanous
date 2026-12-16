@@ -36,6 +36,12 @@ export interface AuditPolicy {
   readonly receivers: Readonly<Record<string, Receiver>>;
   readonly classes: readonly ClassRule[];
   readonly acts: Readonly<Record<string, readonly string[]>>;
+  /** LANDING-AUDIT-CANDIDATES-ONLY: rows that are not landing candidates (absent block = nothing dropped). */
+  readonly not_candidates?: NotCandidates;
+}
+export interface NotCandidates {
+  readonly row_text: readonly string[]; readonly draft_why: readonly string[];
+  readonly merged_events: readonly string[]; readonly merged_why: readonly string[];
 }
 
 export function loadAuditPolicy(path = POLICY_PATH): AuditPolicy {
@@ -54,7 +60,49 @@ export function loadAuditPolicy(path = POLICY_PATH): AuditPolicy {
     window_min: num('window_min'), top_n: num('top_n'), cleared_ratio: num('cleared_ratio'), acts_per_class_max: num('acts_per_class_max'),
     act_timeout_ms: num('act_timeout_ms'), tail_bytes: num('tail_bytes'), from: str('from'), escalate_to: str('escalate_to'), stand_in: str('stand_in'),
     receivers: (d.receivers ?? {}) as Record<string, Receiver>, classes, acts,
+    ...(d.not_candidates ? { not_candidates: notCandidatesOf(d.not_candidates) } : {}),
   };
+}
+
+function notCandidatesOf(raw: unknown): NotCandidates {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const list = (k: string): string[] => {
+    const v = o[k];
+    if (!Array.isArray(v) || !v.every(x => typeof x === 'string' && x)) throw new Error(`op-landing-audit: not_candidates.${k} must be a list of phrases`);
+    return v as string[];
+  };
+  return { row_text: list('row_text'), draft_why: list('draft_why'), merged_events: list('merged_events'), merged_why: list('merged_why') };
+}
+
+export type ExcludedWhy = 'draft' | 'merged' | 'claimed';
+/** LANDING-AUDIT-CANDIDATES-ONLY: refusal rows minus the ones that are not landing candidates — a draft PR (its newest draft row is
+ *  newer than any other row of it in the tails), a merged PR (a landed row or a «state MERGED» unpark-drop anywhere in the tails), a
+ *  row whose text is the single-PR land graph's own claim. `excluded` counts the dropped rows by why (the audit row carries it). */
+export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[], ledger: readonly Raw[], p: Pick<AuditPolicy, 'not_candidates'>):
+  { rows: RefusalRow[]; excluded: Partial<Record<ExcludedWhy, number>> } {
+  const nc = p.not_candidates;
+  if (!nc) return { rows: [...rows], excluded: {} };
+  const why = (v: unknown) => String(v ?? '');
+  const isDraftWhy = (text: string) => nc.draft_why.some(w => text === w || text.startsWith(`${w} `) || text.startsWith(`${w}:`) || text.startsWith(`${w} ·`));
+  const merged = new Set<number>();
+  const draftAt = new Map<number, number>(); const otherAt = new Map<number, number>();
+  for (const r of [...train, ...ledger]) {
+    if (typeof r.pr !== 'number') continue;
+    if (nc.merged_events.includes(String(r.event)) || (r.event === 'train.unpark-drop' && nc.merged_why.some(w => why(r.why).includes(w)))) merged.add(r.pr);
+    const t = Date.parse(why(r.at));
+    if (!Number.isFinite(t)) continue;
+    const m = isDraftWhy(why(r.why)) ? draftAt : otherAt;
+    if (t > (m.get(r.pr) ?? -Infinity)) m.set(r.pr, t);
+  }
+  const excluded: Partial<Record<ExcludedWhy, number>> = {};
+  const out = rows.filter(r => {
+    const reason: ExcludedWhy | null = nc.row_text.some(t => r.text.includes(t)) ? 'claimed'
+      : r.pr !== null && merged.has(r.pr) ? 'merged'
+      : r.pr !== null && (isDraftWhy(r.text) || (draftAt.get(r.pr) ?? -Infinity) > (otherAt.get(r.pr) ?? -Infinity)) ? 'draft' : null;
+    if (reason) excluded[reason] = (excluded[reason] ?? 0) + 1;
+    return !reason;
+  });
+  return { rows: out, excluded };
 }
 
 /** One refusal, whichever ledger said it. */
@@ -192,6 +240,8 @@ export interface ActRow {
 export interface SuccessionRow { readonly class: string; readonly from: string; readonly to: string; readonly why: string; readonly argv: readonly string[]; rc?: number | null }
 export interface AuditRow {
   readonly at: string; readonly window_min: number; readonly total: number;
+  /** LANDING-AUDIT-CANDIDATES-ONLY: rows dropped before counting (not landing candidates) */
+  readonly excluded?: Partial<Record<ExcludedWhy, number>>;
   readonly top: readonly TopClass[];
   /** «정리 대기»: aside classes (ClassRule.aside) — counted here, out of the top N · no act · no succession. */
   readonly aside?: readonly TopClass[];
@@ -216,6 +266,7 @@ export interface AuditRow {
 
 export interface AuditInput {
   readonly rows: readonly RefusalRow[];
+  readonly excluded?: Partial<Record<ExcludedWhy, number>>;
   readonly prev: readonly AuditRow[];
   readonly nowMs: number;
   readonly policy: AuditPolicy;
@@ -376,7 +427,8 @@ export function auditLanding(i: AuditInput): AuditRow {
     (sRow as { argv: readonly string[] }).argv = fill(p.acts.succession!, { from: p.from, owner: sRow.to, class: sRow.class, body: sRow.why });
   }
   return {
-    at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length, top, ...(aside.length ? { aside } : {}), first, verify, receivers,
+    at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length,
+    ...(i.excluded && Object.keys(i.excluded).length ? { excluded: i.excluded } : {}), top, ...(aside.length ? { aside } : {}), first, verify, receivers,
     ...(i.observed ? { observed: i.observed } : {}), consumed, notices, acts, succession, escalate,
   };
 }

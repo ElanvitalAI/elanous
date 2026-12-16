@@ -8,6 +8,7 @@
 // a native `readClipboardImage` for speed, but the osascript route is the
 // fallback path they also keep — and it's plenty fast for a TUI paste flow.
 
+import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
 import { existsSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -389,7 +390,7 @@ export async function readClipboardText(timeoutMs = 1500): Promise<string | null
   if (!tool) return null;
   return new Promise((resolve) => {
     try {
-      const child = spawn(tool.cmd, tool.args, { stdio: ['ignore', 'pipe', 'ignore'] });
+      const child = spawn(tool.cmd, tool.args, { env: windowsPowerShellEnv(tool.cmd), stdio: ['ignore', 'pipe', 'ignore'] });
       let buf = '';
       const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } resolve(null); }, timeoutMs);
       child.stdout.on('data', (d: Buffer) => { buf += d.toString(); });

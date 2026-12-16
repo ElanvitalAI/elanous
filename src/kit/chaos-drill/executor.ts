@@ -5,7 +5,7 @@
 // 세 얼굴: 관측 = drill ledger <state>/chaos/drills.jsonl · 판단 근거 = catalogue expect ⊕ MTTR budget · 수복과 인계 = rollback ⊕
 // the gap list (door none / red reason) for the owner named in expect.heal_by.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { healerClassOf, type ChaosCatalog, type ChaosMonkey, type ChaosUniverse, type HealerClass } from './catalog.js';
 import { DOORS } from './doors.js';
@@ -29,6 +29,10 @@ export interface DrillOpts {
   /** universe state root (sim = a fresh temp dir · test = the isolated test universe root) */
   readonly root: string;
   readonly now: Date;
+  /** Optional persistent training ledger, separate from the disposable simulation state. */
+  readonly ledgerRoot?: string;
+  /** Weave target, retained on every training timeline row. */
+  readonly weaveNode?: string;
   readonly window?: string | null;
   readonly overrides?: Readonly<Record<string, unknown>>;
   readonly incident?: string | null;
@@ -102,12 +106,12 @@ export async function runDrill(catalog: ChaosCatalog, monkeyId: string, o: Drill
   if (!monkey) throw new Error(`unknown monkey ${monkeyId} (known: ${catalog.monkeys.map(m => m.id).join(', ')})`);
   const refused = liveGuard(catalog, monkey, o.universe, o.window, o.now);
   if (refused) throw new Error(`chaos guard: ${refused}`);
-  const drill = `${o.incident ?? monkey.id}@${o.now.toISOString()}`;
-  const ledger = drillLedgerPath(o.root, catalog);
+  const drill = `${o.incident ?? monkey.id}@${o.now.toISOString()}${o.weaveNode ? ':' + randomUUID() : ''}`;
+  const ledger = drillLedgerPath(o.ledgerRoot ?? o.root, catalog);
   const row = (phase: string, at: Date, extra: Record<string, unknown>) => {
     if (o.ledger === false) return;
     mkdirSync(dirname(ledger), { recursive: true });
-    appendFileSync(ledger, `${JSON.stringify({ drill, monkey: monkey.id, antigen: monkey.antigen, incident: o.incident ?? null, universe: o.universe, family: monkey.family, phase, at: at.toISOString(), ...extra })}\n`);
+    appendFileSync(ledger, `${JSON.stringify({ drill, monkey: monkey.id, antigen: monkey.antigen, incident: o.incident ?? null, universe: o.universe, family: monkey.family, ...(o.weaveNode ? { weaveNode: o.weaveNode } : {}), phase, at: at.toISOString(), ...extra })}\n`);
   };
   const inject = { ...monkey.inject, ...(o.overrides ?? {}) };
   const first = await onePass(catalog, monkey, inject, o.root, o.now, row);

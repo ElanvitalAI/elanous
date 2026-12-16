@@ -45,6 +45,7 @@ import { pregateCarryTouched } from '../land-graph/no-spin/verdict-carry.js';
 import { preexistingOnly as preexistingOnlyRule } from '../land-graph/receipt-rules.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
 import { carriedOnce, createReceiptIdentity, fileIdentityStore, fileMissStore, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
+import { winStore } from '../land-graph/win-real-machine.js';
 import { createLiveReviewHold, fileRepairParkStore, loadReviewHoldPolicy, openReviewMust, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 import { readGreenSmartMergeParent } from '../land-graph/smart-merge/body.js';
@@ -302,6 +303,7 @@ const liveReviewHolds = new Map<string, LiveReviewHold>();
 /** One live review gate per state root ⊕ config root ⊕ repo (its ledger indexes are cached across ticks and train picks). */
 const landIdentities = new Map<string, LandReceiptIdentity>();
 export interface LandReceiptIdentity {
+  patchId(head: string): string | null;
   carries(pr: number, kind: ReceiptKind, oldHead: string, head: string, recorded?: RecordedPatchId): IdentityMatch;
   carried(c: ReceiptCarried): void;
   /** REVIEW-WAIVER-FRESH-HEAD: the door's identity key of `head` (equal iff the door's `same` · kit/receipt-identity identityKey) ·
@@ -336,6 +338,7 @@ export function landReceiptIdentity(stateRoot: string, repo: string): LandReceip
       return m;
     },
     carried,
+    patchId(head) { const own = id.of(head); return own.ok ? own.patchId : null; },
     ownDiffId(head) { return id.key(head); },
   };
   landIdentities.set(key, li);
@@ -373,6 +376,7 @@ export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: s
   if (!g) {
     const id = landReceiptIdentity(stateRoot, repo);
     g = createLiveReviewHold({
+      winPatchId: id.patchId,
       stateRoot, configRoot, accept: (r) => (require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).acceptReviewRecord(r).ok,
       carries: (kind, old, head, pr) => id.carries(pr, kind, old, head),
       fetchReceiptSource,
@@ -1979,6 +1983,38 @@ function handle(fn: () => Promise<void> | void): Promise<void> {
   return Promise.resolve().then(fn).catch(e => { console.error(`land: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; });
 }
 
+export function registerWinReceiptCommands(land: Command, target?: { root: string; repo: string }, emit: (json: string) => void = console.log) {
+  const win = land.command('win-receipt');
+  const receipts = () => {
+    const root = target?.root ?? effectiveInstanceRoot();
+    return winStore(root, head => landReceiptIdentity(root, target?.repo ?? landTarget().root ?? process.cwd()).patchId(head));
+  };
+  win.command('scenario <pr>').requiredOption('--head <sha>').requiredOption('--scenario <name>').option('--dry-run')
+    .action((pr, o) => handle(async () => {
+      const { runScenario } = await import('../land-graph/win-scenario-runner.js');
+      emit(JSON.stringify(await runScenario({ root: target?.root ?? effectiveInstanceRoot(), store: receipts(),
+        pr: Number(pr), head: o.head, scenario: o.scenario, dryRun: o.dryRun })));
+    }));
+  win.command('run').option('--once').option('--pr <n>').action((o: { pr?: string }) => handle(async () => {
+    const pr = o.pr === undefined ? undefined : Number(o.pr);
+    if (pr !== undefined && (!Number.isSafeInteger(pr) || pr <= 0)) throw Error('--pr');
+    const { runOnce } = await import('../land-graph/win-receipt-runner.js');
+    const root = target?.root ?? effectiveInstanceRoot();
+    try {
+      emit(JSON.stringify(runOnce({ root, repo: target?.repo ?? landTarget().root ?? process.cwd(),
+        store: receipts(), pr, open: () => readLandTickSnapshot(root).prs })));
+    } catch { throw Error('win-receipt-runner'); }
+  }));
+  win.command('record <pr>').requiredOption('--head <sha>').requiredOption('--host <host>')
+    .requiredOption('--result <pass|fail>').requiredOption('--summary <rows>').option('--log <file>')
+    .action((pr, o) => { emit(JSON.stringify(receipts().write({ pr: Number(pr), head: o.head,
+      host: o.host, result: o.result, summary: o.summary, log: o.log }))); });
+  win.command('waive <pr>').requiredOption('--head <sha>').requiredOption('--reason <text>').requiredOption('--by <seat>')
+    .action((pr, o) => { emit(JSON.stringify(receipts().write({ pr: Number(pr), head: o.head,
+      result: 'waived', reason: o.reason, by: o.by }))); });
+  win.command('show <pr>').action(pr => { emit(JSON.stringify(receipts().show(Number(pr)))); });
+}
+
 export function registerLandCommands(program: Command, deps: () => LandDeps = () => defaultLandDeps()): void {
   const wakeNospinOnce = async () => {
     const { wakeNospin } = await import('../land-graph/no-spin/review-wake.js');
@@ -1988,6 +2024,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     return res;
   };
   const land = program.command('land').description('Land graph — judge → land under judge-kingdom autonomy (shadow by default)');
+  registerWinReceiptCommands(land);
   (require('./land-overlap-cli.js') as typeof import('./land-overlap-cli.js')).registerLandOverlapCommand(land); // FEATURE-OVERLAP-MAP
   (require('./land-writers-cli.js') as typeof import('./land-writers-cli.js')).registerLandWritersCommand(land, deps); // LAND-WRITERS-ONE
   (require('./land-train-cli.js') as typeof import('./land-train-cli.js')).registerLandTrainCommand(land); // LAND-TRAIN-BUNDLE
@@ -2545,6 +2582,13 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const { runReviewWaiverTick } = await import('../land-graph/review-waiver-tick.js');
       const { channelPort } = await import('../land-steward/cli.js');
       const { result, row } = await runReviewWaiverTick(liveReviewWaiverPorts(d), { channel: channelPort(d.stateRoot) });
+      // Existing review-waiver trigger. A bounded one-shot child keeps SSH off the review clock.
+      if (d.mode === 'live' && !d.synthetic && process.argv[1] &&
+          (await import('../land-graph/win-receipt-runner.js')).pendingWindows(d.stateRoot).size) {
+        const child = spawn(process.execPath, [process.argv[1], '--config-dir', getElanousConfigDir(), 'land', 'win-receipt', 'run', '--once'],
+          { detached: true, stdio: 'ignore' });
+        child.on('error', () => console.error('win-receipt-runner: spawn')).unref();
+      }
       // LAND-GRAPH-NOSPIN-WAKE-ON-REVIEW: the review loop's short tick also wakes nospin PRs whose review arrived (fail-open).
       try { await wakeNospinOnce(); } catch { /* the next tick retries · the full land tick re-decides through its fingerprint */ }
       const outcome = result.status === 'done' || result.status === 'locked' ? 'ok' : 'fail';

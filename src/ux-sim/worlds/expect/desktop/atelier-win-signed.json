@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-WIN-SIGNED": { "expect": "green", "reason": "Product packaging survives signing and only one verified Windows installer passes.", "greenSince": "2026-12-16" }
+  }
+}

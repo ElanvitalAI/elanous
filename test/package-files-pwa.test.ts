@@ -20,6 +20,7 @@ test('the npm package includes the PWA package and build entry points', () => {
   expect(packed.has('apps/pwa/scripts/static-generation.ts')).toBe(true);
   expect(packed.has('apps/pwa/next.config.ts')).toBe(true);
   expect(packed.has('apps/pwa/src/app/page.tsx')).toBe(true);
+  expect(packed.has('apps/desktop/src/booth-studio/concept-3up.ts')).toBe(true);
   expect(packed.has('apps/pwa/src/components/inside/InsidePage.browser-test-support.ts')).toBe(false);
   expect(packed.has('apps/pwa/src/lib/testing/restore-module-mocks.ts')).toBe(false);
   expect(packed.has('apps/pwa/src/test-devices/graph-design-replay.ts')).toBe(true);

@@ -26,6 +26,7 @@ const MIN = 60_000; // 출처: R-TST36 · one minute in ms (scenario clock unit)
 const ASKED = Date.parse('2026-12-14T17:17:01.522Z'); // 출처: R-TST36 · pregate-light-72caf0a848052c71 submittedAt (#46485 supply ask)
 const GREEN_AT = Date.parse('2026-12-14T17:55:48Z'); // 출처: R-TST36 · PREGATE-GREEN/46485-0f8607a0155c-msb1 receipt.json mtime (02:55 KST)
 const NOW = Date.parse('2026-12-14T18:18:41.479Z'); // 출처: R-TST36 · the supply job's startedAt (03:18 KST)
+const tokens = kinds.kinds.get('pregate-light')!.reaskTokens!; // PREGATE-REREQUEST-INTENT-TOKEN: the reason params of a re-ask (job-kinds.yaml reask_tokens)
 const HEAD = '0f8607a0155cc342b0bdb7aecb32add128aeacc6'; // 출처: #46485 head 12-15
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -62,7 +63,7 @@ test('RE-ASK: an older receipt, the security re-gate and a receipt without its r
   expect(answeredBySameHead(job, () => greenAfterAsk)?.receipt).toBe(`${greenAfterAsk.dir}/receipt.json`);
 });
 
-test('RE-ASK (r1 · after requeue): a GREEN written between the first ask and a re-ask does not answer the re-ask · one after it does', () => {
+test('RE-ASK (PREGATE-REREQUEST-INTENT-TOKEN · after requeue): a tokenless re-ask is answered by a GREEN written before it · a token re-ask runs over it', () => {
   const store = newStore();
   const first = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '46485', head: HEAD } }, ASKED).job;
   cancel(store, first.key, ASKED + 10 * MIN); // 출처: R-TST36 · 장면 리터럴 — the first ask is cancelled
@@ -70,10 +71,16 @@ test('RE-ASK (r1 · after requeue): a GREEN written between the first ask and a 
   const again = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '46485', head: HEAD } }, reAskAt);
   expect([again.requeued, again.job.submittedAt, again.job.queuedAt]).toEqual([true, first.submittedAt, new Date(reAskAt).toISOString()]);
   const find = (pr: number, h: string) => (pr === 46485 && h === HEAD ? greenAfterAsk : null);
-  const r = dispatchOnce(store, kinds, deps(1, (j) => answeredBySameHead(j, find)));
-  expect(r.answered).toBeUndefined(); // the GREEN predates the re-ask — the requester asked again after it
-  expect(r.launched.map((l) => l.key)).toEqual([first.key]);
-  expect(answeredBySameHead({ ...again.job, queuedAt: new Date(GREEN_AT - MIN).toISOString() }, find)?.receipt).toBe(`${greenAfterAsk.dir}/receipt.json`); // a GREEN after the current ask still answers
+  const r = dispatchOnce(store, kinds, deps(1, (j) => answeredBySameHead(j, find, tokens)));
+  expect(r.answered).toEqual([{ key: first.key, receipt: `${greenAfterAsk.dir}/receipt.json` }]); // no token = no stated reason for a new run → the GREEN answers whatever its time
+  expect(r.launched).toEqual([]);
+  // the same re-ask with a reason token is a new run the requester wants — the GREEN before it does not answer it (r1)
+  const store2 = newStore();
+  const f2 = submit(store2, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '46485', head: HEAD } }, ASKED).job;
+  cancel(store2, f2.key, ASKED + 10 * MIN);
+  const tok = submit(store2, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '46485', head: HEAD, regate: 'receipt-source' } }, reAskAt);
+  expect(dispatchOnce(store2, kinds, deps(1, (j) => answeredBySameHead(j, find, tokens))).launched.map((l) => l.key)).toEqual([tok.job.key]);
+  expect(answeredBySameHead({ ...tok.job, queuedAt: new Date(GREEN_AT - MIN).toISOString() }, find, tokens)?.receipt).toBe(`${greenAfterAsk.dir}/receipt.json`); // a GREEN after the current ask still answers
 });
 
 test('RE-ASK (r1 · re-gate without a cancel): a finished job asked again for the same head runs over the GREEN before the ask · answered by one after', () => {
@@ -85,9 +92,9 @@ test('RE-ASK (r1 · re-gate without a cancel): a finished job asked again for th
   const reAskAt = NOW + 5 * MIN; // 출처: R-TST36 · 장면 리터럴 — a re-gate of the same head, no cancel
   const again = submit(store, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: '46485', head: HEAD, regate: 'host-gone' } }, reAskAt);
   expect([again.requeued, again.job.submittedAt, again.job.queuedAt]).toEqual([true, first.submittedAt, new Date(reAskAt).toISOString()]);
-  const r = dispatchOnce(store, kinds, { ...deps(1, (j) => answeredBySameHead(j, () => ownGreen)), nowMs: reAskAt + MIN }); // 출처: R-TST36 · 장면 리터럴
+  const r = dispatchOnce(store, kinds, { ...deps(1, (j) => answeredBySameHead(j, () => ownGreen, tokens)), nowMs: reAskAt + MIN }); // 출처: R-TST36 · 장면 리터럴
   expect([r.answered, r.launched.map((l) => l.key)]).toEqual([undefined, [first.key]]); // the GREEN predates this ask — it runs
-  expect(answeredBySameHead(again.job, () => ({ ...ownGreen, mtimeMs: reAskAt + MIN }))?.receipt).toBe(`${greenAfterAsk.dir}/receipt.json`); // 출처: R-TST36 · 장면 리터럴 — a GREEN after the re-ask answers it
+  expect(answeredBySameHead(again.job, () => ({ ...ownGreen, mtimeMs: reAskAt + MIN }), tokens)?.receipt).toBe(`${greenAfterAsk.dir}/receipt.json`); // 출처: R-TST36 · 장면 리터럴 — a GREEN after the re-ask answers it
 });
 
 test('ANSWERED (r1 · no false launch-zero): every queued ask answered ⊕ launched 0 is not a stalled lane', () => {

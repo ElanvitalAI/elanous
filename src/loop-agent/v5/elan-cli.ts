@@ -193,12 +193,16 @@ export function registerElanCommands(program: Command): void {
     });
   knob.command('set <knob> <value> <reason>')
     .description('Set a GUARDIAN land finisher knob (land.finisher.concurrency · land.finisher.resolve) and record the reason')
-    .action(async (name: string, value: string, reason: string) => {
+    .option('--verify-after <duration>', 'verification window in minutes, e.g. 60m')
+    .option('--revert-if <predicate>', 'predicate on a finisher KPI')
+    .action(async (name: string, value: string, reason: string, opts: { verifyAfter?: string; revertIf?: string }) => {
       const { liveStateRoot } = await import('../live.js');
       const { FINISHER_KNOBS, setFinisherKnob } = await import('../../land-graph/finisher-knob.js');
       try {
         if (!FINISHER_KNOBS[name]) throw new Error(`Unknown writable GUARDIAN knob: ${name} (writable: ${Object.keys(FINISHER_KNOBS).join(' · ')})`);
-        const row = setFinisherKnob(liveStateRoot(), name, Number(value), reason);
+        const duration = opts.verifyAfter;
+        if (duration && !/^\d+m$/.test(duration)) throw new Error('--verify-after must be minutes, e.g. 60m');
+        const row = setFinisherKnob(liveStateRoot(), name, Number(value), reason, new Date(), { afterMin: duration ? Number(duration.slice(0, -1)) : undefined, revertIf: opts.revertIf });
         console.log(`${row.knob} · ${row.from}→${row.to} · ${row.reason}`);
       } catch (e) {
         console.error(e instanceof Error ? e.message : String(e));

@@ -6,6 +6,9 @@ version: 1
 sites:
   - id: homepage
     sourceDir: external/elanous-homepage
+    # Source lives in another repository; this checkout does not contain it.
+    sourceRepository: ElanvitalAI/elanous-site
+    inventoryStatus: source-not-vendored
     hosting: vercel
     domain: elanous.ai
     deployCommand: vercel deploy --prod --yes
@@ -21,13 +24,17 @@ sites:
     deployCommand: bun run --cwd website build && vercel deploy --prod --yes --cwd website
     owner: OP
     status: active
+    # Migration is not complete until preview parity and DNS approval are recorded.
+    migrationStatus: pending-preview-and-approval
 
   - id: pwa-shell
     sourceDir: apps/pwa
     buildDir: apps/pwa/out
     hosting: vercel
     domain: app.elanous.ai
+    # A build is not a deployment; public hosting has not been verified.
     deployCommand: bun run --cwd apps/pwa build
+    inventoryStatus: unverified
     owner: UX
     status: active
 
@@ -46,3 +53,22 @@ retiredPaths:
     replacedBySite: docs
     redirectUrl: https://docs.elanous.ai
     reason: legacy GitHub Pages target unified into Vercel docs.elanous.ai structure
+
+# Internal endpoints are not public sites and must not be counted as such.
+internal:
+  - domain: pub.elanous.ai
+    visibility: internal
+
+# Additional public website documented by MK; source and hosting are outside this checkout.
+externalInventory:
+  - domain: elanvital.ai
+    sourceRepository: joosung80/elanvitalhome
+    owner: MK
+    inventoryStatus: source-and-hosting-unverified
+
+# Do not interpret the retiredPaths declarations as evidence that live redirects exist.
+# DNS/domain changes require explicit crown approval after preview HTTP and page parity checks.
+migrationGate:
+  requiresPreviewHttp200: true
+  requiresPageParity: true
+  requiresCrownApprovalBeforeDns: true

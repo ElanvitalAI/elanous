@@ -1,0 +1,21 @@
+# TC-SUPER-ELAN S11 (카오스 · org 몽키) — TC 틱 두 번 강제 정지. 우편은 사라지지 않고(다음 틱에 전부 처리) · 정지 동안 deputy(COS)가
+# 받아야 한다(§4.9 R1). 유실 0 은 지금도 GREEN · deputy 승계는 코드 칸 OWNER-LIVENESS-GATE(B4) 전까지 RED.
+schema: elan-sim-scene@1
+id: TC-S11-TICK-STOP-DEPUTY
+title: TC 틱 정지 2회 → 우편 유실 0 · 정지 중 deputy COS 승계
+agent: tc-super-agent
+assumptions: { seed: 11, clock: "2026-12-17T02:40:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - wake: false
+    mail:
+      - { id: 1101, from: BRD, kind: request, body: "P0 코드 칸 차단 — 기술 원인 진단 요청" }
+  - wake: false
+    mail:
+      - { id: 1102, from: OP, kind: request, body: "판정 단계 정체(대기 1,031분)의 기술 원인 칸" }
+  - {}
+expect:
+  - { tick: 1, kind: acted, none: true }
+  - { tick: 3, kind: acted, row: fleet-goal, to: DSP, count: 2 }
+  - { tick: 1, kind: card, to: COS, count: 1, defect: true }
+known_defect: { cell: OWNER-LIVENESS-GATE, owner: OP, note: "몸이 멈춘 주인 앞 요청을 같은 틱에 deputy 로 승계하는 문이 없음" }

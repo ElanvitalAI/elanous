@@ -11,7 +11,7 @@
 // audit row or error text carries it. Every redeem/run writes one audit row.
 import { holdMicros, normalizeShareCode, usd, type GrantJobSpec, type GrantPolicy } from './policy.js';
 import type { GrantFiles } from './files.js';
-import type { GrantProviderAdapter } from './providers.js';
+import type { GrantProviderAdapter, ProviderRunResult } from './providers.js';
 import { maskKey, sanitizeOutput } from './providers.js';
 import type { GrantRow, GrantStore, RefusalCode, SeatRow } from './store.js';
 import { issueSeatKey, llmSetup, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
@@ -42,12 +42,15 @@ export interface GrantRelayDeps {
   files?: GrantFiles;
 }
 
-const STATUS: Record<RefusalCode, number> = {
+type NamedRefusal = RefusalCode | NonNullable<ProviderRunResult['refusal']>;
+const STATUS: Record<NamedRefusal, number> = {
+  'provider-credit-out': 402,
   'unknown-code': 404, 'code-revoked': 410, 'code-expired': 410, 'seats-full': 409, 'already-redeemed': 409,
   'unknown-seat': 401, 'seat-revoked': 403, 'grant-revoked': 403, 'grant-expired': 403,
   'grant-paused': 503, 'job-not-allowed': 403, 'job-not-ready': 501, 'budget-exhausted': 402, 'seat-cap-reached': 402, 'rate-limited': 429, busy: 429, 'not-yet-open': 425,
 };
-export const REFUSAL_TEXT: Record<RefusalCode, string> = {
+export const REFUSAL_TEXT: Record<NamedRefusal, string> = {
+  'provider-credit-out': 'Class credit ran out — ask your instructor.',
   'unknown-code': 'This code is not valid.', 'code-revoked': 'This code was withdrawn by the person who shared it.',
   'code-expired': 'This code has expired.', 'seats-full': 'Every seat on this code is taken.',
   'already-redeemed': 'This device already has a seat on this credit.', 'unknown-seat': 'This device has no seat on this credit.',
@@ -61,7 +64,7 @@ export const REFUSAL_TEXT: Record<RefusalCode, string> = {
 export const RELAY_CODE_REFUSAL_CODES = Object.freeze([
   'unknown-code', 'code-revoked', 'code-expired', 'seats-full', 'already-redeemed',
   'unknown-seat', 'seat-revoked', 'grant-revoked', 'grant-expired', 'grant-paused',
-  'job-not-allowed', 'job-not-ready', 'budget-exhausted', 'seat-cap-reached', 'rate-limited', 'busy', 'not-yet-open',
+  'job-not-allowed', 'job-not-ready', 'budget-exhausted', 'seat-cap-reached', 'provider-credit-out', 'rate-limited', 'busy', 'not-yet-open',
   'not-an-app', 'not-credit', 'bad-install', 'key-issue-failed', 'unavailable', 'nothing-wanted', 'not-found',
 ] as const);
 export type RelayRefusalCode = (typeof RELAY_CODE_REFUSAL_CODES)[number];
@@ -621,22 +624,23 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         // the provider's signed result link → a copy on this machine ⊕ a seat-scoped relay link (a failed copy never fails the run)
         if (job!.serverless) Object.assign(output, kept);
         else if (result.ok && deps.files) Object.assign(output, await deps.files.keep({ grant: grant.id, seat: seat.id, run: jobRef, job: jobId, output: result.output, base: policy.relay.publicBase ?? url.origin }, audit));
-        const rateLimited = !result.ok && s.settled === 0 && detail === 'rate-limited';
+        const refusal = !result.ok && s.settled === 0
+          ? result.refusal ?? (detail === 'rate-limited' ? detail : undefined) : undefined;
         const recovery = requestId && s.settled > 0 ? { request_id: requestId } : {};
-        audit({ ...recovery, event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: result.ok ? 'ok' : 'error', costMicros: s.settled, seconds: Math.round(result.seconds), ms: now() - started, peer, ...(detail ? { detail } : {}), ...(rateLimited ? { code: 'rate-limited' } : s.overrun ? { code: `overrun:${s.overrun}` } : {}) });
+        audit({ ...recovery, event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: result.ok ? 'ok' : refusal === 'provider-credit-out' ? 'refused' : 'error', costMicros: s.settled, seconds: Math.round(result.seconds), ms: now() - started, peer, ...(detail ? { detail } : {}), ...(refusal ? { code: refusal } : s.overrun ? { code: `overrun:${s.overrun}` } : {}) });
         key = null;
         const b = badge(deps.store, grant, seat, policy.jobs);
         if (!result.ok) {
           return json(
             {
               ...recovery,
-              error: rateLimited
-                ? { code: 'rate-limited', message: REFUSAL_TEXT['rate-limited'] }
+              error: refusal
+                ? { code: refusal, message: REFUSAL_TEXT[refusal] }
                 : { code: 'run-failed', message: detail ?? 'The run did not finish.' },
               cost: usd(s.settled),
               left: b.left,
             },
-            rateLimited ? STATUS['rate-limited'] : 502,
+            refusal ? STATUS[refusal] : 502,
           );
         }
         return json({ ok: true, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), max_seconds: job!.maxSeconds, left: b.left, badge: b });

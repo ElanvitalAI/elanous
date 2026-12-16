@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-WSL-KEEP-NATIVE-READY
+    module: src/ux-sim/sim-world/desktop/win-wsl-keep-native-ready.ts

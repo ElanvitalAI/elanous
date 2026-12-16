@@ -379,13 +379,18 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         if (!hasLadderConflictMarkers(text)) { unresolved.push(`${path} (not a text conflict)`); continue; }
         const ours = git()(['show', `:2:${path}`]); const theirs = git()(['show', `:3:${path}`]); const baseStage = git()(['show', `:1:${path}`]);
         let done = false; const tried: string[] = [];
+        // SMART-MERGE-HUNK-FIRST ②: the next brain hears why the previous one's resolution was refused (once per file · bounded)
+        const withRefusal = (ctx: string): string => {
+          const last = tried.at(-1);
+          return last ? `${ctx}\nThe previous resolution of this file was refused (${last.slice(0, 200)}) — keep every line main added, keep the PR's change, do not copy one side.`.slice(0, policy.llm.contextMaxChars + 260) : ctx;
+        };
         // the retry starts one brain further down the list — the brain whose resolution verify refused does not get it again
         const brains = [...policy.llm.brains.slice(Math.min(st.llmTries - 1, policy.llm.brains.length - 1)), ...policy.llm.brains.slice(0, Math.min(st.llmTries - 1, policy.llm.brains.length - 1))];
         for (const name of brains) {
           const brain = b.brain(name, [path]);
           if (!brain) { tried.push(`${name}=unavailable`); continue; }
           let out: string;
-          try { out = await brain(path, text, wt, contextFor(path)); } catch (e) { tried.push(`${name}=${(e as Error).message.slice(0, 60)}`); continue; }
+          try { out = await brain(path, text, wt, withRefusal(contextFor(path))); } catch (e) { tried.push(`${name}=${(e as Error).message.slice(0, 60)}`); continue; }
           // never «take ours» (or theirs) wholesale: one side's copy drops the other side's change
           const wholesale = (ours.status === 0 && out === ours.stdout && ours.stdout !== theirs.stdout) || (theirs.status === 0 && out === theirs.stdout && ours.stdout !== theirs.stdout);
           if (!out.trim() || hasLadderConflictMarkers(out) || !validSyntax(path, out) || wholesale) { tried.push(`${name}=${wholesale ? 'one-side' : 'invalid'}`); continue; }

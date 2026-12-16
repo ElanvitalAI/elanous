@@ -1,3 +1,4 @@
+import { appendBatchKpi } from './finisher-kpi.js';
 import { fileDeskStore, finish, parseJobKinds } from '../kit/gate-desk/index.js';
 import { rehomeDesk } from './land-desk.js';
 import { rehomeOne } from './receipt-rehome.js';
@@ -6,8 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readReceipt } from '../cli/land-graph-cli.js';
-import { appendKnob, knobPath, loadElanLedgerPolicy } from '../kit/elan-ledger/index.js';
-import { FINISHER_RESOLVE_KNOB, readFinisherResolve, setFinisherConcurrency, setFinisherKnob } from './finisher-knob.js';
+import { appendKnob, knobPath, loadElanLedgerPolicy, readKnobs } from '../kit/elan-ledger/index.js';
+import { FINISHER_RESOLVE_KNOB, readFinisherResolve, readFinisherConcurrency, setFinisherConcurrency, setFinisherKnob, sweepFinisherKnobs } from './finisher-knob.js';
 import { matchCell } from './cell-link.js';
 import { FINISH_JOB_MAX_MS, finishKindFor, jobKey, readBook, runFinisher, settle, stalePrs, writeBook, type FinishJob } from './finisher.js';
 import { appendLedger, decide, readLedger, tickLand, type Facts, type Focused, type LandDeps, type PrInfo, type Receipt } from './land-graph.js';
@@ -201,7 +202,7 @@ describe('LAND-OWNS-RECEIPT · 07:3x queue replay', () => {
       await tick();
       expect([launched.length, pushed.length]).toEqual([3, 3]);
       const row = setFinisherConcurrency(root, 6, 'Drain the backlog', new Date('2026-11-27T07:40:00Z'));
-      expect(row).toMatchObject({ elan: 'GUARDIAN', knob: 'land.finisher.concurrency', from: 3, to: 6, reason: 'Drain the backlog' });
+      expect(row).toMatchObject({ elan: 'GUARDIAN', knob: 'land.finisher.concurrency', from: 3, to: 6, reason: 'Drain the backlog', status: 'applied', revert_if: 'finisher_batch_done_per_h <= 6', verify_at: '2026-11-27T08:40:00.000Z' });
       await tick();
       expect([launched.length - 3, pushed.length - 3]).toEqual([6, 6]);
     } finally {
@@ -511,16 +512,18 @@ describe('LAND-FINISHER-RESOLVE-SPLIT', () => {
     try {
       expect(readFinisherResolve(root)).toBe(3);
       const row = setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 1, 'one capsule at a time', new Date(at));
-      expect(row).toMatchObject({ elan: 'GUARDIAN', knob: 'land.finisher.resolve', from: 3, to: 1, status: 'kept' });
+      expect(row).toMatchObject({ elan: 'GUARDIAN', knob: 'land.finisher.resolve', from: 3, to: 1, status: 'applied' });
       const launched: number[] = [];
       const out = runFinisher({ jobs: {} }, [21, 22].map(n => ({ pr: mk(n), kind: 'refresh' as const })), llmDeps(root, launched), true);
       expect(out.map(o => o.state)).toEqual(['resolving', 'busy']);
       expect(out[1]!.why).toBe('finisher 1/1 resolving');
-      setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 0, 'capsules off', new Date(at));
+      appendKnob(knobPath(root, 'GUARDIAN', loadElanLedgerPolicy()), [{ ...row, status: 'kept' }]);
+      const row2 = setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 0, 'capsules off', new Date(Date.parse(at) + 1));
       launched.length = 0;
       expect(runFinisher({ jobs: {} }, [{ pr: mk(23), kind: 'refresh' }], llmDeps(root, launched), true).map(o => o.why)).toEqual(['finisher 0/0 resolving']);
       expect(launched).toEqual([]);
-      expect(setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 99, 'too many', new Date(at))).toMatchObject({ to: 6, clamped: true });
+      appendKnob(knobPath(root, 'GUARDIAN', loadElanLedgerPolicy()), [{ ...row2, status: 'kept' }]);
+      expect(setFinisherKnob(root, FINISHER_RESOLVE_KNOB, 99, 'too many', new Date(Date.parse(at) + 2))).toMatchObject({ to: 6, clamped: true });
       // the pregate knob is unchanged by the capsule knob
       expect(setFinisherConcurrency(root, 4, 'pregates', new Date(at))).toMatchObject({ knob: 'land.finisher.concurrency', from: 3, to: 4 });
       expect(() => setFinisherKnob(root, 'land.finisher.other', 2, 'nope', new Date(at))).toThrow('Unknown finisher knob');
@@ -549,4 +552,23 @@ describe('LAND-FINISHER-CONCURRENCY-KNOB ① · the land tick reports finisherKp
       expect(JSON.parse(readFileSync(join(root, 'land-graph', 'last-tick.json'), 'utf8')).finisherKpi).toEqual({ finisher_batch_done_per_h: 4, refresh_busy_skips: 2 });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+test('finisher owner verifies, rejects foreign KPI, reverts twice and freezes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'knob-verify-'));
+  try {
+    const t = new Date('2026-12-15T00:00:00Z');
+    expect(() => setFinisherConcurrency(root, 6, 'bad', t, { revertIf: 'test.queue >= 6' })).toThrow('readable KPI');
+    const path = knobPath(root, 'GUARDIAN', loadElanLedgerPolicy());
+    for (let i = 0; i < 2; i++) {
+      const now = new Date(t.getTime() + i * 61 * 60_000);
+      const row = setFinisherConcurrency(root, 6, 'test', now);
+      expect(row.status).toBe('applied');
+      appendBatchKpi(root, { at: row.verify_at, done: 6, busy: 0, refreshBusy: 0 });
+      sweepFinisherKnobs(root, new Date(row.verify_at));
+      expect(readFinisherConcurrency(root)).toBe(3);
+    }
+    expect(readKnobs(path).map(r => r.status)).toEqual(['applied', 'reverted', 'applied', 'reverted', 'frozen']);
+    expect(() => setFinisherConcurrency(root, 6, 'again', new Date(t.getTime() + 122 * 60_000))).toThrow('frozen');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

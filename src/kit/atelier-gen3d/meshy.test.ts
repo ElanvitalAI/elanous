@@ -19,7 +19,7 @@ test.each(['declared oversize', 'streamed oversize', 'foreign origin', 'invalid 
       const relay = 'https://relay.example.test';
       const seatsPath = join(folder, 'seats.json');
       await writeFile(seatsPath, JSON.stringify({ seats: [{
-        relay, token: 'fixture-seat-token', jobs: [pack.meshy.seat_job], until: '2027-01-01T00:00:00Z',
+        grant: 'grant_0123456789ab', relay, token: 'fixture-seat-token', jobs: [pack.meshy.seat_job], until: '2027-01-01T00:00:00Z',
       }] }));
       let downloads = 0;
       let cancelled = false;
@@ -62,7 +62,7 @@ test('a seat allowing only another job leaves Meshy unavailable', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'meshy-test-'));
   try {
     const seatsPath = join(folder, 'seats.json');
-    await writeFile(seatsPath, JSON.stringify({ seats: [{ jobs: ['image-to-3d'], until: '2027-01-01T00:00:00Z' }] }));
+    await writeFile(seatsPath, JSON.stringify({ seats: [{ grant: 'grant_0123456789ab', jobs: ['image-to-3d'], until: '2027-01-01T00:00:00Z' }] }));
     const opts = { seatsPath, now: () => new Date('2026-12-14T00:00:00Z'), outPath: () => join(folder, 'quality.glb') };
     expect(await registry.meshyEngine(opts).availability(opts)).toEqual({
       ok: false, need: 'code', line: 'status.gen3dConnect',

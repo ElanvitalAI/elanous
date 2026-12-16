@@ -48,12 +48,15 @@ import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.j
 import type { ElanDecision, ElanDecisionInput } from '../../kit/elan-resident/decide.js';
 import { LEASE_HOLDER_CHOICES, unhealthyLeases, type HolderHealth, type UnhealthyLease } from '../../kit/elan-resident/lease-health.js';
 import { pairingFacet } from '../../kit/elan-resident/pairing.js';
+import { answerAskingHands, askingSeatsFromFacts } from '../../kit/work-pull/asking-seats.js';
 import { handBrainExclusion, readWorldHostBrains } from '../../resource-ledger/world-summary.js';
 import type { WorldHostBrains } from '../../resource-ledger/world-types.js';
 import { isJudgeHand } from '../../seat/hand-pool.js';
 import { censusHandViews, censusWorkingHands, formatWorkingHandsLine, handsUnknown, type WorkerCensus, type WorkingHandsKpi } from '../../worker/census.js';
 
 export const AGENT_ID = 'dsp';
+/** fed-state tail read for the asking seats (12-16: ~1 MB ≈ 3 h of facts · the window is minutes). */
+const ASKING_TAIL_BYTES = 4 * 1024 * 1024;
 /** Same exclusion as op-next-action: umbrella/decision cells are never assigned. */
 const NOT_ASSIGNABLE = new Set(['umbrella', 'decision']);
 const PRIORITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2 };
@@ -152,6 +155,10 @@ export interface DspDeps {
   readStalledHands?(now: Date): Promise<readonly string[] | null> | readonly string[] | null;
   /** Quarantined zombie hands excluded from stalled/stopped recovery (wired from liveQuarantinedHands in liveDeps). */
   readQuarantined?(now: Date): ReadonlySet<string> | readonly string[];
+  /** DSP-ANSWER-ASKING-HANDS — seats whose latest work fact (fed-state type work) is a fresh `eln work next → empty`: the hand
+   *  itself just asked for work and the door had nothing it may take unhinted. Proof of life newer than the pane census (no-pane ·
+   *  blocked screen). Absent / null = not measured (the census alone, as before). */
+  readAskingSeats?(now: Date, freshMin: number): ReadonlySet<string> | null;
   /** ELAN-INTELLIGENCE-CONTRACT (b) — a decision point (kit/elan-resident/decide elanDecide: fences → Jev → rule fallback).
    *  Absent = the rule alone (recorded as rule-fallback · «no decide port»). */
   decide?(input: ElanDecisionInput): Promise<ElanDecision>;
@@ -345,7 +352,12 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       lastThreadOver = {};
       tickTouched = new Set<string>();
       const nowMs = ctx.now.getTime();
-      const hands = await tickRead(Infinity, () => deps.readHands(ctx.now));
+      const askingMin = readPolicy('asking_fresh_min');
+      const askingSeats: ReadonlySet<string> = (() => {
+        if (!deps.readAskingSeats || askingMin === null || !(askingMin > 0)) return new Set<string>();
+        try { return deps.readAskingSeats(ctx.now, askingMin) ?? new Set<string>(); } catch { return new Set<string>(); }
+      })();
+      const hands = answerAskingHands(await tickRead(Infinity, () => deps.readHands(ctx.now)), askingSeats);
       const board = deps.readCells();
       const hints = deps.readHints(ctx.now) ?? {};
       const activePool = deps.readActivePool ? (() => { try { return deps.readActivePool!(); } catch { return null; } })() : null;
@@ -353,6 +365,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       lastEligible = []; lastExcluded = new Map(); lastStale = []; lastNoStart = [];
       lastHold = deps.readRecovery ? (() => { try { return deps.readRecovery!(ctx.now); } catch { return null; } })() : null;
       const facts: string[] = [];
+      if (askingSeats.size) facts.push(`일 달라는 손 ${askingSeats.size}(${[...askingSeats].sort().join('·')}) — 최근 eln work next 빈손 · 화면 판독보다 우선(멈춤 아님)`);
       lastStuck = null; lastRelease = []; lastStalled = []; reapCandidates = []; lastRecover = []; lastStopped = [];
       if (!hands) facts.push('손 풀(hand pool) 을 읽지 못함 — KPI 모름');
       if (!board) facts.push('체크리스트를 읽지 못함 — KPI 모름');
@@ -532,7 +545,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         stoppedMap.set(seat, { seat, cell: resolvedCell, why, noPane });
       };
       for (const h of hands) if (h.state === 'no-pane' && !h.judge && !isJudgeHand(h.seat) && !h.unobserved && (Boolean(h.cell) || (idle.length === 0 && ready.length > 0))) addStopped(h.seat, h.cell ?? null, `${h.seat} stopped (no-pane)`, { noPane: true });
-      for (const s of (lastStuck as StuckRead | null)?.tally.hands ?? []) addStopped(s.seat, null, `${s.seat} blocked ${Math.round(s.ageMs / 60_000)}m (${s.sources.join('·')})`, { ageMin: s.ageMs / 60_000 });
+      for (const s of (lastStuck as StuckRead | null)?.tally.hands ?? []) if (!askingSeats.has(s.seat.toUpperCase())) addStopped(s.seat, null, `${s.seat} blocked ${Math.round(s.ageMs / 60_000)}m (${s.sources.join('·')})`, { ageMin: s.ageMs / 60_000 });
 
       // Only the joined hand pool establishes a reachable seat. A registry id is not a pane address.
       const liveHand = (seat: string): boolean => {
@@ -1032,6 +1045,13 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
     readCensus: (now) => censusOnce(now),
     readHostBrains: (now) => readWorldHostBrains(now),
     readQuarantined: (now) => quarantinedOnce(now),
+    readAskingSeats: (now, freshMin) => {
+      try {
+        const { readTailRows } = require('../../kit/pipeline-check/probes.js') as typeof import('../../kit/pipeline-check/probes.js');
+        const { fedStatePath } = require('../../fed-state/ledger.js') as typeof import('../../fed-state/ledger.js');
+        return askingSeatsFromFacts(readTailRows(fedStatePath(stateRoot), ASKING_TAIL_BYTES), now.getTime(), freshMin);
+      } catch { return null; }
+    },
     async readHands(now) {
       try {
         const c = await censusOnce(now);

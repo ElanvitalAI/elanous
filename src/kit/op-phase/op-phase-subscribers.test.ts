@@ -94,6 +94,19 @@ describe('ACCEL → the five tick with ACCEL knobs · observed ⊕ capacity rows
       'GATE-DESK': { queue: 3, room: 2, rate_per_h: null, running: 0, executed: null, failed: null }, // rate_per_h · executed · failed: gate-desk/events.jsonl 없음(이 합성) → null · COS-CALIBRATE-AUTO-ADOPT ⑤ · PIPELINE-RNR
     });
   });
+  test('BRD-SUPPLY-PULL-ACTS: ready_to_claim_per_hour_min follows the phase land target (ACCEL --land 30 → 30 · YAML 50 is only the base)', () => {
+    const defs = liveAgentDefs(livePhasePolicy());
+    expect(defs.subs.find(s => s.actor === 'BRD')!.targets).toEqual({ ready_to_claim_per_hour_min: 'lands_per_hour' });
+    const policy = livePhasePolicy();
+    const r = decideSet({ phase: 'ACCEL', land: 30, budgets: {}, by: 'OP', why: '대표: 착지 30/h' }, policy, standingTargets(), liveCaps(policy), new Date(T0));
+    appendRow(root, r.row!);
+    const h = phaseTickBegin('BRD', { ready_cells_min: 20, turn_every_min: 30, max_per_tick: 1, ready_to_claim_per_hour_min: 50 }, { stateRoot: root, now: new Date(T0 + 2 * MIN) });
+    expect(h.policies.ready_to_claim_per_hour_min).toBe(30);
+    expect(h.policies.ready_cells_min).toBe(25);
+    const c = phaseCard({ id: 'brd', rights: { actions: [], maxPerTick: 1, cooldownMin: 30 }, kpi: { name: 'ready_to_claim_per_hour', target: 50, dir: 'at_least', unit: '칸/h' }, escalateAfterMin: 60 } as unknown as AgentCard,
+      h.policies, 'ready_to_claim_per_hour_min');
+    expect(c.kpi.target).toBe(30);
+  });
   test('the runtime card follows too: max_per_tick · cooldown · the KPI target behind $policies', () => {
     const card = { id: 'brd', rights: { actions: [], maxPerTick: 1, cooldownMin: 30 }, kpi: { name: 'ready_cells', target: 20, dir: 'at_least', unit: '칸' }, escalateAfterMin: 60 } as unknown as AgentCard; // 출처: 내부 문서 `OP-PHASE` §6 (fixture literal)
     const c = phaseCard(card, { max_per_tick: 1, cooldown_min: 30, escalate_after_min: 60, ready_cells_min: 30 }, 'ready_cells_min'); // 출처: 내부 문서 `OP-PHASE` §6 (fixture literal)

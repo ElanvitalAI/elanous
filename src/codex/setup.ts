@@ -358,3 +358,13 @@ async function runCodexSetupImpl(
 
   return { authMode, model, config: marked };
 }
+
+/** Switch Codex desktop to a person's provider key, independently of a class seat. */
+export async function applyOwnCodexKey(provider: string, key: string, deps: import('../kit/compute-grant/codex-setup.js').CodexSetupDeps) {
+  const { loadGrantPolicy } = await import('../kit/compute-grant/policy.js');
+  const { applyClassLlm } = await import('../kit/compute-grant/codex-setup.js');
+  const spec = loadGrantPolicy().llmKeys[provider];
+  if (!spec || spec.delivery !== 'key') return { ok: false as const, reason: 'Unknown direct-key provider' };
+  if (!key || /[\r\n\0]/.test(key)) return { ok: false as const, reason: 'Invalid key' };
+  return applyClassLlm({ provider, apiBase: spec.apiBase, ...spec.codex, key }, deps, 'personal-key');
+}

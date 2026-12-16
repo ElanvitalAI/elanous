@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-WIN-RECEIPT-AUTO-RUNNER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-RECEIPT-AUTO-RUNNER",
+      "reason": "Uncovered files and over-cap plans hand off without execution. Missing host prerequisites back off without receipts. Only a measured pass releases the Windows hold. Failed tests stay held and infrastructure failures retry without receipts."
+    }
+  }
+}

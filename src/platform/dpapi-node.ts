@@ -1,3 +1,4 @@
+import { spawnWindowsPowerShell } from './win-powershell-child.cjs';
 import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
 import { win32 } from 'node:path';
 import type { Dpapi } from './dpapi.js';
@@ -36,14 +37,14 @@ export function createNodeDpapi(
       return new Promise<Uint8Array>((resolve, reject) => {
         const failure = () => reject(new Error('Windows DPAPI process failed'));
         try {
-          const child = run(file, ['-NoProfile', '-NonInteractive', '-Command', unprotect], {
-            encoding: 'utf8', windowsHide: true, timeout: timeoutMs,
+          const child = spawnWindowsPowerShell((exe, args, env) => run(exe, args, {
+            env, encoding: 'utf8', windowsHide: true, timeout: timeoutMs,
           }, (error, stdout) => {
             if (error) return failure();
             const clear = Buffer.from(stdout, 'base64');
             if (!clear.length || clear.toString('base64') !== stdout) return failure();
             resolve(clear);
-          });
+          }), ['-NoProfile', '-NonInteractive', '-Command', unprotect], process.env, file);
           if (!child.stdin) return failure();
           child.stdin.on('error', failure);
           child.stdin.end(Buffer.from(bytes).toString('base64'));

@@ -374,6 +374,9 @@ export async function dispatchPinnedRail(opts: DispatchPinnedRailOpts): Promise<
   try {
     let pinnedSha: string;
     if (opts.targetSha !== undefined) {
+      if (readDesiredRecord(join(opts.railDir, DESIRED_FILENAME))?.rolledBackFrom === normalizeCommitSha(opts.targetSha)) {
+        return { ok: false, pinnedSha: null, reason: 'rolled-back-sha', results: [] };
+      }
       const pinned = pinDesiredSha({
         railDir: opts.railDir,
         sha: opts.targetSha,

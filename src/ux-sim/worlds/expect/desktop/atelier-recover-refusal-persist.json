@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-RECOVER-REFUSAL-PERSIST": { "expect": "green", "reason": "Reopened paid cards keep the relay refusal without retry or resubmission.", "greenSince": "2026-12-16" }
+  }
+}

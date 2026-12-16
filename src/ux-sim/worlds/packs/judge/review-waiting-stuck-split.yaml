@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-WAITING-STUCK-SPLIT-MIXED
+    module: src/ux-sim/sim-world/judge/review-waiting-stuck-split.ts

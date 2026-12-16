@@ -1,13 +1,24 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { connectMemberRelay } from './member-connect-relay.js';
 import { readRelayMemberKeyId } from '../relay/member-key-binding.js';
 
 const synthetic = { id: '11111111-1111-4111-8111-111111111111', key: 'emk_syntheticOnly' };
-test('new server key is delivered to a private file and config preserves unrelated settings', async () => {
+// Enrollment writes the binding using the process config root.
+function useConfigRoot(root: string) {
+  const previous = getElanousConfigDirOverride();
+  const source = getElanousConfigDirOverrideSource();
+  setElanousConfigDir(root);
+  return () => previous ? setElanousConfigDir(previous, source) : resetElanousConfigDir();
+}
+
+async function checkEnrollment(checkFiles: (paths: string[]) => void) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'connect-relay-')));
+  const restore = useConfigRoot(root);
   try {
     writeFileSync(join(root, 'config.json'), JSON.stringify({ llm: { provider: 'fixture' }, nexus: { relay: { enabled: false, url: 'wss://relay.example.test/host' } } }));
     const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -23,23 +34,42 @@ test('new server key is delivered to a private file and config preserves unrelat
     expect(config.nexus.relay).toMatchObject({ enabled: false, url: 'wss://relay.example.test/host', memberNexusUrl: 'https://api.elanous.ai' });
     const file = config.nexus.relay.memberKeyFile;
     expect(readFileSync(file, 'utf8').trim()).toBe(synthetic.key);
-    expect(statSync(file).mode & 0o777).toBe(0o600);
     const bindingPath = file + '.binding.json';
-    expect(statSync(bindingPath).mode & 0o777).toBe(0o600);
+    checkFiles([file, bindingPath, join(root, 'config.json')]);
     expect(readFileSync(bindingPath, 'utf8')).not.toContain(synthetic.key);
-    expect(readRelayMemberKeyId(root)).toBe(synthetic.id);
-    expect(statSync(join(root, 'config.json')).mode & 0o777).toBe(0o600);
+    expect(readRelayMemberKeyId(root, { configDir: root, profile: root })).toBe(synthetic.id);
     expect(readFileSync(join(root, 'config.json'), 'utf8')).not.toContain(synthetic.key);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
+  } finally { restore(); rmSync(root, { recursive: true, force: true }); }
+}
+
+test('new server key is delivered to a private file and config preserves unrelated settings', () =>
+  checkEnrollment(([file, binding, config]) => {
+    const root = dirname(config);
+    expect(dirname(realpathSync(file))).toBe(root);
+    expect(dirname(realpathSync(binding))).toBe(root);
+    const outside = mkdtempSync(join(root, 'other-'));
+    expect(readRelayMemberKeyId(root, { platform: 'win32', configDir: outside, profile: outside })).toBeUndefined();
+  }));
+
+test.skipIf(process.platform === 'win32')('POSIX enrollment files are 0600', () =>
+  checkEnrollment(paths => {
+    for (const path of paths) expect(statSync(path).mode & 0o777).toBe(0o600);
+  }));
 
 test('denied/forged issuance, unsafe config and existing credentials never silently replace relay settings', async () => {
   for (const mode of ['denied', 'forged', 'existing', 'symlink'] as const) {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'connect-relay-refuse-')));
+    const config = join(root, 'config.json');
+    const lstat = fs.lstatSync;
+    const dangling = mode === 'symlink' && process.platform === 'win32' ? spyOn(fs, 'lstatSync') : undefined;
     try {
-      const config = join(root, 'config.json');
       if (mode === 'existing') writeFileSync(config, '{"nexus":{"relay":{"memberKeyFile":"existing-private-file"}}}');
-      if (mode === 'symlink') symlinkSync(join(root, 'missing'), config);
+      if (dangling) {
+        // open sees ENOENT, but lstat still sees the entry. No Windows link privilege needed.
+        const entry = lstat(root);
+        entry.isSymbolicLink = () => true;
+        dangling.mockImplementation(((path: string) => path === config ? entry : lstat(path)) as typeof lstat);
+      } else if (mode === 'symlink') symlinkSync(join(root, 'missing'), config);
       let networkCalls = 0;
       const fetchImpl = (async () => {
         networkCalls += 1;
@@ -55,12 +85,13 @@ test('denied/forged issuance, unsafe config and existing credentials never silen
       }
       if (mode === 'existing') expect(readFileSync(config, 'utf8')).toContain('existing-private-file');
       if (mode === 'symlink') expect(existsSync(join(root, 'missing'))).toBe(false);
-    } finally { rmSync(root, { recursive: true, force: true }); }
+    } finally { dangling?.mockRestore(); rmSync(root, { recursive: true, force: true }); }
   }
 });
 
 test('MEMBER-KEY-RETRY-ORDER: concurrent race after fake 201 revokes the orphan server key and preserves winner', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'connect-relay-race-')));
+  const restore = useConfigRoot(root);
   const requests: Array<{ method: string; url: string; auth: string | null }> = [];
   try {
     const configPath = join(root, 'config.json');
@@ -91,5 +122,5 @@ test('MEMBER-KEY-RETRY-ORDER: concurrent race after fake 201 revokes the orphan 
     expect(readdirSync(root).some(name => name.endsWith('.key'))).toBe(false);
     expect(readdirSync(root).some(name => name.endsWith('.binding.json'))).toBe(false);
     expect(JSON.parse(readFileSync(configPath, 'utf8')).nexus.relay.memberKeyFile).toBe('/winner.key');
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { restore(); rmSync(root, { recursive: true, force: true }); }
 });

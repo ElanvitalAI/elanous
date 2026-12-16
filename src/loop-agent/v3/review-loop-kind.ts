@@ -328,7 +328,12 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       const k = runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo));
       return unread.includes(w) || badResult.includes(w) || plan.held.some(h => h.target === k) || overCapWaits.some(x => x.pr === w.pr && x.head === w.head);
     }).length;
-    const baseWaiting = plan.waiting + unread.length + badResult.length + deferredWaits.length - deadWaiting;
+    // REVIEW-WAITING-STUCK-SPLIT: a wait held at the same-head run cap cannot be reviewed until a new diff or a human — its own count
+    // (review_stuck · incident to the supervisor), not this loop's reviewable demand (a retry-exhausted one is already a dead row).
+    // review_stuck = every cap-held wait · the waiting subtraction skips the ones already subtracted as dead rows (once only).
+    const stuckWaiting = (plan.stuck ?? []).length;
+    const stuckNotDead = (plan.stuck ?? []).filter(s => !deadWaits.some(w => runKey(w.pr, w.head, ids.identityKey(w.pr, w.head, w.trainRepo)) === s.target)).length;
+    const baseWaiting = plan.waiting + unread.length + badResult.length + deferredWaits.length - deadWaiting - stuckNotDead;
     const reclaimNeeded = free === 0 && running === 0 && baseWaiting > 0 && Boolean(deps.reclaimSlots);
     const stepLimit = actionLimit - Number(reclaimNeeded);
     // The planner also counts slots a settle would release. Only already available slots can start before maintenance.
@@ -355,7 +360,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const reviewWaiting = baseWaiting + deferredStarts.length;
     // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
     const split = reviewWaitSplit(plan, [...deferredWaits, ...deferredStarts, ...badResult, ...unread]);
-    const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
+    const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
     // nothing could settle or release them). Observe writes only what it decided (KPI · new incidents · retry resets) onto a fresh read.
@@ -507,7 +512,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const obs: ElanObservation = {
       kpi: reviewWaiting, subjects, elan, phaseMs,
       facts: [
-        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${reviewWaiting} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${reviewWaiting}${stuckWaiting ? ` · 새 diff·사람 대기 ${stuckWaiting}` : ''} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
         budget.line,
         `틱 행동 상한 ${actionLimit} (${limit.source}) · 예산 이월 ${plan.steps.length - steps.length}`,
         ...(budget.backPressure ? [budget.backPressure] : []),

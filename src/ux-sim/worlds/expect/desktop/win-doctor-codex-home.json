@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-CODEX-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-DOCTOR-CODEX-HOME-TEST",
+      "reason": "doctor --onboarding probes only the CODEX_HOME credential path using the target platform's separators on both WSL and Windows."
+    }
+  }
+}

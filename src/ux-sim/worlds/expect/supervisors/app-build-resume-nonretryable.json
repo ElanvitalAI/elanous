@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-RESUME-NONRETRYABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "Only the approval provider exposes the trusted-resume instruction; unrelated failures remain masked."
+    }
+  }
+}

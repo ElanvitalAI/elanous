@@ -50,7 +50,8 @@ test('gateway classifies actual direct and sandbox-wrapped argv without a caller
   expect(spawned).toBe(8);
 }));
 
-test('gateway binds the original executable for direct and sandboxed commands', () => {
+// This integration fixture reads /bin/echo and binds the macOS and Linux sandbox wrappers.
+test.skipIf(process.platform === 'win32')('gateway binds the original executable for direct and sandboxed commands', () => {
   const home = process.env.HOME;
   process.env.HOME = mkdtempSync(join(tmpdir(), 'runshell-gateway-test-'));
   try {
@@ -84,7 +85,7 @@ describe('RunShell approval consumer (primitive only)', () => {
     const root = mkdtempSync(join(tmpdir(), 'runshell-config-root-'));
     setElanousConfigDir(root);
     try {
-      const executablePath = '/bin/echo';
+      const executablePath = process.platform === 'win32' ? import.meta.path : '/bin/echo';
       const request = { argv: [executablePath, 'hello'], cwd: '/tmp', bytesSha256: createHash('sha256').update(readFileSync(executablePath)).digest('hex'), callerSeat: 'seat', sessionId: 'session' };
       const issuer = createRunShellApprovalIssuer();
       const approval = issuer.issue(request);
@@ -102,7 +103,7 @@ describe('RunShell approval consumer (primitive only)', () => {
     const home = process.env.HOME;
     process.env.HOME = mkdtempSync(join(tmpdir(), 'runshell-consumer-test-'));
     try {
-      const executablePath = '/bin/echo';
+      const executablePath = process.platform === 'win32' ? import.meta.path : '/bin/echo';
       const request = { argv: [executablePath, 'hello'], cwd: '/tmp', bytesSha256: createHash('sha256').update(readFileSync(executablePath)).digest('hex'), callerSeat: 'test-seat', sessionId: 'test-session' };
       const issuer = createRunShellApprovalIssuer();
       const approval = issuer.issue(request);

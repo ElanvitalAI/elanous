@@ -14,6 +14,10 @@ export function registerFedLedgerCommands(fedCmd: Command): void {
   fedCmd.command('kpi').description('The four federation KPIs: idle-with-work hands · landed/h · OP inbound/h · % OP turns opened by mail (+aux)')
     .option('--window <w>', '30m · 1h · 1d', '1h').option('--json', 'JSON output').option('--advanced', 'git ⊕ live board walk (heavy · single flight · cached); default = light (no git)')
     .action(async (opts: { window?: string; json?: boolean; advanced?: boolean }) => { process.exitCode = await (await import('./fed-cli.js')).runFedKpiCli(opts); });
+  // COORD-COUNCIL-TERRAIN-SIM: the pipeline terrain map (stage × signal × owner × door × reader) ⊕ the stage pressure — read only
+  fedCmd.command('terrain').description('Pipeline terrain map (stages · signals · owners · doors · readers · reds · orphan signals) ⊕ stage pressure against the target in force')
+    .option('--json', 'JSON output').option('--write', 'keep the snapshot at <stateRoot>/cos/council/terrain.json').option('--static', 'policies only (no live ledgers)')
+    .action(async (opts: { json?: boolean; write?: boolean; static?: boolean }) => { process.exitCode = await (await import('../coordination/terrain-cli.js')).runFedTerrainCli(opts); });
   fedCmd.command('show <id>').description('Latest facts for a cell or seat').option('--limit <n>', 'rows', '20').option('--json', 'JSON output')
     .action(async (id: string, opts: { limit?: string; json?: boolean }) => { process.exitCode = (await import('./fed-cli.js')).runFedShowCli(id, opts); });
   // WORLD-PHASE-PRODUCER-MISSING: the producer door for the world.phase fact the rail gate reads (src/world-phase/phase-cli.ts)

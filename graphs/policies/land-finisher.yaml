@@ -13,3 +13,9 @@ resolve:
 # batches (a batch every 8–15 min at the 12-15 tick cadence = 4–7 samples).
 kpi:
   window_min: 60
+
+# Operator changes are verified against the hourly throughput threshold.
+knob_verify:
+  after_min: 60
+  revert_if: "finisher_batch_done_per_h <= 6"
+  parent: OP

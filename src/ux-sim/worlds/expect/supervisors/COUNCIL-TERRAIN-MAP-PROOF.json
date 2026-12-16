@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-TERRAIN-MAP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 COORD-COUNCIL-TERRAIN-SIM",
+      "reason": "The pipeline terrain map is folded from the shipped pipeline-council · liaison-map · cos-capacity policies (owner = rnr A · doors = action_rights): PR is red (no signal · owner · door), a stage whose sources were unreadable is red with the source named (E2), and an emitted metric no council signal or doctor check reads is an orphan signal — over seeds 1..3."
+    }
+  }
+}

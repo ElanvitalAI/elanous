@@ -3357,8 +3357,18 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
               }
             } finally { store.close(); }
           }
-          const capabilityRegistry = requiredContract && options.deps?.capabilityProviders
+          let capabilityRegistry = requiredContract && options.deps?.capabilityProviders
             && 'contracts' in options.deps.capabilityProviders ? options.deps.capabilityProviders : undefined;
+          if (requiredContract === 'notify.room@1' && !capabilityRegistry?.contracts[requiredContract]) {
+            // This built-in sends with the local operator credential. Only a
+            // run bound by the condition registry may select it from graph input.
+            const { listGraphTriggerDispatchBindings } = await import('../loops/graph-trigger-dispatch-lease.js');
+            if (listGraphTriggerDispatchBindings(graphId, { registryRoot: root })
+              .some(binding => binding.runId === runId && binding.triggerId === `condition:${graphId}`)) {
+              const { createRoomNotifyRegistry } = await import('../rooms/room-push.js');
+              capabilityRegistry = createRoomNotifyRegistry();
+            }
+          }
           const declaredPreconditions = requiredContract && capabilityRegistry?.providers.some(provider =>
             provider.provides.some(id => id === requiredContract) && (provider.requires?.length || provider.post?.length));
           const preconditionDeadlineAtMs = Math.min(Date.now() + 5000,

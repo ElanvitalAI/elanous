@@ -18,7 +18,7 @@
 //          수복과 인계 = the ladder itself: every climb is one mail to the next holder with the next deadline; the top step is
 //          one 대표 card (`card` port) and the incident stays `escalated` until someone resolves it.
 import fs from 'node:fs';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { appendAuditLineSafe, appendAuditSafe, auditRow, readAuditTail } from '../audit-ledger/index.js';
@@ -48,6 +48,9 @@ export interface IncidentPolicy {
   readonly coordinatorDefault: string;
   readonly families: readonly { readonly re: RegExp; readonly coordinator: string }[];
   readonly flood: { readonly openPerDetectorMax: number; readonly mailPerTickMax: number; readonly crownPerDetectorH: number };
+  /** WORK-STIMULUS-FLOOD-CAP: a repeat detection of an open incident is counted in place (tally side file) · it writes a ledger row only
+   *  at a growth checkpoint · a new episode (quiet gap) · a new detector · a sharper severity — one case stays a bounded number of rows. */
+  readonly merge: { readonly episodeGapMin: number; readonly checkpointGrowth: number; readonly tallyKeepH: number };
   readonly readback: { readonly retry: number; readonly severity: string; readonly deadlineMin: Readonly<Record<string, number>>;
     /** OUTCOME-CHECK-ONE: this many failed readbacks of one action · target inside repeatWindowH → the issuer's coordinator owns it. */
     readonly repeatToCoordinator: number; readonly repeatWindowH: number };
@@ -101,6 +104,9 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const fl = (y.flood ?? {}) as Record<string, unknown>;
   const openPerDetectorMax = posNum(fl.open_per_detector_max); const mailPerTickMax = posNum(fl.mail_per_tick_max); const crownPerDetectorH = posNum(fl.crown_per_detector_h);
   if (!openPerDetectorMax || !mailPerTickMax || !crownPerDetectorH) return bad('flood.open_per_detector_max · flood.mail_per_tick_max · flood.crown_per_detector_h required');
+  const mg = (y.merge ?? {}) as Record<string, unknown>;
+  const episodeGapMin = posNum(mg.episode_gap_min); const checkpointGrowth = posNum(mg.checkpoint_growth); const tallyKeepH = posNum(mg.tally_keep_h);
+  if (!episodeGapMin || !checkpointGrowth || checkpointGrowth <= 1 || !tallyKeepH) return bad('merge.episode_gap_min · merge.checkpoint_growth (> 1) · merge.tally_keep_h required');
   const rb = (y.readback ?? {}) as Record<string, unknown>;
   const retry = nonNeg(rb.retry); const rbSev = word(rb.severity); const deadlineMin = numMap(rb.deadline_min);
   if (retry === null || !rbSev || !(rbSev in clockMin) || !deadlineMin || !('default' in deadlineMin)) return bad('readback.retry · readback.severity (a clock_min key) · readback.deadline_min (with default) required');
@@ -130,7 +136,7 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   const actionRequiredKind = mailKindOf(mailDoc?.action_required_kind, 'request');
   const threadRefPrefix = mailDoc?.thread_ref_prefix === undefined ? 'incident:' : word(mailDoc.thread_ref_prefix);
   if (!defaultKind || !actionRequiredKind || !threadRefPrefix) return bad('mail.default_kind · mail.action_required_kind (event|request) · mail.thread_ref_prefix required');
-  return { policy: { domain, ...(backupSuffixes ? { ledgerBackupSuffixes: backupSuffixes as string[] } : {}), ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH },
+  return { policy: { domain, ...(backupSuffixes ? { ledgerBackupSuffixes: backupSuffixes as string[] } : {}), ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, mailPerTickMax, crownPerDetectorH }, merge: { episodeGapMin, checkpointGrowth, tallyKeepH },
     readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs, lockPollMs, cardTimeoutMs, lockStaleEmptyMs, autoResolve: ar.policy,
     mail: { defaultKind, actionRequiredKind, threadRefPrefix } }, error: null };
 }
@@ -200,6 +206,9 @@ export interface IncidentMeta {
   /** Set on the 대표 rung: when the card went out · or the key of the card this one was folded into (crown flood guard). */
   readonly cardedAt?: string;
   readonly foldedInto?: string;
+  /** WORK-STIMULUS-FLOOD-CAP: when the fault was last detected (merges are counted in place — `count` ⊕ this) · the episode number (a quiet gap starts the next). */
+  readonly lastSeenAt?: string;
+  readonly episode?: number;
   /** INCIDENT-MAIL-KIND-EVENT: true only when the owner must take action (mail kind=request + deadline monitoring). */
   readonly actionRequired?: boolean;
   readonly pendingNotices?: readonly IncidentNotice[];
@@ -215,9 +224,43 @@ const readStats = { n: 0, ms: 0 };
 export const incidentReadStats = (): { readonly n: number; readonly ms: number } => ({ ...readStats });
 export const readIncidents = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): Incident[] => {
   const t0 = performance.now();
-  try { return readCases(io.stateRoot, domainOf(io as IncidentIo), 5000, backupsOf(io)).map(asIncident).filter((x): x is Incident => x !== null); }
+  try {
+    const tally = readTally(io);
+    return readCases(io.stateRoot, domainOf(io as IncidentIo), 5000, backupsOf(io)).map(asIncident).filter((x): x is Incident => x !== null).map(i => withTally(i, tally[i.key]));
+  }
   finally { readStats.n += 1; readStats.ms += performance.now() - t0; }
 };
+
+// ── WORK-STIMULUS-FLOOD-CAP · in-place merge tally ───────────────────────────────────────────────────────────────────
+// 12-15: `flood:WORK-STIMULUS-PULL` took one ledger row per repeat detection (57,913 notes · 36 MB). A repeat of an open incident is
+// now counted in place: `<stateRoot>/incidents/<domain>.tally.json` holds {count · lastAt · rowCount} per open case (keyed by key,
+// pinned to the case's detectedAt so a reopened case starts clean). The ledger keeps a row only at a growth checkpoint · a new episode ·
+// a new detector · a sharper severity. readIncidents lays the tally over the folded case: the readback keeps the true count.
+interface TallyEntry { readonly at: string; readonly count: number; readonly lastAt: string; readonly rowCount: number }
+type TallyFile = Record<string, TallyEntry>;
+const tallyPath = (io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): string => join(io.stateRoot, 'incidents', `${domainOf(io as IncidentIo)}.tally.json`);
+function readTally(io: Pick<IncidentIo, 'stateRoot' | 'policy' | 'domain'>): TallyFile {
+  try {
+    const v = JSON.parse(readFileSync(tallyPath(io), 'utf8')) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as TallyFile : {};
+  } catch { return {}; }
+}
+const tallyFor = (t: TallyEntry | undefined, inc: Pick<Incident, 'detectedAt'>): TallyEntry | undefined => (t && t.at === inc.detectedAt && Number.isFinite(t.count) ? t : undefined);
+function withTally(inc: Incident, entry: TallyEntry | undefined): Incident {
+  const t = tallyFor(entry, inc);
+  if (!t || t.count <= inc.meta.count && t.lastAt <= inc.updatedAt) return inc;
+  return { ...inc, updatedAt: t.lastAt > inc.updatedAt ? t.lastAt : inc.updatedAt, meta: { ...inc.meta, count: Math.max(inc.meta.count, t.count), lastSeenAt: t.lastAt } };
+}
+/** In-lock: set the entries, prune the stale (older than merge.tally_keep_h), swap the file atomically. */
+function applyTally(io: IncidentIo, sets: ReadonlyMap<string, TallyEntry>, now: Date): void {
+  const file = readTally(io);
+  const keepSince = now.getTime() - io.policy.merge.tallyKeepH * 3_600_000;
+  const next: TallyFile = {};
+  for (const [k, v] of Object.entries(file)) if (Date.parse(v.lastAt) >= keepSince) next[k] = v;
+  for (const [k, v] of sets) next[k] = v;
+  const path = tallyPath(io); const tmp = `${path}.${process.pid}.tmp`;
+  try { writeFileSync(tmp, JSON.stringify(next)); renameSync(tmp, path); } catch { try { unlinkSync(tmp); } catch { /* none */ } }
+}
 
 // ── one writer at a time per ledger (Terra #40850 r1: two supervisors raising the same key in the same instant both read
 // «absent» and both opened — two mails, a lost detector). An exclusive lock file per ledger holding the holder's pid ·
@@ -320,25 +363,27 @@ function fileVersion(path: string): string | undefined {
 }
 
 /** Plan and serialize outside the lock. A changed ledger invalidates the plan before any append. */
-function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append: (row: CaseRow) => number) => (written: readonly boolean[]) => T, busy: T): T {
+function transact<T>(io: IncidentIo, plan: (current: readonly Incident[], append: (row: CaseRow) => number, count?: (key: string, entry: TallyEntry) => void) => (written: readonly boolean[]) => T, busy: T, now: Date = new Date()): T {
   const domain = domainOf(io);
   const path = casePath(io.stateRoot, domain);
   const lock = ledgerLock(io.stateRoot, domain);
   const until = performance.now() + io.policy.lockWaitMs;
   do {
-    const version = fileVersion(path);
+    const version = `${fileVersion(path)}|${fileVersion(tallyPath(io))}`;
     const lines: string[] = [];
-    const finish = plan(readIncidents(io), row => lines.push(JSON.stringify(auditRow(CASE_SCHEMA, { ...row }))) - 1);
-    if (!lines.length) return finish([]);
+    const counted = new Map<string, TallyEntry>();
+    const finish = plan(readIncidents(io), row => lines.push(JSON.stringify(auditRow(CASE_SCHEMA, { ...row }))) - 1, (key, entry) => { counted.set(key, entry); });
+    if (!lines.length && !counted.size) return finish([]);
     const committed = withLock<{ written: boolean[] | null } | null>(lock, { ...io.policy, lockWaitMs: Math.max(0, until - performance.now()) },
       () => {
-        if (fileVersion(path) !== version) return null;
+        if (`${fileVersion(path)}|${fileVersion(tallyPath(io))}` !== version) return null;
         const written: boolean[] = [];
         for (const line of lines) {
           const ok = appendAuditLineSafe(path, line);
           written.push(ok);
           if (!ok) break; // Later rows may depend on an earlier card or transition.
         }
+        if (counted.size && written.length === lines.length && written.every(Boolean)) applyTally(io, counted, now);
         return { written };
       },
       () => ({ written: null }));
@@ -463,8 +508,8 @@ export function raise(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult
 }
 
 function raiseWithDelivery(io: IncidentIo, input: RaiseInput, now: Date, deliver: (send: () => void) => void): RaiseResult {
-  const result = transact<RaiseResult>(io, (current, append) => planRaise(io, input, now, current, append),
-    { incident: null, outcome: 'refused', notices: [], error: 'ledger busy' });
+  const result = transact<RaiseResult>(io, (current, append, count) => planRaise(io, input, now, current, append, count),
+    { incident: null, outcome: 'refused', notices: [], error: 'ledger busy' }, now);
   const inc = result.incident;
   if (inc && result.notices.length) deliver(() => {
     sendNotices(io, result.notices, now);
@@ -473,7 +518,7 @@ function raiseWithDelivery(io: IncidentIo, input: RaiseInput, now: Date, deliver
   return result;
 }
 
-function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly Incident[], append: (row: CaseRow) => number): (written: readonly boolean[]) => RaiseResult {
+function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly Incident[], append: (row: CaseRow) => number, count: (key: string, entry: TallyEntry) => void = () => undefined): (written: readonly boolean[]) => RaiseResult {
   const p = io.policy; const domain = domainOf(io);
   const refused = (error: string): (() => RaiseResult) => () => ({ incident: null, outcome: 'refused', notices: [], error });
   if (!input.key || input.key.length > 200) return refused('key required (≤ 200 chars)');
@@ -486,21 +531,33 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
   const cur = all.find(i => i.key === input.key && i.state !== 'resolved');
   if (cur) {
     // merge: one more detection of the same fault — no new incident, no new mail. A more severe detection shortens the clock.
+    // WORK-STIMULUS-FLOOD-CAP: the repeat is counted in place (count ⊕ lastSeenAt in the tally); a ledger row is written only for a fact the
+    // count cannot carry — a new detector · a sharper severity · action required · a new episode after a quiet gap · a growth checkpoint.
     const sharper = sevRank(p, severity) < sevRank(p, cur.meta.severity);
     const deadline = sharper ? iso(Math.min(Date.parse(cur.meta.deadlineAt), now.getTime() + clockOf(p, severity) * 60_000)) : cur.meta.deadlineAt;
-    const meta: Partial<IncidentMeta> = { count: cur.meta.count + 1, ...(cur.meta.detectors.includes(input.by) ? {} : { detectors: [...cur.meta.detectors, input.by] }),
+    const total = cur.meta.count + 1;
+    const lastSeen = Date.parse(cur.meta.lastSeenAt ?? cur.updatedAt);
+    const newEpisode = Number.isFinite(lastSeen) && now.getTime() - lastSeen > p.merge.episodeGapMin * 60_000;
+    const newDetector = !cur.meta.detectors.includes(input.by);
+    const tallied = tallyFor(readTally(io)[cur.key], cur);
+    const rowCount = tallied?.rowCount ?? cur.meta.count;
+    const checkpoint = total >= rowCount * p.merge.checkpointGrowth;
+    const episode = newEpisode ? (cur.meta.episode ?? 1) + 1 : cur.meta.episode;
+    const meta: Partial<IncidentMeta> = { count: total, lastSeenAt: at, ...(episode !== undefined ? { episode } : {}), ...(newDetector ? { detectors: [...cur.meta.detectors, input.by] } : {}),
       ...(sharper ? { severity, deadlineAt: deadline } : {}),
       ...(input.actionRequired ? { actionRequired: true } : {}) };
-    const why = `merged: ${input.by} saw the same fault${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`;
-    const row = append({ id: cur.key, domain, state: cur.state, note: true, at, by: input.by, why, refs: input.refs, meta });
-    return written => ({ incident: written[row] ? { ...cur, updatedAt: at, meta: { ...cur.meta, ...meta },
-      history: [...cur.history, { state: cur.state, at, by: input.by, why, note: true }] } : cur, outcome: 'merged', notices: [] });
+    const needRow = newDetector || sharper || newEpisode || checkpoint || (input.actionRequired === true && cur.meta.actionRequired !== true);
+    const why = `merged: ${input.by} saw the same fault${newEpisode ? ` again after ${Math.round((now.getTime() - lastSeen) / 60_000)}m quiet · episode ${episode}` : ''}${sharper ? ` · severity ${cur.meta.severity} → ${severity}` : ''} — ${input.detail.slice(0, 200)}`;
+    const row = needRow ? append({ id: cur.key, domain, state: cur.state, note: true, at, by: input.by, why, refs: input.refs, meta }) : -1;
+    count(cur.key, { at: cur.detectedAt, count: total, lastAt: at, rowCount: needRow ? total : rowCount });
+    return written => ({ incident: row < 0 || written[row] ? { ...cur, updatedAt: at, meta: { ...cur.meta, ...meta },
+      history: needRow ? [...cur.history, { state: cur.state, at, by: input.by, why, note: true }] : cur.history } : cur, outcome: 'merged', notices: [] });
   }
   // flood guard: a detector with too many unresolved incidents folds every further new key into one roll-up incident
   const mine = input.key.startsWith('flood:') ? [] : all.filter(i => i.state !== 'resolved' && i.meta.detectors[0] === input.by && !i.key.startsWith('flood:'));
   if (mine.length >= p.flood.openPerDetectorMax) {
     const finish = planRaise(io, { key: `flood:${input.by}`, owner: coordinatorOf(p, input.by), severity, by: input.by, refs: input.refs, actionRequired: input.actionRequired,
-      detail: `${input.by} 가 미해결 사건 ${mine.length}건을 가진 채 새 감지를 올린다(폭주 방지 · 최신 ${input.key}: ${input.detail.slice(0, 120)}) — 감지기 점검` }, now, all, append);
+      detail: `${input.by} 가 미해결 사건 ${mine.length}건을 가진 채 새 감지를 올린다(폭주 방지 · 최신 ${input.key}: ${input.detail.slice(0, 120)}) — 감지기 점검` }, now, all, append, count);
     return written => { const r = finish(written); return { ...r, outcome: r.outcome === 'refused' ? 'refused' : 'flooded' }; };
   }
   const owner = named ?? coordinatorOf(p, input.by, input.coordinator);

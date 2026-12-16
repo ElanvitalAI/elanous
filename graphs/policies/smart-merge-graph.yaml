@@ -36,7 +36,12 @@ llm:
   context_max_chars: 6000
   # the resolver's version — ARG success-rate facts count only runs of this version; bump it when the resolver changes
   # (intent-1 = intent context ⊕ owner verdict ⊕ follow-up edit ⊕ door brain · 12-04)
-  resolver: intent-1
+  # (hunk-1 = conflict blocks only for files ≥ hunk_first_min_chars ⊕ the refusal reason fed to the next brain · 12-17 — the
+  #  intent-1 window (LLM ok 0 of 30+ in 7 d) no longer latches skip-llm over the new resolver)
+  resolver: hunk-1
+  # SMART-MERGE-HUNK-FIRST (12-17): a conflicted file at or over this many chars is resolved block by block — the LLM never
+  # rewrites the whole file (12-10~12-17: whole-file outputs «one-side» · «invalid» · «dropped N main lines» on every brain)
+  hunk_first_min_chars: 4000
 
 # Verify — a merged result passes only when all of these hold.
 verify:

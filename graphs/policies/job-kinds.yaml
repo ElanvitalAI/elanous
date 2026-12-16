@@ -29,6 +29,10 @@ kinds:
     # A pregate queued longer than this is expired by the desk (cancelled by gate-desk · the requester asks again if it still needs it) —
     # 12-15 an author pregate (#46070) had waited 1468 min behind the supply. A phase-held job never expires.
     queued_max_min: 360
+    # PREGATE-REREQUEST-INTENT-TOKEN (OP 12-16 04:3x · #46480 head 2c8efc16): a re-ask of a pregate the desk already knows must say WHY it
+    # wants a new run — one of these params (regate · infra_retry). A re-ask with none states no reason: a same-head GREEN readable here
+    # (focused raw beside it) answers it whatever its time, for every requester. A token re-ask still runs · the security re-gate always runs.
+    reask_tokens: [regate, infra_retry]
   pr-facts:
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
     lane: test-run
@@ -141,7 +145,8 @@ kinds:
     max_attempts: 1            # the caller sees the rc · it re-runs by itself if it wants
     infra_requeue: true        # HQ-GIT-FETCH-OFFLOAD: host push rc=128 / runner loss retries another healthy host (params.avoid_hosts) instead of returning rc 75 on the first broken host
 desk:
-  lost_grace_min: 2            # a running job past timeout_min + this, or whose runner process is gone, is «lost»
+  overrun_multiplier: 1.5      # a declared kind is overdue only past this multiple of its timeout
+  lost_grace_min: 2            # fallback grace for a kind unknown to this desk
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
   launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
@@ -196,7 +201,7 @@ capacity:
   lease_ttl_min: 120           # one granted lease (the lease graph drains it at its end · a scale-down hands it back earlier)
   slots_per_host: 2            # slots one leased host adds to the lane room
   refusal_incident:            # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09 21:39–23:0x: «빈 후보 호스트 없음» every 10 min · nobody escalated):
-    count: 3                   # this many refused scale-ups of one lane …
+    count: 2                   # consecutive refused scale-ups for one purpose …
     window_min: 30             # … inside this window = one incident to GUARDIAN (owner · ladder deadline) — never silent
   flap:                        # 12-01: a cloud host whose issue window closed failed its ready check again and again
     fails_max: 2               # this many come-up failures of one host inside window_min …

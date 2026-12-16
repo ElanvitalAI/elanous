@@ -1,3 +1,4 @@
+import { winPolicy, winStore } from './win-real-machine.js';
 import { coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
 import { isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
 import { landGateWaiverFile } from '../kit/review-loop/land-gate-waiver.js';
@@ -97,6 +98,12 @@ export function scopedReviewFile(kind: string, pr: number | string, head: string
 export function parseScopedReviewFile(name: string): { kind: string; pr: number } | null {
   const m = /^scoped-([a-z][a-z-]*?)-(\d+)-[0-9a-f]+\.json$/.exec(name);
   return m ? { kind: m[1]!, pr: Number(m[2]) } : null;
+}
+/** REVIEW-SAME-HEAD-FULL-NO-LOWER: `route-<route>-<PR>-<head12>.json` — the review router's copy of a verdict (llm-route/route-cli.ts ·
+ *  written after the head re-check) → its route, PR and head12 · null = not a route review file. */
+export function parseRouteReviewFile(name: string): { route: string; pr: number; head12: string } | null {
+  const m = /^route-(.+)-(\d+)-([0-9a-f]{12})\.json$/.exec(name);
+  return m ? { route: m[1]!, pr: Number(m[2]), head12: m[3]! } : null;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -356,7 +363,9 @@ export type ReviewAdmission =
   | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true }
   | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt;
       /** LAND-SINGLE-RESPECTS-HOLDS: review-required because an earlier head's FAIL left core open and this head has no verdict yet. */
-      readonly openCore?: true };
+      readonly openCore?: true;
+      /** Keep the review request visible while preventing either train lane from boarding. */
+      readonly boardingHold?: 'win-real-machine-missing' | 'win-real-machine-fail' };
 
 /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the open review must an admission reports for the head — a blocking FAIL (review-fail) or an
  *  open core awaiting its delta verdict — its why · null = none (admitted, held, or only waiting for a first review). The PR triage
@@ -725,10 +734,12 @@ export function createReviewIndex(configRoot: string, accept: Accept,
         const byPr = new Map<number, string[]>();
         for (const name of readdirSync(legacyDir)) {
           // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review file of the PR is read beside its head files (only its FAIL counts).
+          // REVIEW-SAME-HEAD-FULL-NO-LOWER C2: so is every route file of the PR (the router's copy · only its FAIL counts).
           const hit = /^pr-(\d+)-[0-9a-f]+\.json$/.exec(name);
           const scoped = hit ? null : parseScopedReviewFile(name);
-          if (!hit && !scoped) continue;
-          const n = hit ? Number(hit[1]) : scoped!.pr;
+          const routed = hit || scoped ? null : parseRouteReviewFile(name);
+          if (!hit && !scoped && !routed) continue;
+          const n = hit ? Number(hit[1]) : scoped ? scoped.pr : routed!.pr;
           const list = byPr.get(n);
           if (list) list.push(name);
           else byPr.set(n, [name]);
@@ -762,9 +773,10 @@ export function createReviewIndex(configRoot: string, accept: Accept,
     const rows = [...ledgerRows];
     const fv = failVerdicts();
     // Legacy projection files (one per head · may carry a review the ledger does not).
+    const order = (name: string) => (name.startsWith('scoped-') ? 1 : parseRouteReviewFile(name) ? 2 : 0);
     try {
-      // the head's own files first, scoped files beside them after (the order never changes which records stand)
-      for (const name of [...legacyNames(pr)].sort((a, b) => Number(a.startsWith('scoped-')) - Number(b.startsWith('scoped-')))) {
+      // the head's own files first, scoped and route files beside them after (the order never changes which records stand)
+      for (const name of [...legacyNames(pr)].sort((a, b) => order(a) - order(b))) {
         try {
           const filePath = join(legacyDir, name);
           const st = statSync(filePath);
@@ -791,7 +803,8 @@ export function createReviewIndex(configRoot: string, accept: Accept,
                       proof: readReviewProof(j),
                       postLandProof: postLandProofOf(readReviewProof(j), j.securityFindings),
                       findingsUnreadable: findingsUnreadable(j),
-                      ...(parseScopedReviewFile(name) ? { scope: typeof j.reviewScope === 'string' && j.reviewScope ? j.reviewScope : parseScopedReviewFile(name)!.kind } : {}),
+                      ...(parseScopedReviewFile(name) ? { scope: typeof j.reviewScope === 'string' && j.reviewScope ? j.reviewScope : parseScopedReviewFile(name)!.kind }
+                        : parseRouteReviewFile(name) ? { scope: `route-${parseRouteReviewFile(name)!.route}` } : {}),
                     },
                   };
               legacyFileCache.set(name, next);
@@ -803,6 +816,9 @@ export function createReviewIndex(configRoot: string, accept: Accept,
           if (!accept({ respondedModel: parsed.respondedModel, model: parsed.model })) continue;
           // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review never clears its head (a clear is skipped) · its FAIL is one more FAIL of the
           // head (the strictest verdict holds), read on its own — never folded into the head's classified review.
+          // REVIEW-SAME-HEAD-FULL-NO-LOWER C2 (12-16 #46780: a route file FAIL with M3 open hid behind a later head-file warn): a route file
+          // (the router's copy · scope `route-<route>`) is read the same way — its FAIL is one more FAIL of its head (a same-head re-review
+          // never lowers it · a new head's delta clear moves past it) · a route clear is never a clear record.
           if (parsed.scope !== undefined) {
             if (!fv.includes(parsed.verdict.toLowerCase())) continue;
             rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer,
@@ -1067,9 +1083,11 @@ export interface LiveReviewHold {
   /** `alt` = the other same-head receipt dirs (a sibling whose source verifies stands for the security block · RECEIPT-REPAIR-PARK). */
   admission(pr: { readonly number: number; readonly head: string; readonly title: string; readonly labels?: readonly string[]; readonly files: readonly string[] },
     receiptDir: string | null, landHold: string | null, alt?: readonly string[]): ReviewAdmission;
-  fp(pr: { readonly number: number; readonly title: string; readonly labels?: readonly string[] }): string;
+  fp(pr: { readonly head?: string; readonly files?: readonly string[]; readonly number: number; readonly title: string; readonly labels?: readonly string[] }): string;
 }
 export function createLiveReviewHold(o: {
+  readonly winPatchId?: (head: string) => string | null;
+  readonly windowsPolicy?: typeof winPolicy;
   readonly stateRoot: string; readonly configRoot: string; readonly accept: Accept;
   readonly carries: (kind: ReceiptKind, oldHead: string, head: string, pr: number) => IdentityMatch; readonly policy?: () => ReviewHoldPolicy;
   readonly fetchReceiptSource?: FetchReceiptSource;
@@ -1087,6 +1105,16 @@ export function createLiveReviewHold(o: {
   readonly postLand?: () => boolean;
 }): LiveReviewHold {
   const reviews = createReviewIndex(o.configRoot, o.accept);
+  let windows: ReturnType<typeof winStore> | undefined;
+  let lastPolicy: ReturnType<typeof winPolicy> | undefined;
+  function windowsGate() {
+    const policy = (o.windowsPolicy ?? winPolicy)();
+    if (!windows || policy !== lastPolicy) {
+      windows = winStore(o.stateRoot, o.winPatchId ?? (() => null), policy);
+      lastPolicy = policy;
+    }
+    return windows;
+  }
   const pol = o.policy ?? (() => loadReviewHoldPolicy());
   return {
     admission(pr, receiptDir, landHold, alt = []) {
@@ -1156,12 +1184,21 @@ export function createLiveReviewHold(o: {
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);
+      // Preserve pending review requests and all other existing refusals.
+      if (a.admit || a.cls === 'review-required') {
+        const win = windowsGate().decide(pr);
+        if (win === 'missing' || win === 'receipt-fail') {
+          const why = win === 'missing' ? 'win-real-machine-missing' : 'win-real-machine-fail';
+          return a.admit ? { admit: false, cls: 'held', why } : { ...a, boardingHold: why };
+        }
+      }
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
       return a;
     },
     fp(pr) {
       const policy = pol();
-      return reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+      const win = pr.files && pr.head ? windowsGate().decide({ number: pr.number, files: pr.files, head: pr.head }) : 'not-windows';
+      return (win === 'not-windows' ? '' : win + '/') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };

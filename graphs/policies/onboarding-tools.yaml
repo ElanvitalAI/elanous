@@ -18,6 +18,8 @@ tools:
     paths:
       win32: ['%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe', '%APPDATA%\npm\codex.cmd']
       posix: ['~/.local/bin/codex', '~/.local/share/elanous/bin/codex']
+    signed_in_override_env: CODEX_HOME
+    signed_in_override_file: auth.json
     signed_in_files:
       win32: ['%USERPROFILE%\.codex\auth.json']
       posix: ['~/.codex/auth.json']
@@ -101,16 +103,15 @@ tools:
     platforms: [win32]
     command: pwsh
     version_args: [--version]
-    optional: true
     paths:
       win32: ['%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe', '%LOCALAPPDATA%\Programs\PowerShell\7\pwsh.exe', '%ProgramFiles%\PowerShell\7\pwsh.exe']
     install:
-      win32: 'winget install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements'
+      win32: 'winget install --id Microsoft.PowerShell --source winget --scope user --accept-package-agreements --accept-source-agreements'
     install_fallback:
       win32: >-
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }; $r = Invoke-RestMethod https://api.github.com/repos/PowerShell/PowerShell/releases/latest; $u = ($r.assets | Where-Object { $_.name -like ('*-win-' + $arch + '.zip') } | Select-Object -First 1).browser_download_url; $d = Join-Path $env:LOCALAPPDATA 'Programs\PowerShell\7'; $z = Join-Path $env:TEMP 'pwsh7.zip'; Invoke-WebRequest $u -OutFile $z; Unblock-File $z; Expand-Archive $z $d -Force; Remove-Item $z; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($d + ';' + $p), 'User') }"
-    notes:
-      win32: ['optional — Windows PowerShell 5.1 keeps working if this does not install (Claude Code falls back to it)']
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }; $r = Invoke-RestMethod https://api.github.com/repos/PowerShell/PowerShell/releases/latest; $u = ($r.assets | Where-Object { $_.name -like ('*-win-' + $arch + '.zip') } | Select-Object -First 1).browser_download_url; $d = Join-Path $env:LOCALAPPDATA 'Programs\PowerShell\7'; $z = Join-Path $env:TEMP 'pwsh7.zip'; Invoke-WebRequest -UseBasicParsing $u -OutFile $z; Unblock-File $z; Expand-Archive $z $d -Force; Remove-Item $z; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($d + ';' + $p), 'User') }"
+    human: 'PowerShell 7 is required first. Version unverified. Setup continues with Windows PowerShell 5.1.'
+    human_ko: '첫 필수 단계인 PowerShell 7 버전을 확인하지 못했습니다. Windows PowerShell 5.1로 나머지 설치를 계속합니다.'
   - id: elanous-cli
     label: Elanous CLI (eln)
     platforms: [win32, linux, darwin]
@@ -130,6 +131,9 @@ tools:
     feed:
       pointer: 'https://updates.elanous.ai/feed/pointer.json'
       channel: stable
+      # Windows: a test pointer or a feed older than a week cannot establish installer availability.
+      max_age_days: 7
+      install_guide_url: 'https://docs.elanous.ai/getting-started/install/'
 # Directories a tool installer puts on PATH — a row whose binary sits in one of these but the directory is off PATH gets a PATH fix.
 path_dirs:
   posix: ['~/.local/bin', '~/.local/share/elanous/bin']
@@ -147,3 +151,43 @@ wsl:
   min_free_gb: 10
   update_uri: 'ms-settings:windowsupdate'
   it_request: 'Please allow the Windows features «Windows Subsystem for Linux» and «Virtual Machine Platform» on this PC (for the Elanous developer tools).'
+
+# Native Windows only. Unlisted checks remain required. PowerShell keeps its existing automatic setup.
+windows_doctor:
+  rows:
+    gh-auth: { tier: optional, command: gh, guide: 'https://cli.github.com/' }
+    claude-desktop: { tier: optional, guide: 'https://claude.ai/download' }
+    docker: { tier: optional, command: docker, guide: 'https://docs.docker.com/desktop/setup/install/windows-install/' }
+    provider-decision: { tier: required }
+    harness-tools: { tier: required }
+    rg: { tier: required, without_winget: optional, guide: 'https://github.com/BurntSushi/ripgrep/releases' }
+  rg_install: [winget, install, BurntSushi.ripgrep.MSVC, --scope, user, --accept-package-agreements, --accept-source-agreements]
+  rg_reinstall_args: [--force]
+  rg_links: [Microsoft, WinGet, Links, rg.exe]
+  rg_packages: [Microsoft, WinGet, Packages]
+  pty_fix: 'elanous doctor --fix --yes'
+  pty_install: [bun, add, --ignore-scripts, --no-save]
+  timeout_ms: 600000
+  i18n:
+    ko:
+      tools: '선택 도구'
+      expand: '설치 안내'
+      provider: '실습 코드를 적용하면 자동으로 연결됩니다 · 또는 elanous login openai-codex'
+      pty_restore: '터미널 모듈 복구'
+      pty_reinstall: 'PowerShell에서 Elanous를 다시 설치한 뒤 elanous doctor --fix --yes를 실행하세요 · irm https://github.com/ElanvitalAI/elanous/releases/latest/download/install.ps1 | iex'
+      pty_ok: '터미널 모듈을 복구하고 로딩을 확인했습니다'
+      rg_repair: 'rg.exe는 있지만 실행 링크 또는 사용자 PATH를 확인할 수 없습니다. WinGet Links 경로를 사용자 PATH에 복구하거나 ripgrep을 재설치하세요.'
+      rg_recheck: 'winget 설치 완료 · rg.exe를 찾지 못했습니다. 새 셸에서 다시 확인하세요 · elanous doctor'
+      rg_installed: 'rg 설치 확인 · 새 셸에서 사용할 수 있습니다'
+      missing: 'rg 설치 필요'
+    en:
+      tools: 'Optional tools'
+      expand: 'Installation guides'
+      provider: 'Apply your practice code to connect automatically or run elanous login openai-codex'
+      pty_restore: 'Restore the terminal module'
+      pty_reinstall: 'Reinstall Elanous in PowerShell with irm https://github.com/ElanvitalAI/elanous/releases/latest/download/install.ps1 | iex then run elanous doctor --fix --yes'
+      pty_ok: 'Terminal module restored and loaded'
+      rg_repair: 'rg.exe is present but its link or user PATH could not be verified. Restore the WinGet Links directory to your user PATH or reinstall ripgrep.'
+      rg_recheck: 'winget completed but rg.exe was not found. Run elanous doctor in a new shell.'
+      rg_installed: 'rg installation verified · open a new shell to use it'
+      missing: 'rg needs installation'

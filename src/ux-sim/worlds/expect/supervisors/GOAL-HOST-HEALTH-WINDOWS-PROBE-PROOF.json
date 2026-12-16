@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-HEALTH-WINDOWS-PROBE-PROOF": {
+      "expect": "green",
+      "reason": "The guardian's real health tick self-probes a cmd.exe host with an OS-neutral command and lifts an empty-reason down to ready after two ok ticks; a named non-transport down stays held.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

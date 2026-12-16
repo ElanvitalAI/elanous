@@ -16,7 +16,8 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 
 
 import { recordToolCatalog } from './tool-catalog-observability.js';
-import { daemonPluginRouteSpecs, dispatchDaemonPluginRoute, refuseBypassAfterAppBuildDecline } from './plugin-routes.js';
+import { dispatchDaemonPluginRoute, refuseBypassAfterAppBuildDecline } from './plugin-routes.js';
+import { appendDaemonAppRoutes } from './shared-app-tools.js';
 import {
   buildBrowserNavigateTool,
   buildBrowserReadTool,
@@ -402,10 +403,8 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
   ];
   // APP-BUILD-TOOLS-IN-DAEMON-TURN — the route adapter's merged host tools (app_build · app_build_plan · …),
   // from the same bridge and merge helper as the Next TUI / agent CLI. Names already on this surface win
-  // (app_deploy stays the shared-app-tools one), so the catalog never carries a name twice.
-  const pluginRouteSpecs = daemonPluginRouteSpecs(new Set(chatSpecs.map((spec) => spec.name)));
-  const pluginRouteNames = new Set(pluginRouteSpecs.map((spec) => spec.name));
-  chatSpecs.push(...pluginRouteSpecs);
+  // (app_build and app_deploy stay the shared-app-tools ones), so names never appear twice.
+  const pluginRouteNames = appendDaemonAppRoutes(chatSpecs);
 
   /** Shared dispatcher for chat-surface tools. Reused by 'chat' AND
    *  'webterm' so the routing stays in one place. */

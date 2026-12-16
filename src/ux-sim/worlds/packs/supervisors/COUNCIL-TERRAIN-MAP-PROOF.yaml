@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COUNCIL-TERRAIN-MAP-PROOF, module: src/ux-sim/sim-world/supervisors/COUNCIL-TERRAIN-MAP-PROOF.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY-CHAOS-YARD": {
+      "expect": "green",
+      "reason": "Three weave monkey cards use the shared simulation drill and its ledger report; live without a window is refused.",
+      "greenSince": "WEAVE-PLAY-CHAOS-YARD-CORE"
+    }
+  }
+}

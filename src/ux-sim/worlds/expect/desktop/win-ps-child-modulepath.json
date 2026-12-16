@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PS-CHILD-MODULEPATH": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-PS-CHILD-MODULEPATH",
+      "reason": "The Windows doctor fix runner removes the parent's PSModulePath before cmd invokes the SHA256 probe."
+    }
+  }
+}

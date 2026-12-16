@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-WSL-UPGRADE-MENU
+    module: src/ux-sim/sim-world/desktop/win-wsl-upgrade-menu.ts

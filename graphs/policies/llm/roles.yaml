@@ -121,8 +121,16 @@ tiers:
     # (gemini-acp slot = agy neon · review.yaml reviewers.gemini-acp) 50 ⇢ grok (review.yaml blocked.grok 70 %). The review mix never
     # read the `eln policy override … claude skip` (kit/review-mix/live.ts liveSignals has no override input) — this row is the stop.
     # Revert (both needed): the Claude weekly reset (12-18) AND 대표 approval → terra 50 : claude-acp 50 ⇢ gemini-acp ⇢ grok (git history).
-    subscription:    { order: [terra, gemini-acp], mix: { terra: 50, gemini-acp: 50 }, fallback: [grok] }   # was: terra 50 : claude-acp 50 ⇢ gemini-acp ⇢ grok
-    no-subscription: { order: [gemini-acp], mix: { gemini-acp: 100 }, fallback: [grok] }   # was: claude-acp 50 : gemini-acp 50 ⇢ grok
+    # → 해제 (12-17): 대표 12-17 01:2x·02:2x 원문(OP 전달 · crown-1217-0120-review-claude) 복귀 지시로 해제 — claude-acp 는 아래 적응형 배분의
+    #   구성원으로 돌아온다 · OP 자리 계정 보호 유지(stop_at 0.80 · five_hour_hold 0.90 · overage 0 · 표본 없음 0).
+    # REVIEW-SUPPLY-ADAPTIVE (OP 12-17 02:2x~02:5x · 대표 «리뷰 배분은 YAML · codex·claude·agy·grok 다 허용 · 구독 상황별로 적응형으로 비율도
+    # 배분 · 멀티 계정은 그 안에서도 구독 남은 양별로»): this row is now the ALLOWED SET ⊕ a base multiplier (equal = no preference) —
+    # the live split is recomputed on every reading from each subscription's headroom ÷ hours to reset (review.yaml adaptive ·
+    # kit/review-mix/supply). A reviewer with no room / no sample / its own block takes 0 and the rest absorb it · all 0 = the review
+    # waits (no fallback — grok is a member, its 70 % review cap is its stop line). Never GLM. 12-13 CLAUDE-OFF-PAID-CREDITS is
+    # superseded by the stop lines (claude fuel.stop_at 0.80 · five_hour_hold 0.90 · overage → 0) — 대표 12-17 01:2x approval.
+    subscription:    { order: [terra, claude-acp, gemini-acp, grok], mix: { terra: 25, claude-acp: 25, gemini-acp: 25, grok: 25 }, fallback: [] }
+    no-subscription: { order: [claude-acp, gemini-acp, grok], mix: { claude-acp: 34, gemini-acp: 33, grok: 33 }, fallback: [] }
   # 저작 — 대표 18:3x «저작은 codex 가 있으면 sol 로, 없으면 acp claude opus 로 · acp 채널» · lint: subscription first = codex sol ·
   # no-subscription = Claude opus over ACP only · GLM never · uses.yaml author keeps the ACP chain (its fallbacks)
   author:

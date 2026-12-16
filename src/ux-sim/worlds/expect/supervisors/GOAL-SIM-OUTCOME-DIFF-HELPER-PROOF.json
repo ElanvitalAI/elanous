@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SIM-OUTCOME-DIFF-HELPER-PROOF": {
+      "expect": "green",
+      "reason": "The helper constructs failures and rejects missing diff and unbranded world ids at typecheck.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

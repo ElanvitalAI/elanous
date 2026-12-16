@@ -1,0 +1,18 @@
+# TC-SUPER-ELAN S5 (A3 · 입력 I4) — 같은 must-fix 꼴 3회 → 구조 칸 후보 1(BRD ready 줄). 리뷰 지적 사전은 코드 칸 TC-REVIEW-PATTERN-CELLS.
+schema: elan-sim-scene@1
+id: TC-S05-REVIEW-PATTERN-CELL
+title: must-fix 같은 꼴 3회 → 구조 칸 1
+agent: tc-super-agent
+assumptions: { seed: 5, clock: "2026-12-17T03:10:00+09:00", llm: stub }
+tick_min: 30
+ticks:
+  - measures: { review_mustfix_same_pattern: 1 }
+    situation: "must-fix «as unknown as 로 타입 우회» #46610"
+  - measures: { review_mustfix_same_pattern: 2 }
+    situation: "must-fix «as unknown as 로 타입 우회» #46633"
+  - measures: { review_mustfix_same_pattern: 3 }
+    situation: "must-fix «as unknown as 로 타입 우회» #46671"
+expect:
+  - { tick: 3, kind: acted, row: prescribe, to: BRD, count: 1, defect: true }
+  - { tick: 1, kind: acted, row: prescribe, to: BRD, none: true }
+known_defect: { cell: TC-REVIEW-PATTERN-CELLS, owner: TC, note: "리뷰 결과 원장 입력 ⊕ 지적 사전 없음" }

@@ -198,14 +198,18 @@ async function clickPwaSetup(runtime: ReturnType<typeof shell>['runtime'], calls
   }
 }
 
+// 0.4.20 네이티브로 범위 안 needs-wsl 0건 — 새 needs-wsl 행은 이 단언을 깨뜨려야 한다.
+const REMAINING_NEEDS_WSL = [] as const;
+
 function unlockBrowserKeepLockedRoute() {
   return (path: string) => {
     const ledger = parse(readFileSync(path, 'utf8')) as { capabilities: Array<{ id: string; status: string; routes?: string[] }> };
     const browser = ledger.capabilities.find((row) => row.id === 'browser');
-    const remote = ledger.capabilities.find((row) => row.id === 'remote-federation');
-    assert.ok(browser && remote);
+    const gated = ledger.capabilities.find((row) => row.id === 'dynamic-app-permissions');
+    assert.ok(browser && gated);
     browser.status = 'ok';
-    remote.routes = ['/federation'];
+    gated.status = 'needs-wsl';
+    gated.routes = ['/federation'];
     return stringify(ledger);
   };
 }
@@ -230,7 +234,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const lockedCaps = winNativeCaps({ readFile: setCapabilityStatus('browser', 'needs-wsl') });
       const { runtime, items, calls } = build('win32', Boolean(native()), lockedCaps);
       assert.deepEqual(items.flatMap(({ label }) => label?.endsWith('WSL required') ? [label] : []), english);
-      assert.ok(items.some(({ label }) => label === 'Linux side (WSL)…'));
+      assert.ok(items.find(item => item.label === 'Development environment')?.submenu?.some(item => item.label === 'Linux side (WSL)…'));
       assert.ok(items.some(({ label }) => label === 'Agents'));
       assert.ok(items.some(({ label }) => label === 'Copilot'));
       const browserToggle = items.find(({ label }) => label === 'Show or Hide Browser · WSL required');
@@ -244,10 +248,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(build('win32', false).items.filter(({ label }) => label?.endsWith('WSL required')).length, 0);
       assert.equal(build('darwin', true).items.filter(({ label }) => label?.endsWith('WSL required')).length, 0);
       const current = limitedModeFromHealth(await healthResponse(ctx.universeRoot).json());
+      const currentCaps = winNativeCaps();
+      assert.deepEqual(currentCaps.filter((cap) => cap.status === 'needs-wsl').map((cap) => cap.id), [...REMAINING_NEEDS_WSL]);
+      assert.deepEqual(current?.needsWslCapabilities, [...REMAINING_NEEDS_WSL]);
       assert.equal(wslBadgeText(current, 'en', '/agents'), undefined);
       assert.equal(wslBadgeText(current, 'en', '/chat', 'browser'), undefined);
-      assert.equal(wslBadgeText(current, 'en', '/chat', 'remote-federation'), 'WSL required');
-      assert.equal(wslBadgeText(current, 'ko', '/chat', 'remote-federation'), 'WSL 필요');
+      assert.equal(wslBadgeText(current, 'en', '/chat', 'remote-federation'), undefined);
+      assert.equal(wslBadgeText(current, 'en', '/chat', 'dynamic-app-permissions'), undefined);
+      assert.equal(wslBadgeText(current, 'ko', '/chat', 'dynamic-app-permissions'), undefined);
+      for (const row of currentCaps) {
+        assert.equal(wslBadgeText(current, 'en', '/chat', row.id), undefined, row.id);
+        assert.equal(wslBadgeText(current, 'ko', '/chat', row.id), undefined, row.id);
+      }
+      assert.match(renderToStaticMarkup(LimitedModeBannerView({ mode: current, locale: 'en' })), /Limited mode — WSL required for full functionality/);
+      assert.match(renderToStaticMarkup(LimitedModeBannerView({ mode: current, locale: 'ko' })), /제한 모드 — WSL 을 켜면 전체 기능/);
       assert.equal(wslBadgeText(limitedModeFromHealth({ ok: true }), 'en', '/term'), undefined);
       ctx.recorder.event('desktop.win-native.badges', { labels: english, setupCalls: calls.length });
       return { ok: true };
@@ -282,8 +296,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // Negative assertion: routes and capabilities that remain needs-wsl keep their badge.
       assert.equal(wslBadgeText(unlocked, 'en', '/federation'), 'WSL required');
       assert.equal(wslBadgeText(unlocked, 'ko', '/federation'), 'WSL 필요');
-      assert.equal(wslBadgeText(unlocked, 'en', '/chat', 'remote-federation'), 'WSL required');
-      assert.equal(wslBadgeText(unlocked, 'ko', '/chat', 'remote-federation'), 'WSL 필요');
+      assert.equal(wslBadgeText(unlocked, 'en', '/chat', 'dynamic-app-permissions'), 'WSL required');
+      assert.equal(wslBadgeText(unlocked, 'ko', '/chat', 'dynamic-app-permissions'), 'WSL 필요');
 
       const legacy = limitedModeFromHealth({ limitedMode: { reasons: ['policy'] } });
       assert.equal(wslBadgeText(legacy, 'en', '/term'), 'WSL required');

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SELF-UPDATE-FIXTURE-MODULE-MISSING
+    module: src/ux-sim/sim-world/ops/self-update-fixture-module-missing.ts

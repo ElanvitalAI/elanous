@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
@@ -59,6 +59,12 @@ export function readRows(stateRoot = elanousStateRoot()): PhaseRow[] {
 }
 export function appendRow(stateRoot: string, row: PhaseRow): void {
   const p = phaseLedgerPath(stateRoot);
+  if (row.type === 'desired') {
+    const { open } = desiredWindow(readRows(stateRoot), Date.parse(row.at));
+    // Renewals keep the underlying window without reviving the writer's own old target.
+    const priorDesiredId = open?.by === row.by ? open.priorDesiredId : open?.id;
+    if (priorDesiredId) row = { ...row, priorDesiredId };
+  }
   mkdirSync(dirname(p), { recursive: true });
   appendFileSync(p, `${JSON.stringify(row)}\n`);
   memo.delete(`rows:${p}`);
@@ -104,7 +110,7 @@ export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opt
     const at = new Date(now).toISOString();
     const rc = active.toExpire.recovery;
     const retro = rc ? ` · 회고: 원인 ${rc.cause} ${rc.count}건(주인 ${rc.owner}) — 해소 행 없이 창 만료 · 다시 늘면 런 닥터가 재진입` : '';
-    appendRow(stateRoot, { v: 1, id: rowId('expired', at), type: 'expired', at, by: 'GUARDIAN', why: `국면 ${active.toExpire.phase} until ${active.toExpire.until} 지남 — ${policy.defaultPhase} 복귀${retro}`, decision: 'expired', of: active.toExpire.id, phase: active.toExpire.phase });
+    appendRow(stateRoot, { v: 1, id: rowId('expired', at), type: 'expired', at, by: 'GUARDIAN', why: `국면 ${active.toExpire.phase} until ${active.toExpire.until} 지남 — ${active.phase} 복귀 (by ${active.by})${retro}`, decision: 'expired', of: active.toExpire.id, phase: active.toExpire.phase });
     return { policy, active: { ...active, toExpire: null }, rows: readRows(stateRoot) };
   }
   return { policy, active, rows };

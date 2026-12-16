@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { startPty } from '../../src/pty-shell/registry.js';
 import { buildPtyEnv } from '../../src/agent/identity-env.js';
 import { resetCapturedEnvForTesting, setCapturedEnvForTesting } from '../../src/shell-env-bootstrap.js';
+import { fakeEnv } from '../../src/ux-sim/simkit/fake-env.js';
 import { cleanPtyUnsetEnv } from '../tui-sim.js';
 import { resolveKeyBytes, resolveKeyInput, writeKeyInput } from './tui-sim-keys.js';
 
@@ -80,11 +81,11 @@ test('--clean-env removes credentials from both PTY captured env and process ide
     STRIPE_SECRET_KEY: 'stripe-secret', DATABASE_URL: 'postgres://secret',
     NPM_CONFIG__AUTH: 'npm-secret', OPENAI_API_KEY: 'openai-secret',
   };
-  const parent = {
+  const parent = fakeEnv({
     STRIPE_SECRET_KEY: 'parent-stripe', DATABASE_URL: 'parent-db',
     NPM_CONFIG__AUTH: 'parent-npm', GH_TOKEN: 'parent-gh',
     ELANOUS_RUN_ID: 'private-run', UNRECOGNIZED_SECRET: 'private',
-  };
+  });
   setCapturedEnvForTesting(captured);
   try {
     const unset = cleanPtyUnsetEnv(captured, parent);

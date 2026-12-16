@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-REMOTE-FEDERATION": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-NATIVE-REMOTE-FEDERATION",
+      "reason": "Native Windows remote-federation audit table matches assertions and proves client attach, status, and mission dispatch over HTTP and Windows OpenSSH ssh.exe."
+    },
+    "desktop/WIN-NATIVE-REMOTE-FEDERATION-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-NATIVE-REMOTE-FEDERATION",
+      "reason": "Missing ssh.exe reuses existing guidance, unreachable remotes fail within timeout, c paths keep WSL required with zero new UI strings, and no secret or host key leaks."
+    }
+  }
+}

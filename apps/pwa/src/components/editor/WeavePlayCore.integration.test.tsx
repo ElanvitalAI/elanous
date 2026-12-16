@@ -1,3 +1,5 @@
+import { loadChaosCatalog } from '../../../../../src/kit/chaos-drill/catalog';
+import { drillLedgerPath, readDrillLedger } from '../../../../../src/kit/chaos-drill/executor';
 // WEAVE-PLAY-CANVAS ⊕ WEAVE-PLAY-CORE — the canvas against the real Play door (src/nexus/api/weave-play-api.ts), no fake:
 // the /editor page → run-graph list → «캔버스에서 편집» → toolbar → real NexusClient → `handleWeavePlay` over a temp
 // instance root seeded with the core's demo weave. The run-graph canvas shows the same node ids, so its cards get badges.
@@ -26,7 +28,7 @@ const RUN_GRAPH_YAML = readFileSync(join(import.meta.dir, 'weave-play-canvas-run
 
 async function daemon(): Promise<EditorDaemon & { root: string }> {
   const root = mkdtempSync(join(tmpdir(), 'weave-play-canvas-core-')); roots.push(root);
-  const seeded = seedCanvasGraph(readFileSync(join(FIX, 'weave-play-demo.yaml'), 'utf8'), { by: 'test', why: 'seed' }, { root });
+  const seeded = seedCanvasGraph(readFileSync(join(FIX, '../../author/fixtures/scenarios/telegram-link-to-slack.yaml'), 'utf8').replace('id: telegram-link-to-slack', 'id: weave-play-demo'), { by: 'test', why: 'seed' }, { root });
   if (!seeded.ok) throw new Error(`seed failed: ${JSON.stringify(seeded)}`);
   const sets = parseYaml(readFileSync(join(FIX, 'weave-play-demo.play.yaml'), 'utf8')) as unknown;
   const put = await handleWeavePlay('PUT', `/v1/graphs/${GRAPH_ID}/play/assumptions`, new Request('http://d/x', { method: 'PUT', body: JSON.stringify(sets) }), { root });
@@ -37,6 +39,22 @@ async function daemon(): Promise<EditorDaemon & { root: string }> {
 }
 
 describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
+  test('a selected IR node runs a chaos card through the real Play door and writes its verdict', async () => {
+    const d = await daemon();
+    const ed = await mountEditor(null, d);
+    try {
+      await ed.change(ed.el('weave.play.target'), 'notify');
+      await ed.change(ed.el('weave.play.monkey'), 'chaos.loop-agent-killed');
+      await ed.click(ed.el('weave.play.chaos'));
+      await ed.settle(50);
+      expect(text(ed.el('weave.play.chaos.result'))).toContain('notify · chaos.loop-agent-killed · PASS');
+      const rows = readDrillLedger(drillLedgerPath(d.root, loadChaosCatalog()));
+      expect(rows.filter(r => r.phase === 'verdict')).toMatchObject([
+        { weaveNode: 'notify', monkey: 'chaos.loop-agent-killed', universe: 'sim', verdict: 'PASS' },
+      ]);
+    } finally { await ed.unmount(); }
+  }, 60_000);
+
   test('the canvas default edge count is the policy default', () => {
     const policy = parseYaml(readFileSync(join(REPO, 'graphs', 'policies', 'weave-play.yaml'), 'utf8')) as { edges: { default_count: number } };
     expect(DEFAULT_EDGE_COUNT).toBe(policy.edges.default_count);

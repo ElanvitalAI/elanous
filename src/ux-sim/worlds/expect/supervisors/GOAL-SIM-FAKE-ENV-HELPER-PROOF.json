@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SIM-FAKE-ENV-HELPER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16 SIM-FAKE-ENV-HELPER",
+      "reason": "A HOME-only fixture satisfies ProcessEnv, defaults to test, preserves an explicit mode and inherits no ambient keys."
+    }
+  }
+}

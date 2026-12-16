@@ -113,7 +113,7 @@ test('GATE-DESK-LAUNCH-ZERO: held jobs and zero room are not stalls; the lane ca
 
 test('GATE-DESK-LAUNCH-ZERO: the streak counts passes per lane, resets on a launch or a new cause, and N passes = one incident card', () => {
   expect(kinds.desk.launchZeroTicksMax).toBe(3);
-  expect(parseJobKinds('version: 1\nkinds: {}\ndesk: { lost_grace_min: 2, keep_done_min: 1, submit_per_tick_max: 1 }\n').desk.launchZeroTicksMax).toBeNull();
+  expect(parseJobKinds('version: 1\nkinds: {}\ndesk: { overrun_multiplier: 1.5, lost_grace_min: 2, keep_done_min: 1, submit_per_tick_max: 1 }\n').desk.launchZeroTicksMax).toBeNull();
   const stall = { pregate: { queued: 37, room: 9, why: 'registry-empty: lane pregate — x' } };
   let st = nextLaunchZero({}, { at: '2026-12-03T11:00:00Z', stalled: stall });
   st = nextLaunchZero(st, { at: '2026-12-03T11:02:00Z', stalled: stall });

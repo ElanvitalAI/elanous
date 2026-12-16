@@ -154,7 +154,7 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
         await pool(jobs, mode === 'inline' ? 1 : options.parallel ?? policy.run.parallel, async ({ seed, scene }) => {
           const runId = `${runTag}-s${seed}-${scene}`;
           const summary = await (options.runWorlds ?? runSimWorlds)({ worldId: p.world, seed, engine, only: scene, stateRoot: iso.root, runId, packRoot,
-            expectBaseFile: null, env: iso.env(), isolate: mode });
+            expectBaseFile: null, env: iso.env(), isolate: mode, packKillMs: policy.run.sceneKillMs });
           const published = options.pr !== undefined ? publish(summary.summaryPath, runId) : null;
           const row = rowFromSummary(seed, scene, summary, published, policy.judge.passVerdicts);
           rows.push(row);

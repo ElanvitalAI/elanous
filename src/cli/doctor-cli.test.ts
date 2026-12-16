@@ -7,6 +7,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { parse as parseYaml } from 'yaml';
 import { defaultProbeHostEnvironment, defaultReadInstallPrefix, formatDoctorReport as renderDoctorReport, humanBreaks, parseReviewBriefLogData, registerDoctorCommand, runBootstrap, runDoctor, setFetchHealthSpawnForTest, summarizeDoctorCapabilities } from './doctor-cli.js';
+import { windows } from '../ux-sim/sim-world/desktop/win-doctor-rust.js';
 import { checkReadiness } from './doctor-readiness.js';
 import { debug } from '../debug/log.js';
 import { applySudoFixes } from './doctor-fix.js';
@@ -82,6 +83,26 @@ function options(overrides: Parameters<typeof runDoctor>[0] = {}) {
   };
 }
 
+test('Windows doctor never offers or installs Rust without --add rust', async () => {
+  const pc = windows('clean');
+  const calls: string[] = [];
+  for (const args of [[], ['--json'], ['--fix'], ['--onboarding'], ['--onboarding', '--json'], ['--onboarding', '--fix', '--yes']]) {
+    const program = new Command().exitOverride();
+    const output: string[] = [];
+    registerDoctorCommand(program, {
+      ...options({ platform: 'win32', readiness: { platform: 'win32' } }),
+      home: pc.deps.home, readdir: () => [], onboardingDeps: pc.rustHost.probe,
+      onboardingFixRunner(line) { calls.push(line); return { code: 1, output: '' }; },
+      onboardingAdminRunner(lines) { calls.push(...lines); return { approved: false, codes: [], restartNeeded: false }; },
+      out: { log: line => output.push(line) }, setExitCode: () => {},
+    });
+    await program.parseAsync(['doctor', ...args], { from: 'user' });
+    expect(output.join('')).not.toBe('');
+    expect(output.join('\n')).not.toMatch(/\brust\b|rustup|BuildTools/i);
+  }
+  expect(calls.join('\n')).not.toMatch(/rustup|BuildTools/i);
+});
+
 const resources = `resources:
   - env: [TAVILY_API_KEY]
     free_fallback: use the free search route
@@ -118,6 +139,26 @@ describe('doctor CLI', () => {
       expect(result.ok).toBe(true);
       expect(existsSync(result.marker)).toBe(true);
       expect(result.manual.join(' ')).not.toContain('state directory link');
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  });
+
+  test('bootstrap reports python-env it does not repair as pending, so the installer never says «completed» over it', () => {
+    const home = mkdtempSync(join(tmpdir(), 'elanous-bootstrap-pending-'));
+    const prefix = join(home, 'install');
+    const env = { HOME: home, SHELL: '/bin/bash', ELANOUS_INSTALL_PREFIX: prefix };
+    try {
+      const pending = runBootstrap({
+        home, env,
+        readiness: { platform: 'linux', installPrefix: prefix, pathEntries: [],
+          pythonEnv: { status: 'fixable', evidence: 'no venv at ~/.local/share/elanous/python/venv' } },
+      });
+      expect(pending.ok).toBe(true);
+      expect(pending.pending).toEqual(['python-env']);
+      const clean = runBootstrap({
+        home, env,
+        readiness: { platform: 'linux', installPrefix: prefix, pathEntries: [], pythonEnv: { status: 'ok', evidence: 'venv ok' } },
+      });
+      expect(clean.pending).not.toContain('python-env');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
@@ -3234,4 +3275,20 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
     expect(cliRow!.evidence).toContain('exe v0.9.5');
     expect(cliRow!.evidence).toContain('mcp: docs');
   });
+});
+
+test('Windows native Node repair does not also prompt for a winget Node install', async () => {
+  let prompts = 0;
+  const output: string[] = [];
+  const program = new Command();
+  registerDoctorCommand(program, {
+    ...options({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local', PATH: '' }, readiness: { platform: 'win32', nodeOnPath: false } }),
+    probeNodeLts: async () => ({ installed: null, latestLts: null, minimumMajor: 20, outdated: true, install: 'winget install node' }),
+    confirmNodeInstall: async () => { prompts++; return false; },
+    gitInteractive: false,
+    out: { log: (line: string) => output.push(line) }, setExitCode: () => {},
+  });
+  await program.parseAsync(['doctor', '--fix', '--json'], { from: 'user' });
+  expect(JSON.parse(output.at(-1)!).plan.items).toContainEqual(expect.objectContaining({ id: 'win-node', status: 'fixable' }));
+  expect(prompts).toBe(0);
 });

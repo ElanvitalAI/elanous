@@ -1,4 +1,5 @@
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { openForFlush, syncParentDirectory } from '../../../platform/durable-dir.js';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -54,13 +55,11 @@ export function hasAppSecretEventForId(id: string): boolean {
 export function syncAppSecretLedgerDurability(): void {
   const path = ledgerPath();
   if (existsSync(path)) {
-    const fd = openSync(path, 'r');
+    const fd = openForFlush(path);
     try { fsyncSync(fd); }
     finally { closeSync(fd); }
   }
-  const dirFd = openSync(dirname(path), 'r');
-  try { fsyncSync(dirFd); }
-  finally { closeSync(dirFd); }
+  syncParentDirectory(path);
 }
 
 /** App secrets have their own namespace, separate from shared `cred:*` slots. */
@@ -96,16 +95,14 @@ function writeLedger(
   try {
     writeFileSync(temp, JSON.stringify(ledger, null, 2), { mode: 0o600, flag: 'wx' });
     chmodSync(temp, 0o600);
-    const fd = openSync(temp, 'r');
+    const fd = openForFlush(temp);
     try { fsyncSync(fd); }
     finally { closeSync(fd); }
     beforeRename?.(temp, path);
     renameSync(temp, path);
     try {
       beforeDirectorySync?.(dirname(path));
-      const dirFd = openSync(dirname(path), 'r');
-      try { fsyncSync(dirFd); }
-      finally { closeSync(dirFd); }
+      syncParentDirectory(path);
     } catch (error) {
       // A renamed state is not a durable commit until the directory is synced.
       // Restore the last durable bytes so recovery still sees the pending intent.
@@ -113,14 +110,12 @@ function writeLedger(
       if (previous === undefined) unlinkSync(path);
       else {
         writeFileSync(rollback, previous, { mode: 0o600, flag: 'wx' });
-        const rollbackFd = openSync(rollback, 'r');
+        const rollbackFd = openForFlush(rollback);
         try { fsyncSync(rollbackFd); }
         finally { closeSync(rollbackFd); }
         renameSync(rollback, path);
       }
-      const restoreDirFd = openSync(dirname(path), 'r');
-      try { fsyncSync(restoreDirFd); }
-      finally { closeSync(restoreDirFd); }
+      syncParentDirectory(path);
       throw error;
     }
   } finally {

@@ -881,3 +881,17 @@ describe('게이트 예약 축 — 자원 지도 다섯째 축(RES-FLOOR-BINDING
     }
   });
 });
+
+describe('operational scheduler code provenance', () => {
+  test('reports PR worktree with its line, and does not treat missing host evidence as clean', async () => {
+    const { observeCronCode } = await import('./overview.js');
+    const line = '*/2 * * * * cd /srv/pr-tree && bun tick';
+    const result = observeCronCode([
+      { host: 'synthetic', entries: [{ line, tree: '/srv/pr-tree', provenance: 'unlanded' }] },
+      { host: 'offline', entries: null },
+      { host: 'landed', entries: [{ line: 'main', tree: '/srv/main', provenance: 'landed' }, { line: 'release', tree: '/srv/release', provenance: 'release' }] },
+    ], 'guardian');
+    expect(result.rows).toEqual([{ owner: 'guardian', host: 'synthetic', line, tree: '/srv/pr-tree' }]);
+    expect(result.unmeasured).toEqual(['offline']);
+  });
+});

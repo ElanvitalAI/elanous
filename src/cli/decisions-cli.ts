@@ -22,6 +22,7 @@ import { readCardStatus } from '../decisions/card-status.js';
 import { decisionListSince, filterDecisionListSince } from './decision-list-since.js';
 import { appendOnce } from '../msg/hand-raise-ladder.js';
 import { openMsgStore } from '../msg/msg-store.js';
+import { callerSeat } from '../kit/mail-route/sender.js';
 import { resolveSeat } from '../seat-address/seat-address.js';
 import { recordAction } from '../fed-state/actions.js';
 import { crownRecordInput, pointDecisionToBus } from '../kit/decision-bus/index.js';
@@ -247,6 +248,8 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     .option('--json').option('--hq-override')
     .action((o: { seat: Seat; title: string; decision: string; delegation: string; at?: string; ref: string[]; json?: boolean; hqOverride?: boolean }) => fail(() => {
       if (!mayWrite('record-seat', o.hqOverride)) return;
+      const caller = callerSeat();
+      if (caller !== o.seat) throw new Error(`invalid seat: --seat must match caller (${caller ?? 'unknown'})`);
       const entry = new DecisionLedger(config).recordSeatDecision({ seat: o.seat, title: o.title, decision: o.decision,
         delegation: o.delegation, ...(o.at ? { decidedAt: o.at } : {}), ...(o.ref.length ? { refs: o.ref } : {}) });
       recordAction({ kind: 'decision', verb: 'record', by: o.seat, ref: entry.id, why: o.title, source: 'decisions' });

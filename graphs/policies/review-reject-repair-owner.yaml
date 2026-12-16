@@ -64,3 +64,32 @@ close:
 exhausted_notice:
   to: OP
   text: 'review-reject repair owner: #{pr}@{head12} took {rounds} system repair rounds and still fails r1 on core findings — a person decides (split · close · rework).'
+# REPAIR-PLACEMENT-NEEDS-PR-READ (0.4.17 P0 · Claude OP 12-16 03:2x): after the 12-15 23:44 gate opened, 12 launches did nothing — 6 were
+# refused on a spot host («repair target #N: the PR could not be read»: a spot host has no GitHub access by design), 4 ended «repair:
+# stranded <branch> <sha> — not on <PR branch> … (run: terminal gate-failed)» on msb1, 2 timed out — and every launched head stayed held.
+# The batch door now places a repair batch only on a host that can read and push the PR (src/worker/fleet-batch-remote.ts prAccess ·
+# the guardian's `preemptible` fact), and the owner reads what each launch ended as (src/land-graph/repair-attempt.ts):
+relaunch:
+  # A launch that ended refused (nothing ran: no host with room that can read and push the PR · a refused spawn) writes one `waiting`
+  # row with the reason and runs again this many minutes after it was launched — a refused launch takes no repair round (E1).
+  refused_after_min: 15
+  # Refused launches of one head before it is handed on (handoff below) instead of relaunched again — a refusal that never clears
+  # (≈ max_refusals × refused_after_min of waiting) is a person's call, not an endless relaunch.
+  max_refusals: 6
+stranded:
+  # A launch whose fix commit never reached the PR branch writes one `stranded` row (host · branch · commit · failing gate) and is
+  # retried this many times (no round used) on the host whose checkout holds the commit (goal `preferHost` · no room there = the
+  # retry waits like a refused launch) · past it the head is handed on (one `handed` row ⊕ the notice below).
+  retries: 1
+  # Appended to the retry's goal ({host} · {branch} · {commit} · {gate} · {pr} filled).
+  retry_note: |-
+    A previous repair capsule on {host} committed this repair as {commit} on its local branch `{branch}`, but its own gate ({gate})
+    failed, so it never reached the PR branch. This retry runs on {host} (the batch prefers that host): if `git cat-file -e {commit}`
+    succeeds in this checkout, start from it (`git cherry-pick {commit}`) and fix what made the gate fail · otherwise redo the repair.
+    Run the focused tests before you finish.
+# A head the system stops relaunching: one `handed` row naming this seat ⊕ one notice ({pr} · {head12} · {host} · {branch} · {commit} ·
+# {gate} · {batch} · {count} · {detail} filled).
+handoff:
+  to: OP
+  stranded: 'review-reject repair owner: #{pr}@{head12} — the repair is still stranded after its retries ({branch} {commit} on {host} · gate {gate} · {batch}); the commit is on that host only — a person decides (finish it · split · close).'
+  refused: 'review-reject repair owner: #{pr}@{head12} — {count} repair launches were refused, nothing ran (last: {detail}) — a person decides (room · host access · close).'

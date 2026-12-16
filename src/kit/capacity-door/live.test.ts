@@ -85,3 +85,16 @@ test('admittedPool: a new host joins the pool with the pool\'s digest as executo
   expect(next.next.members[1]!.digest).toBe(`sha256:${'a'.repeat(64)}`);
   expect(admittedPool([pool], 'land', 'gate-a', 1)).toBe(null);
 });
+
+test('capacity refusal streak is consecutive per purpose, not per lane or replay', async () => {
+  const { capacityRefusalStreaks } = await import('./live.js');
+  const now = Date.parse('2026-12-16T00:00:00Z');
+  const request = (id: string, purpose: string) => ({ v: 1, type: 'request', id, at: new Date(now).toISOString(), by: 'desk', why: '', kind: 'scale-up', lane: 'test-run', requiredHostTag: purpose, slots: 1, ttlMin: 10, expiresAt: new Date(now + 600000).toISOString(), reason: {} }) as any;
+  const response = (id: string, decision: string) => ({ v: 1, type: 'response', id: `r-${id}`, at: new Date(now).toISOString(), by: 'guardian', why: 'no candidates', requestId: id, requestKind: 'scale-up', lane: 'test-run', decision, grantedSlots: 0, hosts: [], leaseIds: [], costEstKrw: 0 }) as any;
+  const a = request('a', 'userns'), b = request('b', 'userns'), c = request('c', 'other');
+  const p = { count: 2, windowMin: 30 };
+  expect(capacityRefusalStreaks([a, response('a', 'refused'), c, response('c', 'refused')], now, p)).toHaveLength(0);
+  expect(capacityRefusalStreaks([a, response('a', 'refused'), b, response('b', 'approved')], now, p)).toHaveLength(0);
+  expect(capacityRefusalStreaks([a, response('a', 'refused'), response('a', 'refused')], now, p)).toHaveLength(0);
+  expect(capacityRefusalStreaks([a, response('a', 'refused'), b, response('b', 'refused')], now, p)).toHaveLength(1);
+});

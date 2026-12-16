@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF.ts
+  - id: GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-EDGE
+    module: src/ux-sim/sim-world/supervisors/GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF.ts
+  - id: GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-NO-OWNER
+    module: src/ux-sim/sim-world/supervisors/GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF.ts

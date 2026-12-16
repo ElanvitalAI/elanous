@@ -24,6 +24,7 @@ import {
   type MemberShareLedger,
 } from './member-share-link.js';
 
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,8 +73,14 @@ describe('MEMBER-FILE-SHARE-LINK · 토큰 발급·검증 (설계 완성조각 3
       expect(rec.token.startsWith('mfs1_')).toBe(true);
       // 토큰은 URL 안전(base64url) 32바이트 = 256비트 엔트로피
       expect(rec.token.length).toBeGreaterThanOrEqual('mfs1_'.length + 43);
+      const payload = rec.token.slice('mfs1_'.length);
+      expect(payload).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(Buffer.from(payload, 'base64url').length).toBe(32);
       const state = JSON.parse(readFileSync(join(dir, MEMBER_SHARE_LEDGER_NAME), 'utf8'));
       const raw = JSON.stringify(state);
+      const hash = createHash('sha256').update(rec.token, 'utf8').digest('hex');
+      expect(Object.keys(state.records)).toEqual([hash]);
+      expect(state.records[hash].tokenHash).toBe(hash);
       expect(raw).not.toContain(rec.token); // 원장 원문에 평문 토큰 금지
       expect(rec.expiresAtMs).toBe(NOW + 7 * 24 * 3600_000); // 기본 만료 7일
     } finally {

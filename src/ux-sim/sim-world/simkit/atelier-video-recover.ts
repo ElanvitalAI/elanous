@@ -73,7 +73,7 @@ export function recoveryFixture(mode = 'cap', opts: { root?: string; nowMs?: num
   const redeem = (install: string) => {
     const seat = store.redeem(code, install, 'NURION');
     if (!seat.ok) throw new Error(seat.refusal);
-    return { relay: origin, token: seat.token, seat: seat.seat.id, jobs: [job] };
+    return { grant: grant.id, relay: origin, token: seat.token, seat: seat.seat.id, jobs: [job] };
   };
   const owner = redeem('fixture-owner');
   const other = redeem('fixture-other');

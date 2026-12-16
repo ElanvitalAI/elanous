@@ -100,6 +100,12 @@ function walk(dir: string, out: string[]): void {
   }
 }
 
+export function isPolicySource(rel: string): boolean {
+  return rel.startsWith('src/') && /\.tsx?$/.test(rel) && !/\.test\.tsx?$|\.d\.ts$/.test(rel)
+    && !/\/(node_modules|fixtures|__fixtures__)\//.test(rel)
+    && !rel.startsWith('src/ux-sim/sim-world/') && !rel.startsWith('src/ux-sim/worlds/');
+}
+
 export function scanRepo(root = ROOT): Counts {
   const files: string[] = [];
   walk(join(root, 'src'), files);
@@ -107,7 +113,7 @@ export function scanRepo(root = ROOT): Counts {
   for (const f of files) {
     const rel = relative(root, f);
     // Simulated worlds name hosts as scenario data, not as a policy place constant.
-    if (rel.startsWith('src/ux-sim/sim-world/') || rel.startsWith('src/ux-sim/worlds/')) continue;
+    if (!isPolicySource(rel)) continue;
     countSource(rel, readFileSync(f, 'utf8'), c);
   }
   return c;

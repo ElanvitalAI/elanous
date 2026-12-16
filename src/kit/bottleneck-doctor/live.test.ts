@@ -309,3 +309,20 @@ test.each([0, null])('the council preserves a review impact score of %s and prio
   expect(frontRed(foldTable(policy, verdicts, owners))?.red).toEqual(['review_tick_health']);
   expect(verdicts.find(verdict => verdict.id === 'review_tick_health')?.landingImpact?.score).toBe(reviewStock);
 });
+
+test('BOTTLENECK-DOCTOR-PROBE-FAIL-CACHE: a failed slow probe with fail_ttl_min is not retried inside that window · retried after it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-fail-cache-'));
+  try {
+    const bounded = { ...config, policy: { ...config.policy, probe_limits: { idle: { ...fixtureProbeLimit, fail_ttl_min: 2 } } } };
+    const idle = mock(() => new Promise<null>(() => {}));
+    const io = { idle, jobKindZeroSuccess: async () => [], env: { ...process.env, LAND_TRAIN_QUEUE: '' } };
+    const first = await observe(root, at, bounded, io);
+    expect(first.probes?.idle).toMatchObject({ ok: false, error: 'Error: timed out after 5 ms' });
+    const cached = await observe(root, at + MINUTE, bounded, io);
+    expect(cached.probes?.idle).toMatchObject({ ok: false, cached_at: '2026-12-14T00:16:00.000Z' });
+    expect(cached.metrics.idle_with_work).toBeNull();
+    expect(idle).toHaveBeenCalledTimes(1);
+    await observe(root, at + 2 * MINUTE + 1, bounded, io);
+    expect(idle).toHaveBeenCalledTimes(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

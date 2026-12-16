@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PREGATE-SIM-TEST-SIBLING-FOCUS-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PREGATE-SIM-TEST-SIBLING-FOCUS-PROOF.ts }

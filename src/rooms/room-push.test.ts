@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRoomPush } from './room-push.js';
+import { dispatchGraphContract } from '../graph-runner/capabilities.js';
+import { createRoomNotifyRegistry, createRoomPush, ROOM_NOTIFY_CONTRACT } from './room-push.js';
 import type { RoomLedger, RoomPrincipal, RoomSpace } from './room-ledger.js';
 
 const principal = (id: string, spaces: RoomSpace[]): RoomPrincipal => ({ kind: 'human', address: `human:${id}`, name: id, spaces });
@@ -56,4 +57,29 @@ describe('room push isolation', () => {
     expect(push.subscribe('human:alice', { endpoint: 'http://bad', keys: { p256dh: 'x', auth: 'x' } })).toBeNull();
     push.dispose();
   });
+});
+
+test('room notify posts a result as the resolved agent and fails closed on rejected delivery', async () => {
+  const posts: unknown[] = [];
+  let status = 200;
+  const registry = createRoomNotifyRegistry({
+    baseUrl: () => 'http://rooms.invalid',
+    token: () => 'synthetic-owner',
+    fetch: async (_url, request) => {
+      posts.push(JSON.parse(String(request.body)));
+      return new Response(null, { status });
+    },
+  });
+  const input = {
+    reason: 'condition: surface.room.message {"roomId":"rm-123456789abc","messageId":"rmsg-1-abcdef","agent":"seat:TC"}',
+  };
+  const node = { graphId: 'test', runId: 'test', nodeId: 'reply', input, graphInput: input,
+    nodeInput: { text: 'Review complete' }, outputs: {} };
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, node, registry)).ok).toBe(true);
+  expect(posts).toEqual([{ body: 'Review complete', replyTo: 'rmsg-1-abcdef', as: 'seat:TC' }]);
+
+  status = 403;
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, node, registry)).ok).toBe(false);
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, { ...node, input: {} }, registry)).ok).toBe(false);
+  expect(posts).toHaveLength(2);
 });

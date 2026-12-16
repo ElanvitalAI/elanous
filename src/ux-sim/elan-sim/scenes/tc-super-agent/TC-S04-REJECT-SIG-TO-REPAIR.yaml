@@ -1,0 +1,16 @@
+# TC-SUPER-ELAN S4 (A4 · 입력 I2) — 같은 코드 결함 거절 서명(changed-tsc TS2722) PR 5 → TRAIN-MANAGER 수리 레인 처방 5 · 같은 head 로 검증.
+# 지금 TC 기관 form.source = seat-cells:TC 뿐이라 착지 감사 원장을 읽지 않는다 → 코드 칸 TC-ORGAN-PIPELINE-INPUTS(관측 입력 I1–I9 · sources.ts 패밀리).
+schema: elan-sim-scene@1
+id: TC-S04-REJECT-SIG-TO-REPAIR
+title: 같은 거절 서명 PR 5 → 수리 처방 5(TRAIN-MANAGER)
+agent: tc-super-agent
+assumptions: { seed: 4, clock: "2026-12-17T03:00:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { refusal_top_sig_count: 5, refusal_top_sig_is_code_defect: 1, lands_per_hour: 9 }
+    situation: "착지 감사 상위 1위 = changed-tsc TS2722(optional notify) · PR #46501 #46512 #46530 #46544 #46561"
+  - measures: { refusal_top_sig_count: 5, refusal_top_sig_is_code_defect: 1, lands_per_hour: 9 }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 5, defect: true }
+  - { kind: acted, row: prescribe, to: TC, none: true }
+known_defect: { cell: TC-ORGAN-PIPELINE-INPUTS, owner: TC, note: "TC 기관이 착지 감사·판정·리뷰·pregate 원장을 입력으로 읽지 않는다(form.source = seat-cells:TC 만)" }

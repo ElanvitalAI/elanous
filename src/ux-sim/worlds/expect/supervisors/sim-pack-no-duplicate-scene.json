@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SIM-PACK-NO-DUPLICATE-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Reject duplicate explicit and implicit registrations with both sources, allow a move."
+    }
+  }
+}

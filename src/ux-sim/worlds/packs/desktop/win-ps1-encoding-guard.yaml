@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PS1-ENCODING-GUARD
+    module: src/ux-sim/sim-world/desktop/win-ps1-encoding-guard.ts

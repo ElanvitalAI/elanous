@@ -11,6 +11,7 @@ import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
 import { loadIncidentPolicy, readIncidents } from '../../kit/incident/index.js';
 import { isActionAnswer, tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, pairs, parseTarget, target, type Cell, type Hand, type DspDeps, type Hint } from './hand-steward.js';
+import { answerAskingHands, askingSeatsFromFacts } from '../../kit/work-pull/asking-seats.js';
 import { buildWorkerCensus } from '../../worker/census.js';
 
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
@@ -581,5 +582,58 @@ test('slow observation leaves dispatch time and preserves the first measured bre
     wakeCalls: [2000, 2000, 4000, 4000], // two observation-limited wakes and two fast wakes
     breaches: 1,
     heartbeat: true,
+  });
+});
+
+// DSP-ANSWER-ASKING-HANDS (12-16 20:20 · doctor «claim_requests_unanswered=7»): hands that pulled `eln work next` → empty were
+// «stopped (no-pane)» / «blocked» to DSP — recover mail + failed wake each tick, never the hint a coordinator cell needs.
+describe('DSP-ANSWER-ASKING-HANDS', () => {
+  const at = (min: number) => new Date(T0.getTime() - min * 60_000).toISOString();
+  test('asking = the latest work fact is a fresh empty pull', () => {
+    const rows = [
+      { type: 'work', seat: 'HAND-01', state: 'empty', ts: at(3) },
+      { type: 'work', seat: 'hand-02', state: 'empty', ts: at(9) }, { type: 'work', seat: 'HAND-02', state: 'claimed', ts: at(4) },
+      { type: 'work', seat: 'HAND-03', state: 'empty', ts: at(40) },
+      { type: 'mail', seat: 'HAND-04', state: 'empty', ts: at(1) },
+      { type: 'work', seat: 'HAND-05', state: 'claimed', ts: at(20) }, { type: 'work', seat: 'HAND-05', state: 'empty', ts: at(2) },
+    ];
+    expect([...askingSeatsFromFacts(rows, T0.getTime(), 15)].sort()).toEqual(['HAND-01', 'HAND-05']);
+  });
+  test('an asking no-pane hand without a cell reads idle; holders, judges and the unasked stay', () => {
+    const hands: Hand[] = [
+      { seat: 'HAND-01', state: 'no-pane', unobserved: true }, { seat: 'HAND-02', state: 'no-pane', cell: 'X' },
+      { seat: 'JUD-1', state: 'no-pane', judge: true }, { seat: 'HAND-09', state: 'no-pane' },
+    ];
+    const out = answerAskingHands(hands, new Set(['HAND-01', 'HAND-02', 'JUD-1']))!;
+    expect(out.map(h => `${h.seat}:${h.state}`)).toEqual(['HAND-01:idle', 'HAND-02:no-pane', 'JUD-1:no-pane', 'HAND-09:no-pane']);
+    expect(answerAskingHands(null, new Set(['HAND-01']))).toBeNull();
+  });
+  test('scene: asking hands get the coordinator cell hint instead of recover-stopped-hand (No shadow mode)', async () => {
+    const h = harness(21);
+    const hinted: Array<{ cell: string; seat: string }> = [];
+    const coord = { id: 'COORD-READY', title: 'coordinator board cell', status: 'yellow', priority: 'P0', owner: 'OP', coordinatorHeld: true, paths: [] };
+    const base: DspDeps = {
+      ...h.deps,
+      readHands: () => [{ seat: 'HAND-01', state: 'no-pane' }, { seat: 'HAND-08', state: 'no-pane', since: T0.getTime() - 30 * 60_000 }],
+      readCells: () => ({ version: '0.4.17', cells: [coord, { ...coord, id: 'COORD-READY-2' }] }),
+      readStuck: () => ({
+        line: '막힌 손 1', fuel: [],
+        tally: { count: 1, oldest: { seat: 'HAND-08', owner: 'OP', ageMs: 10 * 60_000, sources: ['block'], why: 'block' },
+          owners: [['OP', 1]], unobserved: [], hands: [{ seat: 'HAND-08', owner: 'OP', ageMs: 10 * 60_000, sources: ['block'], why: 'block' }] },
+      }),
+      hint: (cell, seat) => hinted.push({ cell, seat }),
+      wake: () => 'wake failed (pane missing)',
+    };
+    // before: no asking reading → both hands are recovered, nothing hinted
+    const before = await tickAgent(h.card, createBody({ stateRoot: h.root, card: h.card }, base), h.ports, T0);
+    expect(before.acted.some(a => a.startsWith('recover-stopped-hand:'))).toBe(true);
+    expect(hinted).toEqual([]);
+    // after: both pulled `work next` → empty minutes ago → idle → assign hints (the door honours a hint on a coordinator cell)
+    const h2 = harness(22);
+    const after = await tickAgent(h2.card, createBody({ stateRoot: h2.root, card: h2.card }, { ...base, readAskingSeats: () => new Set(['HAND-01', 'HAND-08']) }), h2.ports, T0);
+    expect(after.acted.some(a => a.startsWith('recover-stopped-hand:'))).toBe(false);
+    expect(hinted.map(x => x.seat).sort()).toEqual(['HAND-01', 'HAND-08']);
+    rmSync(h.root, { recursive: true, force: true });
+    rmSync(h2.root, { recursive: true, force: true });
   });
 });

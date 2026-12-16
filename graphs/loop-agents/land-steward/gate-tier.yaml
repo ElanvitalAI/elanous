@@ -10,6 +10,7 @@
 # Security-4 paths stay bound by the Terra review on the head (a review, not a gate) — the land graph enforces it per PR.
 # Missing file or tier = the built-in pregate table (old: L3 = full gate at land time).
 schema: 1
+changed_tsc_error_lines: 20  # receipt sample; keep the full count
 tiers:
   L0: land        # comment / doc only
   L1: land        # tests only

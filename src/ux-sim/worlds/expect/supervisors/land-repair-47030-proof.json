@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47030-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "The real acceptance command and enqueue gate enforce the policy reviewer rule."
+    }
+  }
+}

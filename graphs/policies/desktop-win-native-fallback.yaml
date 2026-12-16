@@ -69,3 +69,96 @@ desktop_win_native_fallback:
     line_half_count: 3
     # A retry covers half the remaining distance to the next boundary in this time.
     fallback_clock_half_ms: 60000
+  uv:
+    version: '0.12.18'
+    url: https://github.com/astral-sh/uv/releases/download/0.12.18/uv-x86_64-pc-windows-msvc.zip
+    # https://github.com/astral-sh/uv/releases/download/0.12.18/uv-x86_64-pc-windows-msvc.zip.sha256
+    sha256: cae6a3bc25239f83dffb467a4b180508d9da23986c04639ebfa44e43e6a84bff
+
+# New installations only. An existing daemon or a pending kit resume keeps its host.
+windows:
+  default_flow: native
+  doctor_state_suffix: .doctor-complete
+  local_app_data_under_home: [AppData, Local]
+  simulation:
+    daemon_port: 31415
+  upgrade:
+    bind_host: "127.0.0.1"
+    backup_dir: backups
+    backup_prefix: wsl-prev-
+    saved_marker: mode.before-wsl.json
+    native_tools:
+      - { id: git, label: Git, install: 'winget install --id Git.Git -e' }
+      - { id: node, label: Node 26, major: 26 }
+    python_install: 'uv python install {version}'
+    config_fix: 'if not exist "%ELANOUS_NATIVE_CONFIG%" mkdir "%ELANOUS_NATIVE_CONFIG%"'
+    check_args: [/d, /c, elanous, doctor, --onboarding, --json]
+    en:
+      newer: "WSL data is newer. Back it up and overwrite matching values with Windows data? [y/N] "
+      cancelled: "Switch cancelled. WSL data is unchanged."
+      backup: "WSL backup at {path}"
+      sync_preview: "WSL values will be updated to match Windows."
+      ready: "WSL mode · Native Windows is ready · Return immediately with elanous doctor --native"
+      repair: "WSL mode · Check {tools} · Run elanous doctor --onboarding --fix --yes"
+      check: "In Windows PowerShell, run elanous doctor --onboarding"
+      attention: "Native Windows needs attention"
+      config: "Native configuration directory"
+      codex: "Codex Desktop connection"
+      enable: "Switch to WSL and keep Windows data"
+      back: "Return to native Windows mode"
+      native: "Native Windows mode selected. Reopen Elanous."
+      wsl: "WSL mode selected. Reopen Elanous."
+      pending: "Restart Windows and sign in. If setup stops, run elanous doctor --wsl again."
+      continue_native: "Continue with native Windows"
+      retry_native: "Retry"
+      unknown: "Could not read the WSL distribution list. Continue without stopping WSL, or retry."
+      continue_hint: "To continue, run elanous doctor --native --continue-native --yes."
+      port_busy: "The shared port is unavailable. Free it and try again."
+      stop_failed: "Could not confirm that the WSL daemon stopped. Retry the switch to Windows."
+      retry: "Could not switch modes. Check permissions, the vault and existing WSL data, then retry."
+      unsupported: "Run this command in the native Windows installation."
+    ko:
+      newer: "WSL 데이터가 더 최신입니다. 백업 후 같은 항목을 Windows 값으로 덮어쓸까요? [y/N] "
+      cancelled: "전환을 취소했습니다. WSL 데이터는 그대로입니다."
+      backup: "WSL 백업 위치 {path}"
+      sync_preview: "WSL 쪽 값은 Windows 값으로 맞춥니다."
+      ready: "WSL 모드 · 네이티브도 준비됨 · elanous doctor --native 로 즉시 복귀"
+      repair: "WSL 모드 · {tools} 확인 필요 · elanous doctor --onboarding --fix --yes 실행"
+      check: "Windows PowerShell 에서 elanous doctor --onboarding 실행"
+      attention: "네이티브 점검 필요"
+      config: "네이티브 설정 디렉터리"
+      codex: "Codex 데스크톱 연결"
+      enable: "Windows 데이터를 유지하고 WSL 모드 켜기"
+      back: "네이티브로 돌아가기"
+      native: "네이티브 모드를 선택했습니다. Elanous를 다시 여세요."
+      wsl: "WSL 모드를 선택했습니다. Elanous를 다시 여세요."
+      pending: "Windows를 재시작하고 로그인하세요. 설치가 멈추면 elanous doctor --wsl을 다시 실행하세요."
+      continue_native: "네이티브로 계속"
+      retry_native: "다시 시도"
+      unknown: "WSL 배포판 목록을 확인할 수 없습니다. WSL을 중지하지 않고 계속하거나 다시 시도하세요."
+      continue_hint: "계속하려면 elanous doctor --native --continue-native --yes 를 실행하세요."
+      port_busy: "공유 포트를 사용할 수 없습니다. 포트를 비운 뒤 다시 시도하세요."
+      stop_failed: "WSL 데몬 정지를 확인하지 못했습니다. 네이티브 모드로 다시 전환해 주세요."
+      retry: "모드를 전환하지 못했습니다. 권한과 금고, 기존 WSL 데이터를 확인하고 다시 시도하세요."
+      unsupported: "Windows 네이티브 설치에서 실행하세요."
+  add_wsl:
+    en:
+      title: Add WSL to Windows?
+      detail: Windows is ready. Adding WSL may require administrator approval and a restart.
+      now: Turn on now
+      later: Later
+      checking: Checking Windows tools…
+      partial: 'Windows setup partially complete ({rows}). Retry with eln doctor --fix --yes.'
+      partial_offer: Adding WSL may require administrator approval and a restart.
+      repair: Retry Windows setup or run eln doctor --fix.
+      native_stop_warning: Could not stop the native daemon. Your Windows installation is intact. Run elanous doctor --native.
+    ko:
+      title: WSL을 추가로 켤까요?
+      detail: Windows에서 사용할 준비가 됐습니다. WSL을 추가하려면 관리자 승인과 재부팅이 필요할 수 있습니다.
+      now: 지금 켜기
+      later: 나중에
+      checking: Windows 도구 확인 중…
+      partial: 'Windows 준비 부분 완료({rows}). eln doctor --fix --yes로 다시 시도하세요.'
+      partial_offer: WSL을 추가하려면 관리자 승인과 재부팅이 필요할 수 있습니다.
+      repair: Windows 설치를 다시 시도하거나 eln doctor --fix를 실행하세요.
+      native_stop_warning: 네이티브 데몬을 중지하지 못했습니다. Windows 설치는 그대로 유지됩니다. elanous doctor --native로 확인하세요.

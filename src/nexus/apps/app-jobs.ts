@@ -188,11 +188,55 @@ export interface AppJobsOptions {
   readonly pollIntervalMs?: number;
   readonly maxPolls?: number;
   readonly id?: () => string;
+  /** How the supervisor launched this worker. A warming successor must not fail the predecessor's live records at boot;
+   * it recovers them only through adoptOrphans once the supervisor confirms the predecessor writer is fenced. */
+  readonly startup?: AppJobStartup;
+}
+
+export type AppJobStartup = 'exclusive-owner' | 'warming';
+
+export interface AppJobAuthorityHandoff {
+  readonly status: 'recovered' | 'deferred' | 'not-applicable';
+  readonly reason: 'predecessor-writer-fenced' | 'predecessor-writer-alive' | 'exclusive-owner-recovers-at-startup';
+  readonly failedJobIds: readonly string[];
+  readonly next?: string;
+}
+
+/** Supervisor-side fence check: the predecessor writer is gone when signal 0 reports no such process. */
+export function predecessorWriterFenced(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
+/** Grants orphan recovery to a warming worker only after the supervisor confirmed the previous writer is fenced.
+ * Records this worker admitted itself (exclude) are live work and are never failed. */
+export function handOffAppJobRecovery(input: {
+  readonly ledger: Pick<AppJobLedger, 'active' | 'transition'>;
+  readonly startup: AppJobStartup;
+  readonly predecessorFenced: boolean;
+  readonly now: () => Date;
+  readonly exclude?: ReadonlySet<string>;
+}): AppJobAuthorityHandoff {
+  if (input.startup !== 'warming') return { status: 'not-applicable', reason: 'exclusive-owner-recovers-at-startup', failedJobIds: [] };
+  if (!input.predecessorFenced) {
+    return { status: 'deferred', reason: 'predecessor-writer-alive', failedJobIds: [],
+      next: 'supervisor re-checks the predecessor writer and calls adoptOrphans again once it is fenced' };
+  }
+  const failedJobIds: string[] = [];
+  for (const record of input.ledger.active()) {
+    if (input.exclude?.has(record.id)) continue;
+    input.ledger.transition({ appSlug: record.appSlug, jobId: record.id, status: 'failed', errorCode: 'provider-failed', now: input.now().toISOString() });
+    failedJobIds.push(record.id);
+  }
+  return { status: 'recovered', reason: 'predecessor-writer-fenced', failedJobIds };
 }
 
 export interface AppJobs {
   submit(input: { readonly appSlug: string; readonly prompt: string; readonly image: Uint8Array; readonly mimeType: string; readonly backend: AppGenerationBackend; readonly ownerConfirmed: boolean }): AppJobRecord;
   get(input: { readonly appSlug: string; readonly jobId: string }): AppJobRecord | undefined;
+  /** Present on a warming worker: take over the predecessor's queued/running records once it is confirmed fenced. */
+  adoptOrphans?(predecessorFenced: boolean): AppJobAuthorityHandoff;
   close(): void;
 }
 
@@ -226,12 +270,16 @@ export function createAppJobs(options: AppJobsOptions): AppJobs {
     throw new Error('invalid app job polling limits');
   }
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  const startup = options.startup ?? 'exclusive-owner';
+  const admitted = new Set<string>();
   let closed = false;
 
   // Provider request IDs are intentionally ephemeral. A process restart cannot resume them,
   // so fail interrupted records explicitly instead of leaving clients polling forever.
-  for (const record of options.ledger.active()) {
-    options.ledger.transition({ appSlug: record.appSlug, jobId: record.id, status: 'failed', errorCode: 'provider-failed', now: now().toISOString() });
+  if (startup === 'exclusive-owner') {
+    for (const record of options.ledger.active()) {
+      options.ledger.transition({ appSlug: record.appSlug, jobId: record.id, status: 'failed', errorCode: 'provider-failed', now: now().toISOString() });
+    }
   }
 
   function terminal(record: AppJobRecord): void {
@@ -281,10 +329,17 @@ export function createAppJobs(options: AppJobsOptions): AppJobs {
         || !/^image\/(?:jpeg|png|webp)$/.test(input.mimeType)) throw new AppJobError('invalid-input');
       if (input.ownerConfirmed !== true) throw new AppJobError('invalid-input');
       const job = options.ledger.create({ id: (options.id ?? randomUUID)(), appSlug: input.appSlug, now: now().toISOString() });
+      admitted.add(job.id);
       void run(input, job);
       return job;
     },
     get(input) { return options.ledger.get(input); },
+    ...(startup === 'warming' ? {
+      adoptOrphans(predecessorFenced: boolean) {
+        if (closed) throw new Error('app jobs is closed');
+        return handOffAppJobRecovery({ ledger: options.ledger, startup, predecessorFenced, now, exclude: admitted });
+      },
+    } : {}),
     close() { closed = true; for (const timer of timers) clearTimeout(timer); timers.clear(); options.ledger.close(); },
   };
 }

@@ -19,6 +19,14 @@ receivers:                  # liveness = the mtime of this file under <state>/lo
   REVIEW-LOOP: { agent: review-loop, tick_file: last-tick.json, fresh_min: 60 }
   RUN-DOCTOR: { agent: run-doctor, tick_file: last-tick.json, fresh_min: 30 }
   FED-AUDITOR: { agent: fed-auditor, tick_file: last-tick.json, fresh_min: 60, consumes_prescriptions: false }  # ELAN-CENSUS-1209 #20: prescriptions unconsumed 1,973 min → its share goes to stand_in
+# LANDING-AUDIT-CANDIDATES-ONLY (12-16): rows of PRs that are not landing candidates are dropped before any class is counted — 12-16
+# 07:24Z the top 5 carried #46982 (draft · «other:draft» #2), #46943 (MERGED 05:4xZ · counted stale-receipt + review-hold) and the
+# single-PR land graph's own claim park. Each drop is counted on the row's `excluded` (observed, never silent).
+not_candidates:
+  row_text: ['claimed by the single-PR land graph']   # a park the single-PR land graph wrote for a car it is landing — not a refusal
+  draft_why: ['draft', 'held: draft']                  # a row whose why starts with one marks the PR draft — until a later non-draft row
+  merged_events: ['train.landed']                      # the PR landed (any row in the tail) — its refusals are history
+  merged_why: ['state MERGED']                         # train.unpark-drop «state MERGED» (GitHub merged it outside the train)
 stand_in: RUN-DOCTOR        # a receiver that is up but does not consume prescriptions hands its share here
 # Classes — first match wins. match.cls = the ledger decision class · match.text = a phrase inside the train row's why (no regex).
 classes:
@@ -44,6 +52,10 @@ classes:
     match: { cls: [merge-conflict], text: ['repair-lane', 'needs-merge', 'merge-tree conflict'] }
     owner: TRAIN-MANAGER
     acts: [repair-one, author-notice]
+  - id: win-real-machine       # a Windows-touching PR waiting for its elangram real-machine receipt (land-graph/win-receipt-runner) — the
+    match: { text: ['win-real-machine-missing', 'win-real-machine-fail'] }   # train parks it under «review hold», but no reviewer can clear it
+    owner: TRAIN-MANAGER
+    acts: []
   - id: review-hold
     match: { cls: [review-required, review-must-fix], text: ['review hold', 'review fail'] }
     owner: REVIEW-LOOP

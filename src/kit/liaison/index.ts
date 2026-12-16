@@ -26,6 +26,8 @@ export type ActorKind = 'person' | 'seat' | 'coach' | 'loop' | 'service';
 export interface Actor {
   readonly address: string; readonly kind: ActorKind; readonly area: string; readonly answerable: Answerable; readonly slaMin: number;
   readonly up: string | null; readonly side: readonly string[]; readonly down: readonly string[];
+  /** TC-ORG-REPARENT: who takes this actor's mail when its body is silent (mail-readers.yaml `deputy_when_silent` opts an address in). */
+  readonly deputy?: string;
   /** Seat KPIs declared here (loop KPIs live in agent.yaml) — name → direction. */
   readonly primaryKpi?: string;
   readonly kpis: Readonly<Record<string, 'at_least' | 'at_most'>>;
@@ -102,7 +104,7 @@ export function parseLiaisonMap(text: string, path = LIAISON_MAP_PATH): { map: L
     if (!Number.isFinite(slaMin)) { errors.push(`actors.${address}: sla_min (minutes ≥ 0) required`); continue; }
     const kpis: Record<string, 'at_least' | 'at_most'> = {};
     for (const [n, d] of Object.entries(obj(r.kpis))) if (d === 'at_least' || d === 'at_most') kpis[n] = d; else errors.push(`actors.${address}.kpis.${n}: at_least | at_most`);
-    actors.set(address, { address, kind, area: String(r.area ?? ''), answerable, slaMin, up: up(r.up) || null, side: list(r.side), down: list(r.down), ...(typeof r.primary_kpi === 'string' ? { primaryKpi: r.primary_kpi } : {}), kpis });
+    actors.set(address, { address, kind, area: String(r.area ?? ''), answerable, slaMin, up: up(r.up) || null, side: list(r.side), down: list(r.down), ...(up(r.deputy) ? { deputy: up(r.deputy) } : {}), ...(typeof r.primary_kpi === 'string' ? { primaryKpi: r.primary_kpi } : {}), kpis });
   }
   const rnr = parseRnr(y.rnr, errors);
   const events: LiaisonEvent[] = [];
@@ -433,8 +435,9 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
   const known = (a: string) => map.actors.has(a);
   for (const a of map.actors.values()) {
     if (i.deadOrForwarded.has(a.address)) err('liaison-alias-as-actor', `actors.${a.address}: addresses.yaml says ${a.address} is an old/dead address (→ ${i.deadOrForwarded.get(a.address) || 'nobody'}) — use the main address`);
-    for (const r of [...(a.up ? [a.up] : []), ...a.side, ...a.down]) if (!known(r)) err('liaison-unknown-actor', `actors.${a.address}: ${r} is not an actor`);
+    for (const r of [...(a.up ? [a.up] : []), ...a.side, ...a.down, ...(a.deputy ? [a.deputy] : [])]) if (!known(r)) err('liaison-unknown-actor', `actors.${a.address}: ${r} is not an actor`);
     if (a.answerable !== false && a.slaMin <= 0) err('liaison-sla', `actors.${a.address}: answers (${String(a.answerable)}) but sla_min is ${a.slaMin}`);
+    if (a.deputy === a.address) err('liaison-self-deputy', `actors.${a.address}: deputy is itself — a silent body's mail would have nowhere to go`);
     if (a.kind !== 'person' && !a.up) err('liaison-no-up', `actors.${a.address}: no up — a wait on it has nowhere to climb`);
   }
   // the up chain ends at a person (no cycle)

@@ -6,8 +6,11 @@ import { join } from 'node:path';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { createUserSimulationEnvironment, registerSimCommands } from './sim-cli.js';
 import { listMockDeviceRequests } from '../ux-sim/mock-device-requests.js';
+import { simWorldFailure, simWorldId } from '../ux-sim/sim-world/types.js';
 import { createWorld, destroyWorldById, executeWorldScenario, loadWorld } from '../ux-sim/world.js';
 import { appendSimWorldWatchEvents } from '../ux-sim/world-watch.js';
+import { runSimWorlds, SIM_WORLD_PACK_ROOT } from '../ux-sim/sim-world/kernel.js';
+import { loadSimAtLandPolicy } from '../kit/sim-at-land/index.js';
 
 const roots: string[] = [];
 const originalLog = console.log;
@@ -643,4 +646,48 @@ actions:
     expect(errors.join('\n')).toContain('real target stop switch active');
     await destroyWorldById(createdWorld.id);
   });
+});
+
+test('sim scenario failure helper retains diff and reason', () => {
+  expect(simWorldFailure('observed != expected', 'fixture')).toEqual({ ok: false, diff: 'observed != expected', reason: 'fixture' });
+  expect(simWorldFailure('diff')).toEqual({ ok: false, diff: 'diff' });
+  const worldId: string = simWorldId('supervisors');
+  expect(worldId).toBe('supervisors');
+  expect(() => simWorldId('all')).toThrow();
+});
+
+test('sim world lint rejects a scene registered in two packs and names both sources', async () => {
+  priorTestRoot = getTestStateRoot();
+  const root = mkdtempSync(join(tmpdir(), 'sim-pack-lint-'));
+  roots.push(root);
+  const files = ['ops', 'supervisors'].map(world => {
+    const file = join(root, 'packs', world, 'example.yaml');
+    mkdirSync(join(root, 'packs', world), { recursive: true });
+    writeFileSync(file, JSON.stringify({ schema: 1, world, scenarios: [{ id: 'SHARED', module: 'src/ux-sim/sim-world/example.ts' }] }));
+    return file;
+  });
+  const program = new Command();
+  registerSimCommands(program);
+  let output = '';
+  console.log = line => { output += line; };
+  await program.parseAsync(['node', 'test', 'sim', 'world', 'lint', root]);
+  const result = JSON.parse(output);
+  expect(result.ok).toBe(false);
+  expect(process.exitCode).toBe(1);
+  for (const source of [...files, 'SHARED']) expect(JSON.stringify(result.duplicates)).toContain(source);
+});
+
+test('supervisors proves changed pack collisions and moves in a test universe', async () => {
+  priorTestRoot = getTestStateRoot();
+  const stateRoot = mkdtempSync(join(tmpdir(), 'sim-pack-proof-'));
+  roots.push(stateRoot);
+  const [seed] = loadSimAtLandPolicy().seeds;
+  if (seed === undefined) throw new Error('Missing sim-at-land seed');
+  const summary = await runSimWorlds({
+    runId: 'pack-ownership', worldId: 'supervisors', only: 'GOAL-SIM-PACK-NO-DUPLICATE-SCENE-PROOF',
+    expectFile: join(SIM_WORLD_PACK_ROOT, 'expect/supervisors/sim-pack-no-duplicate-scene.json'),
+    seed, engine: 'graph', stateRoot, isolate: 'inline', expectBaseFile: null,
+  });
+  expect(summary.scenarios.map(row => row.verdict)).toEqual(['pass']);
+  expect(summary.ok).toBe(true);
 });

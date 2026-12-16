@@ -23,11 +23,12 @@
 // with dashes/dots work.
 
 import { spawn, type SpawnOptions } from 'node:child_process';
+import { missingSshMessage, resolveSshExecutable, type SshHostEnv } from '../platform/ssh-command.js';
 import type { SshHost } from './ssh-hosts.js';
 
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
-export interface SshFsDeps {
+export interface SshFsDeps extends SshHostEnv {
   /** Override spawn — tests substitute a fake. */
   spawnImpl?: typeof spawn;
   timeoutMs?: number;
@@ -62,6 +63,25 @@ export function sshTarget(h: SshHost): string {
   return h.user ? `${h.user}@${h.host}` : h.host;
 }
 
+const INVALID_TARGET_RESULT: SshResult<never> = {
+  ok: false,
+  reason: 'spawn-failed',
+  message: 'invalid ssh target: host must be non-empty and not start with "-"',
+};
+
+function hasInvalidSshTarget(h: SshHost): boolean {
+  const host = h.host.trim();
+  if (h.user && !h.user.trim()) return true;
+  const target = sshTarget(h).trim();
+  return !host || !target || target.startsWith('-') || host.startsWith('-') || Boolean(h.user?.trim().startsWith('-'));
+}
+
+function sshBaseArgv(tool: 'ssh' | 'scp', deps: SshFsDeps): string[] {
+  // Windows OpenSSH lacks Unix-socket ControlMaster multiplexing; POSIX keeps ~/.ssh/config ControlPath pooling intact.
+  const winOnlyOpts = (deps.platform ?? process.platform) === 'win32' ? ['-o', 'ControlPath=none'] : [];
+  return [tool, '-o', 'BatchMode=yes', ...winOnlyOpts, '--'];
+}
+
 interface ExecOutput {
   stdout: string;
   stderr: string;
@@ -73,11 +93,16 @@ function execSsh(
   deps: SshFsDeps,
   stdin?: string,
 ): Promise<ExecOutput | { timeout: true }> {
+  const tool = argv[0] === 'scp' ? 'scp' : 'ssh';
+  const executable = resolveSshExecutable(tool, deps);
+  if (!executable) {
+    return Promise.resolve({ stdout: '', stderr: missingSshMessage(tool), exitCode: -1 });
+  }
   const spawner = deps.spawnImpl ?? spawn;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   return new Promise((resolve) => {
     const opts: SpawnOptions = { stdio: ['pipe', 'pipe', 'pipe'] };
-    const child = spawner(argv[0]!, argv.slice(1), opts);
+    const child = spawner(executable, argv.slice(1), opts);
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -159,8 +184,9 @@ export async function listRemoteDir(
   path: string,
   deps: SshFsDeps = {},
 ): Promise<SshResult<RemoteDirEntry[]>> {
+  if (hasInvalidSshTarget(host)) return INVALID_TARGET_RESULT;
   const out = await execSsh(
-    ['ssh', '-o', 'BatchMode=yes', sshTarget(host), `ls -la --time-style=+%s ${shellQuoteRemote(path)}`],
+    [...sshBaseArgv('ssh', deps), sshTarget(host), `ls -la --time-style=+%s ${shellQuoteRemote(path)}`],
     deps,
   );
   return wrapResult(out, (stdout) => {
@@ -181,8 +207,9 @@ export async function readRemoteFile(
   path: string,
   deps: SshFsDeps = {},
 ): Promise<SshResult<string>> {
+  if (hasInvalidSshTarget(host)) return INVALID_TARGET_RESULT;
   const out = await execSsh(
-    ['ssh', '-o', 'BatchMode=yes', sshTarget(host), `cat ${shellQuoteRemote(path)}`],
+    [...sshBaseArgv('ssh', deps), sshTarget(host), `cat ${shellQuoteRemote(path)}`],
     deps,
   );
   return wrapResult(out, (stdout) => stdout);
@@ -195,6 +222,7 @@ export async function statRemoteFile(
   path: string,
   deps: SshFsDeps = {},
 ): Promise<SshResult<RemoteFileStat>> {
+  if (hasInvalidSshTarget(host)) return INVALID_TARGET_RESULT;
   // Use GNU stat format fields — BSD `stat` requires -f/-t flags so
   // for macOS targets we detect at parse time. Both respond to
   // `stat -c`: GNU honors it; BSD errors. On BSD failure we retry
@@ -203,7 +231,7 @@ export async function statRemoteFile(
   const bsdCmd = `stat -f '%z %m %HT' ${shellQuoteRemote(path)}`;
   const combined = `${gnuCmd} 2>/dev/null || ${bsdCmd}`;
   const out = await execSsh(
-    ['ssh', '-o', 'BatchMode=yes', sshTarget(host), combined],
+    [...sshBaseArgv('ssh', deps), sshTarget(host), combined],
     deps,
   );
   return wrapResult(out, (stdout) => {
@@ -229,8 +257,9 @@ export async function writeRemoteFile(
   body: string,
   deps: SshFsDeps = {},
 ): Promise<SshResult<void>> {
+  if (hasInvalidSshTarget(host)) return INVALID_TARGET_RESULT;
   const out = await execSsh(
-    ['ssh', '-o', 'BatchMode=yes', sshTarget(host), `tee ${shellQuoteRemote(path)} >/dev/null`],
+    [...sshBaseArgv('ssh', deps), sshTarget(host), `tee ${shellQuoteRemote(path)} >/dev/null`],
     deps,
     body,
   );
@@ -245,9 +274,10 @@ export async function scpDownload(
   localPath: string,
   deps: SshFsDeps = {},
 ): Promise<SshResult<void>> {
+  if (hasInvalidSshTarget(host)) return INVALID_TARGET_RESULT;
   const src = `${sshTarget(host)}:${remotePath.replace(/"/g, '\\"')}`;
   const out = await execSsh(
-    ['scp', '-o', 'BatchMode=yes', src, localPath],
+    [...sshBaseArgv('scp', deps), src, localPath],
     deps,
   );
   return wrapResult(out, () => undefined as void);
@@ -259,9 +289,10 @@ export async function scpUpload(
   remotePath: string,
   deps: SshFsDeps = {},
 ): Promise<SshResult<void>> {
+  if (hasInvalidSshTarget(host)) return INVALID_TARGET_RESULT;
   const dst = `${sshTarget(host)}:${remotePath.replace(/"/g, '\\"')}`;
   const out = await execSsh(
-    ['scp', '-o', 'BatchMode=yes', localPath, dst],
+    [...sshBaseArgv('scp', deps), localPath, dst],
     deps,
   );
   return wrapResult(out, () => undefined as void);

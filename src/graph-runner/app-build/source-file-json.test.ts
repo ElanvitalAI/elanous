@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeSourceFileJson, sourceFileResponseFormat, writeSourceFileRaw } from './source-file-json.js';
@@ -35,4 +35,14 @@ test('parser leaves a wrong path or extra keys for the bounded validator to reje
   const extra = '{"path":"backend/db.ts","content":"export {}","notes":"not contracted"}';
   expect(normalizeSourceFileJson(wrong, 'backend/db.ts')).toBe(wrong);
   expect(normalizeSourceFileJson(extra, 'backend/db.ts')).toBe(extra);
+});
+
+test('r4 raw root refuses a junction before canonicalization', () => {
+  const root = mkdtempSync(join(tmpdir(), 'raw-link-'));
+  try {
+    const link = join(root, 'alias');
+    symlinkSync(root, link, 'junction');
+    expect(() => writeSourceFileRaw(link, 'run', '{}', 'win32')).toThrow('BUILD_MODEL_RAW_INVALID');
+    expect(readFileSync(writeSourceFileRaw(link, 'run', '{}', 'linux').path, 'utf8')).toBe('{}');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

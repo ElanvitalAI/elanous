@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAIN-DAEMON-PORT-SIM-LITERALS": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "The desktop scenes use the shared default, the unchanged daemon port gate passes, and all desktop scenarios remain green."
+    }
+  }
+}

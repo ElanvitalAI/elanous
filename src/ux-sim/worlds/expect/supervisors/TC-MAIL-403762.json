@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-403762": {
+      "expect": "green",
+      "greenSince": "0.4.17 TC-MAIL-403762",
+      "reason": "HAND-02 receives a bounded ownership and sealed receipt decision with WIP safeguards."
+    }
+  }
+}

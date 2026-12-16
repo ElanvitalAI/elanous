@@ -35,12 +35,16 @@ function resolveHome(): string {
   return homedir();
 }
 
+export function legacyXdgElanousDir(home: string): string {
+  return join(home, '.config', 'elanous');
+}
+
 export function migrateLegacyXdgSubdir(subdir: string): void {
   if (migrated.has(subdir)) return;
   migrated.add(subdir);
 
   const home = resolveHome();
-  const oldDir = join(home, '.config', 'elanous', subdir);
+  const oldDir = join(legacyXdgElanousDir(home), subdir);
   const newDir = join(home, '.elanous', subdir);
 
   if (!existsSync(oldDir)) return;

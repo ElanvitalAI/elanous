@@ -245,3 +245,21 @@ describe('SOLAR-DEMO-RUNBOOK: 5-scene runbook contract, Solar-only provenance & 
     expect(evaluation.scenes['korean-output'].reasons).toContain('SCENE_RECEIPT_MISSING');
   });
 });
+
+test('failure evidence is not erased by missing provenance, and callers cannot waive required calls', () => {
+  const receipts = makePassingRehearsalReceipts('rehearsal-1115-01', 'isolated-env-01');
+  const injected = receipts.map(r => r.sceneId === 'chat'
+    ? { ...r, exitCode: 1, llmCalls: [] }
+    : r.sceneId === 'graph-runner' ? { ...r, requiresLlmCall: false, llmCalls: [] } : r);
+  const result = evaluateSolarDemoRehearsal({ rehearsalId: 'rehearsal-1115-01', environmentId: 'isolated-env-01', profile: solarProfile, receipts: injected });
+  expect(result.scenes.chat.verdict).toBe('fail');
+  expect(result.scenes['graph-runner'].verdict).toBe('unmeasured');
+  expect(result.scenes['graph-runner'].allowedStageBadge).toBe('RECORDED_OR_SKIP');
+});
+
+test('duplicate scene evidence cannot be declared LIVE', () => {
+  const receipts = makePassingRehearsalReceipts('rehearsal-1115-01', 'isolated-env-01');
+  const result = evaluateSolarDemoRehearsal({ rehearsalId: 'rehearsal-1115-01', environmentId: 'isolated-env-01', profile: solarProfile, receipts: [...receipts, { ...receipts[1], exitCode: 1 }] });
+  expect(result.scenes.chat.allowedStageBadge).toBe('RECORDED_OR_SKIP');
+  expect(validateStagePlan(result, { chat: 'LIVE' }).ok).toBe(false);
+});

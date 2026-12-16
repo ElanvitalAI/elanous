@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runSelfReviewCliCommand } from './self-review-cli.js';
-import { HEAD_B, HEAD_NORMAL, OPTS, harness, isolateReviewState } from './self-review-cli-test-fixture.js';
+import { HEAD_A, HEAD_B, HEAD_NORMAL, OPTS, harness, isolateReviewState } from './self-review-cli-test-fixture.js';
+import { liveReviewIo } from '../kit/stage-ledger/review-live.js';
+import { recordReviewResult, requestReview } from '../kit/stage-ledger/review.js';
 
 const state = isolateReviewState();
 
@@ -43,3 +45,46 @@ test('REVIEW-DELTA-LOCAL-DIFF: the delta comes from local git when the compare d
   expect(ghDiffCalls).toBe(0); // the local answer came first — the shared GitHub budget is not spent on the diff
   expect(gitCalls.some((c) => c.includes(`diff --no-color --no-ext-diff ${HEAD_NORMAL} ${HEAD_B}`))).toBe(true);
 });
+
+for (const scenario of ['adoption', 'missing adoption baseline', 'explicit --since-review wins', 'ordinary PR', 'ledger open FAIL', 'open fail', 'other actor', 'other request']) {
+test('automatic delta baseline — ' + scenario, async () => {
+  const explicit = scenario === 'explicit --since-review wins';
+  const expected = scenario === 'adoption' || explicit ? HEAD_A : HEAD_B;
+  const dir = join(state.root, 'review-results');
+  mkdirSync(dir, { recursive: true });
+  for (const head of scenario === 'missing adoption baseline' ? [HEAD_B] : [HEAD_A, HEAD_B]) {
+    const path = join(dir, 'prior-' + head + '.json');
+    writeFileSync(path, JSON.stringify({ pr: '5502', headCommit: head, reviewed: true, verdict: scenario === 'open fail' && head === HEAD_B ? 'fail' : 'pass',
+      mustFix: scenario === 'open fail' && head === HEAD_B ? ['Prior finding'] : [], reviewInputChars: 100_000, reviewDurationMs: 60_000 }));
+    if (head === HEAD_A) utimesSync(path, 1, 1);
+  }
+  const io = liveReviewIo(state.root)!;
+  if (scenario === 'ledger open FAIL') {
+    expect(recordReviewResult(io, { pr: 5502, head: HEAD_B, actor: 'reviewer', via: 'other', reviewer: 'reviewer',
+      reviewed: true, verdict: 'fail', disposition: 'author-card' }).ok).toBe(true);
+  }
+  if (scenario !== 'ordinary PR') expect(requestReview(io, { actor: scenario === 'other actor' ? 'other' : 'fleet-conductor',
+    reason: scenario === 'other request' ? 'ordinary review' : 'proposal adopted', via: 'other', pr: 5502, head: HEAD_NORMAL, since: explicit ? HEAD_B : HEAD_A }).ok).toBe(true);
+  const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED'] } });
+  const calls: string[] = [];
+  const gh = h.deps.gh;
+  h.deps.gh = (args, timeout) => {
+    if (args[0] === 'api' && args[1]?.includes('/compare/')) {
+      calls.push(args[1]);
+      return { status: 0, stdout: JSON.stringify({ status: 'ahead', merge_base_commit: { sha: expected }, ahead_by: 1,
+        commits: [{ sha: HEAD_NORMAL, parents: [{ sha: expected }] }] }), stderr: '' };
+    }
+    return gh(args, timeout);
+  };
+  h.deps.git = args => {
+    calls.push(args.join(' '));
+    if (args.includes('rev-parse')) return { status: 0, stdout: '', stderr: '' };
+    if (args.includes('diff') && args.includes(expected) && args.includes(HEAD_NORMAL))
+      return { status: 0, stdout: 'diff --git a/src/x.ts b/src/x.ts\n+change\n', stderr: '' };
+    return { status: 1, stdout: '', stderr: 'not in this fixture' };
+  };
+  const result = await runSelfReviewCliCommand(['5502'], { ...OPTS, json: true, sinceReview: explicit ? HEAD_A : undefined }, h.deps);
+  expect(calls).toContain(`diff --no-color --no-ext-diff ${expected} ${HEAD_NORMAL}`);
+  expect(result.failed).toBe(0);
+});
+}

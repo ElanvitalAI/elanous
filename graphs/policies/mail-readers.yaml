@@ -37,3 +37,11 @@ no_reader:
   ORCHESTRATOR:       { owner: OP, why: "행정관(steward/space/tick STEWARD_SENDER) 목소리 — door 없이 쓰는 기계 발신자(263/일) · 받는 우편 119/일 미읽음 · hand-routes dormant.routes(자리 입구 · 같은 주인)보다 이 행이 이긴다 — 기계 발신자로 알기 위해 · 주인 OP(수신 = COS 한 문)" }
   OPC:                { owner: OP, probe: true, why: "TUI-TF 자리 — 탭이 없을 때 15/일 미읽음 · 탭이 살아 있으면 직접 배달(OP-ORGAN-ORDER-ORPHAN-ADDRESS 흡수)" }
   # JUD · REVIEW-* · JUD-* = hand-routes.yaml dormant.routes(등록부가 함께 읽는다 · 같은 주소를 여기 다시 쓰지 않는다).
+
+# TC-ORG-REPARENT (대표 12-17 «TC 몸 무응답이면 COS 로 상향 흘림» · 내부 문서 `TC-SUPER-ELAN` §4.9 R1): 이 주소는 자기 루프 몸이
+# 살아 있으면(마지막 틱 ≤ 2 × liaison-map sla_min) 직접 배달 · 몸이 조용하면 liaison-map `deputy` 가 주인(턴·신호 = 진짜 우편 · 기계 = 주인
+# 원장 ⊕ 다이제스트) — 기술 파이프라인 기관(착지·리뷰·판정·게이트·런 닥터)의 상향이 죽은 TC 앞에서 증발하지 않는다. 누구 = liaison-map deputy 하나.
+deputy_when_silent: [TC]
+# 몸 생존 판정 값(kit/mail-door/loop-liveness): 마지막 틱 ≤ silent_after_sla × liaison-map sla_min = 살아 있음 · sla_min 이 없으면 default_sla_min ·
+# 틱 시각이 future_tick_tolerance_min 넘게 미래 = 측정 불가 = 조용함(r1 #47064 — 시계 어긋남이 조용한 몸을 «살아 있음» 으로 남기지 않는다).
+deputy_liveness: { silent_after_sla: 2, future_tick_tolerance_min: 2, default_sla_min: 30 }

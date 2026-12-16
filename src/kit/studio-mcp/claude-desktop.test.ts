@@ -766,3 +766,245 @@ test('E4: isolated Windows env without APPDATA/LOCALAPPDATA falls back to os.hom
     expect(msix.configPath).toBe(expectedMsixCfg);
   }
 });
+
+test('C1/U1: Windows with no config file prefers installed standard Claude over leftover MSIX LocalCache dir, while MSIX-only stays MSIX', () => withTempDir('claude-win-remnant-', async (home) => {
+  const command = process.execPath;
+  const entry = join(home, 'entry.ts');
+
+  // 1. Leftover MSIX LocalCache config dir + standard config dir + installed standard Claude (no config files anywhere) -> standard wins.
+  const appData = join(home, 'AppData', 'Roaming');
+  const localAppData = join(home, 'AppData', 'Local');
+  const msixDir = join(localAppData, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Roaming', 'Claude');
+  const stdDir = join(appData, 'Claude');
+  const stdExeDir = join(localAppData, 'AnthropicClaude');
+  const stdExe = join(stdExeDir, 'claude.exe');
+  mkdirSync(msixDir, { recursive: true });
+  mkdirSync(stdDir, { recursive: true });
+  mkdirSync(stdExeDir, { recursive: true });
+  writeFileSync(stdExe, '');
+
+  const stdCfg = join(stdDir, claudeDesktopPolicy.config_filename);
+  const msixCfg = join(msixDir, claudeDesktopPolicy.config_filename);
+  const winDeps: ClaudeDesktopDeps = {
+    home,
+    systemRoot: home,
+    platform: 'win32',
+    env: { USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData, ProgramFiles: join(home, 'Program Files') },
+  };
+
+  const withStdDir = resolveClaudeDesktop(winDeps);
+  expect(withStdDir.installed).toBe(true);
+  expect(withStdDir.flavor).toBe('win32');
+  expect(withStdDir.step).toBe('standard-config-dir');
+  expect(withStdDir.configPath).toBe(stdCfg);
+  expect(withStdDir.installPath).toBe(stdExe);
+
+  expect(await connectClaude('atelier', { kitDeps: winDeps, command, entry })).toEqual({
+    ok: true,
+    changed: true,
+    owners: ['atelier'],
+  });
+  expect(existsSync(stdCfg)).toBe(true);
+  expect(existsSync(msixCfg)).toBe(false);
+  const stdWritten = JSON.parse(readFileSync(stdCfg, 'utf8')) as { mcpServers: Record<string, unknown> };
+  expect(Object.keys(stdWritten.mcpServers)).toEqual([studioServerKey]);
+  expect(await disconnectClaude('atelier', { kitDeps: winDeps })).toEqual({ ok: true, restored: true, owners: [] });
+  expect(existsSync(stdCfg)).toBe(false);
+
+  // 2. Leftover MSIX LocalCache config dir + installed standard Claude BEFORE %APPDATA%\Claude exists -> still resolves to standard.
+  rmSync(stdDir, { recursive: true, force: true });
+  const freshStd = resolveClaudeDesktop(winDeps);
+  expect(freshStd.installed).toBe(true);
+  expect(freshStd.flavor).toBe('win32');
+  expect(freshStd.step).toBe('standard-install');
+  expect(freshStd.configPath).toBe(stdCfg);
+  expect(freshStd.installPath).toBe(stdExe);
+  expect((await connectClaude('atelier', { kitDeps: winDeps, command, entry })).ok).toBe(true);
+  expect(existsSync(stdCfg)).toBe(true);
+  expect(existsSync(msixCfg)).toBe(false);
+  expect((await disconnectClaude('atelier', { kitDeps: winDeps })).ok).toBe(true);
+  expect(existsSync(stdCfg)).toBe(false);
+
+  // 3. MSIX-only machine (no config file, no standard exe, with or without WindowsApps alias) -> stays MSIX.
+  rmSync(stdExe, { force: true });
+  rmSync(stdDir, { recursive: true, force: true });
+  const msixOnlyNoAlias = resolveClaudeDesktop(winDeps);
+  expect(msixOnlyNoAlias.installed).toBe(true);
+  expect(msixOnlyNoAlias.flavor).toBe('msix');
+  expect(msixOnlyNoAlias.step).toBe('msix-config-dir');
+  expect(msixOnlyNoAlias.configPath).toBe(msixCfg);
+
+  const winAppsDir = join(localAppData, 'Microsoft', 'WindowsApps');
+  mkdirSync(winAppsDir, { recursive: true });
+  writeFileSync(join(winAppsDir, 'Claude.exe'), '');
+  const msixOnlyWithAlias = resolveClaudeDesktop(winDeps);
+  expect(msixOnlyWithAlias.installed).toBe(true);
+  expect(msixOnlyWithAlias.flavor).toBe('msix');
+  expect(msixOnlyWithAlias.step).toBe('msix-config-dir');
+  expect(msixOnlyWithAlias.configPath).toBe(msixCfg);
+  expect((await connectClaude('atelier', { kitDeps: winDeps, command, entry })).ok).toBe(true);
+  expect(existsSync(msixCfg)).toBe(true);
+  expect(existsSync(stdCfg)).toBe(false);
+  expect((await disconnectClaude('atelier', { kitDeps: winDeps })).ok).toBe(true);
+  expect(existsSync(msixCfg)).toBe(false);
+}));
+
+test('r2-1: Windows App Execution Alias (existsSync=false, statSync=EACCES, lstatSync=symlink) counts as MSIX install', () => {
+  const winEnv = {
+    USERPROFILE: 'C:\\Users\\student',
+    APPDATA: 'C:\\Users\\student\\AppData\\Roaming',
+    LOCALAPPDATA: 'C:\\Users\\student\\AppData\\Local',
+    ProgramFiles: 'C:\\Program Files',
+  };
+  const packagesDir = 'C:\\Users\\student\\AppData\\Local\\Packages';
+  const pkgDir = `${packagesDir}\\Claude_pzs8sxrjxfjjc`;
+  const msixConfigDir = `${pkgDir}\\LocalCache\\Roaming\\Claude`;
+  const msixCfg = `${msixConfigDir}\\${claudeDesktopPolicy.config_filename}`;
+  const stdConfigDir = 'C:\\Users\\student\\AppData\\Roaming\\Claude';
+  const stdExe = 'C:\\Users\\student\\AppData\\Local\\AnthropicClaude\\claude.exe';
+  const msixAlias = 'C:\\Users\\student\\AppData\\Local\\Microsoft\\WindowsApps\\Claude.exe';
+
+  const makeErrno = (code: string, path: string): NodeJS.ErrnoException => {
+    const err = new Error(`${code}: ${path}`) as NodeJS.ErrnoException;
+    err.code = code;
+    return err;
+  };
+
+  // Real Windows App Execution Alias: existsSync=false, statSync throws EACCES, lstatSync returns symlink.
+  // Even when a leftover standard claude.exe and %APPDATA%\Claude exist, MSIX must NOT be skipped.
+  const dirs = new Set([packagesDir, pkgDir, msixConfigDir, stdConfigDir]);
+  const resolved = resolveClaudeDesktop({
+    platform: 'win32',
+    home: 'C:\\Users\\student',
+    env: winEnv,
+    fs: {
+      existsSync: (p) => dirs.has(p) || p === stdExe,
+      statSync: (p) => {
+        if (p === msixAlias) throw makeErrno('EACCES', p);
+        if (dirs.has(p)) return { isDirectory: () => true };
+        if (p === stdExe) return { isDirectory: () => false };
+        throw makeErrno('ENOENT', p);
+      },
+      lstatSync: (p) => {
+        if (p === msixAlias) return { isSymbolicLink: () => true };
+        if (dirs.has(p) || p === stdExe) return { isSymbolicLink: () => false };
+        throw makeErrno('ENOENT', p);
+      },
+      isDirectory: (p) => dirs.has(p),
+      readdirSync: (p) => (p === packagesDir ? ['Claude_pzs8sxrjxfjjc'] : []),
+    },
+  });
+
+  expect(resolved.installed).toBe(true);
+  expect(resolved.flavor).toBe('msix');
+  expect(resolved.step).toBe('msix-config-dir');
+  expect(resolved.configDir).toBe(msixConfigDir);
+  expect(resolved.configPath).toBe(msixCfg);
+
+  // r2d M1: the alias fallback is only for MSIX alias candidates. A broken symlink (stat ENOENT) at the standard
+  // install path, or an EACCES entry that is not a link, is not an install — no config is created for a missing Claude.
+  const brokenStd = resolveClaudeDesktop({
+    platform: 'win32',
+    home: 'C:\\Users\\student',
+    env: winEnv,
+    fs: {
+      existsSync: () => false,
+      statSync: (p) => { throw makeErrno(p === stdExe ? 'EACCES' : 'ENOENT', p); },
+      lstatSync: (p) => {
+        if (p === stdExe) return { isSymbolicLink: () => true };
+        throw makeErrno('ENOENT', p);
+      },
+      isDirectory: () => false,
+      readdirSync: () => [],
+    },
+  });
+  expect(brokenStd.installed).toBe(false);
+  expect(brokenStd.installPath ?? null).toBeNull();
+
+  const brokenMsixAlias = resolveClaudeDesktop({
+    platform: 'win32',
+    home: 'C:\\Users\\student',
+    env: winEnv,
+    fs: {
+      existsSync: () => false,
+      statSync: (p) => { throw makeErrno('ENOENT', p); },
+      lstatSync: (p) => {
+        if (p === msixAlias) return { isSymbolicLink: () => true };
+        throw makeErrno('ENOENT', p);
+      },
+      isDirectory: () => false,
+      readdirSync: () => [],
+    },
+  });
+  expect(brokenMsixAlias.installed).toBe(false);
+
+  const brokenMac = resolveClaudeDesktop({
+    platform: 'darwin',
+    home: '/Users/student',
+    env: {},
+    fs: {
+      existsSync: () => false,
+      statSync: (p) => { throw makeErrno('ENOENT', p); },
+      lstatSync: () => ({ isSymbolicLink: () => true }),
+      isDirectory: () => false,
+      readdirSync: () => [],
+    },
+  });
+  expect(brokenMac.installed).toBe(false);
+  expect(brokenMac.installPath ?? null).toBeNull();
+});
+
+test('r2-2: MSIX-only machine before first launch (Packages\\Claude_* without LocalCache\\Roaming\\Claude) resolves consistently to MSIX', () => withTempDir('claude-msix-first-launch-', async (home) => {
+  const appData = join(home, 'AppData', 'Roaming');
+  const localAppData = join(home, 'AppData', 'Local');
+  const pkgDir = join(localAppData, 'Packages', 'Claude_pzs8sxrjxfjjc');
+  const msixConfigDir = join(pkgDir, 'LocalCache', 'Roaming', 'Claude');
+  const msixCfg = join(msixConfigDir, claudeDesktopPolicy.config_filename);
+  const msixState = join(msixConfigDir, `${claudeDesktopPolicy.state_file_prefix}${studioServerKey}.json`);
+  const stdCfg = join(appData, 'Claude', claudeDesktopPolicy.config_filename);
+  const winAppsDir = join(localAppData, 'Microsoft', 'WindowsApps');
+  const msixAlias = join(winAppsDir, 'Claude.exe');
+
+  mkdirSync(pkgDir, { recursive: true });
+  mkdirSync(winAppsDir, { recursive: true });
+  writeFileSync(msixAlias, '');
+
+  const winDeps: ClaudeDesktopDeps = {
+    home,
+    systemRoot: home,
+    platform: 'win32',
+    env: { USERPROFILE: home, APPDATA: appData, LOCALAPPDATA: localAppData, ProgramFiles: join(home, 'Program Files') },
+  };
+
+  const resolved = resolveClaudeDesktop(winDeps);
+  expect(resolved.installed).toBe(true);
+  expect(resolved.flavor).toBe('msix');
+  expect(resolved.step).toBe('msix-install');
+  expect(resolved.configDir).toBe(msixConfigDir);
+  expect(resolved.configPath).toBe(msixCfg);
+  expect(resolved.statePath).toBe(msixState);
+  expect(resolved.installPath).toBe(msixAlias);
+
+  const command = process.execPath;
+  const entry = join(home, 'entry.ts');
+  expect(await connectClaude('atelier', { kitDeps: winDeps, command, entry })).toEqual({
+    ok: true,
+    changed: true,
+    owners: ['atelier'],
+  });
+  expect(existsSync(msixCfg)).toBe(true);
+  expect(existsSync(stdCfg)).toBe(false);
+  expect(await disconnectClaude('atelier', { kitDeps: winDeps })).toEqual({ ok: true, restored: true, owners: [] });
+  expect(existsSync(msixCfg)).toBe(false);
+
+  // Without any Packages\Claude_* directory, msix-install still keeps flavor='msix' and never falls back to standard path.
+  rmSync(pkgDir, { recursive: true, force: true });
+  const aliasWithoutPkg = resolveClaudeDesktop(winDeps);
+  expect(aliasWithoutPkg.installed).toBe(true);
+  expect(aliasWithoutPkg.flavor).toBe('msix');
+  expect(aliasWithoutPkg.step).toBe('msix-install');
+  expect(aliasWithoutPkg.configDir).toBeNull();
+  expect(aliasWithoutPkg.configPath).toBeNull();
+  expect(aliasWithoutPkg.statePath).toBeNull();
+  expect(aliasWithoutPkg.installPath).toBe(msixAlias);
+}));

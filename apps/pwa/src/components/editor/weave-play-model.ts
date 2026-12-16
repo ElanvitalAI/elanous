@@ -40,6 +40,7 @@ export function resultOf(phase: PlayPhase): PlayResult | null {
 }
 
 export interface PlayIntent {
+  readonly chaosCards?: PlayRequest['chaosCards'];
   readonly graphId: string;
   /** The canvas YAML — always sent, so the Play is of what is drawn. */
   readonly yaml: string;
@@ -60,6 +61,7 @@ export interface PlayIntent {
 export function playRequest(intent: PlayIntent): PlayRequest {
   return {
     universe: 'sim',
+    ...(intent.chaosCards ? { chaosCards: intent.chaosCards } : {}),
     set: intent.set,
     ...(intent.yaml.trim() ? { yaml: intent.yaml } : {}),
     ...(intent.from ? { from: intent.from } : {}),
