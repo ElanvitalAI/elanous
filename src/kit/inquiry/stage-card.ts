@@ -110,7 +110,7 @@ export type StageInquiryAnswerResult =
   | { readonly ok: false; readonly reason: string; readonly next: string };
 
 /** Turn a press on the card into organ-event lines to append (human.replied ⊕ the steer), or a refusal with the next step. */
-export function answerStageInquiryCard(card: StageInquiryCard, answer: StageInquiryAnswer, policy: StageCardPolicy = loadStageCardPolicy()): StageInquiryAnswerResult {
+function planAnswer(card: StageInquiryCard, answer: StageInquiryAnswer, policy: StageCardPolicy): StageInquiryAnswerResult {
   if (card.status === 'ignored') return { ok: false, reason: 'not-an-inquiry', next: 'none' };
   if (card.status !== 'awaiting-approval' || !card.decisionId) return { ok: false, reason: `not-awaiting-approval:${card.status}`, next: 'wait-for-decision-card' };
   if (!card.actions.includes(answer.action)) return { ok: false, reason: card.reason, next: card.actions[0] ?? 'none' };
@@ -128,4 +128,67 @@ export function answerStageInquiryCard(card: StageInquiryCard, answer: StageInqu
     steerTo: card.steerTo,
     events: [replied, { type: 'signal.sent', from: 'person', who: answer.who, to: card.steerTo, kind: 'steer', text: sentence }],
   };
+}
+
+interface InquiryMail {
+  readonly inquiryDir: string;
+  readonly approvedBody: string;
+  readonly accessToken: string;
+  readonly fetchImpl?: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+type DraftResult = {
+  readonly ok: true;
+  readonly status: 'approved';
+  readonly sendMode: 'draft';
+  readonly draftId: string;
+  readonly events: readonly Record<string, unknown>[];
+};
+
+type AnswerWithMail = StageInquiryAnswer & { readonly mail: InquiryMail };
+
+/** With mail attached, finish the draft before returning any approval events to append.
+ * Card-only callers can still preview the decision without opening private contact data. */
+export function answerStageInquiryCard(card: StageInquiryCard, answer: AnswerWithMail, policy?: StageCardPolicy): Promise<StageInquiryAnswerResult | DraftResult>;
+export function answerStageInquiryCard(card: StageInquiryCard, answer: StageInquiryAnswer, policy?: StageCardPolicy): StageInquiryAnswerResult;
+export function answerStageInquiryCard(card: StageInquiryCard, answer: StageInquiryAnswer | AnswerWithMail, policy = loadStageCardPolicy()): StageInquiryAnswerResult | Promise<StageInquiryAnswerResult | DraftResult> {
+  const plan = planAnswer(card, answer, policy);
+  if (!('mail' in answer)) return plan;
+  if (!plan.ok || plan.nextAction !== 'create-reply-draft') return Promise.resolve(plan);
+  return createReplyDraft(answer.mail, plan.events);
+}
+
+async function createReplyDraft(mail: InquiryMail, events: DraftResult['events']): Promise<DraftResult | Extract<StageInquiryAnswerResult, { ok: false }>> {
+  const denied = { ok: false, reason: 'mail-permission-required', next: 'connect-mail' } as const;
+  if (!mail.accessToken.trim()) return denied;
+  if (!mail.approvedBody.trim()) return { ok: false, reason: 'reply-empty', next: 'write-reply' };
+  let email: unknown;
+  try {
+    email = JSON.parse(readFileSync(resolve(mail.inquiryDir, 'contact.private.json'), 'utf8')).email;
+  } catch {
+    return { ok: false, reason: 'contact-unavailable', next: 'check-contact' };
+  }
+  if (typeof email !== 'string' || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+$/iu.test(email)) {
+    return { ok: false, reason: 'recipient-invalid', next: 'check-contact' };
+  }
+  const message = [
+    `To: ${email}`, 'Subject: Re: Your inquiry', 'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
+    Buffer.from(mail.approvedBody).toString('base64').match(/.{1,76}/g)!.join('\r\n'), // RFC 2045 §6.8
+  ].join('\r\n');
+  const failed = { ok: false, reason: 'draft-not-confirmed', next: 'check-mail-drafts' } as const;
+  try {
+    const response = await (mail.fetchImpl ?? fetch)('https://gmail.googleapis.com/gmail/v1/users/me/drafts', {
+      method: 'POST', redirect: 'error',
+      headers: { Authorization: `Bearer ${mail.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: { raw: Buffer.from(message).toString('base64url') } }),
+    });
+    if (response.status === 401 || response.status === 403) return denied;
+    if (!response.ok) return failed;
+    const { id } = await response.json() as { id?: unknown };
+    if (typeof id !== 'string' || !id.trim()) return failed;
+    return { ok: true, status: 'approved', sendMode: 'draft', draftId: id, events };
+  } catch {
+    return failed;
+  }
 }

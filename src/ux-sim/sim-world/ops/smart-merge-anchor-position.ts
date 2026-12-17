@@ -17,6 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const cases = [
       { name: 'distant replacement', answer: `setup();\nregister(x);\n${mainFile}`, result: 'guard', pushed: false },
       { name: 'two merged combinations', answer: `setup();\nregister(x);\n${unique}`, result: 'conflict', pushed: false },
+      { name: 'two nearby anchor and PR combinations', answer: `${filler}setup();\nregister(x);\nsetup();\nregister(x);\ngo();\ntail();\n`, result: 'conflict', pushed: false },
       { name: 'unique near mapped position', answer: unique, result: 'merged', pushed: true },
       { name: 'two PR blocks dropped first', answer: 'setup();\ngo();\ntail();\nsetup();\nregister(x);\nend();\n', result: 'guard', pushed: false, double: true },
       { name: 'two PR blocks both kept', answer: 'setup();\nregister(x);\ngo();\ntail();\nsetup();\nregister(x);\nend();\n', result: 'conflict', pushed: false, double: true },

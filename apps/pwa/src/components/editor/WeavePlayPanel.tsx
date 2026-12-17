@@ -15,6 +15,7 @@ import { runPlay, type SessionUpdate } from './WeavePlayControl';
 import {
   activeSet, canvasStatusOf, changedWith, continueRequest, designOutputView, elanSimUnlinked, edgeRowsSorted, INVARIANT_LABELS, liveEditDraft, OUTPUT_TAB_LABEL,
   outputTabs, passRateText, pickOutputTab, resultOf, setDiffLines, setYaml, tabOf, terminalWorkbenchCell, webSandboxFrame, type LiveEditDraft, type OutputTab, type WeavePlaySession,
+  liveRunGate, screenActionBadgeOf, SCREEN_ACTION_BADGE_LABEL,
 } from './weave-play-model';
 
 /** WEAVE-PLAY-OUTPUT-TERMINAL — ANSI stripped · monospace · last N lines (policy) · [전체]. The Workbench terminal cell
@@ -91,6 +92,19 @@ function OutputBody({ output }: { output: PlayOutput }) {
     <pre className="max-h-48 overflow-auto font-mono text-[11px]">{output.body}</pre></details>;
 }
 
+/** RTCU-WEAVE-PLAY-NODE — a screen-action output: its badge («계획 미리보기» is never proof) ⊕ the locked live button. */
+function ScreenActionGate({ output }: { output: PlayOutput }) {
+  const badge = screenActionBadgeOf(output);
+  if (!badge) return null;
+  const gate = liveRunGate(badge);
+  return <>
+    <span data-el="weave.play.output.screen-action.badge" data-badge={badge} title="증명으로 세지 않음"
+      className="ml-1 rounded-full bg-sky-500/15 px-1.5 py-px text-[10px] font-semibold">{SCREEN_ACTION_BADGE_LABEL[badge]}</span>
+    <button type="button" disabled={gate.locked} title={gate.reason} data-el="weave.play.output.screen-action.live"
+      className="ml-1 rounded border border-border px-1.5 py-px text-[10px] disabled:opacity-50">live 실행 · {gate.reason}</button>
+  </>;
+}
+
 export function WeavePlayOutputs({ outputs, graph = null }: { outputs: readonly PlayOutput[]; graph?: CanvasGraph | null }) {
   const [preferred, setPreferred] = useState<OutputTab | null>(null);
   const tab = pickOutputTab(outputs, preferred);
@@ -104,7 +118,8 @@ export function WeavePlayOutputs({ outputs, graph = null }: { outputs: readonly 
       {outputs.filter((o) => tabOf(o) === tab).map((o, i) => <div key={`${o.node}-${i}`}>
         <div className="mb-0.5 text-[11px] text-muted-foreground">{o.title} · <span className="font-mono">{o.node}</span>{o.contract ? ` · ${o.contract}` : ''}
           {elanSimUnlinked(graph, o.node) && <span data-el="weave.play.output.elan-sim-unlinked" title="엘란·기관 노드는 엘란 시뮬이 돌립니다(M2) — M0 은 가정 세트 스텁 출력"
-            className="ml-1 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-800 dark:text-amber-300">엘란 시뮬 미연결</span>}</div>
+            className="ml-1 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-800 dark:text-amber-300">엘란 시뮬 미연결</span>}
+          <ScreenActionGate output={o} /></div>
         <OutputBody output={o} />
       </div>)}
     </div>

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-FAILOVER-ARG": {
+      "expect": "green",
+      "reason": "The cloud failover matrix checks the measured world, safe stops and GUARDIAN ledger, including checkpoint recovery.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

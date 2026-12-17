@@ -15,7 +15,8 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { observationPath, observeCoordinatorOrgan, prescriptionsPath } from './coordinator-observe.js';
+import { liveOrganMail, machineSenderOf, mailPolicy, observationPath, observeCoordinatorOrgan, prescriptionsPath } from './coordinator-observe.js';
+import { openMsgStore } from '../../msg/msg-store.js';
 import { loadOrgans, type OrganSpec } from './spec.js';
 import { lintAgentDir, supervisorSeat } from '../../loop-agent/v3/agent-yaml.js';
 import { readRx } from '../elan-ledger/index.js';
@@ -200,7 +201,7 @@ test('MAIL-ROUTE (TC-ELAN-ACTS-ON-MAIL): own mail · answers · notices = ack �
     [2, { id: 2, from: 'GATE-DESK', body: 'pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다.', kind: 'reply' }],
     [3, { id: 3, from: 'OP', body: '[연방 공보] KPI 착지 10/50h', kind: 'bulletin' }],
     [4, { id: 4, from: 'HAND-02', body: '격리 테스트 환경을 승인해 주세요', kind: 'question' }],
-    [5, { id: 5, from: 'RUN-DOCTOR', body: 're_success_ratio 0.34 원인 조사 요청', kind: 'request' }],
+    [5, { id: 5, from: 'DSP', body: 're_success_ratio 0.34 원인 조사 요청', kind: 'request' }],
     [6, { id: 6, from: 'MK', body: '[MK 기관 접수] #9 → 처방 원장 행 mk:mail#9', kind: 'request' }],
   ]);
   const replies: string[] = []; const acks: number[] = []; const cards: string[] = [];
@@ -214,7 +215,7 @@ test('MAIL-ROUTE (TC-ELAN-ACTS-ON-MAIL): own mail · answers · notices = ack �
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), mail: port });
   expect(o.mail).toEqual({ read: 2, rows: ['tc:mail#4', 'tc:mail#5'], seen: 4, routed: { 'cos-card': 1, 'fleet-goal': 1 } });
   expect([acks.sort((a, b) => a - b), replies, cards]).toEqual([[1, 2, 3, 4, 6],   // 5: the refusing cell door keeps it unread (retried)
- ['HAND-02#4', 'RUN-DOCTOR#5'], ['msg:4']]);
+ ['HAND-02#4', 'DSP#5'], ['msg:4']]);
   const rows = readRx(prescriptionsPath(root, 'tc'));
   expect(rows.map(r => [r.id, r.actor, r.status])).toEqual([['tc:mail#4', 'COS', 'verified'], ['tc:mail#5', 'DSP', 'open']]);
   expect(rows.some(r => r.symptom.includes('from TC:') || r.actor === 'DIRECTOR')).toBe(false);
@@ -224,7 +225,7 @@ test('NO-READER (TC-ELAN-ACTS-ON-MAIL): an organ row naming DIRECTOR / CLAUDE-OP
   const { organLedgerPolicy } = await import('./coordinator-observe.js');
   const { rxRow, sweepRx } = await import('../elan-ledger/index.js');
   const p = organLedgerPolicy();
-  const base = { id: 'tc:x', elan: 'TC', kpi: 'k', symptom: 's', door: 'd', due: NOW.toISOString(), verify: 'text' };
+  const base = { id: 'tc:x', elan: 'ELAN-X', kpi: 'k', symptom: 's', door: 'd', due: NOW.toISOString(), verify: 'probe:door-ran:d#x' };
   expect(() => rxRow({ ...base, actor: 'DIRECTOR' }, NOW, p)).toThrow('reads no ledger of this family');
   expect(rxRow({ ...base, actor: 'TC', succession: ['CLAUDE-OP', 'OP', 'DIRECTOR'] }, NOW, p).succession).toEqual(['OP']);
   const legacy = { ...rxRow({ ...base, actor: 'OP' }, NOW, p), succession: ['OP', 'DIRECTOR'], step: 1, status: 'handoff' as const };
@@ -264,7 +265,7 @@ test('REVIEW-R1 (TC-ELAN-ACTS-ON-MAIL): the whole ask travels · a throwing door
   const root = ledger([]);
   const box = new Map<number, { id: number; from: string; body: string; kind?: string }>([
     [31, { id: 31, from: 'BRD', body: '첫 줄 요약\n둘째 줄: 완료 조건 X\n셋째 줄: 근거 Y', kind: 'request' }],
-    [32, { id: 32, from: 'RUN-DOCTOR', body: '원인 조사 요청', kind: 'request' }],
+    [32, { id: 32, from: 'DSP', body: '원인 조사 요청', kind: 'request' }],
     [33, { id: 33, from: 'HAND-02', body: '승인해 주세요', kind: 'question' }],
   ]);
   const bodies: string[] = []; const replies: string[] = []; const cards: string[] = [];
@@ -281,7 +282,7 @@ test('REVIEW-R1 (TC-ELAN-ACTS-ON-MAIL): the whole ask travels · a throwing door
   const rows = new Map(readRx(prescriptionsPath(root, 'tc')).map(r => [r.id, r] as const));
   expect([rows.get('tc:mail#31')?.status, rows.get('tc:mail#32')?.status, rows.get('tc:mail#32')?.why]).toEqual(['verified', 'open', '행동 없음: fleet-goal door failed: cell door rc=1: timeout (the row stays open for its owner)']);
   // 32: the door failed → unread (retried) · 33: seen failed → unread (retried)
-  expect([replies, [...box.keys()], cards]).toEqual([['BRD delegated', 'RUN-DOCTOR no-action', 'HAND-02 delegated'], [32, 33], ['msg:33']]);
+  expect([replies, [...box.keys()], cards]).toEqual([['BRD delegated', 'DSP no-action', 'HAND-02 delegated'], [32, 33], ['msg:33']]);
   doorDown = false;
   await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(NOW.getTime() + 10 * 60_000), organs: shipped(), mail: port });
   // retried: 32's door ran (row verified) · 33 acked · no second card · no second receipt
@@ -314,7 +315,7 @@ test('NO-READER-STEP: a skipped address keeps the chain position — [DIRECTOR, 
   const { organLedgerPolicy } = await import('./coordinator-observe.js');
   const { rxRow, sweepRx } = await import('../elan-ledger/index.js');
   const p = organLedgerPolicy();
-  const base = { ...rxRow({ id: 'tc:y', elan: 'TC', kpi: 'k', symptom: 's', door: 'd', due: NOW.toISOString(), verify: 'text', actor: 'TC' }, NOW, p), succession: ['DIRECTOR', 'OP'] };
+  const base = { ...rxRow({ id: 'tc:y', elan: 'ELAN-X', kpi: 'k', symptom: 's', door: 'd', due: NOW.toISOString(), verify: 'probe:door-ran:d#y', actor: 'TC' }, NOW, p), succession: ['DIRECTOR', 'OP'] };
   const later = new Date(NOW.getTime() + 60_000);
   expect(sweepRx([{ ...base, step: 0 }], later, () => null, p).map(x => [x.to, x.row.actor, x.row.step])).toEqual([['handoff', 'OP', 2]]);
   expect(sweepRx([{ ...base, step: 1 }], later, () => null, p).map(x => [x.to, x.row.actor, x.row.step])).toEqual([['handoff', 'OP', 2]]);
@@ -357,10 +358,11 @@ test('MAIL-STALE: a day-old backlog is acked without rows or replies · fresh ma
   expect([mailRows, o2.why.includes('prescription cap')]).toEqual([1, false]);
 });
 
-test('AUTHORITY: TC declares the seven decisions (brain-swap via GUARDIAN only) · the hourly cap stops new rows', async () => {
+test('AUTHORITY: TC declares the fourteen decisions (brain-swap via GUARDIAN only · mail-drain ⊕ close = act · TC-ACT-DOORS · judge-rerequest = the butler\'s lever · TC-RX-SUB-READER · land-order-pin = TRAIN-MANAGER-ACT-BODY · land-stack-rebind = TRAIN-MANAGER-STACK-REBIND-LEVER · judge-* = JUDGE-BUTLER-ACT-BODY) · the hourly cap stops new rows', async () => {
   const { parse } = await import('yaml');
   const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml'), 'utf8')) as { organs: Record<string, { decisions: Record<string, { mode: string; owner: string }> }> };
-  expect(Object.keys(doc.organs.tc!.decisions)).toEqual(['assign', 'decompose', 'relaunch', 'brain-swap', 'reviewer-swap', 'land-repair', 'close']);
+  expect(Object.keys(doc.organs.tc!.decisions)).toEqual(['assign', 'decompose', 'relaunch', 'brain-swap', 'reviewer-swap', 'judge-rerequest', 'land-order-pin', 'judge-review-core-request', 'judge-scene-request', 'judge-defect-bundle', 'land-repair', 'land-stack-rebind', 'mail-drain', 'close']);
+  expect([doc.organs.tc!.decisions['mail-drain']!.mode, doc.organs.tc!.decisions.close!.mode]).toEqual(['act', 'act']);
   expect([doc.organs.tc!.decisions['brain-swap']!.mode, doc.organs.tc!.decisions['brain-swap']!.owner]).toEqual(['guardian', 'GUARDIAN']);
   const { assignCap } = await import('./coordinator-observe.js');
   const cap = assignCap('mk')!;
@@ -371,4 +373,86 @@ test('AUTHORITY: TC declares the seven decisions (brain-swap via GUARDIAN only) 
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: NOW, organs: shipped() });
   expect([o.outcome, o.prescription, o.why.endsWith(`prescription cap ${cap}/h reached`)]).toEqual(['breach', null, true]);
   expect(rx(root, 'mk').length).toBe(cap);
+});
+
+test('r1b m-a (#47294): sub-coordinator rows never spend the general hourly cap — subcoord rows at the cap ⊕ a new one this tick ⊕ a TC breach → both written', async () => {
+  const { assignCap } = await import('./coordinator-observe.js');
+  const cap = assignCap('tc')!;
+  const root = ledger([{ id: 'TC-OLD', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(1500) }]);
+  const p = prescriptionsPath(root, 'tc');
+  mkdirSync(join(root, 'elan', 'organs', 'tc'), { recursive: true });
+  writeFileSync(p, Array.from({ length: cap }, (_, i) => JSON.stringify({ kind: 'rx', id: `tc:subcoord:idle:SUB-${i}@${ago(30)}`, elan: 'TC', kpi: `subcoord_breached:SUB-${i}`, symptom: 's', actor: `SUB-${i}`, door: 'd', due: ago(-30), verify: `subcoord_breached:SUB-${i} <= 0`, succession: ['COS', 'OP'], step: 0, status: 'open', at: ago(30) })).join('\n') + '\n');
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped(), actPort: false,
+    mail: { unread: () => [], reply: () => {}, ack: () => {}, notify: () => true, fileGoal: c => c },
+    stageFacts: () => ({ facts: {}, ageMin: 1 }), stageTargets: () => ({ lands_per_hour: 30, greens_per_hour: 10 }),
+    subTicks: () => ({ 'TRAIN-MANAGER': { ageMin: 2, kpiOk: false, kpiLine: 'lands_per_hour 12 /h (target ≥ 50)', acted: 1 } }) });
+  expect([o.outcome, o.prescription?.unit, o.why.includes('prescription cap')]).toEqual(['breach', 'TC-OLD@0.4.10', false]);
+  const ids = readRx(p).map(r => r.id);
+  expect(ids.filter(i => i.startsWith('tc:subcoord:off-phase:TRAIN-MANAGER@')).length).toBe(1);
+  expect(ids.filter(i => i.startsWith('tc:TC-OLD@0.4.10')).length).toBe(1);
+});
+
+test('MACHINE-MAIL-NOT-CELL (real msg store · #47079 r1c): a machine request posted through MsgStore (needsAck defaulted) stays a lane event · a person behind a machine id files a goal', async () => {
+  const root = ledger([]);
+  const storePath = join(root, 'msg.db');
+  const st = openMsgStore(storePath);
+  try {
+    st.post({ from: 'LAND-GRAPH', to: 'TC', kind: 'request', body: '[land-graph incident] pr-46600-tsc changed-tsc=1' } as Parameters<typeof st.post>[0]);
+    st.post({ from: 'GUARDIAN', to: 'TC', kind: 'request', crownDirective: 'crown-1217-0300', body: 'TC 슈퍼 엘란 1순위' } as Parameters<typeof st.post>[0]);
+  } finally { st.close(); }
+  const goals: string[] = [];
+  const port = { ...liveOrganMail(storePath), fileGoal: (id: string) => { goals.push(id); return id; }, reply: () => {} };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(), organs: shipped(), mail: port });
+  expect([o.mail?.lanes, goals.length, o.mail?.read]).toEqual([{ 'TRAIN-MANAGER': 1 }, 1, 1]);
+});
+
+test('MACHINE-DECISION-NOT-PERSON (TC-MAIL-CELL-GEN-STOP · 12-17 live 415071/415231/414700): a machine organ\'s own «decision» mail stays a lane event · a crown mark on it still files · a seat\'s question still files', async () => {
+  const root = ledger([]);
+  const storePath = join(root, 'msg.db');
+  const st = openMsgStore(storePath);
+  try {
+    st.post({ from: 'GUARDIAN', to: 'TC', kind: 'request', intent: 'decision', refs: ['hq-cpu-budget:2026-12-16T22:other'], body: '[HQ CPU] other: 13977 CPU-s/h > 3600 CPU-s/h' } as Parameters<typeof st.post>[0]);
+    st.post({ from: 'JUDGE-BUTLER', to: 'TC', kind: 'request', intent: 'decision', refs: ['evidence-command-missing:0.4.18:X:TC'], body: 'Evidence command missing for X.' } as Parameters<typeof st.post>[0]);
+    st.post({ from: 'GUARDIAN', to: 'TC', kind: 'request', intent: 'decision', crownDirective: 'crown-1217-0700', body: 'TC 가 직접' } as Parameters<typeof st.post>[0]);
+    st.post({ from: 'HAND-02', to: 'TC', kind: 'request', intent: 'decision', body: '승인해 주세요' } as Parameters<typeof st.post>[0]);
+  } finally { st.close(); }
+  const goals: string[] = [];
+  const port = { ...liveOrganMail(storePath), fileGoal: (id: string) => { goals.push(id); return id; }, reply: () => {} };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(), organs: shipped(), mail: port });
+  expect([o.mail?.lanes, goals.length]).toEqual([{ GUARDIAN: 1, 'cell-owner': 1 }, 2]);
+});
+
+test('TC-MAIL-CELL-GEN-STOP: one machine «decision» mail (GUARDIAN · the live 12-17 shape) → 0 TC-MAIL cells · 1 machine-lane row', async () => {
+  const root = ledger([]);
+  const storePath = join(root, 'msg.db');
+  const st = openMsgStore(storePath);
+  try {
+    st.post({ from: 'GUARDIAN', to: 'TC', kind: 'request', intent: 'decision', needsAck: true, refs: ['guardian-voice-esc:mail:415222:TC'], body: '[수호자 → TC] RES #415222: host-ready red 3' } as Parameters<typeof st.post>[0]);
+  } finally { st.close(); }
+  const goals: string[] = [];
+  const port = { ...liveOrganMail(storePath), fileGoal: (id: string) => { goals.push(id); return id; }, reply: () => {} };
+  await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(), organs: shipped(), mail: port });
+  const lane = readFileSync(join(prescriptionsPath(root, 'tc'), '..', 'machine-lane.jsonl'), 'utf8').trim().split('\n');
+  expect([goals.length, lane.length, (JSON.parse(lane[0]!) as { lane?: string }).lane]).toEqual([0, 1, 'GUARDIAN']);
+});
+
+test('TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY (OP 12-17 (가)): DSP · BRD info mail → 0 cells, own lanes · a DSP request still files · coordinator organs are never derived', async () => {
+  const pol = mailPolicy();
+  const ms = pol.route.machineSenders;
+  expect<unknown[]>([ms.DSP, ms.BRD?.lane, ms.TC, ms.MK, ms.UX]).toEqual([{ lane: 'DSP', infoOnly: true }, 'BRD', undefined, undefined, undefined]);
+  // r1 should ①: intent wins over kind — no intent + kind notice → machine lane · kind info but intent request → a real ask (files)
+  expect(machineSenderOf({ id: 1, from: 'DSP', body: 'x', kind: 'notice' }, pol)?.lane).toBe('DSP');
+  expect(machineSenderOf({ id: 2, from: 'DSP', body: 'x', kind: 'info', intent: 'request' }, pol)).toBeNull();
+  const root = ledger([]);
+  const storePath = join(root, 'msg.db');
+  const st = openMsgStore(storePath);
+  try {
+    st.post({ from: 'DSP', to: 'TC', kind: 'info', intent: 'info', body: '[DSP (배정자) → TC] HAND-01 mail#41 배정 알림' } as Parameters<typeof st.post>[0]);
+    st.post({ from: 'BRD', to: 'TC', kind: 'info', intent: 'info', body: '[BRD] ready 칸 공급 현황' } as Parameters<typeof st.post>[0]);
+    st.post({ from: 'DSP', to: 'TC', kind: 'request', intent: 'request', body: 're_success_ratio 0.34 원인 조사 요청' } as Parameters<typeof st.post>[0]);
+  } finally { st.close(); }
+  const goals: string[] = [];
+  const port = { ...liveOrganMail(storePath), fileGoal: (id: string) => { goals.push(id); return id; }, reply: () => {} };
+  const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(), organs: shipped(), mail: port });
+  expect([o.mail?.lanes, goals.length]).toEqual([{ DSP: 1, BRD: 1 }, 1]);
 });

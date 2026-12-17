@@ -1,0 +1,82 @@
+clock: '2026-12-14T00:00:00Z'
+devicesMax: 2
+apps:
+  popup: popup-booking
+  followUp: morning-feed
+rooms:
+  agent: 'seat:TC'
+  event: Popup planning
+  company: Team automations
+  morning: Morning briefing
+browser:
+  references:
+    - url: https://event-reference.test/popup
+      title: Popup reservations
+      text: Use a short reservation form with a coral action button.
+    - url: https://design-reference.test/event
+      title: Event layout
+      text: Keep the event date above the fold on a navy background.
+  profile: morning
+  asideProfile: elanous-morning
+  feed: https://feed.example.test/start
+  newLogin: https://news.example.test/login
+vault:
+  provider: synthetic-image
+  host: image-provider.test
+  imageSlot: cross-journey-image
+  passwordSlot: cross-journey-login
+company:
+  slug: design-lab
+  name: Design Lab
+  origin: https://members.example.test
+  appOrigin: https://app.example.test
+  signupPath: /v1/members
+  codePath: /v1/members/org-code
+  bucketPath: /v1/orgs
+  templatePath: files/weekly-brief.json
+  email: student@example.test
+  adminEmail: coordinator@example.test
+  consent: v1
+  cron: '0 9 * * 1'
+  zone: Asia/Seoul
+  occurrences: 1
+  expectedNext: '2026-12-21T00:00:00.000Z'
+  maxBytes: 4096
+  maxFiles: 4
+grant:
+  label: Class exercise
+  provider: synthetic-compute
+  secretRef: class-provider
+  ttlSeconds: 86400
+  budgetMicros: 1000000
+  perSeatMicros: 500000
+  runsPerHour: 2
+  concurrent: 1
+  seats: 1
+  job: class-exercise
+  holdMicros: 12000
+  costMicros: 8000
+  elapsedSeconds: 20
+  allow: [class-exercise]
+text:
+  popup: '다음 주 팝업 행사 안내 페이지, 예약 폼 포함'
+  summary: '아침 요약 · 이번 주 팝업 행사 일정이 발표됐습니다.'
+  followUp: '이 요약을 앱으로 만들어줘'
+  pick: '팝업 시안 선택'
+  approve: '공개 링크 승인'
+  save: 'Save to Vault'
+morning:
+  cron: '0 9 * * *'
+  graphFile: morning-brief.yaml
+  graph:
+    apiVersion: elanous.dev/graph/v2
+    graph: { id: morning-brief, version: 1.0.0, layer: flow, purpose: Deliver the morning feed summary to Rooms }
+    entry: deliver
+    nodes:
+      - id: deliver
+        type: notify
+        requires: notify.channel@1
+        with: { kind: notify, text: '$input.summary' }
+    edges:
+      - { from: deliver, on: outcome, map: { ok: done, fail: failed, failed: failed } }
+    terminal: [done, failed]

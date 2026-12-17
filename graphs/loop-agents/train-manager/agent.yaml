@@ -4,7 +4,7 @@
 # (provides.nodes · their tests and the supervisors sim world are the spec) · ③ fuzzy judgment = the voice block (one LLM turn when spoken to · role router · facts-only fold).
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/<registered_as>.yaml is only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen) — only the fallback when this file is refused.
 apiVersion: elanous/loop-agent@3
-authority: super
+authority: coordinator   # SUPER-ELAN-GRADE-GATE (B1 · OP 12-17): super = the gated grade (kit/elan-grade) — this file has no v2 contract yet
 manifest:
   name: train-manager
   version: 1.0.0
@@ -66,6 +66,11 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   churn_window_min: 60   # 같은 파일 충돌 거부를 세는 창
   pin_ttl_min: 120   # SUPERVISORS-EXECUTE-NOT-PROPOSE: a runtime pin lives this long, then reads as absent (auto-release)
   pins_active_max: 4   # runtime pins at once — a fifth hot lane waits for one to release
+  # TRAIN-MANAGER-STACK-REBIND-LEVER (12-17 20:2x: «waits-on-base» = the hour's top verdict · 29 stacked PRs · bases closed or stalled
+  # 38–94 h): a base PR whose current head is this old with no landing is stalled → the self-breach lever land-stack-rebind solos the
+  # child onto main (own commits only) · at most this many children per pull (each = a dry ⊕ a pushed smart-merge rebuild, in the tick).
+  stack_stall_h: 24
+  stack_rebind_per_pull: 2
   stall_min: 20   # HOMEOSTASIS-MEASURE-TO-ACTION-1: no landing progress this long, with cars queued, is a stall
   # v3 smartness (LOOP-AGENT-V3-SMART-2 · src/loop-agent/v3/smart.ts) — reflect · plan · learn-knowhow · retro read only these
   act_grace_min: 0   # an action's outcome is known when it returns (acted | failed) — no waiting
@@ -265,8 +270,8 @@ levels:
   start: live
   values: [live, L1, shadow, off]
 
-# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
-space: SUP
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP») → 12-17 TC 소속 하위 조율자는 TC 스페이스(TC-SPACE-SUBCOORDS)
+space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): the land stage A of the ONE pipeline contract (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`)
 # — its KPI lands_per_hour stays on the land-graph supervision (liaison-map actors.TRAIN-MANAGER kpis) · the demand source = LAND-CAPACITY-AUTOSCALE.
 contract: { file: graphs/contracts/pipeline.yaml, stage: land }

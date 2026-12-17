@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CLASS-IMAGE-RELAY
+    module: src/ux-sim/sim-world/ops/class-image-relay.ts

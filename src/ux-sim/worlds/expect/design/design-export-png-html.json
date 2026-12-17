@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-EXPORT-PNG-HTML": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The export-frame route writes PNG, SVG and HTML with the frame's text and fills into the git-ignored outputs folder."
+    }
+  }
+}

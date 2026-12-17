@@ -6,7 +6,7 @@ export { assessSimEvidence } from './sim-evidence-assessment.js';
 export type { MainRedScene, SimCarry, SimEvidenceInput, SimEvidenceResult, SimPrIn } from './sim-evidence-assessment.js';
 export { DEFAULT_SIM_POLICY, loadSimEvidencePolicy, syntheticOrLiveMarker } from './sim-evidence-policy.js';
 export type { SimEvidencePolicy } from './sim-evidence-policy.js';
-export { DEVICE_SCENE, deviceWorldRegistered, gitSceneSourceAt, sceneInjectedResultWhy, sceneRegisteredIn, scenesInOwnDiff, scenesNamed, simSceneIndex, simWorldScenes } from './sim-evidence-scenes.js';
+export { DEVICE_SCENE, deviceWorldRegistered, gitSceneSourceAt, judgeHeadRef, SceneHeadUnavailable, sceneInjectedResultWhy, sceneModule, sceneRegisteredIn, scenesInOwnDiff, scenesNamed, simSceneIndex, simWorldScenes } from './sim-evidence-scenes.js';
 export type { SceneSourceAt } from './sim-evidence-scenes.js';
 export {
   currentSimE4Receipts, mainBaselineHead, parseSimE4Receipt, passingSimSeed, publishSimReceipt,

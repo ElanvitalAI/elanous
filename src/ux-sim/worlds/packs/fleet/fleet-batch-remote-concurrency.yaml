@@ -1,0 +1,14 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-BATCH-REMOTE-CONCURRENCY
+    module: src/ux-sim/sim-world/fleet/fleet-batch-remote-concurrency.ts
+fixture:
+  coordinator: coordinator
+  hand: hand-east
+  ncpu: 8
+  load1: 4
+  memAvailGb: 32
+  durationMin: 30
+  deadlineMin: 45
+  slots: 4

@@ -49,7 +49,7 @@ function prng(seed: number): () => number { let s = seed >>> 0 || 1; return () =
 const hex = (r: () => number) => `#${Math.floor(r() * 0xffffff).toString(16).padStart(6, '0')}`;
 
 /** The synthetic generator behind the organ's canvas Elans (stands in for the brain · codex-only profile · no Claude path). */
-function syntheticDesignDeps(spec: OrganSpec, world: { seed: number; providerFails: boolean; emptyPackage: boolean }, seen: Seen, generated: Map<string, Draft>, root: string): LiveOrganDeps {
+function syntheticDesignDeps(spec: OrganSpec, world: { seed: number; providerFails: boolean; emptyPackage: boolean; authorizeGenerator?: () => Promise<void> }, seen: Seen, generated: Map<string, Draft>, root: string): LiveOrganDeps {
   let state: OrganState | null = null;
   let board = emptyBoard();
   let minutes = 0;
@@ -59,6 +59,7 @@ function syntheticDesignDeps(spec: OrganSpec, world: { seed: number; providerFai
     async start(req) {
       seen.starts += 1;
       if (world.providerFails) return { elan: `elan-${req.lease}`, done: Promise.resolve<LiveElanEnd>({ verdict: 'failed', reason: 'synthetic design provider failed', artifacts: [] }) };
+      await world.authorizeGenerator?.();
       for (const unit of req.units) {
         const label = unit.id === 'draft-a' ? 'A' : 'B';
         generated.set(label, { unit: unit.id, label, accent: hex(r), radius: `${4 + Math.floor(r() * 12)}px`, titleSize: `${28 + Math.floor(r() * 16)}px` });
@@ -135,7 +136,14 @@ export interface SceneResult {
 }
 
 /** One run of the demo: the weave (organ → pick → apply) then the preset (preview → approve → promote → notify). */
-export async function runOneLineToLink(input: { root: string; seed: number; providerFails?: boolean; emptyPackage?: boolean; rejectFirst?: boolean; pick?: 'A' | 'B' }): Promise<SceneResult> {
+export async function runOneLineToLink(input: { root: string; seed: number; providerFails?: boolean; emptyPackage?: boolean; rejectFirst?: boolean; pick?: 'A' | 'B';
+  ask?: string;
+  appSlug?: string;
+  authorizeGenerator?: () => Promise<void>;
+  pickInRoom?: (comparison: string) => 'A' | 'B';
+  approveInRoom?: (preview: string) => 'approved' | 'rejected';
+  showPublished?: (notice: string) => void;
+}): Promise<SceneResult> {
   const project = join(input.root, 'project');
   mkdirSync(join(project, 'styles'), { recursive: true });
   const cssFile = join(project, 'styles', 'site.css');
@@ -173,14 +181,15 @@ export async function runOneLineToLink(input: { root: string; seed: number; prov
         : { ok: false, outcome: 'failed', error: applied.reason };
     } });
   const organHandler = createOrganUnitHandler({ tickEveryMs: 60_000,
-    deps: (spec) => syntheticDesignDeps(spec, { seed: input.seed, providerFails: input.providerFails === true, emptyPackage: input.emptyPackage === true }, seen, generated, join(input.root, 'organ-state')) });
+    deps: (spec) => syntheticDesignDeps(spec, { seed: input.seed, providerFails: input.providerFails === true, emptyPackage: input.emptyPackage === true, authorizeGenerator: input.authorizeGenerator }, seen, generated, join(input.root, 'organ-state')) });
   const runRoot = join(input.root, 'weave-state');
   const options = (extra: Row): GraphRunOptions => ({ quiet: true,
     deps: { root: runRoot, capabilityProviders: providers, inProcessHandlers: { 'organ-unit': organHandler } }, ...extra } as unknown as GraphRunOptions);
   const member = `member-${input.seed}`;
+  const ask = input.ask ?? ONE_LINE;
   let weave = await runGraph(WEAVE_PATH, options({ runId: `one-line-s${input.seed}${input.providerFails ? '-fail' : ''}`, input: {
-    ask: ONE_LINE, project, context: { memberId: member, drafts: [
-      { id: 'draft-a', goal: `${ONE_LINE} — 시안 A`, role: 'canvas' }, { id: 'draft-b', goal: `${ONE_LINE} — 시안 B`, role: 'canvas' }] } } }));
+    ask, project, context: { memberId: member, drafts: [
+      { id: 'draft-a', goal: `${ask} — 시안 A`, role: 'canvas' }, { id: 'draft-b', goal: `${ask} — 시안 B`, role: 'canvas' }] } } }));
   const spec = parseOrganSpec(readFileSync(join(loadOrgans().find(o => o.name === ORGAN_ID)!.dir, 'organ.yaml'), 'utf8')).spec!;
   // codex-only profile: the organ declares no Claude brain on any task role, and every brain the run asked for was the stand-in.
   const codexOnly = taskRolesOf(spec).every(m => !/claude/i.test(m.brain ?? '')) && seen.brains.every(b => b === 'synthetic-codex');
@@ -192,7 +201,7 @@ export async function runOneLineToLink(input: { root: string; seed: number; prov
   if (weave.status !== 'awaiting-approval' || weave.path.at(-1) !== 'pick')
     return { ...base, weave, picked: null, pickMark: null, cssAfter: readFileSync(cssFile, 'utf8'), designDraft: null, links: [], live: null, previousKeptOnReject: null, applyCalls, deployedCss: null };
   let label: string;
-  try { label = pickRequest(cards, input.pick ?? 'A').label; }
+  try { label = pickRequest(cards, input.pickInRoom?.(shown.at(-1) ?? '') ?? input.pick ?? 'A').label; }
   catch { return { ...base, weave, picked: null, pickMark: null, cssAfter: readFileSync(cssFile, 'utf8'), designDraft: null, links: [], live: null, previousKeptOnReject: null, applyCalls, deployedCss: null }; }
   // two-option person node: the non-default option is the «approved» record, the default one the «rejected» record
   decideGraphApproval(weave.graphId, weave.runId, label === 'A' ? 'approved' : 'rejected', member, runRoot);
@@ -200,10 +209,12 @@ export async function runOneLineToLink(input: { root: string; seed: number; prov
   const cssAfter = readFileSync(cssFile, 'utf8');
   if (weave.status !== 'done') return { ...base, weave, picked: label, pickMark: null, cssAfter, designDraft: null, links: [], live: null, previousKeptOnReject: null, applyCalls, deployedCss: null };
 
-  // the applied project goes through the app-publish-preview preset (installed as one plugin); a prior version is already live.
-  const preset = await createPresetWorld({ root: join(input.root, 'publish'), ownerId: member, appSlug: `event-page-${input.seed}`, startMs: T0 });
-  const prior = await preset.start(`prior-s${input.seed}`, { css: BASE_CSS });
-  await preset.decide(prior, 'approved');
+  // The applied project goes through the installed app-publish-preview preset. The replay can optionally start with a prior deployment.
+  const preset = await createPresetWorld({ root: join(input.root, 'publish'), ownerId: member, appSlug: input.appSlug ?? `event-page-${input.seed}`, startMs: T0 });
+  if (input.rejectFirst || !input.approveInRoom) {
+    const prior = await preset.start(`prior-s${input.seed}`, { css: BASE_CSS });
+    await preset.decide(prior, 'approved');
+  }
   const previous = preset.host.live();
   const designDraft: Row = { css: cssAfter, label, applied: row(nodeOutput(weave, `apply-${label.toLowerCase()}`).result) };
   let run = await preset.start(`design-s${input.seed}`, designDraft);
@@ -213,9 +224,14 @@ export async function runOneLineToLink(input: { root: string; seed: number; prov
     run = await preset.decide(run, 'rejected');
     previousKeptOnReject = run.status === 'awaiting-approval' && preset.builds.length === builds + 1 && preset.host.live() === previous;
   }
-  run = await preset.decide(run, 'approved');
+  if (run.status === 'awaiting-approval') {
+    const decision = input.approveInRoom?.(String(preset.notices.at(-1)?.text ?? '')) ?? 'approved';
+    run = await preset.decide(run, decision);
+  }
   const url = String(row(nodeOutput(run, 'promote').result).resultUrl ?? '');
   const links = run.status === 'done' && url ? [url] : [];
+  const notice = preset.notices.at(-1)?.text;
+  if (links.length && typeof notice === 'string' && notice.includes(url)) input.showPublished?.(notice);
   const promoted = preset.host.deployments.filter(d => d.state === 'published').at(-1);
   const deployedCss = typeof promoted?.draft.css === 'string' ? promoted.draft.css : null;
   return { ...base, weave, picked: label, pickMark: pickMark(cards.length, label), cssAfter, designDraft, links, live: preset.host.live(), previousKeptOnReject, applyCalls, deployedCss };

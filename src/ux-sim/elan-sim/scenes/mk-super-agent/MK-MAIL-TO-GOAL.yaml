@@ -1,4 +1,5 @@
-# MK-MAIL-TO-GOAL (TC-ELAN-ACTS-ON-MAIL · AUDIT 12-12 §4) — same shared intake as TC/UX: a judge's request → one fleet goal (cell door)
+# MK-MAIL-TO-GOAL (TC-ELAN-ACTS-ON-MAIL · AUDIT 12-12 §4) — same shared intake as TC/UX: a coordinator's request → one fleet goal (cell door)
+# · a judge's return (machine sender · MACHINE-MAIL-NOT-CELL) → ack ⊕ seen only (the cell owner's lane holds it)
 # · UX's receipt → read, never re-intaken · the wake bulletin → ack ⊕ seen.
 schema: elan-sim-scene@1
 id: MK-MAIL-TO-GOAL
@@ -8,12 +9,15 @@ assumptions: { seed: 1, clock: "2026-12-12T15:10:00+09:00", llm: stub }
 tick_min: 10
 ticks:
   - mail:
-      - { id: 21, from: JUDGE-BUTLER, kind: request, body: "[판정 집사 · 필수 반송] CANVAS-CHAT-AUTHOR: 계약 장면 미등록 — 장면 공급" }
+      - { id: 21, from: BRD, kind: request, body: "CANVAS-CHAT-AUTHOR: 계약 장면 미등록 — 장면 공급" }
+      - { id: 24, from: JUDGE-BUTLER, kind: request, body: "[판정 집사 · 필수 반송] CANVAS-CHAT-AUTHOR: 계약 장면 미등록 — 장면 공급" }
       - { id: 22, from: UX, kind: reply, body: "[UX 기관 접수] #20 → 처방 원장 행 ux:mail#20" }
       - { id: 23, from: OP, kind: bulletin, body: "[연방 공보] KPI 착지 10/50h" }
 expect:
   - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 1 }
-  - { tick: 1, kind: mail, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 1, kind: mail, to: BRD, count: 1 }
+  - { tick: 1, kind: acted, row: seen, to: JUDGE-BUTLER, count: 1 }   # MACHINE-MAIL-NOT-CELL: 판정 반송 = 칸 주인 레인 · 칸 0 · 답 0
+  - { kind: mail, to: JUDGE-BUTLER, none: true }
   - { kind: acted, row: prescribe, to: UX, none: true }
   - { kind: mail, to: UX, none: true }
   - { tick: 1, kind: acted, row: seen, to: OP, count: 1 }

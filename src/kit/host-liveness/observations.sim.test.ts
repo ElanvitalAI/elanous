@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   hostHealthTick, hostObservation, judgeHostHealth, loadHostObservationPolicy, recordHostObservations, selfProbe, selfProbeTargets,
   type HostHealthRow,
+  healthReasonOf,
 } from './observations.js';
 import type { WorldHostObservationEvent } from '../../resource-ledger/world-ledger-events.js';
 import { loadElanLedgerPolicy, sweepRx, type RxRow } from '../elan-ledger/index.js';
@@ -202,6 +203,61 @@ describe('HOST-HEALTH-ONE-WRITER-GUARDIAN', () => {
     expect(rows.map(r => [r.symptom.length > 0, r.actor, r.door, r.status, r.succession])).toEqual([
       [true, 'GUARDIAN', 'world.host.set', 'verified', ['OP', 'DIRECTOR']], [true, 'GUARDIAN', 'world.host.set', 'open', ['OP', 'DIRECTOR']]]);
     const none = () => null;
-    expect(sweepRx(rows, new Date(NOW.getTime() + 31 * 60_000), none, policy).map(x => [x.row.verify, x.row.actor])).toEqual([['registry health of w reads down', 'OP']]);
+    expect(sweepRx(rows, new Date(NOW.getTime() + 31 * 60_000), none, policy).map(x => [x.row.verify, x.row.actor])).toEqual([['probe:host-health:w=down', 'OP']]);
   });
+});
+
+// 12-17 elangram: a tag proposal row after the transport down replaced meta.registryReason; the lift must read the reason of the
+// write that moved health, not the newest row's.
+test('healthReasonOf: the reason of the health change survives a later tag row', () => {
+  const row = (at: string, health: string, reason: string, op = 'set') => ({ event: 'world-actor', at, actor: { id: 'host:w', meta: { registryHealth: health, registryReason: reason, registryOp: op } } });
+  const ev = [row('1', 'ready', 'add'), row('2', 'down', 'host-health: 39 transport failures'), row('3', 'down', 'proposal OP@x: role:win-test', 'tag')];
+  expect(healthReasonOf(ev, 'w')).toBe('host-health: 39 transport failures');
+  expect(healthReasonOf([...ev, row('4', 'ready', 'host-health: recovered')], 'w')).toBe('host-health: recovered');
+  expect(healthReasonOf(ev, 'other')).toBeNull();
+});
+
+// HOST-HEALTH-REASON-OPERATOR-HOLD r1 should — the real writer, not a hand-made row: `eln world host set <h> --health down --reason
+// 'maintenance …'` on a host ALREADY down for a transport reason changes no row field, and planHostWrite dropped it as a noop → the
+// transport reason stayed and the probes lifted the hold. Scene through writeHost · the ledger file · healthReasonOf · judgeHostHealth.
+test('operator hold on an already-down host: writeHost applies it · probes ok ×2 do not lift it · repeat = noop · ready → new transport down resumes', () => {
+  const { writeHost } = require('../../resource-ledger/host-registry.js') as typeof import('../../resource-ledger/host-registry.js');
+  const { readResourceLedger } = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
+  const { getTestStateRoot, setTestStateRoot } = require('../../nexus/paths.js') as typeof import('../../nexus/paths.js');
+  const dir = mkdtempSync(join(tmpdir(), 'host-health-hold-')); dirs.push(dir);
+  const ledgerPath = join(dir, 'events.jsonl'); writeFileSync(ledgerPath, '');
+  const prevRoot = getTestStateRoot(); setTestStateRoot(dir);
+  try {
+    const host = 'holdx'; let t = NOW.getTime();
+    const w = (x: Omit<Parameters<typeof writeHost>[0], 'host'>) => writeHost({ host, ...x }, { ledgerPath, now: new Date(t += 1_000) });
+    const actorRows = () => (readResourceLedger(ledgerPath) as Array<{ event: string; actor?: { id?: string; meta?: Record<string, unknown> } }>)
+      .filter(e => e.event === 'world-actor' && e.actor?.id?.endsWith(`:${host}`));
+    const transport = 'host-health: 3 transport failures in a row within 30m (ssh rc=255)';
+    expect(w({ op: 'add', by: 'GUARDIAN', health: 'ready', reason: 'fixture' }).result).toBe('applied');
+    expect(w({ op: 'set', by: 'GUARDIAN', health: 'down', reason: transport }).result).toBe('applied');
+    const before = actorRows().length;
+    // the operator's hold — health unchanged (down → down), reason changed → applied, one row, registryHealthSet
+    const hold = w({ op: 'set', by: 'GUARDIAN', health: 'down', reason: 'maintenance: disk swap' });
+    expect(hold.result).toBe('applied');
+    expect(actorRows()).toHaveLength(before + 1);
+    expect(actorRows().at(-1)!.actor!.meta!.registryHealthSet).toBe(true);
+    expect(actorRows().at(-1)!.actor!.meta!.registryReason).toBe('maintenance: disk swap');
+    // a later tag row (its own reason, health carried) does not replace the hold reason
+    expect(w({ op: 'tag', by: 'GUARDIAN', addTags: ['role:test'], reason: 'proposal OP@x: role:test' }).result).toBe('applied');
+    const reasonNow = () => healthReasonOf(readResourceLedger(ledgerPath) as readonly { event: string }[], host);
+    expect(reasonNow()).toBe('maintenance: disk swap');
+    const okTwice = [ob(host, 'tailnet', true, 3), ob(host, 'ssh', true, 3), ob(host, 'tailnet', true, 1), ob(host, 'ssh', true, 1)];
+    const held = judgeHostHealth([row(host, 'down', reasonNow())], okTwice, P, NOW);
+    expect(held.transitions).toEqual([]);
+    expect(held.held[0]!.why).toContain('maintenance: disk swap');
+    // edge: the same hold again is a noop — no duplicate row
+    const n = actorRows().length;
+    expect(w({ op: 'set', by: 'GUARDIAN', health: 'down', reason: 'maintenance: disk swap' }).result).toBe('noop');
+    expect(actorRows()).toHaveLength(n);
+    // edge: the operator lifts the hold (ready) · a new transport down → probes lift it again (auto-recovery resumes)
+    expect(w({ op: 'set', by: 'GUARDIAN', health: 'ready', reason: 'maintenance done' }).result).toBe('applied');
+    expect(w({ op: 'set', by: 'GUARDIAN', health: 'down', reason: transport }).result).toBe('applied');
+    expect(reasonNow()).toBe(transport);
+    expect(judgeHostHealth([row(host, 'down', reasonNow())], okTwice, P, NOW).transitions[0]).toMatchObject({ host, from: 'down', to: 'ready' });
+  } finally { setTestStateRoot(prevRoot ?? null); }
 });

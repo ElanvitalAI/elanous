@@ -1,0 +1,24 @@
+# TC-SUBCOORD-WATCH 엣지 — 사건형 하위 조율자(RAIL-CANARY · wake = install.json state-changed · 약속 cooldown 1 + max_wait 5)는 틱이 오래돼도
+# 입력 사건이 없으면 정지가 아니다. 12-17 실측 재생: 마지막 틱 12:13 · 새 설치 12:17 · 12:54 · 13:22 뒤 틱 0 → «사건이 왔는데 안 틀었다» = 정지
+# → 부활 주인 RUN-DOCTOR 처방 1(루프 재기동 · 단계는 deputy RELEASE-ROCKET) · 사건에 응답(틱) → verified. 재기동 지렛대 몸 = SimKit supervisors/TC-RX-LEVERS CANARY.
+schema: elan-sim-scene@1
+id: TC-E10-SUBCOORD-EVENT-BEAT
+title: 사건형 하위 조율자 — 입력 없으면 정지 아님 · 미응답 사건이면 정지 → deputy 처방 · 응답으로 verified
+agent: tc-super-agent
+assumptions: { seed: 110, clock: "2026-12-17T13:20:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  # 틱 67분 전 · 그 뒤 입력 사건 없음(사건형) → 정지 아님
+  - measures: { "phase:lands_per_hour": 30, "phase:greens_per_hour": 10 }
+    context: { "subtick:RAIL-CANARY": '{"ageMin":67,"kpiOk":true,"kpiLine":"canary_fail_to_rollback_minutes 0 분 (목표 ≤ 10) 충족","acted":0,"cadence":"event","unansweredEventAgeMin":null,"answerByMin":6}' }
+  # 새 설치 사건 4분째 미응답 — 약속(6분) ⊕ 유예(5분) 안 → 아직 정지 아님
+  - context: { "subtick:RAIL-CANARY": '{"ageMin":77,"kpiOk":true,"kpiLine":"canary_fail_to_rollback_minutes 0 분 (목표 ≤ 10) 충족","acted":0,"cadence":"event","unansweredEventAgeMin":4,"answerByMin":6}' }
+  # 같은 사건 14분째 미응답 → 정지 → RUN-DOCTOR(재기동)
+  - context: { "subtick:RAIL-CANARY": '{"ageMin":87,"kpiOk":true,"kpiLine":"canary_fail_to_rollback_minutes 0 분 (목표 ≤ 10) 충족","acted":0,"cadence":"event","unansweredEventAgeMin":14,"answerByMin":6}' }
+  # 사건에 응답(틱 1분 전) → 미응답 사건 없음 → verified
+  - context: { "subtick:RAIL-CANARY": '{"ageMin":1,"kpiOk":true,"kpiLine":"canary_fail_to_rollback_minutes 0 분 (목표 ≤ 10) 충족","acted":1,"cadence":"event","unansweredEventAgeMin":null,"answerByMin":6}' }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, none: true }
+  - { tick: 2, kind: acted, row: prescribe, none: true }
+  - { tick: 3, kind: acted, row: prescribe, to: RUN-DOCTOR, count: 1 }
+  - { tick: 4, kind: acted, row: rx-verified, to: RUN-DOCTOR, count: 1 }

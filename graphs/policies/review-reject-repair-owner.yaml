@@ -93,3 +93,33 @@ handoff:
   to: OP
   stranded: 'review-reject repair owner: #{pr}@{head12} — the repair is still stranded after its retries ({branch} {commit} on {host} · gate {gate} · {batch}); the commit is on that host only — a person decides (finish it · split · close).'
   refused: 'review-reject repair owner: #{pr}@{head12} — {count} repair launches were refused, nothing ran (last: {detail}) — a person decides (room · host access · close).'
+  # TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②③: timeout / lease-lost relaunches ran out ({kind} · {count} · {batch} · {host} · {detail}).
+  retried: 'review-reject repair owner: #{pr}@{head12} — {count} repair launches ended {kind} (last {batch} on {host}: {detail}) — a person decides (split · room · close).'
+# TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (0.4.18 P0 · OP 12-17): the last 40 repair launches succeeded 0 times — 10 failed (9 «stranded …
+# terminal gate-failed»: now pushed to the PR branch, worker-fleet.yaml repair_target.push_on_terminal) · 8 «wallclock-cap: 90 min»
+# (one fixed cap for every PR) · 5 «msb1 lease expired … no reachable census host remains» (held for good) · 21 never logged.
+# ② the repair goal's wallclock (minutes, the goal's `timeoutMin` — the batch door stops the capsule there) =
+#   clamp(base_min + per_must_min × core findings + per_file_min × PR files, min_min, max_min) · × factor_pct/100 per timeout taken.
+wallclock:
+  base_min: 50
+  per_must_min: 10
+  per_file_min: 2
+  min_min: 60
+  max_min: 180
+# ② a launch stopped by its wallclock is relaunched (no repair round) `retries` times, each with factor_pct % of the last wallclock
+# (clamped to relaunch_max_min) · past it the head is handed on (handoff.retried).
+timeout:
+  retries: 1
+  factor_pct: 150
+  # #47545 r1gx ①: a relaunch's own cap (≥ wallclock.max_min) — the first wallclock stops at max_min, a relaunch grows from it by
+  # factor_pct and stops here (a 180-min goal that timed out is relaunched at 270, not at 180 again).
+  relaunch_max_min: 270
+# ③ a launch whose every worker lease was lost (the host went away under it) is relaunched (no round) after relaunch_after_min, at most
+# max_relaunches times · the relaunch's goal names the lost hosts (`avoidHosts`): the batch door places it on another ledger hand host
+# (role:hand ⊕ health) with room, and only back on a lost one when no other has room.
+lease_lost:
+  relaunch_after_min: 5
+  max_relaunches: 2
+# ④ one row per finished launch {pr · head · attempt · host · wallclockMin · result pushed|stranded|timeout|lease-lost|refused|failed ·
+# newHead} ⊕ one `rereview` row once the pushed head has a verdict — under launch.dir · read by `eln land review-waiver repair-kpi`.
+ledger: attempts.jsonl

@@ -1,0 +1,16 @@
+# TC-STAGE-JAM 엣지 — 국면 착지 목표 30 → 50: 같은 원인(착지 줄 정체)이라도 verify 숫자가 바뀌므로 새 머리로 처방 1
+# (lands_per_hour >= 30 → >= 50 · 숫자 사본 금지 · 국면 원장 파생). TC 기관 KPI 목표 재계산 자체는 S13(ORGAN-KPI-FROM-PHASE · #47278) 몫.
+schema: elan-sim-scene@1
+id: TC-E11-STAGE-PHASE-RETARGET
+title: 국면 착지 목표 30 → 50 → 단계 처방 verify 숫자 재계산(새 머리 1)
+agent: tc-super-agent
+assumptions: { seed: 111, clock: "2026-12-17T04:20:00+09:00", llm: stub }
+tick_min: 15
+ticks:
+  - measures: { "phase:lands_per_hour": 30, "phase:greens_per_hour": 10, lands_per_hour: 22, land_queue_depth: 25, greens_per_hour: 12, judge_queue_median_wait: 60 }
+  - measures: { "phase:lands_per_hour": 50, lands_per_hour: 22 }
+  - measures: { lands_per_hour: 22 }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 1 }
+  - { tick: 2, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 1 }
+  - { tick: 3, kind: acted, row: prescribe, none: true }

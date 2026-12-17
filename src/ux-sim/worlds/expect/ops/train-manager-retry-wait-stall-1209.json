@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-MANAGER-RETRY-WAIT-STALL-1209": {
+      "expect": "green",
+      "reason": "After install, a tick-lock holder past the 1200s run timeout makes the trigger run outcome=fail and emits exactly one GUARDIAN card. A holder still inside the timeout stays a plain skip.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

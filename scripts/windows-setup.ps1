@@ -297,6 +297,8 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
   function Invoke-Check {
     $script:ElanousKitProgress = $false
     Step 'Check'
+    # The desktop waits for check.json once it sees this line (the file follows, whole, with complete = true).
+    Log 'check begins'
     $rows = [ordered]@{}
     $base = @()
     $itLines = @()
@@ -436,8 +438,11 @@ echo "version=$ver"
     Write-Host "Log: $logPath"
     # Machine codes for the desktop's translated guidance (one per IT line: what, where, how).
     $blocked = @($it.Keys | Where-Object { $itLines -contains $it[$_] } | Sort-Object)
-    $summary = [ordered]@{ checkedAt = (Get-Date).ToString('o'); rows = $rows; base = $base; it = @($itLines | Select-Object -Unique); blocked = $blocked }
-    $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stateDir 'check.json') -Encoding UTF8
+    $summary = [ordered]@{ checkedAt = (Get-Date).ToString('o'); rows = $rows; base = $base; it = @($itLines | Select-Object -Unique); blocked = $blocked; complete = $true }
+    # Written whole beside the final name, then moved into place: the desktop never reads half a check.json (complete = the end mark).
+    $checkTmp = Join-Path $stateDir 'check.json.tmp'
+    $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $checkTmp -Encoding UTF8
+    Move-Item -LiteralPath $checkTmp -Destination (Join-Path $stateDir 'check.json') -Force
   }
 
   function Remove-ResumeTask {
@@ -718,27 +723,144 @@ echo "user-ready $u"
   $who = (Run 'wsl.exe' @('-d', $distro, '--exec', 'id', '-un') 300).Out.Trim()
   if ($who -ne $linuxUser) { Say "Default Linux user is '$who', expected '$linuxUser'." } else { Say "Linux user '$linuxUser' is ready." }
 
-  Step '4/7 Base tools in Ubuntu (git, curl, build tools, Python venv, Node.js LTS)'
-  $baseScript = @'
-set -e
-export DEBIAN_FRONTEND=noninteractive
-apt-get -o DPkg::Lock::Timeout=600 update -q
-apt-get -o DPkg::Lock::Timeout=600 install -y -q git curl ca-certificates build-essential python3 python3-venv unzip xz-utils ripgrep
-major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-if [ "$major" -lt 20 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -
-  apt-get -o DPkg::Lock::Timeout=600 install -y -q nodejs
-fi
-echo "git $(git --version | awk '{print $3}') - node $(node --version) - npm $(npm --version)"
+  function Invoke-WslBaseTools {
+  Step '4/7 Base tools in Ubuntu (Python, Node.js, Rust)'
+  # Also works for irm | iex (no checkout). Pass data, never shell source, from the kit's release.
+  $repo = $kitUrl -replace '/scripts/windows-setup\.ps1$', ''
+  $source = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($repo))
+  $common = @'
+set -o pipefail
+repo=$(echo __SOURCE__ | base64 -d)
+policy() { curl -fsSL "$repo/$1" | tr -d '\r'; }
+node_policy() {
+  node_major=$(policy graphs/policies/subscription-sign-in.yaml | awk '
+    /^[^ ]/ { node=($1=="node:"); native=0 }
+    /^  [^ ]/ { native=node && $1=="win_native:" }
+    native && $1=="min_major:" { print $2 }')
+  [[ $node_major =~ ^[1-9][0-9]*$ ]]
+}
+node_ready() {
+  node_version=$(node --version 2>/dev/null)
+  [[ $node_version =~ ^v([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -ge "$node_major" ]
+}
 '@
-  $baseResult = Bash 'root' $baseScript 3600
-  if ($baseResult.Code -ne 0) {
+  $common = $common.Replace('__SOURCE__', $source) + "`n"
+  $baseScript = @'
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=600 update -q &&
+  apt-get -o DPkg::Lock::Timeout=600 install -y -q git curl ca-certificates build-essential python3 python3-venv unzip xz-utils ripgrep pkg-config ||
+  echo 'apt: update/install failed'
+if node_policy && ! node_ready && ! apt-cache madison nodejs | awk '{print $3}' | grep -q "^$node_major\."; then
+  if curl -fsSL https://deb.nodesource.com/setup_${node_major}.x | bash -; then
+    # Leave an older distro package intact. The user can unpack the new one privately.
+    command -v node >/dev/null || apt-get -o DPkg::Lock::Timeout=600 install -y -q nodejs
+  else
+    echo 'NodeSource setup failed'
+  fi
+fi
+'@
+  $devScript = @'
+data="${XDG_DATA_HOME:-$HOME/.local/share}/elanous"
+venv="$data/python/venv"
+cd "$HOME" || exit 1
+line='export PATH="${XDG_DATA_HOME:-$HOME/.local/share}/elanous/python/venv/bin:${XDG_DATA_HOME:-$HOME/.local/share}/elanous/node/usr/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"'
+for rc in .profile .bashrc; do
+  grep -Fqx "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc"
+done
+export PATH="$venv/bin:$data/node/usr/bin:$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+
+prepare_python() {
+  local backup=
+  pin=$(policy .python-version) && [[ $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  if [ "$("$venv/bin/python" -V 2>/dev/null)" != "Python $pin" ]; then
+    command -v uv >/dev/null || curl -fsSL https://astral.sh/uv/install.sh | UV_NO_MODIFY_PATH=1 sh || return 1
+    uv python install "$pin" || return 1
+    # Preserve packages in an older venv and restore it if seeding fails.
+    if [ -e "$venv" ]; then
+      backup=$(mktemp -d "$data/python/previous.XXXXXXXX") && mv "$venv" "$backup/venv" || return 1
+    fi
+    if ! uv venv --managed-python --python "$pin" --seed "$venv"; then
+      if [ -n "$backup" ]; then
+        [ ! -e "$venv" ] || mv "$venv" "$backup/incomplete"
+        mv "$backup/venv" "$venv"
+      fi
+      return 1
+    fi
+  fi
+  [ "$(python -V)" = "Python $pin" ]
+}
+prepare_node() {
+  node_policy || return 1
+  node_ready && return 0
+  (dir=$(mktemp -d) && cd "$dir" || exit 1
+   trap 'rm -rf "$dir"' EXIT
+   apt-get download "nodejs=${node_major}.*" && dpkg-deb -x nodejs_*.deb "$data/node") && node_ready
+}
+rust_ready() {
+  rust_version=$(rustc --version | awk '{print $2}')
+  [[ $rust_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+    [ "$(printf '%s\n' "$floor" "$rust_version" | sort -V | head -1)" = "$floor" ] &&
+    cargo --version >/dev/null || return 1
+  rust_reason=cc; cc --version >/dev/null || return 1
+  rust_reason=pkg-config; pkg-config --version >/dev/null || return 1
+  rust_reason=rustup
+}
+prepare_rust() {
+  rust_reason=policy
+  manifest=$(policy graphs/policies/dev-toolchains.yaml) || return 1
+  rust_policy=$(echo "$manifest" | awk '
+    /^[^ ]/ { tools=($1=="dev_toolchains:"); rust=0 }
+    /^  [^ ]/ { rust=tools && $1=="rust:" }
+    rust && /^    [^ ]/ { print $1, $2 }')
+  channel=$(echo "$rust_policy" | awk '$1=="channel:" {print $2}')
+  floor=$(echo "$rust_policy" | awk '$1=="min_version:" {print $2}' | tr -d '"')
+  [[ $channel =~ ^[a-z]+$ && $floor =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  rust_reason=rustup
+  if ! command -v rustup >/dev/null; then
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain "$channel" --profile minimal --no-modify-path || return 1
+  elif ! rust_ready || ! rustup show active-toolchain | grep -q "^$channel-"; then
+    rustup toolchain install "$channel" --profile minimal && rustup default "$channel" || return 1
+  fi
+  rust_ready && rustup show active-toolchain | grep -q "^$channel-"
+}
+prepare_python && py="$pin ok" || py="${pin:-policy} uv/venv failed"
+prepare_node && js="$node_version ok" || js="${node_version:-missing} policy/NodeSource failed"
+prepare_rust && rs="$rust_version ok" || rs="${rust_version:-missing} $rust_reason failed"
+printf 'python %s - node %s - rust %s\n' "$py" "$js" "$rs"
+[[ $py == *' ok' && $js == *' ok' && $rs == *' ok' ]]
+'@
+  # Cache the same two phases in a root-owned executable for doctor repairs.
+  # A repair targets this distribution only, without re-running user setup or terminating WSL.
+  $repair = @'
+#!/bin/bash
+__COMMON__
+if [ "$(id -u)" = 0 ]; then
+__BASE__
+else
+wsl.exe -d "${WSL_DISTRO_NAME:?}" -u root --exec /usr/local/bin/elanous-wsl-base-tools
+__DEV__
+fi
+'@
+  $repair = $repair.Replace('__COMMON__', $common).Replace('__BASE__', $baseScript).Replace('__DEV__', $devScript)
+  $cache = @'
+install -m 755 /dev/stdin /usr/local/bin/elanous-wsl-base-tools <<'ELANOUS_REPAIR' || echo 'repair command unavailable'
+__REPAIR__
+ELANOUS_REPAIR
+'@
+  $cache = $cache.Replace('__REPAIR__', $repair) + "`n"
+  $baseResult = Bash 'root' ($cache + $common + $baseScript) 3600
+  if ($baseResult.Code -ne 0 -or $baseResult.Out -match 'apt:|NodeSource setup failed|repair command unavailable') {
     $why = Short $baseResult
     if ($why -match 'Could not resolve|Temporary failure|Failed to fetch|curl: \(6\)|curl: \(7\)') { $script:ElanousKitBlocked += $it.network }
-    Say "Base tools failed: $why"
-    Invoke-Check; return
+    Say "Base tools: $why"
   }
-  Say ($baseResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1)
+
+  $devResult = Bash $linuxUser ($common + $devScript) 3600
+  if (-not $devResult.Out -or -not $devResult.Out.Trim()) { Say "Ubuntu developer tools: $(Short $devResult)" }
+  else { Say ($devResult.Out.Trim() -split "`r?`n" | Select-Object -Last 1) }
+
+  }
+  Invoke-WslBaseTools
 
   Step '5/7 Codex CLI and Antigravity CLI (agy) in Ubuntu'
   # Official installers only: npm @openai/codex (developers.openai.com/codex/cli) and antigravity.google/cli/install.sh (~/.local/bin/agy).

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PREGATE-TSC-PROMOTION-TSGO-DELTA
+    module: src/ux-sim/sim-world/ops/pregate-tsc-promotion-tsgo-delta.ts

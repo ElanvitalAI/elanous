@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEST-RUN-SCALEUP-REFUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-17 TEST-RUN-SCALEUP-REFUSED",
+      "reason": "Remote ps resolves the host's own user (id -un) — a spot whose login differs stays measured, in the desk room, and takes the sim-scene."
+    }
+  }
+}

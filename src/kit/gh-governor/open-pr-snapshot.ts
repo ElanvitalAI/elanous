@@ -227,7 +227,7 @@ function localPrFiles(d: SnapshotDeps, n: number, mainRef: string, prRefPrefix: 
   const repo = d.localRepo;
   if (!repo) return null;
   const ref = `${prRefPrefix.replace(/\/+$/, '')}/${n}`;
-  const diff = (d.git ?? defaultLocalGitRunner)(repo, ['diff', '--name-only', `${mainRef}...${ref}`], opts.timeoutMs);
+  const diff = (d.git ?? defaultLocalGitRunner)(repo, ['diff', '--name-only', '--no-renames', `${mainRef}...${ref}`], opts.timeoutMs); // GATE-CODE-REVIEW-IN-ABSENCE: a rename lists its old path too
   if (diff.status !== 0) return null;
   return [...new Set(diff.stdout.split('\n').map(s => s.trim()).filter(Boolean))].sort();
 }
@@ -744,7 +744,8 @@ export function readLocalPrChangedFiles(t: SnapshotTarget, pr: number, d: LocalG
   const range = retainedAfterTimeout(fresh.state)
     ? `${headRes.mainSha}...${headRes.head}`
     : `${fresh.state.mainRef}...${headRes.ref}`;
-  const diff = git(d.repo, ['diff', '--name-only', range], timeoutMs);
+  // GATE-CODE-REVIEW-IN-ABSENCE (#47474 r1): --no-renames — a rename lists its old path too (a gate file moved out still binds).
+  const diff = git(d.repo, ['diff', '--name-only', '--no-renames', range], timeoutMs);
   if (diff.status !== 0) {
     return { ok: false, status: 'failed', reason: `git diff ${range} failed: ${diff.stderr.trim().slice(0, 160)}` };
   }

@@ -10,17 +10,18 @@ import { resolveGraphUnit } from '../self-implement/graph-unit-resolver.js';
 import type { WorkflowDefinition } from '../workflow-runtime/types.js';
 import { importN8nCodeNode } from './code-node-import.js';
 import type { ImportDoors } from './import-drop.js';
+import { lowerUnitResolver } from './lower.js';
 import { importClaudeCodePlugin } from './mcp-import.js';
 import { importN8nExecuteWorkflow } from './n8n-import.js';
 
 export interface InstalledUnitTarget { readonly call: string; readonly budget: number; readonly exits: readonly string[] }
 
 /** The installed unit an import target names, or undefined (no unit of that id · unreadable · no exits). */
-export function installedUnitTarget(id: string, callerDir = process.cwd()): InstalledUnitTarget | undefined {
+export function installedUnitTarget(id: string, callerDir?: string): InstalledUnitTarget | undefined {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id)) return undefined;
   const call = `${id}@^1`;
   try {
-    const unit = resolveGraphUnit(call, join(callerDir, 'graph-import.yaml'));
+    const unit = callerDir === undefined ? lowerUnitResolver()(call) : resolveGraphUnit(call, join(callerDir, 'graph-import.yaml'));
     const exits = unit.template.unit?.exits ?? [];
     const budget = unit.template.allowance?.innerSteps
       ?? unit.template.nodes.reduce((sum, node) => sum + node.maxVisits * (node.kind === 'subgraph' ? (node.budget?.innerSteps ?? 1) : 1), 0);
@@ -47,7 +48,7 @@ function jsonRecord(source: string): Record<string, unknown> | undefined {
   } catch { return undefined; }
 }
 
-/** The daemon's doors. `callerDir` = where unit lookup starts (tests point it at a fixture; the daemon uses its cwd). */
+/** The daemon's doors. `callerDir` = an explicit fixture root. By default use the same roots as lowering. */
 export function serverImportDoors(callerDir?: string): ImportDoors {
   return {
     n8nExecuteWorkflow: (source) => {

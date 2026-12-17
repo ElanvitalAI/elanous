@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-LOCAL-GIT-REFRESH-TIMEOUT": {
+      "expect": "green",
+      "reason": "Slow refreshes preserve readable heads until expiry and a 125-second outage clears before verification retries end.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

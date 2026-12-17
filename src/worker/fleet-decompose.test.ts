@@ -3,6 +3,8 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { loadRefillPolicy, skipReason } from '../kit/supply-refill/index.js';
+import { checkSplit } from '../ux-sim/sim-world/ops/fleet-decompose-launch-via-conductor.js';
 import { simWorldScenarios as hotSplitScenarios } from '../ux-sim/sim-world/fleet/fleet-decompose-hot-split.js';
 import { createSimWorldRecorder } from '../ux-sim/sim-world/recorder.js';
 import {
@@ -251,4 +253,25 @@ describe('fleet decomposition module boundaries', () => {
       }
     });
   }
+});
+
+test('only verified conductor rows reach a host, a placed child stays pinned, and a rejected goal never launches', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'split-route-'));
+  try {
+    expect(await checkSplit(root)).toEqual({
+      trace: ['ready:SPLIT-ONE', 'SPLIT-ONE:routed', 'SPLIT-ONE:verified', 'sim-host:SPLIT-ONE:verified:SPLIT',
+        'ready:SPLIT-TWO', 'SPLIT-TWO:routed', 'SPLIT-TWO:card'],
+      pinned: true, prs: [50101, 50101], refused: true, batches: 1,
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 10000);
+
+test('supply refill cannot preempt a split waiting for its conductor route', () => {
+  const empty = new Set<string>();
+  const cell = { id: 'SPLIT-ONE', title: 'Child', priority: 'P1' as const, status: 'yellow' as const,
+    source: 'parent:SPLIT (FLEET-GOAL-AUTO-DECOMPOSE)', body: 'Split files: ["src/child.ts"]\nChild task',
+    updatedAt: '2026-12-17T10:00:00Z', updatedBy: 'OP' };
+  const facts = { mainLog: '', conductorLive: empty, openPrCells: empty, recentlyInjected: empty };
+  expect(skipReason(cell, empty, facts, loadRefillPolicy())).toBe('in-conductor');
+  expect(skipReason({ ...cell, source: 'ordinary' }, empty, facts, loadRefillPolicy())).toBeNull();
 });

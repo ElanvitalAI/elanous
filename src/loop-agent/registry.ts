@@ -101,4 +101,6 @@ registerKindBody('memory-steward.observe', async () => ((await import('./v3/memo
 // COORD-PROBE-30M — the diagnosis elan fed-auditor: seven vital signs ⊕ infra hygiene → grades · prescriptions for GUARDIAN · verify next cycle
 // (graphs/loop-agents/fed-auditor · graphs/policies/coord-homeostasis.yaml · src/loop-agent/v3/coord-homeostasis-kind.ts ⊕ src/kit/coord-homeostasis).
 registerKindBody('coord-homeostasis.observe', async () => ((await import('./v3/coord-homeostasis-kind.js')) as { createCoordHomeostasisBody: BodyFactory }).createCoordHomeostasisBody);
+// TRIGGER-STEWARD-MULTILANE: the trigger steward elan (graphs/loop-agents/trigger-steward · kit/trigger-steward · graphs/policies/trigger-steward.yaml).
+registerKindBody('trigger-steward.observe', async () => ((await import('./v3/trigger-steward-kind.js')) as { createTriggerStewardBody: BodyFactory }).createTriggerStewardBody);
 registerKindBody('rights-turn.observe', async () => ((await import('./v3/rights-turn-kind.js')) as { createRightsTurnBody: BodyFactory }).createRightsTurnBody);

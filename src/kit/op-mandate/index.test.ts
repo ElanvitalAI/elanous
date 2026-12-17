@@ -123,9 +123,10 @@ test('E1: load 2.7×cores from a file-watch daemon ⊕ 160+ worktrees → cleanu
   ], [{ seat: 'OP', count: 164 }, { seat: 'TC', count: 12 }]);
   const r = ceoTick({ facts: { ...healthy, hq: { loadPerCpu: 2.7, rebooting: false, causes } }, mandate: m, prev: [], nowMs: 0, version: '0.4.10' });
   expect(r.heal?.symptom).toBe('hq-overload');
-  expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP', 'file-watch:RUN-DOCTOR']); // tests 0.3 < 1 core · TUIs 0.2 < 2
+  // OP-ELAN-DECIDES-FIRST: worktrees = OP's own lever (the seat sweep · kit/op-decide) — never a mail · file-watch still an order
+  expect(r.heal?.orders?.map(o => `${o.cause}:${o.owner}:${o.decide === true}:${o.subject ?? ''}`)).toEqual(['worktrees:OP-DECIDE:true:OP', 'file-watch:RUN-DOCTOR:false:']); // tests 0.3 < 1 core · TUIs 0.2 < 2
   expect(r.heal?.orders?.[0]?.order).toContain('worktree 정리 — OP 자리 .claude/wt 164개');
-  expect(r.heal?.argv).toContain('OP');
+  expect([r.heal?.door, r.heal?.orders?.[0]?.argv, r.heal?.orders?.[1]?.argv.includes('RUN-DOCTOR')]).toEqual(['decide', [], true]);
   for (const o of r.heal!.orders!) expect(o.argv.join(' ')).not.toMatch(PROMOTE);
   expect(r.deviations.map(d => d.symptom)).not.toContain('hq-unresponsive');
 });
@@ -166,8 +167,8 @@ test('U1: synthetic overload sample in a test-universe root → the tick row rec
         hqCauses: (mm) => groupLoadCauses(mm.hq_overload, [{ pcpu: 300, cmd: 'bun run test:deterministic' }, { pid: 700, ppid: 1, pcpu: 220, cmd: '/usr/local/bin/eln --name tc' }], [{ seat: 'OP', count: 170 }],
           [{ seat: 'HAND-09', pid: 700, kind: 'eln', stalled: true, working: false, idleMin: 30 }]) },
       door: (a) => { sent.push(a.join(' ')); return { rc: 0, out: 'ok' }; } });
-    expect(row.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP', 'tests-gates:GATE-DESK', 'hand-tuis:RUN-DOCTOR']);
-    expect(sent.length).toBe(3);
+    expect(row.heal?.orders?.map(o => `${o.cause}:${o.owner}`)).toEqual(['worktrees:OP-DECIDE', 'tests-gates:GATE-DESK', 'hand-tuis:RUN-DOCTOR']);
+    expect(sent.length).toBe(2); // the worktree cause is OP's own decision (no decide ports here → no step) — never a mail
     expect(sent.join('\n')).not.toMatch(PROMOTE);
     expect((row as { rc?: number | null }).rc).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }

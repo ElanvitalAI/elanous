@@ -5,7 +5,7 @@
 # 옛 shadow-agreement.observe(그림자 일치율 승격 관문)는 CEO 지시로 관문 생략 — 자리(손탭) 은퇴 뒤 주소 MK 를 이 엘란이 승계한다.
 # 설계 = ~/elanous-hq/seat-state/OP/UX-MK-SUPER-ELAN-1209.md
 apiVersion: elanous/loop-agent@3
-authority: super
+authority: coordinator   # SUPER-ELAN-GRADE-GATE (B1 · OP 12-17): super = the gated grade (kit/elan-grade) — this file has no v2 contract yet
 manifest:
   name: mk-super-agent
   version: 2.0.0

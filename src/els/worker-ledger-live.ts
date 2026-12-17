@@ -33,10 +33,12 @@ export interface ElsWorkerLedgerPolicy {
   readonly sameStateRewriteMs: number;
   /** contention wait for one registry write (nexus · scale-out share the file) — short, so a busy file never stalls els */
   readonly busyTimeoutMs: number;
+  /** ELS-LS-HQ-CACHE-1: an offline remote-host probe is not issued again until this window ends. */
+  readonly hostProbeTtlMs?: number;
 }
 
 /** Fallback only when graphs/policies/els-worker-ledger.yaml is missing or a value is invalid — the YAML is the source. */
-const fallbackLedgerPolicy = { terminalKeepMinutes: 60, sameStateRewriteMinutes: 5, busyTimeoutMs: 250 };
+const fallbackLedgerPolicy = { terminalKeepMinutes: 60, sameStateRewriteMinutes: 5, busyTimeoutMs: 250, hostProbeTtlMs: 60_000 };
 const MINUTE = 60_000; // not-policy: unit conversion
 
 export const elsWorkerLedgerPolicyPath = (repoRoot = resolve(import.meta.dir, '../..')): string =>
@@ -46,7 +48,7 @@ const minutesOf = (v: unknown, fallback: number): number => (typeof v === 'numbe
 
 /** Parse graphs/policies/els-worker-ledger.yaml; a missing or invalid value falls back to fallbackLedgerPolicy. */
 export function loadElsWorkerLedgerPolicy(path = elsWorkerLedgerPolicyPath()): ElsWorkerLedgerPolicy {
-  let raw: { terminal_keep_minutes?: unknown; same_state_rewrite_minutes?: unknown; busy_timeout_ms?: unknown } = {};
+  let raw: { terminal_keep_minutes?: unknown; same_state_rewrite_minutes?: unknown; busy_timeout_ms?: unknown; host_probe_ttl_ms?: unknown } = {};
   try {
     if (existsSync(path)) {
       const v = parseYaml(readFileSync(path, 'utf8')) as unknown;
@@ -56,7 +58,65 @@ export function loadElsWorkerLedgerPolicy(path = elsWorkerLedgerPolicyPath()): E
   const keep = minutesOf(raw.terminal_keep_minutes, fallbackLedgerPolicy.terminalKeepMinutes);
   const rewrite = minutesOf(raw.same_state_rewrite_minutes, fallbackLedgerPolicy.sameStateRewriteMinutes);
   const busy = minutesOf(raw.busy_timeout_ms, fallbackLedgerPolicy.busyTimeoutMs);
-  return { terminalKeepMinutes: keep, terminalKeepMs: Math.round(keep * MINUTE), sameStateRewriteMinutes: rewrite, sameStateRewriteMs: Math.round(rewrite * MINUTE), busyTimeoutMs: Math.round(busy) };
+  const probeTtl = minutesOf(raw.host_probe_ttl_ms, fallbackLedgerPolicy.hostProbeTtlMs);
+  return { terminalKeepMinutes: keep, terminalKeepMs: Math.round(keep * MINUTE), sameStateRewriteMinutes: rewrite, sameStateRewriteMs: Math.round(rewrite * MINUTE), busyTimeoutMs: Math.round(busy), hostProbeTtlMs: Math.round(probeTtl) };
+}
+
+/** One remote-host probe answer. `offline` is the only result the cache holds for the whole TTL. */
+export interface HostProbeAnswer { readonly offline: boolean }
+
+/**
+ * ELS-LS-HQ-CACHE-1: a host that just probed offline is not probed again until `ttlMs` passes.
+ * A host that answered is not cached here — the next read probes it again.
+ * An in-flight probe is shared, so two readers in the same window issue one ssh.
+ * The TTL runs from the moment the offline answer completes, not from when the probe started:
+ * a slow offline probe still holds the host for the full window after it answers.
+ */
+export function cachedOfflineHostProbe(
+  probe: (host: string) => Promise<HostProbeAnswer>,
+  ttlMs: number,
+  now: () => number = Date.now,
+): (host: string) => Promise<HostProbeAnswer> {
+  const seen = new Map<string, { at: number | null; answer: Promise<HostProbeAnswer> }>();
+  return (host) => {
+    const hit = seen.get(host);
+    if (hit && (hit.at === null || now() - hit.at < ttlMs)) return hit.answer;
+    const entry: { at: number | null; answer: Promise<HostProbeAnswer> } = { at: null, answer: Promise.resolve({ offline: true }) };
+    entry.answer = probe(host).then(
+      (value) => {
+        if (value.offline) entry.at = now();
+        else if (seen.get(host) === entry) seen.delete(host);
+        return value;
+      },
+      (error: unknown) => { entry.at = now(); throw error; },
+    );
+    seen.set(host, entry);
+    return entry.answer;
+  };
+}
+
+/** Seconds ssh waits for a remote host before the probe calls it offline. */
+const SSH_PROBE_CONNECT_TIMEOUT_S = 5; // not-policy: transport bound, same order as els eln-attach ssh
+/** Hard stop for one probe process (connect timeout ⊕ margin). */
+const SSH_PROBE_KILL_MS = 8_000; // not-policy: transport bound
+
+/** The real remote-host boundary `els serve` uses: the person's ssh in BatchMode runs `true` on the host. */
+export async function sshHostProbe(host: string): Promise<HostProbeAnswer> {
+  if (!host || host.startsWith('-')) return { offline: true };
+  const child = Bun.spawn(['ssh', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${SSH_PROBE_CONNECT_TIMEOUT_S}`, host, 'true'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+  const timer = setTimeout(() => { try { child.kill(); } catch { /* already gone */ } }, SSH_PROBE_KILL_MS);
+  try { return { offline: (await child.exited) !== 0 }; } finally { clearTimeout(timer); }
+}
+
+/**
+ * `els serve`'s reporter: the live reporter with the remote-host probe wired in (default {@link sshHostProbe}),
+ * so every reconcile on this one instance shares the offline-host cache.
+ */
+export function createServeElsWorkerReporter(
+  store: WorkerRegistryStore,
+  opts: Omit<LiveElsWorkerReporterOpts, 'probeHost'> & { readonly probeHost?: (host: string) => Promise<HostProbeAnswer> },
+): LiveElsWorkerReporter<Promise<ReconcileResult>> {
+  return createLiveElsWorkerReporter(store, { ...opts, probeHost: opts.probeHost ?? sshHostProbe });
 }
 
 /** The worker row id els owns for a pane — the same id `reportWorkerSpawned` writes. */
@@ -113,9 +173,9 @@ export interface ReconcileResult {
   readonly refused: number;
 }
 
-export interface LiveElsWorkerReporter extends ElsWorkerRegistryReporter {
+export interface LiveElsWorkerReporter<Result extends ReconcileResult | Promise<ReconcileResult> = ReconcileResult | Promise<ReconcileResult>> extends ElsWorkerRegistryReporter {
   /** Server start: register journal panes the registry lacks · mark rows of vanished panes done · sweep. */
-  reconcile(panes: readonly LivePaneFact[]): ReconcileResult;
+  reconcile(panes: readonly LivePaneFact[]): Result;
   /** Remove done/failed `worker-*` rows whose pane left the journal at least terminal_keep_minutes ago. */
   sweepTerminal(): number;
 }
@@ -123,13 +183,27 @@ export interface LiveElsWorkerReporter extends ElsWorkerRegistryReporter {
 export interface LiveElsWorkerReporterOpts {
   readonly policy?: ElsWorkerLedgerPolicy;
   readonly now?: () => number;
+  /**
+   * One remote-host reachability read. Absent = no probe (local panes register as before).
+   * An offline answer is cached for host_probe_ttl_ms; a live answer is not.
+   */
+  readonly probeHost?: (host: string) => Promise<HostProbeAnswer>;
   /** Pane ids now in the els journal (live and exited-but-kept) — rows of these panes are never swept. */
   readonly journalPaneIds: () => ReadonlySet<string>;
 }
 
+// Startup reads the counts synchronously unless a remote probe was supplied.
+export function createLiveElsWorkerReporter(
+  store: WorkerRegistryStore, opts: LiveElsWorkerReporterOpts & { readonly probeHost?: undefined },
+): LiveElsWorkerReporter<ReconcileResult>;
+export function createLiveElsWorkerReporter(
+  store: WorkerRegistryStore, opts: LiveElsWorkerReporterOpts & { readonly probeHost: NonNullable<LiveElsWorkerReporterOpts['probeHost']> },
+): LiveElsWorkerReporter<Promise<ReconcileResult>>;
+export function createLiveElsWorkerReporter(store: WorkerRegistryStore, opts: LiveElsWorkerReporterOpts): LiveElsWorkerReporter;
 export function createLiveElsWorkerReporter(store: WorkerRegistryStore, opts: LiveElsWorkerReporterOpts): LiveElsWorkerReporter {
   const policy = opts.policy ?? loadElsWorkerLedgerPolicy();
   const now = opts.now ?? (() => Date.now());
+  const probeHost = opts.probeHost ? cachedOfflineHostProbe(opts.probeHost, policy.hostProbeTtlMs ?? fallbackLedgerPolicy.hostProbeTtlMs, now) : null;
   /** last state written per pane — a repeated state is written again only after same_state_rewrite_minutes (liveness). */
   const lastState = new Map<string, { readonly state: WorkerState; readonly atMs: number }>();
 
@@ -177,11 +251,25 @@ export function createLiveElsWorkerReporter(store: WorkerRegistryStore, opts: Li
       return setState(report.paneId, report.eventId, report.state);
     },
     reconcile(panes) {
-      const inJournal = new Set(panes.map((p) => p.paneId));
+      if (!probeHost) return reconcileNow(panes, new Set());
+      const hosts = [...new Set(panes.map((p) => p.host).filter((h): h is string => Boolean(h)))];
+      return Promise.all(hosts.map(async (host) => {
+        try { return (await probeHost(host)).offline ? host : null; } catch { return host; }
+      })).then((down) => reconcileNow(panes, new Set(down.filter((h): h is string => h !== null))));
+    },
+    sweepTerminal,
+  };
+
+  function reconcileNow(panes: readonly LivePaneFact[], offline: ReadonlySet<string>): ReconcileResult {
+      // SSH can outlive both a spawn and a close. Only current journal members may be registered or kept.
+      const inJournal = probeHost ? opts.journalPaneIds() : new Set(panes.map((p) => p.paneId));
       let registered = 0;
       let closed = 0;
       let refused = 0;
       for (const p of panes) {
+        if (!inJournal.has(p.paneId)) continue;
+        // a remote host cached offline this window is not registered and is not probed again
+        if (p.host && offline.has(p.host)) { refused += 1; continue; }
         // one pane the registry refuses (e.g. a host not in worker_hosts) never stops the others
         try {
           const before = store.getWorker(paneWorkerId(p.paneId));
@@ -198,9 +286,7 @@ export function createLiveElsWorkerReporter(store: WorkerRegistryStore, opts: Li
         if (store.setActualState(row.id, 'done')) closed += 1;
       }
       return { registered, closed, swept: sweepTerminal(), refused };
-    },
-    sweepTerminal,
-  };
+  }
 }
 
 /** `els serve`: open the nexus worker registry file of this config dir · null (with one stderr line) when it cannot be opened. */

@@ -34,9 +34,14 @@ decompose:
 profiles:
   # our own dev missions (Booth Studio M2 · 12-07) — 대표 «opus 5.5 캡틴 그대로»
   hq:
+    # 12-08 customer demo: the Claude login on the demo host expired mid-run and terra had no Codex session there → the captain could
+    # not think and every chat convene failed. The chain now reaches the other subscriptions (agy's Claude bucket · grok) before
+    # giving up. Following the brain door's live hold state instead of a fixed chain is the rest of CAPTAIN-PROFILE-BRAIN-DOOR.
     captain:
       - { route: claude-acp }
       - { route: terra-default }
+      - { route: captain.agy-apex }
+      - { route: grok }
     members: {}
   # a user whose only subscription is Codex (고객사 class · students' path): captain terra → sol · members terra / luna only
   codex-only:

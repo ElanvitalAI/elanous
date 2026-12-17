@@ -1,0 +1,12 @@
+# TC-STAGE-JAM 엣지 — 측정 못 한 단계는 초록도 빨강도 아니다: greens 만 있고 판정 대기 없음 · 국면 목표 없음 → 처방 0(추측 처방 금지).
+schema: elan-sim-scene@1
+id: TC-E7-UNMEASURED-NO-RX
+title: 단계 사실 미측정 → 처방 0
+agent: tc-super-agent
+assumptions: { seed: 107, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { greens_per_hour: 0 }
+  - measures: { greens_per_hour: 0, lands_per_hour: 3 }
+expect:
+  - { kind: acted, row: prescribe, none: true }

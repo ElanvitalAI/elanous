@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/OP-ELAN-INSPECTOR": {
+      "expect": "green",
+      "reason": "A repeated prescription narrows at the third send and stops at the fifth with one OP card; an owner SLA miss cards immediately; two brain-high refusals fall through to the next grade; out-of-contract input is one refusal line and zero state change.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

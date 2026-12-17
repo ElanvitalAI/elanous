@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-LIVE-PREVIEW-LINK": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real BrowserPane + Design link wire with fake Electron; a linked layer opens its local preview in a person tab, public pages refused, the person never navigated."
+    }
+  }
+}

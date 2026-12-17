@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAppLifecycleStore } from './app-db.js';
-import { createAppLifecycleMutationWriters } from './app-lifecycle-ledger.js';
+import { backfillAppLifecycleCreated, createAppLifecycleMutationWriters } from './app-lifecycle-ledger.js';
+import { promoteAppToLive } from './app-promote.js';
 import { createAppSimulationStore } from './app-simulation-db.js';
 import { createAppSimulationRoute } from './app-simulation-route.js';
 
@@ -165,6 +166,56 @@ describe('APP-LIFECYCLE-MUTATION-WRITERS', () => {
       expect(lifecycle.snapshot('voice-notes')?.latestReceiptId).toBe('rcpt-pass-1');
     } finally {
       simStore.close();
+      lifecycle.close();
+    }
+  });
+
+  test('promote entrypoint records created then promoted through the shared writers even when the ledger has no row yet', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-promote-writers-'));
+    tempDirs.push(dir);
+    const lifecycle = createAppLifecycleStore(join(dir, 'app-lifecycle.sqlite'));
+    const fingerprint = 'e'.repeat(64);
+    const now = new Date('2026-12-02T02:00:00.000Z');
+    const receipt = { id: 'rcpt-1', appId: 'late-app', runId: 'run-1', createdAt: now.toISOString(), outcome: 'passed' as const, summary: 'ok', appFingerprint: fingerprint };
+    const deps = {
+      simulations: { snapshot: () => ({ status: 'passed' as const, runId: 'run-1', receipts: [receipt],
+        events: [{ id: 'e1', kind: 'app.sim.step' as const, appId: 'late-app', runId: 'run-1', ts: now.getTime(), data: { step: 'check', message: 'ok', receiptId: 'rcpt-1' } }] }) },
+      lifecycle,
+      currentFingerprint: () => fingerprint,
+      withSourceLock: async <T>(_appId: string, run: (assertHeld: () => void) => T | Promise<T>): Promise<T> => await run(() => undefined),
+      config: { appPromoteReceiptTtlMs: 60_000 },
+      now: () => now,
+    };
+    try {
+      // E1 (pinned): a rejected promotion writes nothing, exactly like main.
+      expect(await promoteAppToLive({ appId: 'late-app', fingerprint, receiptId: 'missing' }, deps)).toEqual({ outcome: 'rejected', reason: 'receipt-missing' });
+      expect(lifecycle.events('late-app')).toEqual([]);
+
+      const result = await promoteAppToLive({ appId: 'late-app', fingerprint, receiptId: 'rcpt-1' }, deps);
+      expect(result.outcome).toBe('promoted');
+      expect(lifecycle.events('late-app').map(e => `${e.action}:${e.environment}:${e.outcome}`)).toEqual([
+        'created:simulation:succeeded',
+        'promoted:live:succeeded',
+      ]);
+      expect(lifecycle.snapshot('late-app')?.status).toBe('live');
+      expect(lifecycle.snapshot('late-app')?.eventCount).toBe(2);
+    } finally {
+      lifecycle.close();
+    }
+  });
+
+  test('boot backfill creates exactly one created event per app slug and is idempotent', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-backfill-writers-'));
+    tempDirs.push(dir);
+    const lifecycle = createAppLifecycleStore(join(dir, 'app-lifecycle.sqlite'));
+    try {
+      backfillAppLifecycleCreated(lifecycle, ['alpha-app', 'beta-app']);
+      backfillAppLifecycleCreated(lifecycle, ['alpha-app', 'beta-app', 'gamma-app']);
+      expect(lifecycle.events('alpha-app').map(e => e.action)).toEqual(['created']);
+      expect(lifecycle.events('beta-app').map(e => e.action)).toEqual(['created']);
+      expect(lifecycle.snapshot('gamma-app')?.status).toBe('draft');
+      expect(lifecycle.events('alpha-app')[0]).toMatchObject({ environment: 'simulation', actor: 'system', outcome: 'succeeded' });
+    } finally {
       lifecycle.close();
     }
   });

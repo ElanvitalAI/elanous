@@ -16,17 +16,17 @@ import { homedir, tmpdir } from 'node:os';
 import nodePath, { join, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { buildTools, prependUserPath } from '../platform/win-rust.js';
+import { buildTools } from '../platform/win-rust.js';
 import { windowsPython, pythonFixLine } from '../platform/windows-uv.js';
 import { SHELL_PATH_AT_START } from '../shell-path.js';
 import windowsPolicy from '../../graphs/policies/desktop-win-native-fallback.yaml';
-import { declaredPythonVersion, resolvePython, type PythonProbe } from '../python/resolve-python.js';
+import { declaredPythonVersion, elanousVenvDir, REPO_ROOT, resolvePython, type PythonProbe } from '../python/resolve-python.js';
 import { nodeInstallCommand } from './doctor-node-lts.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { limitedModeLocale, windowsSetupText } from '../ui/windows-limited-mode.js';
 import { serviceFromScExit, wslPresenceFrom } from '../desktop/wsl-first-run.js';
 import { detectLocale } from '../expression/locale.js';
-import { verifyWinNodePaths, type WinNodeInstallDeps, detectWinNativeNode, loadWinNativeNodePolicy } from '../platform/win-node-install.js';
+import { verifyWinNodePaths, type WinNodeInstallDeps, detectWinNativeNode, loadWinNativeNodePolicy, ensureWinUserPathDir, parseWinUserPathFixLine, winUserPathFixLine } from '../platform/win-node-install.js';
 import { addLaterLine, wslPrecheck, type WslPrecheck } from './onboarding-wsl.js';
 
 export type OnboardingSide = 'native' | 'wsl';
@@ -107,6 +107,8 @@ export interface OnboardingDeps {
   hostPath?: typeof nodePath;
   /** Explicit WSL setup, including an accepted feature request. */
   wsl?: boolean;
+  /** Checkout containing the WSL toolchain declarations (isolated filesystem in SimKit). */
+  toolchainRoot?: string;
   platform: PlatformKey;
   env: Readonly<Record<string, string | undefined>>;
   home: string;
@@ -391,7 +393,8 @@ export function feedDownloadLine(feed: NonNullable<OnboardingToolSpec['feed']>, 
     const published = typeof doc?.published_at === 'string' ? Date.parse(doc.published_at) : NaN;
     const maxAgeMs = Math.max(0, feed.maxAgeDays) * 86_400_000;
     if (doc?.test_only === true || !Number.isFinite(published) || Date.now() - published > maxAgeMs) {
-      const locale = deps.env?.LC_ALL || deps.env?.LANG || Intl.DateTimeFormat().resolvedOptions().locale;
+      // POSIX order: LC_ALL → LC_MESSAGES → LANG (messages category).
+      const locale = deps.env?.LC_ALL || deps.env?.LC_MESSAGES || deps.env?.LANG || Intl.DateTimeFormat().resolvedOptions().locale;
       const msg = feedMessages[/^ko/i.test(locale) ? 'ko' : 'en'];
       const step = feed.installGuideUrl ? `${msg.guide}: ${feed.installGuideUrl}` : msg.host;
       return `${msg.pending} · ${step}`;
@@ -500,7 +503,8 @@ function toolRow(t: OnboardingToolSpec, deps: OnboardingDeps, side: OnboardingSi
     const dir = path!.replace(/\\[^\\]+$/, '');
     if (savedUserPathContains(deps, dir)) return { ...base, onPath: true, ...pathlessStatus(signedIn, t) };
     return { ...base, status: 'fixable',
-      fix: `powershell -NoProfile -Command "${prependUserPath(`'${dir.replace(/'/g, "''")};'`)}"`,
+      // WIN-ONBOARD-USER-PATH-EXPAND-SZ — the one user-PATH door (ensureWinUserPathDir): raw ⊕ kind kept, add only, broadcast.
+      fix: winUserPathFixLine(dir),
       human: 'open a new terminal after the fix' };
   }
   if (signedIn === false) return { ...base, status: 'human', human: t.signIn ?? t.human ?? 'sign in once' };
@@ -535,6 +539,48 @@ function withVersionSkew(row: OnboardingToolRow, t: OnboardingToolSpec, deps: On
   const note = `version differs: ${side} ${a.join('.')} · ${otherSide} ${b.join('.')} — the ${older} side is older${align ? '' : ' (update it there)'}`;
   return { ...row, versionSkew: { otherSide, otherVersion: b.join('.'), older, ...(align ? { align } : {}) }, notes: [...(row.notes ?? []), note],
     ...(row.status === 'ok' && align ? { status: 'fixable' as const, fix: align, human: 'open a new terminal on that side after the fix' } : {}) };
+}
+
+const wslMessages = {
+  en: { native: 'Check Windows native readiness in Windows PowerShell', policy: 'Toolchain policy unavailable' },
+  ko: { native: 'Windows 쪽 네이티브 준비 — Windows PowerShell 에서', policy: '개발 도구 정책을 읽을 수 없음' },
+};
+
+function wslDevRows(deps: OnboardingDeps, env: OnboardingEnvRow[]): OnboardingToolRow[] {
+  const words = wslMessages[/^ko/i.test(deps.env.LANG ?? Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en'];
+  if (!env.some(row => row.id === 'native-ready')) {
+    env.push({ id: 'native-ready', status: 'info', value: `${words.native} elanous doctor --onboarding` });
+  }
+  const root = deps.toolchainRoot ?? REPO_ROOT;
+  function policy(name: string) {
+    try { return parseYaml(readFileSync(join(root, 'graphs/policies', name), 'utf8')); }
+    catch { return null; }
+  }
+  const major = policy('subscription-sign-in.yaml')?.node?.win_native?.min_major;
+  const rust = policy('dev-toolchains.yaml')?.dev_toolchains?.rust;
+  const floor = versionTriple(rust?.min_version);
+  const pin = declaredPythonVersion(root);
+  const read = (cmd: string, args = ['--version']) => {
+    const result = deps.run(cmd, args);
+    return result?.code === 0 ? result.stdout.trim() : null;
+  };
+  function row(tool: string, label: string, cmd: string, target: string | null,
+    meets: (v: number[], path: string) => boolean): OnboardingToolRow {
+    const path = read('sh', ['-c', `command -v ${cmd}`]);
+    const version = path ? read(path) : null;
+    const v = versionTriple(version);
+    const ok = target && v && path && meets(v, path);
+    return { tool, label, side: 'wsl', installed: !!path, onPath: !!path, path, version, signedIn: null,
+      status: ok ? 'ok' : 'fixable', ...(!ok && { fix: '/usr/local/bin/elanous-wsl-base-tools', notes: [target ?? words.policy] }) };
+  }
+  return [
+    row('python', 'Python', 'python', pin, (v, path) =>
+      v.join('.') === pin && path === nodePath.posix.join(elanousVenvDir({ ...deps.env } as NodeJS.ProcessEnv, deps.home, 'linux'), 'bin/python')),
+    row('node', 'Node.js', 'node', Number.isSafeInteger(major) && major > 0 ? `Node >= ${major}` : null, v => v[0]! >= major),
+    row('rust', 'Rust', 'rustc', floor && rust.channel ? `Rust ${rust.channel} >= ${rust.min_version} + cargo, cc, pkg-config` : null,
+      v => cmpTriple(v, floor!) >= 0 && !!read('rustup', ['show', 'active-toolchain'])?.startsWith(`${rust.channel}-`) &&
+        !!read('cargo') && !!read('cc') && !!read('pkg-config')),
+  ];
 }
 
 const upgrade = windowsPolicy.windows.upgrade;
@@ -715,6 +761,7 @@ export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPo
     return otherSide ? withVersionSkew(row, t, deps, side) : row;
   });
   nativeReadiness(deps, side, env, tools);
+  if (side === 'wsl') tools.push(...wslDevRows(deps, env));
   if (deps.platform === 'win32') {
     if (!tools.some(t => t.tool === 'node')) tools.push(winNativeNodeRow(deps, side));
     const { rows } = windowsDoctorPolicy();
@@ -887,6 +934,15 @@ export function liveOnboardingFixRunner(platform: PlatformKey, parent = process.
   const resolve = (discovered?: string) => resolvePowerShell(parent, { discovered, probe: execute });
   const windows = platform === 'win32';
   return (line, step) => {
+    // The user-PATH line goes through the shared door in process (no child doctor · no PATH lookup for `elanous`).
+    const pathDir = windows ? parseWinUserPathFixLine(line) : null;
+    if (pathDir) {
+      const added = ensureWinUserPathDir(pathDir, { env: parent, run: (cmd, args, env) => {
+        const r = execute(cmd, [...args], { encoding: 'utf8', timeout: 60_000, windowsHide: true, env: (env ?? parent) as NodeJS.ProcessEnv });
+        return r.status === null && !r.stdout && !r.stderr ? null : { code: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+      } });
+      return { code: added.ok ? 0 : 1, output: added.ok ? `user PATH ${added.updated ? '+=' : 'has'} ${pathDir}` : `user PATH: ${added.error}` };
+    }
     // Only repair Python here. Running the full doctor again would also apply unrelated fixes.
     if (platform === 'win32' && line === pythonFixLine) {
       const state = windowsPython({ env: parent, home: homedir(), exists: existsSync }).repair();

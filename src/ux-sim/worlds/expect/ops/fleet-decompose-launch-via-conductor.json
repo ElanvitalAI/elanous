@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FLEET-DECOMPOSE-LAUNCH-VIA-CONDUCTOR": {
+      "expect": "green",
+      "reason": "The conductor routes and verifies a split child once, pins its placement and rejects an unfinished goal.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

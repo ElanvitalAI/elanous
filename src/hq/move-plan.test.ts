@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { formatMovePlan, hqMovePlan } from './move-plan.js';
+import { defaultHqMovePorts } from './promote.js';
 import type { AllLoopEntry } from '../loops/registry.js';
 
 const cron = [
@@ -129,3 +130,12 @@ test('CLI --json reads fake crontab and ssh, and never invokes an install or rem
     expect(callsText).not.toContain('crontab -\n');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
+
+test('MOVE-HANDBACK-PREFLIGHT: reachable original holder is admitted to handback preflight', async () => {
+  const ports = defaultHqMovePorts({
+    lease: () => ({ holder: 'standby', generation: 1, expired: false }),
+    run: () => result(0),
+  });
+  const verdict = await ports.preflight({ to: 'original', direction: 'handback', dryRun: true, runId: 'repro' });
+  expect(verdict.ok).toBe(true);
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-PATH-LITERALS-RATCHET-GIT": {
+      "expect": "green",
+      "reason": "The Git gate rejects new home literals and preserves baseline and routed paths.",
+      "greenSince": "2026-12-18 HOST-PATH-LITERALS-RATCHET"
+    }
+  }
+}

@@ -17,8 +17,8 @@ import { authorGraph, type AuthorResult } from './author.js';
 
 export const AUTHOR_WEAVE_TOOL = 'author_weave';
 const DRAFT_ID = /^[a-f0-9]{20}$/;
-const CHECK_NAMES = ['schema', 'lint', 'cap', 'scope', 'dryRun'] as const;
-export type WeaveCheckName = typeof CHECK_NAMES[number];
+import { WEAVE_CHECK_NAMES as CHECK_NAMES, type WeaveDraftCard, type WeaveDraftEdge, type WeaveDraftNode } from './chat-weave-types.js';
+export type { WeaveCheckName, WeaveDraftCard, WeaveDraftEdge, WeaveDraftNode } from './chat-weave-types.js';
 
 export const AUTHOR_WEAVE_SPEC: LLMToolSpec = {
   name: AUTHOR_WEAVE_TOOL,
@@ -28,21 +28,7 @@ export const AUTHOR_WEAVE_SPEC: LLMToolSpec = {
   }, required: ['request'] },
 };
 
-export interface WeaveDraftNode { id: string; type: string; label?: string }
-export interface WeaveDraftEdge { from: string; to: string; on?: string }
 /** The chat card payload — everything the card needs without a second request. */
-export interface WeaveDraftCard {
-  draftId: string;
-  graphId: string | null;
-  request: string;
-  nodeCount: number;
-  nodes: WeaveDraftNode[];
-  edges: WeaveDraftEdge[];
-  checks: Record<WeaveCheckName, { pass: boolean; reason?: string }>;
-  applicable: boolean;
-  reasons: string[];
-  draftYaml: string;
-}
 interface StoredDraft { draftId: string; request: string; draftYaml: string; applicable: boolean; at: string }
 
 export interface ChatWeaveOptions { root?: string; deps?: GraphWizardDeps; now?: () => Date }

@@ -1,0 +1,11 @@
+# Trigger health response thresholds; owner mappings must be supported by the migration inventory.
+version: 1
+consecutive_exceptions: 2
+unresolved_minutes: 360
+response_deadline_minutes: 120
+delivery_lease_minutes: 5
+responsible: RUN-DOCTOR
+inform: OP
+completion_max_exceptions: 2
+completion_median_minutes: 120
+owners: {}

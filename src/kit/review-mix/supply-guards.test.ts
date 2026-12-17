@@ -63,7 +63,7 @@ describe('m2 · the allocation snapshot never revives an unmeasured Claude accou
     ];
     const loaded = loadRepoLlmAccountPack();
     const snap = computeLlmAllocation({ llmDecision: decideLlmAccounts({ loaded, state: null, events: [], now }), llmPack: loaded.pack, reviewMix: loadReviewMixPolicy(),
-      claudeHands, claudeAccounts: accounts, grokUsable: true, now, defaultClaudeHome: join(root, 'd'), paceRows: [] });
+      claudeHands, claudeAccounts: accounts, grokUsable: true, weeklyUsableAt: () => true, now, defaultClaudeHome: join(root, 'd'), paceRows: [] });
     expect(snap.reviewRouting.activeClaudeAccount).toBeNull();
     expect(snap.activeClaudeReviewAccount).toBeNull();
     expect(snap.reviewRouting.mix['claude-acp']).toBe(0);

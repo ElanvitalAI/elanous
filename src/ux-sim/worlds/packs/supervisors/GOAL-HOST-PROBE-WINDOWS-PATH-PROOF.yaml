@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HOST-PROBE-WINDOWS-PATH-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-HOST-PROBE-WINDOWS-PATH-PROOF.ts

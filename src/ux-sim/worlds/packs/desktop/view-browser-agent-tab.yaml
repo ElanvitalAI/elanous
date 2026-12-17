@@ -1,0 +1,11 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: VIEW-BROWSER-AGENT-TAB-TAB
+    module: src/ux-sim/sim-world/desktop/view-browser-agent-tab.ts
+  - id: VIEW-BROWSER-AGENT-TAB-STALL
+    module: src/ux-sim/sim-world/desktop/view-browser-agent-tab.ts
+  - id: VIEW-BROWSER-AGENT-TAB-VIEWS
+    module: src/ux-sim/sim-world/desktop/view-browser-agent-tab.ts
+  - id: VIEW-BROWSER-AGENT-TAB-RESTART
+    module: src/ux-sim/sim-world/desktop/view-browser-agent-tab.ts

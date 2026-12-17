@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-ORGAN-TAB-HQ-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Only the active HQ auto-opens OP. Peers close local ghosts and preserve recorded and remote tabs."
+    }
+  }
+}

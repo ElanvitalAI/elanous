@@ -15,10 +15,23 @@ import { debugLog } from '@/lib/debug';
 import { browserWidgetLine, durationWords, requestChatStop, type BrowserWidgetData } from '@/lib/browser-activity';
 import { useSideBrowserOpen } from './use-side-browser-open';
 import { useIsDesktopApp } from './use-stage-link';
+import { useBrowserActorFeed } from './use-browser-actor-feed';
+import { browserActorWords, type BrowserActorView } from '@/lib/browser-actor-feed';
+
+/** VIEW-BROWSER-AGENT-TAB A4 — the session actor's last event, drawn from the replayed seq stream (lib/browser-actor-feed). */
+export function BrowserActorLine({ view }: { view: BrowserActorView | null }) {
+  if (!view) return null;
+  const words = browserActorWords(view);
+  return (
+    <div data-elanous-browser-actor={view.kind ?? 'none'} data-elanous-browser-actor-seq={String(view.lastSeq)}
+      className={cn('truncate px-2.5 py-1 text-muted-foreground', !words && 'hidden')}>{words}</div>
+  );
+}
 
 export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; streaming: boolean }) {
   const desktop = useIsDesktopApp();
   const sideOpen = useSideBrowserOpen();
+  const actor = useBrowserActorFeed(data.steps, desktop);
   const [stepsOpen, setStepsOpen] = useState(false);
   // «Using browser» while a browser step runs; Stop for as long as the turn runs (a sign-in wait included).
   const live = streaming && data.live;
@@ -52,6 +65,7 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
         <span aria-hidden className={cn('inline-block h-1.5 w-1.5 rounded-full bg-primary', live && 'animate-pulse')} />
         {line && <span data-elanous-browser-step className="min-w-0 truncate">{line}</span>}
         {streaming && <button type="button" data-elanous-action="browser-widget-stop" onClick={stop} className="ml-auto shrink-0 rounded border border-border px-1.5 py-0.5">Stop</button>}
+        <BrowserActorLine view={actor} />
       </div>
     );
   }
@@ -77,6 +91,7 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
           className="shrink-0 text-muted-foreground tabular-nums">{meta} {stepsOpen ? '▾' : '▸'}</button>
         {streaming && <button type="button" data-elanous-action="browser-widget-stop" onClick={stop} className="shrink-0 rounded border border-border px-1.5 py-0.5 font-medium">Stop</button>}
       </div>
+      <BrowserActorLine view={actor} />
       {data.handoff && (
         <button type="button" onClick={expand} data-elanous-browser-handoff
           className="flex w-full items-center gap-2 border-t border-[var(--status-need,#e2412f)] bg-[var(--status-need,#e2412f)]/10 px-2.5 py-1.5 text-left font-medium">

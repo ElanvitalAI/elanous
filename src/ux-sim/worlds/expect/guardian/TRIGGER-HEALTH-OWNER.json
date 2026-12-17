@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/TRIGGER-HEALTH-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The trigger tick processes synthetic failures and recovery in an isolated policy and state root."
+    }
+  }
+}

@@ -35,6 +35,15 @@ const MAX_CONTEXT_BYTES = 128 * 1024;
 export const MAX_DIAGNOSTIC_BYTES = 2 * 1024;
 const row = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const output = (context: InProcessHandlerContext, name: string) => row(row(context.outputs[name]).result);
+// Only exact Bun error lines can select a repair. Fatal findings take precedence
+// across the suite and isolated runs, even when the excerpt drops earlier lines.
+export const VERIFICATION_REASONS = ['VISITOR_WRITE_UNAUTHORIZED', 'RUNTIME_UNAVAILABLE',
+  'DB_PATH_MISMATCH', 'SEED_NOT_STARTED', 'EMPTY_LIST', 'ROUTE_MISMATCH', 'BUILD_ERROR'];
+function verificationReason(diagnostic: string) {
+  const lines = new Set(diagnostic.replace(/\x1b\[[0-9;]*m/gu, '').split(/\r?\n/u));
+  return VERIFICATION_REASONS.find(code => lines.has('error: ' + code));
+}
+
 const diagnosticExcerpt = (diagnostic: string): string => {
   // Normalize before redaction: ANSI can split one secret into two tokens.
   const normalized = diagnostic.replace(/\x1b\[[0-9;]*m/gu, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/gu, '');
@@ -245,8 +254,10 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
           // A graph repair back-edge may replace the plan. A checkpoint for the
           // previous plan is then unusable; generate the new plan from its start.
           // A corrupt checkpoint for the *same* plan must still fail closed.
-          const replanned = ['repair-plan', 'repair-generation', 'repair-verification']
-            .some(node => output(context, node).cause === node.slice('repair-'.length))
+          const replanned = Object.entries({
+            'repair-plan': 'plan', 'repair-generation': 'generation', 'repair-verification': 'verification',
+            'repair-seed': 'seed_missing', 'repair-route': 'route_auth', 'repair-build': 'build_error',
+          }).some(([node, cause]) => output(context, node).cause === cause)
             || Object.keys(context.outputs).some(node => node.startsWith('app-build-arg-repair-')
               && typeof output(context, node).cause === 'string');
           if (!generated.ok && generated.code === 'INVALID_RESUME' && resume && replanned
@@ -303,7 +314,7 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
               testReceipts: tested.testReceipts, buildComplete: false });
             if (repair === APP_BUILD_MAX_REPAIRS) return { ok: false, outcome: 'failed', error: 'BUILD_TESTS_EXHAUSTED',
               evidence: { ...evidence(), repairUsed: repair, diagnosticSha256: createHash('sha256').update(tested.diagnostic).digest('hex'),
-                diagnosticExcerpt: diagnosticExcerpt(tested.diagnostic),
+                reason: verificationReason(tested.diagnostic), diagnosticExcerpt: diagnosticExcerpt(tested.diagnostic),
                 testStrategySha256: tested.testStrategySha256, testReceipts: tested.testReceipts } };
             const previous = new Map(generated.files.map(file => [file.path, file.content]));
             const methodHint = environment ? missingMethodHint(tested.diagnostic, environment) : '';

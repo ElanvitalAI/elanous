@@ -3,10 +3,11 @@
 // `els gather` folds those tabs back into one JSON answer. Run records live in <state>/els/fanout/<runId>.json so a
 // later gather (another shell, after a reattach or a server restart) finds them. Exits are observed from the pushed
 // `subscribe` listing (pane state + exit code the owner already keeps) — no DB, no polling loop on the hot path.
-// Remote host workspaces are a follow-up (FU): this runs on the local owner only.
+// Shell commands stay local. Tagged sentences use the read-only device path below.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { DeviceHand } from './orch-group-fanout.js';
 import { randomBytes } from 'node:crypto';
 
 export const FANOUT_DEFAULT_PREFIX = 'FAN';
@@ -238,5 +239,81 @@ export function waitAll(record: FanoutRecord, deps: {
       observe(record, panes, deps.now());
       if (record.items.every(isTerminal)) finish({ complete: true });
     }, (reason) => finish({ complete: record.items.every(isTerminal), reason }));
+  });
+}
+
+export class DeviceFanoutError extends Error {}
+
+interface DeviceReader {
+  localNames: readonly string[];
+  read: (hand: DeviceHand, instruction: string) => Promise<unknown>;
+}
+
+/** Compile a sentence to a read-only API operation. Never forward raw text to a shell or screen. */
+export async function runDeviceFanout(stateRoot: string, selector: string, sentence: string, reader?: DeviceReader) {
+  const { parse } = await import('yaml');
+  const policy = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/rtcu-fanout.yaml'), 'utf8')) as {
+    list_path: string; tabs: string[]; panes: string[];
+  };
+  const text = sentence.trim().toLowerCase().replace(/[?.!]$/u, '');
+  const metric = (['tabs', 'panes'] as const).find(key => policy[key].includes(text));
+  if (!metric) throw new DeviceFanoutError('Only ELS counts are supported before RTCU-NATIVE-SCREEN-LEDGER');
+  const { loadHostTagSchema, parseSelector, tagError, matchesSelector } = await import('../kit/resource-facts/host-tags.js');
+  const schema = loadHostTagSchema();
+  const terms = parseSelector(selector);
+  if (!terms.length || terms.flat().some(tag => tagError(tag, schema))) throw new DeviceFanoutError('Expected world ledger tags');
+  const { deriveHostsFromWorldLedger, readWorldFactsForEls, fetchHostJson } = await import('./hosts.js');
+  const facts = readWorldFactsForEls({ stateRoot });
+  if (!facts) throw new DeviceFanoutError('World ledger unavailable');
+  const { elsHostName, elsSocketPath } = await import('./protocol.js');
+  const localNames = reader ? [...reader.localNames] : [elsHostName()];
+  if (!reader) {
+    try { localNames.push((await import('../hq/hq.js')).hqLocalHostName()); }
+    catch { /* The ELS name still identifies this owner without HQ config. */ }
+  }
+  const local = new Set(localNames.map(name => name.toLowerCase()));
+  const registry = deriveHostsFromWorldLedger({ stateRoot, facts, selfHost: localNames[0], selfAliases: localNames });
+  const peers = new Map(registry.hosts.map(h => [h.name.toLowerCase(), h]));
+  // Keep a down hand on the card without contacting it. Never route retired rows.
+  const selected = [...terms, ['health:*']];
+  const hands: DeviceHand[] = [];
+  for (const fact of facts.hosts) {
+    const { host, tags = [], state, registryHealth } = fact;
+    if (fact.source !== 'ledger' || state !== 'active' || !matchesSelector({
+      host, tags, state, registryHealth: registryHealth ?? '',
+    }, selected, schema)) continue;
+    const key = host.toLowerCase();
+    const vm = peers.get(key)?.route === 'vm' || tags.some(t => t.startsWith('cloud:') && t !== 'cloud:local');
+    hands.push({ host, os: tags.find(t => t.startsWith('os:'))?.slice('os:'.length) ?? 'unknown',
+      route: local.has(key) ? 'local' : vm ? 'vm' : 'tailnet',
+      ...(registryHealth !== schema.defaultSelectorHealth ? { unavailable: true } : {}) });
+  }
+  if (!hands.length) throw new DeviceFanoutError('No matching world ledger devices');
+  const { loadRemoteLsPolicyForState } = await import('./remote-ls-policy.js');
+  const { timeoutMs } = loadRemoteLsPolicyForState(stateRoot);
+  const { requestEls } = await import('./client.js');
+  const read = reader?.read ?? (async (hand: DeviceHand) => {
+    if (hand.route === 'local') {
+      const result = await requestEls(elsSocketPath(stateRoot), { op: 'ls' }, timeoutMs);
+      if (result.exitCode) throw Error('local unavailable');
+      return JSON.parse(result.message);
+    }
+    const peer = peers.get(hand.host.toLowerCase());
+    if (!peer) throw Error('no route');
+    const result = await fetchHostJson(peer, policy.list_path, timeoutMs);
+    if (result.status !== 200) throw Error('remote unavailable');
+    return result.body;
+  });
+  const { collectDeviceCard } = await import('./orch-group-fanout.js');
+  return collectDeviceCard(hands, metric, timeoutMs, async hand => {
+    const body = await read(hand, sentence) as { panes?: unknown } | null;
+    if (!Array.isArray(body?.panes)) return undefined;
+    const tabs = new Set<string>();
+    for (const pane of body.panes) {
+      const ws = pane?.ws ?? (typeof pane?.address === 'string' ? pane.address.split('/')[0] : undefined);
+      if (typeof ws !== 'string' || typeof pane.tab !== 'string') return undefined;
+      tabs.add(JSON.stringify([ws, pane.tab]));
+    }
+    return metric === 'tabs' ? tabs.size : body.panes.length;
   });
 }

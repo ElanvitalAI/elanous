@@ -8,11 +8,12 @@ import type { SimWorldScenario } from '../types.js';
 const hash = '9dff50df08c635815f4b19da10f756605a34a79a48d4ba48712782502975a70e';
 const head = 'a'.repeat(40);
 const pass = ['install', 'first-window', 'no-wsl', 'doctor', 'atelier'].map(id =>
-  JSON.stringify({ id, result: 'pass', sha256: hash, ms: 31, ...(id === 'doctor' ? { rc: 0 } : {}) }));
+  JSON.stringify({ id, result: 'pass', sha256: hash, ms: 31, ...(id === 'doctor' ? { rc: 0 } : {}),
+    ...(id === 'install' ? { install: { rc: 0, dir: true, key: true, fresh: true, busy: false, ms: 29 } } : {}) }));
 
 export function replay(root: string, pr: number, lines: string[], frame = 'frame') {
   const store = winStore(root, () => 'b'.repeat(40));
-  const host = { host: 'host-a', tags: ['os:windows'], roles: ['test'], hq: false, paid: false,
+  const host = { host: 'host-a', tags: ['os:windows', 'role:win-test'], roles: [], hq: false, paid: false,
     paidApproved: false, health: 'healthy' } as const;
   return {
     store, root, pr, head, scenario: 'first-run-no-wsl', hosts: [{ ...host, hq: true, host: 'host-b' }, host],

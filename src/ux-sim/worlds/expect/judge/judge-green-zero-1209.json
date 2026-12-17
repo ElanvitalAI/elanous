@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-GREEN-ZERO-1209": {
+      "expect": "green",
+      "reason": "Stale scenes refresh once, clean post-land security settles and refusals name missing scenes.",
+      "greenSince": "JUDGE-GREEN-ZERO-1209"
+    }
+  }
+}

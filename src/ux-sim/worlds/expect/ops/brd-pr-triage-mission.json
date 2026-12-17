@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRD-PR-TRIAGE-MISSION": {
+      "expect": "green",
+      "reason": "Four daily windows record A–F classifications and deduplicate jobs, closes and owner mail.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

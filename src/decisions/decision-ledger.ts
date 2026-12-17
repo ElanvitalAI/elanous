@@ -27,7 +27,9 @@ export type SeatDecisionInput = Pick<SeatDecisionRecord, 'title' | 'decision' | 
 type Event = { type: 'raised'; entry: DecisionEntry } | { type: 'seat-recorded'; entry: SeatDecisionRecord } | { type: 'options-added'; id: string; at: string; options: DecisionOption[]; by: string } | { type: 'decided'; id: string; at?: string; by: DecisionActor; choice?: string; version?: Versions; note?: string; proof?: HumanProof } | { type: 'withdrawn'; id: string; at: string; reason: string; version: Versions };
 export interface DecisionLedgerOptions extends VersionOptions { stateDir?: string; now?: () => Date; resolveVersion?: (at: string) => Versions; writeAnswer?: typeof writePendingQuestionAnswer; postDecisionNotice?: (entry: DecisionEntry, stateDir: string, seat: string) => number;
   /** DECISION-TO-BUS-AUTO — the decided card's pointer onto the HQ context bus (default kit/decision-bus · fail-open · the sweep retries). */
-  pointToBus?: (entry: DecisionEntry, stateDir: string, nowMs: number) => void }
+  pointToBus?: (entry: DecisionEntry, stateDir: string, nowMs: number) => void;
+  /** Test seam: called after each origin/main version snapshot is built (outside the ledger lock). Absent in production. */
+  onVersionSnapshot?: (head: string | null) => void }
 
 /** DECISION-TO-BUS-AUTO: the effect stays here; the bus gets a pointer (AGENT-PLUGIN-GRAPH-WORKFLOW §1a #7). Never throws. */
 function pointDecidedToBus(entry: DecisionEntry, stateDir: string, nowMs: number): void {
@@ -41,6 +43,7 @@ function pointDecidedToBus(entry: DecisionEntry, stateDir: string, nowMs: number
 
 /** null = the decision resumes no run; otherwise whether the answer file was written (or already matched). */
 export type AnswerDelivery = null | { ok: true; questionId: string } | { ok: false; questionId: string; reason: string };
+// Synchronous callbacks can re-enter delivery on this process; never wait on our own file lock.
 export type DecisionNotice = { status: 'skipped' } | { status: 'sent'; seat: string; messageId: number } | { status: 'failed'; seat: string; reason: string };
 
 function postDecisionNotice(entry: DecisionEntry, stateDir: string, seat: string): number {
@@ -272,6 +275,7 @@ export class DecisionLedger {
     this.versionResolver = createVersionResolver({ releaseRoot: this.versionOptions.releaseRoot, repoRoot: this.versionOptions.repoRoot,
       codenames: this.versionOptions.codenames ?? release?.codenames });
     this.resolverSnapshotHead = snapshotHead;
+    this.versionOptions.onVersionSnapshot?.(snapshotHead);
   }
   private originMainHead(): string | null | undefined {
     const cwd = this.versionOptions.repoRoot ?? process.cwd();
@@ -305,19 +309,19 @@ export class DecisionLedger {
     this.versionResolver = undefined;
     this.resolverSnapshotHead = undefined;
   }
-  private locked<T>(fn: () => T): T {
+  private locked<T>(fn: () => T, lockPath = this.lockPath): T {
     mkdirSync(join(this.path, '..'), { recursive: true });
     const deadline = Date.now() + 10000;
     let fd: number;
     for (;;) {
-      try { fd = openSync(this.lockPath, 'wx', 0o600); break; }
+      try { fd = openSync(lockPath, 'wx', 0o600); break; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         // Only a dead, old owner can be reclaimed; never steal a live process's lock.
         try {
-          const pid = Number(readFileSync(this.lockPath, 'utf8'));
-          if (Number.isSafeInteger(pid) && pid > 0 && Date.now() - statSync(this.lockPath).mtimeMs > 30000) {
-            try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') { unlinkSync(this.lockPath); continue; } }
+          const pid = Number(readFileSync(lockPath, 'utf8'));
+          if (Number.isSafeInteger(pid) && pid > 0 && Date.now() - statSync(lockPath).mtimeMs > 30000) {
+            try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') { unlinkSync(lockPath); continue; } }
           }
         } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; }
         if (Date.now() >= deadline) throw new Error('decision ledger lock timeout');
@@ -325,7 +329,7 @@ export class DecisionLedger {
       }
     }
     try { writeSync(fd, `${process.pid}`); return fn(); }
-    finally { closeSync(fd); unlinkSync(this.lockPath); }
+    finally { closeSync(fd); unlinkSync(lockPath); }
   }
   private events(): Event[] {
     let text: string;
@@ -672,11 +676,15 @@ export class DecisionLedger {
         if (attempt < 2 && !this.resolverSnapshotIsCurrent()) return null;
         return this.decideUnderLock(id, choice, by, note, decidedAt, proof);
       });
-      if (out) return out;
+      if (out) {
+        const decided = out;
+        try { this.pointToBus(decided, this.stateDir, this.now().getTime()); } catch { /* fail-open — the decision is durable */ }
+        return { entry: decided, delivery: this.deliverAnswer(decided), notice: this.notifyDecided(decided) };
+      }
       this.invalidateVersionResolver();
     }
   }
-  private decideUnderLock(id: string, choice: string, by: DecisionActor, note?: string, decidedAt?: string, proof?: HumanProof): { entry: DecisionEntry; delivery: AnswerDelivery; notice: DecisionNotice } {
+  private decideUnderLock(id: string, choice: string, by: DecisionActor, note?: string, decidedAt?: string, proof?: HumanProof): DecisionEntry {
     {
       const old = this.show(id);
       if (old.status !== 'open') throw new Error(`decision already closed: ${id}`);
@@ -686,22 +694,22 @@ export class DecisionLedger {
       this.append({ type: 'decided', id, at, by, choice, version: this.version(at), ...(note ? { note: safe(single(note, 'note')) } : {}), ...(proof ? { proof } : {}) });
       debug.log('decisions', 'decided', { id, category: old.category, by: by.kind });
       const decided = this.show(id);
-      try { this.pointToBus(decided, this.stateDir, this.now().getTime()); } catch { /* fail-open — the decision is durable */ }
-      // DECISION-FENCE-AT-CUT: monotonically advance the federation decision epoch on every committed decision.
+      // Preserve commit/epoch ordering for the decision fence.
       try {
         const { advanceDecisionEpoch } = require('../kit/decision-fence/index.js') as typeof import('../kit/decision-fence/index.js');
         advanceDecisionEpoch(this.stateDir, { decisionId: decided.id, title: decided.title, at: decided.decidedAt ?? this.now().toISOString() });
       } catch { /* fail-open — the decision is durable */ }
-      return { entry: decided, delivery: this.deliverAnswer(decided), notice: this.notifyDecided(decided) };
+      return decided;
     }
   }
   /** Retry only the seat notice; the message provenance key prevents duplicate delivery. */
   retryNotice(id: string): DecisionNotice {
-    return this.locked(() => {
+    const entry = this.locked(() => {
       const entry = this.show(id);
       if (entry.status !== 'decided') throw new Error(`decision is not decided: ${id}`);
-      return this.notifyDecided(entry);
+      return entry;
     });
+    return this.notifyDecided(entry);
   }
   private notifyDecided(entry: DecisionEntry): DecisionNotice {
     const track = entry.raisedBy.track;
@@ -723,12 +731,13 @@ export class DecisionLedger {
   }
   /** Retry delivery of the recorded choice without adding another decided event or changing its actor/note. */
   retryAnswer(id: string): DecisionEntry {
-    return this.locked(() => {
+    const entry = this.locked(() => {
       const entry = this.show(id);
       if (entry.status !== 'decided' || !entry.resume || !entry.choice || !entry.decidedBy) throw new Error(`decision has no recorded resume answer: ${id}`);
-      this.deliverAnswer(entry, true);
       return entry;
     });
+    this.deliverAnswer(entry, true);
+    return entry;
   }
   private deliverAnswer(entry: DecisionEntry, throwOnFailure = false): AnswerDelivery {
     if (!entry.resume) return null;
@@ -752,11 +761,13 @@ export class DecisionLedger {
       const answerKey = question.id;
       const answer = { id: questionId, result: { answers: { [answerKey]: questionId.startsWith('execution:') ? label : `${entry.choice}) ${label}` },
         ...(entry.note ? { otherText: { [answerKey]: entry.note } } : {}) } };
-      const existing = readPendingQuestionAnswer(questionId, deps);
-      if (!existing.ok) throw new Error('existing answer unreadable');
-      if (existing.answer) {
-        if (JSON.stringify(existing.answer) !== JSON.stringify(answer)) throw new Error('pending question already answered differently');
-      } else this.writeAnswer(answer, deps);
+      this.locked(() => {
+        const existing = readPendingQuestionAnswer(questionId, deps);
+        if (!existing.ok) throw new Error('existing answer unreadable');
+        if (existing.answer) {
+          if (JSON.stringify(existing.answer) !== JSON.stringify(answer)) throw new Error('pending question already answered differently');
+        } else this.writeAnswer(answer, deps);
+      }, `${this.path}.answer-${createHash('sha256').update(questionId).digest('hex')}.lock`);
       debug.log('hitl.card-bridge', 'answered', { decisionId: entry.id, questionId, runId, via: entry.decidedBy?.kind });
       return { ok: true, questionId };
     } catch (error) {

@@ -28,14 +28,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const head = 'a'.repeat(40), base = 'b'.repeat(40);
     const pr: PrInfo = { number: 7, head, base: 'main', draft: false, state: 'OPEN', title: 'Fix FictionalZorpli',
       author: 'OP', files: [], labels: [] };
-    const green = join(dirs.green, '7-aaaaaaaaaaaa-host-a');
+    const green = join(dirs.green, '7-aaaaaaaaaaaa-minim5');
     const observe = async () => {
       const { inputs } = await triageInputs({ stateRoot, listPrs: async () => [pr] }, { seatRoot, cellOf: () => null });
       const watch = await evaluatePregateReceipts({ dir: dirs.green, pr: 7, head: 'aaaaaaaaaaaa' });
       return [watch.met ? 'pass' : watch.reason ?? null, !!findPregateReceipt(dirs.green, 7, head), pregateEvidence(dirs, 7, head, 0)?.verdict ?? null, inputs[0]?.green, inputs[0]?.redSteps, !!greenReceiptIn(green, 7)];
     };
     const missing = await observe();
-    const worker = { pr: 7, head, base, host: 'host-a', status: 'GATES_PASS_REVIEW_REQUIRED',
+    const worker = { pr: 7, head, base, host: 'minim5', status: 'GATES_PASS_REVIEW_REQUIRED',
       security: { status: 'REVIEW_REQUIRED', candidates: [] } };
     writePregateReceipt(green, worker, worker);
     const before = await observe();
@@ -63,13 +63,13 @@ else:
     sys.exit(1)
 `, { mode: 0o755 });
     const cmd = ['python3', '-B', resolve(import.meta.dir, '../../../../seat-state/RES/tools/pregate.py'),
-      head, '--base', base, '--pr', '7', '--host', 'host-a', '--focused', 'test/fixture.test.ts'];
+      head, '--base', base, '--pr', '7', '--host', 'minim5', '--focused', 'test/fixture.test.ts'];
     const env = (title: string, role = '') => ({ ...process.env, HOME: home, ELANOUS_STATE_DIR: stateRoot,
-      ELANOUS_STATE_DIR_SOURCE: 'explicit', RES_ADMITTED_HOSTS: 'host-a', PATH: bin + ':' + process.env.PATH,
+      ELANOUS_STATE_DIR_SOURCE: 'explicit', RES_ADMITTED_HOSTS: 'minim5', PATH: bin + ':' + process.env.PATH,
       HEAD_SHA: head, TITLE: title, RACE_ROLE: role, CHECK_LOCK: join(evidence, 'customer-name-locks', '7-' + head) });
     const launch = (title: string) => {
       const r = Bun.spawnSync(cmd, { env: env(title) });
-      if (!r.stdout.length) throw new Error('pregate exited ' + r.exitCode + ' without a summary');
+      if (!r.stdout.length) throw new Error('pregate exited ' + r.exitCode + ' without a summary: ' + r.stderr.toString());
       const summary = JSON.parse(r.stdout.toString());
       const raw = readFileSync(summary.receipt, 'utf8');
       if (createHash('sha256').update(raw).digest('hex') !== summary.receiptSha256) throw new Error('unbound receipt');
@@ -119,7 +119,7 @@ else:
     }
     const race = [await old.exited, await newer.exited, existsSync(join(home, 'contended')), await observe()];
     const failed = { ...worker, status: 'RED', failure: 'focused-test-failed', steps: [{ name: 'focused', exit: 1 }] };
-    writePregateReceipt(join(dirs.red, '7-aaaaaaaaaaaa-host-a'), failed, failed);
+    writePregateReceipt(join(dirs.red, '7-aaaaaaaaaaaa-minim5'), failed, failed);
     const overRed = launch(pr.title);
     const stillFailed = launch('Fix title');
     const seen = { missing, before, refusal, intake, after, held, listMissing, withoutList, corrected, restored, race, overRed, stillFailed };

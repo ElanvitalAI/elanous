@@ -17,7 +17,9 @@ const mailRepair: SimWorldScenario = {
 
     const instruction = 'run the red step on a test host (bun run test:deterministic test/rules-contract.test.ts scripts/ratchets/*.test.ts for rules-and-ratchets), fix, push, re-run pregate 44082 --light';
     const body = `[사건 pr-44082-pregate-red · P1] #44082@7088b4bad720 pregate-red «SIM-FAKE: 0.4.9 P0 · TC · SIM-FAKE-AT-BOUNDARY-ONLY» — pregate RED: pregate RED: ratchet=1 — ${instruction}`;
-    const mail = { id: 371955, from: 'LAND-GRAPH', kind: 'request', body };
+    // MACHINE-MAIL-NOT-CELL: the LAND-GRAPH incident itself is a lane event (no cell) — the 200-char title ⊕ full-claim boundary is kept
+    // on the path that still files a goal: a person (OP) relaying the same repair request
+    const mail = { id: 371955, from: 'OP', kind: 'request', body };
     let acked = false;
     const filed: { cell: string; title: string; body: string; claim?: string }[] = [];
 
@@ -40,7 +42,7 @@ const mailRepair: SimWorldScenario = {
         !rows.some(row => row.actor === 'DSP' && row.status === 'verified')) {
       return { ok: false, diff: 'Expected one acknowledged DSP delegation' };
     }
-    if (goal.body !== body || goal.title.length !== 200 || goal.claim !== `[LAND-GRAPH mail#371955] ${body}`) {
+    if (goal.body !== body || goal.title.length !== 200 || goal.claim !== `[OP mail#371955] ${body}`) {
       return { ok: false, reason: 'truncated-repair-instruction', diff: `Fleet goal claim: ${goal.claim ?? goal.title}` };
     }
     return { ok: true };
@@ -51,9 +53,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [mailRepair, {
   id: 'GOAL-LAND-REPAIR-45965-PROOF',
   title: 'The full mail repair boards the train with a green receipt for its current head',
   async run(ctx) {
-    const mail = await mailRepair.run(ctx);
-    if (!mail.ok) return mail;
-
+    // independent of the mail intake (#47079 r1 m3): the train intake alone refuses the stale receipt and boards the repaired head
     const pr = 45965;
     const original = 'd7e719d051258726633fb3dbf6aca276c7f5ae6c';
     const repaired = 'a123456789ab0123456789abcdef0123456789ab';

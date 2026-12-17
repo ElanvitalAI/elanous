@@ -48,7 +48,7 @@ import { graphRunPath } from '../../graph-runner/runner/state-store.js';
 import { checkpointPass, emptyCheckpointState, liveFetchCheckpoints, liveSeedResume, pruneCheckpoints, resumeFor, resumeGoalText, type CheckpointRow, type CheckpointState, type PulledRef } from './spot-checkpoint-hq.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpointPolicy } from '../../worker/spot-checkpoint.js';
 import { hostPathAbsolute } from '../../worker/host-layout.js';
-import { contractFromDocument, type GoalContract } from '../goal-contract/index.js';
+import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 import { coreContract, liveCellAdd, loadGoalSizePolicy, planCoreEdgeSplit, type CoreEdgeSplitPolicy, type EdgeCell } from './core-edge-split.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { droppedHeadOf, queueDropFile, queueDropReader } from '../../land-graph/train/queue-drop.js';
@@ -58,7 +58,7 @@ import { cellBusyWhy, claimsFromHistory, evidencePrNumbers, holdingPr, loadCellB
 import { liveCellLeases } from '../cell-busy/leases-live.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
-  admitBoardCells, boardCandidateEligible, CONTRACTLESS_CELL_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
+  admitBoardCells, boardCandidateEligible, CONTRACTLESS_CELL_REASON, NEEDS_CONTRACT_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
   pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route, goalTextContract, inheritedContract
 } from './index.js';
 
@@ -73,7 +73,7 @@ export const DEAD_BATCH_OUT = '{"plan":{"slots":{"slots":0}},"envelopes":[],"dea
 export const loadFleetConductorPolicy = (path = fleetConductorPolicyPath()): FleetConductorPolicy => parseFleetConductorPolicyText(readFileSync(path, 'utf8'));
 
 // ── ports (live = ssh · gh door · board CLI · authoring door · resource facts · msg store; sim = fakes) ─────────────
-export interface BatchGoalRow { readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId?: string;
+export interface BatchGoalRow { readonly parent?: string; readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId?: string;
   /** FLEET-DECOMPOSE-FLEET-FAILURES: the goal's spent attempts across the fleet → the host's goal-decompose size node */
   readonly pastFailures?: number;
   /** HARNESS-ASK-FLEET: an individually submitted `harness ask` goal keeps its caller's base · seat · correlation · run id */
@@ -162,9 +162,15 @@ export interface ConductorPorts extends ProposalPorts {
   /** MISSION-AUTO-HARVEST: the newest `n` first-parent main subjects · null = unreadable · MISSION-HARVEST-LANDED-BY-COMMIT: read
    *  only to name the cell's earlier merged PR on the harvest events (`cellPr`) — never the proof that a mission landed */
   mainSubjects?(n: number): readonly string[] | null;
+  /** RECARD-NAMED-RETRY-FIX: main's first-parent subjects, fetched into the conductor's private ref (never the shared remote-tracking
+   *  ref the landing train locks) · null = unread (the on_main rows wait a tick) */
+  mainSubjectsRead?(n: number): readonly string[] | null;
   /** MISSION-HARVEST-LANDED-BY-COMMIT: is this mission's own work (its branch `head`, fetched from its checkout on the host) in main —
    *  ancestry or verbatim patch-id, over at most `scan` main commits since the fork · error = unread now (never «landed» on a failed read) */
   missionInMain?(input: { readonly host: string; readonly checkout: string; readonly branch: string; readonly head: string; readonly batch: string; readonly scan: number }): MissionInMain | { error: string };
+  /** MISSION-HARVEST-OPEN-PR-DEDUP: is this mission's own work in open PR `pr`'s head — the same reading as missionInMain (ancestry or
+   *  verbatim patch-id) against `refs/pull/<pr>/head` instead of main · error = unread now (never «not there» on a failed read) */
+  missionInPr?(input: { readonly host: string; readonly checkout: string; readonly branch: string; readonly head: string; readonly batch: string; readonly scan: number; readonly pr: number }): MissionInMain | { error: string };
   /** MISSION-AUTO-HARVEST: the open PR whose head branch is `branch` (a stacked mission's parent) · null = none · error = the lookup
    *  failed (#46668 r1 ④: never read as «no parent» — the harvest holds and asks again next tick) */
   openPrForBranch?(branch: string): number | null | { error: string };
@@ -196,6 +202,9 @@ export interface ConductorPorts extends ProposalPorts {
   /** FLEET-SKIP-CLAIMED-CELLS: the open PRs (the gh-governor snapshot: number · title · body) — a cell one of them names is not
    *  placed · absent/throws = no open-PR facts (claims still apply) */
   openPrs?(): readonly OpenPrLike[];
+  /** MISSION-HARVEST-OPEN-PR-DEDUP: the same snapshot read strictly — throws when no snapshot can be read (never «none») · absent =
+   *  openPrs is used (test worlds) */
+  missionOpenPrs?(): readonly OpenPrLike[];
   /** CELL-CLAIM-BLOCKS-FLEET-PICK C2: cell id → its live writer lease (the instance's lease ledger) · absent / throws = not read. */
   cellLeases?(): ReadonlyMap<string, CellLease>;
 }
@@ -227,6 +236,7 @@ export interface ShipRow { host: string; branch: string; tries: number; pr?: num
    *  MISSION-HARVEST-LANDED-BY-COMMIT: its goal when not the cell · the commit it ended on · its batch (the stranded report names them) */
   repo?: string; mission?: { seat: string; stackedOn?: number; goal?: string; head?: string; batch?: string; summaryFirstLine?: string; summaryNotices?: string[] } }
 export interface GoalRow {
+  split?: Candidate['split'];
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string;
   route: Route; why: string; status: GoalStatus; attempts: number; at: string;
   progressAt?: string;
@@ -270,7 +280,7 @@ export function dropGoalText(d: ConductorDeps, g: GoalRow, count: boolean): Cont
 }
 export function batchGoalFromRow(g: GoalRow, text: string, pr: number | null): BatchGoalRow {
   const files = Array.isArray(g.files) ? g.files.filter((f): f is string => typeof f === 'string' && f.trim() !== '') : [];
-  return { id: g.id, goal: text, files, ...(g.askRunId ? {} : { cellId: g.id }),
+  return { id: g.id, goal: text, files, ...(g.split ? { parent: g.split.parent } : {}), ...(g.askRunId ? {} : { cellId: g.id }),
     ...(g.base !== undefined ? { base: g.base } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}),
     ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId ? { askRunId: g.askRunId } : {}), ...(pr ? { pr } : {}) };
 }
@@ -291,7 +301,10 @@ export interface BatchRow extends ExecutionBatch { id: string; host: string; goa
     /** MISSION-HARVEST-LANDED-BY-COMMIT E1: the goal it builds when not the cell */
     goal?: string;
     /** C2: the provider it was relaunched on · relaunches spent */
-    agent?: string; relaunches?: number };
+    agent?: string; relaunches?: number;
+    /** MISSION-HARVEST-CLAIM-NO-SLOT: when the harvest first read the mission ended (done · failed — no worker process) · a claim may
+     *  still keep the harvest, but the batch no longer takes a host batch slot · cleared by a relaunch */
+    endedAt?: string };
 }
 /** FLEET-NO-PUSH-FOREIGN-PR: a repair that pushes to `proposal` and opens a draft PR on `branch` — never to `branch` itself */
 export interface ProposalRow { pr: number; branch: string; owner: string; proposal: string; head: string;
@@ -445,11 +458,16 @@ export function hostBatchCapacity(d: ConductorDeps, host: string): { host: strin
   return { host, slots: result.slots, limitedBy: result.limitedBy, ...(facts.totalRamMb === null ? { reason: 'total RAM unavailable; using available RAM' } : {}) };
 }
 
-/** The legacy load guard remains for hosts whose full slot facts are unavailable. */
+/** A host can still have measured slots at the gate load limit. */
 function hostIsHot(d: ConductorDeps, host: string): boolean {
   const load = d.ports.loadPerCpu?.(host);
   return typeof load === 'number' && load >= d.policy.placement.hostLoadPerCpuMax;
 }
+
+/** MISSION-HARVEST-CLAIM-NO-SLOT (12-17 06:56: three RTCU missions done 17h ago, held only by their supervisor's claim, filled 3 of
+ *  msb1's 5 batch slots — 8 verified goals waited with 0 placed): a placed batch takes a host slot unless it is an adopted supervisor
+ *  mission the harvest has read as ended (no worker process runs for it; only the claim keeps the row). */
+export const takesSlot = (b: Pick<BatchRow, 'adopted'>): boolean => !b.adopted?.endedAt;
 
 /** FLEET-HOST-MULTI-BATCH (OP 12-11: one placed batch made a 32-core host «busy» — 1 goal per 20 min with 11 slots free): how many
  *  batches this host runs at once — min(placement.host_batches_max, ⌊ncpu ÷ host_cores_per_batch⌋), at least 1 · an unmeasured
@@ -459,16 +477,15 @@ export function hostBatchRoom(d: ConductorDeps, l: Pick<Ledger, 'batches'>, host
   let cpus: number | null = null;
   try { cpus = d.ports.batchHost?.(host)?.cpus ?? null; } catch { cpus = null; }
   const cap = typeof cpus === 'number' && cpus > 0 ? Math.min(p.hostBatchesMax, Math.max(1, Math.floor(cpus / p.hostCoresPerBatch))) : 1;
-  const placed = Object.values(l.batches).filter(b => b.state === 'placed' && b.host === host).length;
+  const placed = Object.values(l.batches).filter(b => b.state === 'placed' && b.host === host && takesSlot(b)).length;
   return { cap, placed, left: Math.max(0, cap - placed) };
 }
-/** Why a host takes no new batch now (null = it can): no batch room left · hot while unmeasured · hot with a batch already running
- *  (a second batch never eats the gate room — FLEET-GATE-ROOM). */
+/** Why a host takes no new batch now (null = it can): no batch room left or too hot for gate room. */
 function batchRoomExcluded(d: ConductorDeps, room: { placed: number; left: number }, limitedBy: string, host: string): string | null {
   if (room.left <= 0) return 'busy';
-  if (limitedBy === 'unmeasured' && hostIsHot(d, host)) return 'hot (unmeasured)';
-  if (room.placed > 0 && hostIsHot(d, host)) return 'hot (batch running)';
-  return null;
+  if (!hostIsHot(d, host)) return null;
+  if (limitedBy === 'unmeasured') return 'hot (unmeasured)';
+  return room.placed > 0 ? 'hot (batch running)' : 'hot';
 }
 
 export async function nodeRead(d: ConductorDeps): Promise<Out> {
@@ -477,7 +494,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const l = readLedger(d);
   const taken = new Set(Object.keys(l.goals));
   // Capacity follows the free hosts’ batch slots, cut to the hourly land deficit.
-  const placedBatches = Object.values(l.batches).filter(b => b.state === 'placed');
+  const placedBatches = Object.values(l.batches).filter(b => b.state === 'placed' && takesSlot(b));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host held after a host fault has no room
   const hosts = d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h));
   const allCapacity = hosts.map(h => ({ ...hostBatchCapacity(d, h), batches: hostBatchRoom(d, l, h) }));
@@ -519,6 +536,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const perBoardFeat: Candidate[][] = [];
   let backfill = 0;
   let contractless = 0;
+  const needsContractIds: string[] = [];
   // FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT (terra r1): the boards are read also when a ledger goal still waits for its cell's contract
   // (a routed goal · a retry card · a verified goal written without one) — a full queue must not keep them contractless
   const needsContract = contractPending(d, l).length > 0;
@@ -549,6 +567,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
       const free = busy.size ? items.filter(x => !busy.has(x.id)) : items;
       const admitted = admitBoardCells(free, taken, d.policy, d.now.getTime());
       contractless += admitted.contractless;
+      needsContractIds.push(...admitted.needsContract.map(id => `${id}@${v}`));
       const picked = pickCandidates(v, admitted.eligible, taken, d.policy, cap.want, d.now.getTime());
       const feats = pickCandidates(v, admitted.eligible.filter(x => !isRepairKind(kindOf(x.id, d.policy), d.policy)), taken, d.policy, fWant, d.now.getTime());
       counts[v] = picked.length;
@@ -589,7 +608,9 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   const from: Record<string, number> = {};
   for (const c of candidates) from[c.version] = (from[c.version] ?? 0) + 1;
   const skipped = { [CONTRACTLESS_CELL_REASON]: contractless, ...(Object.keys(busySkipped).length ? { [CELL_BUSY_REASON]: Object.keys(busySkipped).length } : {}) };
-  writeJson(join(d.dir, 'candidates.json'), { at: d.now.toISOString(), boards: versions, capacity: { ...cap, hosts: hostRows, freeHosts, queued, queuedFeatures, featureWant: fWant, ...tp, why, ask }, eligible: counts, skipped, from, candidates, unreadable, errors });
+  writeJson(join(d.dir, 'candidates.json'), { at: d.now.toISOString(), boards: versions, capacity: { ...cap, hosts: hostRows, freeHosts, queued, queuedFeatures, featureWant: fWant, ...tp, why, ask }, eligible: counts, skipped, [NEEDS_CONTRACT_REASON]: needsContractIds, from, candidates, unreadable, errors });
+  // GOAL-CONTRACT-AT-REGISTRATION: one row naming the cells skipped for a missing contract (BRD's supply queue · `contract-intake`)
+  if (needsContractIds.length) event(d, { kind: NEEDS_CONTRACT_REASON, cells: needsContractIds.slice(0, 200), n: needsContractIds.length });
   event(d, { kind: 'read', boards: versions, want: cap.want, room: cap.room, deficit: cap.deficit, lands: tp.lands, featureWant: fWant, why, from, skipped });
   if (unreadable.length || errors.boards) event(d, { kind: 'board-unreadable', versions: unreadable, errors });
   if (candidates.length) return { outcome: 'candidates', candidates: candidates.map(c => `${c.id}@${c.version}`) };
@@ -741,24 +762,59 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
   const splits = carded.filter(({ g, c }) => g.status === 'carded' && !g.splitTried && g.goal && ((c.action === 'retry' && g.attempts >= d.policy.placement.retryMax) || d.policy.autopsy.splitNow.includes(c.cls)))
     .sort((a, b) => rank(a.g.priority) - rank(b.g.priority)).slice(0, d.policy.autopsy.recardPerTick)
     .filter(({ g, c }) => splitsWhenSpent(d, g, c.cls));
+  // CARDED-NO-PR-RECARD (12-17: 92 yellow cells held by carded goals with no PR · 76 «unclassified» cards nobody took — «HQ relay
+  // mission: nothing to ship» 42 · 401/451 22 · «HQ identity unknown» 7): an `on_main: judge` class whose cell a main commit names
+  // goes to the judge butler's path — that PR becomes the cell's evidence (the judge signs or refuses · never done here) and the goal
+  // ends naming it. Bounded like the retries (≤ recard_per_tick · P0 first); an unread main (no subjects) is read again next tick.
+  // RECARD-NAMED-RETRY-FIX (12-17 10:0x first tick: on-main → judge 0 — the check read only the first recard_per_tick rows, the same
+  // 24 every tick · and it fetched the SHARED origin/main each tick, the ref the landing train locks · 12-15 #46676): main is read
+  // from the conductor's PRIVATE ref (mainSubjectsRead) · every on_main row is checked (a pure read) · only the evidence writes are
+  // bounded by recard_per_tick.
+  const subjects = carded.some(({ g, c }) => g.status === 'carded' && c.onMain === 'judge') ? d.ports.mainSubjectsRead?.(d.policy.autopsy.onMainScan) ?? null : null;
+  const judged: string[] = [];
+  if (subjects) {
+    const hits = carded.filter(({ g, c }) => g.status === 'carded' && c.onMain === 'judge')
+      .map(({ g, c }) => ({ g, c, pr: landedPrOf(subjects, g.id) })).filter(x => x.pr !== null)
+      .sort((a, b) => rank(a.g.priority) - rank(b.g.priority)).slice(0, d.policy.autopsy.recardPerTick);
+    for (const { g, c, pr } of hits) {
+      if (pr === null) continue;
+      const line = `[on-main → judge] ${c.cls}: main 이 이 칸을 이름한 #${pr}(후보 근거 · 미검증 — 이 goal 의 일인지 모름) — 판정 집사가 계약대로 서명 또는 거절 (지휘자 goal 종료 · done 아님)`;
+      if (!d.ports.evidenceAdd?.(g.version, g.id, line)) { event(d, { kind: 'on-main-judge-unwritten', cell: g.id, pr }); continue; }
+      event(d, { kind: 'on-main-judge', cell: g.id, cls: c.cls, pr });
+      g.cls = `${c.cls}:on-main`; g.status = 'failed'; g.pr = pr; g.why = `${c.cls} · on main #${pr} → judge`;
+      judged.push(g.id);
+    }
+  }
   const rows = carded
-    .filter(({ g, c }) => g.status === 'carded' && c.action === 'retry' && c.cls !== g.cls && g.attempts < d.policy.placement.retryMax)
+    // RECARD-NAMED-RETRY-FIX: a row the reclassify below named «<cls> · retries spent» while it still had attempts (12-17 first
+    // tick: nothing-to-ship 146 · auth 86 · HQ identity 12 · saturated 8 — named, so c.cls = g.cls and never retried) is a retry
+    // row again — in turn, inside the same recard_per_tick bound (never all at once)
+    .filter(({ g, c }) => g.status === 'carded' && c.action === 'retry' && g.attempts < d.policy.placement.retryMax
+      && (c.cls !== g.cls || g.why === `${c.cls} · retries spent`))
+    // an on_main class re-authors only once main is read (a failed read keeps it carded for the next tick)
+    .filter(({ c }) => c.onMain !== 'judge' || subjects !== null)
     .sort((a, b) => rank(a.g.priority) - rank(b.g.priority))
     .slice(0, d.policy.autopsy.recardPerTick);
   for (const { g, c } of rows) {
     // REAUTHOR-INHERITS-GOAL-CONTRACT: the stored text's contract stays on the row · re-authorings spent in total → it stays a card
     const kept = dropGoalText(d, g, true);
     if (!kept) { g.cls = c.cls; g.why = `${c.cls} · re-authorings spent (autopsy.reauthor_max)`; continue; }
-    event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls, contract: kept.contract, reauthors: g.reauthors });
+    event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls, contract: kept.contract, reauthors: g.reauthors, ...(c.avoidHost && g.host ? { avoided: g.host } : {}) });
+    // avoid_host: the host (its account / brain pin) the goal failed on is a tried host — the placement takes another
+    if (c.avoidHost && g.host) g.triedHosts = [...new Set([...g.triedHosts, g.host])];
     g.cls = c.cls; g.attempts += 1; g.status = 'routed'; g.progressAt = d.now.toISOString(); g.why = `recarded: ${c.cls}`;
   }
   // an «unclassified» card the current classes name (a person's class · or a retry class with no attempt left): the row says why now,
   // it stays a card (no second mail)
-  for (const { g, c } of carded.filter(({ g, c }) => g.status === 'carded' && g.cls === 'unclassified' && c.cls !== 'unclassified')) {
+  // (an on_main class with main unread is left unnamed — naming it would end its retry: the retry needs c.cls ≠ g.cls)
+  // RECARD-NAMED-RETRY-FIX: a retry class with attempts left is NOT named here — it stays «unclassified» until its retry turn (a name
+  // would end it: the retry needs c.cls ≠ g.cls) · only a person's class or a spent retry is named
+  for (const { g, c } of carded.filter(({ g, c }) => g.status === 'carded' && g.cls === 'unclassified' && c.cls !== 'unclassified'
+    && !(c.action === 'retry' && g.attempts < d.policy.placement.retryMax) && !(c.onMain === 'judge' && subjects === null))) {
     g.cls = c.cls; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`;
     event(d, { kind: 'reclassified', cell: g.id, cls: c.cls });
   }
-  return [...rows.filter(({ g }) => g.status === 'routed').map(({ g }) => g.id), ...splits.map(({ g }) => g.id)];
+  return [...rows.filter(({ g }) => g.status === 'routed').map(({ g }) => g.id), ...splits.map(({ g }) => g.id), ...judged];
 }
 
 // ── write (llm) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -788,7 +844,10 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
     if (!g.contract) { const t = inheritedContract(g, d.policy); if (t) { g.contract = t.contract; event(d, { kind: 'contract-template', cell: g.id, source: t.source }); } }
     if (g.contract && d.goalSize) g.contract = splitBigGoal(d, g, g.contract, d.goalSize);
     const cand: Candidate = { id: g.id, version: g.version, priority: g.priority, title: g.title, done: g.done, kind: g.kind, world: g.world, ...(g.contract ? { contract: g.contract } : {}) };
-    g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
+    if (g.split && g.contract) {
+      g.files = g.split.files;
+      g.goal = `${g.split.text}\n\n${d.policy.templates.rules}\n\n${contractDocumentBlock(g.contract)}`;
+    } else g.goal = writeGoal(cand, briefOf(brain, cand, d.policy), d.policy);
     g.brain = brain && brain.trim() ? 'llm' : 'template';
     g.status = 'written';
     g.progressAt = d.now.toISOString();
@@ -798,6 +857,7 @@ export async function nodeWrite(d: ConductorDeps): Promise<Out> {
   const results: Array<Promise<void>> = [];
   let stopped = false;
   for (const g0 of pick) {
+    if (g0.split) { save(g0.id, null); continue; }
     if (inflight.size >= width) {
       // a slot frees only when a turn really settles — wait at most one brain timeout, then leave the rest for the next tick
       await Promise.race([Promise.race(inflight), sleep(timeoutMs)]);
@@ -1154,8 +1214,7 @@ export function nodePlace(d: ConductorDeps): Out {
   const repairBlocked = (g: GoalRow): boolean => repairPrOf(g.id, d.policy) !== null && (gate.rightOf(g) ?? { right: 'refuse' }).right === 'refuse';
   const tried = new Set(queue.flatMap(g => g.triedHosts));
   const held = heldHosts(d, l);   // FLEET-INFRA-FAILURE-NO-ATTEMPT: never place on a host held after a host fault
-  // FLEET-HOST-MULTI-BATCH: busy = no batch room left (hostBatchRoom), not «any batch placed». Measured slots already reserve gate
-  // cores; the load guard (FLEET-GATE-ROOM) holds an unmeasured host, and any host that already runs a batch.
+  // FLEET-HOST-MULTI-BATCH: busy = no batch room left (hostBatchRoom), not «any batch placed». The load guard applies even before the first batch.
   const rooms = new Map(hosts.map(h => [h, hostBatchRoom(d, l, h)]));
   const eligible = hosts.filter(h => rooms.get(h)!.left > 0 && !held.has(h));
   const capacities = new Map(eligible.map(host => [host, hostBatchCapacity(d, host)]));
@@ -1629,6 +1688,24 @@ function adoptMissions(d: ConductorDeps, l: Ledger): void {
   }
 }
 
+/** MISSION-HARVEST-OPEN-PR-DEDUP: the open PR (naming the batch's cell) whose head already holds this mission's work · null = none ·
+ *  error = a candidate could not be read (the harvest holds — a guess would open the duplicate). Candidates = the open-PR snapshot. */
+export function missionOpenPr(d: ConductorDeps, b: BatchRow, head: string): { pr: number; via: string } | null | { error: string } {
+  const a = b.adopted!;
+  const read = d.ports.missionOpenPrs ?? d.ports.openPrs;
+  if (!read || !d.ports.missionInPr) return null;   // a world without open-PR facts (tests) — the ship path as before
+  let prs: readonly OpenPrLike[];
+  try { prs = read.call(d.ports); } catch (e) { return { error: `open PR snapshot unreadable: ${e instanceof Error ? e.message : String(e)}` }; }   // never «no candidate» on a failed read
+  const candidates = openPrCellMap(prs).get(a.cell) ?? [];
+  if (!candidates.length) return null;
+  for (const pr of candidates) {
+    const r = d.ports.missionInPr({ host: b.host, checkout: a.checkout, branch: a.branch, head, batch: b.id, scan: d.missionHarvest!.landedScan, pr });
+    if ('error' in r) return { error: `open PR #${pr} read: ${r.error}` };
+    if (r.landed) return { pr, via: r.via };
+  }
+  return null;
+}
+
 /** One registered supervisor mission: never launched or cancelled here (not the conductor's mission) · running → wait · ended →
  *  a live claim keeps it (E1) · else the branch on the host decides: no commits → «no change» · the mission's own commit already in
  *  main (MISSION-HARVEST-LANDED-BY-COMMIT: ancestry or patch-id — never the cell's merged PR) → not opened · else C1 ship from the
@@ -1639,7 +1716,15 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
   const g = l.goals[a.cell];
   if (!mp || !g || g.batch !== b.id) { b.state = 'harvested'; return; }   // no policy here · the row was taken over meanwhile
   const m = d.ports.readMission?.(b.host, b.id, b.missionId) ?? { unreachable: 'mission status port unavailable' };
+  if (!('unreachable' in m) && m.status === 'running' && a.endedAt) {   // running again (a reply · a relaunch outside the conductor) → takes its slot again
+    delete a.endedAt;
+    event(d, { kind: 'mission-harvest-resumed', batch: b.id, cell: a.cell, host: b.host });
+  }
   if ('unreachable' in m || m.status === 'running') return;
+  if (!a.endedAt) {   // MISSION-HARVEST-CLAIM-NO-SLOT: ended = no worker process · from the next read the batch takes no host slot
+    a.endedAt = d.now.toISOString();
+    event(d, { kind: 'mission-harvest-ended', batch: b.id, cell: a.cell, host: b.host, status: m.status, claimUntil: a.claimUntil ?? null });
+  }
   if (claimHolds(a.claimUntil, d.now)) { event(d, { kind: 'mission-harvest-claimed', batch: b.id, cell: a.cell, until: a.claimUntil }); return; }
   // C2: the provider never worked (the last body try: failed ⊕ no result file ⊕ a start failure or zero provider items) → that body's
   // provider on this host is marked in the world ledger and the mission runs again once on the other provider (same prompt · folder ·
@@ -1651,7 +1736,7 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
     if (r) a.relaunches = (a.relaunches ?? 0) + 1;
     event(d, { kind: r?.ok ? 'mission-harvest-relaunched' : 'mission-harvest-provider-fault', batch: b.id, cell: a.cell, host: b.host, why: fault.why, from: fault.from,
       to: fault.to, ...(r ? (r.ok ? { from_mission: b.missionId, mission: r.id } : { detail: r.detail.slice(0, 160) }) : {}) });
-    if (r?.ok) { b.missionId = r.id; a.agent = fault.to!; return; }
+    if (r?.ok) { b.missionId = r.id; a.agent = fault.to!; delete a.endedAt; return; }   // running again → takes its slot
   }
   const goal = a.goal ?? a.cell;
   const br = d.ports.missionBranch?.(b.host, a.checkout, a.branch, a.base) ?? { error: 'no branch port in this world' };
@@ -1674,8 +1759,24 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
     return;   // read again next tick
   }
   const stackedOn = stack;
+  // MISSION-HARVEST-OPEN-PR-DEDUP: the mission's work already rides an open PR naming the cell (a supervisor shipped it by hand —
+  // #46957 #46958 #46965 were the duplicates a lapsed claim opened) → link that PR, open none · a failed read holds the harvest
+  const rides = v.verdict === 'ship' ? missionOpenPr(d, b, br.head) : null;
+  if (rides && 'error' in rides) {
+    event(d, { kind: 'mission-harvest-unread', batch: b.id, cell: a.cell, why: rides.error.slice(0, 160) });
+    return;   // read again next tick
+  }
   b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
   g.summary = m.summary.slice(-600);
+  if (rides) {
+    g.status = 'done'; g.pr = rides.pr;
+    g.why = `linked: the mission's commit ${br.head.slice(0, 12)} rides open PR #${rides.pr} (${rides.via}) · no new PR`;
+    const line = `${d.now.toISOString().slice(0, 16)}Z mission ${(b.missionId ?? b.id).slice(0, 8)} → linked to open pr:#${rides.pr} (head ${br.head.slice(0, 12)} · ${rides.via} · MISSION-HARVEST-OPEN-PR-DEDUP)`;
+    let evidence = false;
+    try { evidence = d.ports.evidenceAdd?.(g.version, a.cell, line) ?? false; } catch { evidence = false; }
+    event(d, { kind: 'mission-harvest-linked', batch: b.id, goal, cell: a.cell, host: b.host, head: br.head, pr: rides.pr, via: rides.via, evidence });
+    return;
+  }
   if (v.verdict !== 'ship') {
     g.status = 'done'; g.pr = null;
     g.why = v.verdict === 'no-change' ? 'no change: the mission left no commits on its branch'
@@ -2431,6 +2532,19 @@ export function prViewOf(stdout: string): { state: string; isDraft: boolean; hea
 
 /** MISSION-AUTO-HARVEST (#46668 r1 ③): main's newest `n` first-parent subjects in an HQ checkout, read only after fetching main —
  *  a stale remote-tracking ref would re-open a cell that already landed · a failed fetch or log = null (judged again next tick). */
+/** RECARD-NAMED-RETRY-FIX live port (#47197 r1 m1): main fetched into the conductor's PRIVATE ref only — never the shared
+ *  remote-tracking ref the landing train locks (12-15 #46676 · the op-audit ref pattern) · `--refmap=` turns off git's
+ *  opportunistic update of refs/remotes/<remote>/<base> · `--no-write-fetch-head` keeps the shared .git/FETCH_HEAD untouched (12-12
+ *  «invalid reference: FETCH_HEAD» race) · a failed fetch = null (unread · the on_main rows wait a tick), never a
+ *  stale read that would turn a landed row into a re-author. */
+export const CONDUCTOR_MAIN_REF = 'refs/fleet-conductor-audit/main';
+export function liveMainSubjectsRead(cwd: string, policy: FleetConductorPolicy, n: number): string[] | null {
+  const sh = policy.ship;
+  const git = (args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000 });
+  if (git(['fetch', '-q', '--no-tags', '--no-write-fetch-head', '--refmap=', sh.remote, `+refs/heads/${sh.base}:${CONDUCTOR_MAIN_REF}`]).status !== 0) return null;
+  const r = git(['log', '--first-parent', '-n', String(n), '--format=%s', CONDUCTOR_MAIN_REF]);
+  return r.status === 0 ? String(r.stdout).split('\n').filter(Boolean) : null;
+}
 export function liveMainSubjects(cwd: string, policy: FleetConductorPolicy, n: number): string[] | null {
   const sh = policy.ship;
   const git = (args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000 });
@@ -2443,34 +2557,46 @@ export function liveMainSubjects(cwd: string, policy: FleetConductorPolicy, n: n
  *  PRIVATE refs under fetch_ref_prefix (`landed/<batch>` · `landed/<batch>-main` — never the shared remote-tracking main the landing
  *  train fetches: #46776 r1 ① · both removed after), then hand the git answers (verbatim patch-ids) to missionInMainOf · any failed
  *  fetch or git call = an error (read again next tick), never «landed». */
-export function liveMissionInMain(input: { readonly host: string; readonly checkout: string; readonly branch: string; readonly head: string; readonly batch: string; readonly scan: number },
+export function liveMissionInMain(input: { readonly host: string; readonly checkout: string; readonly branch: string; readonly head: string; readonly batch: string; readonly scan: number;
+  /** MISSION-HARVEST-OPEN-PR-DEDUP: read against this open PR's head (`refs/pull/<pr>/head`) instead of main */
+  readonly pr?: number },
   policy: FleetConductorPolicy, cwd: string): MissionInMain | { error: string } {
   const sh = policy.ship;
   if (!SAFE.test(input.host) || !SAFE.test(input.batch) || !/^[A-Za-z0-9._/-]+$/.test(input.branch) || input.branch.includes('..')
     || !/^~?[A-Za-z0-9._/-]+$/.test(input.checkout) || input.checkout.includes('..') || !/^[0-9a-f]{40}$/.test(input.head)
-    || !Number.isSafeInteger(input.scan) || input.scan <= 0) return { error: 'landing read: unsafe locator' };
+    || !Number.isSafeInteger(input.scan) || input.scan <= 0
+    || (input.pr !== undefined && (!Number.isSafeInteger(input.pr) || input.pr <= 0))) return { error: 'landing read: unsafe locator' };
   const git = (args: string[], stdin?: string) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: sh.timeoutSec * 1000, input: stdin,
     maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_SSH_COMMAND: sh.gitSsh } });   // 출처: a 400-commit main range of diffs
   const why = (step: string, r: ReturnType<typeof git>): string => `landing read · ${step}: ${String(r.stderr || r.error || `exit ${r.status}`).trim().split('\n').slice(-2).join(' ').slice(0, 200)}`;
   const ref = `${sh.fetchRefPrefix}landed/${input.batch}`;
-  const main = `${ref}-main`;
+  const main = input.pr ? `${ref}-pr${input.pr}` : `${ref}-main`;
+  const target = input.pr ? `refs/pull/${input.pr}/head` : `refs/heads/${sh.base}`;
+  // MISSION-HARVEST-OPEN-PR-DEDUP: a PR read counts only the PR's own commits (main..PR head) — a commit main already holds never
+  // reads as «rides the PR»
+  const prMain = `${ref}-prmain`;
   try {
     const f = git(['fetch', '-q', `${input.host}:${input.checkout.replace(/^~\//, '')}`, `+refs/heads/${input.branch}:${ref}`]);
     if (f.status !== 0) return { error: why('branch fetch', f) };
     if (String(git(['rev-parse', '--verify', `${ref}^{commit}`]).stdout ?? '').trim() !== input.head) return { error: 'landing read: the branch head moved since it was read' };
-    const m = git(['fetch', '-q', sh.remote, `+refs/heads/${sh.base}:${main}`]);
-    if (m.status !== 0) return { error: why('main fetch', m) };
+    const m = git(['fetch', '-q', sh.remote, `+${target}:${main}`]);
+    if (m.status !== 0) return { error: why(input.pr ? 'PR head fetch' : 'main fetch', m) };
     const anc = git(['merge-base', '--is-ancestor', input.head, main]);
     if (anc.status === 0) return missionInMainOf({ head: input.head, ancestor: true, missionPatch: '', missionCommits: '', mainPatches: '', mainSubjects: '' });
     if (anc.status !== 1) return { error: why('ancestry', anc) };
     const fork = git(['merge-base', input.head, main]);
     const base = String(fork.stdout ?? '').trim();
     if (fork.status !== 0 || !/^[0-9a-f]{40}$/.test(base)) return { error: why('fork', fork) };
+    if (input.pr) {
+      const pm = git(['fetch', '-q', sh.remote, `+refs/heads/${sh.base}:${prMain}`]);
+      if (pm.status !== 0) return { error: why('main fetch', pm) };
+    }
+    const from = input.pr ? prMain : base;
     const quiet = ['--no-color', '--no-ext-diff'];
     const diff = git(['diff', ...quiet, base, input.head]);
     const own = git(['log', '-p', '--no-merges', ...quiet, `${base}..${input.head}`]);
-    const log = git(['log', '--first-parent', '-p', ...quiet, '-n', String(input.scan), `${base}..${main}`]);
-    const subjects = git(['log', '--first-parent', '-n', String(input.scan), '--format=%H %s', `${base}..${main}`]);
+    const log = git(['log', '--first-parent', '-p', ...quiet, '-n', String(input.scan), `${from}..${main}`]);
+    const subjects = git(['log', '--first-parent', '-n', String(input.scan), '--format=%H %s', `${from}..${main}`]);
     for (const [step, r] of [['diff', diff], ['mission log', own], ['main log', log], ['main subjects', subjects]] as const) if (r.status !== 0) return { error: why(step, r) };
     const pid = (step: string, text: string): string | { error: string } => { const r = git(['patch-id', '--verbatim'], text); return r.status === 0 ? String(r.stdout) : { error: why(step, r) }; };
     const missionPatch = pid('mission patch-id', String(diff.stdout)); const missionCommits = pid('mission commit patch-ids', String(own.stdout));
@@ -2478,7 +2604,7 @@ export function liveMissionInMain(input: { readonly host: string; readonly check
     for (const x of [missionPatch, missionCommits, mainPatches]) if (typeof x !== 'string') return x;
     return missionInMainOf({ head: input.head, ancestor: false, missionPatch: missionPatch as string, missionCommits: missionCommits as string,
       mainPatches: mainPatches as string, mainSubjects: String(subjects.stdout) });
-  } finally { git(['update-ref', '-d', ref]); git(['update-ref', '-d', main]); }
+  } finally { git(['update-ref', '-d', ref]); git(['update-ref', '-d', main]); if (input.pr) git(['update-ref', '-d', prMain]); }
 }
 
 /** MISSION-AUTO-HARVEST: the GREEN pregate receipt dir name of exactly this PR head under a pregate evidence root · null = none. */
@@ -2687,6 +2813,21 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
     }) } : {}),
     // CELL-CLAIM-BLOCKS-FLEET-PICK C2: the claims' (and hands') live leases — one read of the lease ledger per call
     cellLeases: () => liveCellLeases(stateRoot),
+    // MISSION-HARVEST-OPEN-PR-DEDUP r1b: the harvest's strict read — no snapshot at all (source throws ⊕ no file) is an error, never
+    // «no open PR» (that would open the duplicate) · the place node's openPrs below keeps its lenient [] fallback
+    missionOpenPrs: () => {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { snapshotOpenPrSource } = require('../work-pull/open-pr-pages.js') as typeof import('../work-pull/open-pr-pages.js');
+        return snapshotOpenPrSource(REPO) as readonly OpenPrLike[];
+      } catch (e) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { readOpenPrSnapshotFile } = require('../gh-governor/open-pr-snapshot.js') as typeof import('../gh-governor/open-pr-snapshot.js');
+        const file = readOpenPrSnapshotFile(stateRoot, { slug: null, cwd: REPO });
+        if (!file) throw new Error(`open PR snapshot: source failed (${e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120)}) and no snapshot file`);
+        return file.prs as readonly OpenPrLike[];
+      }
+    },
     openPrs: () => {
       // the governed shared snapshot (kit/gh-governor: fresh within its ttl — one refresher per host refreshes an older file), so the
       // place node's check right before a launch sees a PR opened since the read node · unreadable → the file as it is
@@ -3010,7 +3151,9 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
         : { error: `branch read: ${String(r.stderr || r.error || `exit ${r.status}`).trim().slice(-200)}` };
     },
     mainSubjects: (n) => liveMainSubjects(at(policy.ship.cwd), policy, n),
+    mainSubjectsRead: (n) => liveMainSubjectsRead(at(policy.ship.cwd), policy, n),
     missionInMain: (input) => liveMissionInMain(input, policy, at(policy.ship.cwd)),
+    missionInPr: (input) => liveMissionInMain(input, policy, at(policy.ship.cwd)),
     openPrForBranch: (branch) => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');

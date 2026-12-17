@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-VIEW-UX-1209": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "COS 140x30 literal frame folds ten deferred fires and preserves the conversation layout."
+    }
+  }
+}

@@ -3,7 +3,7 @@
 import type { Command } from 'commander';
 import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { cancel, collect, receiptAnswersAsk, submit, TERMINAL, type Job } from './index.js';
+import { answerAskFromReceipt, cancel, collect, submit, TERMINAL, type Job } from './index.js';
 import { liveDeskStore, liveDispatch, liveSameHeadGreen, loadJobKinds, runJobOnce } from './live.js';
 
 const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
@@ -26,12 +26,15 @@ export function registerJobCommands(program: Command): void {
       const kinds = loadJobKinds();
       // PREGATE-REREQUEST-INTENT-TOKEN (C3): read the same-head receipt before asking — a tokenless re-ask of a head that has a GREEN
       // readable here is answered by it (nothing queued). A re-ask that wants a new run says why: --param regate=<reason> · infra_retry=<n>.
-      const known = receiptAnswersAsk(store, kinds, { kind: o.kind, by: o.by, params: input }, liveSameHeadGreen());
+      // PREGATE-REREQUEST-TOKEN-STALE-GREEN-FU: the ask time is now (a token ask runs over a GREEN written before it) · the answer is
+      // written as this requester's done job (rc 0 · the receipt) — never a cancelled / failed job reported as answered.
+      const nowMs = Date.now();
+      const known = answerAskFromReceipt(store, kinds, { kind: o.kind, by: o.by, params: input }, liveSameHeadGreen(), nowMs);
       if (known) {
         out(o.json, { ...known.job, answered: true, answeredBy: known.receipt, why: known.why, reused: true, requeued: false }, () => `answered ${line(known.job)} · ${known.why} · ${known.receipt}`);
         return;
       }
-      const r = submit(store, kinds, { kind: o.kind, by: o.by, params: input }, Date.now());
+      const r = submit(store, kinds, { kind: o.kind, by: o.by, params: input }, nowMs);
       out(o.json, { ...r.job, reused: r.reused, requeued: r.requeued }, () => `${r.reused ? 'reused' : r.requeued ? 'requeued' : 'queued'} ${line(r.job)}`);
     });
   job.command('status [key]').description('One job, or every job (filter --by)').option('--by <address>').option('--json')

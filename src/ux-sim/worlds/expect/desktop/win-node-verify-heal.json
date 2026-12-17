@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NODE-VERIFY-HEAL": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-NODE-VERIFY-FAIL-SELF-HEAL",
+      "reason": "Windows native doctor --fix never dead-ends on a broken managed Node: a copy failing node -v / npx -v is renamed aside (not deleted), the next run re-downloads and verifies by running the real files, a broken copy already in the install folder is repaired in one run, a failed upgrade restores the previous working Node, npx is probed with the install folder first on PATH, and the feed row locale follows LC_ALL → LC_MESSAGES → LANG."
+    }
+  }
+}

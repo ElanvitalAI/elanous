@@ -14,3 +14,13 @@ test('unbounded standby train manager and unrelated commands are preserved', () 
   expect(spec.programArguments).toEqual(['bun', '/tmp/sim-home/.local/share/elanous/current/node_modules/elanous/bin/elanous.mjs', '--config-dir', '/tmp/sim-home/.elanous-hqstate', 'loop', 'run', 'train-manager']);
   expect(renderLaunchdPlist({ ...opts, command: ['bun', 'app.js'] })).toContain('<string>bun</string>\n    <string>app.js</string>');
 });
+
+test('launchd replaces existing grace only before the duration and preserves the child flags', () => {
+  for (const grace of [['-k5'], ['--kill-after=10'], ['--kill-after', '2'], ['-k', '5'], []]) {
+    const plist = renderLaunchdPlist({ ...opts, command: ['gtimeout', '-s', 'TERM', ...grace, '--', '.5s', 'worker', '-k', '8'] });
+    const argv = plist.split('<key>ProgramArguments</key>')[1]!.split('</array>')[0]!;
+    expect(Array.from(argv.matchAll(/<string>(.*?)<\/string>/g), m => m[1])).toEqual([
+      'gtimeout', '-k', '5', '-s', 'TERM', '--', '.5s', 'worker', '-k', '8',
+    ]);
+  }
+});

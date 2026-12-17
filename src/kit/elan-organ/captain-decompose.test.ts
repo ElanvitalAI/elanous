@@ -12,7 +12,7 @@ const policy = loadCaptainPolicy();
 const spec = { id: 'dev-mission', members: [{ role: 'convener', kind: 'resident' }, { role: 'part', kind: 'task', template: 'dev-mission', duty: 'one part to done', brain: 'brain-high' }] } as never;
 
 test('the shipped policy: hq thinks with opus first · codex-only with terra then sol, members mapped to codex routes', () => {
-  expect(policy.profiles.hq!.captain.map(s => s.route)).toEqual(['claude-acp', 'terra-default']);
+  expect(policy.profiles.hq!.captain.map(s => s.route)).toEqual(['claude-acp', 'terra-default', 'captain.agy-apex', 'grok']);
   expect(policy.profiles['codex-only']!.captain.map(s => s.route)).toEqual(['terra-default', 'sol-default']);
   expect(policy.profiles['codex-only']!.members).toMatchObject({ 'claude-acp': 'terra-default', 'gemini-acp': 'luna-default' });
   // 출처: 내부 문서 `ELAN-STAGE-UX` §9 — auto = codex-only when the person configured only the Codex subscription (고객사 직원)

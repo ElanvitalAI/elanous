@@ -8,6 +8,7 @@ import {
   classifyTierHeuristic,
   parseTierClassifyReply,
   routeTier,
+  routeTierJev,
   type RouterInput,
 } from '../../src/model-tier/task-router.js';
 import type { LlmRunner } from '../../src/model-tier/preset-suggest-llm.js';
@@ -80,9 +81,9 @@ describe('routeTier (hybrid)', () => {
     text: 'Can you help me put together a plan for the offsite agenda next month',
   };
 
-  it('returns the heuristic without an LLM when no runner is supplied', async () => {
-    const r = await routeTier(input);
-    expect(r.source).toBe('heuristic');
+  it('falls back when Jev is unavailable', async () => {
+    const r = await routeTierJev(input, { peekEndpoint: () => 'https://example.com' });
+    expect(r).toMatchObject({ source: 'fallback', tier: 'balanced' });
   });
 
   it('skips the LLM when the heuristic is already confident', async () => {
@@ -93,23 +94,32 @@ describe('routeTier (hybrid)', () => {
     expect(r.tier).toBe('budget');
   });
 
-  it('escalates to the LLM on an ambiguous heuristic', async () => {
+  it('uses the highest probability Jev choice for ambiguous input', async () => {
+    const r = await routeTierJev(input, {
+      transport: async () => ({
+        model: 'synthetic',
+        answers: { tier: { type: 'choice', probabilities: { balanced: 0.2, best: 0.8 } } },
+      }),
+    });
+    expect(r).toMatchObject({ source: 'llm', tier: 'best', confidence: 0.8 });
+  });
+
+  it('falls back to the heuristic when Jev throws', async () => {
+    const r = await routeTierJev(input, { transport: async () => { throw new Error('offline'); } });
+    expect(r).toMatchObject({ source: 'fallback', tier: 'balanced' });
+  });
+
+  it('keeps the legacy runner contract for direct routeTier callers', async () => {
+    // 출처: #46602 review r1 must legacy-route-tier-caller — routeTier is exported and must not drop runLlm.
     const runner: LlmRunner = async () => '{"tier":"best","confidence":0.8,"reason":"hard"}';
     const r = await routeTier(input, runner);
-    expect(r.source).toBe('llm');
-    expect(r.tier).toBe('best');
+    expect(r).toMatchObject({ source: 'llm', tier: 'best' });
+    const broken: LlmRunner = async () => { throw new Error('boom'); };
+    expect(await routeTier(input, broken)).toMatchObject({ source: 'fallback', tier: 'balanced' });
   });
 
-  it('falls back to the heuristic when the LLM throws', async () => {
-    const runner: LlmRunner = async () => { throw new Error('boom'); };
-    const r = await routeTier(input, runner);
-    expect(r.source).toBe('fallback');
-    expect(r.tier).toBe('balanced');
-  });
-
-  it('falls back when the LLM returns garbage', async () => {
-    const runner: LlmRunner = async () => 'not json';
-    const r = await routeTier(input, runner);
-    expect(r.source).toBe('fallback');
+  it('falls back when Jev returns no tier answer', async () => {
+    const r = await routeTierJev(input, { transport: async () => ({ model: 'synthetic', answers: {} }) });
+    expect(r).toMatchObject({ source: 'fallback', tier: 'balanced' });
   });
 });

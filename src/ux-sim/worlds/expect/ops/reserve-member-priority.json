@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RESERVE-MEMBER-PRIORITY": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RESERVE-MEMBER-PRIORITY",
+      "reason": "Real policy ⊕ admitLaunch: at 10/11 the spot door yields to a supervisor; supervisor lag ≤ lag_min (old shape 30 min)."
+    }
+  }
+}

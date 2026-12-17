@@ -17,7 +17,7 @@ import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentPorts, type VoiceLlm } from '../../../loop-agent/runtime.js';
 import { phaseCard } from '../../../loop-agent/v3/supervisor.js';
-import { createRightsTurnBody, rightsTurnSpecOf, type RightsTurnDeps } from '../../../loop-agent/v3/rights-turn-kind.js';
+import { createRightsTurnBody, flowPolicyCard, rightsTurnSpecOf, type RightsTurnDeps } from '../../../loop-agent/v3/rights-turn-kind.js';
 import { loadRights } from '../../../kit/agent-rights/index.js';
 import { overlayPolicies } from '../../../kit/op-phase/index.js';
 import { liveAgentDefs, livePhasePolicy } from '../../../kit/op-phase/live.js';
@@ -35,7 +35,7 @@ const cell = (id: string, priority: string): ChecklistItem => ({ id, title: id, 
 
 async function run1(ctx: SimWorldScenarioContext, name: string, door: 'old' | 'new') {
   const root = join(ctx.universeRoot, name); mkdirSync(root, { recursive: true });
-  const base = loadCard('brd');
+  const base = flowPolicyCard(loadCard('brd'));
   // the shipped phase binding: ACCEL with the decider's land target 30 (대표 12-15 `eln phase set ACCEL --land 30`)
   const sub = liveAgentDefs(livePhasePolicy()).subs.find(s => s.actor === 'BRD')!;
   const policies = overlayPolicies(base.policies ?? {}, sub, { phase: 'ACCEL', knobs: {}, targets: { landsPerHour: 30, greensPerHour: 10 } });
@@ -81,7 +81,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
 
   const old = await run1(ctx, 'old-door', 'old');
   if (old.card.kpi.target !== 30) return fail('KPI target must follow the phase land target 30 (not the YAML 50)', old.card.kpi);
-  if (loadCard('brd').kpi.target !== 50) return fail('base card target should be the YAML 50 (the body is built with it)', loadCard('brd').kpi);
+  if (flowPolicyCard(loadCard('brd')).kpi.target !== 50) return fail('base card target should be the YAML 50 (the body is built with it)', flowPolicyCard(loadCard('brd')).kpi);
   if (!old.log[0]?.user.includes('= 3 칸/h · 목표 ≥ 30 칸/h · 위반')) return fail('the turn must read the tick target 30, not the base 50', old.log[0]?.user.slice(0, 600));
   if (!old.calls.includes('refused NEXT-P0-A')) return fail('OLD door: the first pull should be refused', old.calls);
   if (old.r.acted.length !== 1 || old.r.failed.length !== 0) return fail('OLD door: the turn must go on and act (was failed → parked)', { acted: old.r.acted, failed: old.r.failed });

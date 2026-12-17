@@ -390,8 +390,8 @@ export function mcpResultSheets(rawOutput: unknown): Array<{ name: string; sourc
 }
 
 /** Only the structured proposal from propose_schedule selects the card. */
-export function scheduleProposalFromOutput(raw: unknown): import('../../../../src/domains/chat-schedule').ScheduleProposal | null {
-  const visit = (value: unknown, depth: number): import('../../../../src/domains/chat-schedule').ScheduleProposal | null => {
+export function scheduleProposalFromOutput(raw: unknown): import('../../../../src/domains/chat-schedule-types').ScheduleProposal | null {
+  const visit = (value: unknown, depth: number): import('../../../../src/domains/chat-schedule-types').ScheduleProposal | null => {
     if (depth > 5) return null;
     if (typeof value === 'string') { try { return visit(JSON.parse(value), depth + 1); } catch { return null; } }
     if (!value || typeof value !== 'object') return null;
@@ -399,7 +399,7 @@ export function scheduleProposalFromOutput(raw: unknown): import('../../../../sr
     const rec = value as Record<string, unknown>;
     if (rec.proposal && typeof rec.proposal === 'object') {
       const p = rec.proposal as Record<string, unknown>;
-      if (typeof p.id === 'string' && typeof p.title === 'string' && typeof p.rule === 'string' && typeof p.timezone === 'string' && typeof p.humanRule === 'string' && Array.isArray(p.nextRuns) && p.nextRuns.every(s => typeof s === 'string') && p.action && typeof p.action === 'object') return p as unknown as import('../../../../src/domains/chat-schedule').ScheduleProposal;
+      if (typeof p.id === 'string' && typeof p.title === 'string' && typeof p.rule === 'string' && typeof p.timezone === 'string' && typeof p.humanRule === 'string' && Array.isArray(p.nextRuns) && p.nextRuns.every(s => typeof s === 'string') && p.action && typeof p.action === 'object') return p as unknown as import('../../../../src/domains/chat-schedule-types').ScheduleProposal;
     }
     for (const item of Object.values(rec)) { const found = visit(item, depth + 1); if (found) return found; }
     return null;
@@ -479,9 +479,9 @@ export function formatSum(n: number): string {
 
 /** CANVAS-CHAT-TO-CANVAS — only the structured `weave` card from the `author_weave` tool selects the Weave draft card
  *  (src/graph-v2/author/chat-weave.ts). A malformed payload is no card — the tool's text answer still shows. */
-export function weaveDraftFromOutput(raw: unknown): import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard | null {
+export function weaveDraftFromOutput(raw: unknown): import('../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard | null {
   const checkNames = ['schema', 'lint', 'cap', 'scope', 'dryRun'];
-  const visit = (value: unknown, depth: number): import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard | null => {
+  const visit = (value: unknown, depth: number): import('../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard | null => {
     if (depth > 5) return null;
     if (typeof value === 'string') { try { return visit(JSON.parse(value), depth + 1); } catch { return null; } }
     if (!value || typeof value !== 'object') return null;
@@ -492,7 +492,7 @@ export function weaveDraftFromOutput(raw: unknown): import('../../../../src/grap
       && typeof w.draftYaml === 'string' && typeof w.applicable === 'boolean' && typeof w.nodeCount === 'number'
       && Array.isArray(w.nodes) && Array.isArray(w.edges) && Array.isArray(w.reasons) && w.reasons.every(r => typeof r === 'string')
       && w.checks && typeof w.checks === 'object' && checkNames.every(n => typeof (w.checks as Record<string, { pass?: unknown }>)[n]?.pass === 'boolean'))
-      return w as unknown as import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard;
+      return w as unknown as import('../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard;
     for (const item of Object.values(rec)) { const found = visit(item, depth + 1); if (found) return found; }
     return null;
   };

@@ -17,6 +17,7 @@ import { resourceFacts } from '../../src/kit/resource-facts/facts.js';
 import { hostsByTag } from '../../src/kit/resource-facts/route.js';
 import type { ResourceFacts } from '../../src/kit/resource-facts/types.js';
 import { desktopDigest, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
+import { installerNameRefusal } from '../../src/kit/win-ps/installer-name.js';
 import { withMacNoticeLine } from './desktop-mac-sign.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, type CommandResult, type GraphContext, type NodeOutcome, type NodeVerdict } from './node-verdict.js';
 
@@ -708,6 +709,9 @@ export async function runDesktopWinSign(
   if (!exeAsset || !dmgAsset || !SAFE_ASSET_RE.test(exeAsset.name) || !SAFE_ASSET_RE.test(dmgAsset.name)) {
     throw new Error('Desktop build must provide safe .exe and .dmg artifacts');
   }
+  // WIN-INSTALLER-NAME-SELF-KILL: an installer named like the product exe kills itself (NSIS taskkill /IM) — refuse before signing.
+  const nameRefusal = installerNameRefusal(exeAsset.name);
+  if (nameRefusal) throw new Error(`Desktop build installer name: ${nameRefusal}`);
 
   const run = deps.run ?? runWinSignCommand;
   const elnBin = deps.elnBin ?? 'eln';

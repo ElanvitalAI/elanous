@@ -1,0 +1,102 @@
+// TC-RX-SUB-READER — the reader ⊕ the lever table ⊕ the hook (the whole loop on the TC tick = sim-world supervisors/TC-RX-SUB-LOOP).
+import { expect, test } from 'bun:test';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { appendRx, loadElanLedgerPolicy, readRx, rxRow } from '../elan-ledger/index.js';
+import { openMsgStore } from '../../msg/msg-store.js';
+import { prescriptionsPath } from './coordinator-observe.js';
+import { owedRx, readRxStrict } from './rx-actor.js';
+import { evidenceCells, liveLevers, liveSubRxTickFor, rxDoorLine, subRxAtDoor, supplyAddressOf } from './rx-levers-live.js';
+import { loadAuthority, loadRxLeverPolicy, parseRxLeverPolicy, rxCauseOf, subRxTick } from './rx-sub-hook.js';
+
+const NOW = new Date('2026-12-17T05:00:00.000Z');
+const withRoot = (f: (root: string) => void) => { const root = mkdtempSync(join(tmpdir(), 'rx-sub-hook-')); try { f(root); } finally { rmSync(root, { recursive: true, force: true }); } };
+const row = (id: string, actor: string) => rxRow({ id, elan: 'TC', kpi: 'judge_queue_median_wait', symptom: 's', actor, door: 'd', due: new Date(NOW.getTime() + 3_600_000).toISOString(),
+  verify: 'judge_queue_median_wait <= 240', succession: ['COS', 'OP'] }, NOW, loadElanLedgerPolicy());
+
+test('the shipped lever table parses · every lever names an authority the same sub owns', () => {
+  const p = loadRxLeverPolicy();
+  expect(p.families).toEqual(['stage-jam', 'subcoord']);
+  for (const [actor, causes] of Object.entries(p.levers)) for (const r of Object.values(causes)) if (r.none === undefined) expect(loadAuthority(p.organ, r.authority)?.owner).toBe(actor); else expect(r.none).toMatch(/ — /u);
+  expect(parseRxLeverPolicy({ schema: 'rx-levers@1', organ: 'tc', families: ['stage-jam'], levers: { 'GATE-DESK': { x: { none: 'why', lever: 'l' } } } }).errors.join(' | ')).toContain('none = a reason, alone');
+  expect(parseRxLeverPolicy({ schema: 'rx-levers@1', organ: 'tc', families: [], levers: { 'judge-butler': { x: {} } } }).errors.join(' | ')).toContain('families');
+});
+
+test('row cause: stage-jam → <cause> · subcoord → subcoord-<kind> · other rows are not the hook\'s', () => {
+  expect(rxCauseOf('tc:stage-jam:judge:judge-queue-jam@2026-12-17T05:00:00.000Z')).toEqual({ family: 'stage-jam', cause: 'judge-queue-jam' });
+  expect(rxCauseOf('tc:subcoord:off-phase:TRAIN-MANAGER@2026-12-17T05:00:00.000Z')).toEqual({ family: 'subcoord', cause: 'subcoord-off-phase' });
+  expect(rxCauseOf('tc:TC-OLD@0.4.18@2026-12-16T00:00:00.000Z')).toBeNull();
+});
+
+test('owedRx: only the actor\'s owed rows · a torn ledger is «unreadable», never an empty list', () => withRoot(root => {
+  const file = prescriptionsPath(root, 'tc');
+  appendRx(file, [row('tc:stage-jam:judge:judge-queue-jam@2026-12-17T05:00:00.000Z', 'JUDGE-BUTLER'), row('tc:stage-jam:land:land-queue-jam@2026-12-17T05:00:00.000Z', 'TRAIN-MANAGER')]);
+  expect(owedRx(root, 'judge-butler', ['tc']).rows.map(r => [r.organ, r.id.split('@')[0]])).toEqual([['tc', 'tc:stage-jam:judge:judge-queue-jam']]);
+  appendFileSync(file, '{"id":"torn\n');
+  const r = owedRx(root, 'JUDGE-BUTLER', ['tc']);
+  expect([r.rows.length, r.unreadable.map(u => u.organ)]).toEqual([0, ['tc']]);
+  expect(readRxStrict(file).why).toContain('line 3');
+}));
+
+test('the per-hour cap of the authority holds the row (owed · not handed up) · the live post lands in THIS root\'s mail store', () => withRoot(root => {
+  const home = join(root, 'loop-agents', 'judge-butler'); mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: NOW.toISOString(), queue: [{ cell: 'EV-1', lane: 'evidence', reason: 'missing', why: 'x', since: NOW.toISOString() }] }));
+  const cap = loadAuthority('tc', 'judge-rerequest')!.perHourMax!;
+  const ids = Array.from({ length: cap + 1 }, (_, i) => `tc:stage-jam:judge:judge-queue-jam@2026-12-17T04:${String(10 + i).padStart(2, '0')}:00.000Z`);
+  appendRx(prescriptionsPath(root, 'tc'), ids.map(id => row(id, 'JUDGE-BUTLER')));
+  const h = subRxTick({ stateRoot: root, actor: 'JUDGE-BUTLER', now: NOW, levers: liveLevers('JUDGE-BUTLER', root), organIds: ['tc'] });
+  expect([h.pulled.length, h.held.length, h.handedUp.length]).toEqual([cap, 1, 0]);
+  const store = openMsgStore(join(root, 'msg', 'messages.db'));
+  try { expect(store.listByRecipient('DSP', 0, 50).length).toBe(cap); } finally { store.close(); }
+  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.status === 'done').length).toBe(cap);
+  // each pull logs its intent first, then its result (r1 should: no double pull after a crash) · the held row logs once
+  expect(readFileSync(join(root, 'elan', 'rx-levers', 'JUDGE-BUTLER.jsonl'), 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { result: string }).result).filter(x => x !== 'intent').length).toBe(cap + 1);
+  expect(dirname(prescriptionsPath(root, 'tc')).startsWith(root)).toBe(true);
+}));
+
+test('r1 should: a crash after the lever (pulled logged · row still owed) closes the row without a second pull · a pull that died mid-lever (intent only) is handed up, never re-pulled', () => withRoot(root => {
+  const done = 'tc:stage-jam:judge:judge-queue-jam@2026-12-17T04:10:00.000Z';
+  const dead = 'tc:stage-jam:judge:judge-queue-jam@2026-12-17T04:20:00.000Z';
+  appendRx(prescriptionsPath(root, 'tc'), [row(done, 'JUDGE-BUTLER'), row(dead, 'JUDGE-BUTLER')]);
+  const log = join(root, 'elan', 'rx-levers', 'JUDGE-BUTLER.jsonl'); mkdirSync(dirname(log), { recursive: true });
+  writeFileSync(log, [{ rx: done, lever: 'judge-evidence-rerequest', result: 'intent' }, { rx: done, lever: 'judge-evidence-rerequest', result: 'pulled', why: 'w' }, { rx: dead, lever: 'judge-evidence-rerequest', result: 'intent' }]
+    .map(l => JSON.stringify({ at: NOW.toISOString(), ...l })).join('\n') + '\n');
+  const calls: string[] = [];
+  const h = subRxTick({ stateRoot: root, actor: 'JUDGE-BUTLER', now: NOW, levers: { 'judge-evidence-rerequest': (r) => { calls.push(r.id); return { ok: true, why: 'x' }; } }, organIds: ['tc'] });
+  expect(calls).toEqual([]);
+  expect(h.pulled.map(p => [p.rx, p.why])).toEqual([[done, 'pulled on an earlier tick']]);
+  expect(h.handedUp.map(x => [x.rx, x.to, x.why.includes('died mid-pull')])).toEqual([[dead, 'COS', true]]);
+  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.id === done).at(-1)?.status).toBe('done');
+}));
+
+test('evidence cells: evidence lane only, oldest first', () => {
+  expect(evidenceCells([{ cell: 'B', lane: 'evidence', since: '2026-12-17T02:00:00Z' }, { cell: 'S', lane: 'butler', since: '2026-12-16T00:00:00Z' }, { cell: 'A', lane: 'evidence', since: '2026-12-17T01:00:00Z' }]).map(c => c.cell)).toEqual(['A', 'B']);
+});
+
+// ── review r1 should-2 · should-3 (#47330) — address from the organ spec · the door step on every door (fail-open) ──────────────
+
+test('should-2: the receipt supplier is the organ\'s supply member (liaison address), never a literal', () => {
+  expect(supplyAddressOf('tc')).toBe('DSP');
+  expect(supplyAddressOf('no-such-organ')).toBeNull();
+});
+
+test('should-3: the door step — a throwing hook never reaches the tick (error summary ⊕ file) · an unwired lever is handed up and written · an ungoverned agent writes nothing', () => withRoot(root => {
+  const home = (id: string) => join(root, 'loop-agents', id);
+  const last = (id: string) => JSON.parse(readFileSync(join(home(id), 'rx-levers-last.json'), 'utf8')) as Record<string, unknown>;
+  // (a) the hook throws → the door returns an error summary and the tick goes on
+  const thrown = subRxAtDoor(root, 'judge-butler', home('judge-butler'), NOW, () => { throw new Error('ledger lock'); });
+  expect(thrown).toEqual({ rxLevers: { error: 'rx hook failed: ledger lock' } });
+  expect(last('judge-butler').rxLevers).toEqual({ error: 'rx hook failed: ledger lock' });
+  expect(rxDoorLine(thrown)).toBe('  TC 처방 훅 오류: rx hook failed: ledger lock');
+  // (b) a governed sub whose lever fails on its own facts (live levers · TRAIN-MANAGER · no land ledger here) → handed up to COS with the reason
+  appendRx(prescriptionsPath(root, 'tc'), [row('tc:stage-jam:land:land-queue-jam@2026-12-17T05:00:00.000Z', 'TRAIN-MANAGER')]);
+  const unwired = subRxAtDoor(root, 'train-manager', home('train-manager'), NOW, (s, id, now) => liveSubRxTickFor(s, id, now));
+  const r = unwired.rxLevers && 'handedUp' in unwired.rxLevers ? unwired.rxLevers : { handedUp: [] };
+  expect(r.handedUp.map(h => [h.to, h.why.includes('lever land-repair-lane failed: nothing for the repair lane')])).toEqual([['COS', true]]);
+  expect((last('train-manager').rxLevers as { handedUp: unknown[] }).handedUp.length).toBe(1);
+  expect(readRx(prescriptionsPath(root, 'tc'))[0]?.actor).toBe('COS');
+  // (c) an agent the table does not govern: nothing to say · no file
+  expect(subRxAtDoor(root, 'dsp', home('dsp'), NOW)).toEqual({});
+  expect(() => readFileSync(join(home('dsp'), 'rx-levers-last.json'))).toThrow();
+}));

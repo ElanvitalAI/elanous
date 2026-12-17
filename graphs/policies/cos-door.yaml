@@ -26,10 +26,16 @@ stale_open_after_min: 120
 #           mail stays at OP = the Director's box (Claude OP reads `eln msg list --to OP`) ⊕ the pass senders' cards ⊕ the stale-steward
 #           first-class lane (lost 0 while COS is down). T4 flips this line in the same tick the tab closes (els pane close).
 seat_reader: organ
+# FED-HEALTH-JOINT-LEDGER (대표 12-13 08:2x «OP 와 수호자가 연방 전체 헬스를 책임져야»): fold 제외 — 우편 refs 가 연방 건강 꼴
+# (graphs/policies/fed-health-ledger.yaml classes · incident:<키> 또는 fed-health:<꼴>)을 가리키면 COS 함으로 접지 않고 OP(Director 함)에
+# 남긴다. 12-12 24h: outcome-kpi-breach-unacted 22 · 조율자 계약 위반 34 가 COS 요약 한 줄(«답 0 · 닫음 6»)로 접혀 OP·Claude OP 가 몰랐다.
+health_exempt: fed-health-ledger
 urgent_reasons: [crown, p0]
 important_reasons: [hand, decision, hq-reason]
-# senders whose mail to OP always passes (OP itself · the steward and its old address · CLAUDE-OP = the CEO's proxy seat)
-pass_senders: [OP, COS, STEWARD-MAIL, CLAUDE-OP]
+# senders whose mail to OP always passes (OP itself · the steward and its old address · CLAUDE-OP = the CEO's proxy seat ·
+# HUMAN-CEO = 대표 원문 — 12-13 14:24 KST OP DM 봇(tg-op-bot → `eln msg post --from HUMAN-CEO --to OP`) 글이 organ 모드 재지정으로
+# «HUMAN-CEO → COS»(#380229 · door-tier:urgent)에 떨어졌다 · 대표 원문은 COS 문 예외로 OP(Director 함) 직행)
+pass_senders: [OP, COS, STEWARD-MAIL, CLAUDE-OP, HUMAN-CEO]
 # AUD-SUP-REPRESENTATIVE (대표 11-30 10:3x «AUD 좋습니다» · 질문 회고 20261130-09: SUPERVISOR-AUDITOR → COS 결정 요청 11 건 전부 미답):
 # a space representative's mail to OP is the HQ's 체계 회의 agenda, not a person's question in COS's box. Not urgent (① still passes
 # to OP at once) → stays addressed to OP, folded into OP's 30-min card (`upward:fold` · the «서브 조율자 묶음» section ⊕

@@ -1,4 +1,5 @@
 import { resolveWriterSeat } from '../kit/writer-seat/index.js';
+import { fullRequestOf } from '../kit/review-loop/full-request.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
 import { addsRecipeScene, coreProofSettled, edgeRecipes, legacyReviewSecurity, openCore, readReviewProof, reviewScenePass } from '../kit/review-loop/proof.js';
 // ── `elanous self review` 액션 seam (2026-07-27) ────────────────────────────────
@@ -20,7 +21,7 @@ import { addsRecipeScene, coreProofSettled, edgeRecipes, legacyReviewSecurity, o
 import { RELAY_REVIEW_REFUSAL, relayFailureCode, relayReviewModel, type PlacedReviewBrain } from './review-brain-placement.js';
 import { HQ_RELAY_PROVIDER_NAME } from '../llm/brain-relay/client.js';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { classificationAudit, isUncategorizedSecurityHold } from './security-hold-policy.js';
@@ -51,7 +52,7 @@ import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js
 import { getUserConfig } from '../user-config/reader.js';
 import type { LLMProviderName, ReviewerMixSpec, RoleLlmSpec, SubscriptionReviewerSpec } from '../user-config/types.js';
 import type { ReviewChannel, ReviewDecision, Reviewer as MixPolicyReviewer } from '../kit/review-mix/index.js';
-import { NATIVE_REVIEW_PROVIDER, type NativeReviewProvider } from './review-channel.js';
+import type { NativeReviewProvider } from './review-channel.js';
 import { listRunLedgers, lookupPrGoalAcceptance, lookupRunLedger, type PrGoalAcceptanceLookup, type RunLedgerEntry, type RunLedgerLookup } from '../self-implement/run-ledger.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT, REVIEW_CAP_RELEASE_PATHS, reviewCapIncidentId } from './review-cap-policy.js';
 import { NEEDS_CLEAN_BRANCH_DELTA_REFUSALS } from './review-runner-guard.js';
@@ -59,6 +60,7 @@ import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js
 import { deltaBetween, deltaSince, diffBody, ownChangeLines, prDelta, SHA40 } from '../kit/smart-merge/delta.js';
 import { createReceiptIdentity, identityGroups, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptIdentity } from '../kit/receipt-identity/index.js';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
+import { reviewSplitRules } from '../kit/fleet-conductor/core-edge-split.js';
 import { classifyFinding, findingClaim, loadInterRoundPolicy, type InterRoundPolicy } from '../kit/review-loop/inter-round.js';
 import { assessDeltaEdges, consolidateDeltaPrior, deltaPriorEdges, sameDeltaClaim, sameDeltaWording, type DeltaEdgeAssessment, type DeltaPriorConsolidation } from '../kit/review-loop/delta-prior.js';
 import { isLandGateWaiver } from '../kit/review-loop/land-gate-waiver.js';
@@ -77,17 +79,13 @@ export const DEFAULT_REVIEWER_MIX: ReviewerMixSpec = { sol: 1, claude: 1, glm: 0
 type ReviewLane = keyof ReviewerMixSpec | MixPolicyReviewer;
 // REVIEW-INPUT-NO-SILENT-TRUNCATION (PR46558): decimal UTF-8 byte budgets per
 // rendered turn. Reserve the larger budget for Terra, including its ACP channel.
-function reviewInputCap(lane: ReviewLane | undefined, model = ''): number {
-  return lane === 'terra' || (!lane && /\bterra\b/i.test(model)) ? 1_000_000 : 200_000;
+export function reviewInputCap(lane: ReviewLane | undefined, model = ''): number {
+  // REVIEW-NO-HARDCODED-REVIEWERS B4: the budget is the reviewer row's (review.yaml input_cap_bytes) — no reviewer named here.
+  const { loadReviewMixPolicy, reviewInputCapBytes } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return reviewInputCapBytes(loadReviewMixPolicy(), lane, model);
 }
 
 const REVIEW_LANES: readonly (keyof ReviewerMixSpec)[] = ['sol', 'claude', 'glm'];
-
-/** The API model of a review-mix reviewer (graphs/policies/review-mix.yaml `reviewers.<r>.args` · never spelled here). */
-function mixModelOf(reviewer: 'terra' | 'grok'): string {
-  const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
-  return reviewerModel(reviewer, loadReviewMixPolicy());
-}
 
 /** REVIEW-NATIVE-ACP-CHANNELS — a review-mix reviewer's channels for this PR, in try order (the policy's `channel` rule). */
 function mixChannelsOf(reviewer: MixPolicyReviewer, pr: number): ReviewChannel[] {
@@ -95,20 +93,31 @@ function mixChannelsOf(reviewer: MixPolicyReviewer, pr: number): ReviewChannel[]
   return reviewChannels(reviewer, pr, loadReviewMixPolicy());
 }
 
-/** The ACP channel of a two-channel reviewer (`terra` → codex app-server · `grok` → `grok agent stdio`) with its explicit model. */
-function mixAcpChannelOf(reviewer: 'terra' | 'grok'): { acpBackend: string; acpModel: string } {
-  const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
-  const policy = loadReviewMixPolicy();
-  const acpBackend = policy.reviewers[reviewer].acpBackend;
-  if (!acpBackend) throw new Error(`review-mix: ${reviewer} has no acp_backend for its ACP channel`);
-  return { acpBackend, acpModel: reviewerModel(reviewer, policy) };
+/** REVIEW-NO-HARDCODED-REVIEWERS — a review-mix reviewer's lane on `channel` from its review.yaml row (kit/review-mix reviewerLane). */
+function mixLaneOf(reviewer: MixPolicyReviewer, channel?: ReviewChannel) {
+  const { loadReviewMixPolicy, reviewerLane } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return reviewerLane(reviewer, loadReviewMixPolicy(), channel);
 }
 
-/** The ACP backend and its explicit model tier of a review-mix ACP reviewer (`claude-acp` · `gemini-acp`). */
-function mixAcpOf(reviewer: 'claude-acp' | 'gemini-acp'): { acpBackend: string; acpModel: string } {
-  const { loadReviewMixPolicy, reviewerModel } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
-  const policy = loadReviewMixPolicy();
-  return { acpBackend: policy.reviewers[reviewer].acpBackend ?? 'claude', acpModel: reviewerModel(reviewer, policy) };
+/** REVIEW-NO-HARDCODED-REVIEWERS B2 — the env var a reviewer's account rides on (review.yaml reviewers.<r>.account_env) · none = undefined. */
+function mixAccountEnvOf(reviewer: MixPolicyReviewer): string | undefined {
+  const { loadReviewMixPolicy } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return loadReviewMixPolicy().reviewers[reviewer].accountEnv;
+}
+
+/** True when `lane` is a reviewer of the review-mix policy (not a legacy sol/claude/glm lane) — read from the policy, no name list.
+ *  #47141 r1 should ③: an unreadable policy never drops a mix lane to the legacy fallback silently — only a legacy lane reads false. */
+function isMixPolicyLane(lane: ReviewLane): lane is MixPolicyReviewer {
+  if ((REVIEW_LANES as readonly string[]).includes(lane)) return false;
+  const { loadReviewMixPolicy } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return Object.hasOwn(loadReviewMixPolicy().reviewers, lane);
+}
+
+/** #47141 r1 m1: a mix lane with no channel named keeps the old meaning — its first channel's lane, but a native lane gets no subscription
+ *  pin (before: the native pin rode only `channel === 'native'`). */
+function mixAttemptLaneOf(lane: MixPolicyReviewer, channel: ReviewChannel | undefined) {
+  const { loadReviewMixPolicy, reviewerAttemptLane } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+  return reviewerAttemptLane(lane, loadReviewMixPolicy(), channel);
 }
 
 /** A PR keeps the same primary lane through every review round, regardless of head SHA. */
@@ -430,6 +439,46 @@ export function consolidateDeltaBase<T extends SavedReviewForDelta>(base: T, fix
     carried: c.carried.map((r) => r.text), partialAssessment: policy.deltaPrior.partialAssessment, consolidation: c.receipt };
 }
 
+/** Resolve one attempted route before checking eligibility. Never infer a lane from the responder. */
+function reviewFallbackRoute(route: {
+  reviewerMixSelectedLane?: unknown; fallbackBackend?: unknown; model?: unknown; reviewerSource?: unknown;
+}): { lane: MixPolicyReviewer; models: string[] } | undefined {
+  try {
+    const { loadReviewMixPolicy, reviewerModel, REVIEWERS, weightOf } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+    const policy = loadReviewMixPolicy();
+    const backend = typeof route.fallbackBackend === 'string' ? normalizedReviewBackend(route.fallbackBackend) : '';
+    const candidates = REVIEWERS.filter(lane => {
+      if (backend && normalizedReviewBackend(policy.reviewers[lane].acpBackend) !== backend) return false;
+      if (route.reviewerMixSelectedLane !== undefined) return route.reviewerMixSelectedLane === lane;
+      if (route.reviewerSource === 'cli') return false;
+      return backend ? true : route.reviewerSource === 'role-config' && route.model === reviewerModel(lane, policy);
+    });
+    // A backend shared by multiple tiers (agy) cannot identify the requested model.
+    // Check ambiguity even across inactive lanes, before consulting the current weights.
+    const lane = candidates.length === 1 ? candidates[0] : undefined;
+    if (!lane || (weightOf(policy.mix, lane) <= 0 && !policy.whenBlocked.includes(lane))) return undefined;
+    const model = reviewerModel(lane, policy);
+    const { resolveCatalog } = require('../kit/resource-facts/llm-catalog.js') as typeof import('../kit/resource-facts/llm-catalog.js');
+    const resolved = resolveCatalog(model);
+    return { lane, models: resolved?.kind === 'alias' ? [model, resolved.model.id] : [model] };
+  } catch { return undefined; }
+}
+
+function allowedReviewFallbackModels(route: Parameters<typeof reviewFallbackRoute>[0]): string[] {
+  const match = reviewFallbackRoute(route);
+  return match?.models ?? [];
+}
+
+function savedFallbackLane(pr: string, selector: string): MixPolicyReviewer | undefined {
+  const saved = selectSavedReviewForDelta(pr, selector);
+  if ('error' in saved) return undefined;
+  const row = saved.review.result;
+  if (row.requestSource !== 'fallback' || typeof row.respondedModel !== 'string') return undefined;
+  const match = reviewFallbackRoute(row);
+  const measured = row.respondedModel.toLowerCase();
+  return match?.models.some(model => model.toLowerCase() === measured) ? match.lane : undefined;
+}
+
 /**
  * REVIEW-DELTA-OWN-DIFF: verify whether a saved review record is reusable under current policy
  * (must be reviewed, valid verdict, valid mustFix array, valid efficiency receipt, not marked invalid,
@@ -456,12 +505,16 @@ export function isSavedReviewReusable(
   const requested = typeof row.requestedEngine === 'string' ? row.requestedEngine : undefined;
   const respondedModel = typeof row.respondedModel === 'string'
     ? row.respondedModel
+    : row.requestSource === 'fallback' ? undefined
     : typeof row.respondedEngine === 'string' && row.respondedEngine !== 'unmeasured'
       ? row.respondedEngine
       : typeof row.model === 'string' ? row.model : undefined;
-  const landingGateState = row.landingGateState === 'consistent' || row.landingGateState === 'mismatch' || row.landingGateState === 'denied'
-    ? row.landingGateState : undefined;
-  const validity = assessReviewEngineValidity({ requested, respondedModel, landingGateState });
+  const gate = row.landingGateDecision ?? row.landingGateState;
+  if (gate === 'denied' || row.landingGateState === 'denied') return { reusable: false, reason: 'landing-gate-denied' };
+  const landingGateState = gate === 'consistent' || gate === 'mismatch' ? gate : undefined;
+  if (row.requestSource === 'fallback' && !respondedModel) return { reusable: false, reason: 'responded-model-unknown' };
+  const validity = assessReviewEngineValidity({ requested, respondedModel, landingGateState,
+    ...(row.requestSource === 'fallback' ? { requestSource: 'fallback' as const, allowedFallbackModels: allowedReviewFallbackModels(row) } : {}) });
   if (validity.invalid) {
     return { reusable: false, reason: validity.invalidReason ?? 'prior-review-engine-invalid' };
   }
@@ -544,7 +597,11 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
   // a compare that did not answer (network · auth · rate) is not «not an ancestor» — ask once more, then say so as its own reason
   let comparison = deps.gh(['api', comparePath], 25_000);
   if (comparison.status !== 0) comparison = deps.gh(['api', comparePath], 25_000);
-  if (comparison.status !== 0) return { error: 'compare-unavailable', headCommit: before.value };
+  if (comparison.status !== 0) {
+    // A rewritten branch can leave no compare object. Transport failures remain retryable.
+    const missing = /HTTP 404\b|no commit found for sha/i.test(comparison.stderr);
+    return { error: missing ? 'saved-review-head-missing' : 'compare-unavailable', headCommit: before.value };
+  }
   let comparisonMeta: { status?: unknown; merge_base_commit?: { sha?: unknown }; ahead_by?: unknown; commits?: unknown };
   try {
     comparisonMeta = JSON.parse(comparison.stdout) as typeof comparisonMeta;
@@ -558,7 +615,6 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
   // (fetch once when absent, like the delta-merge path below). GitHub compare stays the fallback.
   const local = localDeltaDiff(base, before.value, deps);
   const diff = local ?? deps.gh(['api', comparePath, '-H', 'Accept: application/vnd.github.diff'], 25_000);
-  if (diff.status !== 0 || !diff.stdout.trim()) return { error: 'delta-diff-unavailable', headCommit: before.value };
   const after = prHeadCommit(pr, deps);
   if (after.state !== 'known' || after.value !== before.value) return { error: 'current-pr-head-moved', headCommit: before.value };
   // A complete linear compare graph proves there is no merge to exclude, even when these SHAs are absent locally.
@@ -566,9 +622,14 @@ function readDeltaDiffAtHead(pr: string, base: string, deps: SelfReviewCliDeps):
     ? { excludedFiles: 0 }
     : deltaDiffWithoutMainMerges(pr, base, before.value, deps);
   if ('error' in authoredDelta) return { error: authoredDelta.error, headCommit: before.value };
+  // A squash landing can leave identical trees. Only verified merge segments
+  // can certify an empty delta when the raw compare has no usable body.
+  if (authoredDelta.diff === undefined && (diff.status !== 0 || !diff.stdout.trim())) {
+    return { error: 'delta-diff-unavailable', headCommit: before.value };
+  }
   return { read: { diff, headCommit: before.value, headCommitState: 'known', currentHeadCommit: after.value,
     currentHeadCommitState: 'known', stale: false, refetched: false, source: 'sha-pinned', baseCommit: base.toLowerCase(),
-    ...(authoredDelta.diff === undefined ? {} : { diff: { ...diff, stdout: authoredDelta.diff } }),
+    ...(authoredDelta.diff === undefined ? {} : { diff: { status: 0, stdout: authoredDelta.diff, stderr: '' } }),
     excludedMainMergeFiles: authoredDelta.excludedFiles, mainMergeObserved: authoredDelta.diff !== undefined } };
 }
 
@@ -900,6 +961,27 @@ export function reviewRangeDelta(reviewedHead: string, currentHead: string, deps
   for (const h of [reviewedHead, currentHead]) {
     if (git(['cat-file', '-e', `${h}^{commit}`]).status !== 0 && git(['fetch', '-q', 'origin', h]).status !== 0) return null;
   }
+  // Pin both merge bases to one main snapshot. A squash landing has a different SHA:
+  // subtracting the two patches would show the landed lower PR as a deletion.
+  const main = git(['rev-parse', '--verify', `${mainRef}^{commit}`]).stdout.trim();
+  if (!SHA40.test(main)) return null;
+  const priorBase = git(['merge-base', reviewedHead, main]).stdout.trim();
+  const currentBase = git(['merge-base', currentHead, main]).stdout.trim();
+  if (SHA40.test(priorBase) && SHA40.test(currentBase) && priorBase !== currentBase
+    && git(['merge-base', '--is-ancestor', reviewedHead, currentHead]).status === 0) {
+    // Project only main already merged by the PR. Conflicts cannot prove reuse.
+    const projected = mergeTree(git, reviewedHead, currentBase, [], []);
+    const tree = projected.stdout.trim();
+    if (projected.status === 0 && SHA40.test(tree)) {
+      const change = git(['diff', '--no-ext-diff', '--no-color', '--binary', tree, currentHead]);
+      const names = git(['diff', '--name-only', '-z', tree, currentHead]);
+      if (change.status === 0 && names.status === 0) return {
+        same: !change.stdout, rangeDiff: change.stdout, chars: change.stdout.length,
+        ownChangedFiles: names.stdout.split('\0').filter(Boolean),
+      };
+    }
+  }
+  mainRef = main;
   const d = deltaSince(git, reviewedHead, currentHead, mainRef);
   if ('error' in d) return null;
   if (d.same) return { same: true, rangeDiff: '', chars: 0, oldPatchId: d.oldPatchId, newPatchId: d.newPatchId, ownChangedFiles: [] };
@@ -972,6 +1054,10 @@ export function identityCarriedReview(pr: string, currentHead: string, deps: Pic
     if (recordPr !== pr || typeof row.headCommit !== 'string' || !SHA40.test(row.headCommit.toLowerCase())) continue;
     // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: a FAIL whose finding count is unknown is read again, never carried to another head.
     if (!isSavedReviewReusable(row).reusable || savedReviewCountUnknown(row)) continue;
+    // REVIEW-LEDGER-WRITE-GAP-FU ①: a clear whose review row never reached the ledger (stageLedgerGap) is never carried to another
+    // head — fail closed: the new head is reviewed (and its row written) instead of inheriting an unledgered clear. Its FAIL still
+    // counts (#47530 r1 must 1): it is carried as a FAIL and it holds its head in failHeads (no clear of that head carries past it).
+    if (typeof row.stageLedgerGap === 'string' && row.stageLedgerGap.trim() && String(row.verdict).toLowerCase() !== 'fail') continue;
     let at = typeof row.reviewedAt === 'number' && Number.isFinite(row.reviewedAt) ? row.reviewedAt : 0;
     if (!at) try { at = statSync(join(dir, name)).mtimeMs; } catch { continue; }
     saved.push({ file: name, head: row.headCommit.toLowerCase(), row, at });
@@ -1080,6 +1166,20 @@ export function newerFailOfIdentity(pr: string, currentHead: string, base: { hea
     if (m.unmeasured) unmeasured = true;
   }
   return unmeasured ? { status: 'unmeasured' } : { status: 'clear' };
+}
+
+/** Combined diffs show merge hunks differing from all parents, including resolutions
+ * invisible in a base-to-head diff. Failure is not evidence of an empty resolution. */
+export function mergeResolutionEvidence(base: string, head: string, git: NonNullable<SelfReviewCliDeps['git']>): string {
+  const merges = git(['rev-list', '--first-parent', '--reverse', '--merges', `${base}..${head}`], 30_000);
+  if (merges.status !== 0) throw new Error('merge-resolution-history-unavailable');
+  const patches: string[] = [];
+  for (const merge of merges.stdout.trim().split(/\s+/).filter(Boolean)) {
+    const patch = git(['show', '--cc', '--format=', '--no-ext-diff', '--no-color', '--no-renames', merge], 30_000);
+    if (patch.status !== 0) throw new Error('merge-resolution-diff-unavailable');
+    if (patch.stdout.trim()) patches.push(patch.stdout);
+  }
+  return patches.length ? `\n해소 변경 (양쪽 부모와 다른 병합 hunk):\n${patches.join('\n')}` : '';
 }
 
 /** Keep PR first-parent segments while excluding only merges whose second parent is on the PR base branch. */
@@ -1318,7 +1418,8 @@ export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNew
   ].join('\n\n');
 }
 
-export function assessDeltaReview(review: ReviewResult, previous: SavedReviewForDelta, preserveUnmarkedNewFindings = false, securityPostLand = false):
+export function assessDeltaReview(review: ReviewResult, previous: SavedReviewForDelta, preserveUnmarkedNewFindings = false, securityPostLand = false,
+  inScope?: (text: string) => boolean):
   | { valid: true; mustFix: string[]; deltaFindings: Array<{ finding: string; status: 'fixed' | 'open'; evidence?: string }>; excludedNewFindings: number; deltaAssessmentInvalid: Array<{ n: number; raw: string }>; unassessed: string[]; unparsedCurrent: number;
       /** REVIEW-DELTA-RESOLVE-PRIOR: the prior edge rows (E1…) and the reviewer's row-by-row judgment of them. */
       priorEdges: string[]; edgeAssessment: DeltaEdgeAssessment; foldedResolved: number }
@@ -1389,7 +1490,7 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
   const newFindings = review.mustFix.filter((finding) => !isUnparsedFailPlaceholder(finding)).flatMap((finding) => {
     if (allowedPrefix.test(finding)) return [finding.replace(allowedPrefix, '')];
     const duplicatesPrior = priorFindings.some((prior) => reviewFindingKey(prior).key === reviewFindingKey(finding).key);
-    return preserveUnmarkedNewFindings && !duplicatesPrior ? [finding] : [];
+    return (preserveUnmarkedNewFindings || inScope?.(finding)) && !duplicatesPrior ? [finding] : [];
   });
   // REVIEW-MUSTFIX-INFLATION: a [NEW-…] must equal to a prior (or to another new one) is that row, not a new row.
   let mustNew = newFindings;
@@ -3324,7 +3425,15 @@ export async function persistReviewedResult(input: {
       stageReview.resultsDir ?? dirname(canonicalResultPath),
     )
     : undefined;
-  const resolvedLedgerId = stageMeta?.ledgerId ?? input.ledgerId;
+  // REVIEW-RESULT-LEDGER-WRITE-GAP: a row that could not be written is named on the saved verdict and on stderr — never silent.
+  const stageGap = stageMeta && 'gap' in stageMeta ? stageMeta.gap : undefined;
+  if (stageGap) {
+    try { process.stderr.write(`[self-review] PR ${pr}@${pinnedHead.slice(0, 12)}: stage-ledger review row not written — ${stageGap}\n`); } catch { /* stderr closed */ }
+  }
+  // REVIEW-LEDGER-WRITE-GAP-FU ②: a gap never borrows the caller's (older) ledgerId — the verdict is never attached to another
+  // review's row. The gap row's own id (when it was written) is named apart as stageLedgerGapRow.
+  const gapRowId = stageMeta && 'gap' in stageMeta ? stageMeta.gapRowId : undefined;
+  const resolvedLedgerId = stageMeta && 'ledgerId' in stageMeta ? stageMeta.ledgerId : stageGap ? undefined : input.ledgerId;
   const securityFindings = normalized.result.reviewed === true
     ? (Array.isArray(normalized.result.securityFindings) ? normalized.result.securityFindings : [])
     : normalized.result.securityFindings;
@@ -3332,6 +3441,7 @@ export async function persistReviewedResult(input: {
     ...normalized.result,
     ...(securityFindings !== undefined ? { securityFindings } : {}),
     ...(resolvedLedgerId ? { ledgerId: resolvedLedgerId, reviewId: resolvedLedgerId } : {}),
+    ...(stageGap ? { stageLedgerGap: stageGap, ...(gapRowId ? { stageLedgerGapRow: gapRowId } : {}) } : {}),
     ...(scope ? { reviewScope: scope, ...(declared ? {} : { sameHeadKept: basename(input.canonicalResultPath),
       sameHeadUnclosed: (lowered?.unclosed ?? []).map(u => ({ file: u.file, open: u.open.map(m => m.slice(0, 400)) })) }) } : {}),
   };
@@ -3348,7 +3458,7 @@ export async function persistReviewedResult(input: {
   } catch { /* the forecast never changes the saved verdict */ }
   // Preserve the completion time shared with stdout and included in signed verdicts.
   output.at ??= new Date().toISOString();
-  writeReviewArtifact(canonicalResultPath, selfReviewJsonLine([output]));
+  const savedPath = writeReviewArtifact(canonicalResultPath, selfReviewJsonLine([output]), !!scope);
   try {
     // r17 — JUD-C #128647: must-fix 개수만 세지 않고 실제 항목(문자열만)을 요약자 입력에 전달한다.
     if (lessonSignal && Array.isArray(output.mustFix) && output.mustFix.length > 0) {
@@ -3356,14 +3466,27 @@ export async function persistReviewedResult(input: {
       await emitReviewMustFixSignal(lessonOptions ?? {}, pr, pinnedHead, mustFix);
     }
   } catch { /* lesson emission cannot break review persistence */ }
-  return { path: canonicalResultPath, ...(scope ? { scope } : {}) };
+  return { path: savedPath, ...(scope ? { scope } : {}) };
 }
 
-function writeReviewArtifact(path: string, contents: string): void {
+function writeReviewArtifact(path: string, contents: string, preserveExisting = false): string {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, contents, { flag: 'wx' });
-    renameSync(temporary, path);
+    if (preserveExisting) {
+      // Publish complete scoped rows without replacing even a concurrent review of the same scope.
+      try {
+        linkSync(temporary, path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const sibling = path.replace(/\.json$/, `.${randomUUID()}.json`);
+        linkSync(temporary, sibling);
+        return sibling;
+      }
+    } else {
+      renameSync(temporary, path);
+    }
+    return path;
   } finally {
     try { unlinkSync(temporary); } catch { /* already renamed or never created */ }
   }
@@ -3383,6 +3506,15 @@ function normalizeSavedReviewMustFix(result: Record<string, unknown>): { result:
   };
 }
 
+// REVIEW-RESULT-LEDGER-WRITE-GAP: a busy review lock (another writer's batch holds it past the 1.5 s wait) is retried
+// policy.slot.busy_retries times (graphs/policies/stage-ledger/review.yaml) before the save names the gap. 12-14~12-17: 110 saved
+// verdicts had no review row at all — every transition of the call returned «review ledger busy» and the failure was swallowed.
+const STAGE_LEDGER_BUSY = 'review ledger busy';
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function recordSavedReviewStage(
   pr: string,
   head: string,
@@ -3391,57 +3523,125 @@ function recordSavedReviewStage(
   fallback?: string,
   resultsDir?: string,
   runId?: string,
-): { ledgerId: string; reviewId: string } | undefined {
+): { ledgerId: string; reviewId: string } | { gap: string; gapRowId?: string } {
   // REVIEW-STAGE-ONE-LEDGER: direct `eln self review` also writes its completed result into the ONE review stage ledger
   // (and acquires/releases a ReviewSlotLedger slot when ELANOUS_REVIEW_SLOT_ROOT is set without a parent slot token).
+  // REVIEW-RESULT-LEDGER-WRITE-GAP: every way this can fail returns { gap } (the caller names it) — busy is retried first.
+  const misses: string[] = [];
   try {
-    const { liveReviewIo, liveReviewSlotPort } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
-    const { recordReviewResult, requestReview, assignReview, startReviewRun } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+    const { liveReviewIo, liveReviewSlotPort, liveReviewStagePolicy } = require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js');
+    const { recordReviewResult, requestReview, assignReview, startReviewRun, appendReviewGapRow } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+    type Step = ReturnType<typeof requestReview>;
     const rio = liveReviewIo(reviewLedgerRoot(), resultsDir ? { resultsDir } : {}); // REVIEW-REMOTE-OUTBOX: a placed body writes its rows to the call outbox
-    const prNum = Number(pr);
-    if (rio && Number.isInteger(prNum) && prNum > 0) {
-      const actor = (process.env.ELANOUS_TRACK ?? process.env.ELANOUS_ACTOR ?? 'SELF-REVIEW').trim().toUpperCase();
-      const existingToken = process.env.ELANOUS_REVIEW_SLOT_TOKEN?.trim() || null;
-      let directToken: string | null = null;
-      if (!existingToken && process.env.ELANOUS_REVIEW_SLOT_ROOT) {
-        const acq = liveReviewSlotPort().acquire({ pr: String(prNum), head, seat: actor, engine: reviewer });
-        if (acq.status === 'acquired' && acq.token) directToken = acq.token;
-      }
-      try {
-        const now = new Date();
-        const slotToken = existingToken ?? directToken;
-        if (!existingToken) {
-          requestReview(rio, { pr: prNum, head, actor, via: 'self-review', reason: 'direct self review' }, now);
-          assignReview(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, ...(fallback ? { reason: `fallback: ${fallback}` } : {}) }, now);
-          startReviewRun(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, pid: process.pid }, now);
+    // REVIEW-LEDGER-WRITE-GAP-FU ③: the transitions are written IN ORDER through one queue — a step whose retries ran out on a busy
+    // lock stays queued and is written first by the next step's call, so a lock that frees after the request's retries still gets
+    // request · assign · start · result (no row lost, order kept). Each call spends at most busy_retries + 1 lock waits: with
+    // busy_retries 3 a lock busy for the whole save costs 4 calls × 4 × 1.5 s ⊕ backoff ≈ 29 s — once, after a review of minutes,
+    // and only while another writer holds the lock (graphs/policies/stage-ledger/review.yaml slot.busy_retries bounds it).
+    // #47530 r1 edges: every attempt stamps its own time (a late row is never written with the save's start time) · a pre-result step
+    // that fails for a non-busy reason (already-reviewing · write error) drops the remaining pre-result steps — the result is still
+    // written · a result of this head committed by another writer meanwhile drops our remaining pre-result steps (they would bury it).
+    const retries = rio?.policy.slot.busyRetries ?? 0;
+    const startedMs = Date.now();
+    type Run = (at: Date) => Step;
+    const queue: Array<{ name: string; run: Run }> = [];
+    const otherResultSince = (): boolean => {
+      if (!rio) return false;
+      const read = rio.store.read();
+      if (!read.ok) return false;
+      const { projectReviewLedger, reviewSubject } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
+      const e = projectReviewLedger(read.rows).entries.get(reviewSubject(Number(pr), head));
+      return !!e && (e.state === 'result' || e.state === 'consumed') && Date.parse(e.updatedAt) >= startedMs;
+    };
+    let preStopped = false;
+    const dropPreResult = (why: string): void => {
+      const kept = queue.filter(q => q.name === 'result');
+      for (const q of queue.filter(q => q.name !== 'result')) misses.push(`${q.name}: dropped (${why})`);
+      queue.splice(0, queue.length, ...kept);
+    };
+    const step = (name: string, run: Run): Step | null => {
+      queue.push({ name, run });
+      let mine: Step | null = null;
+      let busyTries = 0;
+      while (queue.length) {
+        const next = queue[0]!;
+        if (next.name !== 'result' && busyTries === 0 && queue.length > 1 && otherResultSince()) { dropPreResult('another result committed'); continue; }
+        const r = next.run(new Date());
+        if (!r.ok && r.reason === STAGE_LEDGER_BUSY) {
+          busyTries += 1;
+          if (busyTries > retries) break;
+          sleepSync(200 * busyTries);
+          continue;
         }
-        const reviewed = resultOutput.reviewed === true;
-        const refused = resultOutput.refusal === RELAY_REVIEW_REFUSAL ? RELAY_REVIEW_REFUSAL : null;
-        const normRes = resultOutput as { securityFindings?: unknown[]; mustFix?: unknown[]; shouldFix?: unknown[] };
-        const legacySec = legacyReviewSecurity(resultOutput);
-        // reviewed-with-none (array) vs not reviewed (undefined) stays distinct for settlement (SETTLED-FORMULA-ONE)
-        const secList = Array.isArray(normRes.securityFindings) || legacySec.length > 0 ? legacySec : undefined;
-        const mustList = Array.isArray(normRes.mustFix) ? normRes.mustFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
-        const edgeList = Array.isArray(normRes.shouldFix) ? normRes.shouldFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
-        const responded = resultOutput.respondedModel;
-        const recorded = recordReviewResult(rio, {
-          pr: prNum, head, actor, via: existingToken ? 'review-loop' : 'self-review',
-          reviewer, model: String(responded ?? resultOutput.model ?? reviewer),
-          ...(runId ? { runId } : {}),
-          ...(fallback ? { reason: `fallback: ${fallback}` } : {}),
-          reviewed, verdict: reviewed && typeof resultOutput.verdict === 'string' ? resultOutput.verdict : null,
-          ...(!reviewed ? { failed: !refused, refused, failureReason: typeof resultOutput.failureReason === 'string' && resultOutput.failureReason.trim()
-            ? resultOutput.failureReason : 'reviewer did not complete' } : {}),
-          ...readReviewProof(resultOutput),
-          securityFindings: secList, must: mustList, edge: edgeList,
-        }, now);
-        if (recorded.ok) return { ledgerId: recorded.id, reviewId: recorded.id };
-      } finally {
-        if (directToken) { try { liveReviewSlotPort().release(directToken, { by: actor, pr: prNum, head }); } catch { /* best effort */ } }
+        queue.shift();
+        if (!r.ok) misses.push(`${next.name}: ${r.reason}`);
+        if (next.name === name) mine = r;
+        if (!r.ok && next.name !== 'result') {
+          // a non-busy pre-result failure: the later pre-result steps are dropped (now and at their own call) — the result still lands
+          preStopped = true;
+          dropPreResult(`after ${next.name} failed`);
+        }
       }
+      return mine;
+    };
+    const preStep = (name: string, run: Run): void => {
+      if (preStopped) { misses.push(`${name}: dropped (an earlier step failed)`); return; }
+      step(name, run);
+    };
+    if (!rio) return { gap: `review stage policy unavailable (${liveReviewStagePolicy().errors.join('; ').slice(0, 200) || 'no policy'})` };
+    const prNum = Number(pr);
+    if (!Number.isInteger(prNum) || prNum <= 0) return { gap: `invalid PR number: ${pr}` };
+    const actor = (process.env.ELANOUS_TRACK ?? process.env.ELANOUS_ACTOR ?? 'SELF-REVIEW').trim().toUpperCase();
+    const existingToken = process.env.ELANOUS_REVIEW_SLOT_TOKEN?.trim() || null;
+    let directToken: string | null = null;
+    if (!existingToken && process.env.ELANOUS_REVIEW_SLOT_ROOT) {
+      const acq = liveReviewSlotPort().acquire({ pr: String(prNum), head, seat: actor, engine: reviewer });
+      if (acq.status === 'acquired' && acq.token) directToken = acq.token;
     }
-  } catch { /* stage ledger write never breaks canonical CLI save */ }
-  return undefined;
+    try {
+      const slotToken = existingToken ?? directToken;
+      if (!existingToken) {
+        preStep('request', (at) => requestReview(rio, { pr: prNum, head, actor, via: 'self-review', reason: 'direct self review' }, at));
+        preStep('assign', (at) => assignReview(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, ...(fallback ? { reason: `fallback: ${fallback}` } : {}) }, at));
+        preStep('start', (at) => startReviewRun(rio, { pr: prNum, head, actor, via: 'self-review', reviewer, engine: reviewer, slotToken, pid: process.pid }, at));
+      }
+      const reviewed = resultOutput.reviewed === true;
+      const refused = resultOutput.refusal === RELAY_REVIEW_REFUSAL ? RELAY_REVIEW_REFUSAL : null;
+      const normRes = resultOutput as { securityFindings?: unknown[]; mustFix?: unknown[]; shouldFix?: unknown[] };
+      const legacySec = legacyReviewSecurity(resultOutput);
+      // reviewed-with-none (array) vs not reviewed (undefined) stays distinct for settlement (SETTLED-FORMULA-ONE)
+      const secList = Array.isArray(normRes.securityFindings) || legacySec.length > 0 ? legacySec : undefined;
+      const mustList = Array.isArray(normRes.mustFix) ? normRes.mustFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
+      const edgeList = Array.isArray(normRes.shouldFix) ? normRes.shouldFix.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : [];
+      const responded = resultOutput.respondedModel;
+      const recorded = step('result', (at) => recordReviewResult(rio, {
+        pr: prNum, head, actor, via: existingToken ? 'review-loop' : 'self-review',
+        reviewer, model: String(responded ?? resultOutput.model ?? reviewer),
+        ...(runId ? { runId } : {}),
+        ...(fallback ? { reason: `fallback: ${fallback}` } : {}),
+        reviewed, verdict: reviewed && typeof resultOutput.verdict === 'string' ? resultOutput.verdict : null,
+        ...(!reviewed ? { failed: !refused, refused, failureReason: typeof resultOutput.failureReason === 'string' && resultOutput.failureReason.trim()
+          ? resultOutput.failureReason : 'reviewer did not complete' } : {}),
+        ...readReviewProof(resultOutput),
+        securityFindings: secList, must: mustList, edge: edgeList,
+      }, at));
+      if (recorded?.ok) return { ledgerId: recorded.id, reviewId: recorded.id };
+      for (const q of queue) misses.push(`${q.name}: ${STAGE_LEDGER_BUSY}`);
+      // REVIEW-LEDGER-WRITE-GAP-FU ①: no result row → one gap row (lock-free · new id) so every ledger reader reads this head as not
+      // reviewed (fail closed) — a missing row never lets an older or legacy verdict stand in silently.
+      const gapText = misses.join(' · ').slice(0, 400) || 'unknown';
+      const gapRow = appendReviewGapRow(rio, { pr: prNum, head, actor, reviewer, gap: gapText,
+        savedVerdict: reviewed && typeof resultOutput.verdict === 'string' ? resultOutput.verdict : null, ...(runId ? { runId } : {}) }, new Date());
+      if (gapRow.ok) return { gap: gapText, gapRowId: gapRow.id };
+      misses.push(`gap row: ${gapRow.reason}`);
+    } finally {
+      if (directToken) { try { liveReviewSlotPort().release(directToken, { by: actor, pr: prNum, head }); } catch { /* best effort */ } }
+    }
+  } catch (error) {
+    // the stage ledger write never breaks the canonical CLI save — it is named instead
+    misses.push(`exception: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return { gap: misses.join(' · ').slice(0, 400) || 'unknown' };
 }
 
 /** Apply the placed lane through the existing ACP/native adapters. Explicit flags stay intact unless placement fell back. */
@@ -3455,12 +3655,7 @@ function placementReviewOpts(opts: SelfReviewCliOpts, pr: number): SelfReviewCli
   if (explicit) return { ...opts, disableClaudeGlmFallback: true };
   const reviewer = brain.reviewer;
   const channel = mixChannelsOf(reviewer, pr)[0];
-  const lane = reviewer === 'claude-acp' || reviewer === 'gemini-acp'
-    ? { acp: true, ...mixAcpOf(reviewer), model: undefined }
-    : channel === 'acp'
-      ? { acp: true, ...mixAcpChannelOf(reviewer), model: undefined }
-      : { acp: false, acpBackend: undefined, acpModel: undefined, model: mixModelOf(reviewer),
-        nativeSubscriptionProvider: NATIVE_REVIEW_PROVIDER[reviewer] };
+  const lane = { acpModel: undefined, ...mixLaneOf(reviewer, channel) };
   return { ...opts, ...lane, disableClaudeGlmFallback: true, ...(channel ? { reviewChannel: channel } : {}) };
 }
 
@@ -3494,17 +3689,28 @@ export async function runSelfReviewCliCommand(
         return null;
       }
     };
+    const spentRefusal = (pr: string | null | undefined) => {
+      if (!pr || !prHeadSpentFor(pr, '*', deps, [])) return undefined;
+      const head = prHeadCommit(pr, deps);
+      const why = head.state === 'known' ? prHeadSpentFor(pr, head.value, deps, []) : null;
+      if (!why) return undefined;
+      deps.log('review.pr-head-retry-spent', { pr, head: head.value, why }, { level: 'warn' });
+      deps.error(`PR ${pr}: ${why}`);
+      return { pr, reviewed: false, refusal: 'pr-head-retry-spent', failureReason: why, error: why, headCommit: head.value };
+    };
     // The route is chosen outside the existing single-review pipeline so explicit CLI flags retain
     // their exact behavior. A failed reviewer is retried on the same pinned PR diff by the next lane.
     if (placed?.fallback || placed?.decision || placed?.relay) opts = { ...opts, model: undefined, acp: false, acpBackend: undefined, acpModel: undefined };
-    if (!opts.sinceReview && !opts.full && (policyMix || reviewerMix) && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
+    if ((!opts.sinceReview || (policyMix && !placed)) && !opts.full && (policyMix || reviewerMix) && (opts.save === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(opts.save)) &&
         !opts.model?.trim() && !opts.acp && !opts.acpBackend && !opts.acpModel && (placed?.fallback || placed?.decision || placed?.relay || !deps.envModel())) {
       const results: Array<Record<string, unknown>> = [];
       let failed = 0;
       for (const arg of prArgs) {
         finishReviewCapAttempt(capAttempt);
         const pr = normalizeReviewPrArg(arg, deps);
-        const decision = pr && policyMix && !placed ? decide(pr) : null;
+        // A delta follows the measured responder only while the live decision still admits it.
+        const sticky = pr && opts.sinceReview ? savedFallbackLane(pr, opts.sinceReview) : undefined;
+        const decision = pr && policyMix && !placed && (!opts.sinceReview || sticky) ? decide(pr) : null;
         if (decision) deps.log('review.mix-decision', { pr, line: decision.line, reviewer: decision.reviewer, primary: decision.primary,
           order: decision.order, blocked: decision.blocked, claudeAccount: decision.claudeAccount, fingerprint: decision.fingerprint });
         if (decision && !decision.reviewer) {
@@ -3514,7 +3720,17 @@ export async function runSelfReviewCliCommand(
           continue;
         }
         const lanes: ReviewLane[] = !pr ? [] : placed ? [placed.reviewer] : decision ? [...decision.order] : reviewerMix ? reviewLaneOrder(pr, reviewerMix) : [];
+        if (sticky && (lanes.includes(sticky) || decision?.fallback.includes(sticky))) {
+          if (lanes.includes(sticky)) lanes.splice(lanes.indexOf(sticky), 1);
+          lanes.unshift(sticky);
+        }
         if (!pr || lanes.length === 0) {
+          const refusal = spentRefusal(pr);
+          if (refusal) {
+            if (opts.json) results.push(refusal);
+            failed += 1;
+            continue;
+          }
           const outcome = await runSelfReviewCliCommandPinned([arg], { ...opts, reviewerMix: undefined }, deps, pins, capAttempt);
           results.push(...outcome.results);
           failed += outcome.failed;
@@ -3581,7 +3797,7 @@ export async function runSelfReviewCliCommand(
         //   channel is the SAME subscription — tried right after the first fails, before the next reviewer. Legacy lanes: one.
         // REVIEW-ON-SPOT-VIA-RELAY: a relayed body has one channel — the relay (its subscription channels live on HQ).
         const attempts: Array<{ lane: ReviewLane; channel?: ReviewChannel }> = placed?.relay ? [{ lane: placed.reviewer }] : lanes.flatMap((lane) =>
-          (decision || placed) && (lane === 'terra' || lane === 'grok' || lane === 'claude-acp' || lane === 'gemini-acp')
+          (decision || placed) && isMixPolicyLane(lane)
             ? mixChannelsOf(lane, Number(pr)).map((channel) => ({ lane, channel }))
             : [{ lane }]);
         let completedChannel: ReviewChannel | undefined;
@@ -3604,10 +3820,8 @@ export async function runSelfReviewCliCommand(
             disableClaudeGlmFallback: true, json: true,
             ...(channel ? { reviewChannel: channel } : {}),
             ...(lane === 'claude' ? { acp: true, acpBackend: 'claude', model: undefined } :
-              lane === 'claude-acp' || lane === 'gemini-acp' ? { acp: true, ...mixAcpOf(lane), model: undefined } :
-              (lane === 'terra' || lane === 'grok') && channel === 'acp' ? { acp: true, ...mixAcpChannelOf(lane), model: undefined } :
-              lane === 'terra' || lane === 'grok' ? { acp: false, acpBackend: undefined, model: mixModelOf(lane),
-                ...(channel === 'native' ? { nativeSubscriptionProvider: NATIVE_REVIEW_PROVIDER[lane] } : {}) } :
+              placed?.relay ? {} : // #47141 r1 should ①: a relayed lane is the relay's (set below) — no lane is computed for it
+              isMixPolicyLane(lane) ? mixAttemptLaneOf(lane, channel) :
               { acp: false, acpBackend: undefined, model: lane === 'sol' ? 'gpt-6-sol' : ROLE_REVIEWER_FALLBACK_MODEL }),
             ...(placed?.relay ? { acp: false, acpBackend: undefined, acpModel: undefined, model: relayReviewModel(placed.relay),
               nativeSubscriptionProvider: undefined, reviewChannel: undefined } : {}),
@@ -3617,7 +3831,10 @@ export async function runSelfReviewCliCommand(
             reviewPullRequest: (input, llm) => { reviewerStarted = true; return deps.reviewPullRequest(input, llm); },
           };
           // A non-default Claude account home rides the ACP child's env for this lane only (sequential lanes · restored after).
-          const laneEnv = lane === 'claude-acp' && decision ? decision.env : {};
+          // GUARDIAN-ALLOC-PUBLISH-LIVE ③: terra rides the pace-picked codex account (ELANOUS_CODEX_ACCOUNT) the same way.
+          // REVIEW-NO-HARDCODED-REVIEWERS B2: the lane takes only its own account env (review.yaml reviewers.<r>.account_env) from the decision.
+          const laneAccountEnv = isMixPolicyLane(lane) ? mixAccountEnvOf(lane) : undefined;
+          const laneEnv = laneAccountEnv && decision?.env[laneAccountEnv] ? { [laneAccountEnv]: decision.env[laneAccountEnv] } : {};
           const savedEnv = Object.fromEntries(Object.keys(laneEnv).map(k => [k, process.env[k]]));
           Object.assign(process.env, laneEnv);
           try {
@@ -3643,7 +3860,7 @@ export async function runSelfReviewCliCommand(
           }
           if (last?.refusal === 'reviewer-mix-head-changed' || last?.refusal === 'cap-refused' || last?.stale === true) break;
           // REVIEW-MIX-GEMINI-ACP: an agy quota/limit or login failure blocks gemini-acp until its reset (the next PRs go elsewhere).
-          if (!relayCode && decision && lane === 'gemini-acp' && last?.reviewed !== true) {
+          if (!relayCode && decision && isMixPolicyLane(lane) && last?.reviewed !== true) { // the reviewer's own usage rule gates it (recordReviewerFailure)
             try {
               const { recordReviewerFailure } = require('../kit/review-mix/live.js') as typeof import('../kit/review-mix/live.js');
               const block = recordReviewerFailure({ stateRoot: effectiveInstanceRoot(), reviewer: lane,
@@ -3687,9 +3904,11 @@ export async function runSelfReviewCliCommand(
         if (result) {
           const selectedLane = completedLane ?? attemptedLane;
           const selectedChannel = completed ? completedChannel : attemptedChannel;
+          const fallback = placed?.fallback ?? (selectedLane && selectedLane !== lanes[0] ? `fallback from ${lanes[0]}` : undefined);
           const enriched: Record<string, unknown> = { ...result,
+            ...(fallback ? { fallback, requestSource: 'fallback' } : {}),
             ...(packDropped ? { droppedParts: ['context-pack'] } : {}),
-            ...(placed ? { headCommit: result.headCommit ?? pinnedHead, reviewer: placed.reviewer, ...(placed.fallback ? { fallback: placed.fallback } : {}) } : {}),
+            ...(placed ? { headCommit: result.headCommit ?? pinnedHead, reviewer: placed.reviewer } : {}),
             reviewerMixPrimaryLane: placed?.decision?.primary ?? lanes[0],
             ...(placed?.decision ? { reviewerFingerprint: placed.fallback
               ? placed.decision.fingerprint.replace(/^reviewer=\S+/u, `reviewer=${placed.reviewer}`).replace(/ · account=[^ ·]+/u, '')
@@ -3711,7 +3930,7 @@ export async function runSelfReviewCliCommand(
                 enriched, pinnedHead, pr, canonicalResultPath, normalized,
                 stageReview: {
                   reviewer: placed?.reviewer ?? String(enriched.reviewer ?? enriched.model ?? 'review'),
-                  fallback: placed?.fallback,
+                  fallback,
                   resultsDir: dirname(canonicalResultPath),
                 },
                 ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}),
@@ -3743,15 +3962,10 @@ export async function runSelfReviewCliCommand(
     // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: an explicit reviewer (the review loop's `--model`/`--acp` flags · a placed body) meets
     //   the same PR-head bound before any model call — the spent PRs are refused, the rest run as asked.
     const spent: Array<Record<string, unknown>> = [];
-    const runnable = prArgs.filter((arg) => {
-      const pr = normalizeReviewPrArg(arg, deps);
-      if (!pr || !prHeadSpentFor(pr, '*', deps, [])) return true; // cheap first: any head of this PR at the bound (ledger only)
-      const head = prHeadCommit(pr, deps);
-      const why = head.state === 'known' ? prHeadSpentFor(pr, head.value, deps, []) : null;
-      if (!why) return true;
-      deps.log('review.pr-head-retry-spent', { pr, head: head.value, why }, { level: 'warn' });
-      deps.error(`PR ${pr}: ${why}`);
-      spent.push({ pr, reviewed: false, refusal: 'pr-head-retry-spent', failureReason: why, error: why, headCommit: head.value });
+    const runnable = prArgs.filter(arg => {
+      const refusal = spentRefusal(normalizeReviewPrArg(arg, deps));
+      if (!refusal) return true;
+      spent.push(refusal);
       return false;
     });
     if (spent.length) {
@@ -3838,8 +4052,11 @@ async function runSelfReviewCliCommandPinned(
   //   masked by the catch) and an unrelated backend (codex/grok/…) gets NO pin — it never had one.
   const defaultAcpModel = (): string | undefined => {
     const canonical = canonicalizeBackendId(acpBackend);
-    if (canonical !== 'claude' && canonical !== 'agy') return undefined;
-    try { return mixAcpOf(canonical === 'agy' ? 'gemini-acp' : 'claude-acp').acpModel || undefined; }
+    try {
+      const { loadReviewMixPolicy, acpOnlyReviewerOfBackend } = require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js');
+      const reviewer = acpOnlyReviewerOfBackend(canonical, loadReviewMixPolicy());
+      return reviewer ? mixLaneOf(reviewer, 'acp').acpModel || undefined : undefined;
+    }
     catch { return undefined; } // no policy route for the engine — keep the old no-model behavior
   };
   const acpModel = opts.acpModel?.trim() || (useAcp ? defaultAcpModel() : undefined);
@@ -4078,6 +4295,7 @@ async function runSelfReviewCliCommandPinned(
     }
     let deltaBase: SavedReviewForDelta | undefined;
     let fullDiffForContextualDelta = false;
+    let resolutionEvidence = '';
     let deltaHeal = opts.deltaHeal;
     let mergeBaseReview: { reviewedDiff: 'merge-base'; mergeBase: string; mergeBaseReason: string } | undefined;
     // REVIEW-DELTA-FROM-R2: a door that would drop the saved review (--full · a delta refusal · the merge-base fallback) keeps it —
@@ -4088,6 +4306,9 @@ async function runSelfReviewCliCommandPinned(
     let sameHeadFresh: string | undefined;
     // REVIEW-DELTA-PR-OWN-DIFF FU ②: --full = merge-base(head, origin/main)..head read in the review repository (readDiffViaGit) — a
     // stale tracking ref puts main commits into «the PR's whole change». Refresh it once before the read and before the delta base is judged (fail-soft · observed).
+    // SMART-RECEIPT-GAPS-REVIEW: who added --full and why (kit/review-loop/full-request · env from the adder · absent = direct cli).
+    const fullRequest = opts.full ? fullRequestOf(process.env) : null;
+    if (fullRequest) deps.log('review.full-requested', { pr, by: fullRequest.by, why: fullRequest.why }, { level: 'info' });
     if (opts.full && deps.git) {
       const fetched = deps.git(['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main'], 30_000);
       deps.log('review.full-main-refresh', { pr, status: fetched.status, ...(fetched.status !== 0 ? { stderr: fetched.stderr.slice(-200) } : {}) },
@@ -4181,22 +4402,14 @@ async function runSelfReviewCliCommandPinned(
     let diffResult = deltaBase
       ? fullDiffForContextualDelta || assessFullDiff ? { read: readDiffAtHead(pr, deps) } : readDeltaDiffAtHead(pr, deltaBase.headCommit, deps)
       : { read: readDiffAtHead(pr, deps) };
-    // ⭐ REVIEW-INTERDIFF-ONLY (0.3.34 P1-12 · OP #133536) — 기본 모드 재판정은 «정확 델타만»:
-    //    종전의 무음 전체 diff 폴백 3개를 없앤다. 저장 head 조상 불일치·20,562자 초과는
-    //    fail-closed 거부(전체 검사가 필요하면 운영자가 --full 을 명시하고), main 병합만
-    //    앞선 head 는 PR 저작 변경이 없으므로 저장 판정을 재사용한다.
-    if (deltaBase && deltaFromR2 && 'error' in diffResult && diffResult.error === 'saved-review-head-not-ancestor') {
-      assessFullDiff = 'saved-review-head-not-ancestor';
+    if (deltaBase && 'error' in diffResult && (diffResult.error === 'saved-review-head-missing'
+      || diffResult.error === 'saved-review-head-not-ancestor')) {
+      const cause = diffResult.error;
+      deps.info(`PR ${pr}: 저장 head로 비교할 수 없어 전체 리뷰로 전환합니다 (${cause}).`);
+      deltaHeal = { cause, prescription: 'full-review-once' };
+      if (deltaFromR2) assessFullDiff = cause;
+      else deltaBase = undefined;
       diffResult = { read: readDiffAtHead(pr, deps) };
-    }
-    if (deltaBase && opts.sinceReview === undefined && 'error' in diffResult && diffResult.error === 'saved-review-head-not-ancestor') {
-      const message = `PR ${pr}: 저장 리뷰 head 가 현재 head 의 조상이 아닙니다 — 기본 모드는 전체 diff 로 되돌아가지 않고 거부합니다 (saved-review-head-not-ancestor).`;
-      deps.error(message);
-      if (opts.json || opts.save !== undefined) results.push({ pr, error: message, reviewed: false, verdict: null,
-        refusal: 'delta-base-invalid', deltaOutcome: 'refused', deltaRefusal: 'saved-review-head-not-ancestor',
-        failureReason: 'saved-review-head-not-ancestor: run --full' });
-      failed += 1;
-      continue;
     }
     // SMART-MERGE ① + REVIEW-DELTA-OWN-DIFF: measure PR-own change delta (excluding main merges) whenever
     // a git seam is available, not only after exceeding 20,562 chars — so main-merge bytes never mix into
@@ -4392,6 +4605,22 @@ async function runSelfReviewCliCommandPinned(
           failed += 1;
           continue;
         }
+        if (refusedDelta === 'main-merge-has-resolution-changes') {
+          try {
+            if (!deps.git || !deltaBase) throw new Error('merge-resolution-history-unavailable');
+            const repository = deps.reviewRepositoryPath ? resolve(deps.reviewRepositoryPath) : undefined;
+            resolutionEvidence = mergeResolutionEvidence(deltaBase.headCommit, read.headCommit,
+              (args, timeout) => deps.git!(repository ? ['-C', repository, ...args] : args, timeout));
+            if (!resolutionEvidence) throw new Error('merge-resolution-diff-empty');
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : 'merge-resolution-diff-unavailable';
+            deps.error(`PR ${pr}: ${reason}`);
+            if (opts.json || opts.save !== undefined) results.push({ pr, reviewed: false, verdict: null,
+              refusal: 'merge-base-review-unavailable', retryable: true, failureReason: reason });
+            failed += 1;
+            continue;
+          }
+        }
         deps.log('review.merge-base-review', { pr, head: read.headCommit, cause: refusedDelta,
           mergeBase: anchor.mergeBase, result: 'admitted' }, { level: 'info' });
         deps.info(`PR ${pr}: 델타를 안전하게 고정할 수 없어 (${refusedDelta}) 전체 PR 변경으로 리뷰합니다.`);
@@ -4401,14 +4630,6 @@ async function runSelfReviewCliCommandPinned(
         else deltaBase = undefined;
         diffResult = { read };
       }
-    }
-    // SELF-REVIEW-DELTA-REPO-UNAVAILABLE E1: an explicit --since-review whose saved head is not an ancestor of the current head
-    // (rebased · force-pushed) has no delta to judge — review the whole PR, say why in one line, never reprint the old round.
-    if ('error' in diffResult && deltaBase && opts.sinceReview !== undefined && diffResult.error === 'saved-review-head-not-ancestor') {
-      deps.info(`PR ${pr}: --since-review 기준 head ${deltaBase.headCommit.slice(0, 12)} 가 현재 head 의 조상이 아니어서 (saved-review-head-not-ancestor) 전체 리뷰로 판정합니다.`);
-      deltaHeal = { cause: 'saved-review-head-not-ancestor', prescription: 'full-review-once' };
-      deltaBase = undefined;
-      diffResult = { read: readDiffAtHead(pr, deps) };
     }
     if ('error' in diffResult) {
       const message = `PR ${pr}: 델타 리뷰를 고정하지 못했습니다 (${diffResult.error}).`;
@@ -5016,7 +5237,8 @@ async function runSelfReviewCliCommandPinned(
       pinProvider: Boolean(opts.model?.trim() || configuredReviewSelected || opts.nativeSubscriptionProvider),
       ...(configuredReviewSelected && opts.configuredReviewProvider ? { providerName: opts.configuredReviewProvider } : {}),
       // REVIEW-NATIVE-ACP-CHANNELS: the native channel is pinned to its subscription provider and never pays.
-      ...(opts.nativeSubscriptionProvider ? { providerName: opts.nativeSubscriptionProvider, subscriptionOnly: true } : {}),
+      // the provider id is bounded by kit/review-mix NATIVE_SUBSCRIPTION_PROVIDERS at policy parse (REVIEW-NO-HARDCODED-REVIEWERS)
+      ...(opts.nativeSubscriptionProvider ? { providerName: opts.nativeSubscriptionProvider as LLMProviderName, subscriptionOnly: true } : {}),
       onResolved: (provider, respondedModel) => { responded.provider = provider; responded.model = respondedModel; },
     });
     const llmReview = prRoleReviewer ? undefined : (prAcpReviewLLM ?? makeApi());
@@ -5025,7 +5247,8 @@ async function runSelfReviewCliCommandPinned(
     // ⛔ 사람 `--intent`(phaseIntent) 와 골 acceptance 는 다른 인자 — 충돌하지 않고, 충돌해도 intent 가 이긴다.
     const reviewInput: ReviewInput = {
       inputCapBytes: reviewInputCap(opts.reviewerMixAttemptLane ?? opts.placedBrain?.reviewer, primaryModel),
-      prDiff: evidence.diff,
+      prDiff: evidence.diff + resolutionEvidence,
+      deltaReview: Boolean(resolutionEvidence) || (deltaBase !== undefined && !assessFullDiff && !fullDiffForContextualDelta),
       phaseIntent: intent,
       reviewScopeContract,
       evidenceNote: evidenceLine,
@@ -5155,6 +5378,24 @@ async function runSelfReviewCliCommandPinned(
     const modelProof = readReviewProof({ ...review });
     const modelCoreFindings = (modelProof.findings ?? []).filter(f => f.class === 'core' && f.fixed !== true
       && [...review.mustFix, ...review.shouldFix].includes(f.text)).map(f => f.text);
+    const verdictSources = review.verdictSources;
+    const originalMust = [...new Set([...review.mustFix, ...modelCoreFindings])];
+    const originalShould = review.shouldFix.filter(t => !originalMust.includes(t));
+    const splitRule = reviewSplitRules(reviewInput.prDiff, diffHeaderPath, body ?? '');
+    const splitRules = new Map<string, NonNullable<ReturnType<typeof splitRule>>>();
+    const sources = new Map<string, string>();
+    for (const text of originalMust) {
+      const claim = deltaBase ? text.replace(/^\[NEW-(?:CORRECTNESS|DATA-LOSS|SAFETY)\]\s*/i, '') : text;
+      sources.set(text, claim);
+      const decision = splitRule(text);
+      if (decision && !review.securityClass && !review.securityFindings?.some(f => f.text === text)) {
+        splitRules.set(claim, decision);
+        splitRules.set(text, decision);
+      }
+    }
+    // A structured core may have moved to SHOULD before the delta assessment.
+    const restored = modelCoreFindings.filter(t => splitRules.get(t)?.kind === 'core' && !review.mustFix.includes(t));
+    if (restored.length) review = { ...review, mustFix: [...review.mustFix, ...restored], shouldFix: review.shouldFix.filter(t => !restored.includes(t)) };
     const modelFailReasons = [...review.mustFix, ...review.shouldFix];
     let deltaReceipt: Record<string, unknown> = {};
     let deltaFindingsForLoop: Array<{ finding: string; status: 'fixed' | 'open'; evidence?: string }> = [];
@@ -5163,7 +5404,8 @@ async function runSelfReviewCliCommandPinned(
     // An unreviewed failure has no loop-breaker assessment; do not report a false `clear` round.
     let loopBreakerOutput: Record<string, unknown> = {};
     if (deltaBase) {
-      const assessed = assessDeltaReview(review, deltaBase, opts.sinceReview === undefined, securityReviewPostLandNow());
+      const assessed = assessDeltaReview(review, deltaBase, opts.sinceReview === undefined, securityReviewPostLandNow(),
+        text => splitRules.has(text));
       const invalidRows = assessed.deltaAssessmentInvalid?.length ?? 0;
       if (review.reviewed === true && !assessed.valid
         && (assessed.reason === 'delta-assessment-incomplete' || assessed.reason === 'delta-assessment-invalid')
@@ -5232,7 +5474,8 @@ async function runSelfReviewCliCommandPinned(
       if (invalidRows) deltaReceipt.deltaAssessmentInvalid = invalidRows;
       // REVIEW-DELTA-FROM-R2 observation: the whole PR change was shown but the verdict is the delta verdict.
       if (assessFullDiff) {
-        deltaReceipt = { ...deltaReceipt, deltaAssessment: 'full-diff', deltaAssessmentWhy: assessFullDiff };
+        deltaReceipt = { ...deltaReceipt, deltaAssessment: 'full-diff', deltaAssessmentWhy: assessFullDiff,
+          ...(fullRequest ? { fullRequestBy: fullRequest.by, fullRequestWhy: fullRequest.why } : {}) };
         deps.log('review.delta-from-r2', { pr, head: diffRead.headCommit, basedOn: deltaBase.headCommit, why: assessFullDiff,
           outcome: deltaReceipt.deltaOutcome, excludedNewFindings: assessed.valid ? assessed.excludedNewFindings : null }, { level: 'info' });
       }
@@ -5360,6 +5603,7 @@ async function runSelfReviewCliCommandPinned(
       ? assessReviewEngineValidity({
           // #38365 Terra mustFix 2 — only the responder's own report; the route is never passed as an observation.
           requested: landingGateRequest?.value ?? primaryModel, respondedModel, landingGateState: landingGate?.state,
+          requestSource, ...(answeredByFallback && !explicitReviewerFlag ? { allowedFallbackModels: allowedReviewFallbackModels({ fallbackBackend, model: selectedModel, reviewerSource }) } : {}),
         })
       : undefined;
     if (engineValidity?.invalid) {
@@ -5468,8 +5712,9 @@ async function runSelfReviewCliCommandPinned(
     // Share placement's run ID so the retry bound counts both rows once.
     if (review.reviewed !== true && landingGateAdmitted && !('refusal' in review && review.refusal) && review.failureReason !== 'waiver-needed'
       && diffRead.headCommitState === 'known' && !diffRead.stale && COMMIT_OID.test(diffRead.headCommit)) {
-      recordSavedReviewStage(pr, diffRead.headCommit, opts.placedBrain?.reviewer ?? selectedModel,
+      const failedRow = recordSavedReviewStage(pr, diffRead.headCommit, opts.placedBrain?.reviewer ?? selectedModel,
         { ...review, ...respondedOutput, ...relayRefusal }, opts.placedBrain?.fallback, undefined, opts.placedBrain?.runId);
+      if ('gap' in failedRow) deps.log('review.stage-ledger-gap', { pr, head: diffRead.headCommit, gap: failedRow.gap }, { level: 'warn' });
     }
     // --acp 는 대표가 명시 요청한 리뷰 — fail-soft(reviewed=false)면 조용히 pass 하지 말고 표면화(관측=acp-review).
     if (useAcp && review.reviewed === false) {
@@ -5487,14 +5732,14 @@ async function runSelfReviewCliCommandPinned(
     const contextOutput = reviewerContextOutput(reviewerContext, decompositionContext);
     // REVIEW-TRIAGE-AT-HAND-DOOR (대표 12-14 18:5x «5라운드까지 갈 이유가 없다» · 19:0x «1라운드에서 평가하고 한 번만» · 19:1x «과한
     // 엣지는 리젝»): the PR's first FAIL is evaluated ONCE by the waiver judge's own reader (r1 cores · edges → scene / reject / cell /
-    // post-land) and saved on the row; every later round is the r1 gate (FAIL only while an r1 core is open). kit/review-loop/r1-eval.ts.
+    // post-land). Later rounds also retain defects in the reviewed patch and missing proof of the core claim.
     let r1Door: R1DoorResult | null = null;
     const r1Pol = review.reviewed === true && landingGateAdmitted && !reviewInvalid && COMMIT_OID.test(diffRead.headCommit) ? loadR1DoorPolicies() : null;
     if (r1Pol) {
       try {
         r1Door = applyR1Door({ pr, head: diffRead.headCommit, at: new Date(deps.now()).toISOString(), root: effectiveInstanceRoot(), owner: 'author',
           review: { verdict: review.verdict, mustFix: review.mustFix, shouldFix: review.shouldFix, ...('findings' in review ? { findings: (review as { findings?: unknown }).findings } : {}) },
-          size: diffSize(diffRead.diff.stdout, diffFilePaths(diffRead.diff.stdout).length), modelVerdict: modelVerdictRaw, modelCoreFindings }, r1Pol);
+          splitRules, size: diffSize(diffRead.diff.stdout, diffFilePaths(diffRead.diff.stdout).length), modelVerdict: modelVerdictRaw, modelCoreFindings }, r1Pol);
       } catch (error) {
         deps.log('review.r1-door-error', { pr, head: diffRead.headCommit, error: safeLogText(error instanceof Error ? error.message : String(error), 300) }, { level: 'warn' });
       }
@@ -5617,7 +5862,18 @@ async function runSelfReviewCliCommandPinned(
         return own === null ? {} : { prOwnFiles: own, reviewedDiffScope: shown <= own ? 'pr-own' : 'beyond-own' };
       } catch { return {}; }
     };
-    const resultOutput = { pr, model: selectedModel, ...jsonReview, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), findings: classified, edgeRecipes: recipes,
+    const demotions = [...sources].flatMap(([text, claim]) => {
+      if (classified.some(f => (f.text === text || f.text === claim) && f.class === 'core')) return [];
+      const edge = r1Door?.gate?.late.find(e => e.text === claim) ?? r1Door?.r1.edges.find(e => e.text === claim);
+      const decision = splitRules.get(text);
+      const rule = decision?.kind === 'edge' ? decision.rule : r1Door?.mode === 'gate' ? 'late-non-core'
+        : edge?.rule ?? (r1Door?.mode === 'r1-repeat' ? 'repeat-non-core' : 'delta-excluded');
+      const verdictLine = verdictSources?.find(v => v.texts.includes(text))?.line ?? null;
+      return [{ text, verdictLine, rule }];
+    });
+    const reviewSplit = { original: { core: originalMust.length, edge: originalShould.length },
+      split: { core: openCore({ findings: classified }).length, edge: classified.filter(f => f.class === 'edge').length }, demotions };
+    const resultOutput = { pr, model: selectedModel, ...jsonReview, reviewSplit, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), findings: classified, edgeRecipes: recipes,
       mustFix: openCore({ findings: classified }).map(f => f.text),
       shouldFix: classified.filter(f => f.class === 'edge').map(f => f.text),
       // REVIEW-DELTA-UNPARSED-CARRYOVER: a FAIL whose only must is the parse placeholder is marked as this round's reviewer-tool
@@ -5752,8 +6008,15 @@ async function runSelfReviewCliCommandPinned(
         try {
           if (!rawResult || typeof rawResult !== 'object') throw new Error('상한 예외 리뷰 결과 원본이 없습니다');
           // r21 — JUD-C #128820/OP #128823: 상한 예외 저장 경로도 같은 seam 에서 must-fix 신호를 발화한다.
+          // REVIEW-CAP-SAVE-LEDGER-ROW: the over-cap save is the head's canonical verdict like any other save — it writes its
+          //   stage-ledger/review row too (before: a cap-override review left review-results/pr-* with no ledger row · 12-17).
           await persistReviewedResult({ enriched: rawResult, pinnedHead: diffRead.headCommit, pr,
             canonicalResultPath, normalized,
+            stageReview: {
+              reviewer: placedBrain?.reviewer ?? selectedModel,
+              fallback: placedBrain?.fallback,
+              resultsDir: dirname(canonicalResultPath),
+            },
             ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
           capAttempt.markSaved?.();
           if (normalized.count > 0) deps.log('mustfix-normalized', { pr, head: diffRead.headCommit, count: normalized.count });

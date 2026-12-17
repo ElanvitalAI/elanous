@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/CANVAS-HIRE-ELAN": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Auto and pinned hires produce task v3 patches accepted by the five draft checks."
+    }
+  }
+}

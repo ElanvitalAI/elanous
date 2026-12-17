@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VIEW-BROWSER-AGENT-TAB-PANE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The browser pane drives a world actor: registered on first action, mirrors Take over and Done, gates on consent, stops from the inbox."
+    }
+  }
+}

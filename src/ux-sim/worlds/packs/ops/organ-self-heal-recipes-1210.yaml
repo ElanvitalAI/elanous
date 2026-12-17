@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ORGAN-SELF-HEAL-RECIPES-1210
+    module: src/ux-sim/sim-world/ops/organ-self-heal-recipes-1210.ts

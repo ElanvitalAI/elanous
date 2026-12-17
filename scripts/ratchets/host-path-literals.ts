@@ -8,11 +8,32 @@ export interface HostPathViolation { file: string; line: number; text: string }
 
 type FileImages = Record<string, { before: string; after: string }>;
 
-function calls(file: string, source: string): { key: string; line: number; text: string }[] {
+function literals(file: string, source: string) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true,
     file.endsWith('.tsx') || file.endsWith('.jsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-  const found: { key: string; line: number; text: string }[] = [];
+  const found: { key: string; line: number; text: string; start: number; end: number }[] = [];
+  const scan = (text: string, offset: number) => {
+    for (const match of text.matchAll(/(?:^|[\s"'\x60=:(\[,])((?:~|\$HOME)\/[\w.-]+(?:\/[^\s"'\x60,;)\]}]*)?)/gm)) {
+      const path = match[1]!;
+      const start = offset + match.index! + match[0].length - path.length;
+      found.push({ key: path, text: path, start, end: start + path.length,
+        line: tree.getLineAndCharacterOfPosition(start).line + 1 });
+    }
+  };
+  if (!/\.[cm]?[jt]sx?$/i.test(file)) {
+    const body = source.replace(/^[ \t]*#.*$/gm, line => ' '.repeat(line.length));
+    scan(body, 0);
+    // Shell and graph steps can embed JavaScript inside quoted commands.
+    for (const match of body.matchAll(/\b(?:join|resolve)\s*\(\s*(?:os\.)?homedir\s*\(\s*\)\s*,\s*(['"\x60])([^'"\x60\r\n]+)\1/g)) {
+      const start = match.index!;
+      const end = start + match[0].length;
+      found.push({ key: match[2]!, text: match[2]!, start, end,
+        line: tree.getLineAndCharacterOfPosition(end - 1).line + 1 });
+    }
+    return found;
+  }
   const visit = (node: ts.Node) => {
+    if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) scan(node.getText(tree), node.getStart(tree));
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
         (node.expression.text === 'join' || node.expression.text === 'resolve')) {
       const [home, path] = node.arguments;
@@ -22,7 +43,7 @@ function calls(file: string, source: string): { key: string; line: number; text:
             home.expression.expression.text === 'os' && home.expression.name.text === 'homedir')) &&
           (ts.isStringLiteral(path) || ts.isNoSubstitutionTemplateLiteral(path))) {
         found.push({ key: path.text, line: tree.getLineAndCharacterOfPosition(path.getStart(tree)).line + 1,
-          text: path.getText(tree) });
+          text: path.getText(tree), start: node.getStart(tree), end: path.getEnd() });
       }
     }
     ts.forEachChild(node, visit);
@@ -39,11 +60,11 @@ export function findHostPathLiterals(diff: string, allowed: readonly string[] = 
     if (/\.test\.tsx?$/.test(file) || /(^|\/)(fixtures|__fixtures__|testdata)\//.test(file) ||
         file.startsWith('src/ux-sim/sim-world/')) continue;
     const baseline = new Map<string, number>();
-    for (const call of calls(file, before)) baseline.set(call.key, (baseline.get(call.key) ?? 0) + 1);
-    for (const call of calls(file, after)) {
+    for (const call of literals(file, before)) baseline.set(call.key, (baseline.get(call.key) ?? 0) + 1);
+    for (const call of literals(file, after)) {
       const count = baseline.get(call.key) ?? 0;
       if (count) { baseline.set(call.key, count - 1); continue; }
-      const top = call.key.split('/')[0]!;
+      const top = call.key.replace(/^(~|\$HOME)\//, '').split('/')[0]!;
       if (top && !allowed.includes(top)) violations.push({ file, line: call.line, text: call.text });
     }
   }
@@ -65,29 +86,12 @@ function findInHunks(diff: string, allowed: readonly string[]): HostPathViolatio
       source += item.text + '\n';
       return { ...item, start, end: source.length };
     });
-    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true,
-      file.endsWith('.tsx') || file.endsWith('.jsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
-    const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
-          (node.expression.text === 'join' || node.expression.text === 'resolve')) {
-        const [home, path] = node.arguments;
-        if (home && path && ts.isCallExpression(home) && home.arguments.length === 0 &&
-            ((ts.isIdentifier(home.expression) && home.expression.text === 'homedir') ||
-             (ts.isPropertyAccessExpression(home.expression) && ts.isIdentifier(home.expression.expression) &&
-              home.expression.expression.text === 'os' && home.expression.name.text === 'homedir')) &&
-            (ts.isStringLiteral(path) || ts.isNoSubstitutionTemplateLiteral(path))) {
-          const top = path.text.split('/')[0]!;
-          if (top && !allowed.includes(top)) {
-            const start = node.getStart(tree);
-            const end = path.getEnd();
-            const changed = spans.find(item => item.added && item.start < end && item.end > start);
-            if (changed) violations.push({ file, line: changed.line, text: changed.text.trim() });
-          }
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(tree);
+    for (const literal of literals(file, source)) {
+      const top = literal.key.replace(/^(~|\$HOME)\//, '').split('/')[0]!;
+      if (!top || allowed.includes(top)) continue;
+      const changed = spans.find(item => item.added && item.start < literal.end && item.end > literal.start);
+      if (changed) violations.push({ file, line: changed.line, text: changed.text.trim() });
+    }
     lines = [];
   };
   for (const raw of diff.split('\n')) {
@@ -103,13 +107,13 @@ function findInHunks(diff: string, allowed: readonly string[]): HostPathViolatio
   return violations;
 }
 
-/** Home top-level names a new literal may use: host_layout.root ⊕ tool_dotdirs ⊕ federation_roots (elan-workdir.yaml). */
+/** Home top-level names a new literal may use: host_layout.root ⊕ tool_dotdirs (elan-workdir.yaml). */
 export function allowedHomeTops(policy: unknown): string[] {
-  const layout = (policy as { host_layout?: { root?: unknown; tool_dotdirs?: unknown; federation_roots?: unknown } } | null)?.host_layout;
+  const layout = (policy as { host_layout?: { root?: unknown; tool_dotdirs?: unknown } } | null)?.host_layout;
   if (typeof layout?.root !== 'string' || !layout.root.startsWith('~/')) throw new Error('invalid host_layout.root');
   const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
     .map(value => value.replace(/^~\//, '').split('/')[0]!).filter(Boolean);
-  return [layout.root.slice(2).split('/')[0]!, ...names(layout.tool_dotdirs), ...names(layout.federation_roots)];
+  return [layout.root.slice(2).split('/')[0]!, ...names(layout.tool_dotdirs)];
 }
 
 export function runHostPathLiteralsGate(options: { cwd?: string; base?: string; diff?: string; files?: FileImages; log?: (line: string) => void } = {}): number {
@@ -124,9 +128,10 @@ export function runHostPathLiteralsGate(options: { cwd?: string; base?: string; 
       const ref = options.base ?? process.env.RATCHET_BASE_REF ?? process.env.ELANOUS_GATE_BASE_SHA ?? 'origin/main';
       const base = git('merge-base', ref, 'HEAD').trim();
       allowed = allowedHomeTops(parse(git('show', `${base}:graphs/policies/elan-workdir.yaml`)));
-      diff = git('diff', '--no-ext-diff', '--no-color', '--unified=3', base, '--', 'src', 'scripts', 'apps');
+      const roots = ['src', 'scripts', 'apps', 'graphs'];
+      diff = '';
       files = {};
-      const changed = git('diff', '--name-only', '--no-renames', '-z', base, '--', 'src', 'scripts', 'apps');
+      const changed = git('diff', '--name-only', '--no-renames', '-z', base, '--', ...roots);
       for (const file of changed.split('\0').filter(Boolean)) {
         const exists = git('ls-tree', '--name-only', base, '--', file).trim() === file;
         const before = exists ? git('show', `${base}:${file}`) : '';
@@ -135,11 +140,10 @@ export function runHostPathLiteralsGate(options: { cwd?: string; base?: string; 
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
         files[file] = { before, after };
       }
-      const untracked = git('ls-files', '--others', '--exclude-standard', '-z', '--', 'src', 'scripts', 'apps');
+      const untracked = git('ls-files', '--others', '--exclude-standard', '-z', '--', ...roots);
       for (const file of untracked.split('\0').filter(Boolean)) {
         const content = readFileSync(join(cwd, file), 'utf8');
         files[file] = { before: '', after: content };
-        diff += `\n+++ b/${file}\n@@ -0,0 +1 @@\n${content.split('\n').map(line => `+${line}`).join('\n')}\n`;
       }
     } catch (error) {
       log(`host-path-literals: cannot read baseline: ${String(error)}`);

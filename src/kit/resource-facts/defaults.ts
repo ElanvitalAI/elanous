@@ -4,15 +4,15 @@
 import type { Caps, HostFact, LlmRouting, ReviewPolicy } from './types.js';
 import { catalogRouteModelId } from './llm-catalog.js';
 
-type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'guardian'> & { ncpu?: number | null };
+type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'guardian' | 'registryHealth'> & { ncpu?: number | null };
 
 /** Host census 11-27 — the last-resort seed only (every use is logged «default used»). Office and cloud hosts alike are
  *  capacity hosts; whether one answers is the guardian's probe (host-availability.yaml), not this list (CLOUD-HQ-FORMAL). */
 export const DEFAULT_HOSTS: readonly DefaultHost[] = [
-  { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 1 },
-  { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 2 },
-  { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 3 },
-  { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', registryHealth: 'ready', priority: 4 },
+  { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 1 },
+  { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 2 },
+  { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 3 },
+  { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 4 },
   // CLOUD-HQ-FORMAL (대표 12-03): no host is the HQ by default — the HQ is the lease holder ⊕ federation.yaml hq.authorityLocation
   // (src/hq/declaration.ts → resolveFacts hqHost). The old office HQ is a capacity host like the rest.
   { host: 'mshq', roles: ['hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 9 },
@@ -56,6 +56,9 @@ export const DEFAULT_LLM: LlmRouting = {
     // review.reviewers.gemini-acp.engine) — hands and loop voices keep gemini-acp (hydrogen).
     // The model id lives only in graphs/policies/llm/catalog.yaml (route gemini-neon-acp) — read lazily (LLM-CATALOG-ONE).
     'gemini-neon-acp': { provider: 'agy', accounts: ['default'], engine: 'gemini-neon-acp', get model() { return catalogRouteModelId('gemini-neon-acp'); }, cost: 'subscription', owner: 'OP' },
+    // REVIEW-AGY-CLAUDE (대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다 허용»): the review mix's agy-claude reviewer — the agy login's
+    // CLAUDE quota group (catalog slot review.agy-claude · the model id lives only in catalog.yaml).
+    'agy-claude-acp': { provider: 'agy', accounts: ['default'], engine: 'agy-claude-acp', get model() { return catalogRouteModelId('review.agy-claude'); }, cost: 'subscription', owner: 'OP' },
     'grok': { provider: 'grok', accounts: ['default'], engine: 'grok', model: 'grok-4.7', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-plan': { provider: 'zai', accounts: ['plan-5h', 'plan-week'], engine: 'glm', model: 'glm-5.3', cost: 'subscription', owner: 'GUARDIAN' },
     'glm-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'glm', model: 'z-ai/glm-5.3', cost: 'credits', owner: 'GUARDIAN' },

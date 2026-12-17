@@ -4,7 +4,7 @@
 // C: nothing measured the whole chain — the ladder probed the wrong HQ for 45h (12-14~16) and the golden image stopped baking, unseen.
 // Q: one read-only pass that says which ring is broken, every day, without the HQ?
 // A: nine measurements against graphs/policies/hq-dr-failover-door.yaml `liveness` (+ hq-backup-chain.yaml rpo) → JSON or one line
-//    → one ledger row (state_dir/liveness.jsonl) → one DR card only when a ring is broken. rc 0 all ok · 1 a ring broken.
+//    → one ledger row (state_dir/liveness.jsonl) → one DR card only when a ring is broken. rc 0 all ok · 1 a ring broken or unmeasured.
 // 세 얼굴: 관측 = the nine rings (ok · broken · unmeasured) · 판단 근거 = the policy limits printed per ring · 수복과 인계 = the DR card names
 //          the broken ring and its owner hint; the fix is the owner's (this command never writes a decision, a request or starts a VM).
 // ⛔ read-only · no secret printed (the bot token is read from config and used only in the getMe URL) · no host name literal.
@@ -152,7 +152,7 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
 
   const broken = rings.filter((r) => r.state === 'broken').map((r) => r.id);
   const unmeasured = rings.filter((r) => r.state === 'unmeasured').map((r) => r.id);
-  return { at: kst(now).full, rings, broken, unmeasured, ok: broken.length === 0 };
+  return { at: kst(now).full, rings, broken, unmeasured, ok: broken.length === 0 && unmeasured.length === 0 };
 }
 
 export function livenessLine(r: LivenessReport): string {

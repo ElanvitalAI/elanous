@@ -56,8 +56,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     tick(); tick();
     const e1 = { ssh: e1Calls.length, bounded: Date.now() - began < 10_000 }; // 출처: R-TST36 · 장면 리터럴 — never a stuck tick
 
-    const observed = { c1: { exits, rows: c1Rows }, c2: { inWindow, pastWindow }, e1 };
-    const expected = { c1: { exits: [0, 0], rows: 2 * each }, c2: { inWindow: { remembered: 0, own: 1 }, pastWindow: { remembered: 1, own: 2 } }, e1: { ssh: 2, bounded: true } };
+    // Failure injection: persist diagnostic messages in the simulation's execution record, and verify restart/preservation.
+    const failureRoot = join(root, 'failures');
+    const failures = ['lock', 'write', 'rename'].map((stage) => {
+      const stageRoot = join(failureRoot, stage);
+      fileSshDownMemory(stageRoot, WINDOW_MS, () => t).markDown('prior');
+      const before = readFileSync(sshDownPath(stageRoot), 'utf8');
+      const logs: string[] = [];
+      const failed = fileSshDownMemory(stageRoot, WINDOW_MS, () => t, {
+        [stage]: () => { throw new Error(`injected ${stage}`); },
+        warn: (message) => logs.push(message),
+      });
+      failed.markDown('new');
+      const restarted = fileSshDownMemory(stageRoot, WINDOW_MS, () => t);
+      return { stage, logs, preserved: readFileSync(sshDownPath(stageRoot), 'utf8') === before && !!restarted.downUntil('prior') && !restarted.downUntil('new') };
+    });
+    const badRoot = join(failureRoot, 'read');
+    const badFile = sshDownPath(badRoot);
+    mkdirSync(join(badRoot, 'land-graph'), { recursive: true }); writeFileSync(badFile, '{broken');
+    const readLogs: string[] = [];
+    const unreadable = fileSshDownMemory(badRoot, WINDOW_MS, () => t, { warn: (message) => readLogs.push(message) });
+    const readMiss = unreadable.downUntil('prior') === null;
+    unreadable.markDown('new');
+    const readPreserved = readFileSync(badFile, 'utf8') === '{broken';
+    ctx.recorder.event('simkit.metric', { failureDiagnostics: failures, readDiagnostics: readLogs, readPreserved });
+    const failureChecks = failures.every(({ stage, logs, preserved }) => preserved && logs.some((message) => message.includes(`${stage} failed`) && message.includes(`injected ${stage}`))) && readMiss && readPreserved && readLogs.length === 2 && readLogs.every((message) => message.includes('read failed'));
+    const observed = { c1: { exits, rows: c1Rows }, c2: { inWindow, pastWindow }, e1, failureChecks };
+    const expected = { c1: { exits: [0, 0], rows: 2 * each }, c2: { inWindow: { remembered: 0, own: 1 }, pastWindow: { remembered: 1, own: 2 } }, e1: { ssh: 2, bounded: true }, failureChecks: true };
     ctx.recorder.event('simkit.metric', observed);
     return JSON.stringify(observed) === JSON.stringify(expected) ? { ok: true } : { ok: false, diff: `expected ${JSON.stringify(expected)}, got ${JSON.stringify(observed)}` };
   },

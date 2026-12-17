@@ -25,14 +25,16 @@ export function liveGeminiBlocked(stateRoot: string, now = Date.now(), installed
 /** A review lane on an ACP reviewer failed: a quota/limit or login failure of gemini-acp blocks it until the stated reset
  *  (else the policy's usage_limit_block_min) so the next decision moves its PRs to the other half. Other failures: no block. */
 export function recordReviewerFailure(input: { stateRoot: string; reviewer: string; message: string; now?: number; policy?: ReviewMixPolicy }): string | null {
-  if (input.reviewer !== 'gemini-acp') return null;
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: only a reviewer whose policy row carries a usage-limit rule is blocked by its failure (no name).
+  const policy = input.policy ?? loadReviewMixPolicy();
+  const minutes = (policy.blockRules as Readonly<Record<string, { usageLimitBlockMin?: number } | undefined>>)[input.reviewer]?.usageLimitBlockMin;
+  if (minutes === undefined) return null;
   const now = input.now ?? Date.now();
   const { classifyHandFailure } = require('../../acp/acp-hand-event-adapter.js') as typeof import('../../acp/acp-hand-event-adapter.js');
   const f = classifyHandFailure(new Error(input.message), () => new Date(now));
   if (f.class !== 'usage_limit' && f.class !== 'auth') return null;
-  const policy = input.policy ?? loadReviewMixPolicy();
   const reset = f.resetAt ? Date.parse(f.resetAt) : NaN;
-  const until = Number.isFinite(reset) && reset > now ? reset : now + policy.geminiUsageBlockMin * 60_000;
+  const until = Number.isFinite(reset) && reset > now ? reset : now + minutes * 60_000;
   const reason = f.class === 'usage_limit' ? 'agy usage limit' : 'agy login';
   const path = geminiBlockPath(input.stateRoot);
   try { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, `${JSON.stringify({ until, reason, at: now })}\n`); renameSync(tmp, path); } catch { /* fail-open */ }

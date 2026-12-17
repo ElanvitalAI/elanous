@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-PREEMPT-HOLD-PER-PROVIDER": {
+      "expect": "green",
+      "reason": "A mass-preemption hold is scoped to the reclaimed provider/region; other providers' spot offers stay usable (unknown scope holds all).",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

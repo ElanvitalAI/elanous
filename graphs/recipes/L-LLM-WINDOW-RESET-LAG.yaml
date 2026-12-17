@@ -10,9 +10,9 @@ check:
   - "eln usage"
   - "eln logs --grep llm.window.reset --since 2h"
 device:
-  state: pending
+  state: present
   name: "수호자 supply 기관 — resetsAt 경과 시 world event 깨움 ⊕ llm.window.reset 1회 ⊕ 리셋 계정은 dwell 없이 재레벨링 (LLM-WINDOW-RESET-EVENT)"
-  pr: 45104
+  evidence: "src/kit/resource-facts/llm-window-reset.ts"
 manual:
   - "resetsAt 이 지났는데 계정 레벨이 그대로면 eln usage 로 스냅숏을 새로 찍게 하고 레벨을 다시 읽는다"
   - "원격 손 호스트 config 의 손 패치(계정 회전 임계)가 리셋 뒤에도 남았는지 본다"

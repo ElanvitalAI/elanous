@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED": {
+      "expect": "green",
+      "greenSince": "REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED",
+      "reason": "The review ledger records terra on even PRs and grok on both heads of an odd PR. Capped or unmeasured grok yields to terra."
+    }
+  }
+}

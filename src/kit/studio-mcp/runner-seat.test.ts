@@ -603,3 +603,80 @@ test('MCP tools/call gen3d returns request_id on timeout, recovers GLB at zero c
     f.close();
   }
 });
+
+// GEN3D-SEAT-ENGINE-FALLBACK — one class code carries a Meshy seat and a RunPod seat. A pre-hold credit refusal on Meshy moves on to RunPod;
+// a refusal after a hold (or a Meshy success) does not, so nothing is paid twice.
+const HTTP_PAYMENT_REQUIRED = 402;
+const FALLBACK_NOW = Date.parse('2027-01-04T01:00:00Z');
+
+type FallbackReply = 'ok' | 'budget-exhausted' | 'seat-cap-reached' | 'provider-credit-out-held';
+
+async function withFallbackSeats(
+  replies: Record<'image-to-3d-meshy' | 'image-to-3d', FallbackReply>,
+  check: (run: () => Promise<Awaited<ReturnType<ReturnType<typeof createSeatGen3dRunner>['run']>>>, jobsCalled: string[]) => Promise<void>,
+) {
+  const dir = await mkdtemp(join(tmpdir(), 'runner-seat-fallback-'));
+  try {
+    const seatsPath = seatsFile(join(dir, 'instance'));
+    await mkdir(join(dir, 'instance', 'compute-grant'), { recursive: true });
+    const seat = (id: string, job: string) => ({
+      relay: RELAY, grant: `g-${id}`, seat: `s-${id}`, token: `egs_${id}_test`, from: 'Class',
+      jobs: [job], until: '2027-01-04T14:59:59.000Z', redeemedAt: '2027-01-04T00:00:00.000Z',
+    });
+    await writeFile(seatsPath, JSON.stringify({
+      seats: [seat('meshy', 'image-to-3d-meshy'), seat('runpod', 'image-to-3d')],
+      pending: [],
+    }));
+    const photo = join(dir, 'booth.jpg');
+    await writeFile(photo, JPEG);
+    const jobsCalled: string[] = [];
+    const fetchImpl = async (url: string, init?: RequestInit) => {
+      if (url === `${RELAY}/v1/grant/run`) {
+        const job = (JSON.parse(String(init?.body)) as { job: 'image-to-3d-meshy' | 'image-to-3d' }).job;
+        jobsCalled.push(job);
+        const reply = replies[job];
+        if (reply === 'ok') return Response.json({ output: { modelUrl: `${RELAY}/v1/grant/files/${job}` }, left: '$1.00' });
+        if (reply === 'provider-credit-out-held') {
+          return Response.json({ error: { code: 'provider-credit-out' }, request_id: 'req-held-1' }, { status: HTTP_PAYMENT_REQUIRED });
+        }
+        return Response.json({ error: { code: reply } }, { status: HTTP_PAYMENT_REQUIRED });
+      }
+      return new Response(GLB, { status: 200, headers: { 'content-type': 'model/gltf-binary' } });
+    };
+    const runner = createSeatGen3dRunner({ seatsPath, fetch: fetchImpl, now: () => FALLBACK_NOW });
+    await check(
+      () => runner.run({ image_path: photo, quality: 'preview', out_dir: join(dir, 'out') }, new AbortController().signal),
+      jobsCalled,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test('gen3d seat fallback: Meshy refused budget-exhausted before a hold → RunPod job runs and engine is runpod', () =>
+  withFallbackSeats({ 'image-to-3d-meshy': 'budget-exhausted', 'image-to-3d': 'ok' }, async (run, jobsCalled) => {
+    const result = await run();
+    expect(jobsCalled).toEqual(['image-to-3d-meshy', 'image-to-3d']);
+    expect('glb_path' in result && result.engine).toBe('runpod');
+  }));
+
+test('gen3d seat fallback: both engines out of credit → no-credit after trying each once', () =>
+  withFallbackSeats({ 'image-to-3d-meshy': 'budget-exhausted', 'image-to-3d': 'seat-cap-reached' }, async (run, jobsCalled) => {
+    const result = await run();
+    expect(jobsCalled).toEqual(['image-to-3d-meshy', 'image-to-3d']);
+    expect(result).toEqual({ refused: 'no-credit' });
+  }));
+
+test('gen3d seat fallback: Meshy success never calls RunPod', () =>
+  withFallbackSeats({ 'image-to-3d-meshy': 'ok', 'image-to-3d': 'ok' }, async (run, jobsCalled) => {
+    const result = await run();
+    expect(jobsCalled).toEqual(['image-to-3d-meshy']);
+    expect('glb_path' in result && result.engine).toBe('meshy');
+  }));
+
+test('gen3d seat fallback: a refusal after a hold (request id) ends the run without trying RunPod', () =>
+  withFallbackSeats({ 'image-to-3d-meshy': 'provider-credit-out-held', 'image-to-3d': 'ok' }, async (run, jobsCalled) => {
+    const result = await run();
+    expect(jobsCalled).toEqual(['image-to-3d-meshy']);
+    expect(result).toEqual({ refused: 'provider-credit-out', request_id: 'req-held-1' });
+  }));

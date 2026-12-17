@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PLAYTEST-BUG-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real playtest bug-card module on a synthetic shop with two planted bugs; reproduce-on-file, recipe save/load, re-check after fix, scope fail closed."
+    }
+  }
+}

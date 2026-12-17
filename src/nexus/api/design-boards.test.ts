@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createDesignBoard } from '../../../apps/desktop/src/design/design-model';
+import { createDesignStore } from '../../../apps/desktop/src/design/design-store';
 import { handleDesignBoards, listDesignBoardRows, type DesignBoardsRouteDeps } from './design-boards';
 import { DESIGN_BOARDS_PATH } from './rest-route-paths';
 
@@ -142,6 +143,23 @@ describe('/v1/design/boards', () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'broken.json'), '{nope');
     expect(listDesignBoardRows(deps)).toMatchObject({ boards: [], reason: 'unreadable' });
+  });
+
+  test('POST { action: export-frame } writes the saved frame as PNG·SVG·HTML under the project outputs folder', async () => {
+    const deps = projectDeps();
+    const root = deps.resolveRepository!().repoRoot!;
+    const board = createDesignBoard({ id: 'exp', projectId: 'p', title: 'Exp', updatedAt: '2026-12-12T00:00:00.000Z', frames: [{
+      id: 'home', title: 'Home', stepId: null, device: 'web', width: 320, height: 200,
+      layers: [{ id: 'cta', name: 'CTA', kind: 'button', text: 'Start', tokenRefs: {}, style: { fill: '#112233' } }],
+    }] });
+    createDesignStore({ projectRoot: root }).saveBoard(board);
+    const res = await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame', frameId: 'home' });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { ok: boolean; files: string[] };
+    expect(body.files).toEqual(['.elanous/outputs/exp-home.png', '.elanous/outputs/exp-home.svg', '.elanous/outputs/exp-home.html']);
+    expect(readFileSync(join(root, body.files[1]!), 'utf8')).toContain('>Start</text>');
+    expect((await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame', frameId: 'nope' })).status).toBe(404);
+    expect((await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame' })).status).toBe(400);
   });
 });
 

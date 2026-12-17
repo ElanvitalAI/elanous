@@ -1,0 +1,38 @@
+import { expect, test } from 'bun:test';
+import { tmpdir } from 'node:os';
+import { takesSlot } from './graph-nodes.js';
+import { claimSlotScene, openPrDedupScene } from '../../ux-sim/sim-world/supervisors/mission-harvest-claim-slot-dedup.js';
+
+test('MISSION-HARVEST-CLAIM-NO-SLOT · 5 slots · 2 live batches ⊕ 3 done-claim missions → room 3 (was 0)', () => {
+  expect(claimSlotScene(tmpdir())).toEqual({ before: 0, after: 3, cap: 5, placed: 2, ended: 3 });   // 출처: #47133 장면 — 12-17 06:56 msb1 실측 꼴(cap 5 · 지휘자 묶음 2 · done-claim 3)
+});
+test('MISSION-HARVEST-CLAIM-NO-SLOT · a running claimed mission keeps its slot', () => {
+  expect(claimSlotScene(tmpdir(), { running: true })).toMatchObject({ after: 2, placed: 3, ended: 3 });
+});
+for (const via of ['ancestor', 'patch-id'] as const) {
+  test(`MISSION-HARVEST-OPEN-PR-DEDUP · head in open PR (${via}) → linked · 0 new PRs`, () => {
+    const s = openPrDedupScene(tmpdir(), via);
+    expect(s).toMatchObject({ ships: 0, linked: 1, pr: 46946, status: 'done' });
+    expect(s.evidence[0]).toContain('pr:#46946');
+  });
+}
+test('MISSION-HARVEST-OPEN-PR-DEDUP · a failed PR read · an unreadable snapshot hold the harvest (no ship · read again)', () => {
+  expect(openPrDedupScene(tmpdir(), 'error')).toMatchObject({ ships: 0, linked: 0, unread: 1, status: 'placed' });
+  expect(openPrDedupScene(tmpdir(), 'snapshot-error')).toMatchObject({ ships: 0, linked: 0, unread: 1, status: 'placed' });
+  // the live shape (#47133 r1b): lenient openPrs = [] but the strict harvest read has no snapshot → still held
+  expect(openPrDedupScene(tmpdir(), 'strict-missing')).toMatchObject({ ships: 0, linked: 0, unread: 1, status: 'placed' });
+});
+test('MISSION-HARVEST-CLAIM-NO-SLOT · a mission resumed outside the conductor takes its slot again', () => {
+  expect(claimSlotScene(tmpdir(), { resume: true })).toMatchObject({ after: 2, ended: 2 });
+});
+test('MISSION-HARVEST-OPEN-PR-DEDUP · head not in the PR · no PR naming the cell → ships as before', () => {
+  expect(openPrDedupScene(tmpdir(), 'absent')).toMatchObject({ ships: 1, linked: 0 });
+  expect(openPrDedupScene(tmpdir(), 'no-candidate')).toMatchObject({ ships: 1, linked: 0 });
+});
+test('MISSION-HARVEST-CLAIM-NO-SLOT · takesSlot: ended adopted row frees · cleared endedAt (relaunch/resume) takes it again', () => {
+  const row = { adopted: { cell: 'C', branch: 'b', checkout: '~/c', base: 'origin/main', seat: 'OP', endedAt: '2026-12-16T00:00:00Z' } };
+  expect(takesSlot(row)).toBe(false);
+  delete (row.adopted as { endedAt?: string }).endedAt;
+  expect(takesSlot(row)).toBe(true);
+  expect(takesSlot({})).toBe(true);
+});

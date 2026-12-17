@@ -70,9 +70,9 @@ describe('git facts on a real repository', () => {
 });
 
 describe('classification', () => {
-  test('in-main closes past soft protections (GREEN · fresh head) but never past a hard one (queue)', () => {
+  test('in-main never closes a GREEN or queued head', () => {
     const rows = fleetTriageRows([mk({ pr: 1, green: true, idleHours: 2 }), mk({ pr: 2, queued: true })], new Map([[1, fact(1, { inMain: true })], [2, fact(2, { patchIdInMain: true })]]), POL, CLOSE);
-    expect(rows.map(r => [r.pr, r.cls, r.protectedBy.length])).toEqual([[1, 'in-main', 0], [2, 'in-main', 1]]);
+    expect(rows.map(r => [r.pr, r.cls, r.protectedBy.length])).toEqual([[1, 'in-main', 1], [2, 'in-main', 1]]);
   });
   test('12-09 false positive replay: same cell, different patch → not a duplicate', () => {
     const cell = { id: 'ACP-PARITY', status: 'yellow', movedHours: 100 };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-NEXT-VERSION-AUTO-APPROVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RELEASE-NEXT-VERSION-AUTO-APPROVE",
+      "reason": "A published run approves the current board once and the scheduler opens its cut. A stopped run keeps its approval. A missing cut opens one P0 for RELEASE-ROCKET at +10 min."
+    }
+  }
+}

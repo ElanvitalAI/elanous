@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/CROSS-JOURNEY-SIM-ABC": {
+      "expect": "green",
+      "reason": "Part II §20: a public link in Rooms, a company template visible in the team room, and a restored profile with a morning summary that can start an app.",
+      "greenSince": "CROSS-JOURNEY-SIM-ABC"
+    }
+  }
+}

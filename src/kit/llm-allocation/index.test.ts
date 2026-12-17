@@ -103,7 +103,7 @@ test('Guardian shifts both hands (DSP) and reviews (REVIEW-LOOP) from account A 
     reviewMix,
     claudeHands,
     claudeAccounts: makeClaudeStates(root, now.getTime(), 0.4),
-    grokUsable: true,
+    grokUsable: true, weeklyUsableAt: () => true,
     now,
     defaultClaudeHome: join(root, 'home-default'),
   });
@@ -146,7 +146,7 @@ test('Guardian shifts both hands (DSP) and reviews (REVIEW-LOOP) from account A 
     reviewMix,
     claudeHands,
     claudeAccounts: makeClaudeStates(root, t2.getTime(), 0.96, 0.25),
-    grokUsable: true,
+    grokUsable: true, weeklyUsableAt: () => true,
     now: t2,
     defaultClaudeHome: join(root, 'home-default'),
   });
@@ -203,7 +203,7 @@ test('Single write door refuses DSP/REVIEW-LOOP writes and fail-closed rejects G
     reviewMix,
     claudeHands,
     claudeAccounts: makeClaudeStates(root, now.getTime(), 0.2),
-    grokUsable: true,
+    grokUsable: true, weeklyUsableAt: () => true,
     now,
     defaultClaudeHome: join(root, 'home-default'),
   });

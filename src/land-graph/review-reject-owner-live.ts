@@ -14,6 +14,16 @@ export interface LiveRepairOwnerInput {
   /** The PR-own diff identity of a head (the identity door) · null = unmeasured. */
   readonly ownDiffId: (head: string) => string | null;
   readonly post?: (to: string, text: string, correlationId: string) => void;
+  /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ④: the PR's reviews (the review index) — the re-review verdict of a pushed repair head. */
+  readonly reviews?: (pr: number) => readonly { readonly head: string; readonly verdict: string; readonly at: string }[];
+}
+
+/** ④ — the newest PASS / FAIL review of a head (a 7–40 hex prefix) · null = none yet (pure). */
+export function headVerdict(reviews: readonly { readonly head: string; readonly verdict: string; readonly at: string }[], head: string): 'PASS' | 'FAIL' | null {
+  const h = head.toLowerCase();
+  const mine = reviews.filter(r => typeof r.head === 'string' && h.length >= 7 && r.head.toLowerCase().startsWith(h))
+    .map(r => ({ v: r.verdict.toUpperCase(), at: Date.parse(r.at) })).filter(r => r.v === 'PASS' || r.v === 'FAIL').sort((a, b) => a.at - b.at);
+  return (mine.at(-1)?.v as 'PASS' | 'FAIL' | undefined) ?? null;
 }
 
 const REPAIR_HELD = new Set(['requested', 'launching', 'launched']);
@@ -138,6 +148,7 @@ export function liveRepairOwnerPorts(i: LiveRepairOwnerInput): RepairOwnerPorts 
       return (await runGh(['pr', 'close', String(pr), '--repo', i.slug, '--comment', comment], '')) === 0;
     },
     ...(i.post ? { notice: (to: string, text: string, correlationId: string) => i.post!(to, text, correlationId) } : {}),
+    ...(i.reviews ? { reviewVerdict: (pr: number, head: string) => headVerdict(i.reviews!(pr), head) } : {}),
     // One repository activity page per tick. A comment changes updatedAt, and a push may carry an old commit.
     pushedAt(prs) {
       let times = new Map<number, string>();

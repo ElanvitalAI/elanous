@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRD-BRAIN": {
+      "expect": "green",
+      "reason": "BRD ticks use the supply ratio, enforce rights, check outcomes and fall back to policy.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

@@ -22,6 +22,8 @@ import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { RunStep } from '../../self-implement/run-step-types.js';
 import { applyCanvasEdit, DEFAULT_APPLY_CHECKS, diffGraphV2, type ApplyHistoryOptions, type ApplyIssue, type CanvasApplyResult } from './apply-history.js';
+import type { FreezeChange, FreezeProposal, FreezeStrip } from './weave-freeze-types.js';
+export type { FreezeChange, FreezeProposal, FreezeStrip } from './weave-freeze-types.js';
 
 type NodeAdded = Extract<RunStep, { type: 'node-added' }>;
 type EdgeRerouted = Extract<RunStep, { type: 'edge-rerouted' }>;
@@ -50,10 +52,6 @@ export function appendEventsFromRunSteps(graphId: string, runId: string, steps: 
   return out;
 }
 
-export type FreezeChange =
-  | { readonly kind: 'node-added'; readonly eventId: string; readonly node: string; readonly type: string; readonly reason: string; readonly by: string }
-  /** `was: ''` = a new edge (no previous target). Outcome '' = the plain `to` edge. */
-  | { readonly kind: 'edge-rerouted'; readonly eventId: string; readonly from: string; readonly outcome: string; readonly was: string; readonly to: string; readonly reason: string; readonly by: string };
 
 export interface RunLocalWeave {
   readonly graphId: string;
@@ -174,14 +172,6 @@ function readTombstones(opts: ApplyHistoryOptions): Set<string> {
 
 // ── strip · choices ───────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface FreezeStrip {
-  readonly graphId: string;
-  readonly runId: string;
-  readonly title: string;
-  readonly changes: readonly (FreezeChange & { readonly discardedBefore: boolean })[];
-  readonly choices: readonly ['once', 'freeze', 'discard'];
-  readonly defaultChoice: 'once';
-}
 
 /** The run-end strip «이 런에서 생긴 변경 N» — null when the run changed nothing. */
 export function freezeStrip(local: RunLocalWeave, opts: ApplyHistoryOptions = {}): FreezeStrip | null {
@@ -213,16 +203,6 @@ export function chooseDiscard(local: RunLocalWeave, by: string, opts: ApplyHisto
   return { choice: 'discard', tombstones: local.changes.length };
 }
 
-export interface FreezeProposal {
-  readonly choice: 'freeze';
-  readonly graphId: string;
-  readonly runId: string;
-  readonly baseYaml: string;
-  readonly nextYaml: string;
-  readonly issues: readonly ApplyIssue[];
-  /** True when the apply checks and the scope lock pass — the [적용] button is enabled for a person. */
-  readonly applicable: boolean;
-}
 
 /** Freeze scope lock: next may differ from canon only by the appended nodes and the edges the events named. */
 export function checkFreezeScope(local: RunLocalWeave, nextYaml: string): ApplyIssue[] {

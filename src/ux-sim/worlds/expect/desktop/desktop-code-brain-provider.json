@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-CODE-BRAIN-PROVIDER": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Boot selects OpenRouter from the vault, clears setup mode and answers chat. Usable Codex stays selected."
+    }
+  }
+}

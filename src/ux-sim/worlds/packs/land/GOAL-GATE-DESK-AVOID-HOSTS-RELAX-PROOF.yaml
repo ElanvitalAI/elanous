@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-GATE-DESK-AVOID-HOSTS-RELAX-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-GATE-DESK-AVOID-HOSTS-RELAX-PROOF.ts
+fixture:
+  pr: 46656
+  recovered: msb1
+  excluded: minim5
+  spot: spot1
+  cores: 8

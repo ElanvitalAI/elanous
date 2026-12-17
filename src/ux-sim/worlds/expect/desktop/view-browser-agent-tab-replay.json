@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VIEW-BROWSER-AGENT-TAB-REPLAY": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The chat browser widget follows the session actor by seq: after a renderer restart it resumes after its last seen seq, missed consent, Stop and ended events arrive once in order, an unknown or ended session reads ended once, and no event detail reaches the page."
+    }
+  }
+}

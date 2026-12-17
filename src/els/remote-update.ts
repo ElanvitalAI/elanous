@@ -5,11 +5,10 @@ import { isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { FederatedHost } from './hosts.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
-import type { UpdatePane, UpdateResultRow } from './update-all.js';
+import { loadUpdateAllPolicy, type UpdatePane, type UpdateResultRow } from './update-all.js';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const MAX_OUTPUT = 1024 * 1024;
-const REMOTE_TIMEOUT_MS = 31 * 60 * 1000;
 const marker = 'ELS_UPDATE_ALL_RESULT=';
 const beforeMarker = 'ELS_UPDATE_ALL_BEFORE=';
 const refusedMarker = 'ELS_UPDATE_ALL_REFUSED=';
@@ -122,7 +121,7 @@ export async function runRemoteUpdate(
   desired: string,
   progress?: (message: string) => void,
   actor?: string,
-  options?: { readonly transport?: RemoteUpdateTransport },
+  options?: { readonly transport?: RemoteUpdateTransport; /** tests: the per-host budget and the ssh binary */ readonly timeoutMs?: number; readonly sshCommand?: string },
 ): Promise<{
   result: UpdateResultRow['result']; detail: string; panes: UpdateResultRow[]; requested?: number;
 }> {
@@ -137,11 +136,20 @@ export async function runRemoteUpdate(
   const output = options?.transport
     ? await options.transport(argv, script, chunk => lines?.write(chunk)).finally(() => lines?.end())
     : await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn('ssh', argv, { stdio: ['pipe', 'pipe', 'pipe'] });
+      let timedOut = false;
+      const child = spawn(options?.sshCommand ?? 'ssh', argv, { stdio: ['pipe', 'pipe', 'pipe'] });
       child.stdin.on('error', reject);
       child.stdin.end(script);
       let stdout = ''; let stderr = ''; let bytes = 0;
-      const timer = setTimeout(() => child.kill('SIGKILL'), REMOTE_TIMEOUT_MS);
+      // RAIL-UPDATE-ALL-TIMEOUT (12-17 rail 912e7037): the old 31 min cap outlived the rail's 25 min update-all node — one silent host
+      // held the whole wave until SIGTERM, so the local migrate and rail.done never ran. A host now ends within its policy budget
+      // as a failed row and the wave goes on.
+      const timeoutMs = options?.timeoutMs ?? loadUpdateAllPolicy().remoteUpdateTimeoutMs;
+      // settle at the deadline itself — a grandchild still holding the pipes must not keep the wave waiting for 'close'
+      const timer = setTimeout(() => {
+        timedOut = true; child.kill('SIGKILL'); lines?.end();
+        reject(new Error(`${host.name}: remote update timed out after ${Math.round(timeoutMs / 1000)}s (update-all.yaml remote_update_timeout_ms)`));
+      }, timeoutMs);
       const append = (chunk: Buffer, channel: 'stdout' | 'stderr') => {
         bytes += chunk.length;
         if (bytes > MAX_OUTPUT) { child.kill('SIGKILL'); return; }
@@ -150,7 +158,11 @@ export async function runRemoteUpdate(
       child.stdout.on('data', (chunk: Buffer) => append(chunk, 'stdout'));
       child.stderr.on('data', (chunk: Buffer) => { append(chunk, 'stderr'); lines?.write(chunk); });
       child.on('error', reject);
-      child.on('close', code => { clearTimeout(timer); lines?.end(); resolve({ code, stdout, stderr }); });
+      child.on('close', code => {
+        clearTimeout(timer);
+        if (timedOut) return;   // already rejected at the deadline
+        lines?.end(); resolve({ code, stdout, stderr });
+      });
     });
   if (output.code !== 0 && output.code !== 1) throw new Error(`${host.name}: SSH/local catch-up failed (${output.code}); ${remoteRefusal(output.stdout, output.stderr)}`);
   const oldLine = output.stdout.split(/\r?\n/).find(row => row.startsWith(beforeMarker));

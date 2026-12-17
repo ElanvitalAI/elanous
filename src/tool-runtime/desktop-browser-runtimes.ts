@@ -450,6 +450,9 @@ export const DESKTOP_BROWSER_RUNTIMES: ToolRuntime[] = DESKTOP_BROWSER_TOOL_NAME
   surfaces: ['tui', 'mcp'],
   run: (req, context) => {
     const member = context?.appDeploymentOwner?.memberId ?? context?.verifiedOwner?.id;
-    return run(name, { ...req, cursorMember: member, spaceMember: member });
+    // VIEW-BROWSER-AGENT-TAB A4 — the chat names this call by its tool-call id: when the step starts a session the desktop
+    // tells the chat page «call → session» at once (before a consent wait), so the widget follows from the first event.
+    const callId = typeof context?.toolCallId === 'string' ? context.toolCallId : undefined;
+    return run(name, { ...req, cursorMember: member, spaceMember: member, ...(callId ? { callId } : {}) });
   },
 }));

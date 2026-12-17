@@ -64,11 +64,26 @@ function defaultLogPath(): string {
   return joinPath(elanousStateRoot(), 'control.log');
 }
 
-/** Add the requested kill grace to a plain timeout invocation without changing other commands. */
+/** Normalize only timeout's own options. The command after the duration may have its own -k. */
 export function launchdTimeoutArguments(args: readonly string[]): readonly string[] {
   const executable = args[0]?.split('/').pop();
-  if ((executable !== 'timeout' && executable !== 'gtimeout') || !/^\d+(?:\.\d+)?[smhd]?$/u.test(args[1] ?? '') || args.length < 3) return args;
-  return [args[0]!, '-k', '5', ...args.slice(1)];
+  if (executable !== 'timeout' && executable !== 'gtimeout') return args;
+
+  const options: string[] = [];
+  let i = 1;
+  while (args[i]?.startsWith('-')) {
+    const option = args[i++]!;
+    if (option === '-k' || option === '--kill-after') {
+      i++;
+      continue;
+    }
+    if (option.startsWith('-k') || option.startsWith('--kill-after=')) continue;
+    options.push(option);
+    if (option === '--') break;
+    if (option === '-s' || option === '--signal') options.push(args[i++]!);
+  }
+  if (!args[i + 1] || !/^(?:\d+\.?\d*|\.\d+)[smhd]?$/u.test(args[i] ?? '')) return args;
+  return [args[0]!, '-k', '5', ...options, ...args.slice(i)];
 }
 
 /** Generate the plist body. Pure — tests can verify the content

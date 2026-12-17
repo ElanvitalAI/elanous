@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-GAP-JUDGE-BUTLER-01A155674F8A7CAA-PROOF": {
+      "expect": "green",
+      "greenSince": "ELAN-GAP-JUDGE-BUTLER-01A155674F8A7CAA",
+      "reason": "A missing table row reproduces the brain report. The declared row refires REVIEW-LOOP through the trigger registry, starts a review and decreases review_waiting."
+    }
+  }
+}

@@ -1,0 +1,18 @@
+# TC-SUBCOORD-WATCH 엣지 (a) — 하위 조율자 GATE-DESK 틱 정지 50분(자기 last-tick) → TC 가 감지해 부활 주인 RUN-DOCTOR 에 «루프 재기동» 처방 1
+# (TC-RX-LEVERS: subcoords.revive_by · 단계는 deputy GUARDIAN 이 stage-jam 재경로로 붙잡는다)
+# · 다음 틱 GATE-DESK 가 다시 틱(3분) → 기계 verify(subcoord_silent:GATE-DESK <= 0 — 올린 규칙 그대로) 로 verified.
+schema: elan-sim-scene@1
+id: TC-E9-SUBCOORD-TICK-STOP
+title: 하위 조율자 틱 정지 → 부활 주인(RUN-DOCTOR) 처방 1 · 부활로 verified
+agent: tc-super-agent
+assumptions: { seed: 109, clock: "2026-12-17T14:40:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { "phase:lands_per_hour": 30, "phase:greens_per_hour": 10 }
+    context: { "subtick:GATE-DESK": '{"ageMin":50,"kpiOk":true,"kpiLine":"pregate_waiting 1 건 (목표 ≤ 3)","acted":0}' }
+  - context: { "subtick:GATE-DESK": '{"ageMin":3,"kpiOk":true,"kpiLine":"pregate_waiting 1 건 (목표 ≤ 3)","acted":0}' }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: RUN-DOCTOR, count: 1 }
+  - { tick: 1, kind: mail, to: RUN-DOCTOR, count: 1 }
+  - { tick: 2, kind: acted, row: rx-verified, to: RUN-DOCTOR, count: 1 }
+  - { kind: acted, row: prescribe, to: GATE-DESK, none: true }

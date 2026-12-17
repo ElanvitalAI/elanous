@@ -23,6 +23,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
+import { splitOf } from '../fleet-conductor/index.js';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { contractDocumentBlock, missingContractBlocks, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { loadCellDoorPolicy, planCellNew } from '../cell-door/index.js';
@@ -340,7 +341,7 @@ export function skipReason(c: ChecklistItem, closed: ReadonlySet<string>, ex: Re
   if (!c.doneCriterion?.trim() && !c.title.trim()) return 'no-done';
   if (new RegExp(`(?<![\\w-])${escapeRe(c.id)}(?![\\w])`, 'u').test(ex.mainLog)) return 'landed-on-main';
   if (ex.openPrCells.has(c.id)) return 'open-pr';
-  if (ex.conductorLive.has(c.id)) return 'in-conductor';
+  if (ex.conductorLive.has(c.id) || splitOf(c)) return 'in-conductor';
   if (ex.recentlyInjected.has(c.id)) return 'recently-injected';
   return null;
 }

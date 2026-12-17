@@ -1,0 +1,18 @@
+version: 1
+
+# JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x «JUD 탭 0 · 판정국 루프 전환 12-02») — 판정의 독립성 = «구현 손과 다른 모델이 판정».
+# 작성 손의 모델 계열을 PR 신호(head 가지 이름 · 커밋 트레일러)로 읽고, 같은 계열 리뷰어는 «막힘(independence)» → 혼합의 다른 반쪽 →
+# fallback. 모든 리뷰어가 같은 계열이면 리뷰어 없음(판정국 델타 waiver 카드 → L0). 관측 = 결정 줄·fingerprint 의 `author=<계열|unknown>`.
+independence:
+  rule: author-runtime-differs
+  reviewer_family: { terra: codex, claude-acp: claude, gemini-acp: gemini, agy-claude: claude, grok: grok }
+  # 정규식(대소문자 무시) · in: branch = head 가지 이름에만 · in: commits = 커밋 메시지(트레일러)에만 · PR 본문은 보지 않는다.
+  author_signals:
+    # claude 신호 없음(대표 12-03 20:2x «Claude ACP 리뷰어가 Claude 작성 PR 을 리뷰 못 한다 ← 빼 주세요») — claude-acp 가 Claude 작성 PR 도 리뷰한다.
+    - { family: gemini, in: commits, re: '^co-authored-by:\s*gemini\b' }
+    - { family: gemini, in: branch, re: '(^|[/_-])(agy|gemini)([/_-]|$)' }
+    - { family: codex, in: commits, re: '^co-authored-by:\s*(codex|openai)\b' }
+    - { family: codex, in: branch, re: '(^|[/_-])codex([/_-]|$)' }
+    - { family: grok, in: branch, re: '(^|[/_-])grok([/_-]|$)' }
+  # 신호가 없으면(eln 손 등) 혼합 결정 그대로 (author=unknown) · 작성자 조회 실패 = 이번 틱 리뷰 안 함(fail closed).
+  unknown_author: mix

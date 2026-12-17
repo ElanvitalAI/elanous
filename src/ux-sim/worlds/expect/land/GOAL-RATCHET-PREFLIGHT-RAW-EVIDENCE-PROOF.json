@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-RATCHET-PREFLIGHT-RAW-EVIDENCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RATCHET-PREFLIGHT-RAW-EVIDENCE",
+      "reason": "A ratchet-preflight refusal row written by the real land tick carries the failing test's assertion lines, the output's last 40 lines, the host it ran on (and the one it fell back from) and the lands in flight; a non-ratchet refusal carries none."
+    }
+  }
+}

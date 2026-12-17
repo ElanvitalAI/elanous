@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RX-LEDGER": {
+      "expect": "green",
+      "reason": "The chaos proof keeps both elans running and the ledger persists the prescription, outcome and verification in order.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

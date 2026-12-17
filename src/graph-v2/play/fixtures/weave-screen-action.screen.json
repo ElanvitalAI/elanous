@@ -1,0 +1,8 @@
+[
+  { "id": "rec-settings", "targetApp": "FixtureSettings", "mode": "dry-run", "inputsInjected": 0,
+    "lines": ["click 120 48 # Display", "click 300 210 # Resolution"], "frames": ["/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="] },
+  { "id": "rec-notes", "targetApp": "FixtureNotes", "mode": "dry-run", "inputsInjected": 0,
+    "lines": ["key cmd+s # Save"], "frames": ["/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="] },
+  { "id": "rec-browser", "targetApp": "FixtureBrowser", "mode": "dry-run", "inputsInjected": 0,
+    "lines": ["click 40 20 # Address bar"], "frames": ["/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="] }
+]

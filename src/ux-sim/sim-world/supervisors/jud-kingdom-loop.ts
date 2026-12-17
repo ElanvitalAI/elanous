@@ -96,7 +96,7 @@ async function secLoop(seed: number, engine: SimWorldEngine, ctx: SimWorldScenar
     landRows: () => [],
     judgeRequests: () => { const r = io.store.read(); return r.ok ? judgeRequestWaits(projectReviewLedger(r.rows)) : []; },
     authorFamilies: pr => authorFamilies(authorSrc[pr] ?? { branch: '', commits: '' }, policy),
-    decide: (pr, fams) => decideReviewer({ pr, policy, ...(fams !== undefined ? { authorFamilies: fams } : {}), signals: { codexLevel: 'L0', grokUsable: true, geminiBlocked: null,
+    decide: (pr, fams) => decideReviewer({ pr, policy, ...(fams !== undefined ? { authorFamilies: fams } : {}), signals: { codexLevel: 'L0', grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null,
       claude: { account: 'sim-a', home: '/sim/claude-a', looked: [], unmeasured: false } } }),
     freeSlots: () => 2 - started.filter(s => clock - s.at < 3 * MIN).length,
     result: (pr) => { const s = started.find(x => x.pr === pr); return s && clock - s.at >= 3 * MIN ? { ...outcome[pr]!, reviewer: s.reviewer } : null; },

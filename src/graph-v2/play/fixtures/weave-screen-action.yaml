@@ -1,0 +1,24 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: weave-screen-action
+  version: 1.0.0
+  layer: flow
+  purpose: Preview two screen actions (RTCU-WEAVE-PLAY-NODE)
+entry: open-settings
+terminal: [done, failed, needs-human]
+nodes:
+  - id: open-settings
+    type: computer-use
+    requires: computer-use.run@1
+    with: { goal: Open display settings, target_app: FixtureSettings }
+  - id: note-save
+    type: computer-use
+    requires: computer-use.run@1
+    with: { goal: Save the note, target_app: FixtureNotes }
+edges:
+  - from: open-settings
+    on: outcome
+    map: { done: note-save, failed: failed, needs-human: needs-human, rejected: failed }
+  - from: note-save
+    on: outcome
+    map: { done: done, failed: failed, needs-human: needs-human, rejected: failed }

@@ -133,6 +133,7 @@ export function createFederation(deps: FederationDeps) {
   const rejected = [...deps.registry.rejected,
     ...deps.registry.hosts.filter((host) => host.name === deps.localHost).map((host) => `${host.name}: is this host's own name`)];
   const registryNotes = (): Record<string, unknown> => ({ ...(rejected.length ? { rejectedHosts: rejected } : {}),
+    ...(deps.registry.noElsUrlHosts?.length ? { noElsUrlHosts: deps.registry.noElsUrlHosts } : {}),
     ...(deps.registry.problem ? { hostsProblem: deps.registry.problem } : {}) });
   // A ref that names a remote host: `host:ws/tab/pane` (the federated address), or `host/pane` (stage 5 — a
   // registered host's name before one slash, the rest a bare pane ref on that host). The herdr marker host is never

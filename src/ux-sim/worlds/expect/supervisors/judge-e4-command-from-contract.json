@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-E4-COMMAND-FROM-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-17 JUDGE-E4-COMMAND-FROM-CONTRACT (this PR)",
+      "reason": "A contracted yellow cell whose evidence command does not resolve gets the command its own contract proves (registered scene, else existing test files) through contract-intake --e4-command with an undo row first; a cell whose scene is not registered gets nothing, and the judge butler's resolver returns the derived command."
+    }
+  }
+}

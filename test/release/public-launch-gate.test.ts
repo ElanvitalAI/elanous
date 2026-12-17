@@ -27,6 +27,7 @@ afterEach(() => {
 });
 
 function makeValidReceipts(releaseId = '0.4.5'): PublicLaunchReceipt[] {
+  const recordedDuration = 1;
   const verifiedAt = '2026-12-04T12:00:00.000Z';
   const sharedSha = 'a1b2c3d4e5f6789012345678901234567890abcd';
   return [
@@ -36,6 +37,22 @@ function makeValidReceipts(releaseId = '0.4.5'): PublicLaunchReceipt[] {
       status: 'green',
       receiptId: 'rcpt-zerobase-045',
       verifiedAt,
+      realRunEvidence: {
+        source: 'real',
+        runs: (['mac', 'windows'] as const).map(os => ({
+          os, machine: os === 'mac' ? 'MacBook' : 'ELN-BARE-W11',
+          cleanProvenance: 'evidence/reset.log', account: { purpose: 'test', membership: 'ordinary' },
+          installation: { version: releaseId, sha: sharedSha }, recording: 'evidence/recording.mp4',
+          stages: ['install', 'codex-login', 'first-task', 'elan-operation'].map(name => ({
+            name,
+            completed: true,
+            minutes: recordedDuration,
+            clicks: 1,
+            commands: [{ command: 'test', exitCode: 0 }],
+          })),
+          defects: [],
+        })),
+      },
       machines: [
         {
           os: 'mac',
@@ -218,6 +235,31 @@ describe('PUBLIC-LAUNCH-GATE', () => {
     expect(evaluatePublicLaunchGate({ releaseId: '0.4.5', receipts: missingRecording }).prerequisites['ZERO-BASE-CODEX-REAL-TEST'].ok).toBe(false);
   });
 
+  for (const os of ['mac', 'windows'] as const) {
+    test(`binds ${os} installation evidence to the release and desktop SHA`, () => {
+      const receipts = makeValidReceipts();
+      const check = () => evaluatePublicLaunchGate({ releaseId: '0.4.5', receipts, approved: true });
+      expect(check().canPublishPublicPosts).toBe(true);
+      const zero = receipts.find(r => r.id === 'ZERO-BASE-CODEX-REAL-TEST')!;
+      const evidence = zero.realRunEvidence as { runs: { os: string; installation: { version: string; sha: string } }[] };
+      const installed = evidence.runs.find(run => run.os === os)!.installation;
+      installed.version = '0.4.4';
+      expect(check().prerequisites['ZERO-BASE-CODEX-REAL-TEST'].ok).toBe(false);
+      expect(check().canPublishPublicPosts).toBe(false);
+      installed.version = '0.4.5';
+      installed.sha = 'ffffffffffffffffffffffffffffffffffffffff';
+      expect(check().prerequisites['ZERO-BASE-CODEX-REAL-TEST'].ok).toBe(false);
+      expect(check().canPublishPublicPosts).toBe(false);
+    });
+  }
+
+  test('blocks legacy and synthetic zero-base evidence', () => {
+    for (const evidence of [undefined, { source: 'synthetic', runs: [] }]) {
+      const receipts = makeValidReceipts().map(r => r.id === 'ZERO-BASE-CODEX-REAL-TEST' ? { ...r, realRunEvidence: evidence } : r);
+      expect(evaluatePublicLaunchGate({ releaseId: '0.4.5', receipts }).prerequisites['ZERO-BASE-CODEX-REAL-TEST'].ok).toBe(false);
+    }
+  });
+
   test('enforces Mac and Windows matching version, matching SHA, and live artifact URLs', () => {
     const shaMismatch = makeValidReceipts('0.4.5').map((r) =>
       r.id === 'DESKTOP-MAC-RELEASE'
@@ -225,6 +267,9 @@ describe('PUBLIC-LAUNCH-GATE', () => {
         : r,
     );
     const shaVerdict = evaluatePublicLaunchGate({ releaseId: '0.4.5', receipts: shaMismatch });
+    expect(shaVerdict.prerequisites['ZERO-BASE-CODEX-REAL-TEST'].problems).toEqual([
+      'ZERO-BASE-CODEX-REAL-TEST mac: installation SHA does not match the desktop artifact',
+    ]);
     expect(shaVerdict.status).toBe('blocked');
     expect(shaVerdict.desktopCoherence.ok).toBe(false);
     expect(shaVerdict.desktopCoherence.problems.some((p) => p.includes('SHA mismatch'))).toBe(true);
@@ -233,6 +278,9 @@ describe('PUBLIC-LAUNCH-GATE', () => {
       r.id === 'DESKTOP-WIN-BUILD' ? { ...r, artifact: { ...r.artifact, version: '0.4.4' } } : r,
     );
     const versionVerdict = evaluatePublicLaunchGate({ releaseId: '0.4.5', receipts: versionMismatch });
+    expect(versionVerdict.prerequisites['ZERO-BASE-CODEX-REAL-TEST'].problems).toEqual([
+      'ZERO-BASE-CODEX-REAL-TEST windows: installation version does not match the release and desktop artifact',
+    ]);
     expect(versionVerdict.status).toBe('blocked');
     expect(versionVerdict.desktopCoherence.ok).toBe(false);
 

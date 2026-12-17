@@ -24,7 +24,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   try {
     for (const verb of ['class', 'share']) {
       const args = verb === 'class'
-        ? ['grant', verb, '--secret', secret, '--per-seat-limit', '1', '--valid-until', until.toISOString().split('T')[0]!]
+        ? ['grant', verb, '--workspace', 'default', '--secret', secret, '--per-seat-limit', '1', '--valid-until', until.toISOString().split('T')[0]!]
         : ['grant', verb, store.grants()[0]!.id];
       args.push('--seats', '1');
       for (const mode of ['default', 'json', 'print', 'print-json']) {

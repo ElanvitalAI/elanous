@@ -23,6 +23,9 @@ nodes:
   - { id: verify-repair, type: capability, requires: source-build.verify@1, with: { stage: verify }, max_visits: 2 }
   - { id: classify-verify, type: capability, requires: app-build.failure-cause@1, with: { phase: verify-repair }, max_visits: 2 }
   - { id: repair-verification, type: capability, requires: app-build.repair-note@1, with: { cause: verification } }
+  - { id: repair-seed, type: capability, requires: app-build.repair-note@1, with: { cause: seed_missing } }
+  - { id: repair-route, type: capability, requires: app-build.repair-note@1, with: { cause: route_auth } }
+  - { id: repair-build, type: capability, requires: app-build.repair-note@1, with: { cause: build_error } }
   - { id: materialize, type: capability, requires: source-build.materialize@1, with: { stage: materialize } }
   - id: review-publish
     type: hitl
@@ -48,8 +51,11 @@ edges:
   - { from: repair-plan, on: outcome, map: { done: file-plan, failed: failed } }
   - { from: repair-generation, on: outcome, map: { done: file-plan, failed: failed } }
   - { from: verify-repair, on: outcome, map: { done: materialize, failed: classify-verify } }
-  - { from: classify-verify, on: outcome, map: { verification: repair-verification, plan: repair-plan, generation: repair-generation, acceptance: failed, fatal: failed, failed: failed } }
+  - { from: classify-verify, on: outcome, map: { verification: repair-verification, plan: repair-plan, generation: repair-generation, seed_missing: repair-seed, route_auth: repair-route, build_error: repair-build, acceptance: failed, fatal: failed, failed: failed } }
   - { from: repair-verification, on: outcome, map: { done: file-plan, failed: failed } }
+  - { from: repair-seed, on: outcome, map: { done: file-plan, failed: failed } }
+  - { from: repair-route, on: outcome, map: { done: file-plan, failed: failed } }
+  - { from: repair-build, on: outcome, map: { done: file-plan, failed: failed } }
   - { from: materialize, on: outcome, map: { done: review-publish, failed: failed } }
   - { from: review-publish, on: outcome, map: { approved: publish-approval, declined: failed } }
   - { from: publish-approval, on: outcome, map: { done: publish, failed: failed } }

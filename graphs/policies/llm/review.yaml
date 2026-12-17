@@ -14,15 +14,18 @@ review:
   on_exhausted: waiver
   sticky: pr
   # How each reviewer runs under `eln self review`: model = the resource-facts LLM route of `engine` · acp_backend = run it over ACP.
+  # REVIEW-INPUT-NO-SILENT-TRUNCATION (PR46558) ⊕ REVIEW-NO-HARDCODED-REVIEWERS B4: decimal UTF-8 byte budget per rendered review turn —
+  # a reviewer row's input_cap_bytes wins (terra's ACP channel included) · before: `lane === 'terra'` in self-review-cli.
+  input_cap_bytes: 200000
   reviewers:
-    terra: { engine: terra, acp_backend: codex, channels: [native, acp] }
-    claude-acp: { engine: claude-acp, acp_backend: claude, channels: [acp] }
-    gemini-acp: { engine: gemini-neon-acp, acp_backend: agy, channels: [acp] }   # 대표 12-10 08:5x review = agy neon medium (hands stay hydrogen)
-    grok: { engine: grok, acp_backend: grok, channels: [native, acp] }
+    policy_file: review-reviewers.yaml
   # LAND-REVIEWER-ONE-SOURCE (대표 12-09 08:0x «리뷰어에 agy neon · agy Claude 추가» · 12-16 #47005: the land door refused a clear
   # gemini-acp verdict and the same head was re-reviewed by terra). The land door (seat tool land-enqueue.sh) accepts a saved review
   # whose reviewer is a key of `reviewers` above or one of `judges` · `legacy_models` only for an old result with no reviewer field ·
   # forbid (GLM) is refused first · anything else is refused. ONE reader: src/kit/review-mix/land-accept.ts.
+  # REVIEW-NO-HARDCODED-REVIEWERS B2: the fallback a placed review brain keeps (placement resolves accounts per host · the rest of
+  # when_blocked runs on the HQ lane) — before: `reviewer === 'grok'` in review-brain-placement.ts.
+  placement_when_blocked: [grok]
   land_accept:
     judges: [OP-waiver, JUD, JUD-B]
     legacy_models: [terra, opus, claude]
@@ -42,6 +45,7 @@ review:
     # REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: grok reviews only under this weekly used % (대표 11-11 «grok 사용률 70% 이상이면 쓰지 않음») —
     # the lower of this and the account cap (resource-facts grokWeeklyExhaustedPercent 80) · unmeasured = not usable.
     grok: { weekly_cap_percent: 70 }
+    gemini-acp: { usage_limit_account: agy }   # REVIEW-NO-HARDCODED-REVIEWERS B2: usage_limit_block_min = accounts.yaml <account>.block_min (composed · was a name in llm-pack.ts)
     # LAND-CAPACITY-AUTOSCALE ⑤ (12-02 실측: gemini-acp 1 done of 22 since 04:00 · «failed=failed» = neither quota nor login, so it
     # stayed half of the mix): the last `runs` results of a reviewer (stage-ledger/review.jsonl) all failed, none an overload → out
     # for block_min after the last → its PRs go to the other half · then one run probes it again (kit/review-mix reviewFailureStreaks).
@@ -59,43 +63,16 @@ review:
     non_reviewer_reasons_after_heal:
       - delta-assessment-incomplete
       - delta-assessment-invalid
-  # REVIEW-SUPPLY-ADAPTIVE (대표 12-17): the review split is not a fixed ratio — roles.yaml review mix = the allowed set ⊕ base, and on every
-  # reading each reviewer gets base × Σ over its live accounts of (stop line − used) ÷ hours to reset, then [floor, ceiling] percent.
-  # supply.<reviewer>: pace = a usage pace id or provider (the `eln usage` rows: every `<provider>:<account>`) · pool: claude = the
-  # Claude review accounts of accounts.yaml (fuel samples · fuel.stop_at · five_hour_hold) · cap_percent = a lower stop line for reviews.
-  # No row / no sample / rejected / overage = 0 (fail-closed). A new login = one more account row on the next reading.
   adaptive:
-    floor_percent: 5
-    ceiling_percent: 60
-    min_hours: 1
-    unknown_reset_hours: 168
-    supply:
-      terra: { pace: openai-codex }
-      claude-acp: { pool: claude }
-      gemini-acp: { pace: 'agy:Gemini Models' }
-      grok: { pace: grok, cap_percent: 70 }
+    policy_file: review-adaptive.yaml
   # Claude account pool (accounts from accounts.yaml claude · no second list): reset-nearest first · a sample older than
   # probe_max_age_min is re-read with one cheap CLI call per logged-in account before deciding.
   claude_pool:
     order: reset-nearest
     probe_max_age_min: 15
     probe_model: haiku
-  # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x «JUD 탭 0 · 판정국 루프 전환 12-02») — 판정의 독립성 = «구현 손과 다른 모델이 판정».
-  # 작성 손의 모델 계열을 PR 신호(head 가지 이름 · 커밋 트레일러)로 읽고, 같은 계열 리뷰어는 «막힘(independence)» → 혼합의 다른 반쪽 →
-  # fallback. 모든 리뷰어가 같은 계열이면 리뷰어 없음(판정국 델타 waiver 카드 → L0). 관측 = 결정 줄·fingerprint 의 `author=<계열|unknown>`.
   independence:
-    rule: author-runtime-differs
-    reviewer_family: { terra: codex, claude-acp: claude, gemini-acp: gemini, grok: grok }
-    # 정규식(대소문자 무시) · in: branch = head 가지 이름에만 · in: commits = 커밋 메시지(트레일러)에만 · PR 본문은 보지 않는다.
-    author_signals:
-      # claude 신호 없음(대표 12-03 20:2x «Claude ACP 리뷰어가 Claude 작성 PR 을 리뷰 못 한다 ← 빼 주세요») — claude-acp 가 Claude 작성 PR 도 리뷰한다.
-      - { family: gemini, in: commits, re: '^co-authored-by:\s*gemini\b' }
-      - { family: gemini, in: branch, re: '(^|[/_-])(agy|gemini)([/_-]|$)' }
-      - { family: codex, in: commits, re: '^co-authored-by:\s*(codex|openai)\b' }
-      - { family: codex, in: branch, re: '(^|[/_-])codex([/_-]|$)' }
-      - { family: grok, in: branch, re: '(^|[/_-])grok([/_-]|$)' }
-    # 신호가 없으면(eln 손 등) 혼합 결정 그대로 (author=unknown) · 작성자 조회 실패 = 이번 틱 리뷰 안 함(fail closed).
-    unknown_author: mix
+    policy_file: review-independence.yaml
   # REVIEW-STICKY-REVIEWER-STRANDED: keep a PR's reviewer only while it is available.
   sticky_reassign:
     rule: available-only

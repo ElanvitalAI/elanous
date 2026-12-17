@@ -59,6 +59,11 @@ export interface CosDoorPolicy {
    *  router verdict) goes to the steward (`door-tier:urgent` · the organ's captain intake); only crown mail (⊕ the pass senders'
    *  cards and the stale-steward first-class lane) stays in the seat box = the Director's box (Claude OP · `eln msg list --to OP`). */
   readonly seatReader?: 'tab' | 'organ';
+  /** FED-HEALTH-JOINT-LEDGER (대표 12-13 08:2x): `health_exempt: fed-health-ledger` — a post to the seat whose refs name a federation
+   *  health event (graphs/policies/fed-health-ledger.yaml classes · `incident:<key>` or `fed-health:<class>`) is never folded into the
+   *  steward's box: it stays with the Director (KPI breach unacted · coordinator contract breach · saturation · release mismatch ·
+   *  misjudged diagnosis were folded into one COS line on 12-12 while OP and Claude OP never saw them). */
+  readonly healthExempt?: { readonly classOf: (refs: readonly string[]) => string | null };
 }
 
 const up = (v: unknown): string => (typeof v === 'string' ? v.trim().toUpperCase() : '');
@@ -85,7 +90,19 @@ export function cosDoorPolicyFrom(raw: unknown): CosDoorPolicy | null {
     agenda: { senders: new Set(agendaSenders), keepRefPrefixes: keep },
     ...(signalOwnerBatch ? { signalOwnerBatch } : {}),
     staleMode, ...(staleMode === 'first-class' ? { staleOpenAfterMs: openAfter! * 60_000 } : {}),
-    ...(o.seat_reader === 'organ' ? { seatReader: 'organ' as const } : {}) };
+    ...(o.seat_reader === 'organ' ? { seatReader: 'organ' as const } : {}),
+    ...(o.health_exempt === 'fed-health-ledger' ? healthExemptFrom() : {}) };
+}
+
+/** FED-HEALTH-JOINT-LEDGER: the health matcher over graphs/policies/fed-health-ledger.yaml (lazy — the light CLI lanes that only
+ *  import this module never load it) · {} = the table is unreadable (no exemption · the door folds as before). */
+function healthExemptFrom(): { healthExempt?: NonNullable<CosDoorPolicy['healthExempt']> } {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fh = require('../fed-health-ledger/index.js') as typeof import('../fed-health-ledger/index.js');
+    const policy = fh.readFedHealthPolicy();
+    return policy ? { healthExempt: { classOf: (refs) => fh.fedHealthDoorClass(policy, refs) } } : {};
+  } catch { return {}; }
 }
 
 function parseSignalOwnerBatch(raw: unknown): SignalOwnerBatchPolicy | undefined {
@@ -177,6 +194,9 @@ export function cosDoorVerdict(p: CosDoorPolicy, post: CosDoorPost, router: { re
   // T3b organ mode: crown mail stays in the seat box = the Director's box (it is never folded into a captain's queue)
   const organ = p.seatReader === 'organ';
   if (organ && (router?.reason.toLowerCase() === 'crown' || firstClassReason({ ...post, refs: post.refs ?? [] }) === 'crown')) return { action: 'pass', why: 'crown → Director (seat box)' };
+  // FED-HEALTH-JOINT-LEDGER: a federation health event (and every OP line of the joint ledger) is never folded — Director's box
+  const health = p.healthExempt?.classOf(post.refs ?? []) ?? null;
+  if (health) return { action: 'pass', why: `fed-health ${health} → Director (never folded)` };
   if (router === null && !organ) return { action: 'pass', why: 'no router verdict' };
   const reason = (router?.reason ?? '').toLowerCase();
   // ① urgent → OP at once · a wake-now reason the table does not name → OP (conservative) · organ mode: no tab reads OP → the

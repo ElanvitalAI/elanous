@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-ELANSTAGE-E99C8A": {
+      "expect": "green",
+      "reason": "An unrelated live organ leaves the conversation visible and opens no event feed.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

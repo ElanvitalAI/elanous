@@ -1,18 +1,22 @@
 // UPDATE-ALL-GRAPH sims: the real graph YAML's edges walked node by node over the real step logic, with synthetic hosts ·
 // seats · rail door · incident ledger (kit/incident with the real policy.yaml in a temp root). Expected values are literals.
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { runRemoteUpdate } from './remote-update.js';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents, resolve as resolveIncident, type IncidentIo } from '../kit/incident/index.js';
 import { loadLiaisonMap } from '../kit/liaison/index.js';
+import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { detectorOwnerRefusal, readTriggerDecl } from '../loops/trigger-registry.js';
 import { parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import type { UpdateAllDeps, UpdatePane, UpdateSeatRow } from './update-all.js';
 import { updateAllIncidentOwner } from './update-all-incident.js';
-import { renderUpdateAllWave, runUpdateAllStep, type BatonPort, type RailPort, type UpdateAllGraphInput, type UpdateAllStep } from './update-all-graph.js';
+import { remoteWaitingLag, renderUpdateAllWave, runUpdateAllStep, worldHostClasses, type BatonPort, type RailPort, type UpdateAllGraphInput, type UpdateAllStep } from './update-all-graph.js';
 import { fileWaveIo, type UpdateWave } from './update-all-wave.js';
+import { fileWaitingSinceIo, waitingSincePath, type WaitingSinceIo } from './remote-waiting-since.js';
+import { remoteBuildLagIncidents } from './update-all.js';
 import { readSeatUpdateHold, writeSeatUpdateHold, type SeatUpdateHold } from './seat-update-hold.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -50,7 +54,7 @@ function railPort(w: World): RailPort {
 }
 
 /** Walk the real YAML: entry → step → its outcome edge → … until a terminal. Returns the visited nodes with outcomes. */
-async function walk(w: World, runId: string, input: UpdateAllGraphInput, deps: () => UpdateAllDeps, liveActor: { actor: string; basis: string } | null = null, baton?: BatonPort, hold?: () => SeatUpdateHold | null): Promise<string[]> {
+async function walk(w: World, runId: string, input: UpdateAllGraphInput, deps: () => UpdateAllDeps, liveActor: { actor: string; basis: string } | null = null, baton?: BatonPort, hold?: () => SeatUpdateHold | null, worldHosts?: () => ReadonlyMap<string, 'eligible' | 'deferred'> | null, waitingSince?: WaitingSinceIo): Promise<string[]> {
   const trail: string[] = [];
   let node = graph.entry_node;
   while (!graph.terminal_nodes.includes(node)) {
@@ -63,6 +67,8 @@ async function walk(w: World, runId: string, input: UpdateAllGraphInput, deps: (
       sliceMs: 5_000,
       ...(baton ? { baton } : {}),
       ...(hold ? { hold } : {}),
+      ...(worldHosts ? { worldHosts } : {}),
+      ...(waitingSince ? { waitingSince } : {}),
     }).catch((): { outcome: string } => ({ outcome: 'error' }));
     trail.push(`${node}:${r.outcome}`);
     const edge = graph.edges.find(e => e.from === node)!;
@@ -256,6 +262,38 @@ test('(d) E4 normal wave: two local seats move, one remote host caught up in its
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 });
 
+// RAIL-UPDATE-ALL-TIMEOUT r1 (12-17 rail 912e7037): three silent remote hosts (a real SSH child each — a fake ssh that never answers) end
+// inside ONE host budget because the graph's remote node runs hosts in parallel; their rows are failed and the wave still migrates the
+// local seats and reports (the rail node no longer reaches its SIGTERM).
+test('(t) three silent remote hosts: the remote node ends within one host budget (parallel) · 3 failed hosts · local migrate and report still run', async () => {
+  const w = world();
+  const bin = mkdtempSync(join(tmpdir(), 'els-silent-ssh-'));
+  const fakeSsh = join(bin, 'ssh'); writeFileSync(fakeSsh, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+  const pin = join(bin, 'known_hosts'); writeFileSync(pin, '');
+  try {
+    const silent = ['host-a', 'host-b', 'host-c'];
+    const remotePanes: UpdatePane[] = silent.map((h, i) => ({ address: `${h}:w1/t1/HAND-0${i}`, host: h, reach: 'up', seat: `HAND-0${i}`, state: 'idle', cwd: `/seats/HAND-0${i}`, pid: 80 + i, kind: 'eln' }));
+    let ticks = 0;
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, ...silent.map(name => ({ name, reach: 'up' }))], panes: [pane('TC', 10), ...remotePanes],
+        seats: () => ticks ? [row('TC', 11, DESIRED, 2)] : [row('TC', 10, OLD)] }),
+      sleep: async ms => { w.clock += ms; ticks++; },
+      remoteUpdate: async (host, panes, desired) => runRemoteUpdate({ name: host.name, baseUrl: 'http://127.0.0.1:1', update: { sshTarget: 'u@127.0.0.1', knownHostsFile: pin, catchUpSeat: 'TC' } },
+        panes, desired, undefined, 'OP', { timeoutMs: 400, sshCommand: fakeSsh }),
+    });
+    const started = Date.now();
+    const trail = await walk(w, 'run-t', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d);
+    const elapsed = Date.now() - started;
+    expect(trail.slice(0, 5)).toEqual(['actor:ok', 'install:ok', 'enumerate:ok', 'remote:ok', 'migrate:ok']);
+    expect(trail.at(-2)).toBe('report:fail');            // failed hosts make the wave rc 1 — but it REPORTS (no SIGTERM)
+    expect(elapsed).toBeLessThan(3 * 400 + 5_000);      // parallel: not 3 × the host budget
+    const wave = fileWaveIo(w.root).read()!;
+    expect(silent.map(h => wave.remote[h]?.result)).toEqual(['failed', 'failed', 'failed']);
+    expect(wave.remote['host-a']!.rows[0]!.detail).toContain('host-a: remote update timed out after 0s');
+    expect(w.migrated).toEqual(['TC']);
+  } finally { rmSync(w.root, { recursive: true, force: true }); rmSync(bin, { recursive: true, force: true }); }
+});
+
 test('single flight: a wave held by a live run answers busy to a second launch; a stale lock is taken over', async () => {
   const w = world();
   try {
@@ -370,4 +408,320 @@ test('rail closes rc 0 with an OP triggers monitor beside a current OP TUI', asy
   } finally {
     rmSync(w.root, { recursive: true, force: true });
   }
+});
+
+// RAIL-UPDATE-ALL-PARTIAL-HOSTS (12-17 rail 04d60d83 · update-all rc 1 → rail.done never written): minih (world health degraded · 12
+// tabs «receipt absent») and minim5 (remote update past 480 s) failed the whole rail while msb1 and every local seat moved.
+const remoteHand = (host: string, i: number): UpdatePane => ({ address: `${host}:w1/t1/HAND-${i}`, host, reach: 'up', seat: `HAND-${i}`, state: 'idle', cwd: `/seats/HAND-${i}`, pid: 90 + i, kind: 'eln' });
+const partialWave = (w: World, failing: readonly string[]) => {
+  let ticks = 0;
+  const hosts = ['remote1', 'remote2', 'ghost1'];
+  return (): UpdateAllDeps => ({
+    ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, ...hosts.map(name => ({ name, reach: 'up' }))],
+      panes: [pane('TC', 10), ...hosts.map((h, i) => remoteHand(h, i))],
+      seats: () => ticks ? [row('TC', 11, DESIRED, 2)] : [row('TC', 10, OLD)] }),
+    sleep: async ms => { w.clock += ms; ticks++; },
+    remoteUpdate: async (host, panes) => {
+      if (host.name === 'ghost1') throw new Error('a ghost host must not be asked');
+      if (failing.includes(host.name)) throw new Error(`${host.name}: remote update timed out after 480s (update-all.yaml remote_update_timeout_ms)`);
+      return { result: 'updated', detail: 'SSH simulated', requested: 1, panes: panes.map(p => ({ tab: p.address, seat: p.seat ?? '', result: 'updated' as const, detail: DESIRED.slice(0, 12) })) };
+    },
+  });
+};
+const eligible = () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const]]);
+
+test('(p1) 12-17 replay: a ghost host is skipped with one incident · one of two remotes failing is isolated · the wave reports ok (rc 0)', async () => {
+  const w = world();
+  try {
+    const trail = await walk(w, 'run-p1', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, ['remote2']), null, undefined, undefined, eligible);
+    expect(trail.slice(-3)).toEqual(['baton:ok', 'report:ok', 'done']);
+    const wave = fileWaveIo(w.root).read()!;
+    expect(wave.rc).toBe(0);
+    expect(wave.remote.ghost1).toMatchObject({ result: 'skipped', attempts: 0, requested: 0 });
+    expect(wave.remote.ghost1!.rows.map(r => [r.tab, r.result, r.cause])).toEqual([['ghost1:*', 'skipped', 'ghost-host'], ['ghost1:w1/t1/HAND-2', 'skipped', 'ghost-host']]);
+    expect(wave.remote.remote2!.result).toBe('failed');
+    expect(w.migrated).toEqual(['TC']);
+    const keys = readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => [i.key, i.owner]);
+    expect(keys).toContainEqual(['els-update-all-ghost-host:ghost1', 'RELEASE-ROCKET']);
+    expect(keys).toContainEqual(['els-update-all-remote:remote2', 'RELEASE-ROCKET']);
+    expect(w.rail.closed.at(-1)).toMatchObject({ rc: 0, outcome: 'ok' });
+    expect(renderUpdateAllWave(wave, { outcome: 'ok' }, '/seats/OP').rc).toBe(0);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p2) both counted remotes failing is a remote majority → the wave fails (rc 1) as before', async () => {
+  const w = world();
+  try {
+    const trail = await walk(w, 'run-p2', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, ['remote1', 'remote2']), null, undefined, undefined, eligible);
+    expect(trail.at(-2)).toBe('report:fail');
+    expect(fileWaveIo(w.root).read()!.rc).toBe(1);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p3) unreadable world facts: no ghost filter — the old behaviour (every host asked) stays', async () => {
+  const w = world();
+  try {
+    const trail = await walk(w, 'run-p3', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, () => null);
+    // ghost1 is asked (and fails) — 1 of 3 remotes is a minority, isolated by the shared rule
+    expect(trail.at(-2)).toBe('report:ok');
+    const wave = fileWaveIo(w.root).read()!;
+    expect(wave.remote.ghost1!.result).toBe('failed');
+    expect(readIncidents(w.io).map(i => i.key)).not.toContain('els-update-all-ghost-host:ghost1');
+    // r1c m2: the filter is off, but never silently — one world-facts-unreadable incident (owner from the liaison row)
+    const unreadable = readIncidents(w.io).find(i => i.key === 'els-update-all:world-facts-unreadable');
+    expect(unreadable).toMatchObject({ owner: 'RELEASE-ROCKET' });
+    expect(unreadable!.state).not.toBe('resolved');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p3b) r1c m2: an empty map or a throwing world port also raises world-facts-unreadable · the next readable wave resolves it', async () => {
+  const w = world();
+  try {
+    const open = () => readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key);
+    await walk(w, 'run-p3b1', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, () => new Map());
+    expect(open()).toContain('els-update-all:world-facts-unreadable');
+    await walk(w, 'run-p3b2', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, () => { throw new Error('ledger locked'); });
+    expect(open()).toContain('els-update-all:world-facts-unreadable'); // a throwing port keeps it open (never a silent pass)
+    await walk(w, 'run-p3b3', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, eligible);
+    expect(open()).not.toContain('els-update-all:world-facts-unreadable');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p4) OP 12-17 two kinds of skipped host: a ghost (not in the world) and a deferred one (active · degraded) — separate incidents · the deferred host is taken by the next wave once healthy', async () => {
+  const w = world();
+  try {
+    let degraded = true;
+    const asked: string[] = [];
+    const hosts = ['remote1', 'remote2', 'ghost1'];
+    let ticks = 0;
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, ...hosts.map(name => ({ name, reach: 'up' }))],
+        panes: [pane('TC', 10), ...hosts.map((h, i) => remoteHand(h, i))],
+        seats: () => ticks ? [row('TC', 11, DESIRED, 2)] : [row('TC', 10, OLD)] }),
+      sleep: async ms => { w.clock += ms; ticks++; },
+      remoteUpdate: async (host, panes) => { asked.push(host.name);
+        return { result: 'updated', detail: 'SSH simulated', requested: 1, panes: panes.map(p => ({ tab: p.address, seat: p.seat ?? '', result: 'updated' as const, detail: DESIRED.slice(0, 12) })) }; },
+    });
+    // remote2 = active but degraded · ghost1 = absent from the world
+    const worldNow = () => new Map([['remote1', 'eligible' as const], ['remote2', degraded ? 'deferred' as const : 'eligible' as const]]);
+    const first = await walk(w, 'run-p4a', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined, worldNow);
+    expect(first.slice(-2)).toEqual(['report:ok', 'done']);
+    let wave = fileWaveIo(w.root).read()!;
+    expect(wave.remote.ghost1!.rows[0]).toMatchObject({ result: 'skipped', cause: 'ghost-host' });
+    expect(wave.remote.remote2!.rows[0]).toMatchObject({ result: 'skipped', cause: 'deferred-degraded' });
+    expect(asked).toEqual(['remote1']);
+    const open = () => readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key).sort();
+    expect(open()).toEqual(['els-update-all-deferred-degraded:remote2', 'els-update-all-ghost-host:ghost1']);
+    // the next wave: remote2 is healthy again → asked, updated, its deferred incident resolved · the ghost stays a ghost
+    degraded = false; asked.length = 0;
+    const second = await walk(w, 'run-p4b', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined, worldNow);
+    expect(second.slice(-2)).toEqual(['report:ok', 'done']);
+    wave = fileWaveIo(w.root).read()!;
+    expect(asked).toContain('remote2'); // a new wave asks every eligible host again
+    expect(asked).not.toContain('ghost1');
+    expect(wave.remote.remote2!.result).toBe('updated');
+    expect(open()).toEqual(['els-update-all-ghost-host:ghost1']);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p5) r1b m1: herdr is never a ghost and never a counted remote — a 1/1 real remote failure stays a majority (rc 1)', async () => {
+  const w = world();
+  try {
+    let ticks = 0;
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, { name: 'remote1', reach: 'up' }, { name: 'herdr', reach: 'local-herdr' }],
+        panes: [pane('TC', 10), remoteHand('remote1', 1), { ...remoteHand('herdr', 2), reach: 'local-herdr' }],
+        seats: () => ticks ? [row('TC', 11, DESIRED, 2)] : [row('TC', 10, OLD)] }),
+      sleep: async ms => { w.clock += ms; ticks++; },
+      remoteUpdate: async host => { throw new Error(`${host.name}: remote update timed out after 480s`); },
+    });
+    const trail = await walk(w, 'run-p5', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined,
+      () => new Map([['remote1', 'eligible' as const]]));
+    expect(trail.at(-2)).toBe('report:fail');
+    expect(readIncidents(w.io).map(i => i.key)).not.toContain('els-update-all-ghost-host:herdr');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p6) r1b m2: facts with no owned host row (no ledger · no policy) are unreadable → no filter (null), not an all-ghost map', async () => {
+  expect(worldHostClasses(resolveFacts({ actors: null, policy: null }))).toBeNull();
+  const owned = resolveFacts({ policy: null, actors: [{ id: 'host:remote1', kind: 'host', host: 'remote1', declaredState: 'on', state: 'on', reason: null,
+    meta: { tags: ['os:linux'], registryHealth: 'ready', health: 'healthy' } }] });
+  expect(worldHostClasses(owned)?.get('remote1')).toBe('eligible');
+});
+
+test('(p7) r1b should: a ghost host back in the world resolves its ghost incident', async () => {
+  const w = world();
+  try {
+    let inWorld = false;
+    const d = partialWave(w, []);
+    const worldNow = () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const], ...(inWorld ? [['ghost1', 'eligible' as const] as const] : [])]);
+    await walk(w, 'run-p7a', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined, worldNow);
+    expect(readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key)).toContain('els-update-all-ghost-host:ghost1');
+    inWorld = true;
+    await walk(w, 'run-p7b', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, worldNow);
+    expect(readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key)).not.toContain('els-update-all-ghost-host:ghost1');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p8) r1 must (#47252): a host the remote step really updated stays updated on a resumed remote step after the world drops it — no ghost incident', async () => {
+  const w = world();
+  try {
+    let inWorld = true;
+    const asked: string[] = [];
+    const hosts = ['remote1', 'ghost1'];
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, ...hosts.map(name => ({ name, reach: 'up' }))],
+        panes: [pane('TC', 10), ...hosts.map((h, i) => remoteHand(h, i))], seats: () => [row('TC', 10, OLD)] }),
+      remoteUpdate: async (host, panes) => { asked.push(host.name);
+        return { result: 'updated', detail: 'SSH simulated', requested: 1, panes: panes.map(p => ({ tab: p.address, seat: p.seat ?? '', result: 'updated' as const, detail: DESIRED.slice(0, 12) })) }; },
+    });
+    const ports = () => ({
+      wave: fileWaveIo(w.root), now: () => new Date(w.clock), runId: 'run-p8', input: { launch: 'cli' as const, sender: 'OP', actor: 'OP', expectedDesired: DESIRED },
+      liveActor: () => null, rail: railPort(w), deps: () => d(),
+      incidents: { raise: (i: Parameters<typeof raise>[1], now: Date) => raise(w.io, i, now), resolve: (k: string, m: { by: string; why: string }, now: Date) => resolveIncident(w.io, k, m, now) },
+      worldHosts: () => new Map([['remote1', 'eligible' as const], ...(inWorld ? [['ghost1', 'eligible' as const] as const] : [])]),
+    });
+    for (const step of ['actor', 'install', 'enumerate', 'remote'] as const) await runUpdateAllStep(step, ports());
+    expect(fileWaveIo(w.root).read()!.remote.ghost1!.result).toBe('updated'); // produced by the real remote step
+    expect(asked.sort()).toEqual(['ghost1', 'remote1']);
+    inWorld = false; asked.length = 0;
+    await runUpdateAllStep('remote', ports()); // resumed
+    expect(fileWaveIo(w.root).read()!.remote.ghost1!.result).toBe('updated');
+    expect(asked).toEqual([]); // nobody caught up twice
+    expect(readIncidents(w.io).map(i => i.key)).not.toContain('els-update-all-ghost-host:ghost1');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(p9) r1 should (#47252): degraded → removed over two waves — the open incident follows the current class (deferred closes · ghost opens)', async () => {
+  const w = world();
+  try {
+    let removed = false;
+    const worldNow = () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const], ...(removed ? [] : [['ghost1', 'deferred' as const] as const])]);
+    const open = () => readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key).filter(k => k.includes('ghost1')).sort();
+    await walk(w, 'run-p9a', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, worldNow);
+    expect(open()).toEqual(['els-update-all-deferred-degraded:ghost1']);
+    removed = true;
+    await walk(w, 'run-p9b', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, partialWave(w, []), null, undefined, undefined, worldNow);
+    expect(open()).toEqual(['els-update-all-ghost-host:ghost1']);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+// UPDATE-ALL-REMOTE-WAITING-NOT-FAILED (12-17 rail 9267dd2a): msb1 and minim5 both answered `waiting` (busy hand tabs requested at their turn
+// boundary · build installed) and the wave read them as 2/2 failed remotes → rc 1 → rail.done never written, with zero failed rows.
+test('(w1) every remote answering waiting (busy tabs · next wave verifies) is progress: the wave reports ok, rc 0', async () => {
+  const w = world();
+  try {
+    let ticks = 0;
+    const hosts = ['remote1', 'remote2'];
+    const d = (): UpdateAllDeps => ({
+      ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, ...hosts.map(name => ({ name, reach: 'up' }))],
+        panes: [pane('TC', 10), ...hosts.map((h, i) => remoteHand(h, i))],
+        seats: () => ticks ? [row('TC', 11, DESIRED, 2)] : [row('TC', 10, OLD)] }),
+      sleep: async ms => { w.clock += ms; ticks++; },
+      remoteUpdate: async (_host, panes) => ({ result: 'waiting', detail: `${DESIRED.slice(0, 12)}→${DESIRED.slice(0, 12)}; SSH pinned`, requested: panes.length,
+        panes: panes.map(p => ({ tab: p.address, seat: p.seat ?? '', result: 'waiting' as const, detail: 'turn boundary: migration requested — the next wave verifies', cause: 'turn-boundary-deferred' })) }),
+    });
+    const trail = await walk(w, 'run-w1', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined,
+      () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const]]));
+    expect(trail.slice(-2)).toEqual(['report:ok', 'done']);
+    const wave = fileWaveIo(w.root).read()!;
+    expect(wave.rc).toBe(0);
+    expect(hosts.map(h => wave.remote[h]!.result)).toEqual(['waiting', 'waiting']);
+    expect(w.rail.closed.at(-1)).toMatchObject({ rc: 0, outcome: 'ok' });
+    expect(renderUpdateAllWave(wave, { outcome: 'ok' }, '/seats/OP').rc).toBe(0);
+    expect(readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key)).not.toContain('els-update-all-remote:remote1');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+// REMOTE-WAITING-FOREVER-NO-INCIDENT (FU of #47270): a remote tab that keeps answering waiting must not hide — past
+// build_lag.incident_threshold_min (60) since its FIRST waiting answer (kept across waves) it is remote-build-lag:<tab> (GUARDIAN),
+// resolved once the tab is updated. The other remote (updated) never raises one.
+test('(w2) a remote tab waiting across waves past 60 min raises remote-build-lag (GUARDIAN) · its update resolves it · an updated remote never does', async () => {
+  const w = world();
+  try {
+    let stuckMoves = false;
+    const hosts = ['remote1', 'remote2'];
+    const d = (): UpdateAllDeps => {
+      let ticks = 0;
+      return {
+        ...deps(w, { hosts: [{ name: 'simhost', reach: 'local' }, ...hosts.map(name => ({ name, reach: 'up' }))],
+          panes: [pane('TC', 10), ...hosts.map((h, i) => remoteHand(h, i))],
+          seats: () => ticks ? [row('TC', 11, DESIRED, 2)] : [row('TC', 10, OLD)] }),
+        sleep: async ms => { w.clock += ms; ticks++; },
+        remoteUpdate: async (host, panes) => {
+          const waiting = host.name === 'remote2' && !stuckMoves;
+          return { result: waiting ? 'waiting' : 'updated', detail: 'SSH simulated', requested: panes.length,
+            panes: panes.map(p => waiting
+              ? { tab: p.address, seat: p.seat ?? '', result: 'waiting' as const, detail: 'turn boundary: migration requested — the next wave verifies', cause: 'turn-boundary-deferred' }
+              : { tab: p.address, seat: p.seat ?? '', result: 'updated' as const, detail: DESIRED.slice(0, 12) }) };
+        },
+      };
+    };
+    const ledger = fileWaitingSinceIo(w.root);
+    const world2 = () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const]]);
+    const lag = () => readIncidents(w.io).filter(i => i.key.startsWith('remote-build-lag:'));
+    const run = (id: string) => walk(w, id, { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined, world2, ledger);
+    await run('run-w2a');
+    expect(Object.keys(ledger.read().map)).toEqual(['remote2:w1/t1/HAND-1']);
+    expect(lag()).toEqual([]);                                    // first waiting answer: 0 min
+    w.clock += 61 * 60_000;
+    await run('run-w2b');                                         // still waiting · 61 min since the FIRST answer (kept across waves)
+    expect(lag().map(i => [i.key, i.owner, i.state === 'resolved'])).toEqual([['remote-build-lag:remote2:w1/t1/HAND-1', 'GUARDIAN', false]]);
+    expect(lag().map(i => i.key)).not.toContain('remote-build-lag:remote1:w1/t1/HAND-0');
+    stuckMoves = true;
+    await run('run-w2c');                                         // the tab restarted on the desired build
+    expect(lag().map(i => [i.key, i.state === 'resolved'])).toEqual([['remote-build-lag:remote2:w1/t1/HAND-1', true]]);
+    expect(ledger.read()).toEqual({ map: {} });
+    // #47270 r1 should 1: neither remote holds an open remote-update incident
+    expect(readIncidents(w.io).filter(i => i.state !== 'resolved' && i.key.startsWith('els-update-all-remote:'))).toEqual([]);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test('(w3) remoteWaitingLag: a new desired build restarts the clock · hosts not asked keep their entries', () => {
+  const t0 = Date.parse('2026-12-17T03:00:00Z');
+  const waveOf = (desired: string) => ({ desired, remote: { r1: { result: 'waiting' as const, attempts: 1, rows: [{ tab: 'r1:*', seat: '', result: 'waiting' as const, detail: '' }, { tab: 'r1:t', seat: 'H', result: 'waiting' as const, detail: '' }] } } });
+  const first = remoteWaitingLag(waveOf(DESIRED), { 'r9:t': { since: '2026-12-16T00:00:00.000Z', desired: OLD } }, t0, 60, ['r1']);
+  expect(first.next['r1:t']).toEqual({ since: '2026-12-17T03:00:00.000Z', desired: DESIRED });
+  expect(first.next['r9:t']).toBeDefined();
+  const later = remoteWaitingLag(waveOf(DESIRED), first.next, t0 + 90 * 60_000, 60, ['r1']);
+  expect(later.rows[0]).toMatchObject({ status: 'lagging', lagMinutes: 90, exceedsThreshold: true });
+  // r1 m2: the boundary — 60 min 30 s is over a 60-min threshold, 59 min 59 s is not (also through the shared incident planner)
+  const over = remoteWaitingLag(waveOf(DESIRED), first.next, t0 + 60 * 60_000 + 30_000, 60, ['r1']);
+  const under = remoteWaitingLag(waveOf(DESIRED), first.next, t0 + 59 * 60_000 + 59_000, 60, ['r1']);
+  expect(over.rows[0]).toMatchObject({ lagMinutes: 61, exceedsThreshold: true });
+  expect(under.rows[0]).toMatchObject({ lagMinutes: 60, exceedsThreshold: false });
+  expect(remoteBuildLagIncidents(over.rows, 60).raise.map(r => r.tab)).toEqual(['r1:t']);
+  expect(remoteBuildLagIncidents(under.rows, 60).raise).toEqual([]);
+  const newBuild = remoteWaitingLag(waveOf(OLD), later.next, t0 + 90 * 60_000, 60, ['r1']);
+  expect(newBuild.rows[0]).toMatchObject({ lagMinutes: 0, exceedsThreshold: false });
+});
+
+test('(w4) r1 m1: a corrupt waiting-since ledger keeps its bytes (.corrupt-<ts>) and is said aloud — report line ⊕ one incident · resolved once readable', async () => {
+  const w = world();
+  try {
+    const path = waitingSincePath(w.root);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, '{not json');
+    const logs: string[] = [];
+    const ledger = fileWaitingSinceIo(w.root, () => new Date(w.clock));
+    const first = ledger.read();
+    expect(first.map).toEqual({});
+    expect(first.problem).toContain('unreadable');
+    const aside = readdirSync(dirname(path)).filter(f => f.startsWith('remote-waiting-since.json.corrupt-'));
+    expect(aside).toHaveLength(1);
+    expect(readFileSync(join(dirname(path), aside[0]!), 'utf8')).toBe('{not json');
+    // through the report step: one line ⊕ one incident
+    const d = partialWave(w, []);
+    const ports = { wave: fileWaveIo(w.root), now: () => new Date(w.clock), runId: 'run-w4', input: { launch: 'cli' as const, sender: 'OP', actor: 'OP', expectedDesired: DESIRED },
+      liveActor: () => null, rail: railPort(w), deps: () => d(), log: (l: string) => logs.push(l), waitingSince: ledger,
+      incidents: { raise: (i: Parameters<typeof raise>[1], now: Date) => raise(w.io, i, now), resolve: (k: string, m: { by: string; why: string }, now: Date) => resolveIncident(w.io, k, m, now) },
+      worldHosts: () => new Map([['remote1', 'eligible' as const], ['remote2', 'eligible' as const], ['ghost1', 'eligible' as const]]) };
+    for (const step of ['actor', 'install', 'enumerate', 'remote', 'migrate', 'baton', 'report'] as const) await runUpdateAllStep(step, ports).catch(() => ({ outcome: 'error' }));
+    expect(logs.some(l => l.startsWith('waiting-since ledger unreadable'))).toBe(true);
+    const open = () => readIncidents(w.io).filter(i => i.state !== 'resolved').map(i => i.key);
+    expect(open()).toContain('els-update-all:waiting-since-unreadable');
+    // the report wrote a fresh ledger → the next report reads it and resolves the incident
+    expect(ledger.read().problem).toBeUndefined();                // the report wrote a readable ledger
+    await walk(w, 'run-w4b', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED }, d, null, undefined, undefined, ports.worldHosts, ledger);
+    expect(open()).not.toContain('els-update-all:waiting-since-unreadable');
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
 });

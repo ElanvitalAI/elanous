@@ -53,13 +53,26 @@ const upper = (s: string | undefined | null): string => (s ?? '').split('/')[0]!
 const ms = (iso: string | undefined | null): number | null => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? t : null; };
 
 export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
+  const walk = prepareOverlapWalk(o);
+  return walk.finish(walk.cars.map(car => car.measure()));
+}
+
+/** Keep the synchronous map for other callers. The train can checkpoint each PR before
+ * assembling the complete graph, including edges between dirty and clean cars. */
+export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => number) {
   const nowMs = o.nowMs ?? Date.now();
   const policy = o.policy ?? loadOverlapPolicy();
   const liveness = o.liveness ?? loadLivenessPolicy();
   const runner: GitRunner = o.gitFree ? req<typeof import('../git-read-cache/index.js')>('../git-read-cache/index.js').cacheOnlyGitRunner() : o.git ?? spawnGit;
   // The shared repo may be a partial clone. A missing tree/blob must not trigger a fetch per PR.
-  const git: GitRunner = o.gitSnapshot === undefined ? runner
+  const snapshotGit: GitRunner = o.gitSnapshot === undefined ? runner
     : (cwd, args, timeout, opts) => runner(cwd, args, timeout, { ...opts, noLazyFetch: true });
+  // The PR walk and the final pair comparisons share one deadline.
+  const git: GitRunner = !remainingMs ? snapshotGit : (cwd, args, timeout, opts) => {
+    const left = remainingMs();
+    if (left <= 0) throw new Error('Overlap tick budget exhausted');
+    return snapshotGit(cwd, args, Math.min(timeout, left), opts);
+  };
   const t = policy.gitTimeoutMs;
   const unmeasured: string[] = [];
   const miss = (what: string, e: unknown): void => { unmeasured.push(`${what} (${(e instanceof Error ? e.message : String(e)).split('\n')[0]!.slice(0, 120)})`); };
@@ -194,7 +207,7 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
   const headFiles = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-head-files.json'), nowMs);
   const headSyms = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-head-symbols.json'), nowMs);
   const pairTrees = o.git || o.gitFree ? null : fileHeadFilesCache(join(stateRoot, 'cache', 'git-read', 'pr-pair-merge-tree.json'), nowMs);
-  for (const p of open) {
+  const cars = open.map(p => {
     const syncedHead = syncedOf(p.number);
     const head = syncedHead ?? p.headRefOid; const body = p.body ?? '';
     const receipt = greens.find(n => n.startsWith(`${p.number}-${head.slice(0, 12)}-`));
@@ -206,36 +219,44 @@ export function liveOverlapMap(o: LiveOverlapOpts = {}): LiveOverlap {
     const evidence: Evidence[] = [{ source: 'pr-updated', atMs: ms(p.updatedAt) }];
     if (receipt) { try { evidence.push({ source: 'pregate', atMs: statSync(join(greenRoot, receipt)).mtimeMs }); } catch { /* no time */ } }
     if (queuedNow) evidence.push({ source: 'land-queue', atMs: ms(dec!.at) });
-    let symbols: string[] | undefined;
-    if (stage === 'ready' || stage === 'landing-queue') {
-      let have = present(head);
-      if (!have && o.gitSnapshot === undefined && o.fetch !== false && fetchBudget > 0) {
-        fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t);
-        if (have) commitAt.set(head.toLowerCase(), commitTimeMs(git, repo, head, t));
-      }
-      if (have) {
-        evidence.push({ source: 'commit', atMs: commitAt.get(head.toLowerCase()) ?? null });
-        // TRAIN-MANAGER-HEAD-SYMBOLS: a cached head is free · only real git work spends symbol_heads_max
-        if (o.gitSnapshot !== null) {
-          const cachedOnly = symbolBudget > 0 ? null : headSyms?.cache.get(head.toLowerCase());
-          if (cachedOnly) symbols = [...cachedOnly];
-          else if (symbolBudget > 0) { const r = prHeadSymbols(git, repo, localBase, head, t, headSyms?.cache ?? null); if (!r.cached) symbolBudget--; symbols = r.symbols ?? undefined; }
+    function measure(): FeatureNode {
+      let symbols: string[] | undefined;
+      if (stage === 'ready' || stage === 'landing-queue') {
+        let have = present(head);
+        if (!have && o.gitSnapshot === undefined && o.fetch !== false && fetchBudget > 0) {
+          fetchBudget--; have = fetchPrHead(git, repo, p.number, t) && hasCommit(git, repo, head, t);
+          if (have) commitAt.set(head.toLowerCase(), commitTimeMs(git, repo, head, t));
+        }
+        if (have) {
+          evidence.push({ source: 'commit', atMs: commitAt.get(head.toLowerCase()) ?? null });
+          // TRAIN-MANAGER-HEAD-SYMBOLS: a cached head is free · only real git work spends symbol_heads_max
+          if (o.gitSnapshot !== null) {
+            const cachedOnly = symbolBudget > 0 ? null : headSyms?.cache.get(head.toLowerCase());
+            if (cachedOnly) symbols = [...cachedOnly];
+            else if (symbolBudget > 0) { const r = prHeadSymbols(git, repo, localBase, head, t, headSyms?.cache ?? null); if (!r.cached) symbolBudget--; symbols = r.symbols ?? undefined; }
+          }
         }
       }
+      const localFiles = syncedHead ? prHeadFiles(git, repo, localBase, syncedHead, t, headFiles?.cache ?? null) : null;
+      if (remainingMs && syncedHead && !localFiles && remainingMs() <= 0) throw new Error('PR diff timed out');
+      const files = localFiles ?? [...new Set(p.files.map(f => f.path))].sort();
+      return { id: `pr:${p.number}`, stage, pr: p.number, head, ...(p.headRefName ? { branch: p.headRefName } : {}), cell, author: p.author?.login ?? null, draft: !!p.isDraft,
+        writer: wip ? wip.prWriterSeat({ number: p.number, title: p.title ?? '', branch: p.headRefName ?? '', body }, writerPolicy) ?? null : null,
+        files, ...(symbols ? { symbols } : {}),
+        concepts: c && cell ? cellConcepts(cell, c.text, c.refs) : cell ? [`cell:${cell}`] : [], doneWhen: c?.doneWhen ?? null, evidence,
+        ended: c?.status === 'green' ? 'cell-green' : null };
     }
-    const localFiles = syncedHead ? prHeadFiles(git, repo, localBase, syncedHead, t, headFiles?.cache ?? null) : null;
-    const files = localFiles ?? [...new Set(p.files.map(f => f.path))].sort();
-    nodes.push({ id: `pr:${p.number}`, stage, pr: p.number, head, ...(p.headRefName ? { branch: p.headRefName } : {}), cell, author: p.author?.login ?? null, draft: !!p.isDraft,
-      writer: wip ? wip.prWriterSeat({ number: p.number, title: p.title ?? '', branch: p.headRefName ?? '', body }, writerPolicy) ?? null : null,
-      files, ...(symbols ? { symbols } : {}),
-      concepts: c && cell ? cellConcepts(cell, c.text, c.refs) : cell ? [`cell:${cell}`] : [], doneWhen: c?.doneWhen ?? null, evidence,
-      ended: c?.status === 'green' ? 'cell-green' : null });
+    return { p, head, syncedHead, stage, evidence, decision: dec?.action, receipt, cellFacts: c, present: present(head), measure };
+  });
+  function finish(measured: FeatureNode[]): LiveOverlap {
+    nodes.push(...measured);
+    headFiles?.save(); headSyms?.save();
+    const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? cachedMergeTreeConflicts(git, repo, a.head, b.head, t, pairTrees?.cache ?? null) : null);
+    const map = buildOverlapMap(nodes, policy, liveness, nowMs, conflicts);
+    pairTrees?.save();
+    return { map, unmeasured, version };
   }
-  headFiles?.save(); headSyms?.save();
-  const conflicts = (a: FeatureNode, b: FeatureNode): string[] | null => (a.head && b.head && present(a.head) && present(b.head) ? cachedMergeTreeConflicts(git, repo, a.head, b.head, t, pairTrees?.cache ?? null) : null);
-  const map = buildOverlapMap(nodes, policy, liveness, nowMs, conflicts);
-  pairTrees?.save();
-  return { map, unmeasured, version };
+  return { cars, finish };
 }
 
 // FED-SNAPSHOT-SINGLE-FLIGHT ③ — one live map per process and state root inside `ttlMs` (policy share_ttl_ms), not one per

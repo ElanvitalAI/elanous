@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46070-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-46070",
+      "reason": "The landing tick waits on a missing receipt, refuses stale or failing evidence, and admits a passing receipt for the current head."
+    }
+  }
+}

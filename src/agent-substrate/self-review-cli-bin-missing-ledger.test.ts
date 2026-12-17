@@ -40,7 +40,7 @@ test('CLI records missing reviewer failures and the next mix blocks Claude', asy
   expect(blocked['claude-acp']).toBe('reviewer-bin-missing');
   const next = decideReviewer({ pr: 5506, policy, signals: {
     codexLevel: null, claude: { account: 'default', home: null, looked: [], unmeasured: false },
-    grokUsable: false, geminiBlocked: null, failing: blocked,
+    grokUsable: false, weeklyUsableAt: () => false, geminiBlocked: null, failing: blocked,
   } });
   expect(next.primary).toBe('claude-acp');
   expect(next.reviewer).toBe('gemini-acp');

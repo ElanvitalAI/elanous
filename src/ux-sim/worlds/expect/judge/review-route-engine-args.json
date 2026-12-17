@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-ROUTE-ENGINE-ARGS": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Only the matching reviewer engine earns a verdict and a successful route report."
+    }
+  }
+}

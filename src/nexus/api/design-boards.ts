@@ -9,6 +9,8 @@
 //                                 → create from CreateDesignBoardInput (id/projectId optional) · 201 { ok, board }
 //   POST /v1/design/boards/<id>   → { systemId } apply a bundled design system's tokens · 200 { ok, board }
 //                                → { action: 'simulate-personas' } replay the flow and save blockers · 200 { ok, board, outcomes }
+//                                → { action: 'export-frame', frameId } the saved frame as PNG·SVG·HTML into the project's
+//                                  git-ignored outputs folder (DESIGN-EXPORT-PNG-HTML) · 200 { ok, files: project-relative[] }
 //   PUT  /v1/design/boards/<id>   → save a whole DesignBoard (validateDesignBoard must pass) · 400 { reason, errors }
 //                                   board.revision (from the last GET/POST/PUT) must match the stored board, else 409 stale-revision
 //
@@ -24,7 +26,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, relative } from 'node:path';
 
 import {
   createDesignBoard,
@@ -34,6 +36,7 @@ import {
 } from '../../../apps/desktop/src/design/design-model.js';
 import {
   createDesignStore,
+  exportDesignFrame,
   type DesignBoardSummary,
   type DesignStore,
 } from '../../../apps/desktop/src/design/design-store.js';
@@ -204,6 +207,7 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
   const parsed = await readJson(req);
   if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
   const { action, systemId } = parsed.body;
+  if (action === 'export-frame') return exportFrame(parsed.body.frameId, id, deps);
   if (action !== 'simulate-personas' && typeof systemId !== 'string') return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
   const p = project(deps);
   if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
@@ -224,6 +228,24 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
     return jsonResponse({ ok: true, board: withRevision(result.board) }, 200);
   } catch (error) {
     return jsonResponse({ ok: false, reason: action === 'simulate-personas' ? 'simulation-failed' : 'apply-failed', errors: [errorText(error)] }, 400);
+  }
+}
+
+/** DESIGN-EXPORT-PNG-HTML: the frame screen's «내보내기» — the saved frame, never the unsaved canvas. */
+async function exportFrame(frameId: unknown, id: string, deps: DesignBoardsRouteDeps): Promise<Response> {
+  if (typeof frameId !== 'string' || !SAFE_BOARD_ID.test(frameId)) return jsonResponse({ ok: false, reason: 'invalid-frame' }, 400);
+  const p = project(deps);
+  if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+  try {
+    const files = await exportDesignFrame(p.repoRoot!, id, frameId);
+    const rows = files.map((file) => relative(p.repoRoot!, file));
+    debug.log('design.boards', 'frame-exported', { boardId: id, frameId, files: rows });
+    return jsonResponse({ ok: true, files: rows }, 200);
+  } catch (error) {
+    const text = errorText(error);
+    const status = text === 'design frame not found' ? 404 : text === 'empty frame' ? 422 : 400;
+    debug.log('design.boards', 'frame-export-refused', { boardId: id, frameId, error: text });
+    return jsonResponse({ ok: false, reason: status === 404 ? 'not-found' : status === 422 ? 'empty-frame' : 'export-failed', errors: [text] }, status);
   }
 }
 

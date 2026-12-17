@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-VOICE-ADDRESSEE-GATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Only 10 addressed instructions reach dispatch. 20 conversations stay in context and 5 unclear utterances each prompt once, including low PCM."
+    }
+  }
+}

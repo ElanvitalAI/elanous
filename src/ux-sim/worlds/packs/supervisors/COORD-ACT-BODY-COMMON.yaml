@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COORD-ACT-BODY-COMMON, module: src/ux-sim/sim-world/supervisors/COORD-ACT-BODY-COMMON.ts }

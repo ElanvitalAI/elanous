@@ -59,6 +59,8 @@ policies:
   churn_window_min: 60
   pin_ttl_min: 120
   pins_active_max: 4
+  stack_stall_h: 24
+  stack_rebind_per_pull: 2
   stall_min: 20
   act_grace_min: 0
   lesson_repeat_min: 3

@@ -1,4 +1,5 @@
 import { tickHasTime, tickRead } from '../../kit/tick-clock/index.js';
+import { cardLabel, postedMsgRef } from '../posted-ref.js';
 // DSP 몸 — 파일명은 PLUGIN-FIRST 래칫 기준선 때문에 유지 · FU PLUGIN-FIRST-RENAME
 // dsp (행정관 · L0 OP) — LOOP-AGENT v2 body (SUPERVISOR-REVIVE-1127 «행정관·보드»).
 //
@@ -115,13 +116,13 @@ export interface DspDeps {
    *  The assign / claim-for mail counts as «sent» only on this receipt; no receipt by kit/incident `mail-seen` → incident. */
   mailSeen?(mailId: number, seat: string): boolean | null;
   /** One wake through the shared wake ledger (types into an idle pane). */
-  wake(seat: string, cell: string, mailId: number | string): Promise<string> | string;
+  wake(seat: string, cell: string, mailId: number): Promise<string> | string;
   /** SUPERVISORS-EXECUTE-NOT-PROPOSE: claim the hand's next cell through `eln work next` (the hinted cell ranks first for it) —
    *  the claimed cell id, or why not. Absent (a world without the claim door) = hints only, as before. */
   claimFor?(seat: string, now: Date): { ok: true; cell: string; line: string } | { ok: false; line: string };
   /** STEWARDS-LIVE — the wake after claimFor: the one claim-for door (kit/work-pull/claim-for) already claimed the shared
    *  wake ledger, so this only types into the pane. Absent = `wake` (a world whose claimFor does not touch the ledger). */
-  wakeClaimed?(seat: string, cell: string, mailId: number | string): Promise<string> | string;
+  wakeClaimed?(seat: string, cell: string, mailId: number): Promise<string> | string;
   /** Undo of claimFor: compare-and-set the cell's writer / owner `seat` → none (false = it is no longer the hand's). */
   unclaim?(cell: string, seat: string): boolean;
   /** SEAT-AREA-GUARD (graphs/policies/seat-roles.yaml · kit/seat-area seatTakesCell): may this hand be handed this cell?
@@ -223,7 +224,10 @@ export const parseTarget = (t: string): { cell: string; seat: string } | null =>
 
 /** SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓓ (11-30: wake mails to folderless hands counted «sent» while 31–53 sat unread) — the
  *  receipt a steward mail expects: the recipient saw it. Deadline = kit/incident policy `readback.deadline_min.mail-seen`. */
-const mailSeenReadback = (seat: string, mailId: number | string) => ({ action: 'mail-seen', target: seat.toUpperCase(), ref: `mail:${mailId}` });
+const mailSeenReadback = (seat: string, mailId: number) => ({ action: 'mail-seen', target: seat.toUpperCase(), ref: `mail:${mailId}` });
+/** DIGEST-REF (#47333 r1 should 2): ports.post answers `digest:<row>` when the card was parked/held — there is no mail row for the
+ *  hand, so no wake and no mail-seen receipt (Number('digest:41') = NaN woke nobody). Only a numeric mail id wakes. */
+const noWake = (id: number | string | null): string => (id === null ? 'mail deduped · no wake' : `mail parked (${id}) · no wake — no mail row`);
 
 function legacyLessonExcludedSeats(text: string): string[] {
   const mentions = [...text.matchAll(/(?<![A-Z0-9._-])(HAND-[A-Z0-9]+(?:[._-][A-Z0-9]+)*)(?=\s|[（(]|$)/giu)];
@@ -303,12 +307,13 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
     return Math.min(tickLeft, threadLeft);
   };
   const runThreaded = async (threadId: DspThreadId, targetName: string, work: () => Promise<ActionResult> | ActionResult): Promise<ActionResult> => {
-    // DSP-ASSIGN-THREAD-STALL (12-09 16:0x · 602–694분 적체): the tick clock starts at observe, and the elan brain turn runs
-    // inside observe — a slow brain chain (84.5s > 45s) left every assign «budget spent» before its first item, which kept
-    // acted-0 open, which called the brain again (a spiral). Progress floor: a thread's FIRST item of a tick always runs; the
-    // budget only defers the items after it.
+    // DSP-ASSIGN-THREAD-STALL (12-09 16:0x · 602–694분 적체): a slow observe (⊕ the elan brain turn inside it) used to leave
+    // every assign «budget spent» before its first item, which kept acted-0 open, which called the brain again (a spiral).
+    // Progress floor: a thread's FIRST item of a tick always runs, even when the tick budget (or the wall slice) is already
+    // spent. Only later items defer. The budget clock itself starts at the act phase (DSP-ASSIGN-OBSERVE-STARVE) so a slow
+    // observe is reported but not charged — the floor is what still guarantees the first item when that budget is gone.
     if (actStartMs === null) actStartMs = clock();
-    if (!tickHasTime() || (threadCounters[threadId].done > 0 && budgetLeftMs(threadId) <= 0)) {
+    if (threadCounters[threadId].done > 0 && (!tickHasTime() || budgetLeftMs(threadId) <= 0)) {
       threadCounters[threadId].deferred += 1;
       return { ok: false, deferred: true, line: `${targetName}: ${threadId} 쓰레드/틱 예산 소진 — 다음 틱으로 미룸` };
     }
@@ -745,7 +750,9 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           // brain/voice picks for the same hands later in the tick read «lease is held» (failures → failStreak → act-parked). A hand
           // is paired once per tick; a spent budget defers BEFORE the lease; a lease another actor holds is «busy, next tick».
           if (tickTouched.has(p.seat)) return { ok: false, deferred: true, line: `${t}: ${p.seat} 이번 틱에 이미 짝지음 — 다음 틱` };
-          if (threadCounters.assign.done > 0 && budgetLeftMs('assign') <= 0) {
+          // Progress floor (DSP-ASSIGN-THREAD-STALL): the first assign of the tick always takes the lease. A spent tick
+          // budget or wall slice defers only the assigns after it, and defers them before the lease.
+          if (threadCounters.assign.done > 0 && (!tickHasTime() || budgetLeftMs('assign') <= 0)) {
             threadCounters.assign.deferred += 1;
             return { ok: false, deferred: true, line: `${t}: assign 쓰레드/틱 예산 소진 — 다음 틱으로 미룸` };
           }
@@ -760,9 +767,9 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
               const due = new Date(ctx.now.getTime() + 30 * 60_000).toISOString();
               const id = deps.post(`dsp:${cell.id}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
                 `[${ctx.card.address} · pull] ${cell.id} «${cell.title.slice(0, 80)}» (${lastVersion}) 를 \`eln work next\` 로 잡아라 · 담당 ${p.seat} · 기한 ${due}${area} · ${model.line} · ${RECIPE_DOOR_LINE}`);
-              const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
-              return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 #${id} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
-                ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+              const woke = typeof id === 'number' ? await deps.wake(p.seat, cell.id, id) : noWake(id);
+              return { ok: true, line: `${cell.id} → ${p.seat} 힌트 · ${model.tier}${id !== null ? ` · 우편 ${cardLabel(id)} 보냄(수신 확인 대기)` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
+                ...(typeof id === 'number' ? { readback: mailSeenReadback(p.seat, id) } : {}) };
             }));
           return lease.acquired ? lease.value : { ok: false, deferred: true, line: `${lease.reason} — 다른 행위자가 이 손을 만지는 중 · 다음 틱` };
         },
@@ -783,10 +790,10 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
             deps.unhint(p.cell); // the hint did its job (or another cell was first for the hand) — never re-hinted
             const id = deps.post(`dsp-claim:${c.cell}:${p.seat}`, p.seat,
               `[${ctx.card.address} · 대신 잡음] ${c.cell} 를 네 이름으로 잡았다(${lastVersion} · 힌트 ${Math.round(st.ageMin)}분 무응답 · 임대 ${pn('claim_hold_min')}분 — 진행 신호가 없으면 보드로 돌아간다). 지금 시작: eln release checklist evidence ${c.cell} --json · 못 하면 eln work block ${c.cell} · ${RECIPE_DOOR_LINE}`);
-            const woke = id !== null ? await (deps.wakeClaimed ?? deps.wake)(p.seat, c.cell, id) : 'mail deduped · no wake';
-            return { ok: true, line: `${c.cell} → ${p.seat} 대신 잡음(${c.line})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${c.cell}`, undo: `unclaim ${target(c.cell, p.seat)}`,
+            const woke = typeof id === 'number' ? await (deps.wakeClaimed ?? deps.wake)(p.seat, c.cell, id) : noWake(id);
+            return { ok: true, line: `${c.cell} → ${p.seat} 대신 잡음(${c.line})${id !== null ? ` · 우편 ${cardLabel(id)}` : ''} · ${woke}`, ref: `cell:${c.cell}`, undo: `unclaim ${target(c.cell, p.seat)}`,
               before: `hint ${p.cell}@${p.seat} ${Math.round(st.ageMin)}분 무응답`, after: `claimed ${c.cell} by ${p.seat}`,
-              ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}) };
+              ...(typeof id === 'number' ? { readback: mailSeenReadback(p.seat, id) } : {}) };
           });
         },
       },
@@ -821,9 +828,9 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
               if (blocked) return { ok: true, line: `${p.cell} 임대 풀림(${p.seat} ${u.state}) · ${next.seat} 가려짐(${blocked}) — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: `lease ${p.cell}@${p.seat}`, after: `released ${p.cell}` };
               deps.hint(p.cell, next.seat, ctx.card.address, ctx.now);
               const id = deps.post(`dsp-retarget:${p.cell}:${next.seat}`, next.seat, `[${ctx.card.address} · 임대 재배정] ${p.cell} — ${p.seat} 가 ${u.state}(${u.why.slice(0, 80)})라 풀어서 너에게 건다. 지금 시작: eln work next · ${RECIPE_DOOR_LINE}`);
-              const woke = id !== null ? await deps.wake(next.seat, p.cell, id) : 'mail deduped · no wake';
+              const woke = typeof id === 'number' ? await deps.wake(next.seat, p.cell, id) : noWake(id);
               return { ok: true, line: `${p.cell} ${p.seat}(${u.state}) → ${next.seat} 재배정 · 우편 #${id ?? '-'} · ${woke}`, ref: `cell:${p.cell}`, undo: `claim-for ${target(p.cell, p.seat)}`,
-                before: `lease ${p.cell}@${p.seat} ${u.state}`, after: `hint ${p.cell}@${next.seat.toUpperCase()}`, ...(id !== null ? { readback: mailSeenReadback(next.seat, id) } : {}) };
+                before: `lease ${p.cell}@${p.seat} ${u.state}`, after: `hint ${p.cell}@${next.seat.toUpperCase()}`, ...(typeof id === 'number' ? { readback: mailSeenReadback(next.seat, id) } : {}) };
             });
             return lease.acquired ? lease.value
               : { ok: true, line: `${p.cell} 임대 풀림(${p.seat} ${u.state}) · ${next.seat} ${lease.reason} — 다음 틱 배정`, ref: `cell:${p.cell}`, undo: `claim-for ${t}`, before: `lease ${p.cell}@${p.seat}`, after: `released ${p.cell}` };
@@ -846,9 +853,9 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
             deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
             const id = deps.post(`dsp-requeue:${cell.id}:${p.seat}`, p.seat,
               `[${ctx.card.address} · 재투입] ${cell.id} — 멈춘 손이고 풀 lease·unclaim 대상이 없어 준비 칸으로 다시 건다. 지금 시작: eln work next · ${RECIPE_DOOR_LINE}`);
-            const woke = id !== null ? await deps.wake(p.seat, cell.id, id) : 'mail deduped · no wake';
+            const woke = typeof id === 'number' ? await deps.wake(p.seat, cell.id, id) : noWake(id);
             lastStalled = lastStalled.filter(s => s !== p.seat);
-            return { ok: true, line: `${cell.id} → ${p.seat} 재투입(멈춤 · unclaim 대상 없음)${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
+            return { ok: true, line: `${cell.id} → ${p.seat} 재투입(멈춤 · unclaim 대상 없음)${id !== null ? ` · 우편 ${cardLabel(id)}` : ''} · ${woke}`, ref: `cell:${cell.id}`, undo: `unassign ${t}`,
               before: `${p.seat} stalled · no cell`, after: `hint ${cell.id}@${p.seat}` };
           });
         },
@@ -866,18 +873,18 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
               ? `[${ctx.card.address} · 멈춘 손 회수] ${p.cell} 임대를 풀고 세션을 깨운다 — 정상화 뒤 다시 잡기: eln work next · ${RECIPE_DOOR_LINE}`
               : `[${ctx.card.address} · 멈춘 손 복구] 멈춘 상태로 관측돼 세션을 깨운다 — 일감 확인: eln work next · ${RECIPE_DOOR_LINE}`;
             const id = deps.post(`dsp-recover:${p.cell}:${p.seat}`, p.seat, mailBody);
-            const woke = id !== null ? await deps.wake(p.seat, p.cell === 'HAND-POOL' ? 'recover' : p.cell, id) : 'mail deduped · no wake';
+            const woke = typeof id === 'number' ? await deps.wake(p.seat, p.cell === 'HAND-POOL' ? 'recover' : p.cell, id) : noWake(id);
             lastRecover = lastRecover.filter(x => !(x.seat === p.seat && x.cell === p.cell));
             return {
               ok: true,
               line: released
                 ? `${p.cell} 회수(${p.seat} 멈춤) · 우편 #${id ?? '-'} · ${woke}`
-                : `${p.seat} 멈춤 복구(${p.cell})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`,
+                : `${p.seat} 멈춤 복구(${p.cell})${id !== null ? ` · 우편 ${cardLabel(id)}` : ''} · ${woke}`,
               ref: p.cell !== 'HAND-POOL' ? `cell:${p.cell}` : `seat:${p.seat}`,
               undo: p.cell !== 'HAND-POOL' ? `claim-for ${t}` : 'observe-only',
               before: `${p.seat} stalled (${p.cell})`,
               after: released ? `released ${p.cell} · woke ${p.seat}` : `woke ${p.seat}`,
-              ...(id !== null ? { readback: mailSeenReadback(p.seat, id) } : {}),
+              ...(typeof id === 'number' ? { readback: mailSeenReadback(p.seat, id) } : {}),
             };
           });
         },
@@ -893,14 +900,14 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
             const released = entry.cell && p.cell === entry.cell ? Boolean(deps.unclaim?.(p.cell, p.seat)) : false;
             const id = deps.post(`dsp-recover-stopped:${p.cell}:${p.seat}:${ctx.now.toISOString().slice(0, 13)}`, p.seat,
               `[${ctx.card.address} · 복구] ${p.seat} (${entry.why})${released ? ` · ${p.cell} 임대 회수` : ''} — 지금 복구 후 eln work next · ${RECIPE_DOOR_LINE}`);
-            const woke = id !== null ? await deps.wake(p.seat, p.cell, id) : 'mail deduped · no wake';
-            const wakeOk = id !== null && !/^(?:wake failed|wake skipped)\b/i.test(woke) && !/\bno-pane\b/i.test(woke);
+            const woke = typeof id === 'number' ? await deps.wake(p.seat, p.cell, id) : noWake(id);
+            const wakeOk = typeof id === 'number' && !/^(?:wake failed|wake skipped)\b/i.test(woke) && !/\bno-pane\b/i.test(woke);
             const closed = new Set(lastCells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
             const cell = p.cell !== 'HAND-POOL' ? lastCells.find(c => c.id === p.cell) : undefined;
             const hinted = !entry.noPane && wakeOk && !entry.cell && cell && isReady(cell, closed) && !lastHints[cell.id] && !heldWhy(cell);
             if (hinted && cell) deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
             lastStopped = lastStopped.filter(s => s.seat !== p.seat);
-            return { ok: true, line: `${p.seat} 복구(${entry.why}${released ? ` · ${p.cell} unclaim` : ''}${hinted ? ` · ${p.cell} 힌트` : ''})${id !== null ? ` · 우편 #${id}` : ''} · ${woke}`,
+            return { ok: true, line: `${p.seat} 복구(${entry.why}${released ? ` · ${p.cell} unclaim` : ''}${hinted ? ` · ${p.cell} 힌트` : ''})${id !== null ? ` · 우편 ${cardLabel(id)}` : ''} · ${woke}`,
               ref: released || hinted ? `cell:${p.cell}` : `seat:${p.seat}`, undo: released ? `claim-for ${t}` : `unassign ${t}`,
               before: entry.why, after: `recovered ${p.seat}` };
           });
@@ -934,7 +941,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
           const key = `dsp:spawn-hand:${ctx.now.toISOString().slice(0, 13)}`;
           const id = deps.post(key, env.card?.supervisor ?? 'OP',
             `[${ctx.card.address} · spawn-hand] 준비 칸 ${ready.length}개 · 쉬는 손 0개 — 새 일꾼 투입 요청`);
-          return { ok: true, line: `spawn-hand 요청 · 준비 ${ready.length}개 · 쉬는 손 0${id !== null ? ` · 우편 #${id}` : ''}`, ...(id !== null ? { ref: `msg:${id}` } : {}), undo: 'observe-only' };
+          return { ok: true, line: `spawn-hand 요청 · 준비 ${ready.length}개 · 쉬는 손 0${id !== null ? ` · 우편 ${cardLabel(id)}` : ''}`, ...(id !== null ? { ref: postedMsgRef(id) } : {}), undo: 'observe-only' };
         },
       },
     },
@@ -1027,7 +1034,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       if (opened) return { ok: true, line: actions.join(' · '), ref: `hand-pool:${input.target}` };
       const id = post(`dsp:spawn-hand:${input.now.toISOString().slice(0, 13)}`, GUARDIAN,
         `[${AGENT_ID.toUpperCase()} · 손 증원 요청] 준비 칸 ${input.ready} · 쉬는 손 0 — 새 일꾼 투입 요청 (${blocked || actions.join(', ') || 'hand-pool'})`);
-      return { ok: !blocked || id !== null, line: blocked ? `증원 대기 (${blocked})` : `수호자 증원 요청${id !== null ? ` · 우편 #${id}` : ''}`, ref: id !== null ? `msg:${id}` : `hand-pool:${input.target}` };
+      return { ok: !blocked || id !== null, line: blocked ? `증원 대기 (${blocked})` : `수호자 증원 요청${id !== null ? ` · 우편 ${cardLabel(id)}` : ''}`, ref: id !== null ? postedMsgRef(id) : `hand-pool:${input.target}` };
     },
     readActivePool() {
       // HANDS-POOL-DYNAMIC: the live pool GUARDIAN persisted under the state root (clamped to the hands.yaml limits) — an install
@@ -1167,7 +1174,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       const r = claimForHandLive(seat, { by: AGENT_ID.toUpperCase(), nowMs: now.getTime() });
       return r.ok ? { ok: true, cell: r.cell, line: r.line } : { ok: false, line: `${r.reason} — ${r.line.slice(0, 120)}` };
     },
-    wakeClaimed: (seat, _cell, mailId) => (require('../../kit/work-pull/claim-for-live.js') as typeof import('../../kit/work-pull/claim-for-live.js')).wakeClaimedHand(seat, Number(mailId), AGENT_ID.toUpperCase()),
+    wakeClaimed: (seat, _cell, mailId) => (require('../../kit/work-pull/claim-for-live.js') as typeof import('../../kit/work-pull/claim-for-live.js')).wakeClaimedHand(seat, mailId, AGENT_ID.toUpperCase()),
     seatFit(seat, cell) {
       const sa = require('../../kit/seat-area/index.js') as typeof import('../../kit/seat-area/index.js');
       const f = sa.liveSeatFit()(seat, areaCellOf(cell));
@@ -1202,7 +1209,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
         const claim = claimSeatWake(defaultWakeLedgerPath(), { seat, cell, by: AGENT_ID.toUpperCase(), atMs: Date.now() });
         if (!claim.ok) return `wake skipped (${claim.line})`;
         const { wakeRecipient } = require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js');
-        const woke = await wakeRecipient(seat, Number(mailId), { from: AGENT_ID.toUpperCase(), kind: 'coord' });
+        const woke = await wakeRecipient(seat, mailId, { from: AGENT_ID.toUpperCase(), kind: 'coord' });
         return `wake ${woke.result}${woke.reason ? ` (${woke.reason})` : ''}`;
       } catch (e) { return `wake failed (${(e instanceof Error ? e.message : String(e)).slice(0, 80)})`; }
     },

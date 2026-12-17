@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { headVerdict } from './review-reject-owner-live.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { contractFromGoal } from '../kit/goal-contract/index.js';
 import { testFileGap } from '../kit/goal-contract/test-file-gap.js';
 import { parseGoalsText } from '../cli/fleet-cli.js';
 import type { PrInfo } from './land-graph.js';
-import { decideOwner, focusedTests, loadRepairOwnerPolicy, parseRepairOwnerPolicy, repairGoalRow, repairOwnerHandlers, repairOwnerLine, type CoreRepair, type OwnerFacts, type OwnerOutcome, type RepairCardRow, type RepairOwnerPorts, type RepairStage } from './review-reject-owner.js';
+import { decideOwner, focusedTests, readRepairLedger, repairKpi, repairLedgerPath, repairWallclockMin, sweepRepairAttempts, loadRepairOwnerPolicy, parseRepairOwnerPolicy, repairGoalRow, repairOwnerHandlers, repairOwnerLine, type CoreRepair, type OwnerFacts, type OwnerOutcome, type RepairCardRow, type RepairOwnerPorts, type RepairStage } from './review-reject-owner.js';
 
 const policy = loadRepairOwnerPolicy();
 /** A gated copy — the shipped policy has no gate since REPAIR-GATE-OPEN (12-15) · the gate path stays tested on this copy. */
@@ -215,8 +216,9 @@ describe('REPAIR-PLACEMENT-NEEDS-PR-READ · refused / stranded launches', () => 
     const later = new Date(Date.parse(refused.at) + policy.relaunch.refusedAfterMin * 60_000);
     expect(decideOwner(facts(req(refused, { strandedTries: 1, lastStranded: stranded })), policy, later)).toMatchObject({ kind: 'assign', attempt: { kind: 'refused' }, stranded: { batch: B, kind: 'stranded' } });
   });
-  test('a launch still running or ended for real (done · failed · timeout) stays held · a landed cell still closes before a relaunch', () => {
-    for (const kind of ['running', 'done', 'failed', 'timeout'] as const) expect(decideOwner(facts(req({ ...refused, kind })), policy, now).kind).toBe('assigned');
+  test('a launch still running or ended for real (done · failed) stays held · a landed cell still closes before a relaunch', () => {
+    // TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: a timeout is no longer final — it relaunches with a longer wallclock (below)
+    for (const kind of ['running', 'done', 'failed'] as const) expect(decideOwner(facts(req({ ...refused, kind })), policy, now).kind).toBe('assigned');
     const later = new Date(Date.parse(refused.at) + policy.relaunch.refusedAfterMin * 60_000);
     expect(decideOwner(facts({ ...req(refused), cellStatus: { 'CELL-X': 'green' } }), policy, later).kind).toBe('landed');
   });
@@ -230,8 +232,9 @@ describe('REPAIR-PLACEMENT-NEEDS-PR-READ · refused / stranded launches', () => 
       put('rro-46601-bbbbbbbb-20261215010000', log('refused', 'spot-1: child-harness spawn: repair target #46601: the PR could not be read'));
       put('rro-46601-cccccccc-20261215011000', log('failed', 'msb1: incomplete blocked · repair: stranded self-impl/x 92247781ed8f — not on fleet/x · the run did not end done — not pushed (run: terminal gate-failed (failed))'));
       put('rro-46601-dddddddd-20261215012000', log('timeout', 'msb1: wallclock-cap: 90 min'));
-      expect(roundFreeHeads(root, policy, 46601, 'a'.repeat(40))).toBe(2);
-      expect(roundFreeHeads(root, policy, 46601, 'b'.repeat(40))).toBe(1);
+      // ②: a head stopped by its wallclock produced nothing either — no round (TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER)
+      expect(roundFreeHeads(root, policy, 46601, 'a'.repeat(40))).toBe(3);
+      expect(roundFreeHeads(root, policy, 46601, 'b'.repeat(40))).toBe(2);
       expect(existingRequest(root, policy, 46601, 'c'.repeat(40))).toMatchObject({ launched: true, strandedTries: 1, last: { kind: 'stranded', stranded: { commit: '92247781ed8f', gate: 'gate-failed' } } });
       expect(decideOwner(facts({ rounds: 3, freeRounds: 2 }), policy, now).kind).toBe('assign');
       expect(decideOwner(facts({ rounds: 3, freeRounds: 1 }), policy, now).kind).toBe('exhausted');
@@ -250,5 +253,127 @@ describe('REPAIR-PLACEMENT-NEEDS-PR-READ · refused / stranded launches', () => 
   test('tick line names relaunched · waiting · handed', () => {
     expect(repairOwnerLine([{ pr: 1, head: 'h', kind: 'assign', why: '', status: 'relaunched' }, { pr: 2, head: 'h', kind: 'waiting', why: '', status: 'waiting' }, { pr: 3, head: 'h', kind: 'handoff', why: '', status: 'handed' }]))
       .toBe('repair relaunched #1 · repair waiting (launch refused) #2 · stranded repair handed on #3');
+  });
+});
+
+// TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (0.4.18 P0 · 12-17: 0 of the last 40 repair launches succeeded)
+describe('TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER · wallclock ⊕ timeout ⊕ lease-lost ⊕ attempt ledger', () => {
+  const B = 'rro-46601-aaaaaaaa-20261215025000';
+  const req = (last: object, o: object = {}) => ({ request: { batch: B, launched: true, last, ...o } as never, gateOpen: true, card: { s: 'launched', owner: 'FLEET-BATCH#9', batch: B } });
+  const timeout = { batch: B, at: '2026-12-15T02:50:00Z', kind: 'timeout' as const, host: 'msb1', detail: 'msb1: wallclock-cap: 90 min' };
+  const lost = { batch: B, at: '2026-12-15T02:50:00Z', kind: 'lease-lost' as const, host: 'msb1', detail: 'msb1 lease expired: worker connection closed · no reachable census host remains', lostHosts: ['msb1'] };
+  const core = (n: number, files: number): CoreRepair => ({ pr: 46601, head: 'a'.repeat(40), failAt: null, reasons: ['h', ...Array.from({ length: n }, (_, i) => `core: ${i}`)], info: info({ files: Array.from({ length: files }, (_, i) => `src/f${i}.ts`) }) });
+  test('② wallclock = clamp(base + per must + per file) from the policy · × factor per timeout · never past max', () => {
+    const w = policy.wallclock;
+    expect(repairWallclockMin(core(1, 2), policy)).toBe(Math.max(w.minMin, w.baseMin + w.perMustMin + 2 * w.perFileMin));
+    expect(repairWallclockMin(core(3, 10), policy)).toBe(Math.min(w.maxMin, w.baseMin + 3 * w.perMustMin + 10 * w.perFileMin));
+    expect(repairWallclockMin(core(3, 10), policy, 1)).toBe(Math.min(policy.timeout.relaunchMaxMin, Math.round(Math.min(w.maxMin, w.baseMin + 3 * w.perMustMin + 10 * w.perFileMin) * policy.timeout.factorPct / 100)));
+    // #47545 r1gx ①: a goal already at max_min relaunches at max_min × factor (clamped by relaunch_max_min), never at max_min again
+    expect(repairWallclockMin(core(40, 400), policy, 1)).toBe(Math.min(policy.timeout.relaunchMaxMin, Math.round(w.maxMin * policy.timeout.factorPct / 100)));
+    expect(repairWallclockMin(core(40, 400), policy, 1)).toBeGreaterThan(w.maxMin);
+    expect(repairWallclockMin(core(40, 400), policy, 5)).toBe(policy.timeout.relaunchMaxMin);
+    const raw = require('node:fs').readFileSync('graphs/policies/review-reject-repair-owner.yaml', 'utf8') as string;
+    expect(() => parseRepairOwnerPolicy(raw.replace('relaunch_max_min: 270', 'relaunch_max_min: 100'))).toThrow('relaunch_max_min');
+    expect(repairWallclockMin(core(40, 400), policy)).toBe(w.maxMin);
+    const row = repairGoalRow(core(2, 3), policy, undefined, { timeoutStep: 1, avoidHosts: ['msb1', 'bad host'] });
+    expect(row).toMatchObject({ timeoutMin: repairWallclockMin(core(2, 3), policy, 1), avoidHosts: ['msb1'] });
+    expect(parseGoalsText(JSON.stringify([row]))[0]).toMatchObject({ timeoutMin: row.timeoutMin, avoidHosts: ['msb1'] });
+  });
+  test('② a timeout relaunches (no round) with the next wallclock step · past timeout.retries → handoff', () => {
+    expect(decideOwner(facts(req(timeout, { timeoutTries: 1 })), policy, now)).toMatchObject({ kind: 'assign', attempt: { kind: 'timeout' }, timeoutStep: 1 });
+    expect(decideOwner(facts(req(timeout, { timeoutTries: policy.timeout.retries + 1 })), policy, now)).toMatchObject({ kind: 'handoff' });
+  });
+  test('③ a lost lease waits, then relaunches avoiding the lost hosts · past lease_lost.max_relaunches → handoff', () => {
+    const soon = new Date(Date.parse(lost.at) + 60_000);
+    expect(decideOwner(facts(req(lost, { leaseLostTries: 1, lostHosts: ['msb1'] })), policy, soon).kind).toBe('assigned');
+    const later = new Date(Date.parse(lost.at) + policy.leaseLost.relaunchAfterMin * 60_000);
+    expect(decideOwner(facts(req(lost, { leaseLostTries: 1, lostHosts: ['msb1'] })), policy, later)).toMatchObject({ kind: 'assign', avoidHosts: ['msb1'] });
+    expect(decideOwner(facts(req(lost, { leaseLostTries: policy.leaseLost.maxRelaunches + 1 })), policy, later).kind).toBe('handoff');
+  });
+  test('④ one ledger row per finished launch ⊕ its re-review · KPI «자동 수리 성공 n/m»', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rro-ledger-'));
+    const { mkdirSync } = require('node:fs') as typeof import('node:fs');
+    const log = (state: string, summary: string) => `${JSON.stringify({ plan: { placement: { mode: 'placed', host: 'msb1' } }, envelopes: [{ id: 'g', state, summary }] }, null, 2)}\n`;
+    const put = (name: string, text: string | null, timeoutMin = 70) => {
+      const d = join(root, policy.launch.dir, name); mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'goals.json'), JSON.stringify([{ goal: `[r2] Repair PR (head ${name.split('-')[2]}0000)`, timeoutMin }]));
+      if (text !== null) writeFileSync(join(d, 'batch.log'), text);
+    };
+    try {
+      put('rro-46601-aaaaaaaa-20261217010000', log('done', 'msb1: repair pushed to fleet/x: aaaaaaaa0000 → bbbbbbbbbbbb · CHILD_RESULT LAND-REPAIR-46601 pr=46601 head=bbbbbbbbbbbb tests=red'));
+      put('rro-46602-cccccccc-20261217010000', log('timeout', 'minim5: wallclock-cap: 70 min'));
+      put('rro-46602-cccccccc-20261217020000', log('failed', 'msb1 lease expired: worker connection closed · no reachable census host remains'));
+      put('rro-46603-dddddddd-20261217010000', null); // still running: no row
+      const verdict = (pr: number, h: string) => (pr === 46601 && h === 'bbbbbbbbbbbb' ? 'FAIL' as const : null);
+      expect(sweepRepairAttempts(root, policy, now, verdict)).toEqual({ added: 3, rereviewed: 1 });
+      expect(sweepRepairAttempts(root, policy, now, verdict)).toEqual({ added: 0, rereviewed: 0 }); // idempotent
+      const rows = readRepairLedger(repairLedgerPath(root, policy));
+      expect(rows.filter(r => r.kind === 'attempt').map(r => [r.pr, (r as { result: string }).result, (r as { attempt: number }).attempt, (r as { wallclockMin: number }).wallclockMin]))
+        .toEqual([[46601, 'pushed', 1, 70], [46602, 'timeout', 1, 70], [46602, 'lease-lost', 2, 70]]);
+      expect(rows[0]).toMatchObject({ head: 'aaaaaaaa0000', host: 'msb1', newHead: 'bbbbbbbbbbbb' });
+      expect(repairKpi(rows).line).toBe('자동 수리 성공 1/3 · 재리뷰 PASS 0 · FAIL 1 · 대기 0 · timeout 1 · lease-lost 1');
+      expect(repairKpi(rows, '2026-12-17T01:30:00Z')).toMatchObject({ attempts: 1, pushed: 0 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('the shipped policy carries wallclock ⊕ timeout ⊕ lease_lost ⊕ ledger · a broken one is loud', () => {
+    expect(policy.ledger).toBe('attempts.jsonl');
+    expect(policy.wallclock.minMin).toBeLessThanOrEqual(policy.wallclock.maxMin);
+    const raw = require('node:fs').readFileSync('graphs/policies/review-reject-repair-owner.yaml', 'utf8') as string;
+    expect(() => parseRepairOwnerPolicy(raw.replace('min_min: 60', 'min_min: 999'))).toThrow('min_min must not exceed');
+    expect(() => parseRepairOwnerPolicy(raw.replace('factor_pct: 150', 'factor_pct: 50'))).toThrow('factor_pct');
+  });
+});
+
+test('④ headVerdict: the newest PASS / FAIL review of a head prefix · none → null', async () => {
+  const rows = [{ head: 'b'.repeat(40), verdict: 'FAIL', at: '2026-12-17T01:00:00Z' }, { head: 'b'.repeat(40), verdict: 'pass', at: '2026-12-17T02:00:00Z' }, { head: 'c'.repeat(40), verdict: 'FAIL', at: '2026-12-17T03:00:00Z' }];
+  expect(headVerdict(rows, 'bbbbbbbbbbbb')).toBe('PASS');
+  expect(headVerdict(rows, 'cccccccccccc')).toBe('FAIL');
+  expect(headVerdict(rows, 'dddddddddddd')).toBeNull();
+  expect(headVerdict(rows, 'bbb')).toBeNull();
+});
+
+// #47545 r1 must ① ②
+describe('#47545 r1 · lease-lost wait from its end · relaunch state carried across shapes', () => {
+  const log = (state: string, summary: string) => `${JSON.stringify({ plan: { placement: { mode: 'placed', host: 'msb1' } }, envelopes: [{ id: 'g', state, summary }] }, null, 2)}\n`;
+  const TIMEOUT = log('timeout', 'minim5: wallclock-cap: 90 min · incomplete blocked');
+  const LOST = log('failed', 'msb1 lease expired: worker connection closed · no reachable census host remains');
+  const H = 'a'.repeat(40);
+  const world = (launches: readonly { stamp: string; text: string; endedAt: Date }[]) => {
+    const root = mkdtempSync(join(tmpdir(), 'rro-r2-'));
+    const { mkdirSync, utimesSync } = require('node:fs') as typeof import('node:fs');
+    for (const l of launches) {
+      const d = join(root, policy.launch.dir, `rro-46601-aaaaaaaa-${l.stamp}`); mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'batch.log'), l.text); utimesSync(join(d, 'batch.log'), l.endedAt, l.endedAt);
+    }
+    return root;
+  };
+  const decide = async (root: string, at: Date) => {
+    const { existingRequest } = await import('./review-reject-owner.js');
+    const request = existingRequest(root, policy, 46601, H, { s: 'launched' });
+    return decideOwner(facts({ request, gateOpen: true, card: { s: 'launched', owner: 'FLEET-BATCH#9' } }), policy, at);
+  };
+  test('① a launch that ran 60 min and then lost its lease waits relaunch_after_min from the loss, not from its start', async () => {
+    const lostAt = new Date('2026-12-17T02:00:00Z');
+    const root = world([{ stamp: '20261217010000', text: LOST, endedAt: lostAt }]);
+    try {
+      expect((await decide(root, new Date(lostAt.getTime() + 60_000))).kind).toBe('assigned'); // 61 min after launch · 1 min after the loss
+      expect(await decide(root, new Date(lostAt.getTime() + policy.leaseLost.relaunchAfterMin * 60_000))).toMatchObject({ kind: 'assign', avoidHosts: ['msb1'] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('② timeout → lease-lost: the relaunch keeps the longer wallclock and avoids the lost host', async () => {
+    const t0 = new Date('2026-12-17T01:30:00Z'); const t1 = new Date('2026-12-17T03:30:00Z');
+    const root = world([{ stamp: '20261217000000', text: TIMEOUT, endedAt: t0 }, { stamp: '20261217020000', text: LOST, endedAt: t1 }]);
+    try {
+      const dec = await decide(root, new Date(t1.getTime() + policy.leaseLost.relaunchAfterMin * 60_000));
+      expect(dec).toMatchObject({ kind: 'assign', attempt: { kind: 'lease-lost' }, timeoutStep: 1, avoidHosts: ['msb1'] });
+      expect(repairGoalRow(facts().repair, policy, undefined, { timeoutStep: dec.timeoutStep, avoidHosts: dec.avoidHosts })).toMatchObject({ timeoutMin: repairWallclockMin(facts().repair, policy, 1), avoidHosts: ['msb1'] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('② lease-lost → timeout: the relaunch still avoids the lost host and takes the next wallclock step', async () => {
+    const t0 = new Date('2026-12-17T00:30:00Z'); const t1 = new Date('2026-12-17T03:00:00Z');
+    const root = world([{ stamp: '20261217000000', text: LOST, endedAt: t0 }, { stamp: '20261217010000', text: TIMEOUT, endedAt: t1 }]);
+    try {
+      expect(await decide(root, new Date(t1.getTime() + 60_000))).toMatchObject({ kind: 'assign', attempt: { kind: 'timeout' }, timeoutStep: 1, avoidHosts: ['msb1'] });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

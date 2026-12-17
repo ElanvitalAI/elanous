@@ -51,14 +51,14 @@ export function livePorts(card: AgentCard, opts: { stateRoot?: string; llm?: boo
     if (!store) { const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js'); store = m.openMsgStore(m.defaultMsgStorePath()); }
     return store;
   };
-  const mail = (key: string, toRaw: string, body: string, kind = 'request'): number | null => {
+  const mail = (key: string, toRaw: string, body: string, kind = 'request'): number | string | null => {
     try {
       const to = escalationTo(card.address, toRaw, kind);
       const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
       // LOOP-TAB-PARITY ⓓ: every loop mail leaves as ONE line with an evidence id (voice-line.ts · the provenance key when none is named)
       const { loopVoiceLine } = require('./voice-line.js') as typeof import('./voice-line.js');
       const w = appendOnce(openStore(), key, () => ({ from: card.address, to, body: loopVoiceLine(body, [key.slice(0, 120)], 8_000), kind, intent: kind === 'info' || kind === 'status' ? 'info' : 'decision', refs: [key.slice(0, 200)] }));
-      return w.fresh ? w.mail.id : null;
+      return w.fresh ? postedRef(w.mail) : null;   // AUD-OWNER-CARD-MSG0: a parked/held card is `digest:<row>`, never «#0 · msg:0»
     } catch { return null; }
   };
   // CONTEXT-BUS-FEDERATION ③ — an agent.yaml with a `bus-post` node sends its notices to the L0's bus space (kit/bus-post);
@@ -166,6 +166,14 @@ export function livePost(stateRoot: string, card: AgentCard | undefined, id: str
   };
 }
 
+/** AUD-OWNER-CARD-MSG0 (TRIGGER-STEWARD-MULTILANE 3차 · AUD 사건 12-17): the store answers id 0 when it did not write a mail row —
+ *  the OP machine digest parked it (SIGNAL-DIET-OP-DIGEST) or the reader registry held it for an owner (MAIL-READER-REGISTRY-ONE);
+ *  `digested` is that row. A caller that wrote «카드 #0 · msg:0» pointed at nothing — the answer is now `digest:<row>` (a string:
+ *  callers that keep `msg:` refs only for numbers drop it, and the line names the row the owner reads). */
+export function postedRef(mail: { readonly id: number; readonly digested?: number }): number | string {
+  return mail.id === 0 && typeof mail.digested === 'number' ? `digest:${mail.digested}` : mail.id;
+}
+
 /** Like livePost, but a send that could not happen (card / store error) is `false`, not «already sent» (null). */
 export function livePostResult(stateRoot: string, card: AgentCard | undefined, id: string): (key: string, to: string, body: string, kind?: string) => number | string | null | false {
   void stateRoot;
@@ -178,7 +186,7 @@ export function livePostResult(stateRoot: string, card: AgentCard | undefined, i
       try {
         const dest = escalationTo(c.address, to, kind ?? 'info');
         const w = appendOnce(store, key, () => ({ from: c.address, to: dest, body, kind: kind ?? 'info', intent: 'info', refs: [key.slice(0, 200)] }));
-        return w.fresh ? w.mail.id : null;
+        return w.fresh ? postedRef(w.mail) : null;
       } finally { store.close(); }
     } catch { return false; }
   };

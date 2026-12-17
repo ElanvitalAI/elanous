@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CHILD-RELAY-PIN-LOST": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Pinned receipt and child relay turn retain the fallback; unpinned hosts retain the ladder."
+    }
+  }
+}

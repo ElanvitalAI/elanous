@@ -38,11 +38,11 @@ function entropyBitsPerChar(value: string): number {
   return bits;
 }
 
-/** A generic key/token capture that is a plain kebab identifier (e.g. an intake search term `token:<word-word-word-word>`).
+/** A generic key/token capture that is a plain word, kebab or snake identifier (e.g. an intake search term `token:<word-word-word-word>`).
  *  Segments must be all-lowercase-letters or all-digits — hex and UUID chunks mix them and stay strict. */
 export function isLowEntropyIdentifier(value: string, maxEntropy: number): boolean {
   const core = value.replace(/[._~+/]+$/, ''); // trailing sentence punctuation is not part of the identifier
-  if (!/^(?:[a-z]+|[0-9]+)(?:-(?:[a-z]+|[0-9]+))+$/.test(core)) return false;
+  if (!/^(?:[a-z]+|[0-9]+)(?:[-_](?:[a-z]+|[0-9]+))*$/.test(core)) return false;
   return entropyBitsPerChar(core) < maxEntropy;
 }
 

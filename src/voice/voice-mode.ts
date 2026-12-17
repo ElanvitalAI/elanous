@@ -7,6 +7,7 @@
 //
 // Reference: PLAN-voice-input-bridge-s1v4-2026-04-29.md §5 + §6.
 
+import { askAddressee, createAddresseeGate } from './addressee.js';
 import { debug } from '../debug/log.js';
 
 // ── State ──────────────────────────────────────────────────────────
@@ -33,6 +34,7 @@ export interface VoiceModeDeps {
   /** Forward the final transcript to the caller (voice-input-bridge wires
    *  this into MessageBlockStream user block injection). */
   onTranscript: (text: string) => void | Promise<void>;
+  onContext?: (text: string) => void;
   /** Visual indicator hook — host (dashboard) renders it. */
   onIndicator: (visible: boolean, label?: string) => void;
   /** Kitty-keyboard level toggle. `voice` writes `>3u`; `normal` writes
@@ -76,6 +78,7 @@ export function createVoiceMode(deps: VoiceModeDeps): VoiceMode {
   let chunks: Buffer[] = [];
   let timerId: unknown = null;
   let disposed = false;
+  const gate = createAddresseeGate('mic');
 
   const inactivityMs = deps.inactivityMs ?? DEFAULT_INACTIVITY_MS;
   const setTimer =
@@ -132,6 +135,7 @@ export function createVoiceMode(deps: VoiceModeDeps): VoiceMode {
       deps.stopCapture();
     }
     chunks = [];
+    gate.clear();
     setState({ kind: 'idle' });
     deps.onIndicator(false);
     deps.writeKitty('normal');
@@ -184,7 +188,8 @@ export function createVoiceMode(deps: VoiceModeDeps): VoiceMode {
       return;
     }
     deps.stopCapture();
-    flushAndTranscribe();
+    // Some backends synchronously call onEnd during stop. Flush only once.
+    if (state.kind === 'recording') flushAndTranscribe();
   }
 
   function flushAndTranscribe(): void {
@@ -199,20 +204,27 @@ export function createVoiceMode(deps: VoiceModeDeps): VoiceMode {
     }
     setState({ kind: 'processing' });
     deps.onIndicator(true, '✨ Transcribing');
+    const processing = state;
     void (async () => {
+      let label = '🎙 Voice mode';
       try {
         const result = await deps.transcribe(pcm);
         log('transcribe.ok', { chars: result.text.length });
-        await deps.onTranscript(result.text);
+        if (disposed || state !== processing || !result.text.trim()) return;
+        const decision = gate.decide(result.text);
+        log('addressee', { kind: decision.kind });
+        if (decision.kind === 'command') await deps.onTranscript(decision.text);
+        else if (decision.kind === 'context') deps.onContext?.(decision.text);
+        else label = decision.kind === 'recall' ? decision.text : askAddressee;
       } catch (err) {
         log('transcribe.error', { err: String(err) });
         deps.onError?.(err as Error, 'transcribe');
       } finally {
         // After transcribe (success or fail) return to active so the
         // user can immediately re-record without re-entering the mode.
-        if (!disposed && state.kind === 'processing') {
+        if (!disposed && state === processing) {
           setState({ kind: 'active' });
-          deps.onIndicator(true, '🎙 Voice mode');
+          deps.onIndicator(true, label);
           armInactivityTimer();
         }
       }

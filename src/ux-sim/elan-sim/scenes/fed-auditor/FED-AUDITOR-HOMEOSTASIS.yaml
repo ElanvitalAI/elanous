@@ -1,0 +1,19 @@
+schema: elan-sim-scene@1
+id: FED-AUDITOR-HOMEOSTASIS
+title: One stale coordinator in five, then an empty observation window
+agent: fed-auditor
+assumptions: { seed: 1, clock: "2026-12-12T03:00:00Z", llm: stub }
+tick_min: 30
+ticks:
+  - context:
+      facts.jsonl: |
+        {"id":"alpha","lastTickAt":"2026-12-12T02:55:00Z"}
+        {"id":"beta","lastTickAt":"2026-12-12T02:54:00Z"}
+        {"id":"gamma","lastTickAt":"2026-12-12T02:53:00Z"}
+        {"id":"delta","lastTickAt":"2026-12-12T02:52:00Z"}
+        {"id":"epsilon","lastTickAt":"2026-12-12T00:00:00Z"}
+  - context: { facts.jsonl: "" }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, count: 1 }
+  - { tick: 2, kind: acted, row: prescribe, count: 1 }
+  - { kind: tick-stop, none: true }

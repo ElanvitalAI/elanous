@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-RES-SPOT-KNOWN
+    module: src/ux-sim/sim-world/guardian/guardian-res-spot-known.ts

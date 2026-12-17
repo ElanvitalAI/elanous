@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ORGAN-SELF-HEAL-RECIPES-1210": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "All 32 repair signals rank the owning recipe first across ten families and 14 repair PRs."
+    }
+  }
+}

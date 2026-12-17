@@ -31,7 +31,7 @@ import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-bi
 import type { BoardEvidence } from './index.js';
 import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-policy.js';
 import { mainBaselineHead, type SimSummaryIn } from './sim-evidence-receipts.js';
-import { sceneInjectedResultWhy, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
+import { sceneInjectedResultWhy, sceneModule, SceneHeadUnavailable, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: a scene red for this PR that main shows red the same way — not this cell's gap. `basis` =
  *  «expect-red» (registered red on main · xfail) or the main baseline commit(s) («main-<head12>»). */
@@ -45,7 +45,10 @@ export interface SimPrIn { readonly pr: number; readonly head: string | null; /*
   readonly diffReadFailed?: boolean;
   /** JUDGE-SIM-TEST-IN-RECEIPT: its own sim test files the same-head receipt's focused stage ran and passed (collector) — read
    *  under the same condition as diffScenes, after them. */
-  readonly simTests?: readonly string[] }
+  readonly simTests?: readonly string[];
+  /** JUDGE-RECEIPT-HEAD-FETCH (12-17 WIN-NATIVE-EDGES-1215): the PR's own changed files (PrFacts.files) — a scene is homed at the
+   *  PR whose own change carries its module · absent / null = unknown (no PR is preferred · the old behaviour). */
+  readonly files?: readonly string[] | null }
 export interface SimEvidenceInput { readonly cellId: string; readonly criterion: string; /** the cell's E4 run line (done-when simEvidenceLine) */ readonly e4Line: string | null; readonly prs: readonly SimPrIn[]; /** Qualified world/scene references from a contract. */ readonly requiredScenes?: readonly string[] }
 export type SimEvidenceResult =
   | { readonly need: 'none' }
@@ -72,7 +75,9 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   injectedWhy?: (world: string | undefined, scene: string, at: { readonly pr: number; readonly head: string } | null) => string | null;
   /** JUDGE-RULE-NO-INJECTED-RESULT r1 core 3: the scene module's source at a receipt's PR head (live: gitSceneSourceAt on the HQ
    *  repo) · absent = a registered scene with a module is refused (its source at the receipt head cannot be read). */
-  sourceAt?: SceneSourceAt }): SimEvidenceResult {
+  sourceAt?: SceneSourceAt;
+  /** JUDGE-RECEIPT-HEAD-FETCH: «world/scene» → its registered module path (default: the pack registry) · null = none. */
+  sceneModule?: (world: string | undefined, scene: string) => string | null }): SimEvidenceResult {
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
   if (input.requiredScenes?.length === 0) return { need: 'none' };
@@ -106,10 +111,25 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     const [world, scene] = ref.split('/');
     return { world, scene: scene ?? '' };
   };
+  // JUDGE-RECEIPT-HEAD-FETCH (12-17 · WIN-NATIVE-EDGES-1215 refused 17× «… at receipt head e98755681e91 (PR #46701) is
+  // unreadable»): a bundle cell cites several PRs; its scenes were all requested and judged at the FIRST PR head — #46701, whose
+  // tree has no BUNDLE/CLI/RUNNERS module (they landed in #46700). The runs there measured nothing (rc 1) and the source check
+  // could never read the module. A scene is homed at the cited PR(s) whose own change carries its module (PrFacts.files): its
+  // receipts count only there, its source is read there, and its runs are requested there · no file facts = the old behaviour.
+  const moduleOf = deps.sceneModule ?? sceneModule;
+  const homesOf = (ref: string): readonly SimPrIn[] | null => {
+    const { world, scene } = sceneScope(ref);
+    const mod = moduleOf(world, scene);
+    if (!mod) return null;
+    const hs = input.prs.filter(p => p.head && p.files?.includes(mod));
+    return hs.length ? hs : null;
+  };
+  const homeOf = (ref: string): SimPrIn | undefined => homesOf(ref)?.[0] ?? first;
   const fill = (t: string, ref: string) => {
     const { world, scene } = sceneScope(ref);
+    const at = ref ? homeOf(ref) : first;
     return t.replaceAll('{world}', world ?? '<world>').replaceAll('{scene}', scene).replaceAll('{cell}', input.cellId)
-      .replaceAll('{pr}', String(first?.pr ?? '<pr>')).replaceAll('{head12}', first?.head?.slice(0, 12) ?? '<head12>').replaceAll('{seed}', '1..' + policy.minSeeds);
+      .replaceAll('{pr}', String(at?.pr ?? '<pr>')).replaceAll('{head12}', at?.head?.slice(0, 12) ?? '<head12>').replaceAll('{seed}', '1..' + policy.minSeeds);
   };
   // JUDGE-MAIN-RED-NOT-BLOCKING: main baseline runs (same roots · «main-<head12>…»), read once
   const mainRuns = deps.summaries.map(s => ({ s, main12: mainBaselineHead(s.runId, policy) })).filter((x): x is { s: SimSummaryIn; main12: string } => !!x.main12);
@@ -123,10 +143,25 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   if (named.length) {
     const gaps: string[] = []; const rows: BoardEvidence[] = []; const notes: string[] = []; const mainRed: MainRedScene[] = [];
     const infraScenes: string[] = []; let infraRecords = 0;
+    const gapRefs: string[] = []; const offHome: string[] = [];
+    const gapAt = (ref: string, t: string): void => { gaps.push(t); gapRefs.push(ref); };
     for (const ref of named) {
       const { world, scene } = sceneScope(ref);
       const matches = (r: { scenario: string; world?: string }) => r.scenario === scene && (!input.requiredScenes || r.world === world);
-      const all = bound.flatMap(b => (b.summary.scenarios ?? []).filter(matches).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom, pr: b.pr, head: b.head })));
+      const homes = homesOf(ref);
+      const anywhere = bound.flatMap(b => (b.summary.scenarios ?? []).filter(matches).map(r => ({ r, runId: b.runId, carriedFrom: b.carriedFrom, pr: b.pr, head: b.head })));
+      // a receipt bound to a head whose tree has NO module of the scene measured nothing for it — set aside, never a gap. Only a
+      // read that found nothing sets aside (r1 m1): a head that inherits the module keeps its receipts (a red there stays a gap) ·
+      // no reader / no module path / an unfetchable head = keep.
+      const mod = moduleOf(world, scene);
+      const absentAt = new Map<string, boolean>();
+      const absent = (h: string, pr: number): boolean => {
+        if (!mod || !deps.sourceAt) return false;
+        if (!absentAt.has(h)) { let gone = false; try { gone = deps.sourceAt(h, mod, pr) === null; } catch { gone = false; } absentAt.set(h, gone); }
+        return absentAt.get(h)!;
+      };
+      const all = anywhere.filter(x => !absent(x.head, x.pr));
+      if (all.length < anywhere.length) offHome.push(`${scene} 장면 없는 head 영수 ${anywhere.length - all.length} 제외(#${[...new Set(anywhere.filter(x => !all.includes(x)).map(x => x.pr))].join('·#')}${homes ? ` · 장면은 #${homes.map(h => h.pr).join('·#')}` : ''})`);
       // JUDGE-RULE-NO-INJECTED-RESULT: a scene that assigns its own KPI result proves nothing — whatever its receipts say.
       // r1 core 3: judged at each PR head its receipts are bound to (and a carried receipt's own head), never the judge's checkout.
       const ats = new Map<string, { pr: number; head: string }>();
@@ -134,21 +169,24 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         ats.set(x.head, { pr: x.pr, head: x.head });
         if (x.carriedFrom) ats.set(x.carriedFrom, { pr: x.pr, head: x.carriedFrom });
       }
-      if (!ats.size && first?.head) ats.set(first.head, { pr: first.pr, head: first.head });
+      const home = homeOf(ref);
+      if (!ats.size && home?.head) ats.set(home.head, { pr: home.pr, head: home.head });
       // r2: no port or no receipt head = a refusal line (sceneInjectedResultWhy never falls back to the judge's checkout)
       const judgeAt = deps.injectedWhy ?? ((w: string | undefined, s: string, at: { readonly pr: number; readonly head: string } | null) =>
         sceneInjectedResultWhy(w, s, undefined, at ? { ...at, read: deps.sourceAt } : null));
-      let injected: string | null = null;
+      let injected: string | null = null; let headGone: string | null = null;
       for (const at of ats.size ? [...ats.values()] : [null]) {
-        try { injected = judgeAt(world, scene, at); } catch { injected = null; }
+        // JUDGE-RECEIPT-HEAD-FETCH E: the head object could not be fetched — infrastructure (measured nothing), never the cell's refusal
+        try { injected = judgeAt(world, scene, at); } catch (e) { injected = null; if (e instanceof SceneHeadUnavailable) { headGone = e.message; break; } }
         if (injected) break;
       }
-      if (injected) { gaps.push(injected); continue; }
+      if (headGone) { gaps.push(`장면 ${scene} 소스 head 가져오기 실패 — 측정 없음(인프라) · ${headGone}`); gapRefs.push(ref); infraScenes.push(ref); continue; }
+      if (injected) { gapAt(ref, injected); continue; }
       // JUDGE-SIM-INFRA-ERROR-NOT-REFUSAL: a runner failure measured nothing — it is set aside, never counted as the scene's regression
       const recs = all.filter(x => !policy.infra.verdicts.includes(x.r.verdict));
       const slot = (list: typeof recs, sd: number, e: string): boolean => list.some(x => x.r.seed === sd && x.r.engine === e);
       const infraRecs = all.filter(x => policy.infra.verdicts.includes(x.r.verdict) && !slot(recs, x.r.seed, x.r.engine));
-      const infraGap = (why: string): void => { gaps.push(why); infraScenes.push(ref); infraRecords += infraRecs.length; };
+      const infraGap = (why: string): void => { gapAt(ref, why); infraScenes.push(ref); infraRecords += infraRecs.length; };
       if (!recs.length && infraRecs.length) {
         infraGap(`장면 ${scene} 인프라 오류 ${infraRecs.length} (${[...new Set(infraRecs.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')}) — 측정 없음 · 회귀 아님`);
         continue;
@@ -156,7 +194,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       if (!recs.length) {
         const old = refusedCarry.filter(x => (x.s.summary.scenarios ?? []).some(matches));
         const why = old.length ? ` · 옛 head ${[...new Set(old.map(x => x.head12))].sort().join('·')} 영수 승계 불가 — ${[...new Set(old.map(x => x.reason))].join(' · ')}` : '';
-        gaps.push(`장면 ${scene} 영수 없음(같은 PR head 의 sim world summary${why})`); continue;
+        gapAt(ref, `장면 ${scene} 영수 없음(같은 PR head 의 sim world summary${why})`); continue;
       }
       const bad = recs.filter(x => !policy.passVerdicts.includes(x.r.verdict));
       const good = recs.filter(x => policy.passVerdicts.includes(x.r.verdict));
@@ -188,7 +226,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         notes.push(`${scene} main 기존 빨강 ${bad.length}(${[...basis].sort().join('·')}) — PR 새 실패 0`);
         continue;
       }
-      if (bad.length) { gaps.push(`장면 ${scene} regression ${bad.length} (${[...new Set(bad.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')})`); continue; }
+      if (bad.length) { gapAt(ref, `장면 ${scene} regression ${bad.length} (${[...new Set(bad.map(x => `${x.r.verdict}@${x.r.engine}·s${x.r.seed}`))].slice(0, 3).join(' ')})`); continue; }
       // the shortfall is infra only when the infra records COVER the missing slots: counted as if measured, the seeds reach
       // min_seeds and every lacking engine is there — an infra record beside a real gap (another seed · engine) leaves it a gap
       // slot = seed × engine: infra only when every required slot of the counted seeds is passed or infra — a missing seed needs
@@ -198,7 +236,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       // … and every slot of the passing seeds too (r3: s4 passed on legacy only + s5 infra on both → s4@graph is a real hole)
       const covered = infraRecs.length > 0 && seeds.size + coverSeeds.length >= policy.minSeeds && [...seeds].every(sd => policy.engines.every(e => filled(sd, e)));
       const infraNote = infraRecs.length ? ` · 인프라 오류 ${infraRecs.length} 측정 없음${covered ? '' : '(빈 자리 밖)'}` : '';
-      const gapOf = covered ? infraGap : (t: string): void => { gaps.push(t); };
+      const gapOf = covered ? infraGap : (t: string): void => { gapAt(ref, t); };
       if (seeds.size < policy.minSeeds) { gapOf(`장면 ${scene} 시드 ${seeds.size}/${policy.minSeeds}${infraNote}`); continue; }
       if (lacking.length) { gapOf(`장면 ${scene} 엔진 ${lacking.join('·')} 없음${infraNote}`); continue; }
       if (covered && [...seeds].some(sd => policy.engines.some(e => !slot(good, sd, e)))) {
@@ -211,10 +249,14 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       notes.push(`${scene} 시드 ${seeds.size}·${[...engines].sort().join('+')}·regression 0${from.length ? ` (승계 ← ${from.join('·')} · PR 고유 변경 동일)` : ''}`);
     }
     const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
-    if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
+    // runs: the PR that homes the first gap scene · only the scenes homed there (the rest follow on a later tick)
+    const target = homeOf(gapRefs[0] ?? named[0]!);
+    const homedAt = (ref: string): boolean => { const hs = homesOf(ref); return !hs || !target || hs.some(h => h.pr === target.pr); };
+    const offNote = offHome.length ? ` · ${offHome.join(' · ')}` : '';
+    if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}${offNote}`, request: named.map(s => fill(policy.request.scene, s)).join(' · '),
       ...(input.requiredScenes ? { passedRows: rows } : {}),
       ...(infraOnly ? { infra: { scenes: infraScenes.map(ref => sceneScope(ref).scene), records: infraRecords } } : {}),
-      ...(first?.head ? { runs: { pr: first.pr, head: first.head, scenes: (infraOnly ? infraScenes : named).map(sceneScope).flatMap(({ world, scene }) => world ? [{ world, scene }] : []) } } : {}) };
+      ...(target?.head ? { runs: { pr: target.pr, head: target.head, scenes: (infraOnly ? infraScenes : named).filter(homedAt).map(sceneScope).flatMap(({ world, scene }) => world ? [{ world, scene }] : []) } } : {}) };
     return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };
   }
   if (marker && !input.e4Line) {

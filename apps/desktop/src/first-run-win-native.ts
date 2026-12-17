@@ -893,7 +893,7 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
       }
       if (r.restartPending) { if (wasNative) native.setHandover(true, run.overwrite); return r; }
       // Only this run's verdict: a check.json older than this kit run says nothing about it (a declined prompt runs no kit).
-      const check = r.declined ? null : deps.readCheck();
+      const check = r.declined || r.checkIssue ? null : deps.readCheck();
       const blocked = check && check.mtimeMs >= started - 2_000 ? readBlockedCodes(check.text) : [];
       const codes = nativeFallbackCodes(policy, blocked, r.declined === true);
       if (codes.length) run.onLine(`[setup] WSL cannot run on this PC (${codes.join(', ')}) — ${wasNative ? 'Elanous stays on Windows itself' : 'installing Elanous on Windows itself'}`);

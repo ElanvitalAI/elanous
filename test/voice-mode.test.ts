@@ -47,7 +47,7 @@ function makeHarness(): { deps: VoiceModeDeps; h: Harness } {
     return true;
   });
   const stopCapture = mock(() => {});
-  const transcribe = mock(async (_pcm: Buffer) => ({ text: 'hello world' }));
+  const transcribe = mock(async (_pcm: Buffer) => ({ text: 'Elanous, show my tasks' }));
   const onTranscript = mock(async (_t: string) => {});
   const onIndicator = mock(() => {});
   const writeKitty = mock(() => {});
@@ -164,6 +164,24 @@ describe('PR-S1V.4 · voice-mode state machine', () => {
     vm.dispose();
   });
 
+  test('a synchronous capture end asks once and never submits an unaddressed imperative', async () => {
+    const { deps, h } = makeHarness();
+    let end = () => {};
+    const vm = createVoiceMode({
+      ...deps,
+      startCapture: async (push, onEnd) => { end = onEnd; push(Buffer.from('quiet')); return true; },
+      stopCapture: () => end(),
+      transcribe: async () => ({ text: '새 셸 열어줘' }),
+    });
+    vm.enter();
+    vm.pressSpace();
+    vm.releaseSpace();
+    await flush();
+    expect(h.onTranscript).not.toHaveBeenCalled();
+    expect(h.onIndicator.mock.calls.filter(args => String(args[1]).includes('지시인가요?'))).toHaveLength(1);
+    vm.dispose();
+  });
+
   test('releaseSpace from recording → processing → active + onTranscript fired', async () => {
     const { deps, h } = makeHarness();
     const vm = createVoiceMode(deps);
@@ -175,7 +193,7 @@ describe('PR-S1V.4 · voice-mode state machine', () => {
     // After flush, transcribe completes and we return to active.
     await flush();
     expect(h.transcribe).toHaveBeenCalledTimes(1);
-    expect(h.onTranscript).toHaveBeenCalledWith('hello world');
+    expect(h.onTranscript).toHaveBeenCalledWith('show my tasks');
     expect(vm.getState().kind).toBe('active');
     vm.dispose();
   });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT": {
+      "expect": "green",
+      "reason": "Replay distinguishes stalled and slow landing, supply shortage and normal operation.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

@@ -194,7 +194,7 @@ export function renderSupPage(p: SupReportPolicy, i: SupPageInput): string {
     '',
     `## Q — ${p.cardTo} 체계 회의가 정할 것`,
     `- 결정 요청(안건) ${i.agenda.length}${i.agenda.length ? '' : ' — 없음'}`,
-    ...i.agenda.slice(-10).map(a => `  - ${a.at.slice(11, 16)}Z ${a.key}${a.id !== null ? ` (#${a.id})` : ''}: ${a.line}`),
+    ...i.agenda.slice(-10).map(a => `  - ${a.at.slice(11, 16)}Z ${a.key}${a.id !== null ? ` (${typeof a.id === 'number' ? `#${a.id}` : a.id})` : ''}: ${a.line}`),
     '',
     `## A — 조정 제안 (${p.representative} 제안 · 결정 ${p.cardTo})`,
     ...(i.proposals.length ? i.proposals.map((x, k) => `${k + 1}. ${x}`) : ['- 조정 없음 — 유지']),

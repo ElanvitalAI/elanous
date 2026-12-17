@@ -112,7 +112,7 @@ export function memorySpawnLedger(mem: ButlerMemory): SpawnLedger {
 export interface KpiRow { readonly agent: SubAgentId; readonly name: string; readonly kpi: string; readonly value: string; readonly ok: boolean | null; readonly lastSpawn: string | null; readonly why: string | null }
 
 /** Spawn the due sub-agents (one line each), run them, close; reap lines past their TTL. Returns the KPI table rows touched. */
-export function runSubAgents(input: { due: Array<{ spec: SubAgentSpec; why: string }>; runners: Partial<Record<SubAgentId, SubAgentRunner>>; ledger: SpawnLedger; now: Date; resource: (spec: SubAgentSpec) => string }):
+export function runSubAgents(input: { due: Iterable<{ spec: SubAgentSpec; why: string }>; runners: Partial<Record<SubAgentId, SubAgentRunner>>; ledger: SpawnLedger; now: Date; resource: (spec: SubAgentSpec) => string }):
   { ran: KpiRow[]; reaped: string[] } {
   const at = input.now.toISOString(); const nowMs = input.now.getTime();
   const reaped: string[] = [];

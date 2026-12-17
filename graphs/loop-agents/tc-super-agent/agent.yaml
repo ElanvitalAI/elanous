@@ -9,6 +9,8 @@
 # src/ux-sim/elan-sim/scenes/tc-super-agent/TC-S*.yaml. 코드가 아직 없는 몫은 장면의 known_defect 칸(B 목록)으로 남긴다.
 apiVersion: elanous/loop-agent@3
 authority: super
+# SUPER-ELAN-GRADE-GATE (B1): the super grade is a gate (kit/elan-grade G1–G7) — removing `v2:` below refuses this file
+grade: super
 manifest:
   name: tc-super-agent
   version: 2.0.0
@@ -39,6 +41,11 @@ policies:
   self_check_after_min: 30           # «breach, nothing acted» this long = one L0 incident (review-loop value)
   contract_silence_bus_every_min: 60
   activation_grace_min: 30           # a deploy this process does not run after this long = one repair card
+  brain_per_hour_max: 2              # apex judge turns per hour — breach only (self-check «breach, nothing acted») · same order as judge-butler
+  brain_timeout_sec: 90
+  brain_picks_max: 1                 # one prescription door per turn (the organ node runs it on the next walk)
+  brain_outcomes_kept: 10            # pick outcomes shown to the next turn (done · no-effect · not-run)
+  brain_no_effect_exclude_after: 2   # the same pick with no effect this many times leaves the table
   # v2 perception ages (ELAN-V2 V5) — the organ tick wakes ≤ 10 min (wake.max_wait_min)
   input_max_age_min: 30
   organ_contract_breaches_max: 0   # the targets themselves live in the organ's contract (_organs/tc/organ.yaml policies) — one source
@@ -78,9 +85,10 @@ kpis:
 # ELAN §0k ③④⑤⑥ — the shared elan contract (runListedElan wraps this listed body · no per-agent TS)
 elan:
   self_check: { after_min: $policies.self_check_after_min }
-  # brain: 보류(#47051 r1 should ①) — 공용 pulse 경로의 pick 소비(takePulseElanPicks · actedMap)가 judge-butler 전용이라 apex 결과가
-  # 다음 틱에 버려진다(돈 쓰고 행동 0). 배선 = 코드 칸 ELAN-BRAIN-RESULT-WIRING(0.4.18 P0) · 그때 아래 한 줄을 켠다:
-  # brain: { model: apex, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
+  # ELAN-BRAIN-RESULT-WIRING: the apex pick is consumed on the next walk by the action's body node (actions[].node · declared.walkPickResults)
+  # → its result (ok · line) goes back to the brain's outcome table — the judge-butler-only branch is gone, so the turn is no longer wasted.
+  brain: { model: apex, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max,
+           outcomes_kept: $policies.brain_outcomes_kept, no_effect_exclude_after: $policies.brain_no_effect_exclude_after }
   contract:
     organs:
       organ_contract_breaches: [prescribe-front-red]
@@ -171,7 +179,10 @@ body:
     - { from: finish, on: outcome, map: { ok: risk-respond } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 actions:
-  - { id: prescribe-front-red, channel: self, target: self, serves: [organ_contract_breaches], cost: $policies.cost_act, default: true }
+  # node = the body node that runs the action (ELAN-BRAIN-RESULT-WIRING) — a brain pick of it is consumed by that node's next run
+  - { id: prescribe-front-red, channel: self, target: self, serves: [organ_contract_breaches], cost: $policies.cost_act, default: true, node: organ }
+  # scale-dispatch has no node: the dispatch node runs its routine every walk and takes no pick (v3/pick-aware.ts) — the brain cannot
+  # choose it (listed-tick offers only node-bound actions) · a pick-aware dispatch is its own cell (DISPATCH-RUNNER-CONSUMES-BRAIN-PICK)
   - { id: scale-dispatch, channel: self, target: self, serves: [capsule_reassignments], cost: $policies.cost_act }
 voice:
   channel: loop:tc-super-agent

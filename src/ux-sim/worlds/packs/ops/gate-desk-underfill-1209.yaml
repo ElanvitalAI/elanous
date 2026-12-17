@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GATE-DESK-UNDERFILL-1209
+    module: src/ux-sim/sim-world/ops/gate-desk-underfill-1209.ts

@@ -8,7 +8,7 @@ import { requestEls } from './client.js';
 import type { ElsResult } from './core.js';
 import { elsSocketPath } from './protocol.js';
 import { subscribeEls } from './subscribe-client.js';
-import { stripScreenHeader, driveQueue, fillSlots, FANOUT_DEFAULT_PREFIX, gatherRows, isTerminal, launchItem, loadRecord, newRunId, observe, parseDuration, parseOver, planFanout, saveRecord, waitAll, type FanoutRecord, type LaunchFn, type ListedPane } from './fanout.js';
+import { DeviceFanoutError, runDeviceFanout, stripScreenHeader, driveQueue, fillSlots, FANOUT_DEFAULT_PREFIX, gatherRows, isTerminal, launchItem, loadRecord, newRunId, observe, parseDuration, parseOver, planFanout, saveRecord, waitAll, type FanoutRecord, type LaunchFn, type ListedPane } from './fanout.js';
 
 export interface FanoutCliDeps {
   readonly emit: (result: ElsResult) => void;
@@ -26,13 +26,28 @@ export function registerFanoutCommands(side: Command, deps: FanoutCliDeps): void
   const readText = (path: string): string | undefined => { try { return readFileSync(path, 'utf8'); } catch { return undefined; } };
   side.command('fanout')
     .description('Open one tab per item in a workspace («<prefix>·<i>»), each running the command with {item} (shell-quoted) and {i}; --max K queues the rest until earlier tabs exit. Prints the run record (runId) for `els gather`')
-    .requiredOption('--ws <workspace>', 'workspace (created if missing)')
+    .option('--tag <selector>', 'world ledger device tags, e.g. role:els — "열린 탭 수를 알려줘" or "count panes"')
+    .option('--ws <workspace>', 'workspace (created if missing)')
     .option('--over <file|N>', 'items: a file (one per line) or a count N (1..N)')
     .option('--name <prefix>', 'tab name prefix', FANOUT_DEFAULT_PREFIX)
     .option('--max <K>', 'at most K tabs running at once')
     .option('--cwd <folder>', 'tab working directory (default: this folder)')
     .argument('<command...>', 'command after -- with {item} {i}')
-    .action(async (command: string[], opts: { ws: string; over?: string; name: string; max?: string; cwd?: string }) => {
+    .action(async (command: string[], opts: { tag?: string; ws?: string; over?: string; name: string; max?: string; cwd?: string }) => {
+      if (opts.tag !== undefined) {
+        if ([opts.ws, opts.over, opts.cwd, opts.max].some(value => value !== undefined) || opts.name !== FANOUT_DEFAULT_PREFIX) {
+          deps.emit({ exitCode: 2, message: 'els fanout: --tag cannot be combined with tab options' });
+          return;
+        }
+        try {
+          const card = await runDeviceFanout(deps.stateRoot(), opts.tag, command.join(' '));
+          deps.emit({ exitCode: card.receipts.some(row => row.reason) ? 1 : 0, message: JSON.stringify(card) });
+        } catch (error) {
+          deps.emit({ exitCode: 2, message: error instanceof DeviceFanoutError ? error.message : 'device fanout failed' });
+        }
+        return;
+      }
+      if (!opts.ws) { deps.emit({ exitCode: 2, message: 'els fanout: --ws or --tag required' }); return; }
       const over = parseOver(opts.over ?? '1', readText);
       if (!over.ok) { deps.emit({ exitCode: 2, message: over.message }); return; }
       const max = opts.max === undefined ? undefined : Number(opts.max);

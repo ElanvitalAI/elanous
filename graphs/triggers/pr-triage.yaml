@@ -16,16 +16,10 @@ loop:
     (gh-governor) wakes the count node; once a day at the latest (max_wait). count measures the three KPIs from
     graphs/policies/pr-aging.yaml triage.kpi — drafts with a same-head GREEN receipt (green_draft_prs) · heads unchanged
     ≥ inactive_days (inactive_prs) · open PRs over open_prs_max — and fires run only when one breaches. run classifies each
-    open PR exactly once (src/kit/pr-aging triageRows): GREEN draft on base main → gh pr ready · fresh draft without a
-    receipt → pregate --light (one job per head) · conflict / stale-base / older-head receipt → one case to the writer
-    seat (kit/incident · domain pr-triage) · inactive ≥ 7 d with the cell green / done / absent → close with a comment
-    (an in-progress cell or an unreadable board → kept) · no cell ⊕ duplicate head or idle → close-candidate list.
-    Non-draft PRs stay the land graph's. Done-when = land-graph/pr-triage.json rewritten.
-    PR-TRIAGE-FLEET-ORGAN (CEO 12-10 08:0x «PR 트리아지도 연합 함대» · owner TC): the run node ends with the fleet step (kit
-    src/kit/pr-aging/fleet-triage.ts · policy pr-aging.yaml triage.fleet) — daily, or sooner when open PRs > fleet.open_prs_over:
-    git facts on a routed host (never the HQ host) close «already in main» and same-patch-id duplicates (drafts and non-drafts),
-    the grey zone goes to read-only agy judge missions whose verdicts close on a later run (same head only · protections first).
-    Every close is reopenable. Observation = land-graph/pr-triage-fleet.json ⊕ pr-triage.jsonl phase fleet.
+    open PR exactly once in shards of at most 20, sharing snapshot-wide duplicate evidence and action limits.
+    GREEN → queue (ready drafts first), fresh → Gate Desk pregate-light, conflicts → owner case.
+    Same-patch duplicates, absorbed heads and stale PRs close with comments. Queued, GREEN, security and held
+    heads never close. Only ambiguous overlaps ask the Brain. One row per PR in land-graph/pr-triage.jsonl.
   owner: TC # org duty «landing» — failure cards (goal deadline) go here
   trigger:
     condition:

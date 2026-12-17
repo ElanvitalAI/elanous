@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { scenePackagesField } from './scene-packages.js';
 import { discoverShardPackScenarios } from './shard-registry.js';
 import type { SimWorldPack, SimWorldPackId } from './types.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-registry.js';
@@ -33,7 +34,8 @@ export function loadSimWorldPack(world: SimWorldPackId, packRoot: string,
     }
     for (const row of value.scenarios) {
       if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(row.id) || ids.has(row.id)
-        || typeof row.module !== 'string' || !/^src\/ux-sim\/sim-world\/[A-Za-z0-9/_.-]+\.ts$/u.test(row.module) || row.module.includes('..')) {
+        || typeof row.module !== 'string' || !/^src\/ux-sim\/sim-world\/[A-Za-z0-9/_.-]+\.ts$/u.test(row.module) || row.module.includes('..')
+        || scenePackagesField(row.packages) === null) {
         throw new Error(`sim world pack row is invalid or duplicated in ${packPath}: ${JSON.stringify(row)}`);
       }
       ids.add(row.id);

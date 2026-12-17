@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RX-VERIFY-MACHINE-PROBE": {
+      "expect": "green",
+      "greenSince": "RX-VERIFY-MACHINE-PROBE",
+      "reason": "Every Rx row the TC organ writes carries a machine verify; prose and self prescriptions are refused at write; the sweep re-reads probes at due."
+    }
+  }
+}

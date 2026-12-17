@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { parseDocument } from 'yaml';
 import { federation } from '../els/federation-client.js';
 import { deriveHostsFromFederation, elsHostsPath, loadHostRegistry } from '../els/hosts.js';
@@ -151,5 +151,53 @@ export async function runHqReturnPointers(input: {
       parent.host = holder;
       replace(input.remoteConfig, remoteText, JSON.stringify(remote, null, 2) + '\n', assertLease);
     }
+  });
+}
+
+export interface ReturnDevices extends Pick<Parameters<typeof runHqReturnPointers>[0],
+  'configDir' | 'stateRoot' | 'leaseHeld' | 'hands' | 'list'> {
+  readLease(): { record: import('./lease.js').LeaseRecord | null; expired: boolean | null };
+  recent(): import('./transfer-events.contract.js').HqTransferEvent[];
+}
+
+export async function runHqReturnCommand(
+  opts: { previous?: string; peer?: string[]; handSpace?: string; remoteConfig?: string; apply?: boolean },
+  devices: ReturnDevices,
+) {
+  const { record, expired } = devices.readLease();
+  if (!record || expired || !record.renewedAt) throw new Error('HQ lease is unavailable');
+  const { holder, generation } = record;
+  let previous = opts.previous;
+  if (previous === undefined) {
+    const moves = devices.recent().filter(move => move.generation === generation);
+    const move = moves[0];
+    if (moves.length !== 1 || !move || move.to !== holder || move.direction !== 'handback') {
+      return { ok: false, lines: ['No unique handback for the current HQ lease'] };
+    }
+    previous = text(move.from);
+  }
+  let peers = opts.peer;
+  if (!peers) {
+    const path = join(devices.configDir, 'federation.yaml');
+    const hosts = parseWorkspaceConfig(read(path), path).config?.hosts;
+    if (!hosts) throw new Error('Invalid HQ federation');
+    peers = Object.keys(hosts).filter(name => name !== holder && name !== previous);
+  }
+  const hands = devices.hands ?? liveHandsSpace();
+  const mountedPath = opts.remoteConfig ?? object(json(join(devices.configDir, 'config.json')).hq ?? {}).remoteConfig;
+  if (typeof mountedPath !== 'string' || (opts.remoteConfig === undefined && !isAbsolute(mountedPath))) {
+    return { ok: false, lines: ['Declare an absolute mounted config path in config.json hq.remoteConfig'] };
+  }
+  return runHqReturnPointers({
+    ...devices, hands, previous, apply: opts.apply === true,
+    peers, remoteConfig: mountedPath,
+    handSpace: opts.handSpace ?? text(hands?.home),
+    readLeaseHolder: () => {
+      const current = devices.readLease();
+      if (current.expired || !current.record?.renewedAt || current.record.holder !== holder || current.record.generation !== generation) {
+        throw new Error('HQ lease changed');
+      }
+      return current.record.holder;
+    },
   });
 }

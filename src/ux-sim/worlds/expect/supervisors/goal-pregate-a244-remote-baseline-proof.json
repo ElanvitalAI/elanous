@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-A244-REMOTE-BASELINE-PROOF": {
+      "expect": "green",
+      "greenSince": "PREGATE-A244-REMOTE-BASELINE",
+      "reason": "Same-host Bun failures retain main evidence. Checkout and timeout errors require a new measurement."
+    }
+  }
+}

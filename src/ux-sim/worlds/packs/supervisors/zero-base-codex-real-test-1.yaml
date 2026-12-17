@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ZERO-BASE-CODEX-REAL-TEST-1
+    module: src/ux-sim/sim-world/supervisors/zero-base-codex-real-test-1.ts

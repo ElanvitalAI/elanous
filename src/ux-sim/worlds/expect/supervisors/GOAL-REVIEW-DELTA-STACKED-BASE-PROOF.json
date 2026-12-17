@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-DELTA-STACKED-BASE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 REVIEW-DELTA-STACKED-BASE (this PR)",
+      "reason": "Squash landing and main merge leave only the authored file. Reuse, rewrite, pending stack and byte splitting are checked."
+    }
+  }
+}

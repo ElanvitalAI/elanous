@@ -14,7 +14,7 @@ export const BUILTIN_VERBS: ReadonlySet<string> = new Set([
 
 export const BUILTIN_CAPABILITIES: ReadonlySet<string> = new Set([
   'store', 'extract', 'stt', 'ocr', 'market-data', 'notify', 'app-publish', 'cloud-resource', 'llm-judge',
-  'hand-mission', 'hand-handoff',
+  'hand-mission', 'hand-handoff', 'computer-use',
 ]);
 
 export const BUILTIN_OUTCOMES: ReadonlySet<string> = new Set([

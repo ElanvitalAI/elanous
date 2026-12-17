@@ -46,7 +46,7 @@ export function knobLedgerPath(stateRoot: string): string { return join(stateRoo
  * Set `release.graph.version` = `version` (raw JSON read-modify-write under the config lock — every other key kept). Same
  * value = no write. Older than the current value = refused (the knob only moves forward). One ledger row per change.
  */
-export function setGraphVersion(input: { stateRoot: string; version: string; by: string; cause: string; now: Date; path?: string }): { from: string | null; to: string; changed: boolean } {
+export function setGraphVersion(input: { stateRoot: string; version: string; by: string; cause: string; now: Date; path?: string; published?: string }): { from: string | null; to: string; changed: boolean } {
   if (!isBoardVersion(input.version)) throw new Error(`release.graph.version must be x.y.z: ${input.version}`);
   const path = input.path ?? releaseGraphConfigPath();
   mkdirSync(dirname(path), { recursive: true });
@@ -56,6 +56,10 @@ export function setGraphVersion(input: { stateRoot: string; version: string; by:
     const graph = (release.graph && typeof release.graph === 'object' ? release.graph : (release.graph = {})) as Record<string, unknown>;
     const from = typeof graph.version === 'string' ? graph.version : null;
     if (from === input.version) return { from, to: input.version, changed: false };
+    // Recheck the delegation under the lock. A concurrent operator edit wins.
+    if (input.published && (graph.mode !== 'live' || from !== input.published)) {
+      throw new Error(`release approval changed while publishing ${input.published}`);
+    }
     if (from && isBoardVersion(from) && compareBoardVersions(input.version, from) < 0) throw new Error(`release.graph.version ${from} → ${input.version} refused: the knob only moves forward`);
     graph.version = input.version;
     const tmp = `${path}.knob.tmp`;

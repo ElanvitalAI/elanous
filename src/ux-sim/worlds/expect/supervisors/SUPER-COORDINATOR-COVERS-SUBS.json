@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPER-COORDINATOR-COVERS-SUBS": {
+      "expect": "green",
+      "greenSince": "2026-12-18 SUPER-COORDINATOR-COVERS-SUBS",
+      "reason": "A super coordinator (liaison up) picks up its sub's «can't» — an own-breach escalation, a tick stall, a delegated Rx (RES) past due — opens a case in its own ledger, and after cover_after_min acts itself: the sub's levers under its authority (never one the sub was refused this hour, never blind), the sub loop's registry re-fire, the delegate table's direct levers, then ONE first-class card naming what it cannot do. The case closes when its evidence clears, «by sub» or «by super». Unmeasured evidence acts 0; rows about a sub name its super first in the succession; the OP layer runs on COS's tick; the shared tick door prints the line and stays fail-open."
+    }
+  }
+}

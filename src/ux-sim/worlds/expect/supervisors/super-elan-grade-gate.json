@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPER-ELAN-GRADE-GATE": {
+      "expect": "green",
+      "greenSince": "SUPER-ELAN-GRADE-GATE",
+      "reason": "grade super is a gate: deleting v2 refuses the agent.yaml; the shipped TC passes as super."
+    }
+  }
+}

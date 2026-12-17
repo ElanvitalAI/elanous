@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-BIND-HOMEOSTASIS": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Five coordinator observations yield one breach and one prescribe action. An empty window yields an unknown KPI."
+    }
+  }
+}

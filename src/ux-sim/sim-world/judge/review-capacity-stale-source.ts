@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const result = calibrate({ policy, active, rows: [row], subs: defs.subs, bases: defs.bases, verdicts: [], now, sources: { verdicts: 'sim', ledger: 'sim' } });
       return { fields, row, result };
     };
-    const old = read(new Date(now.getTime() - limit * 60_000 - 1).toISOString());
+    const old = read(new Date(now.getTime() - (limit + 1) * 60_000).toISOString());
     const boundary = read(new Date(now.getTime() - limit * 60_000).toISOString());
     const fresh = read(now.toISOString());
     const absent = read();
@@ -42,13 +42,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const same = (fields: typeof fresh.fields) => Object.entries(expected).every(([k, value]) => fields[k as keyof typeof expected] === value);
     if (!same(fresh.fields) || !same(boundary.fields) || !same(absent.fields) || fresh.result.row.bottleneck?.owner !== sub.actor)
       return { ok: false, reason: 'fresh or boundary capacity changed', diff: JSON.stringify({ fresh: fresh.fields, boundary: boundary.fields, absent: absent.fields, bottleneck: fresh.result.row.bottleneck }) };
-    read(new Date(now.getTime() - limit * 60_000 - 1).toISOString());
+    // Reproduce the incident with a newly written file carrying a four-day-old sample.
+    const incidentAt = new Date(now.getTime() - 4 * 24 * 60 * 60_000).toISOString();
+    writeFileSync(source, JSON.stringify({ ...doc, at: incidentAt }));
     phaseTickBegin(sub.agentId, defs.bases[sub.actor] ?? {}, { stateRoot: root, now }).finish();
     const recorded = readRows(root).find(row => row.type === 'capacity' && row.actor === sub.actor);
-    if (!recorded || recorded.type !== 'capacity' || recorded.fields.executed !== null || !recorded.why.includes('stale'))
+    if (!recorded || recorded.type !== 'capacity' || !recorded.why.includes('stale capacity source:') ||
+        Object.keys(expected).some(k => recorded.fields[k as keyof typeof expected] !== null || !recorded.why.includes(`${k} at=${incidentAt}`)))
       return { ok: false, reason: 'tick did not record stale capacity', diff: JSON.stringify(recorded) };
     const tickCalibration = calibrate({ policy, active: liveActive(root, now.getTime()).active, rows: [recorded], subs: defs.subs, bases: defs.bases, verdicts: [], now, sources: { verdicts: 'sim', ledger: 'sim' } });
-    if (tickCalibration.row.bottleneck?.owner === sub.actor) return { ok: false, reason: 'COS used stale tick capacity', diff: JSON.stringify(tickCalibration.row.bottleneck) };
+    ctx.recorder.event('review-capacity.incident', { incidentAt, recorded, bottleneck: tickCalibration.row.bottleneck });
+    if (tickCalibration.row.bottleneck?.owner !== 'OP') return { ok: false, reason: 'COS used stale tick capacity', diff: JSON.stringify(tickCalibration.row.bottleneck) };
     const cli = await simCli(['--test', root, '--config-dir', root, 'phase', 'explain', sub.actor], { mode: 'spawn', stateRoot: root, configRoot: root, allowPaths: [['phase', 'explain']] });
     if (cli.exitCode !== 0 || !cli.stdout.includes('stale capacity source:') || !cli.stdout.includes('executed=?')) return { ok: false, reason: 'isolated CLI did not expose stale reason', diff: `${cli.exitCode}: ${cli.stdout} ${cli.stderr}` };
 

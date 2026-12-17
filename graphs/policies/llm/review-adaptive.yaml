@@ -1,0 +1,22 @@
+version: 1
+
+# REVIEW-SUPPLY-ADAPTIVE (대표 12-17): the review split is not a fixed ratio — roles.yaml review mix = the allowed set ⊕ base, and on every
+# reading each reviewer gets base × Σ over its live accounts of (stop line − used) ÷ hours to reset, then [floor, ceiling] percent.
+# supply.<reviewer>: pace = a usage pace id or provider (the `eln usage` rows: every `<provider>:<account>`) · pool: claude = the
+# Claude review accounts of accounts.yaml (fuel samples · fuel.stop_at · five_hour_hold) · cap_percent = a lower stop line for reviews.
+# No row / no sample / rejected / overage = 0 (fail-closed). A new login = one more account row on the next reading.
+adaptive:
+  # When only these two have room, alternate by PR number regardless of relative pace.
+  equal_pair: [terra, grok]
+  floor_percent: 5
+  ceiling_percent: 60
+  min_hours: 1
+  unknown_reset_hours: 168
+  # GUARDIAN-ALLOC-PUBLISH-LIVE: the Guardian pulse (15 min) publishes the split · a snapshot older than this = stale → computed live
+  snapshot_max_age_min: 20
+  supply:
+    terra: { pace: openai-codex }
+    claude-acp: { pool: claude }
+    gemini-acp: { pace: 'agy:Gemini Models' }
+    agy-claude: { pace: 'agy:Claude and GPT models' }
+    grok: { pace: grok, cap_percent: 70 }

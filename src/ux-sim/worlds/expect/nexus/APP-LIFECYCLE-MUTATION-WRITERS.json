@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APP-LIFECYCLE-MUTATION-WRITERS": {
+      "expect": "green",
+      "reason": "Boot create and the promote entrypoint write the app lifecycle ledger through the shared mutation writers; rejected promotions write nothing.",
+      "greenSince": "2026-12-16 APP-LIFECYCLE-MUTATION-WRITERS"
+    }
+  }
+}

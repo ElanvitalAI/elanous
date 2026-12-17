@@ -6,9 +6,8 @@
 //          수복과 인계 = written/strengthened criterion · one PR comment (리젝 사유 / same-PR fix) · one evidence line — never a cell
 //          (NO-AUTO-PAPER-CELLS · 대표 11-29); any port failure is a ledger row, never a stop.
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { cellCheckRefusal, contractSceneGaps, loadCellDoorPolicy, sceneRegistry } from '../cell-door/index.js';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cellProofCheck, headSceneRegistry, loadCellDoorPolicy, sceneRegistry } from '../cell-door/index.js';
 import { parseGoalContract } from '../goal-contract/index.js';
 import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
@@ -96,19 +95,9 @@ export async function runReviewUnit(unit: 'cell-review' | 'pre-impl' | 'post-imp
       const parsed = parseGoalContract(input.contract);
       if (!('value' in parsed)) throw new Error(`contract unreadable: ${parsed.error}`);
       const policy = loadCellDoorPolicy();
-      const inspect = (root: string) => cellCheckRefusal(cell, contractSceneGaps(parsed.value, sceneRegistry(root, policy), policy), input.e4Missing === true);
-      if (typeof input.sceneRoot === 'string') refusal = inspect(input.sceneRoot);
-      else {
-        const root = mkdtempSync(join(tmpdir(), 'cell-door-head-'));
-        try {
-          const archive = join(root, 'head.tar');
-          const git = spawnSync('git', ['archive', `--output=${archive}`, head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world'], { cwd: deps.repo ?? HQ_REPO_DIR });
-          if (git.status !== 0) throw new Error('PR head scene registry unavailable');
-          const tar = spawnSync('tar', ['-xf', archive, '-C', root]);
-          if (tar.status !== 0) throw new Error('PR head scene registry extraction failed');
-          refusal = inspect(root);
-        } finally { rmSync(root, { recursive: true, force: true }); }
-      }
+      // CELL-CORE-PROOF-AT-READY: the same check and head reader the pregate core-proof step calls (all rows here · core there)
+      const registry = typeof input.sceneRoot === 'string' ? sceneRegistry(input.sceneRoot, policy) : headSceneRegistry(deps.repo ?? HQ_REPO_DIR, head, policy);
+      refusal = cellProofCheck(cell, parsed.value, registry, policy, { scope: 'all', e4Missing: input.e4Missing === true }).refusal;
     } catch (error) {
       retryCellCheck = true;
       refusal = `cell check unavailable: ${error instanceof Error ? error.message : String(error)} · retry on PR head`;

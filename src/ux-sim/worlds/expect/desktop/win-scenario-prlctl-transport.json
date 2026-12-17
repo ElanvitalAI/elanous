@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SCENARIO-PRLCTL-TRANSPORT": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WIN-SCENARIO-PRLCTL-TRANSPORT",
+      "reason": "Parallels VM transport replays pass, timeout and failed expectation through the UIA receipt path and always restores the snapshot to suspended; snapshot failure runs nothing."
+    }
+  }
+}

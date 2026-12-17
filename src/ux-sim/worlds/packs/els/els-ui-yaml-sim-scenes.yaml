@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: ELS-UI-YAML-SIM-SCENES
+    module: src/ux-sim/sim-world/els/els-ui-yaml-sim-scenes.ts

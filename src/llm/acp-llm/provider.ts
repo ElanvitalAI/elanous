@@ -27,12 +27,13 @@ import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm
 import { debug, redactSecretText } from '../../debug/log.js';
 import { tuiSeat } from '../../tui/slash/model.js';
 import type { AcpPermissionApprovalRequest } from '../../acp/client.js';
+import { abortEndKind } from '../../acp/turn-budget.js';
 import { onUrgentSteer } from '../../session/urgent-steer.js';
 import { ACP_LLM_BACKENDS, acpBackendInstalled, buildSessionMeta, effortOptionValue, mcpToolMatcher, modelWithEffort, parseAcpModelRef, type AcpLlmBackendId, type AcpLlmBackendProfile, type McpToolMatcher, type SubscriptionWindow } from './backends.js';
 import { conversationKey, splitForContinuation } from './conversation.js';
 import { AcpLlmError, acpLlmErrorMessage, classifyAcpLlmError } from './errors.js';
 import { ACP_LLM_MCP_SERVER_NAME, acpLlmMcpBridge, type BridgeRoute, type BridgeToolCall, type McpTransport } from './mcp-bridge.js';
-import { AcpLlmPool, type Lease, type PoolAgent, type PoolDeps } from './pool.js';
+import { AcpLlmPool, openingStep, type Lease, type PoolAgent, type PoolDeps } from './pool.js';
 import { mapMessagesToAcpPrompt, parseContractReply, reaskText, type AcpPromptBlock, type MappedAcpPrompt, type ParsedReply, type PeerPromptCaps } from './prompt.js';
 import { ACP_STEERING_METHOD, mcpCallOf, rateLimitRejected, readPromptUsage, readSessionUpdate, toolLabelOf } from './protocol.js';
 
@@ -171,6 +172,11 @@ interface LiveTurn {
   /** Native tool calls made in this turn (mustCall check). */
   toolCallsMade: number;
   promptInFlight: boolean;
+  /** Settles when the peer answers the current prompt (any outcome) or its process exits. */
+  promptSettled: Promise<void>;
+  promptDone: boolean;
+  /** The error this call's AbortSignal ended it with — a prompt asked for after it is never sent. */
+  abortError?: Error;
   parkTimer?: ReturnType<typeof setTimeout>;
   /** eln session that may steer this turn. */
   elnSessionId?: string;
@@ -332,15 +338,22 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
 
   /** Start one prompt on the turn's session; updates and our tool calls flow into `turn.channel`. */
   function startPrompt(turn: LiveTurn, blocks: AcpPromptBlock[]): void {
-    turn.view.metrics.prompts++;
     turn.channel = new Channel();
+    // ACP-ABORT-HONOR: an abort that fired before this prompt (while the session opened, between prompts) pushed its error
+    // into the channel just replaced; the signal fires once, so carry the error over and never send the prompt.
+    if (turn.abortError) { turn.channel.push({ kind: 'error', error: turn.abortError }); return; }
+    turn.view.metrics.prompts++;
     turn.text = '';
     turn.promptInFlight = true;
+    turn.promptDone = false;
     const channel = turn.channel;
     const agent = turn.lease.agent;
     let finished = false;
+    let settle!: () => void;
+    turn.promptSettled = new Promise<void>((r) => { settle = r; });
+    const settled = (): void => { turn.promptDone = true; settle(); };
     // A child that exits mid-turn may leave the prompt request unanswered — race its exit too.
-    void agent.whenExited().then(() => { if (!finished) channel.push({ kind: 'error', error: new Error('ACP agent process exited during the answer') }); });
+    void agent.whenExited().then(() => { settled(); if (!finished) channel.push({ kind: 'error', error: new Error('ACP agent process exited during the answer') }); });
     if (turn.route) turn.route.onCall = (call) => channel.push({ kind: 'tool', call });
     agent.prompt(turn.sessionId, blocks as never, (update) => {
       for (const ev of readSessionUpdate(update)) {
@@ -349,8 +362,8 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
           if (!((ev.label && turn.ourLabels.has(ev.label)) || turn.ourLabels.hasCall(ev.mcp))) { turn.agentTools.add(ev.id); turn.view.metrics.agentToolCalls = turn.agentTools.size; }
         } else if (ev.type === 'rate_limit' && rateLimitRejected(ev.status)) turn.view.rejected = ev.resetAt ? { resetAt: ev.resetAt } : {};
       }
-    }).then((r) => { finished = true; channel.push({ kind: 'done', stopReason: String(r.stopReason ?? 'end_turn'), ...(r.usage !== undefined ? { usage: r.usage } : {}) }); },
-      (error: unknown) => { finished = true; channel.push({ kind: 'error', error }); });
+    }).then((r) => { finished = true; settled(); channel.push({ kind: 'done', stopReason: String(r.stopReason ?? 'end_turn'), ...(r.usage !== undefined ? { usage: r.usage } : {}) }); },
+      (error: unknown) => { finished = true; settled(); channel.push({ kind: 'error', error }); });
   }
 
   /** Pull the running prompt until it ends or asks for tools. Text streams live when `live`. */
@@ -361,6 +374,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     };
     for (;;) {
       const item = await turn.channel.next(deadlineAt - Date.now());
+      if (turn.abortError) throw turn.abortError;
       if (!item) timedOut();
       if (item!.kind === 'text') {
         turn.text += item!.delta;
@@ -373,6 +387,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       const calls = [item!.call];
       for (;;) {
         const more = await turn.channel.next(turn.pool.policy.toolCoalesceMs);
+        if (turn.abortError) throw turn.abortError;
         if (!more) break;
         if (more.kind === 'tool') { calls.push(more.call); continue; }
         if (more.kind === 'text') { turn.text += more.delta; if (live) { onYield(); yield { type: 'text', delta: more.delta }; } continue; }
@@ -382,6 +397,24 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       const open = calls.filter((c) => !c.settled);
       if (open.length) return { kind: 'tools', calls: open };
     }
+  }
+
+  /**
+   * ACP-ABORT-HONOR — give the worker back after a turn ended early. A prompt the peer already answered frees the worker as
+   * `keep` says. A prompt still running (session/cancel sent) holds the worker for the pool's stop grace
+   * (graphs/policies/acp-pool.yaml `stop_grace_ms`) — the caller already has its error: a peer that ends it in time keeps
+   * its process when `keep`; a peer that ignores the cancel is dropped, so the pool stops its child (SIGTERM, then SIGKILL
+   * on its pid) instead of leaving a busy slot.
+   */
+  function releaseAfterCancel(turn: LiveTurn, keep: boolean): void {
+    if (turn.promptDone) { finishTurn(turn, { healthy: keep }); return; }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const grace = new Promise<'grace'>((r) => { timer = setTimeout(() => r('grace'), turn.pool.policy.stopGraceMs); });
+    void Promise.race([turn.promptSettled.then(() => 'settled' as const), grace]).then((outcome) => {
+      clearTimeout(timer);
+      if (outcome === 'grace') debug.log('llm.acp', 'cancel-ignored', { backend, sessionId: turn.sessionId, graceMs: turn.pool.policy.stopGraceMs }, { level: 'warn' });
+      finishTurn(turn, { healthy: keep && outcome === 'settled' && turn.lease.agent.alive });
+    });
   }
 
   /** Park a turn that asked for tools: its worker stays held until the caller returns the results or the wait ends. */
@@ -431,6 +464,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     const split = attempt === 1 ? splitForContinuation(messages) : null;
     const conv = split ? p.takeConversation(split.prefixKey) : null;
     const lease = await p.lease(opts.signal, conv?.worker ?? null);
+    const opening = <T>(step: () => Promise<T>) => openingStep(opts.signal, step);
     metrics.warmProcess = lease.warmProcess;
     let route: BridgeRoute | null = null;
     try {
@@ -444,7 +478,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
        *  list while it opens (`mcp.listsOnSessionOpen`); a miss is logged, never silent. */
       const toolsAttached = async (r: BridgeRoute | null, sid: string, h: AcpCallMetrics['session']): Promise<boolean> => {
         if (!r || !profile.mcp.listsOnSessionOpen) return true;
-        if (await r.waitListed(p.policy.mcpListGraceMs)) return true;
+        if (await opening(() => r.waitListed(p.policy.mcpListGraceMs))) return true;
         metrics.toolsReattached = (metrics.toolsReattached ?? 0) + 1;
         debug.log('llm.acp', 'mcp-tools-missing', {
           backend, how: h, sessionId: sid, seen: [...r.seen], reattach: metrics.toolsReattached, graceMs: p.policy.mcpListGraceMs,
@@ -465,14 +499,14 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
           } else if (where === 'busy' && caps?.session.fork) {
             route = await newRoute();
             const servers = route ? [route.entry(transport!)] : [];
-            const forked = await lease.agent.forkSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta });
-            if (profile.session.forkNeedsResume) await lease.agent.resumeSession({ sessionId: forked.sessionId, mcpServers: servers as never, _meta: meta });
+            const forked = await opening(() => lease.agent.forkSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta }));
+            if (profile.session.forkNeedsResume) await opening(() => lease.agent.resumeSession({ sessionId: forked.sessionId, mcpServers: servers as never, _meta: meta }));
             sessionId = forked.sessionId; how = 'fork';
           } else if ((where === 'no' || where === 'mine') && (caps?.session.resume || caps?.loadSession)) {
             route = await newRoute();
             const servers = route ? [route.entry(transport!)] : [];
-            if (caps.session.resume) { await lease.agent.resumeSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta }); how = 'resume'; }
-            else { await lease.agent.loadSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta }); how = 'load'; }
+            if (caps.session.resume) { await opening(() => lease.agent.resumeSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta })); how = 'resume'; }
+            else { await opening(() => lease.agent.loadSession({ sessionId: conv.sessionId, mcpServers: servers as never, _meta: meta })); how = 'load'; }
             sessionId = conv.sessionId;
           }
           // A continued session on a new route that did not read our tools: start over on a fresh session (below).
@@ -480,6 +514,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
             route?.close('tools were not attached'); route = null; sessionId = undefined; how = 'fresh';
           }
         } catch (error) {
+          if (opts.signal?.aborted) throw error;
           // A session the vendor no longer has (expired, other machine): start over with the transcript.
           debug.log('llm.acp', 'continue-failed', { backend, how, message: redactSecretText((error as Error).message ?? String(error)).slice(0, 200) }, { level: 'warn' });
           route?.close('continuation failed'); route = null; sessionId = undefined; how = 'fresh';
@@ -492,8 +527,9 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
         route = await newRoute();
         let opened: { sessionId: string; warmSession: boolean };
         try {
-          opened = await lease.openSession(meta, hashKey(model, meta), route ? [route.entry(transport!)] : []);
+          opened = await opening(() => lease.openSession(meta, hashKey(model, meta), route ? [route.entry(transport!)] : []));
         } catch (error) {
+          if (opts.signal?.aborted) throw error;
           if (route && isMcpServersUnsupportedError(error)) {
             route.close('mcpServers not supported by peer'); route = null;
             transport = null; toolsKey = ''; metrics.tools = 'emulated';
@@ -525,20 +561,20 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       if (!sessionId) throw new Error('ACP session was not opened'); // the loop above exits only with one
       if (!continued) {
         if (model) {
-          const picked = await lease.agent.selectSessionModel(sessionId, model);
+          const picked = await opening(() => lease.agent.selectSessionModel(sessionId!, model!));
           if (!picked) debug.log('llm.acp', 'model-not-offered', { backend, requested: model }, { level: 'warn' });
           else model = picked.modelId;
         } else model = lease.agent.getSessionModels(sessionId)?.currentModelId;
       } else {
         metrics.warmSession = true;
         // An existing session keeps the model it has unless the caller names another one it offers.
-        if (model) { const picked = await lease.agent.selectSessionModel(sessionId, model); if (picked) model = picked.modelId; }
+        if (model) { const picked = await opening(() => lease.agent.selectSessionModel(sessionId!, model!)); if (picked) model = picked.modelId; }
       }
       // ACP-PARITY-EFFORT — the caller's reasoning effort as the backend's effort option (claude); agy encodes it in the model id above.
       const effort = effortOptionValue(profile, opts.reasoningEffort);
       if (effort && profile.effortOption) {
         // A local failure (SDK method gone, link dead) throws out of here; only a peer refusal returns false.
-        const applied = await lease.agent.setSessionConfigOption(sessionId, profile.effortOption.configId, effort);
+        const applied = await opening(() => lease.agent.setSessionConfigOption(sessionId!, profile.effortOption!.configId, effort));
         metrics.effort = { asked: effort, applied };
         if (!applied) debug.log('llm.acp', 'effort-not-applied', { backend, effort, model: model ?? null }, { level: 'warn' });
       }
@@ -551,7 +587,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       return {
         backend, profile, pool: p, lease, sessionId, meta, model, route, transport, toolsKey, mapped,
         view: { metrics, rejected: null }, channel: new Channel(), text: '', agentTools: new Set(), ourLabels,
-        pending: new Map(), toolCallsMade: 0, promptInFlight: false, undelivered: [],
+        pending: new Map(), toolCallsMade: 0, promptInFlight: false, promptSettled: Promise.resolve(), promptDone: true, undelivered: [],
       };
     } catch (error) {
       route?.close('open failed');
@@ -560,8 +596,13 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     }
   }
 
+  function abortFailure(signal: AbortSignal, startedAt: number): AcpLlmError {
+    const kind = abortEndKind(signal.reason);
+    return new AcpLlmError({ kind, backend, message: acpLlmErrorMessage(profile, kind, { ms: Date.now() - startedAt }) });
+  }
+
   /** Wire the per-call hooks of a turn: permission answers, steering. Returns the undo. */
-  function hookCall(turn: LiveTurn, opts: LLMOpts): () => void {
+  function hookCall(turn: LiveTurn, opts: LLMOpts, startedAt: number): () => void {
     const metrics = (): AcpCallMetrics => turn.view.metrics;
     turn.lease.setPermissionHandler((req: AcpPermissionApprovalRequest) => {
       metrics().permissionAsked++;
@@ -573,9 +614,12 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       return false;
     });
     const undo: Array<() => void> = [() => turn.lease.setPermissionHandler(undefined)];
+    turn.abortError = undefined;
     const onAbort = (): void => {
-      void turn.lease.agent.cancel(turn.sessionId).catch(() => { /* gone */ });
-      turn.channel.push({ kind: 'error', error: new AcpLlmError({ kind: 'aborted', backend, message: acpLlmErrorMessage(profile, 'aborted') }) });
+      if (turn.promptInFlight) void turn.lease.agent.cancel(turn.sessionId).catch(() => { /* gone */ });
+      // ACP-ABORT-HONOR: a budget that ran out is a timeout, not the caller's cancel.
+      turn.abortError = abortFailure(opts.signal!, startedAt);
+      turn.channel.push({ kind: 'error', error: turn.abortError });
     };
     if (opts.signal) {
       if (opts.signal.aborted) onAbort();
@@ -665,13 +709,13 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
           }
           turn.route!.onCall = (call) => turn!.channel.push({ kind: 'tool', call });
           phase = 'prompt';
-          unhook = hookCall(turn, opts);
+          unhook = hookCall(turn, opts, startedAt);
         } else {
           turn = await openTurn(p, messages, opts, metrics, attempt);
           opts.onResolvedProvider?.(`acp:${backend}`, turn.model ?? `${backend}:default`);
           metrics.openMs = Date.now() - startedAt;
           phase = 'prompt';
-          unhook = hookCall(turn, opts);
+          unhook = hookCall(turn, opts, startedAt);
           startPrompt(turn, turn.mapped.blocks);
         }
         const live = turn.mapped.contract === null;
@@ -769,14 +813,15 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
         return;
       } catch (error) {
         unhook?.();
-        const failure = classifyAcpLlmError(profile, error, phase, { timeoutMs: phase === 'handshake' ? p.policy.startProbeMs : answerMs });
+        const failure = opts.signal?.aborted ? abortFailure(opts.signal, startedAt)
+          : classifyAcpLlmError(profile, error, phase, { timeoutMs: phase === 'handshake' ? p.policy.startProbeMs : answerMs });
         if (turn) {
           const processDied = !turn.lease.agent.alive;
           // Keep the process only when it is fine and will be asked again soon (a route-away kind frees it while cooling down).
           const keep = !processDied && !failure.routeAway && !['crash', 'protocol', 'timeout'].includes(failure.kind);
           for (const call of turn.pending.values()) call.answer({ text: 'The call failed.', isError: true });
           turn.pending.clear();
-          finishTurn(turn, { healthy: keep });
+          releaseAfterCancel(turn, keep);
         }
         settled = true;
         metrics.totalMs = Date.now() - startedAt;
@@ -793,7 +838,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
           void turn.lease.agent.cancel(turn.sessionId).catch(() => { /* gone */ });
           for (const call of turn.pending.values()) call.answer({ text: 'The call was stopped.', isError: true });
           turn.pending.clear();
-          finishTurn(turn, { healthy: true });
+          releaseAfterCancel(turn, true);
         }
       }
     }

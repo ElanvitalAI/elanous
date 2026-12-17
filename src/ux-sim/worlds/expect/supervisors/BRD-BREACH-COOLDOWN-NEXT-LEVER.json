@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-BREACH-COOLDOWN-NEXT-LEVER": {
+      "expect": "green",
+      "greenSince": "2026-12-17 BRD-BREACH-COOLDOWN-NEXT-LEVER",
+      "reason": "While BRD's flow KPI misses and its rights turn cools, the tick runs the next lever (one deterministic rights row, no LLM: ask-dsp for a ready cell or the policy pull, rotating), and the turn paces on the phase turn_every_min (ACCEL 15) instead of the card cooldown 30 — breach with zero acts drops from 10/12 to 0/4."
+    }
+  }
+}

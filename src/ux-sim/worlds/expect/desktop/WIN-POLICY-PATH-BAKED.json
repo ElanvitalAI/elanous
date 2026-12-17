@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-POLICY-PATH-BAKED": {
+      "expect": "green",
+      "greenSince": "WIN-POLICY-PATH-BAKED",
+      "reason": "A real Bun.build bundle moved away from its build folder reads the shell policy it embedded under plain Node — with the build tree deleted, a different policy, or unparsable YAML at the baked path; plain unbundled Node reads the file beside the module; a first-run detect that throws twice shows a failed row with its cause, and «Fix» checks again until it answers."
+    }
+  }
+}

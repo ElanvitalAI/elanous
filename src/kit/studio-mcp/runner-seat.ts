@@ -101,6 +101,26 @@ function readRunnerSeats(path: string): SeatEntry[] {
   return [];
 }
 
+/** GEN3D-SEAT-ENGINE-FALLBACK — every 3D job an active seat allows, in policy order (meshy first, then runpod), per seats file in
+ *  order. The runner tries them one after another while the relay refuses before any hold (credit/budget used up). */
+function seatJobCandidates(seatsPaths: readonly string[], now: number): { seatsPath: string; job: SeatJobSpec }[] {
+  const out: { seatsPath: string; job: SeatJobSpec }[] = [];
+  for (const seatsPath of seatsPaths) {
+    const active = readRunnerSeats(seatsPath).filter(seat => !seat.until || Date.parse(seat.until) > now);
+    for (const job of studioMcpPolicy.seat_jobs) {
+      if (active.some(seat => seat.jobs.includes(job.id))) out.push({ seatsPath, job });
+    }
+  }
+  return out;
+}
+
+/** A seat refusal that came before the relay held any money (budget-exhausted · seat-cap-reached · rate-limited all map to
+ *  no-credit in the grant client, and a pre-hold refusal carries no request id). Only these move on to the next engine —
+ *  a refusal after a hold (provider-credit-out · engine-unavailable · a request id to recover) ends the run, so nothing is paid twice. */
+function isPreHoldCreditRefusal(result: { refusal: string; requestId?: string }): boolean {
+  return result.refusal === 'no-credit' && !result.requestId;
+}
+
 function pickSeatFromFiles(
   seatsPaths: readonly string[],
   now: number,
@@ -158,29 +178,38 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
       const maxBytes = picked.ok ? jobMaxImageBytes(picked.job.id) : defaultMaxImageBytes();
       if (fileSize > maxBytes) return { refused: 'bad-image' };
       if (!picked.ok) return { refused: picked.refusal };
-      const stage = picked.job.stages?.[input.quality];
-      const result = await runGen3dOnSeat({
-        seatsPath: picked.seatsPath,
-        imagePath: input.image_path,
-        job: picked.job.id,
-        outDir: input.out_dir,
-        ...(stage ? { stage } : {}),
-        ...(options.fetch ? { fetch: options.fetch } : {}),
-        ...(options.now ? { now: options.now } : {}),
-      });
-      if (!result.ok) {
+      // the first candidate is the one picked above; later ones are tried only after a pre-hold credit refusal
+      const candidates = seatJobCandidates(seatsPaths, now)
+        .filter(candidate => fileSize <= jobMaxImageBytes(candidate.job.id));
+      let refused: SeatGen3dRunnerResult = { refused: 'no-credit' };
+      for (const candidate of candidates) {
+        if (signal.aborted) return { refused: 'engine-unavailable' };
+        const stage = candidate.job.stages?.[input.quality];
+        const result = await runGen3dOnSeat({
+          seatsPath: candidate.seatsPath,
+          imagePath: input.image_path,
+          job: candidate.job.id,
+          outDir: input.out_dir,
+          ...(stage ? { stage } : {}),
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+          ...(options.now ? { now: options.now } : {}),
+        });
+        if (result.ok) {
+          return {
+            glb_path: result.glbPath,
+            engine: candidate.job.engine,
+            source: 'seat',
+            seconds: result.seconds,
+            left: result.left,
+          };
+        }
         const safeId = typeof result.requestId === 'string' && requestIdPattern.test(result.requestId)
           ? result.requestId
           : undefined;
-        return { refused: result.refusal, ...(safeId ? { request_id: safeId } : {}) };
+        refused = { refused: result.refusal, ...(safeId ? { request_id: safeId } : {}) };
+        if (!isPreHoldCreditRefusal(result)) return refused;
       }
-      return {
-        glb_path: result.glbPath,
-        engine: picked.job.engine,
-        source: 'seat',
-        seconds: result.seconds,
-        left: result.left,
-      };
+      return refused;
     },
   };
 }

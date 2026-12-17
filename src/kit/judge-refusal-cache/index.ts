@@ -11,7 +11,7 @@
 // Q: how does a tick skip what cannot change and still see what did?
 // A: one cache row per refusal {cell · key · why · at} in the butler home (refusal-cache.jsonl · one appended line per judgment).
 //    key = cell id ⊕ PR heads ⊕ receipts (PR facts ⊕ the cell's evidence lines) ⊕ the scene summaries bound to its PRs ⊕ contract
-//    (criterion · contract · doneProof · butler build). Same key and younger than the policy age → carried (its reason, no
+//    (criterion · contract · doneProof · judging rules version). Same key and younger than the policy age → carried (its reason, no
 //    judgment) · a new key → judged first in the tick · same key past the age → judged again after them (a fix outside the tracked
 //    inputs is still seen).
 //
@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAuditSafe } from '../audit-ledger/index.js';
+import { evidenceFacts, judgedFact } from '../judge-door/index.js';
 
 export const REFUSAL_CACHE_FILE = 'refusal-cache.jsonl';
 export const REFUSAL_CACHE_SCHEMA = 'judge-refusal-cache/1';
@@ -45,8 +46,10 @@ export interface RefusalKeyInput {
   readonly facts: ReadonlyMap<number, unknown>;
   /** Scene summary run ids bound to a PR («<pr>-<head12>…»). */
   readonly scenes: (pr: number) => readonly string[];
-  /** The butler's build — new judging code re-judges. */
-  readonly build?: string | null;
+  readonly mainBaseline?: string;
+  /** The judging rules version (RULES_VERSION) — new rules re-judge. Not the butler's install commit: a rail update moved every
+   *  key's contract part and re-opened every door (JUDGE-DOOR-BLOCK-REPEAT · 12-17 392 of 629 re-blocks). */
+  readonly rules?: string | null;
 }
 
 /** One fingerprint per input class (16 hex) and the key over all of them. */
@@ -62,11 +65,14 @@ export function refusalKey(input: RefusalKeyInput): RefusalKey {
   const prs = [...new Set(input.prs)].sort((a, b) => a - b);
   const facts = prs.map(pr => [pr, input.facts.get(pr) ?? null] as const);
   const head = fp(facts.map(([pr, f]) => [pr, rec(f) ? [f.merged ?? null, f.landedHead ?? null, f.ledgerHead ?? null] : null]));
-  const receipt = fp([input.cell.evidence ?? '', facts]);
-  const scene = fp(prs.map(pr => [pr, [...input.scenes(pr)].sort()]));
-  const contract = fp([input.cell.status, input.cell.doneCriterion ?? '', input.cell.contract ?? null, input.cell.doneProof ?? null, input.build ?? '']);
+  const receipt = fp([evidenceFacts(input.cell.evidence), facts.map(([pr, f]) => [pr, judgedFact(f)])]); // the same input view as the door
+  const scene = fp([input.mainBaseline, prs.map(pr => [pr, [...input.scenes(pr)].sort()])]);
+  const contract = fp([input.cell.status, input.cell.doneCriterion ?? '', input.cell.contract ?? null, input.cell.doneProof ?? null, input.rules ?? '']);
   return { key: fp([input.cell.id, head, receipt, scene, contract]), parts: { head, receipt, scene, contract } };
 }
+
+/** Main runs can settle any PR. Hash the sorted ids once per tick. */
+export const baselineFingerprint = (ids: string[]): string => fp(ids.sort());
 
 /** Index scene summary run ids by the PR they bind («<pr>-<hex12>…» · main baselines and anything else are left out). */
 export function scenesByPr(runIds: Iterable<string>): ReadonlyMap<number, readonly string[]> {
@@ -125,7 +131,8 @@ export type RefusalDecision = 'carry' | 'aged' | 'changed' | 'fresh';
 export function refusalDecision(row: RefusalCacheRow | undefined, key: string, nowMs: number, maxAgeMs: number): RefusalDecision {
   if (!(maxAgeMs > 0) || !row) return 'fresh';
   if (row.key !== key) return 'changed';
-  return nowMs - Date.parse(row.at) >= maxAgeMs ? 'aged' : 'carry';
+  const age = nowMs - Date.parse(row.at);
+  return age >= 0 && age < maxAgeMs ? 'carry' : 'aged';
 }
 
 /** Judge order inside a tick: an input change (or a never-judged cell) first · an aged refusal after · a carried one last. */

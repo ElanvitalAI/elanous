@@ -1,0 +1,11 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+fixture:
+  app_prefix: writers-app
+  fingerprint_hex: e
+  receipt_ttl_ms: 60000
+  clock_iso: "2026-12-02T02:00:00.000Z"
+scenarios:
+  - id: APP-LIFECYCLE-MUTATION-WRITERS
+    module: src/ux-sim/sim-world/nexus/APP-LIFECYCLE-MUTATION-WRITERS.ts

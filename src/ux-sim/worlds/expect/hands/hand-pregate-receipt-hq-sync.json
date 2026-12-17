@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-PREGATE-RECEIPT-HQ-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "C1 push and 3-minute collect land a hand PASS lane byte-identical at HQ. C2 a forged receipt is refused. KPI stays at 100% across a 30-minute window. receipt-bridge-1210 is absent."
+    }
+  }
+}

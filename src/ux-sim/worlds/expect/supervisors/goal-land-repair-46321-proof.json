@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46321-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-46321",
+      "reason": "The landing tick refuses a carried review failure, waits on a missing receipt, refuses stale or failing evidence, and admits a passing receipt for the current head."
+    }
+  }
+}

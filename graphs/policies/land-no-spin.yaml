@@ -80,6 +80,11 @@ pregate_carry:
   # A pregate GREEN carried by identity (kit/receipt-identity) is dropped when main between the receipt's base and the current
   # main tip (what the land merges) touched the receipt's focused test files or the PR's own files. Policy unreadable = dropped.
   invalidate_on_base_touch: true
+  # SMART-RECEIPT-GAPS-PREGATE (대표 12-16 «병합만 바뀐 head 는 관련 경로 안 겹치면 승계» · 12-17 감사: 12h 재게이트 5건이 «main 이
+  # own 파일을 건드림» 이었지만 그 파일 바이트가 영수 head 와 새 head 에서 같았다 — main 이 같은 내용을 먼저 착지).
+  # true = such a file is not a touch · still a touch when main changed it after the new head's merge-base (the land merges it),
+  # when it is a security-4 path, or when the content compare is unreadable (fail closed).
+  same_content_is_no_touch: true
 
 baseline_debt:
   # A focused failure that also fails on main at the same base (pregate focusedBaseline new 0 · or the name-diff receipt) lands;

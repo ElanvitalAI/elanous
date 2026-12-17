@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-RIGHTS-TURN-KIND-SIM-TES-49DBA3": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Independent BRD suites share isolated ports. An unreadable board fails the turn without recording a pull."
+    }
+  }
+}

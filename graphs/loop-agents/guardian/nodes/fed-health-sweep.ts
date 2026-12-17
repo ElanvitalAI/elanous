@@ -102,6 +102,15 @@ function runCli(): Record<string, unknown> {
 if (import.meta.main) {
   try {
     const out = runCli();
+    // FED-HEALTH-JOINT-LEDGER: after every sweep's verify, the P0 rows of the OP ⊕ GUARDIAN joint ledger go to Telegram (one card
+    // per fold_min · fail-soft — the ledger row is the record, Telegram only the CEO's glance)
+    if (process.argv[2] === 'verify') {
+      try {
+        const { sendFedHealthTelegram } = await import('../../../../src/kit/fed-health-ledger/live.js');
+        const tg = await sendFedHealthTelegram(effectiveInstanceRoot(), new Date());
+        out.fedHealthTelegram = tg.sent ? `sent ${tg.count}` : tg.why;
+      } catch { /* fail-soft */ }
+    }
     console.log(JSON.stringify(out));
     if (out.outcome === 'error') process.exitCode = 1;
   } catch (error) {

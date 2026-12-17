@@ -72,6 +72,8 @@ export interface PeerTick {
   readonly acted: readonly string[]; readonly refused: readonly string[]; readonly error?: string;
   readonly plan?: { readonly lines?: ReadonlyArray<{ readonly action: string; readonly target: string }> };
   readonly sha?: string | null; readonly smoke?: Record<string, boolean>; readonly carded?: readonly string[];
+  /** ORGAN-TARGET-FROM-PHASE-LEDGER: the coordinator's flow verdict (absent = no flow KPI · null = flow unmeasured — never «충족») */
+  readonly flowKpiOk?: boolean | null;
 }
 /** A registry row as the guardian world sees it (kind supervisor · id = trigger graph id · status ok|dead|broken|bad). */
 export interface PeerRow { readonly kind: string; readonly id: string; readonly owner: string | null; readonly status: string }
@@ -109,7 +111,8 @@ export function readPeer(stateRoot: string, t: RollupTarget, rows: readonly Peer
   const at = typeof raw?.at === 'string' && Number.isFinite(Date.parse(raw.at)) ? raw.at : null;
   const tick: PeerTick | null = raw && at ? { at, kpi: typeof raw.kpi === 'number' ? raw.kpi : null, kpiOk: typeof raw.kpiOk === 'boolean' ? raw.kpiOk : null,
     kpiLine: typeof raw.kpiLine === 'string' ? raw.kpiLine : '', acted: raw.acted ?? [], refused: raw.refused ?? [], ...(raw.error ? { error: raw.error } : {}),
-    ...(raw.plan ? { plan: raw.plan } : {}), ...(raw.sha !== undefined ? { sha: raw.sha } : {}), ...(raw.smoke ? { smoke: raw.smoke } : {}), ...(raw.carded ? { carded: raw.carded } : {}) } : null;
+    ...(raw.plan ? { plan: raw.plan } : {}), ...(raw.sha !== undefined ? { sha: raw.sha } : {}), ...(raw.smoke ? { smoke: raw.smoke } : {}), ...(raw.carded ? { carded: raw.carded } : {}),
+    ...(raw.flowKpiOk === null || typeof raw.flowKpiOk === 'boolean' ? { flowKpiOk: raw.flowKpiOk } : {}) } : null;
   const st = readJson<{ breachSince?: string | null }>(join(stateRoot, 'loop-agents', t.id, 'state.json'));
   const breachSince = typeof st?.breachSince === 'string' ? st.breachSince : null;
   return { target: t, registered: !!row, triggerStatus: row?.status ?? null, owner: row?.owner ?? null, tick,
@@ -119,7 +122,7 @@ export function readPeer(stateRoot: string, t: RollupTarget, rows: readonly Peer
 function owning(v: PeerView): string {
   const id = v.target.id;
   if (!v.tick) return '틱 없음';
-  if (v.tick.kpiOk !== false) return '충족';
+  if (v.tick.kpiOk !== false) return v.tick.flowKpiOk === null ? '미측정' : '충족';
   if (v.escalatedRef) return `${id} 가 L0 에 올림 ${v.escalatedRef}`;
   if (v.tick.acted.length) return `${id} 사다리 진행(${v.tick.acted.slice(0, 2).join(' · ')})`;
   if (v.tick.refused.length) return `${id} 행동 거절 ${v.tick.refused.length} · L0 올림 대기`;
@@ -142,6 +145,8 @@ export function runKpiRollup(spec: RollupSpec, p: RollupPorts): RollupKpi {
       parts.push(`${label} ${n ?? '?'}${n ? ` (${owning(v)})` : ''}`);
     } else {
       if (v.tick?.kpiOk === false) bad = true;
+      // an unmeasured flow KPI is unknown, not met (OP «미측정 = 막지 않음 · 표기 · 초록으로 세지 않음»)
+      if (v.tick && v.tick.kpiOk !== false && v.tick.flowKpiOk === null) { known = false; parts.push(`${label} 미측정`); continue; }
       parts.push(`${label} ${v.tick ? (v.tick.kpiOk === false ? `위반 (${owning(v)})` : v.tick.kpiLine.split(' (')[0] || '충족') : '?'}`);
     }
   }

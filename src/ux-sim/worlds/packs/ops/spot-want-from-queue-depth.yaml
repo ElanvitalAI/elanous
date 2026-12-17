@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-WANT-FROM-QUEUE-DEPTH
+    module: src/ux-sim/sim-world/ops/spot-want-from-queue-depth.ts

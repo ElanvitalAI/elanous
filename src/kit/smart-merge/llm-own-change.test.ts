@@ -197,3 +197,13 @@ test('a second merged combination outside the mapped window is ambiguous, even w
   const merged = `setup();\nregister(x);\nrun();\n${head}`;
   expect(llmOwnChangeMoved(fakeDiff(diff, { [HEAD]: head, [MERGED]: merged, [MAIN]: main }), MAIN, HEAD, MERGED)).toContain('position unprovable');
 });
+
+test('one before anchor with two completions from the same start is ambiguous', () => {
+  const diff = 'diff --git a/src/t.ts b/src/t.ts\n--- a/src/t.ts\n+++ b/src/t.ts\n@@ -1,0 +2,2 @@\n+register(x);\n+finish();\n';
+  const mainDiff = 'diff --git a/src/t.ts b/src/t.ts\n--- a/src/t.ts\n+++ b/src/t.ts\n@@ -2 +2 @@\n-run();\n+go();\n';
+  const head = 'setup();\nregister(x);\nfinish();\nrun();\ntail();\n';
+  const main = 'setup();\ngo();\ntail();\n';
+  const duplicate = 'setup();\nregister(x);\nfinish();\nfinish();\ngo();\ntail();\n';
+  expect(llmOwnChangeMoved(fakeDiff(diff, { [HEAD]: head, [MAIN]: main, [MERGED]: duplicate }, mainDiff), MAIN, HEAD, MERGED)).toContain('position unprovable');
+  expect(llmOwnChangeMoved(fakeDiff(diff, { [HEAD]: head, [MAIN]: main, [MERGED]: 'setup();\nregister(x);\nfinish();\ngo();\ntail();\n' }, mainDiff), MAIN, HEAD, MERGED)).toBeNull();
+});

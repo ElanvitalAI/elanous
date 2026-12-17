@@ -30,7 +30,7 @@ const START = Date.parse('2026-12-11T20:46:55.000Z'); // 출처: the first delta
 const MIN = 60_000; // 출처: 내부 문서 `OP-PHASE` §5 (one minute in ms · unit)
 const mix = loadReviewMixPolicy();
 const placement = loadReviewPlacementPolicy();
-const OK: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'default', home: null, looked: [], unmeasured: false } };
+const OK: ReviewSignals = { codexLevel: 'L0', grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, claude: { account: 'default', home: null, looked: [], unmeasured: false } };
 // 출처: the 12-11 rows on #45483 — the three PR-side reasons, as the review loop wrote them (`<state>: <cause>`) or bare
 const PR_SIDE = ['delta-assessment-incomplete', 'failed: delta-assessment-invalid', 'no-verdict-line'] as const;
 

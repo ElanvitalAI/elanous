@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemberStore } from './member-store.js';
@@ -10,7 +10,7 @@ import { migrateOrgLedger } from './org-ledger.js';
 import { createOrgMarketStore } from './org-market-store.js';
 import { createEnterpriseBucketApi } from './enterprise-bucket.js';
 import {
-  ensureEnterpriseProvisionSchema, provisionEnterpriseWorkshopSpace, type EnterpriseWorkshopProvisionInput,
+  ensureEnterpriseProvisionSchema, provisionEnterpriseWorkshopSpace, renderEnterpriseSpaceRecord, type EnterpriseWorkshopProvisionInput,
 } from './enterprise-k-provision.js';
 
 type LedgerModule = 'member' | 'admin' | 'market' | 'bucket' | 'provision';
@@ -154,7 +154,8 @@ for (const { initialOrder, restartOrder, legacy } of cases) {
           id, title: id, version: '1.0.0', license: 'MIT', securityScan: 'safe', summary: 'Example',
         })),
       };
-      expect(provisionEnterpriseWorkshopSpace(stores.provision, input)).toMatchObject({
+      writeFileSync(join(root, 'ENTERPRISE-SPACE.md'), renderEnterpriseSpaceRecord(input));
+      expect(provisionEnterpriseWorkshopSpace(stores.provision, input, join(root, 'ENTERPRISE-SPACE.md'))).toMatchObject({
         orgCreated: false, signupCodeCreated: true, totalListedPlugins: 2,
       });
       const { id: memberId } = stores.member.register(
@@ -189,7 +190,7 @@ for (const { initialOrder, restartOrder, legacy } of cases) {
       expect(stores.market.buildSignedIndex(org.id).index.plugins).toMatchObject([{ name: 'market-plugin' }]);
       expect(stores.bucket.storageForOrg(org.id)).toEqual({ usedBytes: 5, limitBytes: input.quotaBytes });
       expect(await (await stores.bucket.handle(request()))?.text()).toBe('hello');
-      expect(provisionEnterpriseWorkshopSpace(stores.provision, input)).toMatchObject({
+      expect(provisionEnterpriseWorkshopSpace(stores.provision, input, join(root, 'ENTERPRISE-SPACE.md'))).toMatchObject({
         orgCreated: false, signupCodeCreated: false, seededPluginIds: [], totalListedPlugins: 2,
       });
       stores.market.removeMembership(org.id, memberId);
@@ -251,14 +252,16 @@ test('members HTTP bucket route resolves the ledger slug and enforces trial expi
     );
     {
       using db = new Database(path);
-      provisionEnterpriseWorkshopSpace(db, {
+      const input: EnterpriseWorkshopProvisionInput = {
         orgId: org.id, orgSlug: org.slug, orgDisplayName: org.displayName, planKey: org.plan,
         trialEndsAtIso: '2027-01-01T00:00:00.000Z', quotaBytes: 32, signupCode: 'HTTP-CODE',
         signupMaxUses: 1, workspaceUrl: 'https://example.test', nowIso: at,
         seedPlugins: ['sample-one', 'sample-two'].map(id => ({
           id, title: id, version: '1.0.0', license: 'MIT', securityScan: 'safe', summary: 'Example',
         })),
-      });
+      };
+      writeFileSync(join(root, 'ENTERPRISE-SPACE.md'), renderEnterpriseSpaceRecord(input));
+      provisionEnterpriseWorkshopSpace(db, input, join(root, 'ENTERPRISE-SPACE.md'));
     }
     expect(store.redeemOrgSignupCode(member.id, 'HTTP-CODE').outcome).toBe('joined');
     const api = createMembersApi({

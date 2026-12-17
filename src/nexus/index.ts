@@ -149,7 +149,7 @@ import { publicAppAddress } from './apps/console-address.js';
 import { resolvePublicAppUserId } from '../relay/relay-server.js';
 export { resolveAppDeploymentOwner } from './apps/app-deployment-owner.js';
 export { resolveVerifiedOwner, type VerifiedAppOwner } from './apps/app-host.js';
-import { createAppLifecycleEvent } from './apps/app-lifecycle-ledger.js';
+import { backfillAppLifecycleCreated } from './apps/app-lifecycle-ledger.js';
 import { createAppLifecycleStore, type AppLifecycleStore } from './apps/app-db.js';
 import { createAppSimulationStore, type AppSimulationStore } from './apps/app-simulation-db.js';
 import { resolveConceptProofForFingerprint } from './apps/app-simulation.js';
@@ -2395,9 +2395,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     const publicAppHost = appPublishAdapter?.appHost ?? appHost;
     try {
       appLifecycleStore = createAppLifecycleStore(joinPath(nexusRootDir(), 'app-lifecycle.sqlite'));
-      for (const slug of appHost.slugs) {
-        appLifecycleStore.ensureCreated(createAppLifecycleEvent({ appId: slug, action: 'created', environment: 'simulation', actor: 'system' }));
-      }
+      backfillAppLifecycleCreated(appLifecycleStore, appHost.slugs);
     } catch (error) {
       debug.log('nexus.app-lifecycle', 'store-unavailable', { reason: error instanceof Error ? error.message : 'unknown' }, { level: 'error' });
       try { appLifecycleStore?.close(); } catch { /* best-effort */ }

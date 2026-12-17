@@ -47,6 +47,9 @@ export interface ReceiptIdentityPolicy {
   /** REVIEW-WAIVER-FRESH-HEAD: what a review-waiver disposition (auto rationale · triage · independent check · crown card · repair row)
    *  is keyed on — `own-diff` = pr@ownDiffId (a main-merge-only head keeps it) · `head` = pr:head (absent = head). */
   readonly dispositionKey?: IdentityKeyMode;
+  /** SMART-RECEIPT-GAPS-STACK: a merge-only new head whose every PR-touched file has the same bytes as the old head's is the same change
+   *  even when its own diff shrank (a stack base · a duplicate change landed on main first) · absent = false. */
+  readonly ownContentEqual?: boolean;
 }
 
 /** REVIEW-DISPOSITION-CARRY-FORWARD: the key a reader uses for «this change» — the head sha, or the PR-own diff identity. */
@@ -82,7 +85,9 @@ export function parseReceiptIdentityPolicy(text: string): ReceiptIdentityPolicy 
   };
   const roundKey = mode('round_key');
   const dispositionKey = mode('disposition_key');
-  return { key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, shallowDeepenDays: p.shallow_deepen_days, carry,
+  const oce = p.own_content_equal;
+  if (oce !== undefined && typeof oce !== 'boolean') throw new Error('receipt identity policy: identity.own_content_equal must be true/false');
+  return { ...(oce ? { ownContentEqual: true } : {}), key: 'patch-id', whitespaceCounts: p.whitespace_counts as boolean, ownChangeLinesEqual: p.own_change_lines_equal as boolean, mainRef: p.main_ref, shallowDeepenDays: p.shallow_deepen_days, carry,
     ...(typeof dc === 'number' ? { diskCacheMax: dc } : {}), ...(roundKey ? { roundKey } : {}), ...(dispositionKey ? { dispositionKey } : {}) };
 }
 
@@ -408,8 +413,59 @@ export function fileIdentityStore(file: string, max: () => number | undefined): 
 }
 
 export type IdentityMatch =
-  | { readonly same: true; readonly via: 'same-head' | 'patch-id' | 'own-change-lines' | 'recorded-patch-id'; readonly patchId: string }
+  | { readonly same: true; readonly via: 'same-head' | 'patch-id' | 'own-change-lines' | 'recorded-patch-id' | 'own-content'; readonly patchId: string }
   | { readonly same: false; readonly unmeasured: boolean; readonly reason: string };
+
+/**
+ * SMART-RECEIPT-GAPS-STACK (대표 12-16 «병합만 바뀐 head 는 승계» · 12-17 감사 #47331 · #47340 · 스택 #47294→#47330→#47344): a stacked PR
+ * measured with its base PR's change in its own diff; after the base lands the PR merges main and its own diff shrinks to its own
+ * part — the patch-id changes though not one byte of the PR moved. «Same change» then = all of:
+ *   ① merge only — `old` is an ancestor of `new` and `new` adds no non-merge commit outside main (`rev-list --no-merges new ^old ^main`);
+ *   ② every file in the old OR new PR-own diff has the same blob (mode ⊕ id) at both heads (`ls-tree -z` · absent at either = not same).
+ * ② makes an evil merge (a merge commit that edits a PR file) and a conflict resolution a change. true = same · otherwise why not:
+ * `unmeasured: false` = measured and different · `unmeasured: true` = git could not answer (read failure · exception · an
+ * `--is-ancestor` exit other than 0/1) — never same either way (fail closed), but a reader can tell «different» from «don't know».
+ * Main's OTHER changes are the receipts' own overlap rules (no-spin · receipt-carry), not this.
+ */
+export type OwnContentVerdict = true | { readonly unmeasured: boolean; readonly reason: string };
+export function ownContentEqual(git: GitRun, a: { head: string; mergeBase: string }, b: { head: string; mergeBase: string }): OwnContentVerdict {
+  const differ = (reason: string) => ({ unmeasured: false, reason });
+  const unknown = (reason: string) => ({ unmeasured: true, reason });
+  try {
+    if (!SHA40.test(a.head) || !SHA40.test(b.head) || !SHA40.test(a.mergeBase) || !SHA40.test(b.mergeBase)) return unknown('heads unreadable');
+    // `merge-base --is-ancestor`: 0 = ancestor · 1 = not an ancestor · anything else (128 bad object · spawn failure) = git error.
+    const anc = git(['merge-base', '--is-ancestor', a.head, b.head]).status;
+    if (anc === 1) return differ('not merge-only (old head is not an ancestor)');
+    if (anc !== 0) return unknown(`ancestry unreadable (merge-base --is-ancestor rc=${String(anc)})`);
+    const own = git(['rev-list', '--no-merges', b.head, `^${a.head}`, `^${b.mergeBase}`]);
+    if (own.status !== 0) return unknown('commits unreadable');
+    if (own.stdout.trim()) return differ('not merge-only (new own commit)');
+    const names = (x: string, y: string): string[] | null => {
+      const r = git(['diff', '--name-only', '-z', '--no-renames', x, y]);
+      return r.status === 0 ? r.stdout.split('\0').filter(Boolean) : null;
+    };
+    const fa = names(a.mergeBase, a.head); const fb = names(b.mergeBase, b.head);
+    if (!fa || !fb) return unknown('own files unreadable');
+    const files = [...new Set([...fa, ...fb])];
+    if (!files.length) return differ('empty own change');
+    const tree = (rev: string): Map<string, string> | null => {
+      const r = git(['ls-tree', '-r', '-z', '--full-tree', rev, '--', ...files]);
+      if (r.status !== 0) return null;
+      const m = new Map<string, string>();
+      for (const rec of r.stdout.split('\0')) {
+        const tab = rec.indexOf('\t');
+        if (tab < 0) continue;
+        const meta = rec.slice(0, tab).split(' ');
+        if (meta.length === 3 && meta[1] === 'blob') m.set(rec.slice(tab + 1), `${meta[0]} ${meta[2]}`);
+      }
+      return m;
+    };
+    const ta = tree(a.head); const tb = tree(b.head);
+    if (!ta || !tb) return unknown('trees unreadable');
+    const moved = files.find((f) => { const x = ta.get(f); return x === undefined || x !== tb.get(f); });
+    return moved ? differ(`PR file changed: ${moved}`) : true;
+  } catch (e) { return unknown(`own content error: ${String(e).slice(0, 120)}`); }
+}
 
 /** Do `oldHead` and `newHead` carry the same PR-own change? Unreadable = not the same (`unmeasured: true`). */
 export function compareIdentity(a: OwnIdentity, b: OwnIdentity, policy: ReceiptIdentityPolicy): IdentityMatch {
@@ -539,11 +595,22 @@ export function createReceiptIdentity(o: {
     if (!id.ok && !reported.has(fk)) { reported.add(fk); try { o.onUnmeasured?.(h, id.reason); } catch { /* observation only */ } }
     return id;
   };
+  const contentMemo = new Map<string, OwnContentVerdict>();
   const same = (oldHead: string, newHead: string): IdentityMatch => {
     if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
     let policy: ReceiptIdentityPolicy;
     try { policy = o.policy(); } catch (e) { return { same: false, unmeasured: true, reason: `policy unreadable: ${String(e).slice(0, 120)}` }; }
-    return compareIdentity(of(oldHead), of(newHead), policy);
+    const a = of(oldHead); const b = of(newHead);
+    const m = compareIdentity(a, b, policy);
+    // SMART-RECEIPT-GAPS-STACK: the own diff changed only because main absorbed part of it — every PR-touched file kept its bytes.
+    if (m.same || m.unmeasured || !policy.ownContentEqual || !a.ok || !b.ok) return m;
+    const ck = `${a.head}\0${b.head}\0${a.mergeBase}\0${b.mergeBase}`;
+    let eq = contentMemo.get(ck);
+    // only a measured verdict is memoized — a transient git failure must not pin «unmeasured» for this pair.
+    if (eq === undefined) { eq = ownContentEqual(o.git, a, b); if (eq === true || !eq.unmeasured) contentMemo.set(ck, eq); }
+    if (eq === true) return { same: true, via: 'own-content', patchId: b.patchId };
+    // a git failure here is «don't know», not «different» — still no carry (fail closed) but flagged unmeasured.
+    return eq.unmeasured ? { same: false, unmeasured: true, reason: `${m.reason} · own-content unmeasured: ${eq.reason}` } : m;
   };
   return {
     of, same,

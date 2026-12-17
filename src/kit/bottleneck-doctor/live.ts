@@ -195,7 +195,7 @@ export function landQueueOf(root: string, snapshotQueue: unknown, env?: NodeJS.P
  *  12-10 20:18~23:02 KST: landed 0 for 2 h+ · queue 42~54 · GREEN intake ~25/h — and the doctor, blind to all of it, said «supply». */
 export function landStageFacts(root: string, now: number, policy: DoctorPolicy, queueDepth: number | null, landsPerHour: number | null) {
   const land = policy.land_stage;
-  const empty = { train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null, landed_per_hour: null };
+  const empty = { train_since_landed_min: null, train_stall_min: null, land_queue_depth: queueDepth, cars_per_landing_train: null, green_receipts_per_hour: null, land_per_green_ratio: null, landed_per_hour: null };
   const p = join(root, 'land-graph', 'train.jsonl');
   if (!land || !policy.train_tail_bytes || !existsSync(p)) return empty;
   const rows = readTailRows(p, policy.train_tail_bytes);
@@ -204,8 +204,8 @@ export function landStageFacts(root: string, now: number, policy: DoctorPolicy, 
   const lastLanded = rows.filter(r => r.event === 'train.landed' && atOf(r) <= now).map(atOf).filter(Number.isFinite).at(-1);
   // the tail is the ledger's newest bytes: no landed row in it = at least as old as its first row
   const firstAt = rows.map(atOf).find(Number.isFinite);
-  const since = lastLanded ?? firstAt;
-  const stall = queueDepth === null ? null : queueDepth === 0 ? 0 : since === undefined ? null : Math.max(0, Math.round((now - since) / MINUTE));
+  const age = (at: number | undefined) => at === undefined ? null : Math.max(0, Math.round((now - at) / MINUTE));
+  const stall = queueDepth === null ? null : queueDepth === 0 ? 0 : age(lastLanded ?? firstAt);
   const intake = new Set(rows.filter(r => r.event === 'train.green-intake' && atOf(r) >= from && atOf(r) <= now).map(r => String(r.pr)));
   const greens = Math.round(intake.size * 60 / land.window_min);
   // BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: PRs the train landed in the window — lands_per_hour when the throughput row is stale
@@ -213,7 +213,7 @@ export function landStageFacts(root: string, now: number, policy: DoctorPolicy, 
   const landed = firstAt === undefined ? null
     : Math.round(new Set(rows.filter(r => r.event === 'train.landed' && atOf(r) >= from && atOf(r) <= now).map(r => String(r.pr))).size * 60 / land.window_min);
   const lands = landsPerHour ?? landed;
-  return { train_stall_min: stall, land_queue_depth: queueDepth, cars_per_landing_train: trainBundleKpi(rows.filter(r => atOf(r) <= now), from).carsPerLanding,
+  return { train_since_landed_min: age(lastLanded), train_stall_min: stall, land_queue_depth: queueDepth, cars_per_landing_train: trainBundleKpi(rows.filter(r => atOf(r) <= now), from).carsPerLanding,
     green_receipts_per_hour: greens, land_per_green_ratio: lands === null || greens === 0 ? null : Math.round((lands / greens) * 100) / 100, landed_per_hour: landed };
 }
 

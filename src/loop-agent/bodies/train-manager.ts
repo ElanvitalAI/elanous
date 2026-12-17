@@ -10,7 +10,13 @@
 // 판단 근거 = KPI hot_file_churn_refusals (60 min) ≤ 0 · a lane whose PRs churned and has no pin (pack or runtime) /
 // 수복과 인계 = apply-pin (runtime pin ⊕ FYI to TC · undo release-pin) · a pin write that fails → propose-pin (the old mail) · a
 // breach it cannot close → TC.
-import { existsSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
+import { loadTickBudgetPolicy, readTickProgress, runBudgetedTick, writeTickProgress, backPressureLine } from '../../kit/loop-tick-budget/index.js';
+import type { LiveOverlapOpts } from '../../kit/feature-overlap/live.js';
+import type { FeatureNode } from '../../kit/feature-overlap/index.js';
+import { existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { cardLabel, postedMsgRef } from '../posted-ref.js';
 import { join } from 'node:path';
 import { isChurnRow, type LedgerRow, type PrInfo } from '../../land-graph/land-graph.js';
 import { lanes as stewardLanes, loadLandPolicy, trainOrderOf, type Lane, type LandPolicy } from '../../land-graph/lane-order.js';
@@ -30,6 +36,8 @@ import { recoverStalledTrain, type QueueLockCheck, type ServeEventCheck, type St
 
 export const AGENT_ID = 'train-manager';
 
+type TrainOverlap = { map: OverlapMap; policy: OverlapPolicy; ports: Omit<OverlapActPorts, 'runtimePins' | 'putPin'>; unmeasured: readonly string[] } | null;
+
 export interface TrainManagerDeps {
   registerDevTaskGap?(): ReturnType<typeof registerLiveDevTaskGap>;
   readLedger(): LedgerRow[] | null;
@@ -45,7 +53,7 @@ export interface TrainManagerDeps {
   releasePin?(file: string, nowMs: number): boolean;
   /** FEATURE-OVERLAP-MAP (대표 11-29 22:1x): the live feature overlap map (kit/feature-overlap · null = unreadable) ⊕ its policy ⊕ the act
    *  ports (cases · incidents · the cell door). Absent = the card does pins only, as before. */
-  overlap?(nowMs: number): { map: OverlapMap; policy: OverlapPolicy; ports: Omit<OverlapActPorts, 'runtimePins' | 'putPin'>; unmeasured: readonly string[] } | null;
+  overlap?(nowMs: number, report: (line: string) => void): TrainOverlap | Promise<TrainOverlap>;
   /** HOMEOSTASIS-MEASURE-TO-ACTION-1: newest landing/landed row · cars still queued · the queue lock · the newest serve event.
    *  Absent = this world has no landing train to watch. */
   trainStall?(now: Date): { lastProgress: StallProgress | null; queued: number; queueLock: QueueLockCheck | null; serve: ServeEventCheck | null } | null;
@@ -69,7 +77,7 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
   let lastLanes: Array<Lane & { order: number[]; churn: number }> = [];
   let lastRuntime: readonly RuntimePin[] = [];
   // FEATURE-OVERLAP-MAP: the map this tick observed and the items it planned (the act runs them on the same map · no shadow)
-  let lastOverlap: ReturnType<NonNullable<TrainManagerDeps['overlap']>> = null;
+  let lastOverlap: TrainOverlap = null;
   let overlapItems = new Map<string, OverlapItem>();
   let stallReceipts: StallReceipt[] = [];
   const overlapPorts = (o: NonNullable<typeof lastOverlap>, ctx: { now: Date; card: { address: string } }): OverlapActPorts => ({
@@ -93,6 +101,9 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
   return {
     async observe(ctx): Promise<Observation> {
       const gapFacts: string[] = [];
+      lastLanes = [];
+      overlapItems.clear();
+      lastOverlap = null;
       try {
         const gap = deps.registerDevTaskGap?.();
         if (gap?.status === 'registered') gapFacts.push(`Development organ board cell registered: ${gap.cell}`);
@@ -132,8 +143,10 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
         }
       } catch { sensed = null; }
       // FEATURE-OVERLAP-MAP: the map is computed here (the train manager owns it · D18) and acted on in the same tick
-      if (sensed && !sensed.think) lastOverlap = null;
-      else { try { lastOverlap = deps.overlap?.(nowMs) ?? null; } catch { lastOverlap = null; } }
+      if (!sensed || sensed.think) {
+        try { lastOverlap = await deps.overlap?.(nowMs, line => gapFacts.push(line)) ?? null; }
+        catch { lastOverlap = null; }
+      }
       const items = lastOverlap ? overlapPlan(lastOverlap.map, { cases: lastOverlap.ports.cases, runtimePins: () => lastRuntime }) : [];
       overlapItems = new Map(items.map(i => [i.target, i]));
       // a think that read the map commits the sense (fingerprints · time · carry-over); a skipped or failed think keeps the old state
@@ -208,7 +221,7 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
           // FYI, not a request: nobody has to act for the pin to work (mail failure never undoes the pin)
           const id = deps.post(`train-pin-applied:${lane.file}:${lane.order.join('-')}`, 'TC',
             `[기차 매니저 · 핀 적용 · 회신 불필요] 핫파일 차선 ${lane.file} — 같은 파일 충돌 거부 ${lane.churn}건(${pn('churn_window_min')}분) · 착지 순서 ${seq} 핀을 걸었다(런타임 · ~${until.slice(11, 16)}Z 자동 해제). 되돌림: @loop:train-manager «release-pin ${target}» · 영구로 두려면 policies.yaml lane_order.pins PR`, 'info');
-          return { ok: true, line: `${target} 핀 적용 ${seq} · ~${until.slice(11, 16)}Z${id ? ` · FYI TC #${id}` : ''}`, ref: pinKey(lane.file), undo: `release-pin ${target}`, before: `unpinned · churn ${lane.churn}`, after: `pinned ${seq} until ${until}` };
+          return { ok: true, line: `${target} 핀 적용 ${seq} · ~${until.slice(11, 16)}Z${id ? ` · FYI TC ${cardLabel(id)}` : ''}`, ref: pinKey(lane.file), undo: `release-pin ${target}`, before: `unpinned · churn ${lane.churn}`, after: `pinned ${seq} until ${until}` };
         },
       },
       'release-pin': {
@@ -229,21 +242,88 @@ export function createBody(env: BodyEnv, deps: TrainManagerDeps = liveDeps(env.s
             `[기차 매니저 → TC] 핫파일 차선 ${lane.file} 에 같은 파일 충돌 거부 ${lane.churn}건(${pn('churn_window_min')}분) — 정책 팩 lane_order.pins 에 이 줄을 넣으면 land-graph 가 이 순서로 착지한다:\n${yaml}\n(graphs/loop-agents/land-steward/policies.yaml · PR 로 · 순서 = 기차 순서 ${lane.order.map(n => `#${n}`).join('→')})`);
           if (id === false) return { ok: false, line: `${target} 핀 제안 우편 실패 — 다음 틱에 다시(쿨다운 뒤) · 실패는 사건으로 남는다` };
           ctx.state.acted[pinSentKey(lane)] = ctx.now.toISOString();
-          return id === null ? { ok: true, line: `${target} 핀 제안 이미 보냄` } : { ok: true, line: `${target} 핀 제안 → TC #${id}`, ref: `msg:${id}` };
+          return id === null ? { ok: true, line: `${target} 핀 제안 이미 보냄` } : { ok: true, line: `${target} 핀 제안 → TC ${cardLabel(id)}`, ref: postedMsgRef(id) };
         },
       },
     },
   };
 }
 
-export function liveDeps(stateRoot: string, card?: AgentCard): TrainManagerDeps {
-  let snapshot: ReturnType<typeof import('../../cli/land-graph-cli.js').readLandTickSnapshot> | null = null;
+// Publish each node before its done fingerprint. Never settle cases from a partial map.
+// An interrupted walk leaves sense uncommitted, so the next observation resumes it.
+async function trainOverlapTick(o: LiveOverlapOpts & { stateRoot: string; nowMs: number },
+  report: (line: string) => void, now = Date.now) {
+  if (!o.openPrs?.length) { report('Train overlap skipped: empty PR snapshot'); return null; }
+  const ids = new Set(o.openPrs.map(p => p.number));
+  if (ids.size !== o.openPrs.length || o.openPrs.some(p => !Number.isSafeInteger(p.number) || p.number <= 0 || !p.headRefOid)) {
+    report('Train overlap refused: missing or duplicate PR identity');
+    return null;
+  }
+  const start = now();
+  const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
+  const policy = loadTickBudgetPolicy(AGENT_ID);
+  const home = join(o.stateRoot, 'loop-agents', AGENT_ID);
+  const file = join(home, 'tick-progress.json');
+  const path = (key: string) => join(home, 'overlap-nodes', key + '.json');
+  const remainingMs = () => policy.budgetMs - (now() - start);
+  const walk = live.prepareOverlapWalk(o, remainingMs);
+  const prev = readTickProgress(file);
+  const nodes = new Map<string, FeatureNode>();
+  let invalid = false;
+  const items = walk.cars.map(({ measure, ...facts }) => {
+    const key = String(facts.p.number);
+    const fingerprint = createHash('sha256').update(JSON.stringify(facts)).digest('hex');
+    if (prev?.done[key] === fingerprint) {
+      const saved = readJson<{ fingerprint: string; node: FeatureNode }>(path(key));
+      // The map's symbol cap can leave ready heads unmeasured. Give them a slot on the next think.
+      const needsSymbols = facts.present && facts.stage !== 'pr-opened' && o.gitSnapshot && !saved?.node?.symbols;
+      if (!needsSymbols && saved?.fingerprint === fingerprint && saved.node?.id === 'pr:' + key) nodes.set(key, saved.node);
+      else { delete prev.done[key]; invalid = true; }
+    }
+    return { key, fingerprint, measure, rank: facts.stage === 'landing-queue' ? 0 : 1, since: facts.p.createdAt };
+  });
+  if (prev) {
+    const current = new Set(items.map(i => i.key));
+    for (const key of Object.keys(prev.done)) if (!current.has(key) && /^\d+$/.test(key)) {
+      try { unlinkSync(path(key)); } catch { /* cache already gone */ }
+    }
+    if (invalid) writeTickProgress(file, prev);
+  }
+  const result = await runBudgetedTick({ items, file, policy: { ...policy, budgetMs: remainingMs() }, now, tickId: new Date(o.nowMs).toISOString(),
+    work({ key, fingerprint, measure }) {
+      const node = measure();
+      writeJsonAtomic(path(key), { fingerprint, node });
+      nodes.set(key, node);
+    },
+    onError: (item) => report('Train observation failed for PR ' + item.key + ' — retry next tick'),
+  });
+  report(`Train overlap: dirty ${result.dirty}, completed ${result.processed.length}, deferred ${result.deferred}, heartbeat ${result.progress.heartbeatAt}`);
+  const pressure = backPressureLine(AGENT_ID, result);
+  if (pressure) report(pressure);
+  if (nodes.size !== items.length) return null;
+  const map = remainingMs() > 0 ? walk.finish(items.map(i => nodes.get(i.key)!)) : null;
+  if (remainingMs() <= 0) {
+    report('Train overlap map deferred until next tick');
+    return null;
+  }
+  return map;
+}
+
+type TrainSnapshot = Pick<LiveOverlapOpts, 'gitSnapshot'> & {
+  repo: string | null;
+  prs: PrInfo[]; openPrs: NonNullable<LiveOverlapOpts['openPrs']>;
+};
+
+export function liveDeps(stateRoot: string, card?: AgentCard, devices: {
+  snapshot?: () => TrainSnapshot; git?: LiveOverlapOpts['git']; now?: () => number;
+} = {}): TrainManagerDeps {
+  let snapshot: TrainSnapshot | null = null;
   return {
     registerDevTaskGap: () => registerLiveDevTaskGap(stateRoot),
     readLedger() { try { return (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedger(stateRoot); } catch { return null; } },
     async listPrs() {
       try {
-        snapshot = (require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js')).readLandTickSnapshot(stateRoot);
+        snapshot = devices.snapshot ? devices.snapshot() : (require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js')).readLandTickSnapshot(stateRoot);
         return snapshot.prs;
       } catch { snapshot = null; return null; }
     },
@@ -266,17 +346,19 @@ export function liveDeps(stateRoot: string, card?: AgentCard): TrainManagerDeps 
         } catch { return []; }
       },
     },
-    overlap(nowMs) {
+    async overlap(nowMs, report) {
       try {
         const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');
         const policy = (require('../../kit/feature-overlap/index.js') as typeof import('../../kit/feature-overlap/index.js')).loadOverlapPolicy();
-        let r: ReturnType<typeof live.liveOverlapMap>;
-        if (!snapshot) return null;
-        try { r = live.liveOverlapMap({
+        let r: ReturnType<typeof live.liveOverlapMap> | null;
+        if (!snapshot) { report('Train overlap refused: PR snapshot unavailable'); return null; }
+        try { r = await trainOverlapTick({
           stateRoot, nowMs, policy, openPrs: snapshot.openPrs, gitSnapshot: snapshot.gitSnapshot,
+          ...(devices.git ? { git: devices.git } : {}),
           ...(snapshot.repo ? { repo: snapshot.repo } : {}),
-        }); }
+        }, report, devices.now); }
         catch (e) { hotSplit(stateRoot, policy, e instanceof Error ? e : new Error(String(e)), null, nowMs); throw e; }
+        if (!r) return null;
         hotSplit(stateRoot, policy, r.map, r.version, nowMs);
         const post = livePostResult(stateRoot, card, AGENT_ID);
         return { map: r.map, policy, unmeasured: r.unmeasured, ports: live.liveOverlapActPorts({ stateRoot, version: r.version, by: card?.address ?? 'TRAIN-MANAGER', mail: (key, to, body) => post(key, to, body, 'request') }) };

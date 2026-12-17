@@ -25,18 +25,18 @@ for (const withFullHost of [false, true]) test(`DESK-AVOID-HARD: avoided room on
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('DESK-AVOID-UNION-ON-RESUBMIT preserves and deduplicates open and terminal requests', () => {
+test('latest explicit list wins on open and terminal requests', () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-union-'));
   try {
     const store = fileDeskStore(dir, () => 0);
     const job = submit(store, kinds, input(first), 0).job;
-    expect(submit(store, kinds, input(second), 1).job.params.avoid_hosts).toBe([first, second].join(','));
-    expect(submit(store, kinds, input(''), 2).job.params.avoid_hosts).toBe([first, second].join(','));
-    expect(submit(store, kinds, input(), 3).job.params.avoid_hosts).toBe([first, second].join(','));
-    expect(submit(store, kinds, input(second), 4).job.params.avoid_hosts).toBe([first, second].join(','));
+    expect(submit(store, kinds, input(second), 1).job.params.avoid_hosts).toBe(second);
+    expect(submit(store, kinds, input(''), 2).job.params.avoid_hosts).toBe('');
+    expect(submit(store, kinds, input(), 3).job.params.avoid_hosts).toBe('');
+    expect(submit(store, kinds, input(second), 4).job.params.avoid_hosts).toBe(second);
     dispatchOnce(store, kinds, deps([{ host: third, free: 1 }]));
     finish(store, job.key, 1, { rc: null, why: 'infra lost', failed: true }, 5);
-    expect(submit(store, kinds, input(second), 6).job.params.avoid_hosts).toBe([first, second, third].join(','));
+    expect(submit(store, kinds, input(second), 6).job.params.avoid_hosts).toBe([second, third].join(','));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

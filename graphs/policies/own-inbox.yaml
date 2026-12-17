@@ -13,3 +13,7 @@ version: 1
 max_bundled_replies_per_tick: 12
 # The pending window the door fetches before grouping per sender (the SQL LIMIT)
 pending_fetch_max: 40
+# GUARDIAN-INBOX-BACKLOG (12-17): the agent's OWN informational rows (sender = recipient · intent info / informational kind · not
+# needs-ack) marked seen per tick — pendingOwnMail never reads self-sent rows, so they stayed unread (GUARDIAN 1,524 since 12-02).
+# A self-sent request / decision / alert is not touched. Oldest first · the backlog drains over ticks.
+self_info_ack_per_tick: 200

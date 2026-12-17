@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WSL-DEV-TRIO
+    module: src/ux-sim/sim-world/desktop/wsl-dev-trio.ts

@@ -30,6 +30,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ElsResult } from './core.js';
 import type { SideMissionPolicy, SideNeedPolicy, SideShellAskRule, SideShellPolicy } from './side-shell-policy.js';
+import { STEP_STATUSES, type MissionStep, type StepStatus } from './mission-step-types.js';
+export { STEP_STATUSES } from './mission-step-types.js';
+export type { MissionStep, StepStatus } from './mission-step-types.js';
 
 // ── shell words (read only — nothing is expanded) ──────────────────────────────────────────────────────────────────
 
@@ -230,9 +233,6 @@ export function missionLineVerdict(line: string, ask: readonly SideShellAskRule[
 
 // ── mission ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export const STEP_STATUSES = ['doing', 'done', 'blocked'] as const;
-export type StepStatus = 'todo' | (typeof STEP_STATUSES)[number];
-export interface MissionStep { readonly title: string; status: StepStatus; note?: string }
 export interface Mission {
   readonly goal: string;
   readonly steps: MissionStep[];

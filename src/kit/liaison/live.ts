@@ -162,7 +162,16 @@ export function writeSituation(
       const tick = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'fleet-conductor', 'last-tick.json'), 'utf8'));
       if (typeof tick.kpi?.goals_to_pr_ratio === 'number') fleetGoalsToPrRatio = tick.kpi.goals_to_pr_ratio;
     } catch { /* conductor has not reported */ }
-    const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
+    // PREGATE-DESK-KPI-CORE-PROOF: GATE-DESK's pregate KPI row (its tick's kpi · first window) — unread / null stays null (unmeasured Rx)
+    const deskKpi = ((): Record<'pregateCoreProofRed' | 'pregateCoreProofUnmeasured' | 'pregateRatchetRed', number | null> => {
+      const out = { pregateCoreProofRed: null, pregateCoreProofUnmeasured: null, pregateRatchetRed: null } as Record<'pregateCoreProofRed' | 'pregateCoreProofUnmeasured' | 'pregateRatchetRed', number | null>;
+      try {
+        const kpi = (JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'gate-desk', 'last-tick.json'), 'utf8')) as { kpi?: Record<string, unknown> }).kpi;
+        for (const key of Object.keys(out) as Array<keyof typeof out>) if (typeof kpi?.[key] === 'number') out[key] = kpi[key] as number;
+      } catch { /* the desk has not reported */ }
+      return out;
+    })();
+    const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, ...deskKpi, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });

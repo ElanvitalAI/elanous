@@ -67,13 +67,29 @@ test('Korean linker retry and unsupported host guidance', () => {
 test('PATH-only repair preserves the toolchain and avoids another approval', () => {
   const pc = windows('clean');
   pc.fix();
-  const probe = pc.rustHost.probe;
-  const row = rustRow({ ...probe, run: (cmd, args) => cmd === 'pwsh.exe'
-    ? { code: 0, stdout: 'C:\\old;C:\\Users\\student\\.cargo\\bin' } : probe.run(cmd, args) });
+  const bin = 'C:\\Users\\student\\.cargo\\bin';
+  // The person (or another installer) dropped the entry; the rest of the value is REG_EXPAND_SZ text.
+  Object.assign(pc.registry, { raw: '%USERPROFILE%\\bin;C:\\old', kind: 'ExpandString' });
+  const before = pc.registry.writes;
+  const row = pc.row();
   expect(row.status).toBe('fixable');
-  expect(row.fix).toContain("SetEnvironmentVariable('Path', ($bin + ';') + $rest, 'User')");
-  expect(row.fix).not.toMatch(/rustup-init|toolchain install|winget|Machine/);
+  expect(row.fix).toContain('ELN_RUST_STAGE=path');
+  expect(row.fix).not.toMatch(/rustup-init|toolchain install|winget|Machine|SetEnvironmentVariable/);
   expect(row.admin).toBeUndefined();
+  expect(pc.fix().status).toBe('ok');
+  // WIN-RUST-USER-PATH-EXPAND-SZ — one ExpandString write: cargo bin prepended, %USERPROFILE% kept as text.
+  expect(pc.registry).toMatchObject({ kind: 'ExpandString', raw: bin + ';%USERPROFILE%\\bin;C:\\old', writes: before + 1 });
+  expect(pc.approvals).toHaveLength(1);
+});
+
+test('cargo bin anywhere in the user PATH is registered and never rewritten', () => {
+  const pc = windows('clean');
+  pc.fix();
+  Object.assign(pc.registry, { raw: 'C:\\old;%USERPROFILE%\\.Cargo\\Bin\\', kind: 'ExpandString' });
+  const writes = pc.registry.writes;
+  expect(pc.row().status).toBe('ok');
+  expect(pc.fix().status).toBe('ok');
+  expect(pc.registry).toMatchObject({ raw: 'C:\\old;%USERPROFILE%\\.Cargo\\Bin\\', writes });
 });
 
 test('GNU default gets an explicit MSVC installation without changing the default', () => {
@@ -118,7 +134,10 @@ test('Rust child starts with default module paths without changing the parent', 
 test('WSL reports exclude native Rust', () => {
   const report = buildOnboardingReport({ ...empty, platform: 'linux', procVersion: () => 'Microsoft WSL2' });
   expect(report.side).toBe('wsl');
-  expect(report.tools.some(t => t.tool === 'rust')).toBe(false);
+  // WSL-DEV-TRIO (#46924) prepares Rust inside the distro; the native Windows installer never appears there.
+  const rust = report.tools.filter(t => t.tool === 'rust');
+  expect(rust.every(t => t.side === 'wsl')).toBe(true);
+  expect(rust.some(t => /rustup-init|powershell|winget/i.test(t.fix ?? ''))).toBe(false);
 });
 
 test('only an opted-in GNU default can be switched to MSVC', () => {
@@ -225,9 +244,9 @@ test('Korean menu and estimate precede installation, then rustc -V is checked af
   expect(policy.menu_command).toBe('doctor.add.rust');
   expect(policy.messages.ko.menu).toBe('Rust 개발 환경 추가');
   addWindowsRust({
-    probe: { ...probe, env: { ...probe.env, LANG: 'ko' }, run(cmd, args) {
+    probe: { ...probe, env: { ...probe.env, LANG: 'ko' }, run(cmd, args, env) {
       if (args.slice(-2).join(' ') === 'rustc -V') events.push('rustc -V');
-      return probe.run(cmd, args);
+      return probe.run(cmd, args, env);
     } },
     run(line) { events.push('install'); return run(line); },
     admin(lines) { events.push('admin'); return admin!(lines); },
@@ -261,11 +280,13 @@ test('direct verification reports a terminal restart only until cargo is on PATH
     expect(report.status).toBe('ok');
     const text = await invokeRust(windows(branch).rustHost);
     if (branch === 'stale') {
-      expect(report).toMatchObject({ human: 'Open a new terminal', restartRequired: true });
-      expect(text.lines.at(-1)).toContain('Open a new terminal');
+      const cargo = 'C:\\Users\\student\\.cargo\\bin\\cargo.exe';
+      expect(report).toMatchObject({ human: `Open a new terminal to use cargo · in this window run ${cargo}`, restartRequired: true, cargoPath: cargo });
+      expect(text.lines.at(-1)).toContain(`Open a new terminal to use cargo · in this window run ${cargo}`);
     } else {
       expect(report.human).toBeUndefined();
       expect(report.restartRequired).toBeUndefined();
+      expect(report.cargoPath).toBeUndefined();
       expect(text.lines.at(-1)).not.toContain('Open a new terminal');
     }
   }
@@ -347,9 +368,9 @@ test('fresh custom cargo bin is probed directly before PATH refresh', async () =
   const result = await invokeRust({ ...pc.rustHost, probe: { ...probe,
     env: { ...probe.env, CARGO_HOME: 'D:\\custom', RUSTUP_HOME: 'D:\\toolchains' },
     exists: p => probe.exists(map(p)),
-    run(cmd, args) {
+    run(cmd, args, env) {
       calls.push(cmd);
-      const res = probe.run(map(cmd), args);
+      const res = probe.run(map(cmd), args, env);
       return res && { ...res, stdout: res.stdout.replace('C:\\Users\\student\\.cargo', 'D:\\custom') };
     },
   } });
@@ -399,9 +420,9 @@ test('VC tools are confirmed after winget and before rustup-init', () => {
 test('PS 5.1 warnings with rc 0 still verify the new rustc -V directly', async () => {
   const { probe, run, admin } = windows('stale').rustHost;
   const versions: string[] = [];
-  const result = await invokeRust({ admin, probe: { ...probe, run(cmd, args) {
+  const result = await invokeRust({ admin, probe: { ...probe, run(cmd, args, env) {
     if (cmd.endsWith('rustc.exe') && args.join(' ') === '-V') versions.push(cmd);
-    return probe.run(cmd, args);
+    return probe.run(cmd, args, env);
   } }, run(line) {
     expect(line).toMatch(/ErrorActionPreference='Continue'.*& \$exe .*& \$rustup toolchain install.*ErrorActionPreference='Stop'/);
     expect(line).not.toContain('2>&1');

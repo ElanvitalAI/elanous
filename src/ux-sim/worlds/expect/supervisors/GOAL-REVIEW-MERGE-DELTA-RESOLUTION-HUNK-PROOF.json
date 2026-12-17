@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-REVIEW-MERGE-DELTA-RESOLUTION-HUNK-PROOF":{"expect":"green","greenSince":"REVIEW-MERGE-DELTA-RESOLUTION-HUNK","reason":"Synthetic merge resolution and lossless review splitting."}}}

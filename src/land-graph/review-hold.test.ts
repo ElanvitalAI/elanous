@@ -1,6 +1,7 @@
 // LAND-TRAIN-HOLD-REVIEW-REQUIRED (0.4.6 P0) — literal scenes of the 12-05 incident. Policy below is a literal (independent of the
 // shipped YAML); one scene only proves the shipped YAML parses with the same rules.
 import { describe, expect, test } from 'bun:test';
+import { gitAt } from '../git-fs/smart-run.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -57,7 +58,7 @@ describe('review admission (12-05 incident scenes)', () => {
     // the security axis alone — the expired absence delegation (OP-AUTO-WAIVER-EXPIRE) has its own scene below
     const shipped = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: null };
     expect(shipped.proofBlocksClearVerdict).toBe(false);
-    expect(reviewAdmission(base({ files: ['src/land-graph/train/queue.ts'] }), shipped)).toMatchObject({ admit: true, via: 'not-required' });
+    expect(reviewAdmission(base({ files: ['src/kit/sample/queue.ts'] }), shipped)).toMatchObject({ admit: true, via: 'not-required' });
     expect(reviewAdmission(base({ files: ['src/pty/registry.ts'] }), shipped)).toMatchObject({ admit: false, cls: 'review-required' });
   });
 
@@ -622,5 +623,102 @@ test('classified review follows unchanged own lines across a real main merge', (
     expect(fixtureAdmissions(repo, main, old, lost).pass).toMatchObject({ admit: false, cls: 'review-required' });
     expect(fixtureAdmissions(repo, main, 'missing-head', merged).pass).toMatchObject({ admit: false, cls: 'review-required' });
     expect(fixtureAdmissions(repo, main, merged, merged).pass).toMatchObject({ admit: true, via: 'clear' });
+  });
+});
+
+// TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (#47545 · OP 12-17): the absence delegation does not cover an auto-repair push head
+describe('#47545 repairPushNeed · repairPushMarkOf', () => {
+  test('inside the window: FAIL on file ⊕ marked → review · unmarked → none · unreadable / no port → review (fail closed) · no FAIL → none', async () => {
+    const { loadReviewHoldPolicy, repairPushNeed } = await import('./review-hold.js');
+    const policy = loadReviewHoldPolicy();
+    expect(policy.absenceRepairPush).toEqual({ trailer: 'Land-Repair', value: 'rro', ownClearOnly: true });
+    const now = Date.parse(policy.absenceDelegation!.grantedAt) + 60_000;
+    const fail = [{ head: 'a'.repeat(40), verdict: 'FAIL', reviewer: 'x', at: '2026-12-16T00:00:00Z' }];
+    const f = (repairPush?: () => boolean | null, reviews = fail) => ({ head: 'b'.repeat(40), reviews, now, ...(repairPush ? { repairPush } : {}) });
+    expect(repairPushNeed(f(() => true), policy)).toContain('auto-repair push Land-Repair: rro');
+    expect(repairPushNeed(f(() => false), policy)).toBeNull();
+    expect(repairPushNeed(f(() => null), policy)).toContain('fail closed');
+    expect(repairPushNeed(f(() => { throw new Error('git'); }), policy)).toContain('fail closed');
+    expect(repairPushNeed(f(), policy)).toContain('fail closed');
+    expect(repairPushNeed(f(() => true, []), policy)).toBeNull();
+    expect(repairPushNeed(f(() => true, [{ ...fail[0]!, head: 'b'.repeat(40) }]), policy)).toBeNull(); // a FAIL on this head blocks by itself
+    expect(repairPushNeed({ ...f(() => true), now: Date.parse(policy.absenceDelegation!.expiresAt) + 1 }, policy)).toBeNull(); // outside: every PR needs one anyway
+    expect(repairPushNeed(f(() => true), { ...policy, absenceRepairPush: null })).toBeNull();
+  });
+  test('the live load refuses a policy without the rule · a bad rule is loud', async () => {
+    const { parseReviewHoldPolicy } = await import('./review-hold.js');
+    const raw = readFileSync(join(import.meta.dir, '../../graphs/policies/land-review-hold.yaml'), 'utf8');
+    expect(() => parseReviewHoldPolicy(raw.replace('absence_excludes_repair_push: { trailer: Land-Repair, value: rro, own_clear_only: true }', 'absence_excludes_repair_push: { trailer: "bad key", value: rro, own_clear_only: true }'))).toThrow('absence_excludes_repair_push');
+    expect(parseReviewHoldPolicy(raw.replace(/\n  absence_excludes_repair_push:[^\n]*/u, '')).absenceRepairPush).toBeNull();
+  });
+  test('repairPushMarkOf reads every commit of the PR range merge-base(main)..head on a real repo · a push on top keeps the mark · unreadable → null', async () => {
+    const { repairPushMarkOf } = await import('./review-hold.js');
+    const { execFileSync } = await import('node:child_process');
+    const dir = mkdtempSync(join(tmpdir(), 'rpm-'));
+    try {
+      const git = (...a: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=s', '-c', 'user.email=s@s.invalid', ...a], { encoding: 'utf8' }).trim();
+      git('init', '-q', '-b', 'main'); git('commit', '-q', '--allow-empty', '-m', 'main');
+      git('checkout', '-q', '-b', 'pr'); git('commit', '-q', '--allow-empty', '-m', 'pr work');
+      const plain = git('rev-parse', 'HEAD');
+      git('commit', '-q', '--allow-empty', '-m', 'repair #1: mark\n\nLand-Repair: rro\nRepair-Of: ' + plain);
+      const marked = git('rev-parse', 'HEAD');
+      git('commit', '-q', '--allow-empty', '-m', 'author on top');
+      const stacked = git('rev-parse', 'HEAD');
+      const rule = { trailer: 'Land-Repair', value: 'rro' };
+      const g = gitAt(dir);
+      expect([repairPushMarkOf(g, marked, rule, 'main'), repairPushMarkOf(g, plain, rule, 'main'), repairPushMarkOf(g, stacked, rule, 'main')]).toEqual([true, false, true]);
+      // the old head-only read misses the stacked head (the r3 bypass)
+      expect(repairPushMarkOf(g, stacked, rule, 'main', { headOnly: true })).toBe(false);
+      expect([repairPushMarkOf(g, 'f'.repeat(40), rule, 'main'), repairPushMarkOf(g, 'HEAD', rule, 'main'), repairPushMarkOf(g, stacked, rule, 'no-such-ref')]).toEqual([null, null, null]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  test('r1c: a marked head admits only on its own clear — an earlier same-diff PASS / waiver never carries · a FAIL still does · unmarked keeps the carry', async () => {
+    const { loadReviewHoldPolicy, repairOwnClearOnly, reviewAdmission } = await import('./review-hold.js');
+    const policy = loadReviewHoldPolicy();
+    const inWin = Date.parse(policy.absenceDelegation!.grantedAt) + 60_000;
+    const after = Date.parse(policy.absenceDelegation!.expiresAt) + 60_000;
+    const A = 'a'.repeat(40); const B = 'b'.repeat(40); const M = 'c'.repeat(40);
+    const reviews = [{ head: A, verdict: 'FAIL', reviewer: 'x', at: '2026-12-16T00:00:00Z' }, { head: B, verdict: 'PASS', reviewer: 'x', at: '2026-12-16T01:00:00Z', must: 0, security: 0 }];
+    const f = (mark: boolean | null, now: number, rs = reviews) => ({ pr: 1, head: M, title: 't', labels: [], files: ['src/x.ts'], landHold: null, pregateSecurity: null, postLand: true,
+      reviews: rs, waivers: [], now, carries: () => ({ same: true, via: 'patch-id', patchId: 'p' }) as never, repairPush: () => mark });
+    for (const now of [inWin, after]) {
+      expect(reviewAdmission(f(true, now), policy).admit).toBe(false);
+      expect(reviewAdmission(f(true, now, [...reviews, { head: M, verdict: 'PASS', reviewer: 'x', at: '2026-12-16T02:00:00Z', must: 0, security: 0 }]), policy).admit).toBe(true);
+      expect(reviewAdmission(f(false, now), policy).admit).toBe(true); // an unmarked head keeps the ordinary carry
+      expect(reviewAdmission(f(true, now), { ...policy, absenceRepairPush: { ...policy.absenceRepairPush!, ownClearOnly: false } }).admit).toBe(true); // the old rule
+    }
+    // r1d: an unreadable mark needs the head's own clear in ANY window (the r1c window-only rule was fail-open)
+    expect([repairOwnClearOnly(f(null, inWin), policy) !== null, repairOwnClearOnly(f(null, after), policy) !== null]).toEqual([true, true]);
+    for (const now of [inWin, after]) {
+      expect(reviewAdmission(f(null, now), policy).admit).toBe(false);
+      expect(reviewAdmission(f(null, now, [...reviews, { head: M, verdict: 'PASS', reviewer: 'x', at: '2026-12-16T02:00:00Z', must: 0, security: 0 }]), policy).admit).toBe(true);
+      // control: no FAIL on file → untouched (the earlier PASS carries)
+      expect(reviewAdmission(f(null, now, [reviews[1]!]), policy).admit).toBe(true);
+    }
+    const { repairOwnClearMutation } = await import('./review-hold.js');
+    repairOwnClearMutation.nullCarriesOutsideWindow = true;
+    try { expect(reviewAdmission(f(null, after), policy).admit).toBe(true); } finally { repairOwnClearMutation.nullCarriesOutsideWindow = false; }
+    // r1e: no early admit for an own-clear-only head — docs-only (any window) · no absence row on file — only its own clear / own waiver
+    const own = { head: M, verdict: 'PASS', reviewer: 'x', at: '2026-12-16T02:00:00Z', must: 0, security: 0 };
+    // the real repair shape: the FAIL's head has another PR-own diff (it does not carry) · the PASS head B has the same diff as M
+    const docs = (mark: boolean | null, now: number, rs = reviews, waivers: readonly object[] = []) => ({ ...f(mark, now, rs), files: ['docs/x.md'], waivers: waivers as never,
+      carries: (_k: unknown, h: string) => (h === B ? { same: true, via: 'patch-id', patchId: 'p' } : { same: false, unmeasured: false, reason: 'diff changed' }) as never });
+    const noRow = { ...policy, absenceDelegation: null };
+    for (const now of [inWin, after]) {
+      for (const mark of [true, null]) {
+        expect(reviewAdmission(docs(mark, now), policy).admit).toBe(false);
+        expect(reviewAdmission(docs(mark, now, [...reviews, own]), policy).admit).toBe(true);
+        expect(reviewAdmission({ ...docs(mark, now), files: ['src/x.ts'] }, noRow).admit).toBe(false);
+        expect(reviewAdmission({ ...docs(mark, now, [...reviews, own]), files: ['src/x.ts'] }, noRow).admit).toBe(true);
+        // a waiver signed on an earlier head never carries · one signed on this head admits
+        expect(reviewAdmission(docs(mark, now, reviews, [{ pr: 1, head: B, by: 'CROWN', reason: 'r', at: '2026-12-16T03:00:00Z', via: 'telegram' }]), policy).admit).toBe(false);
+        expect(reviewAdmission(docs(mark, now, reviews, [{ pr: 1, head: M, by: 'CROWN', reason: 'r', at: '2026-12-16T03:00:00Z', via: 'telegram' }]), policy).admit).toBe(true);
+      }
+      // controls: an unmarked docs-only head (and a docs-only PR with no FAIL) keep «review not required»
+      expect(reviewAdmission(docs(false, now), policy)).toMatchObject({ admit: true, via: 'not-required' });
+      expect(reviewAdmission(docs(true, now, [reviews[1]!]), policy)).toMatchObject({ admit: true, via: 'not-required' });
+    }
+    repairOwnClearMutation.earlyAdmit = true;
+    try { expect(reviewAdmission(docs(true, after), policy)).toMatchObject({ admit: true, via: 'not-required' }); } finally { repairOwnClearMutation.earlyAdmit = false; }
   });
 });

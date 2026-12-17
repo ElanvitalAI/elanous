@@ -9,8 +9,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { contractTokens } from '../../land-graph/review-finding-triage.js';
 import { parse as parseYaml } from 'yaml';
-import type { GoalContract } from '../goal-contract/index.js';
+import { contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 
 export interface CoreEdgeSplitPolicy {
   readonly kinds: readonly string[];
@@ -178,4 +179,61 @@ export function liveCellAdd(cell: EdgeCell, p: CoreEdgeSplitPolicy, deps: {
     '--contract', file, '--done', cell.done, '--source', cell.source], { env: { ...process.env, ...p.addEnv }, timeoutMs: p.addTimeoutSec * 1000 });
   if (r.status === 0) return 'added';
   return r.out.includes(p.existsMarker) ? 'exists' : false;
+}
+
+// Review split: a MUST is already a defect assertion. Match its evidence against
+// the new side of the reviewed patch, never against a whole touched file.
+export function reviewSplitRules(diff: string, headerPath: (line: string) => string | null, body = '') {
+  const policy = rec(parseYaml(readFileSync(join(REPO, 'graphs', 'policies', 'review-core-edge.yaml'), 'utf8')), 'review');
+  const split = rec(policy.split, 'split');
+  const rule = (key: string) => new RegExp(str(split[key], key), 'i');
+  const core = rule('core_claim'), missing = rule('missing_proof'), changed = rule('changed');
+  const style = rule('style'), speculative = rule('speculative'), untouched = rule('untouched'), request = rule('evidence_request');
+  const min = int(split.token_min, 'token_min'), overlap = int(split.claim_overlap, 'claim_overlap');
+  const contract = contractFromDocument(body);
+  const claims = 'value' in contract ? contract.value.core.map(c => contractTokens(c.claim, min)) : [];
+  const additions = new Map<string, Set<number>>();
+  const symbols = new Set<string>();
+  let path: string | null = null;
+  let next: number | undefined;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      path = headerPath(line);
+      next = undefined;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk && path) {
+      next = Number(hunk[1]);
+      if (!additions.has(path)) additions.set(path, new Set());
+    } else if (path && next !== undefined && line.startsWith('+')) {
+      additions.get(path)!.add(next++);
+      for (const m of line.matchAll(/\b([\w$]+)\s*\(/g)) symbols.add(m[1]!);
+    } else if (next !== undefined && line.startsWith(' ')) next++;
+  }
+
+  return (text: string): { kind: 'core' | 'edge'; rule: string } | undefined => {
+    if (missing.test(text)) {
+      const words = contractTokens(text, min);
+      if (core.test(text) || claims.some(c => [...c].filter(w => words.has(w)).length >= overlap))
+        return { kind: 'core', rule: 'missing-core-proof' };
+    }
+    if (style.test(text)) return { kind: 'edge', rule: 'style' };
+    if (speculative.test(text)) return { kind: 'edge', rule: 'speculative' };
+    if (untouched.test(text)) return { kind: 'edge', rule: 'untouched' };
+    if (request.test(text)) return undefined;
+    const refs = [...text.matchAll(/([\w@./-]+\.[\w-]+)(?::|#L)(\d+)(?:-(?:L)?(\d+))?/g)];
+    if (refs.length && additions.size) {
+      for (const [, file, start, end] of refs) {
+        const paths = [...additions.keys()].filter(p => p === file || p.endsWith('/' + file));
+        for (const p of paths) for (const n of additions.get(p)!) {
+          if (n >= Number(start) && n <= Number(end ?? start)) return { kind: 'core', rule: 'changed-line' };
+        }
+      }
+      return { kind: 'edge', rule: 'untouched-line' };
+    }
+    if (changed.test(text) || text.split(/[^\w$]+/).some(word => word.length >= min && symbols.has(word)))
+      return { kind: 'core', rule: 'changed-code' };
+    return undefined;
+  };
 }

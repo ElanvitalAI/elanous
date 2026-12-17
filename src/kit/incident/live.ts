@@ -103,7 +103,7 @@ export function msgStoreMail(from: string): ((...args: Parameters<IncidentMail>)
 export function liveIncidentIo(
   stateRoot: string,
   mail: IncidentMail & { accept?: IncidentMail },
-  opts: { domain?: string; card?: IncidentIo['notify']; intakeSender?: string; intake?: boolean } = {},
+  opts: { domain?: string; card?: IncidentIo['notify']; intakeSender?: string; intake?: boolean; now?: () => Date } = {},
 ): IncidentIo | null {
   const { policy } = loadIncidentPolicy();
   if (!policy) return null;
@@ -114,15 +114,20 @@ export function liveIncidentIo(
           const accepted = opts.card ? opts.card(n) : sendIncidentCard(n, stateRoot, policy.cardTimeoutMs ?? policy.lockWaitMs);
           if (accepted === false) return false;
         } else {
+          // FED-HEALTH-JOINT-LEDGER: a health incident bound for OP is one observe row of the OP⊕GUARDIAN joint ledger (GUARDIAN's
+          // sweep prescribes it) — its mail below carries `incident:<key>`, which the COS door never folds (cos-door health_exempt)
+          const now = opts.now?.() ?? new Date();
+          const health = n.to === 'OP' && n.role === 'owner' ? recordFedHealthObserve(stateRoot, n.key, n.body, n.dedupeKey, now) : null;
+          // the intake still records the row, but a health incident's OP line is never rerouted away from OP (review core
+          // health-intake-reroute): the joint ledger owns its owner (GUARDIAN prescribes) and the COS door passes it to the Director
           const row = n.to === 'OP' && n.role === 'owner' && opts.intake !== false ? recordIntake(stateRoot, {
-            id: n.dedupeKey, at: Date.now(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
+            id: n.dedupeKey, at: now.getTime(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
             kind: n.key, incident_key: n.key, body: n.body,
           }) : null;
           // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
           // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
           // ownerless row (no real liaison actor) keeps the original recipient instead of an unread placeholder inbox.
-          const owner = row && row.decision !== 'op' && row.reason !== 'ownerless' && row.owner && row.owner !== n.to ? row.owner : null;
-          const to = owner ?? n.to;
+          const to = incidentMailRecipient(n.to, row, health !== null);
           const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
           const accepted = (mail.accept ?? mail)(n.dedupeKey, to, to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`, {
             mailKind: n.mailKind,
@@ -138,6 +143,27 @@ export function liveIncidentIo(
     fanout(e) { liaisonBusFanout(stateRoot, e); },
     // INCIDENT-CASE-RESOLVE-VERB: every live tick sweeps closed causes before it climbs (policy.auto_resolve · absent = off)
     ...(policy.autoResolve ? { facts: liveAutoResolveFacts(stateRoot) } : {}) };
+}
+
+/** Who gets an incident notice: the intake row may reroute it to its owner, except a federation health incident (joint ledger row
+ *  written) — that line always stays with the original recipient (OP · review core health-intake-reroute). Pure. */
+export function incidentMailRecipient(to: string, row: { decision?: string; reason?: string; owner?: string | null } | null, health: boolean): string {
+  const owner = !health && row && row.decision !== 'op' && row.reason !== 'ownerless' && row.owner && row.owner !== to ? row.owner : null;
+  return owner ?? to;
+}
+
+/** FED-HEALTH-JOINT-LEDGER: an OP-bound incident whose key is a health class → one observe row (idempotent per incident key ·
+ *  fail-soft: a ledger fault never blocks the notice). Returns the row id or null (not health / fault). */
+export function recordFedHealthObserve(stateRoot: string, key: string, body: string, dedupeKey: string, now = new Date()): string | null {
+  try {
+    const fh = require('../fed-health-ledger/index.js') as typeof import('../fed-health-ledger/index.js');
+    const policy = fh.readFedHealthPolicy();
+    if (!policy || !fh.classifyFedHealth(policy, key)) return null;
+    // one row per incident key per dedupe bucket (a re-detected incident inside dedupe_min is the same row)
+    const bucketMs = Math.max(policy.dedupeMs, 60_000);
+    const bucket = new Date(Math.floor(now.getTime() / bucketMs) * bucketMs).toISOString().slice(0, 16);
+    return fh.appendFedHealthRow(stateRoot, policy, { kind: 'observe', from: 'INCIDENT', to: 'OP', subject: key, body, refs: [dedupeKey.slice(0, 200)], id: `fh:observe:${key}:${bucket}`.slice(0, 300) }, now).row.id;
+  } catch { return null; }
 }
 
 /** LIAISON-MAP (B): one context-bus line per subscriber of the incident's kind (graphs/policies/liaison-map.yaml events) — into

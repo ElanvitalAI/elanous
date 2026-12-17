@@ -33,6 +33,8 @@ export interface RotationCandidate {
   readonly resetCreditAvailability?: 'available' | 'unavailable' | 'unknown';
   /** A known revoked grant or 401 must never be selected for a new run. */
   readonly unhealthy?: boolean;
+  /** Rejection reason when the owner mirror cannot supply usable credentials. */
+  readonly mirrorRejected?: string;
 }
 
 /** ⛔ 비공개 — 밖에서 이름으로 부를 소비처가 없다(리뷰 must-fix: dead export 금지). */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-CHATCONVERSATIONLIST-A915FB": {
+      "expect": "green",
+      "reason": "The sidebar delegates desktop terminal controls and chat display formatting to separate modules. Preview-only chats keep their first-line title and relative time.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

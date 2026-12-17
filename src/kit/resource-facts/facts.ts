@@ -122,7 +122,6 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   if (input.ledger !== null) for (const d of DEFAULT_HOSTS) {
     // Defaults seed every known host; a host owned by policy/ledger overwrites the fields it states.
     hosts.set(d.host, { ...d, ncpu: d.ncpu ?? null, note: null, source: 'default' });
-    if (d.registryHealth) regHealth.set(d.host, d.registryHealth);
   }
   const policyHealth = new Map<string, { health: HostHealth; note: string | null }>();
   // HOSTS-FROM-REGISTRY-TAGS: declared tags · lifecycle state · registry health · GUARDIAN-only fields, per host (ledger over policy).

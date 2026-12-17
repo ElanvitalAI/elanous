@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-RETURN-POINTERS-SELF-ARGS": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The CLI repairs partial promotion from a matching handback and verifies four persisted pointers and the remote hand tab."
+    }
+  }
+}

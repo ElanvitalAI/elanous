@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: REPAIR-LANE-STOP-AFTER-N
+    module: src/ux-sim/sim-world/ops/repair-lane-stop-after-n.ts

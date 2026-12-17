@@ -59,3 +59,17 @@ export function decideTurnBudget(input: TurnBudgetInput): TurnBudget {
   const maxToolTurns = input.goalLoopResearch && resolved !== undefined ? Math.min(resolved, input.researchMaxToolTurns) : resolved;
   return { factQuestion, narrowTools: input.quickRoute && !input.seatTurn, ...(maxToolTurns !== undefined ? { maxToolTurns } : {}) };
 }
+
+/** Names of the abort reasons that mean «the turn's budget ran out»: `AbortSignal.timeout` (DOMException TimeoutError) and
+ *  the stream total / idle timeouts (src/llm/stream-fallback.ts) a caller may pass as the reason. */
+const BUDGET_ABORT_REASONS: ReadonlySet<string> = new Set(['TimeoutError', 'StreamTotalTimeoutError', 'StreamIdleTimeoutError']);
+
+/**
+ * ACP-ABORT-HONOR (OP 12-10 · bottleneck-doctor brain: an agy ACP turn held 55 s+ past a 25 s budget) — how a turn that
+ * its AbortSignal ended is reported. A budget expiry is a «timeout» (the caller's ladder reads it as a slow route); any
+ * other abort is the caller's own «aborted». One pure decision; the ACP LLM provider reads `signal.reason` through it.
+ */
+export function abortEndKind(reason: unknown): 'timeout' | 'aborted' {
+  const name = reason !== null && typeof reason === 'object' ? (reason as { name?: unknown }).name : undefined;
+  return typeof name === 'string' && BUDGET_ABORT_REASONS.has(name) ? 'timeout' : 'aborted';
+}

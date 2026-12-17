@@ -226,6 +226,8 @@ export async function routeTier(
   runLlm?: LlmRunner,
   opts: RouteTierOpts = {},
 ): Promise<TierRoute> {
+  // Legacy contract kept for direct callers that supply their own runner.
+  // Auto routing (resolveAutoRoute) uses routeTierJev instead.
   const heuristic = classifyTierHeuristic(input);
   const threshold = opts.ambiguityThreshold ?? DEFAULT_AMBIGUITY_THRESHOLD;
 
@@ -262,17 +264,27 @@ export async function routeTierJev(input: RouterInput, deps: JevDecideDeps = {},
   const heuristic = classifyTierHeuristic(input);
   if (heuristic.confidence >= (opts.ambiguityThreshold ?? DEFAULT_AMBIGUITY_THRESHOLD)) return heuristic;
   const fallback: TierRoute = { ...heuristic, source: 'fallback' };
-  if (!input.text?.trim()) return fallback;
+  let site: ReturnType<typeof jevSite> | undefined;
+  const refused = (reason: string): TierRoute => {
+    try {
+      (deps.log ?? ((event, data) => debug.log('jev.decide', event, data)))('decision', {
+        usageSite: site?.usageSite ?? 'model-tier.task-tier', threshold: site?.threshold,
+        tier: fallback.tier, confidence: fallback.confidence, source: fallback.source, fallbackReason: reason,
+      });
+    } catch { /* observation only */ }
+    return fallback;
+  };
+  if (!input.text?.trim()) return refused('empty-input');
 
   try {
-    const site = jevSite('model-tier.task-tier', deps.table ?? readJevSites());
+    site = jevSite('model-tier.task-tier', deps.table ?? readJevSites());
     const question = site.questions.tier;
     if (!site.declared || question?.type !== 'choice' || !('criteria' in question) || !question.criteria) {
-      return fallback;
+      return refused('invalid-site');
     }
     const criteria = Object.keys(question.criteria);
     if (criteria.length !== MODEL_TIERS.length || !MODEL_TIERS.every((tier) => criteria.includes(tier))) {
-      return fallback;
+      return refused('invalid-criteria');
     }
 
     const result = await jevDecide({
@@ -297,5 +309,5 @@ export async function routeTierJev(input: RouterInput, deps: JevDecideDeps = {},
       });
     } catch { /* observation must not affect routing */ }
     return decision;
-  } catch { return fallback; }
+  } catch { return refused('site-error'); }
 }

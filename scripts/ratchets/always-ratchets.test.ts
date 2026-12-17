@@ -10,6 +10,7 @@ import {
   loadAlwaysRatchetPatterns,
   parseAlwaysRatchetsPolicy,
   resolveAlwaysRatchetTests,
+  loadRatchetPerTestTimeoutMs,
   runAlwaysRatchetsCli,
 } from './always-ratchets.js';
 
@@ -26,6 +27,8 @@ afterEach(() => {
 function makeFixture(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'always-ratchets-'));
   tempRoots.push(root);
+  // pregate.py asks the checkout's own resolver (no Python copy) — every fixture carries it, like a real checkout.
+  files = { 'scripts/ratchets/always-ratchets.ts': readFileSync(join(REPO, 'scripts/ratchets/always-ratchets.ts'), 'utf8'), ...files };
   for (const [rel, body] of Object.entries(files)) {
     const abs = join(root, rel);
     mkdirSync(dirname(abs), { recursive: true });
@@ -42,7 +45,7 @@ function resolveWithPregatePython(repoRoot: string): string[] {
     'spec.loader.exec_module(mod)',
     'print(json.dumps(mod.resolve_always_ratchet_tests(sys.argv[1])))',
   ].join('\n');
-  const res = spawnSync('python3', ['-c', py, repoRoot], { encoding: 'utf8', timeout: 30_000 }); // Source: #41245 30s subprocess cap for python3 startup on loaded remote gate hosts.
+  const res = spawnSync('python3', ['-c', py, repoRoot], { encoding: 'utf8', timeout: 60_000 }); // Source: #41245 30s python3 startup cap + the bun resolver call pregate.py now makes (12-17 PREGATE-LIGHT-RATCHET-PARITY).
   expect(res.status, `python3 stderr: ${res.stderr}`).toBe(0);
   return JSON.parse(res.stdout.trim()) as string[];
 }
@@ -131,21 +134,36 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
   test('both pregate.py and enqueue-ratchet-remote.sh consume the shared definition and pass syntax/unit tests', () => {
     const pregateSrc = readFileSync(PREGATE_PY, 'utf8');
     expect(pregateSrc).toContain("ALWAYS_RATCHETS_POLICY_PATH = 'graphs/policies/always-ratchets.yaml'");
-    expect(pregateSrc).toContain('always_ratchets = resolve_always_ratchet_tests(work)');
-    expect(pregateSrc).toContain("run('rules-and-ratchets', guarded_command(binding, ['test', *always_ratchets]), work, rules_env, heavy=True)");
+    expect(pregateSrc).toContain('run_always_ratchets_stage(run, binding, work, rules_env, receipt)');
+    expect(pregateSrc).toContain("ALWAYS_RATCHETS_RESOLVER = 'scripts/ratchets/always-ratchets.ts'");
+    expect(pregateSrc).not.toContain('DEFAULT_ALWAYS_RATCHET_PATTERNS'); // no second copy of the list (12-17 drift)
 
     const remoteSrc = readFileSync(ENQUEUE_REMOTE_SH, 'utf8');
     expect(remoteSrc).toContain('graphs/policies/always-ratchets.yaml');
     expect(remoteSrc).toContain('bun scripts/ratchets/always-ratchets.ts --list');
-    expect(remoteSrc).toContain('bun run test:deterministic "${RATCHET_FILES[@]}"');
+    expect(remoteSrc).toContain('bun run test:deterministic "--timeout=$RATCHET_TIMEOUT_MS" "${RATCHET_FILES[@]}"');
+    expect(remoteSrc).toContain('bun scripts/ratchets/always-ratchets.ts --per-test-timeout-ms');
+    expect(remoteSrc).not.toContain('RATCHET_FILES=(test/'); // no built-in fallback list
 
     const bashCheck = spawnSync('bash', ['-n', ENQUEUE_REMOTE_SH], { encoding: 'utf8', timeout: 30_000 }); // Source: #41245 30s subprocess cap for bash -n on loaded remote gate hosts.
     expect(bashCheck.status, `bash -n stderr: ${bashCheck.stderr}`).toBe(0);
 
     const pyUnit = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', TOOLS_DIR, '-p', 'test_pregate_always_ratchets.py'], {
       encoding: 'utf8',
-      timeout: 30_000, // Source: #41245 30s subprocess cap for python3 unittest discovery on loaded remote gate hosts.
+      timeout: 50_000, // Source: #41245 30s cap + 12-17 entry-point scenes (real pregate stage + real enqueue-ratchet-remote.sh · 6s on HQ) · under the 60s per_test ceiling.
     });
     expect(pyUnit.status, `pyUnit stderr: ${pyUnit.stderr}`).toBe(0);
+  });
+
+  test('per-test timeout: both runners read pregate-light.yaml ratchet.per_test_timeout_sec through the same CLI', () => {
+    expect(loadRatchetPerTestTimeoutMs(REPO)).toBeGreaterThanOrEqual(5_000);
+    const out: string[] = [];
+    expect(runAlwaysRatchetsCli(['--per-test-timeout-ms'], REPO, { log: (l) => out.push(l), error: () => {} })).toBe(0);
+    expect(out).toEqual([String(loadRatchetPerTestTimeoutMs(REPO))]);
+    const root = makeFixture({ 'graphs/policies/pregate-light.yaml': 'schema: 1\nratchet:\n  timeout_sec: 300\n  per_test_timeout_sec: 42 # c\n' });
+    expect(loadRatchetPerTestTimeoutMs(root)).toBe(42_000);
+    const bad = makeFixture({ 'graphs/policies/pregate-light.yaml': 'schema: 1\nother:\n  per_test_timeout_sec: 42\n' });
+    expect(() => loadRatchetPerTestTimeoutMs(bad)).toThrow('ALWAYS_RATCHETS_POLICY_INVALID');
+    expect(() => loadRatchetPerTestTimeoutMs(makeFixture({}))).toThrow('ALWAYS_RATCHETS_POLICY_MISSING');
   });
 });

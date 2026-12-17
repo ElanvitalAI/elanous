@@ -2,7 +2,7 @@
 // 12-09 14:5x «하루 두 번 돌릴 때 외에는 평소에 체크만 해 두고 일반 리뷰만»). 12-09 land ledger: 24 of 28 `review-required` waits were
 // «Security review required because the receipt has no candidate scan» on light receipts (security=REVIEW_REQUIRED).
 // The scene drives the real tickLand ⊕ the real review admission ⊕ the SHIPPED graphs/policies/security-review.yaml and
-// land-review-hold.yaml (no literal policy):
+// land-review-hold.yaml (general absence delegation isolated):
 //   ① #A touches a security-4 auth path, its light receipt says REVIEW_REQUIRED with no candidate scan, no review on file
 //      → lands in the first tick (no wait) · #B (no security-4 path) carries an unclassified review-results finding → lands too
 //   ② outside the twice-daily window: 0 security review requests · 0 FU (평소 리뷰 호출에 보안 레인 0)
@@ -28,7 +28,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const sec = loadSecurityReviewPolicy();
       const fu = loadSecurityFuPolicy();
-      const hold = loadReviewHoldPolicy();
+      // Isolate security from the unrelated, time-limited general review requirement.
+      const hold = { ...loadReviewHoldPolicy(), absenceDelegation: null };
       // a seeded evening minute (outside) and a seeded minute inside the first declared window (KST)
       const day = Date.parse('2026-12-09T00:00:00+09:00');
       const outside = day + (20 * 60 + Math.floor(random() * 60)) * 60_000;
@@ -92,8 +93,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ok = landed1.join(',') === [a.number, b.number].sort().join(',') && secDecisions === 0
         && got.admissions.every(x => x === 'admit:not-required')
         && outsideRequests === 0 && outsideFu === 0
-        && got.requests.join(',') === `${a.number}:${sec.postLand.scope}`
-        && got.fu.join(',') === `${a.number}:1:${fu.fuOwner}:check`
+        && got.requests.join(',') === `${a.number}:security-4`
+        && got.fu.join(',') === `${a.number}:1:TC:check`
         && closedB.length === 1 && closedB[0]!.startsWith('clear · check score 0.5 <');
       return ok ? { ok: true } : { ok: false, reason: 'post-land security window mismatch', diff: JSON.stringify(got) };
     } finally { rmSync(root, { recursive: true, force: true }); }

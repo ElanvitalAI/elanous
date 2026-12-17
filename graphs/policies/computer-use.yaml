@@ -1,0 +1,32 @@
+# RTCU-NATIVE-SCREEN-LEDGER — the screen ledger every computer-use action writes before it acts
+# (apps/desktop/src/computer-use-ledger.ts). Every threshold, list and label it uses lives here.
+screen_ledger:
+  # Raw (masked, full-size) frames are deleted once a row is older than this; the row and thumbnail stay.
+  retention_ms: 86400000
+  # Longest edge of the local thumbnail kept with each row, in pixels.
+  thumbnail_max_edge: 160
+  # A field whose name matches this (case-insensitive) is masked like a password field (#46961 mask_name_re).
+  mask_name_re: 'password|passcode|token|secret|api[ _-]?key|비밀번호|암호|토큰'
+  # Apps never driven and always masked before a frame reaches the model (vaults and password managers).
+  blocked_apps: [Elanous Vault, 1Password, Bitwarden, Keychain Access, KeePassXC, Dashlane, LastPass]
+  # Command verbs whose argument is typed text; masked whenever the frame shows a secret field.
+  type_verbs: [type]
+  tray_stop_label: Stop screen control
+
+# One shared deadline for stop, transport disposal and session close.
+cleanup_timeout_ms: 5000
+
+# RTCU-ELAN-SUPERVISOR — the supervisor elan attached to every computer-use run.
+# Every threshold the supervisor uses lives here; the code holds no literal copies.
+supervisor:
+  # Consecutive steps that act the same command line on the same frame hash → stop ⊕ needs-human.
+  repeat_frame_max: 3
+  # Wall time the supervisor allows one run, measured from attach → stop ⊕ needs-human.
+  run_time_max_ms: 120000
+  # A command whose first word is one of these names an app; any app but the bound target is out of scope.
+  scope_verbs: [open, activate, launch, focus, switch]
+  # An irreversible step must directly follow a command whose first word is one of these.
+  confirm_verbs: [confirm]
+  # The actions the supervisor can classify (with scope_verbs and confirm_verbs). Any other first word is
+  # unclassifiable and never reaches the executor (fail-closed).
+  action_verbs: [click, double_click, right_click, mouse_move, move, drag, scroll, type, press, key, hotkey, wait, observe]

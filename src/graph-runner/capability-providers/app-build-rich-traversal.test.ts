@@ -153,6 +153,20 @@ test('failure causes remain distinct and repair notes carry only diagnostic hash
   expect((note.result as { diagnosticSha256: string }).diagnosticSha256).toMatch(/^[a-f0-9]{64}$/u);
 });
 
+test.each([
+  ['SEED_NOT_STARTED', 'seed_missing'],
+  ['ROUTE_MISMATCH', 'route_auth'],
+  ['BUILD_ERROR', 'build_error'],
+  ['', 'verification'],
+  ['UNKNOWN_REASON', 'verification'],
+  ['VISITOR_WRITE_UNAUTHORIZED', 'fatal'],
+])('verification classifies structured %s as %s', async (reason, expected) => {
+  const registry = registerAppBuildRichTraversal(emptyGraphCapabilityRegistry());
+  const classified = await dispatchGraphContract(APP_BUILD_RICH_CONTRACTS.failureCause,
+    context({ phase: 'verify-repair' }, { 'verify-repair': output({ errorCode: 'BUILD_TESTS_EXHAUSTED', reason }) }, 'classify-verify'), registry);
+  expect(classified.outcome).toBe(expected);
+});
+
 test('build failure adapter preserves a bounded cause through contract dispatch for a graph repair edge', async () => {
   let base = registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), {
     id: 'source-build.files@1', input: { type: 'object' }, output: { type: 'object' },
@@ -270,7 +284,12 @@ test.each(['restaurant reservations', 'library lending'])(
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-test('real source-build B2 exhaustion with repairUsed two reaches graph verification repair then rejoin', async () => {
+test.each([
+  ['synthetic test failure', 'repair-verification', undefined],
+  ['error: SEED_NOT_STARTED', 'repair-seed', 'SEED_NOT_STARTED'],
+  ['error: ROUTE_MISMATCH', 'repair-route', 'ROUTE_MISMATCH'],
+  ['error: BUILD_ERROR', 'repair-build', 'BUILD_ERROR'],
+] as const)('real source-build exhaustion (%s) replans once through %s', async (diagnostic, repairNode, reason) => {
   const sections = Object.fromEntries(['context', 'dataModel', 'api', 'sequences', 'deployment', 'security',
     'tradeOffs', 'operations'].map(name => [name, 'Concrete ' + name]));
   const diagrams: Record<string, string> = { context: '```mermaid\ngraph TD\n Browser-->API\n API-->Store\n```',
@@ -308,7 +327,7 @@ test('real source-build B2 exhaustion with repairUsed two reaches graph verifica
     verify: async () => {
       verifiedCalls.push('verify');
       const passed = passAfterGraphRepair && verifiedCalls.length > 3;
-      return { passed, diagnostic: 'synthetic test failure', testStrategySha256: sha256('strategy'),
+      return { passed, diagnostic, testStrategySha256: sha256('strategy'),
         testReceipts: [], fileDigest: sha256('files'), sandbox: 'darwin-private-netoff-envempty', truncated: false };
     },
     materialize: async () => ({ sourceRoot: '/synthetic', fileDigest: sha256('files') }),
@@ -325,10 +344,13 @@ test('real source-build B2 exhaustion with repairUsed two reaches graph verifica
   const hybrid = { ...realRegistry, providers: realRegistry.providers.map(provider => provider.id === 'source-planning'
     ? { ...provider, invoke: async (request: InProcessHandlerContext) => {
       const stage = (request.input as { stage: string }).stage;
+      const repaired = request.outputs[repairNode] !== undefined;
+      if (repaired) expect((request.graphInput as { ask: string }).ask).toContain(diagnostic);
       return done(stage === 'assumptions' ? { assumptions }
-        : stage === 'architecture' ? { architecture } : { assumptions, architecture, plan });
+        : stage === 'architecture' ? { architecture } : { assumptions, architecture,
+          plan: repaired ? plan.map(file => ({ ...file, purpose: file.purpose + ' revised' })) : plan });
     } } : provider.id === 'source-build' ? { ...provider, invoke: async (request: InProcessHandlerContext) => {
-      if (request.nodeId === 'verify-repair') return sourceBuild.invoke(request);
+      if (request.nodeId === 'verify-repair' || request.nodeId === 'files') return sourceBuild.invoke(request);
       if (request.nodeId === 'source-reserve') return done({ grant: { ...grant, runId: request.runId }, environmentReceipt });
       return done({ passed: true });
     } } : provider) };
@@ -346,13 +368,17 @@ test('real source-build B2 exhaustion with repairUsed two reaches graph verifica
     expect(state.pending?.nodeId).toBe('review-publish');
     expect(state.path.filter(node => node === 'verify-repair')).toHaveLength(2);
     expect(state.path).toContain('classify-verify');
-    expect(state.path).toContain('repair-verification');
+    const start = state.path.indexOf('classify-verify');
+    expect(state.path.slice(start, start + 4)).toEqual(['classify-verify', repairNode, 'file-plan', 'files']);
     expect(verifiedCalls).toHaveLength(4);
     const firstVerify = state.nodes.find(node => node.nodeId === 'verify-repair');
     expect(firstVerify?.output).toContain('BUILD_TESTS_EXHAUSTED');
     const failedOutput = JSON.parse(String(firstVerify?.output));
     expect(failedOutput.result.repairUsed).toBe(2);
+    expect(failedOutput.result.reason).toBe(reason);
+    expect(checkpoint?.planDigest).not.toBe(generated.resume.planDigest);
   } finally { rmSync(root, { recursive: true, force: true }); }
+  checkpoint = generated.resume;
   passAfterGraphRepair = false;
   verifiedCalls.length = 0;
   const failedRoot = mkdtempSync(join(tmpdir(), 'app-build-real-verify-exhausted-'));
@@ -365,8 +391,11 @@ test('real source-build B2 exhaustion with repairUsed two reaches graph verifica
     expect(state.status).toBe('failed');
     expect(state.path.filter(node => node === 'verify-repair')).toHaveLength(2);
     expect(state.path.filter(node => node === 'classify-verify')).toHaveLength(2);
-    expect(state.path).toContain('repair-verification');
+    const start = state.path.indexOf('classify-verify');
+    expect(state.path.slice(start, start + 4)).toEqual(['classify-verify', repairNode, 'file-plan', 'files']);
     expect(state.path).not.toContain('materialize');
     expect(verifiedCalls).toHaveLength(6);
+    const lastFinding = state.nodes.filter(node => node.nodeId === 'classify-verify').at(-1);
+    expect(JSON.parse(String(lastFinding?.output)).result.cause).toBe('fatal');
   } finally { rmSync(failedRoot, { recursive: true, force: true }); }
 });

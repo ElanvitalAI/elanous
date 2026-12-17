@@ -7,6 +7,7 @@ import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSy
 import { basename, dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { writeGraphOrganFile } from '../elan-resident/contract.js';
+import { guardianPrescribeFedHealth } from '../fed-health-ledger/live.js';
 import { autopsyStep } from '../../../graphs/loop-agents/guardian/nodes/organs.js';
 
 export const SWEEP_ORGAN_ID = 'fed-health-sweep';
@@ -968,8 +969,12 @@ export function recoverFederationHealth(
     }
   }
 
+  // FED-HEALTH-JOINT-LEDGER: GUARDIAN prescribes every unprescribed health observe row of the OP⊕GUARDIAN joint ledger (owner ·
+  // action · due · parent) — the prescription is the guardian's 공문 to the owner, readable by OP and Claude OP (`eln fed health tail`)
+  const prescribed = guardianPrescribeFedHealth(stateRoot, new Date(nowMs));
   const ledgerPath = guardianSweepLedgerPath(stateRoot);
   const ledgerRow = {
+    fedHealthPrescribed: prescribed.length,
     at,
     actor,
     by: 'loop:guardian',

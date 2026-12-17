@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REPAIR-LANE-STOP-AFTER-N": {
+      "expect": "green",
+      "reason": "Three failed repairs park the head once, move it aside in the landing audit and leave a new head eligible.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

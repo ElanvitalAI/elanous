@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SUPERVISOR-LOOPS-RESERVE-ALL": {
+      "expect": "green",
+      "reason": "Head cache and simulated locked ticks stay fresh",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

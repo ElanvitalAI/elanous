@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/P0-REVIEW-AUTOFIRE": {
+      "expect": "green",
+      "greenSince": "P0-REVIEW-AUTOFIRE",
+      "reason": "Each P0 head starts one review on the first tick with a matching GREEN receipt."
+    }
+  }
+}

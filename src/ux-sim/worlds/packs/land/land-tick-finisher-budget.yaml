@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-TICK-FINISHER-BUDGET
+    module: src/ux-sim/sim-world/land/land-tick-finisher-budget.ts

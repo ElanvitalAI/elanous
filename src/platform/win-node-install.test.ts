@@ -52,8 +52,47 @@ test('raw HKCU Path round-trips as ExpandString without changing existing entrie
     broadcastEnvChange: () => true,
   }, policy);
   expect(commands[0]).toContain("GetValue('Path', $null, 'DoNotExpandEnvironmentNames')");
-  expect(commands[1]).toContain("SetValue('Path', $env:ELANOUS_WIN_NODE_USER_PATH, 'ExpandString')");
+  expect(commands[1]).toContain("CreateSubKey('Environment')");
+  expect(commands[1]).toContain("SetValue('Path', $env:ELANOUS_WIN_NODE_USER_PATH, $kind)");
   expect(written).toEqual([dir + ';' + original]);
+});
+
+test('HKCU Path value kind is kept: REG_SZ stays REG_SZ and its %VAR% text never counts as the directory', () => {
+  for (const [kind, raw, expected] of [
+    ['String', '%USERPROFILE%\\x', ['String', dir + ';%USERPROFILE%\\x']],
+    ['ExpandString', '%USERPROFILE%\\x', ['ExpandString', dir + ';%USERPROFILE%\\x']],
+  ] as const) {
+    const writes: string[][] = [];
+    const result = node.ensureWinUserPathDir(dir, {
+      env: { USERPROFILE: 'C:\\Users\\u' },
+      run: (_, args, vars) => {
+        const script = args.join(' ');
+        if (script.includes('GetValue(')) return { code: 0, stdout: kind + '\n' + raw };
+        if (script.includes("SetValue('Path'")) writes.push([vars?.ELANOUS_WIN_NODE_USER_PATH_KIND ?? '', vars?.ELANOUS_WIN_NODE_USER_PATH ?? '']);
+        return { code: 0, stdout: '' };
+      },
+      broadcastEnvChange: () => true,
+    }, policy);
+    expect(result.ok).toBe(true);
+    expect(writes).toEqual([[...expected]]);
+  }
+  // REG_EXPAND_SZ %USERPROFILE% entry that resolves to the directory → present, no write.
+  const userDir = 'C:\\Users\\u\\bin';
+  let wrote = 0;
+  const present = node.ensureWinUserPathDir(userDir, {
+    env: { USERPROFILE: 'C:\\Users\\u' },
+    run: (_, args) => args.join(' ').includes('GetValue(') ? { code: 0, stdout: 'ExpandString\n%USERPROFILE%\\bin' } : (wrote++, { code: 0, stdout: '' }),
+    broadcastEnvChange: () => true,
+  }, policy);
+  expect(present).toMatchObject({ ok: true, alreadyPresent: true });
+  expect(wrote).toBe(0);
+  // Same text as REG_SZ is literal → written once, kind kept.
+  const sz = node.ensureWinUserPathDir(userDir, {
+    env: { USERPROFILE: 'C:\\Users\\u' },
+    run: (_, args) => args.join(' ').includes('GetValue(') ? { code: 0, stdout: 'String\n%USERPROFILE%\\bin' } : { code: 0, stdout: '' },
+    broadcastEnvChange: () => true,
+  }, policy);
+  expect(sz).toMatchObject({ ok: true, updated: true, userPath: userDir + ';%USERPROFILE%\\bin' });
 });
 
 test('staging shares install parent and is cleaned after failure', () => {
@@ -93,22 +132,34 @@ for (const code of ['EBUSY', 'EPERM', 'success']) {
 }
 
 for (const path of [original, dir]) {
-  test(`managed re-run rejects broken npx with user PATH ${path}`, () => {
+  test(`managed re-run with broken npx falls through to re-download (user PATH ${path})`, () => {
     const checks: string[] = [];
+    const renames: string[] = [];
     const result = node.installWinNativeNode({
       ...managed(), getUserPath: () => path,
+      mkdtemp: (prefix: string) => prefix + 'abc',
+      removeTree: () => {},
+      renameDir: (from: string) => { renames.push(from); },
+      fetchText: () => ({ ok: false, error: 'offline' }),
       run: (cmd, args, vars) => {
         if (cmd === 'where') return null;
-        if (cmd === 'cmd') {
-          expect(vars?.PATH?.split(';')[0]).toBe(dir);
-          checks.push(args[2]!);
-          if (args[2] === 'npx') return { code: 1, stdout: '' };
+        // Managed files run by absolute path (never a bare name cmd.exe would resolve from the current directory first).
+        const target = cmd === 'cmd' ? args[2]! : cmd;
+        if (target.startsWith(`${dir}\\`)) {
+          // npx.cmd finds node through PATH: the managed dir comes first.
+          if (cmd === 'cmd') expect(vars?.PATH?.split(';')[0]).toBe(dir);
+          checks.push(target);
+          if (target.endsWith('npx.cmd')) return { code: 1, stdout: '' };
         }
         return { code: 0, stdout: policy.version };
       },
     }, policy);
-    expect(result.reason).toBe('verify-failed');
-    expect(checks).toEqual(['node', 'npx']);
+    // Not a dead end: the broken copy triggers a fresh download; offline → nothing is moved aside.
+    expect(result.reason).toBe('shasums-failed');
+    // The health check ends with the managed node.exe then npx.cmd, both by absolute path (detection may probe node.exe before).
+    expect(checks.slice(-2)).toEqual([`${dir}\\node.exe`, `${dir}\\npx.cmd`]);
+    expect(checks.filter(c => c.endsWith('npx.cmd'))).toHaveLength(1);
+    expect(renames).toEqual([]);
   });
 }
 

@@ -1,4 +1,4 @@
-import { createAppLifecycleEvent } from './app-lifecycle-ledger.js';
+import { createAppLifecycleMutationWriters } from './app-lifecycle-ledger.js';
 import type { AppLifecycleStore } from './app-db.js';
 import type { AppSimulationStore } from './app-simulation-db.js';
 
@@ -10,7 +10,7 @@ export interface AppPromoteInput {
 
 export interface AppPromoteDeps {
   readonly simulations: Pick<AppSimulationStore, 'snapshot'>;
-  readonly lifecycle: Pick<AppLifecycleStore, 'appendEvent'>;
+  readonly lifecycle: Pick<AppLifecycleStore, 'appendEvent' | 'ensureCreated'>;
   /** Must return the current app-source-snapshot fingerprint for appId. */
   readonly currentFingerprint: (appId: string) => string | null;
   /** The source publication path must use the same cross-process lock. */
@@ -63,8 +63,11 @@ export async function promoteAppToLive(input: AppPromoteInput, deps: AppPromoteD
       // There is no await between this ownership check and the synchronous lifecycle append; live lock holders
       // cannot be displaced by stale-age recovery, so source writers remain excluded through this write.
       assertLockHeld();
-      deps.lifecycle.appendEvent(createAppLifecycleEvent({ appId: input.appId, action: 'promoted', environment: 'live', actor: 'user',
-        appFingerprint: input.fingerprint, runId: receipt.runId, receiptId: receipt.id }));
+      // The shared writers first ensure the app has its single `created` row (a no-op when it exists), so an
+      // app hot-added after the boot backfill is not promoted into a ledger whose projection would ignore it.
+      const writers = createAppLifecycleMutationWriters(deps.lifecycle);
+      writers.recordCreated({ appId: input.appId });
+      writers.recordPromoted({ appId: input.appId, actor: 'user', appFingerprint: input.fingerprint, runId: receipt.runId, receiptId: receipt.id });
       return { outcome: 'promoted', appId: input.appId, fingerprint: input.fingerprint, receiptId: receipt.id, runId: receipt.runId } as const;
     });
   } catch {
@@ -74,7 +77,7 @@ export async function promoteAppToLive(input: AppPromoteInput, deps: AppPromoteD
 
 export interface AppPromoteRouteDeps {
   readonly simulations?: Pick<AppSimulationStore, 'snapshot'>;
-  readonly lifecycle?: Pick<AppLifecycleStore, 'appendEvent'>;
+  readonly lifecycle?: Pick<AppLifecycleStore, 'appendEvent' | 'ensureCreated'>;
   readonly hasApp: (appId: string) => boolean;
   readonly authorizeOwner: (request: Request, appId: string) => boolean | Promise<boolean>;
   readonly currentFingerprint: (appId: string) => string;

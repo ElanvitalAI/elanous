@@ -28,6 +28,7 @@ export const BUILTIN_KIT_NODE_NAMES = [
   'brain-supply',
   'cos-capacity',
   'git-ref-hygiene',
+  'land-enqueue',
 ] as const;
 
 export type BuiltinKitNodeName = typeof BUILTIN_KIT_NODE_NAMES[number];

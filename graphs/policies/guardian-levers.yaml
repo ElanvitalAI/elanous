@@ -1,0 +1,19 @@
+# 수호자 지렛대 범위 (GUARDIAN-ACT-BODY · 0.4.18 P0 · 대표 12-17 20:4x «수호자 왜 응답 안 하죠? 근본 결함 아닌가»).
+# S: 12-17 OP 오더 4통(#419157 Pod 풀 3/3 · #419782 grok 리뷰 바이너리 · #420088 레일 다운그레이드 · #420444 재촉)이 ref 없이 와서
+#    수호자 목소리(LLM)가 «실행한다» 고만 답했다 — 행동 0. 수호자에게는 그 셋을 움직일 행동 문이 없었다.
+# C: 행동 문 계약(coordinator-authority.yaml organs.guardian · kit/elan-organ/act-doors: undo 먼저 · 시간당 상한 · 거절 기억 · verify)과
+#    우편 → 문 매핑(kit/mail-act-door · 우편 refs `lever:<id>[:<arg>]` · doors/guardian-levers.yaml)은 이미 있다.
+# A: 이 파일 = 지렛대가 움직일 수 있는 «범위» 만(값 자체는 원장 — harness.podPool 설정 · review-loop 상태). 코드
+#    (src/kit/elan-organ/guardian-levers.ts)는 이 범위 밖으로 쓰지 않는다.
+# 세 얼굴: 관측 = <state>/elan/organs/guardian/acts.jsonl ⊕ undo/ 스냅샷 ⊕ 답장 / 판단 근거 = 이 파일 ⊕ 지렛대가 읽은 사실(역압 · 컨텍스트 ·
+#   레일 원장) / 수복과 인계 = undo 파일의 스냅샷으로 되돌림 · 거절은 사유와 함께 답(집행 0).
+schema: guardian-levers@1
+pod_pool:
+  # 대기 깊이(harness queue backpressure signals.queueDepth)가 이 값 이상일 때만 상한을 올린다
+  queue_min: 4
+  # 한 번 당길 때 올리는 폭 · 멤버 하나의 상한 천장(이 위로는 절대 쓰지 않는다)
+  cap_step: 2
+  cap_max: 8
+rail:
+  # 마지막 레일이 «옛 판 대상 거부»(rail run · RAIL-REGULAR-DOWNGRADE)면 rail.now 로 main 최신을 다시 당긴다 — 이 분 안의 거부만 본다
+  refusal_window_min: 180

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BRD-BREACH-COOLDOWN-NEXT-LEVER, module: src/ux-sim/sim-world/supervisors/BRD-BREACH-COOLDOWN-NEXT-LEVER.ts }

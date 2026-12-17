@@ -66,7 +66,7 @@ describe('PWA slash-command boundary', () => {
   it('keeps the meta handlers, their slash equivalents and their outcomes', async () => {
     const cap = captureMetaLog();
     try {
-      expect(META_COMMANDS.map(({ name }) => name)).toEqual(['help', 'session', 'remaining', 'status', 'fork', 'rewind', 'undo', 'budget', 'history', 'clear', 'sessions', 'resume', 'persona', 'model', 'reasoning', 'provider', 'wish', 'run-skill']);
+      expect(META_COMMANDS.map(({ name }) => name)).toEqual(['help', 'session', 'remaining', 'status', 'fork', 'new', 'rewind', 'undo', 'budget', 'history', 'clear', 'sessions', 'resume', 'persona', 'model', 'reasoning', 'provider', 'wish', 'run-skill']);
       expect(Object.keys(META_HANDLERS)).toEqual(META_COMMANDS.map(({ name }) => `:${name}`));
       for (const name of ['help', 'session', 'budget', 'history', 'clear']) {
         expect(await dispatchMeta(`/${name}`, ctx)).toEqual(await dispatchMeta(`:${name}`, ctx));
@@ -159,7 +159,7 @@ describe('PWA slash-command boundary', () => {
     expect((await dispatchMeta('/help', ctx))?.text).toBe(colon);
     expect(colon?.split('\n')).toEqual([
       '메타 명령(:이름 또는 /이름) (Meta commands):',
-      ...META_COMMANDS.map(({ name, description }) => `  ${['remaining', 'status', 'rewind', 'undo', 'sessions', 'resume', 'persona', 'model', 'reasoning', 'provider', 'run-skill'].includes(name) ? '/' : ':'}${name.padEnd(16)}${description}`),
+      ...META_COMMANDS.map(({ name, description }) => `  ${['remaining', 'status', 'new', 'rewind', 'undo', 'sessions', 'resume', 'persona', 'model', 'reasoning', 'provider', 'run-skill'].includes(name) ? '/' : ':'}${name.padEnd(16)}${description}`),
     ]);
     for (const description of META_COMMANDS.map(({ description }) => description)) {
       expect(description).toMatch(/[가-힣]/);
@@ -316,7 +316,7 @@ describe('PWA slash-command boundary', () => {
   });
 
   it('keeps wish immediately after now in the local TUI-name snapshot', () => {
-    const source = readFileSync(resolve(import.meta.dir, 'chat-runtime.ts'), 'utf8');
+    const source = readFileSync(resolve(import.meta.dir, 'chat-meta-commands.ts'), 'utf8');
     const list = source.match(/const TUI_SLASH_NAMES = new Set\(\[([\s\S]*?)\]\);/)?.[1];
     expect(list).toBeDefined();
     const names = [...list!.matchAll(/'([^']+)'/g)].map((match) => match[1]);
@@ -330,11 +330,12 @@ describe('PWA slash-command boundary', () => {
     expect(catalog).toBeDefined();
     const names = [...catalog!.matchAll(/\{ name: '([^']+)',\s*aliases: \[([^\]]*)\]/g)]
       .flatMap((match) => [match[1], ...[...match[2]!.matchAll(/'([^']+)'/g)].map((alias) => alias[1])]);
-    const source = readFileSync(resolve(import.meta.dir, 'chat-runtime.ts'), 'utf8');
+    const source = readFileSync(resolve(import.meta.dir, 'chat-meta-commands.ts'), 'utf8');
     const list = source.match(/const TUI_SLASH_NAMES = new Set\(\[([\s\S]*?)\]\);/)?.[1];
     expect(list).toBeDefined();
     const snap = [...list!.matchAll(/'([^']+)'/g)].map((match) => match[1]);
-    expect(snap).toEqual(names.filter((name) => !['model', 'm', 'reasoning', 'r', 'think', 'provider', 'p'].includes(name)));
+    // PWA also registers /new as a local command.
+    expect(snap.filter((name) => name !== 'new')).toEqual(names.filter((name) => !['model', 'm', 'reasoning', 'r', 'think', 'provider', 'p'].includes(name)));
     expect(source).not.toContain("from '../../../../src/chat/index'");
   });
 });

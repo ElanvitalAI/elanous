@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-TICK-BUDGET-ADOPT-TRAIN": {
+      "expect": "green",
+      "reason": "The train resumes a dirty PR walk after termination and budget exhaustion.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

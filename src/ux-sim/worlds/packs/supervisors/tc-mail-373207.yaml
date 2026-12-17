@@ -1,4 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - { id: TC-MAIL-373207, module: src/ux-sim/sim-world/supervisors/tc-mail-373207.ts }

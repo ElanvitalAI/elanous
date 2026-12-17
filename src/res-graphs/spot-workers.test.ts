@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resourceFacts } from '../kit/resource-facts/facts';
-import { deskAsk, withDeskAsk, emptyFleet, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { deskAsk, withDeskAsk, emptyFleet, scaleUpInspection, liveDeps, loadFleet, loadSpotPolicy, massHold, noticeToFact, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
@@ -1215,8 +1215,10 @@ const deskRows = (decision: 'refused' | 'partial' | 'approved' | null, at = '202
   return [req, { v: 1, id: 'response-test-run-up', type: 'response', at, by: 'GUARDIAN', why: '빈 후보 호스트 없음 · 목적별 유료 호스트 1 · 카탈로그·보류 검사 통과 0 · 활성 임대 0',
     requestId: req.id, requestKind: 'scale-up', lane: 'test-run', decision, grantedSlots: decision === 'partial' ? 2 : decision === 'approved' ? 4 : 0, hosts: [], leaseIds: [], costEstKrw: 0 }] as never[];
 };
+// These three pin the sustained ladder on the desk's step-capped ask (+4); the queue-depth reading is SPOT-WANT-FROM-QUEUE-DEPTH's own test.
+const stepAsk = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, demand: { ...p.demand, deskNeedFromQueue: false } });
 test('GUARDIAN-SCALE-DESK-SUSTAINED: a desk ask the lease pool left unfilled is sustained local pressure · one still waiting for its answer is not', () => {
-  const p = loadSpotPolicy();
+  const p = stepAsk(loadSpotPolicy());
   expect(deskAsk(deskRows('refused'), NOW, p)?.sustained).toBe(true);
   expect(deskAsk(deskRows('partial'), NOW, p)?.sustained).toBe(true);
   expect(deskAsk(deskRows('approved'), NOW, p)).toBeNull();
@@ -1228,7 +1230,7 @@ test('GUARDIAN-SCALE-DESK-SUSTAINED: a desk ask the lease pool left unfilled is 
 });
 
 test('SPOT-DESK-SUSTAINED-HISTORY: the desk re-asks before the spot tick reads the answer — an earlier unfilled ask in the window keeps it sustained', () => {
-  const p = loadSpotPolicy();
+  const p = stepAsk(loadSpotPolicy());
   // 12-16 shape (출처: capacity.jsonl 11:24:15 request → 11:29:08 refused · spot tick 11:28:50 read the 11:24 ask unanswered): the earlier
   // ask was refused, the newest ask is still inside its TTL with no answer yet
   const earlier = deskRows('refused', '2026-12-15T00:40:00Z', '2026-12-15T00:50:00Z').map((r: { id: string; requestId?: string }) => ({ ...r, id: `${r.id}-earlier`, ...(r.requestId ? { requestId: 'request-test-run-up-earlier' } : {}) }));
@@ -1266,7 +1268,7 @@ test('SPOT-DESK-SUSTAINED-HISTORY: the desk re-asks before the spot tick reads t
 });
 
 test('GUARDIAN-SCALE-DESK-SUSTAINED: the 12-15 scene — stage demand 0 · CPU pressure off · refused desk ask → the guard allows the launch and the wave fills the desk ask', async () => {
-  const p = loadSpotPolicy();
+  const p = stepAsk(loadSpotPolicy());
   const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')] };
   const cpuOff = { at: NOW.toISOString(), pressureOn: false, sustained: false, why: 'gate load/cpu 26%', onDemandStartAllowed: false }; // 출처: 12-15 status.json(리터럴)
   const stage = { extra: 0, why: 'impl cap 24 · local room 24', stageLocal: true as const };
@@ -1389,4 +1391,56 @@ test('SPOT-GATE-TOOLS-ZSH: the actuator catch-up waits for a held dpkg lock and 
     expect(missing.status).toBe(1);
     expect(missing.stdout + missing.stderr).toContain(`packages missing on spot-aws-x: ${pk.join(' ')}`);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('SPOT-WANT-FROM-QUEUE-DEPTH: a refused ask counts the desk\'s queue-depth need · approved is filled · flag off = the step', () => {
+  const p = loadSpotPolicy();
+  expect(p.demand.deskNeedFromQueue).toBe(true);
+  expect(deskAsk(deskRows('refused'), NOW, p)?.workers).toBe(Math.ceil(81 / p.demand.slotsPerWorker));
+  expect(deskAsk(deskRows('partial'), NOW, p)?.workers).toBe(Math.ceil((81 - 2) / p.demand.slotsPerWorker));
+  expect(deskAsk(deskRows('approved'), NOW, p)).toBeNull();
+  expect(deskAsk(deskRows('refused'), NOW, stepAsk(p))?.workers).toBe(Math.ceil(4 / p.demand.slotsPerWorker));
+});
+
+// SPOT-ONBOARD-CATCHUP-TIMEOUT 첫 조각 r1 m2: the real onboarding door writes the step rows (not just the pure wrapper)
+const stepRows = (root: string) => (existsSync(join(root, 'spot-workers', 'events.jsonl')) ? readFileSync(join(root, 'spot-workers', 'events.jsonl'), 'utf8') : '')
+  .trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>).filter(r => r.kind === 'onboard-step');
+test('onboard (door path) writes onboard-step start/end rows: catchup end · a failing auth with its tail · a smoke that never returns = start without end', async () => {
+  const root = tmp(); onboardingFleet(root);
+  const base = doorDeps(root, [], () => {});
+  const failAuth = { ...base, spotAsync: async (step: string, host: string, arg: unknown) => step === 'auth'
+    ? { status: 1, stdout: '', stderr: 'gh auth status: not logged in' } : (base as unknown as { spotAsync: (s: string, h: string, a: unknown) => Promise<unknown> }).spotAsync(step, host, arg) } as unknown as SpotDeps;
+  expect(await nodeOnboard(failAuth, 'spot-a')).toMatchObject({ outcome: 'fail', host: 'spot-a' });
+  const rows = stepRows(root);
+  expect(rows.some(r => r.step === 'catchup' && r.phase === 'end' && r.rc === 0 && typeof r.ms === 'number')).toBe(true);
+  expect(rows.find(r => r.step === 'auth' && r.phase === 'end')).toMatchObject({ rc: 1, err: 'gh auth status: not logged in' });
+  // a smoke that never returns (the node is killed at its timeout): its start row is on disk, no end row
+  const root2 = tmp(); onboardingFleet(root2);
+  const base2 = doorDeps(root2, [], () => {});
+  const hang = { ...base2, spotAsync: async (step: string, host: string, arg: unknown) => step === 'smoke'
+    ? new Promise(() => {}) : (base2 as unknown as { spotAsync: (s: string, h: string, a: unknown) => Promise<unknown> }).spotAsync(step, host, arg) } as unknown as SpotDeps;
+  void nodeOnboard(hang, 'spot-a');
+  for (let i = 0; i < 100 && !stepRows(root2).some(r => r.step === 'smoke'); i++) await new Promise(r => setTimeout(r, 20));
+  const smoke = stepRows(root2).filter(r => r.step === 'smoke');
+  expect(smoke.map(r => r.phase)).toEqual(['start']);
+});
+
+test('SPOT-WANT-FROM-QUEUE-DEPTH r1: spots that turn ready after the ask do not lift the target again (no ratchet over the ask\'s 45 min)', () => {
+  const p = loadSpotPolicy();
+  const stage = { extra: 0, why: 'impl cap 2 · local room 0', stageLocal: true as const };
+  const cpuOff = { at: NOW.toISOString(), pressureOn: false, sustained: false, why: 'gate load/cpu 26%', onDemandStartAllowed: false };
+  // asked 00:52Z · need 9 (> ask 4) → ⌈9 ÷ 3⌉ = 3 workers above the ready of then (kept under max_workers so the cap does not hide a ratchet)
+  const rows = (deskRows('refused') as Array<Record<string, unknown>>).map(r => r.type === 'request' ? { ...r, reason: { ...(r.reason as object), needSlots: 9 } } : r);
+  const demand = withDeskAsk(stage, deskAsk(rows as never[], NOW, p));
+  expect(demand?.desk?.needAskedAt).toBe('2026-12-15T00:52:00Z');
+  const want = (workers: ReturnType<typeof worker>[]) => {
+    const busy = Object.fromEntries(workers.map(w => [w.host, 1]));
+    return scaleUpInspection({ ...emptyFleet(), workers }, facts({ load: busy, desk: busy, demand, autoscale: cpuOff }) as never, p, NOW).want;
+  };
+  const before = [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')];
+  const first = want(before);
+  expect(first).toBe(2 + Math.ceil(9 / p.demand.slotsPerWorker));
+  // the same ask one tick later: three spots launched for it are ready now → the target stays (they fill the need, not add to it)
+  const later = [...before, ...['c', 'd', 'e'].map(h => worker(`spot-${h}`, 'ready', '2026-12-15T00:56:00Z'))];
+  expect(want(later)).toBe(first);
 });

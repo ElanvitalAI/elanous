@@ -54,7 +54,7 @@ function harness(root: string) {
     policy: () => ({ ...loadReviewHoldPolicy(), absenceDelegation: null }),
   });
   const admit = (pr: number, head: string, dir: string, alt: string[] = []) =>
-    hold.admission({ number: pr, head, title: 'fixture', files: ['src/land-graph/review-hold.ts'] }, dir, null, alt);
+    hold.admission({ number: pr, head, title: 'fixture', files: ['src/kit/sample/x.ts'] }, dir, null, alt);
   return { rows, parked, book, admit, io, writeFailed };
 }
 

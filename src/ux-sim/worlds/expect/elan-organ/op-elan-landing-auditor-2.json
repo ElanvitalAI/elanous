@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/OP-ELAN-LANDING-AUDITOR-2": { "expect": "green", "reason": "Landing auditor observations and succession verified", "greenSince": "2026-12-17" }
+  }
+}

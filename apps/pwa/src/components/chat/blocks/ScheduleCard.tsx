@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import type { ScheduleProposal } from '../../../../../../src/domains/chat-schedule';
+import type { ScheduleProposal } from '../../../../../../src/domains/chat-schedule-types';
 
 export function ScheduleCard({ initial }: { initial: ScheduleProposal }) {
   const { client } = useDaemon();

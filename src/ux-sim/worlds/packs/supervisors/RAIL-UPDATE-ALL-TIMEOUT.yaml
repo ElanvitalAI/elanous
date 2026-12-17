@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-UPDATE-ALL-TIMEOUT
+    module: src/ux-sim/sim-world/supervisors/RAIL-UPDATE-ALL-TIMEOUT.ts
+  - id: RAIL-UPDATE-ALL-TIMEOUT-EDGES
+    module: src/ux-sim/sim-world/supervisors/RAIL-UPDATE-ALL-TIMEOUT.ts
+  - id: RAIL-UPDATE-ALL-TIMEOUT-EVENT
+    module: src/ux-sim/sim-world/supervisors/RAIL-UPDATE-ALL-TIMEOUT.ts

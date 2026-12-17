@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONNECTOR-SLACK": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Slack redelivery starts one run. Two notify nodes share one owner approval and one Slack post."
+    }
+  }
+}

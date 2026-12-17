@@ -31,6 +31,9 @@ export interface RepairTargetPolicy {
   /** FLEET-BATCH-PR-REPAIR-NO-COMMIT C1: the message of the commit the capsule makes of a checkout's uncommitted repair (`{pr}` ·
    *  `{branch}` · `{head}` filled). */
   readonly commitMessage: string;
+  /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ①: terminal stages of a run that is not done whose committed repair still goes to the PR
+   *  branch (never forced) — the PR's own pregate ⊕ r2 review judge that head. Empty = a done run only (the old rule). */
+  readonly pushOnTerminal: readonly string[];
 }
 
 export function parseRepairTargetPolicy(raw: unknown): { policy: RepairTargetPolicy | null; errors: string[] } {
@@ -42,7 +45,10 @@ export function parseRepairTargetPolicy(raw: unknown): { policy: RepairTargetPol
     errors.push(`drivers.child-harness.repair_target.${k}: a non-empty string is required`);
     return '';
   };
-  const policy = { runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message') };
+  const raw2 = b.push_on_terminal;
+  const pushOnTerminal = raw2 === undefined ? [] : Array.isArray(raw2) && raw2.every((x) => typeof x === 'string' && /^[a-z][a-z0-9-]*$/.test(x)) ? raw2 as string[]
+    : (errors.push('drivers.child-harness.repair_target.push_on_terminal: a list of terminal stage names is required'), []);
+  const policy = { runtime: str('runtime'), remote: str('remote'), note: str('note'), commitMessage: str('commit_message'), pushOnTerminal };
   return errors.length > 0 ? { policy: null, errors } : { policy, errors };
 }
 
@@ -90,6 +96,19 @@ export function repairCommitMessage(policy: RepairTargetPolicy, t: RepairTarget)
   return policy.commitMessage.split('{pr}').join(String(t.pr)).split('{branch}').join(t.branch).split('{head}').join(t.head.slice(0, 12));
 }
 
+/** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ① — does this run's committed repair go to the PR branch? A done run always · a run that
+ *  ended at a terminal stage the policy names (`push_on_terminal` · 12-15~17: 9 of 40 repairs «stranded … terminal gate-failed» —
+ *  the fix commit sat on the capsule host while the PR stayed FAILED) too: the PR's own pregate ⊕ r2 review judge the new head.
+ *  A stopped / timed-out / aborted run (not named) is never pushed. Returns the red stage it pushes on · 'done' · null = not pushed. */
+export function repairPushStage(end: Pick<ChildHarnessContinueResult, 'state' | 'reason'>, policy: Pick<RepairTargetPolicy, 'pushOnTerminal'>): string | null {
+  if (end.state === 'done') return 'done';
+  // #47545 r1 edge: the graph engine's own failed terminal only (judgeGraphRunEnd: state blocked · reason exactly «terminal <stage>
+  // (failed)») — a stop («stopped: …»), a no-terminal end or any reason merely containing the words is never pushed
+  if (end.state !== 'blocked') return null;
+  const m = /^terminal ([a-z][a-z0-9-]*) \(failed\)$/u.exec(end.reason);
+  return m && policy.pushOnTerminal.includes(m[1]!) ? m[1]! : null;
+}
+
 /** The identity of a commit the parent makes in a capsule checkout (the same one the salvage push uses). */
 const CAPSULE_COMMIT_ID = ['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid'] as const;
 
@@ -134,7 +153,12 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
   readonly repo: string;
   readonly push: boolean; readonly ops: RepairPushOps;
   /** C1: commit a checkout's uncommitted repair with this message · absent = commits only (the old rule). */
-  readonly commitMessage?: string }): RepairPushResult {
+  readonly commitMessage?: string;
+  /** #47545: the auto-repair push mark — one empty commit on top of the repair whose message carries `<trailer>: <value>` ⊕
+   *  `Repair-Of: <PR head>` (land-review-hold.yaml absence_excludes_repair_push: the review door reads it) · absent = no mark. */
+  readonly mark?: { readonly trailer: string; readonly value: string; readonly subject: string };
+  /** Why nothing is pushed when `push` is false (named on the line) · absent = «the run did not end done». */
+  readonly noPushWhy?: string }): RepairPushResult {
   const { target, ops, remote } = input;
   let pushed: string | null = null;
   let candidate: { readonly checkout: string; readonly head: string } | null = null;
@@ -177,10 +201,19 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
     if (head === target.head) continue;
     if (!descends(head)) { notes.push(`${head.slice(0, 12)} does not descend from the PR head`); continue; }
     candidate = { checkout: c, head };
-    if (!input.push) { notes.push('the run did not end done — not pushed'); break; }
+    if (!input.push) { notes.push(input.noPushWhy ?? 'the run did not end done — not pushed'); break; }
     // E2: the PR landed / closed while the capsule ran → nothing is pushed
     const state = ops.prState ? (() => { try { return ops.prState!(); } catch { return null; } })() : 'OPEN';
     if (state !== 'OPEN') { notes.push(state ? `#${target.pr} is ${state} — not pushed` : `#${target.pr} could not be read — not pushed`); break; }
+    // #47545: the head this push makes says it is an auto-repair push (the review door asks a new review of it inside the absence window)
+    if (input.mark) {
+      try {
+        ops.git(c, [...CAPSULE_COMMIT_ID, 'commit', '-q', '--no-verify', '--allow-empty', '-m',
+          `${input.mark.subject}\n\n${input.mark.trailer}: ${input.mark.value}\nRepair-Of: ${target.head}`]);
+        head = ops.git(c, ['rev-parse', 'HEAD']).trim().toLowerCase();
+        candidate = { checkout: c, head };
+      } catch (error) { notes.push(`repair mark commit failed: ${firstLine(error)} — not pushed`); break; }
+    }
     try {
       ops.git(c, ['push', '-q', remote, `${head}:refs/heads/${target.branch}`]);
       pushed = head;
@@ -226,7 +259,9 @@ export function repairPushBack(input: { readonly target: RepairTarget; readonly 
 export function endAfterRepair(end: ChildHarnessContinueResult, t: RepairTarget, r: RepairPushResult, goalId: string): ChildHarnessContinueResult {
   // done only when this run's repair is in the PR head (#46595 r1 core ②) — a head someone else moved is not this repair (C3 · E1)
   if (r.reached && r.remoteHead !== null) {
-    const result = `CHILD_RESULT ${goalId} pr=${t.pr} head=${r.remoteHead!.slice(0, 12)} tests=gate ${r.line} (run: ${end.reason.slice(0, 120)})`;
+    // ①: a repair pushed on a red child gate is delivered (the PR head moved) — the line says the child's gate was red
+    const tests = end.state === 'done' ? 'gate' : 'red';
+    const result = `CHILD_RESULT ${goalId} pr=${t.pr} head=${r.remoteHead!.slice(0, 12)} tests=${tests} ${r.line} (run: ${end.reason.slice(0, 120)})`;
     return { ...end, state: 'done', reason: `${r.line} (run: ${end.reason})`, reply: end.reply ? `${end.reply}\n${result}` : result };
   }
   const result = `CHILD_RESULT ${goalId} pr=none head=${t.head.slice(0, 12)} ${r.line}`;

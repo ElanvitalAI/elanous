@@ -34,6 +34,36 @@ import {
 
 export const FENCE_ROLES: readonly HqFenceRole[] = ['telegram-poller', 'cron', 'seat-loop', 'release-run', 'conatus', 'git-push', 'ledger-cli'];
 
+export function registerHqReturnCommand(
+  hqCmd: Command,
+  devices?: import('./return-pointers-live.js').ReturnDevices,
+  report = (receipt: import('./return-pointers.js').HqReturnReceipt) => {
+    console.log([...receipt.lines, receipt.ok ? 'PASS' : 'FAIL'].join('\n'));
+    if (!receipt.ok) process.exitCode = 1;
+  },
+): void {
+  hqCmd.command('return-pointers').description('Verify or repair HQ pointers after a lease handback')
+    .option('--previous <host>', 'Previous HQ from the handback record')
+    .option('--peer <hosts...>', 'Required ELS peer names from federation')
+    .option('--hand-space <name>', 'Remote hand workspace from federation')
+    .option('--remote-config <path>', 'Mounted remote host config.json (default config.json hq.remoteConfig)')
+    .option('--apply', 'Write the four settings before collecting the readback')
+    .action(async (opts: { previous?: string; peer?: string[]; handSpace?: string; remoteConfig?: string; apply?: boolean }) => {
+      try {
+        const { runHqReturnCommand } = await import('./return-pointers-live.js');
+        const receipt = await runHqReturnCommand(opts, devices ?? {
+          configDir: getElanousConfigDir(), stateRoot: elanousStateRoot(),
+          leaseHeld: () => hqFenceDecision('ledger-cli').run,
+          readLease: () => readHqLease(),
+          recent: () => arbiterTransferEvents(resolve().arbiter).recent(),
+        });
+        report(receipt);
+      } catch {
+        report({ ok: false, lines: ['HQ return settings are unavailable'] });
+      }
+    });
+}
+
 /** Register only the read-only move inventory; keep it outside lease/fence mutation flows. */
 export function registerHqMovePlanCommand(hqCmd: Command): void {
   hqCmd.command('move-plan').description('현재 호스트의 작업·launchd 및 대상 호스트 파일을 조회(읽기 전용)')
@@ -70,33 +100,7 @@ export function registerHqMovePlanCommand(hqCmd: Command): void {
         }
       } catch (error) { console.error(`hq repo-maintenance: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
     });
-  hqCmd.command('return-pointers').description('Verify or repair HQ pointers after a lease handback')
-    .requiredOption('--previous <host>', 'Previous HQ from the handback record')
-    .requiredOption('--peer <hosts...>', 'Required ELS peer names from federation')
-    .requiredOption('--hand-space <name>', 'Remote hand workspace from federation')
-    .requiredOption('--remote-config <path>', 'Mounted remote host config.json')
-    .option('--apply', 'Write the four settings before collecting the readback')
-    .action(async (opts: { previous: string; peer: string[]; handSpace: string; remoteConfig: string; apply?: boolean }) => {
-      try {
-        const { elanousStateRoot } = await import('../autopilot/state-paths.js');
-        const { runHqReturnPointers } = await import('./return-pointers-live.js');
-        const receipt = await runHqReturnPointers({
-          configDir: getElanousConfigDir(), stateRoot: elanousStateRoot(), remoteConfig: opts.remoteConfig,
-          previous: opts.previous, peers: opts.peer, handSpace: opts.handSpace, apply: opts.apply === true,
-          leaseHeld: () => hqFenceDecision('ledger-cli').run,
-          readLeaseHolder: () => {
-            const lease = readHqLease();
-            if (!lease.record || lease.expired) throw new Error('HQ lease is unavailable');
-            return lease.record.holder;
-          },
-        });
-        console.log([...receipt.lines, receipt.ok ? 'PASS' : 'FAIL'].join('\n'));
-        if (!receipt.ok) process.exitCode = 1;
-      } catch {
-        console.error('FAIL: HQ return settings are unavailable');
-        process.exitCode = 1;
-      }
-    });
+  registerHqReturnCommand(hqCmd);
   hqCmd.command('move').description('본부 이사 그래프 실행 (A0~A3 승격 · R 복귀 · 기본 --dry-run · 실패 시 자동 되돌림)')
     .requiredOption('--to <host>', '이동 대상 호스트')
     .option('--direction <dir>', 'promote | handback', 'promote')

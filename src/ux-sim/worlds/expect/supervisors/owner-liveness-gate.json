@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OWNER-LIVENESS-GATE": {
+      "expect": "green",
+      "greenSince": "OWNER-LIVENESS-GATE",
+      "reason": "A prescription to a stale loop owner goes to its liaison-map deputy in the same tick with the reason; a live owner is kept."
+    }
+  }
+}

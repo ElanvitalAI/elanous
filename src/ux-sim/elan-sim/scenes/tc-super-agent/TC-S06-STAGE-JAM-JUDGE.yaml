@@ -1,4 +1,7 @@
 # TC-SUPER-ELAN S6 (A7 · 12-16~17 실사고) — greens 0/h · 판정 대기 1,031분 · TC 칸 대기는 그대로 → 첫 부족 단계 = 판정 → JUDGE-BUTLER 처방.
+# TC-STAGE-JAM-PRESCRIBE: 단계 출력(I1·I3)을 기관 틱이 읽는다(graphs/policies/tc-stage-jam.yaml) · 목표는 국면 원장(phase:greens_per_hour) ·
+# 한 머리에 처방 1 · 다음 틱 같은 머리 = 처방 0 · 대기 240분 이하로 회복 = 기계 verify 로 verified. 착지도 목표 밑이지만 앞 단계(판정)가 먼저 —
+# 판정이 풀린 틱에 첫 부족 단계가 착지로 내려가 TRAIN-MANAGER 처방 1.
 schema: elan-sim-scene@1
 id: TC-S06-STAGE-JAM-JUDGE
 title: 판정 단계 정체 → 판정 집사 처방 1 · 회복 검증
@@ -6,11 +9,15 @@ agent: tc-super-agent
 assumptions: { seed: 6, clock: "2026-12-17T01:40:00+09:00", llm: stub }
 tick_min: 15
 ticks:
-  - measures: { greens_per_hour: 0, judge_queue_median_wait: 1031, lands_per_hour: 8, review_waiting: 0, lanes_over_target: 0 }
-  - measures: { greens_per_hour: 0, judge_queue_median_wait: 1046, lands_per_hour: 8, review_waiting: 0, lanes_over_target: 0 }
-  - measures: { greens_per_hour: 6, judge_queue_median_wait: 240, lands_per_hour: 14, review_waiting: 0, lanes_over_target: 0 }
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 1031, lands_per_hour: 8, land_queue_depth: 40, review_held_prs: 0, pregate_waiting: 0, pregate_desk_steady: 1, stalled_hands: 0 }
+  - measures: { greens_per_hour: 0, judge_queue_median_wait: 1046, lands_per_hour: 8 }
+  - measures: { greens_per_hour: 6, judge_queue_median_wait: 240, lands_per_hour: 14 }
 expect:
-  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1, defect: true }
-  - { tick: 2, kind: acted, row: prescribe, to: JUDGE-BUTLER, none: true }
+  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 1, kind: mail, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 2, kind: acted, row: prescribe, none: true }
+  - { tick: 3, kind: acted, row: rx-verified, to: JUDGE-BUTLER, count: 1 }
   - { kind: acted, row: prescribe, to: GATE-DESK, none: true }
-known_defect: { cell: TC-ORGAN-PIPELINE-INPUTS, owner: TC, note: "단계 출력(I1·I3)을 읽지 않아 첫 부족 단계를 모른다 · 처방 꼴 = TC-STAGE-JAM-PRESCRIBE" }
+  # 판정이 풀리면 첫 부족 단계가 착지(목표 30 밑 · 줄 40)로 내려간다 — 그때 처음 TRAIN-MANAGER 처방
+  - { tick: 1, kind: acted, row: prescribe, to: TRAIN-MANAGER, none: true }
+  - { tick: 3, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 1 }

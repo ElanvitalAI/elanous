@@ -257,6 +257,18 @@ export function phasePolicies(actor: string, base: Readonly<Record<string, numbe
   } catch { return { ...(base ?? {}) }; }
 }
 
+/** ORGAN-TARGET-FROM-PHASE-LEDGER (대표 12-17 13:1x «파이프라인별 압력 · 시간당 착지 30» · 13:2x «얼라인 방법»): the ONE reader every
+ *  organ's KPI target goes through — the policy its KPI names (`$policies.<key>`), overlaid by the OP phase ledger in force
+ *  (`eln phase set ACCEL --land 30` → 30 for a policy bound by `phase.targets`). The YAML number is only the base; a 12-17 13:1x
+ *  measurement had TRAIN-MANAGER report «target ≥ 50» and BRD's report line ≥ 50 while the phase said 30 (three target sources).
+ *  null = the key is not a number in the base · any error = the base value (fail-open — never blocks a tick). */
+export function organTargetInForce(actor: string, key: string, base: Readonly<Record<string, number>>, stateRoot?: string, now = Date.now()): number | null {
+  const b = base[key];
+  if (typeof b !== 'number' || !Number.isFinite(b)) return null;
+  const v = phasePolicies(actor, base, stateRoot, now)[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : b;
+}
+
 /** The RECOVERY hold in force (DSP · JUDGE-BUTLER · GATE-DESK) · null = none or unreadable (fail-open: nothing held). */
 export function liveRecoveryHold(stateRoot?: string, now = Date.now()): RecoveryHold | null {
   try { return recoveryHold(liveActive(stateRoot ?? elanousStateRoot(), now, { write: false }).active); } catch { return null; }

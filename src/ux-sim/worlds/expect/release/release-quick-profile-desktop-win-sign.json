@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-QUICK-PROFILE-DESKTOP-WIN-SIGN": {
+      "expect": "green",
+      "reason": "The daily executor visits the signed Windows feed chain, rejects bypasses and reports unsigned fallback.",
+      "greenSince": "2026-12-17 RELEASE-QUICK-PROFILE-DESKTOP-WIN-SIGN"
+    }
+  }
+}

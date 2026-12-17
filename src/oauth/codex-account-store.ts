@@ -371,8 +371,15 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
   const rows: { row: StoredCodexAccount; storePath: string }[] =
     listCodexAccountsInStore(path, now).map((row) => ({ row, storePath: path }));
   if (mirrorPath) {
-    for (const row of listCodexAccountsInStore(mirrorPath, now)) {
-      if (!rows.some((r) => r.row.storeKey === row.storeKey)) rows.push({ row, storePath: mirrorPath });
+    // CODEX-OWNER-MIRROR-EXPIRED-REMOTE: ⛔ `listCodexAccountsInStore` is not used here on purpose —
+    // it drops dead mirror rows (readCodexOwnerAccessMirror throws → null) BEFORE rotation ever sees
+    // them, so an expired third mirror quietly vanishes and the resolver never records it as
+    // unhealthy (the quiet 40s pod-died of 12-08 S1). Read the mirror store keys directly so dead
+    // rows stay candidates; the mirrorRejected check below marks them unhealthy.
+    for (const key of listProviders(mirrorPath).filter((k) => isCodexStoreKey(k)
+      && (k === 'openai-codex' || isValidAccountName(accountNameFromStoreKey(k))))) {
+      if (rows.some((r) => r.row.storeKey === key)) continue;
+      rows.push({ row: { name: accountNameFromStoreKey(key), storeKey: key }, storePath: mirrorPath });
     }
   }
   return rows.map(({ row, storePath }) => {
@@ -384,6 +391,15 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
       const home = stored?.codexHome
         ?? (row.storeKey === 'openai-codex' ? resolveCodexAccount({ CODEX_HOME: env.CODEX_HOME } as unknown as NodeJS.ProcessEnv).home : undefined); // CODEX_HOME 한 칸만(이름 계정 설정을 안 끼운다 · 🅢 #21079 의도) — unknown 단언: Next 타입은 ProcessEnv 에 NODE_ENV 를 필수로 더해 PWA 빌드가 깨졌다
       if (!home) return null;
+      // CODEX-OWNER-MIRROR-EXPIRED-REMOTE: a mirror-imported row is only a candidate while the
+      // owner mirror lease is actually usable. `readCodexOwnerAccessMirror` throws (reason=expiry/
+      // missing-file/...) exactly when the third-account copy is dead — that row must be unhealthy,
+      // not a quiet candidate that later fails loadFreshCodexAccount and kills the pod (12-08 S1).
+      let mirrorRejected: string | undefined;
+      if (storePath === mirrorPath) {
+        try { readCodexOwnerAccessMirror(row.storeKey, { path: storePath, now }); }
+        catch (error) { mirrorRejected = String((error as Error).message).match(/reason=([a-z-]+)/)?.[1] ?? 'mirror'; }
+      }
       const quota = quotaRead(home);
       const usedPercent = quota.usedPercent;
       const credits = { balance: quota.creditBalance, hasCredits: quota.hasCredits };
@@ -394,7 +410,9 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
         reached: quota.reached,
         resetCreditAvailability: resetCreditAvailability(home, now),
         unhealthy: namedEntryWithoutCredential(row.storeKey, stored)
-          || isCodexUnauthorized(storePath, row.storeKey, codexHealthCredential(stored?.tokens ?? {})),
+          || isCodexUnauthorized(storePath, row.storeKey, codexHealthCredential(stored?.tokens ?? {}))
+          || mirrorRejected !== undefined,
+        ...(mirrorRejected === undefined ? {} : { mirrorRejected }),
         ...(usedPercent === undefined ? {} : { usedPercent }),
         ...(credits.balance === undefined ? {} : { creditBalance: credits.balance }),
         ...(credits.hasCredits === undefined ? {} : { hasCredits: credits.hasCredits }),

@@ -13,6 +13,7 @@ import type { runTurn } from '../session/chat.js';
 import type { ChannelBindingsStore } from '../channel/bindings-store.js';
 import type { DecisionCardServiceOptions } from '../decisions/decision-cards.js';
 import { debug } from '../debug/log.js';
+import { slackNotifyRegistry, type SlackNotifyDevice } from './slack-notify.js';
 import { SlackBot, type SlackIncoming } from './slack-bot.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { dispatchDeclaredGraphExternalEvent, type GraphExternalTriggerEvent } from '../graph-runner/graph-events.js';
@@ -23,16 +24,21 @@ export function slackGraphEvent(message: SlackIncoming, at = new Date().toISOStr
   return { eventId, dedupeKey: eventId, type: 'surface.slack.message', at, payload: { ...message } };
 }
 
-export async function dispatchSlackGraphEvent(message: SlackIncoming, root = effectiveInstanceRoot()): Promise<void> {
+export async function dispatchSlackGraphEvent(message: SlackIncoming, root = effectiveInstanceRoot(), device?: SlackNotifyDevice): Promise<void> {
   if (!message.text.trim()) return;
   const db = openTriggerRegistry(root);
   let files: string[];
   try { files = listTriggers(db).filter(row => row.stage === 'live').map(row => row.file); }
   finally { db.close(); }
   const event = slackGraphEvent(message);
+  const capabilityProviders = device && slackNotifyRegistry(root, message, device);
   for (const file of files) {
-    try { await dispatchDeclaredGraphExternalEvent(resolve(import.meta.dir, '../..', file), event, { registryRoot: root, stateRoot: root }); }
-    catch (error) {
+    try {
+      await dispatchDeclaredGraphExternalEvent(resolve(import.meta.dir, '../..', file), event, {
+        registryRoot: root, stateRoot: root,
+        ...(capabilityProviders ? { graphRunOptions: { deps: { capabilityProviders } } } : {}),
+      });
+    } catch (error) {
       debug.log('slack.trigger', 'dispatch-failed', { file, reason: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
     }
   }
@@ -90,7 +96,7 @@ export async function startSlackChannel(o: StartSlackChannelOpts): Promise<Slack
     appToken: o.appToken,
     allowedUsers: allowed,
     onMessage: async (message, streamer) => {
-      void dispatchSlackGraphEvent(message).catch(error => {
+      void dispatchSlackGraphEvent(message, effectiveInstanceRoot(), { bot, confirm, ownerId: o.ownerId }).catch(error => {
         debug.log('slack.trigger', 'registry-failed', { reason: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
       });
       return turn.onMessage(message, streamer);

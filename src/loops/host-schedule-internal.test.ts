@@ -198,13 +198,13 @@ describe('transfer ③: the tick line + heartbeat + zero unfenced HQ crons passe
 
 describe('schedule migrate --to-triggers (dry-run) on the 12-01 HQ crontab (anonymised)', () => {
   const fixture = readFileSync(join(import.meta.dir, '__fixtures__', 'crontab-hq-1201.txt'), 'utf8');
-  test('74 cron lines → hq 63 · host 5 · outside 1 · retire 5', () => {
+  test('74 cron lines → hq 62 · host 5 · outside 1 · retire 6', () => {
     const report = classifyCrontab(fixture, loadHostSchedulePolicy(REPO));
-    expect(report.summary).toEqual({ lines: 74, outside: 1, host: 5, hq: 63, retire: 5, repo: 36, ops: 32 });
+    expect(report.summary).toEqual({ lines: 74, outside: 1, host: 5, hq: 62, retire: 6, repo: 36, ops: 31 });
     const by = (b: string) => report.rows.filter(r => r.bucket === b).map(r => r.rule).sort();
     expect(by('outside')).toEqual(['trigger-tick']);
     expect(by('host')).toEqual(['guardian-deadman', 'host-ready', 'hq-heartbeat', 'image-bake', 'worktree-hygiene']);
-    expect(by('retire')).toEqual(['decommissioned-host', 'demo-window-over', 'demo-window-over', 'demo-window-over', 'demo-window-over']);
+    expect(by('retire')).toEqual(['decommissioned-host', 'demo-window-over', 'demo-window-over', 'demo-window-over', 'demo-window-over', 'latest-refresh']);
     // CRON_TZ=Asia/Seoul above the demo lines carries to every later line
     expect(report.rows.at(-1)).toMatchObject({ line: 121, cron: '0 6 * * 0', timeZone: 'Asia/Seoul', bucket: 'hq', folder: 'ops', fenceRole: 'cron' });
   });

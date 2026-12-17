@@ -11,7 +11,7 @@
 # The ONE definition (YAML-SUPERVISORS-RUNTIME): the trigger registry reads wake: from here (graphs/triggers/steward-mail.yaml is
 # only the tick shim) and goal.yaml is GENERATED from this file (eln loop agent gen steward-mail).
 apiVersion: elanous/loop-agent@3
-authority: super
+authority: coordinator   # SUPER-ELAN-GRADE-GATE (B1 · OP 12-17): super = the gated grade (kit/elan-grade) — this file has no v2 contract yet
 manifest:
   name: steward-mail
   version: 2.2.0

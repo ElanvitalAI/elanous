@@ -34,6 +34,7 @@ import {
   readLedger,
   refusalContext,
   reviewHoldOf,
+  contractUnknownOf,
   repairOffClassDecision,
   stickyRefusal,
   type Action,
@@ -271,6 +272,10 @@ export function classifyPrDirtyReason(input: {
   if (prev.base !== pr.base || prev.draft !== pr.draft || prev.state !== pr.state || prev.metaHash !== input.metaHash) {
     return 'meta-changed';
   }
+  // LAND-DECIDE-DRAFT-MAIN-INDEPENDENT (12-17 06:35Z: 51 of 81 re-measures were drafts dirty only by «main-touched-files» · 06:41Z: 44
+  // of 96 by main / receipt / hold): decide() returns `skip · draft` before any receipt · hold · main fact, and a draft flip, a new head
+  // or a state change is caught above — nothing below can change a draft's verdict.
+  if (prev.draft && pr.draft) return null;
   if (prev.receiptFp !== input.receiptFp) return 'receipt-changed';
   if (prev.holdFp !== input.holdFp) {
     const reviewOnly = prev.cls !== undefined && !!input.reviewIndependent?.has(prev.cls)
@@ -302,7 +307,7 @@ export function classifyPrDirtyReason(input: {
 export function redecideSinglePr(
   d: Pick<
     LandDeps,
-    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic' | 'gateFixes' | 'reviewHold'
+    'stateRoot' | 'mode' | 'receipt' | 'olderReceiptHead' | 'focused' | 'security' | 'terra' | 'baselineDiff' | 'judHold' | 'org' | 'cardSeat' | 'finisher' | 'incremental' | 'dry' | 'synthetic' | 'gateFixes' | 'reviewHold' | 'contractUnknown'
   >,
   pr: PrInfo,
   opts: { readonly trigger: string; readonly now?: Date; readonly mainSha?: string | null },
@@ -345,6 +350,7 @@ export function redecideSinglePr(
     ...(receipt && d.terra && security4Hits(pr.files).length ? { terra: d.terra(pr.number, pr.head) } : {}),
     ...(baselineDiff ? { baselineDiff } : {}),
     ...(d.reviewHold ? { reviewHold: reviewHoldOf(d, pr, receipt) } : {}),
+    ...contractUnknownOf(d, pr),
     landedBefore,
     ...(d.cardSeat ? { cardSeat: d.cardSeat } : {}),
   };

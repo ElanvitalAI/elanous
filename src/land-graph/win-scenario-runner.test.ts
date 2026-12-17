@@ -1,25 +1,37 @@
+import { blockedReplay, captureReplay } from '../ux-sim/sim-world/desktop/rtcu-auto-capture-docs-video.js';
 import { expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { registerWinReceiptCommands } from '../cli/land-graph-cli.js';
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parse } from 'yaml';
-import { runScenario, validateScenario } from './win-scenario-runner.js';
+import { winPolicy } from './win-real-machine.js';
+import { deployBody, runScenario, sshPsArgv, validateScenario, parseStep, scenarioConfig, deploySettings, selfKillName } from './win-scenario-runner.js';
+import { leaseSshPath, writeLeaseSshAlias } from '../kit/win-ps/lease-ssh.js';
 import { replay } from '../ux-sim/sim-world/desktop/rtcu-real-machine-spike.js';
 
-test('win-receipt exposes the scenario plan', () => {
+test('win-receipt dry-run forwards the build, capture policy and both skip reasons', async () => {
   const land = new Command('land');
-  registerWinReceiptCommands(land);
-  expect(land.commands[0].commands.map(c => c.name())).toContain('scenario');
+  const output: string[] = [];
+  registerWinReceiptCommands(land, { root: tmpdir(), repo: import.meta.dir }, line => output.push(line));
+  await land.parseAsync(['win-receipt', 'scenario', '46961', '--dry-run', '--scenario', 'first-run-no-wsl',
+    '--head', '6ea71a26e72a283bab72dc160bafc4a1ac8fdae3', '--capture', '--installer', 'elanous',
+    '--skip', 'doctor=not-in-release', '--skip', 'atelier=not-in-release'], { from: 'user' });
+  expect(JSON.parse(output.join(''))).toMatchObject({
+    result: 'dry-run', capture: { fps: 2 },
+    installer: 'C:/land-shared/installers/6ea71a26e72a283bab72dc160bafc4a1ac8fdae3/Elanous-setup.exe',
+    skipped: [{ id: 'doctor', reason: 'not-in-release' }, { id: 'atelier', reason: 'not-in-release' }],
+  });
 });
 
 const fixture = () => parse(readFileSync(join(import.meta.dir,
   '../../graphs/policies/win-scenarios/first-run-no-wsl.yaml'), 'utf8'));
 const sha256 = '9dff50df08c635815f4b19da10f756605a34a79a48d4ba48712782502975a70e';
 const good = ['install','first-window','no-wsl','doctor','atelier'].map(id =>
-  JSON.stringify({ id, result: 'pass', ms: 17, sha256, rc: 0, uia: { type: 'Window', name: 'private-label' }, last_line: 'private-label' }));
+  JSON.stringify({ id, result: 'pass', ms: 17, sha256, rc: 0, uia: { type: 'Window', name: 'private-label' }, last_line: 'private-label',
+    ...(id === 'install' ? { install: { rc: 0, dir: true, key: true, fresh: true, busy: false, ms: 15 } } : {}) }));
 
 test('schema rejects unknown actions, duplicate ids, unapproved changes and missing checks', () => {
   for (const change of [{ action: 'shell' }, { approved: false }, { approved: undefined },
@@ -76,7 +88,7 @@ test('first failure, timeout, malformed, reordered, incomplete and tampered evid
     const cases: [string[], string, string?][] = [
       [[good[0],good[1],JSON.stringify({ id: 'no-wsl', ms: 31, result: 'fail', sha256 }),good[3]], 'fail'],
       [['{"id":"install","result":"timeout","ms":120000}'], 'timeout'],
-      [[JSON.stringify({ id: 'install', ms: 120001, result: 'pass', sha256 })], 'timeout'],
+      [[JSON.stringify({ id: 'install', ms: 120001, result: 'pass', sha256, install: { rc: 0, dir: true, key: true, fresh: true, busy: false, ms: 120000 } })], 'timeout'],
       [[...good.slice(0, -1), JSON.stringify({ id: 'atelier', ms: 31, result: 'fail', reason: 'stale-window' })], 'stale-window'],
       [['{'], 'invalid-evidence'], [[good[1]], 'invalid-evidence'], [good.slice(0,-1), 'invalid-evidence'],
       [[...good, '{}'], 'invalid-evidence'], [good, 'frame', 'corrupt'],
@@ -102,4 +114,161 @@ test('secure desktop stops the run without a receipt', async () => {
     expect(await runScenario(args)).toEqual({ result: 'needs-human', reason: 'uac' });
     expect(args.store.show(11)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// WIN-SCENARIO-RUNNER-PS51: the ssh transport speaks Windows PowerShell 5.1 — no pwsh, no $IsWindows (undefined in 5.1 → always exit 1).
+test('ssh transport argv: PowerShell 5.1 · Stop · Windows guard by $env:OS', () => {
+  const argv = sshPsArgv('win-host', deployBody('C:/Temp/land-win/x'));
+  expect(argv.slice(0, 3)).toEqual(['-o', 'BatchMode=yes', 'win-host']);
+  expect(argv.join(' ')).not.toContain('pwsh');
+  const script = Buffer.from(argv.at(-1)!, 'base64').toString('utf16le');
+  expect(script).toContain("$ErrorActionPreference='Stop';if ($env:OS -ne 'Windows_NT') { exit 1 }");
+  expect(script).not.toContain('$IsWindows');
+});
+
+// POSIX only: the fake `ssh` is a /bin/sh script on a ':'-joined PATH (Windows would need a .cmd shim that spawn() does not resolve).
+// The argv shape itself is covered on every OS by the sshPsArgv test above (rtcu9 Azure Win11 x64: this case was the only red).
+test.skipIf(process.platform === 'win32')('WIN-LEASE-SSH-ALIAS: a leased host with a managed alias gets -F <lease-ssh config> on ssh', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'scenario-'));
+  const env = { PATH: process.env.PATH, ELANOUS_SEAT_STATE: process.env.ELANOUS_SEAT_STATE };
+  try {
+    process.env.ELANOUS_SEAT_STATE = join(root, 'seat-state');
+    const config = leaseSshPath();
+    writeLeaseSshAlias({ host: 'host-a', ip: '20.1.2.3', user: 'runner', identityFile: '~/.ssh/id_test' }, config);
+    const bin = join(root, 'bin'); const argv = join(root, 'argv');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'ssh'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argv}'\nexit 1\n`, { mode: 0o755 });
+    process.env.PATH = bin + ':' + env.PATH;
+    const { transport: _, hosts, ...args } = replay(root, 12, []);
+    expect((await runScenario({ ...args, hosts: [hosts[1]!] })).result).toBe('fail');
+    expect(readFileSync(argv, 'utf8').split('\n').slice(0, 2)).toEqual(['-F', config]);
+  } finally {
+    process.env.PATH = env.PATH;
+    if (env.ELANOUS_SEAT_STATE === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = env.ELANOUS_SEAT_STATE;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// WIN-INSTALL-PROBE-WAIT (rtcu8): the launch step passes only on the waited rc 0 ⊕ install folder ⊕ Uninstall entry.
+test('install evidence: waited rc, folder and Uninstall key are parsed and all three are required to pass', () => {
+  const [launch, window] = validateScenario(fixture());
+  const probe = { rc: 0, dir: true, key: true, fresh: true, busy: false, ms: 26000 };
+  const line = (o: object) => JSON.stringify({ id: 'install', result: 'pass', ms: 27000, sha256, ...o });
+  expect(parseStep(line({ install: probe }), launch)).toMatchObject({ result: 'pass', install: probe });
+  for (const install of [undefined, { ...probe, rc: 1 }, { ...probe, dir: false }, { ...probe, key: false },
+    { ...probe, fresh: false }, { ...probe, busy: true }, { ...probe, fresh: undefined }, { ...probe, rc: 'x' }])
+    expect(() => parseStep(line({ install }), launch)).toThrow('invalid evidence');
+  for (const [reason, install] of [['install-rc', { ...probe, rc: 2 }], ['install-rc', { ...probe, rc: null }],
+    ['install-dir', { ...probe, dir: false }], ['install-key', { ...probe, key: false }],
+    ['install-stale', { ...probe, fresh: false }], ['install-busy', { ...probe, busy: true }]] as const) {
+    const row = parseStep(JSON.stringify({ id: 'install', result: 'fail', ms: 27000, reason, install }), launch);
+    expect(row).toMatchObject({ result: 'fail', reason, install });
+  }
+  const other = JSON.stringify({ id: 'first-window', result: 'pass', ms: 9, sha256, install: probe });
+  expect(() => parseStep(other, window)).toThrow('invalid evidence');
+  // Plain reads: bun's toMatchObject with asymmetric matchers writes into the received (cached policy) object.
+  const { args, dir, exe, uninstall_display_re } = scenarioConfig([], 'a'.repeat(40)).install;
+  expect([Array.isArray(args), dir.includes('Programs'), exe.endsWith('.exe'), typeof uninstall_display_re]).toEqual([true, true, true, 'string']);
+});
+
+test('a failed install probe becomes the run reason', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'scenario-'));
+  try {
+    const lines = [JSON.stringify({ id: 'install', result: 'fail', ms: 21000, reason: 'install-key',
+      install: { rc: 0, dir: true, key: false, fresh: false, busy: false, ms: 20000 } })];
+    expect(await runScenario(replay(root, 12, lines))).toMatchObject({ result: 'fail', reason: 'install-key' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('staged installer name never equals the product exe (NSIS taskkill /IM <exe> kills the installer itself · rtcu9 Azure x64 rc 1)', () => {
+  expect(selfKillName('C:/land-shared/installers/abc/Atelier.exe', 'Atelier.exe')).toBe(true);
+  expect(selfKillName('C:\\land-shared\\installers\\abc\\elanous.EXE', 'Elanous.exe')).toBe(true);
+  expect(selfKillName('C:/land-shared/installers/abc/Atelier-setup.exe', 'Atelier.exe')).toBe(false);
+  // the shipped policy obeys it (scenarioConfig reads the policy through the same check)
+  for (const key of ['atelier', 'elanous']) {
+    const cfg = scenarioConfig([], 'a'.repeat(40), deploySettings('a'.repeat(40), key));
+    expect(selfKillName(cfg.installer, cfg.install.exe)).toBe(false);
+    expect(cfg.installer.endsWith(key === 'atelier' ? '/Atelier-setup.exe' : '/Elanous-setup.exe')).toBe(true);
+    expect(cfg.install.exe).toBe(key === 'atelier' ? 'Atelier.exe' : 'Elanous.exe');
+  }
+});
+
+test('installer and repeated skips are validated before deployment', async () => {
+  const args = { ...replay(tmpdir(), 11, []), dryRun: true };
+  expect((await runScenario(args)).installer).toEndWith('/Atelier-setup.exe');
+  const plan = await runScenario({ ...args, installer: 'elanous', skip: ['doctor=not-in-release','atelier=not-in-release'] });
+  expect(plan.installer).toEndWith('/Elanous-setup.exe');
+  expect(plan.steps?.slice(-2).map(s => s.skip)).toEqual(['not-in-release','not-in-release']);
+  for (const option of [{ installer: 'other' }, { skip: ['unknown=not-in-release'] }, { skip: ['atelier=other'] }])
+    await expect(runScenario({ ...args, ...option })).rejects.toThrow();
+});
+
+test('skip never writes a receipt, even if the remote claims pass', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'partial-'));
+  try {
+    const args = replay(root, 11, [...good.slice(0,-1), '{"id":"atelier","ms":0,"result":"skip","reason":"not-in-release"}']);
+    const write = spyOn(args.store, 'write');
+    const skip = ['atelier=not-in-release'];
+    expect(await runScenario({ ...args, skip })).toMatchObject({ result: 'partial', skipped: [{ id: 'atelier', reason: 'not-in-release' }] });
+    expect(write).not.toHaveBeenCalled();
+    const forged = replay(root, 12, good);
+    expect((await runScenario({ ...forged, skip })).reason).toBe('invalid-evidence');
+    expect(forged.store.show(12)).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an opt-out result window cannot certify a run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'opt-out-'));
+  try {
+    const args = replay(root, 11, [...good.slice(0,-1), JSON.stringify({ id: 'atelier', ms: 17, result: 'pass', sha256, new_only: false })]);
+    const result = await runScenario(args);
+    expect(result).toMatchObject({ result: 'fail', reason: 'opt-out-window' });
+    expect(result.summary?.at(-1)).toContain('new_only=false');
+    expect(args.store.show(11)[0].result).toBe('fail');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('timeline serializes caption, milliseconds, masks and inclusive frame range', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timeline-'));
+  try {
+    const { input, dir } = captureReplay(root);
+    await runScenario(input);
+    const timeline = JSON.parse(readFileSync(join(dir(), 'timeline.json'), 'utf8'));
+    expect(timeline.steps[1]).toEqual({ id: 'first-window', caption: 'win_scenario.caption.first-window',
+      start_ms: 500, end_ms: 1000, result: 'pass', frames: [2, 2], masks: [{ kind: 'password', rect: [10,20,110,120] }] });
+    expect(timeline.steps[4]).toEqual({ id: 'atelier', caption: 'win_scenario.caption.atelier',
+      start_ms: 2000, end_ms: 2000, result: 'skip', reason: 'not-in-release', frames: null, masks: [] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a truncated timeout retains the flushed prefix across a step without a tick', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'truncated-'));
+  try {
+    const result = await runScenario(blockedReplay(root, true));
+    expect(result).toMatchObject({ reason: 'timeout', recording: 'recording-truncated' });
+    const dir = dirname(join(root, winPolicy().receipt_dir, result.log!));
+    expect(JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8'))).toMatchObject({
+      complete: false, reason: 'recording-truncated',
+    });
+    expect(readFileSync(join(dir, 'frames/00003.png'), 'utf8')).toBe('frame');
+    expect(result.lastFrame).toEndWith('/no-wsl.png');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('first-step timeout keeps the verified last frame and only known snapshot sources', async () => {
+  for (const source of ['window', 'foreground', 'screen', 'unknown', 'none']) {
+    const root = mkdtempSync(join(tmpdir(), 'snapshot-'));
+    try {
+      const result = await runScenario(blockedReplay(root, false, source));
+      expect(result.reason).toBe('timeout');
+      if (source === 'none') expect(result.lastFrame).toBeUndefined();
+      else expect(result.lastFrame).toEndWith('/install.png');
+      const dir = dirname(join(root, winPolicy().receipt_dir, result.log!));
+      const timeline = JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8'));
+      expect(timeline.complete).toBe(false);
+      if (source === 'unknown') expect(timeline.steps).toEqual([]);
+      else if (source === 'none') expect(timeline.steps[0]).toMatchObject({ snapshot_source: 'none', snapshot_reason: 'uia-frozen', snapshot_ms: 2000 });
+      else expect(timeline.steps[0].snapshot_source).toBe(source);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
 });

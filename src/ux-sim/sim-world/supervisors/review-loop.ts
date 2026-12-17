@@ -75,7 +75,7 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
   };
   const deps: ReviewLoopDeps = {
     landRows: () => rows,
-    decide: pr => decideReviewer({ pr, policy, signals: { codexLevel: o.codex, grokUsable: o.grok,
+    decide: pr => decideReviewer({ pr, policy, signals: { codexLevel: o.codex, grokUsable: o.grok, weeklyUsableAt: () => o.grok,
       geminiBlocked: o.gemini === false ? 'agy usage limit until 2026-11-30T05:00:00.000Z' : null,
       claude: o.claude ? { account: 'sim-a', home: '/sim/claude-a', looked: [], unmeasured: false } : { account: null, home: null, looked: [{ account: 'sim-a', resetAt: null, resetFrom: 'none', verdict: 'seven_day 99% ≥ 95% — skipped' }], unmeasured: false } } }),
     freeSlots: () => Math.max(0, o.cap - held.size),

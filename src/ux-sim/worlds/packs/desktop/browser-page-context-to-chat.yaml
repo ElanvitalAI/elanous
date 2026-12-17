@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: BROWSER-PAGE-CONTEXT-TO-CHAT
+    module: src/ux-sim/sim-world/desktop/browser-page-context-to-chat.ts

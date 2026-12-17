@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-LIAISON-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-17 MAIN-RED-LIAISON-BASELINE (this PR)",
+      "reason": "The real liaison lint finds no kpi-orphan (TC's two cell-wait KPIs joined to its domain) and the cached primer is exactly shared knowhow ⊕ the board glossary, every row once, no clock — the length is an info line, not a ceiling."
+    }
+  }
+}

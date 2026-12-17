@@ -12,10 +12,10 @@ loop:
   managed_by: trigger-registry
   description: >-
     Condition: time after release.cutAt + 10m (before release.publishAt) AND release.graph.state is still rehearsal-*.
-    Fires once per release (the key is the resolved cut instant). The node raises ONE kit/incident (owner OP · P0 · the
+    Fires once per release (the key is the resolved cut instant). The node raises ONE kit/incident (owner RELEASE-ROCKET · P0 · the
     clock ladder climbs to the CEO card if nobody starts the cut). Live from the first tick (no shadow stage · CEO 11-29).
     Done-when = the absent/mismatch receipt ledger has this window's line.
-  owner: OP
+  owner: RELEASE-ROCKET
   trigger:
     condition:
       predicate:
@@ -43,12 +43,12 @@ nodes:
     recipe: 'cmd:trigger-outcome-incident'
     max_visits: 1
     input:
-      owner: OP
-      notify_also: RELEASE-ROCKET
+      owner: RELEASE-ROCKET
+      notify_also: OP
       by: OUTCOME-CHECK
       severity: P0
       receipt: '{stateRoot}/loops/absent-mismatch.jsonl'
-      detail: '[부재 · 컷 시각 +10분 · 컷 런 없음] 판이 아직 예행 상태다 — eln release status 로 release.graph.version 과 컷 판 번호가 같은지 보고 컷을 시작한다(why 의 컷 시각).'
+      detail: '[부재 · 컷 시각 +10분 · 컷 런 없음] 처방 — eln release status 로 release.graph.version 과 컷 판 번호가 같은지 보고 컷을 시작한다(why 의 컷 시각).'
   - { node_id: done, kind: gate, max_visits: 1 }
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:

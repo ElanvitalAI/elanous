@@ -52,7 +52,9 @@ export type LLMProviderName =
   | 'openrouter'
   | 'opengateway' | 'timelyrouter'
   // CEO 2026-10-10 (BEDROCK-PROVIDER) — AWS Bedrock 의 Claude. 자격 = AWS 기본 자격 체인 · 명시 선택 전용(auto·폴백 후보 아님).
-  | 'bedrock' | 'hq-proxy';
+  | 'bedrock' | 'hq-proxy'
+  // LLM-PROVIDER-ACP-CLAUDE-CONFIG — the Claude ACP subscription brain. An explicit `llm.provider` value, not an auto candidate.
+  | 'acp:claude';
 
 /** Provider-agnostic reasoning intensity. The HUD click cycle and the
  *  `/reasoning` slash command both operate on this 4-state cycle —

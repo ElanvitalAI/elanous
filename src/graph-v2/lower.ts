@@ -1,4 +1,5 @@
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseGraphTemplateYaml, type GraphExtensionMap, type GraphNodeSpec, type GraphTemplateSpec, type GraphV2Declaration } from '../self-implement/graph-yaml.js';
@@ -153,21 +154,34 @@ export function evaluateGraphV2LoopStopWhen(
   return unknown ? 'unknown' : 'continue';
 }
 
-// GRAPH-V2-UNIT-LOOKUP-ROOT — lowering looks units up from the package's own graphs/ and plugins/ trees (then the
-// runner's shared graphs/units and the config dir), never from the process cwd: a daemon started at the repository root
-// used to index the whole checkout on every call (~13s per import scene) and a daemon started elsewhere saw other units.
+// The runner indexes the caller's entire directory. Anchor only at unit roots, including
+// the standalone graph families that publish units outside graphs/units.
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const LOWER_UNIT_ANCHORS = [join(PACKAGE_ROOT, 'graphs', 'graph-v2-lower.yaml'), join(PACKAGE_ROOT, 'plugins', 'graph-v2-lower.yaml')];
+const UNIT_ROOTS = ['units', 'hq/units', 'journey/units', 'review', 'self-implement', 'demo/kd-event-prep', 'demo/persona-teacher'];
+
+function* unitRoots(): Generator<string> {
+  for (const root of UNIT_ROOTS) yield join(PACKAGE_ROOT, 'graphs', root);
+  const plugins = join(PACKAGE_ROOT, 'plugins');
+  if (existsSync(plugins)) {
+    for (const entry of readdirSync(plugins, { withFileTypes: true })) {
+      if (entry.isDirectory() && existsSync(join(plugins, entry.name, 'plugin.json')))
+        yield join(plugins, entry.name, 'graphs');
+    }
+  }
+  // Load the installer only for calls not provided by the package.
+  const { listInstalledPlugins } = require('../plugins/install/plugin-install.js') as typeof import('../plugins/install/plugin-install.js');
+  for (const plugin of listInstalledPlugins()) yield join(plugin.path, 'graphs');
+}
 
 type LowerUnitResolver = (call: string) => ResolvedGraphUnit;
 
 /** One resolver per lowering: each unit directory is indexed at most once while a graph is lowered. */
-function lowerUnitResolver(): LowerUnitResolver {
+export function lowerUnitResolver(): LowerUnitResolver {
   const resolve = createGraphUnitResolver();
   return (call) => {
     let missing: unknown;
-    for (const anchor of LOWER_UNIT_ANCHORS) {
-      try { return resolve(call, anchor); }
+    for (const root of unitRoots()) {
+      try { return resolve(call, join(root, 'graph-v2-lower.yaml')); }
       catch (error) { if (!(error instanceof UnitNotFoundError)) throw error; missing = error; }
     }
     throw missing;

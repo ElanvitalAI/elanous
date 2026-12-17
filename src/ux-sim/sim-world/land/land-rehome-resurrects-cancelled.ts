@@ -4,7 +4,7 @@ import { trainManagerPolicyNumber } from '../../../cli/land-graph-cli.js';
 import { cancel, fileDeskStore, submit } from '../../../kit/gate-desk/index.js';
 import { deskRoot, loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { rehomeDesk } from '../../../land-graph/land-desk.js';
-import { tickLand, type LandDeps } from '../../../land-graph/land-graph.js';
+import { readLedger, tickLand, type LandDeps } from '../../../land-graph/land-graph.js';
 import { hostUnavailable, REHOME_BY, REHOME_KIND, rehomeOne, strandedReceipts } from '../../../land-graph/receipt-rehome.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -100,10 +100,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const key = w.cancelled('judge-butler', 'OP');
       const tick = await w.tick(w.current);
       const job = w.store.read(key);
-      const pass = tick.rehome?.requested === 0 && w.store.list().length === 1
-        && job?.attempt === 1 && job.status === 'cancelled';
-      ctx.recorder.event('done-when', { id: 'tick-zero-submissions', pass, rehome: tick.rehome, attempt: job?.attempt, status: job?.status });
-      return pass ? { ok: true } : { ok: false, reason: 'expected the land tick to submit zero rehomes', diff: JSON.stringify({ rehome: tick.rehome, job }) };
+      const decision = readLedger(ctx.universeRoot).filter(row => row.event === 'decision' && row.pr === pr).at(-1);
+      const evidence = {
+        requested: tick.rehome?.requested, jobs: w.store.list().length, why: decision?.why,
+        attempt: job?.attempt, status: job?.status, cancellation: job?.cancellation,
+      };
+      const pass = evidence.requested === 0 && evidence.jobs === 1
+        && evidence.why?.includes('rehome-skip:stale-head') === true
+        && evidence.attempt === 1 && evidence.status === 'cancelled'
+        && evidence.cancellation?.by === 'OP' && evidence.cancellation.why === 'simulated cancellation';
+      ctx.recorder.event('done-when', { id: 'tick-zero-submissions', pass, ...evidence });
+      return pass ? { ok: true } : { ok: false, reason: 'Expected a recorded stale-head skip and an intact OP cancellation', diff: JSON.stringify(evidence) };
     },
   },
 ];

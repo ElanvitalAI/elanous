@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-WORKER-NETWORK-HANG": {
+      "expect": "green",
+      "reason": "A disconnected network scan records a stall and exits 75 without losing the queue.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

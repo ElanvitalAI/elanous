@@ -1210,12 +1210,12 @@ export function registerMissionOutCommand(program: Command, deps: {
       if (!text.trim()) text = await (deps.readStdin ?? (async () => (await import('../cli/piped-stdin.js')).readPipedStdin()))();
       try {
         if (opts.kind === 'ask' && !opts.defaults?.trim()) throw new Error('reply kind=ask 에는 --defaults 가 필요합니다');
+        const replyTo = opts.replyTo === undefined ? undefined : Number(opts.replyTo);
+        if (opts.replyTo !== undefined && (!Number.isInteger(replyTo) || (replyTo ?? 0) < 1)) throw new Error('--reply-to 는 양의 정수여야 합니다');
         const lineToken = process.env.ELANOUS_HAND_TOKEN?.trim();
         const lineAttemptId = process.env.ELANOUS_HAND_ATTEMPT_ID?.trim();
         const lineAgent = process.env.ELANOUS_HAND_AGENT === 'claude' ? 'claude' : process.env.ELANOUS_HAND_AGENT === 'codex' ? 'codex' : undefined;
         if (lineToken && lineAttemptId && lineAgent) {
-          const replyTo = opts.replyTo === undefined ? undefined : Number(opts.replyTo);
-          if (opts.replyTo !== undefined && (!Number.isInteger(replyTo) || (replyTo ?? 0) < 1)) throw new Error('--reply-to 는 양의 정수여야 합니다');
           if (opts.kind === 'correct' && (!opts.scope || opts.stop === undefined || !opts.priority)) {
             throw new Error('reply kind=correct 에는 scope, stop, priority 가 필요합니다');
           }
@@ -1288,6 +1288,7 @@ export function registerMissionOutCommand(program: Command, deps: {
         }
         const replyStore = await replyStoreAt(missionId);
         const event = await replyStore.reply(missionId, text, opts.done ?? false, {
+          ...(replyTo !== undefined ? { replyTo } : {}),
           ...(opts.kind !== undefined ? { kind: opts.kind } : {}),
           ...(opts.defaults !== undefined ? { defaults: opts.defaults } : {}),
           ...(opts.deadline !== undefined ? { deadline: opts.deadline } : {}),

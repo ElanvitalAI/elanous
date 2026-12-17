@@ -53,7 +53,7 @@ test('policy: the land stage block and the train-stall check are declared in cos
 test('E1 · 12-10 night replay — supply ample, train stalled 140 min with 48 cars queued → train-stall / TRAIN-MANAGER (P0)', () => scene('night', root => {
   ledger(root, 140, 25);
   const f = facts(root, 48, { ready_to_claim_per_hour: 14, greens_per_hour: 2, lands_per_hour: 4 });
-  expect(f.metrics).toMatchObject({ train_stall_min: 140, land_queue_depth: 48, green_receipts_per_hour: 25, cars_per_landing_train: null, land_per_green_ratio: 0.16 });
+  expect(f.metrics).toMatchObject({ train_since_landed_min: 140, train_stall_min: 140, land_queue_depth: 48, green_receipts_per_hour: 25, cars_per_landing_train: null, land_per_green_ratio: 0.16 });
   expect(upstreamSupplied(f, policy, config.targets)).toBe(true);
   const d = decide(f, policy, config.risk, config.targets, config.owners);
   expect(d.candidates.map(c => [c.stage, c.cause_key, c.owner])).toEqual([['land', 'train-stall', 'TRAIN-MANAGER']]);
@@ -95,6 +95,7 @@ test('E1b · supply ample, land slow but the train still lands → the land stag
 test('E2 · supply short — few GREEN arrivals, empty queue → the supply verdict is unchanged', () => scene('short', root => {
   ledger(root, 150, 3);
   const f = facts(root, 0, { ready_to_claim_per_hour: 14, idle_with_work: 1, greens_per_hour: 12, lands_per_hour: 3 });
+  expect(f.metrics.train_since_landed_min).toBe(150);
   expect(f.metrics.train_stall_min).toBe(0); // E4: nothing waits → not a stall
   expect(upstreamSupplied(f, policy, config.targets)).toBe(false);
   const d = decide(f, policy, config.risk, config.targets, config.owners);
@@ -129,7 +130,7 @@ test('C1 · the real observe() reads the land stage from stage-slots.json + trai
     writeFileSync(snapshot, JSON.stringify({ at: new Date(now).toISOString(), stages: { land: { queueDepth: 48, cap: 35 } } }));
     // env {} = the queue file under this root (absent → the stage-slots snapshot), never a host's LAND_TRAIN_QUEUE
     const f = await observe(root, now, config, { idle: async () => null, env: {} });
-    expect(f.metrics).toMatchObject({ train_stall_min: 140, land_queue_depth: 48, green_receipts_per_hour: 25, cars_per_landing_train: null });
+    expect(f.metrics).toMatchObject({ train_since_landed_min: 140, train_stall_min: 140, land_queue_depth: 48, green_receipts_per_hour: 25, cars_per_landing_train: null });
     // the throughput row is absent in this root (lands null) → the stall alone names the land stage
     const d = decide({ ...f, metrics: { ...f.metrics, ready_to_claim_per_hour: 14 } }, policy, config.risk, config.targets, config.owners);
     expect(d.candidates.map(c => [c.stage, c.cause_key, c.owner])).toEqual([['land', 'train-stall', 'TRAIN-MANAGER']]);
@@ -154,7 +155,7 @@ test('E1r · real replay 12-10 20:00~23:10 KST — the recorded HQ ledgers throu
       // the train queue file holds the sensed cars · the stage-slots snapshot reads 0 (the flapping land-tick value) — observe must use the file
       writeFileSync(join(root, 'land-graph', 'train', 'hq-lane.queue'), Array.from({ length: queue }, (_, i) => `${44000 + i}|p1 head=${'a'.repeat(12)}\n`).join(''));
       writeFileSync(snapshot, JSON.stringify({ at: tick.at, stages: { land: { queueDepth: 0 } } }));
-      const observed = await observe(root, at, config, { idle: async () => null, env: {} });
+      const observed = await observe(root, at, config, { idle: async () => null, jobKindZeroSuccess: async () => [], env: {} });
       // upstream readings (throughput · situation · judge) are the doctor's own recorded metrics for that tick; the land stage is observed
       const metrics = { ...tick.metrics, ...Object.fromEntries(landKeys.map(key => [key, observed.metrics[key] ?? null])) };
       const d = decide({ ...observed, metrics }, policy, config.risk, config.targets, config.owners);

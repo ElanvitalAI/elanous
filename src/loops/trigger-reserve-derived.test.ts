@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { admitLaunch, loadRunTimeoutPolicy, loopAgentReserveGraphs, type SlotHolder } from './trigger-launch.js';
+import { admitLaunch, loadRunTimeoutPolicy, loopAgentReserveGraphs, parseRunTimeoutPolicy, type SlotHolder } from './trigger-launch.js';
 
 const agent = (root: string, id: string, body: string) => { mkdirSync(join(root, id), { recursive: true }); writeFileSync(join(root, id, 'agent.yaml'), body); };
 
@@ -36,9 +36,12 @@ test('RESERVE-SLOTS-11 (SUPERVISOR-RESERVE-RESHAPE · partition · LAND-GRAPH-RE
   const p = loadRunTimeoutPolicy();
   expect(p.hqMax).toBe(19); expect(p.reserve!.slots).toBe(11); expect(p.reserve!.mode).toBe('partition');
   expect(p.reserve!.graphs).toContain('homeostasis-outer-op');
-  // SPOT-ACTUATORS-RESERVE (12-10) → reshape: the spot window and the lease starter feed guardian's host_load_per_cpu (info) — inputs,
-  // first in line in the ordinary share; res-burst-lease's 120-min run cap would be a batch anyway
-  expect(p.reserve!.inputs).toEqual(expect.arrayContaining(['guardian-spot-workers', 'res-burst-lease']));
+  // SPOT-ACTUATORS-RESERVE (12-10) → reshape: the lease starter feeds guardian's host_load_per_cpu (info) — an input, first in line in
+  // the ordinary share (res-burst-lease's 120-min run cap would be a batch anyway). SPOT-DOOR-HQ-RESERVE (12-17): the spot door left
+  // the inputs — as an input it sat 4 windows in «hq_max − reserve reached» while the desk waited on it; at a 1800 s cap it is a member.
+  expect(p.reserve!.inputs).toEqual(expect.arrayContaining(['res-burst-lease']));
+  expect(p.reserve!.inputs ?? []).not.toContain('guardian-spot-workers');
+  expect(p.reserve!.graphs).toContain('guardian-spot-workers');
   const sups = p.reserve!.graphs.slice(0, 12); expect(sups.length).toBe(12);
   // the landing-critical share (GUARDIAN knob · default 1) is carved inside the ordinary 8: plain ordinary runs stop one short of it
   const landing = Math.min(p.reserve!.landingCritical?.slots ?? 0, p.hqMax - p.reserve!.slots - 1);
@@ -50,4 +53,18 @@ test('RESERVE-SLOTS-11 (SUPERVISOR-RESERVE-RESHAPE · partition · LAND-GRAPH-RE
   expect(holders.filter(h => h.graphId.startsWith('cron-short-')).length).toBe(ordinary);
   expect(holders.filter(h => sups.includes(h.graphId)).length).toBe(11);
   expect(deferred).toEqual([...Array.from({ length: 9 - ordinary }, (_, i) => `cron-short-${ordinary + i}`), sups[11]]);
+});
+
+// RESERVE-MEMBER-PRIORITY r1 should②: the yield_last block's parser bounds (graphs non-empty · keep_free 1..slots−1).
+test('RESERVE-MEMBER-PRIORITY: yield_last parser — empty graphs · keep_free 0 · keep_free ≥ slots refused · 1 and slots−1 accepted', () => {
+  const text = readFileSync(resolve(import.meta.dir, '../../graphs/policies/trigger-registry.yaml'), 'utf8');
+  const slots = parseRunTimeoutPolicy(text).reserve!.slots;
+  const block = /    yield_last:\n      graphs: \[[^\]]*\]\n      keep_free: \d+\n/u;
+  expect(block.test(text)).toBe(true);
+  const withBlock = (graphs: string, keepFree: number) => text.replace(block, `    yield_last:\n      graphs: ${graphs}\n      keep_free: ${keepFree}\n`);
+  expect(() => parseRunTimeoutPolicy(withBlock('[]', 1))).toThrow(/yield_last\.graphs/u);
+  expect(() => parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', 0))).toThrow(/yield_last\.keep_free/u);
+  expect(() => parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', slots))).toThrow(/yield_last\.keep_free/u);
+  expect(parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', 1)).reserve!.yieldLast).toEqual({ graphs: ['guardian-spot-workers'], keepFree: 1 });
+  expect(parseRunTimeoutPolicy(withBlock('[guardian-spot-workers]', slots - 1)).reserve!.yieldLast!.keepFree).toBe(slots - 1);
 });

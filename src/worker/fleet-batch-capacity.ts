@@ -91,6 +91,17 @@ export function parseFleetBatchPolicy(text: string): { policy: FleetBatchPolicy 
   return errors.length > 0 ? { policy: null, errors } : { policy: p, errors };
 }
 
+/** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: a batch whose every goal names its own wallclock (`timeoutMin` · the review-reject repair
+ *  owner computes it from the PR's core findings and files) runs under the largest of them instead of the one policy cap — the
+ *  finalize reserve must still fit inside it (else the policy cap stays). Pure. */
+export function batchGoalTimeout(policy: FleetBatchPolicy, goals: readonly { readonly timeoutMin?: number }[]): FleetBatchPolicy {
+  const own = goals.map((g) => g.timeoutMin);
+  if (!own.length || own.some((m) => typeof m !== 'number' || !Number.isInteger(m) || m < 1)) return policy;
+  const min = Math.max(...(own as number[]));
+  if ((policy.wallclockFinalizeReserveMs ?? 0) >= min * 60_000) return policy; // not-policy: minutes → ms
+  return { ...policy, goalTimeoutMin: min };
+}
+
 export function loadFleetBatchPolicy(path = workerFleetPolicyPath()): FleetBatchPolicy {
   if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
   const parsed = parseFleetBatchPolicy(readFileSync(path, 'utf8'));

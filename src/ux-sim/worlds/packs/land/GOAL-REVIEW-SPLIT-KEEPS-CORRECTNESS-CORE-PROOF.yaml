@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE-PROOF.ts

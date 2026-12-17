@@ -10,7 +10,9 @@ import { collectPrFacts } from '../../judge-butler/collector.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 import { writeTaskCards } from '../../task-agent/task-hand.js';
 import { contractDocumentBlock, type GoalContract } from '../goal-contract/index.js';
-import { simSummariesInText } from './sim-evidence.js';
+import { gitAt, SMART_MERGE_IDENTITY } from '../../git-fs/smart-run.js';
+import { createHash } from 'node:crypto';
+import { gitSceneSourceAt, simSummariesInText } from './sim-evidence.js';
 import { resourceFacts } from '../resource-facts/facts.js';
 import { stageLedgerPath } from '../stage-ledger/index.js';
 import { recordReviewResult, REVIEW_STAGE } from '../stage-ledger/review.js';
@@ -29,7 +31,7 @@ test('judge signing and PR card both require a security result for that PR and h
   roots.push(root);
   const io = liveReviewIo(root)!;
   const pr = 62793;
-  const head = 'a'.repeat(40);
+  const head = gitAt(import.meta.dir)(['rev-parse', 'HEAD']).stdout.trim();
   const cellId = 'SEC-RESULT';
   const scenario = 'SETTLED-FORMULA-ONE';
   const proof = { kind: 'sim', ref: `supervisors/${scenario}`, status: 'exists' } as const;
@@ -45,7 +47,7 @@ test('judge signing and PR card both require a security result for that PR and h
   const record = (number: number, sha: string, securityFindings?: string[]) => {
     expect(recordReviewResult(io, {
       pr: number, head: sha, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model,
-      reviewed: true, verdict: 'pass', securityFindings,
+      reviewed: true, verdict: 'pass', securityFindings, findings: [{ class: 'core', fixed: true, text: 'reject stale head' }],
     }, now).ok).toBe(true);
   };
   record(pr, head);
@@ -59,20 +61,23 @@ test('judge signing and PR card both require a security result for that PR and h
   };
   const body = `칸: ${cellId}\n\n${contractDocumentBlock(contract)}\n\n\`\`\`json\n${JSON.stringify(summary)}\n\`\`\`\n`;
   const files = ['src/kit/requirement-judge/contract-review.test.ts'];
-  const receipt = { head, dir: root, host: 'fixture', rawDir: root, focused: files, focusedExit: 0 };
+  const raw = `${files[0]}:\n(pass) reject stale head\n 1 pass\n 0 fail\n`;
+  writeFileSync(join(root, 'focused.raw'), raw);
+  const receipt = { pr, head, dir: root, host: 'fixture', rawDir: root, focused: files, focusedExit: 0,
+    focusedSha: createHash('sha256').update(raw).digest('hex') };
   const status = { number: pr, head, base: 'main', draft: false, state: 'MERGED' as const, title: cellId, author: 'fixture', body, files };
   let cell: import('../../judge-butler/done-when.js').CellIn = { id: cellId, status: 'yellow', title: cellId, contract, evidence: `#${pr}` };
   const facts = () => collectPrFacts([pr], {
     merged: new Map([[pr, head]]), landedHead: () => head, prMeta: () => status,
     receipt: () => ({ ...receipt, focusedFiles: 1, focused: { pass: 1, fail: 0 } }),
     cells: [cell], security: () => [],
-    contractReview: (number, sha) => contractReviewEvidence(root, number, sha),
+    contractReview: (number, sha) => contractReviewEvidence(root, number, sha, receipt),
   });
   const tick = () => runTick({ now, version: '9.9.9', cells: [cell], prFacts: facts(), holds: [], blocks: [], hands: [] }, {
     memory: fileMemory(root), merged: new Set([pr]), freshFacts: facts, readCell: () => cell,
     sign: (_id, evidence) => { cell = { ...cell, status: 'green', updatedBy: 'JUDGE-BUTLER', evidence }; },
     expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
-    simSummaries: () => simSummariesInText(body), doorHoldMs: 0,
+    simSourceAt: gitSceneSourceAt(process.cwd()), simSummaries: () => simSummariesInText(body), doorHoldMs: 0,
   });
 
   const taskStatePath = join(root, 'tasks.json');
@@ -90,14 +95,14 @@ test('judge signing and PR card both require a security result for that PR and h
   };
   const refused = await tick();
   expect(refused.signed).toEqual([]);
-  expect(refused.signRefused).toContainEqual({ cell: cellId, why: 'Complete security review' });
+  expect(refused.signRefused).toContainEqual({ cell: cellId, why: `Complete security review — missing security review clear on #${pr}@${head.slice(0, 12)}` });
   expect(await show()).toContain('Next: Complete security review');
   expect(JSON.parse((await show(true))[0]!).settlement).toEqual({
     settled: false, missing: ['security'], next: 'Complete security review',
   });
 
   record(pr, head, []);
-  expect(contractReviewEvidence(root, pr, head)).toEqual({ reviewCoreClear: true, securityClear: true });
+  expect(contractReviewEvidence(root, pr, head, receipt)).toEqual({ reviewCoreClear: true, securityClear: true });
   const approved = await tick();
   expect({ signed: approved.signed, refused: approved.signRefused }).toEqual({ signed: [cellId], refused: [] });
   expect(await show()).toContain('Next: Settled');
@@ -116,7 +121,7 @@ test('the PR card judges every PR the cell cites and says unknown when a PR stat
   try {
     const io = liveReviewIo(root)!;
     const [a, b] = [62801, 62802];
-    const head = 'c'.repeat(40);
+    const head = gitAt(import.meta.dir)(['rev-parse', 'HEAD']).stdout.trim();
     const proof = { kind: 'sim', ref: 'supervisors/SETTLED-FORMULA-ONE', status: 'exists' } as const;
     const contract: GoalContract = {
       contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
@@ -152,3 +157,44 @@ test('the PR card judges every PR the cell cites and says unknown when a PR stat
     expect(unread).toEqual({ settled: 'unknown', next: `PR state unreadable: #${b} — evidence not judged` });
   } finally { resetElanousConfigDir(); }
 }, 20_000);
+
+// C1 E1 U1 (the proof scene run) lives in src/ux-sim/sim-world/supervisors/GOAL-JUDGE-REVIEW-CORE-FOCUSED-PIN-PROOF.sim.test.ts —
+// a static import there (TEST-INTERFERENCE-RATCHET: a body dynamic import here ran past 5 s on a cold pod)
+
+test('a PR fix commit must introduce the passing regression for the named finding', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pin-git-'));
+  roots.push(root);
+  const git = (...args: string[]) => {
+    const result = gitAt(root)([...SMART_MERGE_IDENTITY, ...args]);
+    expect(result.status).toBe(0);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const file = 'repair.test.ts';
+  writeFileSync(join(root, file), "test('keeps work local', () => {});\n");
+  git('add', file);
+  git('commit', '-qm', 'fix dirty checkout');
+  const head = git('rev-parse', 'HEAD');
+  const pr = 46595;
+  const model = resourceFacts().review.primary;
+  expect(recordReviewResult(liveReviewIo(root)!, {
+    pr, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model, reviewed: true, verdict: 'warn',
+    findings: [{ class: 'core', fixed: true, text: 'dirty checkout' }],
+  }).ok).toBe(true);
+  const judge = (title: string, from = base) => {
+    const raw = `${file}:\n(pass) ${title}\n 1 pass\n 0 fail\n`;
+    writeFileSync(join(root, 'focused.raw'), raw);
+    return contractReviewEvidence(root, pr, head, { pr, head, base: from, dir: root, rawDir: root, host: 'fixture',
+      focused: [file], focusedExit: 0, focusedSha: createHash('sha256').update(raw).digest('hex') }, root);
+  };
+  // r1b should-1: a receipt that names no PR never pins a finding (it could be any PR's run of the same head)
+  const rawNoPr = `${file}:\n(pass) keeps work local\n 1 pass\n 0 fail\n`;
+  writeFileSync(join(root, 'focused.raw'), rawNoPr);
+  expect(contractReviewEvidence(root, pr, head, { head, base, dir: root, rawDir: root, host: 'fixture',
+    focused: [file], focusedExit: 0, focusedSha: createHash('sha256').update(rawNoPr).digest('hex') }, root).reviewCoreClear).toBe(false);
+  expect(judge('keeps work local')).toEqual({ reviewCoreClear: true, securityClear: false });
+  expect(judge('unrelated').reviewCoreClear).toBe(false);
+  expect(judge('keeps work local', head).reviewCoreClear).toBe(false);
+});

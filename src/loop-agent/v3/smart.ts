@@ -52,6 +52,9 @@ export interface SmartAction {
   readonly isDefault: boolean;
   /** LOOP-AGENT-V3-SMART-2: what the shell plan runs instead once a lesson / knowhow line says this action keeps failing. */
   readonly fallback?: string;
+  /** ELAN-BRAIN-RESULT-WIRING: the body node that runs this action on a listed body (a brain pick of it is consumed by that node's
+   *  run on the next walk · its `acted` result is the pick's outcome). Absent = the action has no body node (the pick reports not-run). */
+  readonly node?: string;
 }
 export interface SmartPolicy {
   readonly graceMin: number; readonly repeatMin: number; readonly windowMin: number;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-UI-YAML-SIM-SCENES": {
+      "expect": "green",
+      "greenSince": "0.4.13 ELS-UI-YAML-SIM-SCENES",
+      "reason": "The elan-sim@1 screen pins terminal snapshots, PWA parity, missing bindings, refusals, authorized effects, 4 Hz pushes and lint results."
+    }
+  }
+}

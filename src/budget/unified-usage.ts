@@ -516,6 +516,11 @@ async function collectCodexRows(deps: UnifiedUsageDeps): Promise<AccountUsageRow
         accountName: account.name,
         accountCount,
         soleAccount,
+        // Keep the weekly account window even when the leading window is a session.
+        quotaObservations: snap.windows.filter(w => w.kind === 'weekly' && w.model === undefined).map(w => ({
+          account: account.name, pool: null, window: w.kind, status: 'ok' as const, remainingPercent: w.remainingPercent,
+          ...(isValidEpochMs(w.resetsAt) ? { resetsAtMs: w.resetsAt } : {}),
+        })),
         credits: creditsFromCodexSnapshot(snap),
         subscription: subscriptionFromCodexSnapshot(snap),
         resetCredits: await resetCreditsPromise,

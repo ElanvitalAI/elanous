@@ -36,4 +36,11 @@ describe('repair-attempt', () => {
     const text = `${doc({ mode: 'placed', host: 'a' }, 'refused', 'a: x')}\nnoise\n${doc({ mode: 'placed', host: 'b' }, 'done', 'b: y')}\n`;
     expect(batchLogDoc(text)?.plan?.placement?.host).toBe('b');
   });
+  test('TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ③④: every lease lost → lease-lost (hosts) · a redispatch that ran on → its own end · done names the new head', () => {
+    const lost = repairAttemptOf(B, doc({ mode: 'placed', host: 'msb1' }, 'failed', 'msb1 lease expired: worker connection closed · no reachable census host remains'));
+    expect(lost).toMatchObject({ kind: 'lease-lost', host: 'msb1', lostHosts: ['msb1'] });
+    const ranOn = repairAttemptOf(B, doc({ mode: 'placed', host: 'msb1' }, 'timeout', 'msb1 lease expired: worker connection closed · minim5: wallclock-cap: 90 min'));
+    expect(ranOn).toMatchObject({ kind: 'timeout', lostHosts: ['msb1'] });
+    expect(repairAttemptOf(B, doc({ mode: 'placed', host: 'msb1' }, 'done', 'msb1: repair pushed to x: a → b · CHILD_RESULT LAND-REPAIR-1 pr=1 head=0123456789ab tests=red'))).toMatchObject({ kind: 'done', newHead: '0123456789ab' });
+  });
 });

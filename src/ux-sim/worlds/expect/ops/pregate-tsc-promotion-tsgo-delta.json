@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-TSC-PROMOTION-TSGO-DELTA": {
+      "expect": "green",
+      "reason": "Inherited diagnostics skip confirmation. A new consumer error triggers tsc and fails promotion.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

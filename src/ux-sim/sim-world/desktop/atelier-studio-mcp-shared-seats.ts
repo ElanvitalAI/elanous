@@ -20,6 +20,7 @@ import {
 } from '../../../kit/studio-mcp/connect.js';
 import { createSeatImageRunner } from '../../../kit/studio-mcp/runner-image.js';
 import type { SimWorldScenario } from '../types.js';
+import { runSharedSeatsFailures } from './atelier-studio-mcp-shared-seats-failures.js';
 
 const ORIGINAL = Buffer.from('\uFEFF# Codex shared-seats fixture\r\nmodel = "fixture"\r\n');
 const HEADER = `[mcp_servers.${studioMcpPolicy.server_key}]`;
@@ -283,6 +284,7 @@ export const simWorldScenarios: SimWorldScenario[] = [
     title: 'Desktop and Atelier share one elanous-studio server with per-owner --seats and byte-for-byte restore',
     async run({ universeRoot, recorder }) {
       await runSharedSeatsReal(universeRoot);
+      await runSharedSeatsFailures();
       recorder.event('studio-mcp.shared-seats', {
         owners: ['elanous-desktop', 'atelier'],
         commandKept: true,

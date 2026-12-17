@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-QUOTA-READERS-ALL-PROVIDERS": {
+      "expect": "green",
+      "greenSince": "REVIEW-QUOTA-READERS-ALL-PROVIDERS",
+      "reason": "Decisions and placement isolate weekly caps, stale and missing usage, and Claude ledger recovery."
+    }
+  }
+}

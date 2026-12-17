@@ -88,6 +88,9 @@ export function opDigestFolds(m: DigestCandidate): boolean {
   if (refs.some((r) => r.startsWith('block:')) && refs.some((r) => r.startsWith('hand-escalated-from:'))) return false;
   // STUCK-HAND-DETECTION (0.4.2 P0): important decision cards (importance:decision · stuck-hand-decision) are never parked in digest.
   if (refs.includes('importance:decision') || refs.includes('stuck-hand-decision')) return false;
+  // FED-HEALTH-JOINT-LEDGER (대표 12-13 08:2x): an OP line of the OP ⊕ GUARDIAN joint health ledger (`fed-health:<class>` · kit/fed-health-ledger)
+  // is a 공문 between the two health owners — never parked in the machine digest (GUARDIAN is a machine sender)
+  if (refs.some((r) => r.startsWith('fed-health:'))) return false;
   return !opDigestUrgent(m);
 }
 

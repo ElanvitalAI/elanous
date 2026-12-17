@@ -97,20 +97,65 @@ export function createShardCarry(o: {
  * main tip. If main between the two changed a file the receipt depends on (its focused tests ⊕ the PR's own files) the carry is
  * dropped (a reason string) · null = the carry holds. A receipt without a measured base never carries.
  */
-export function pregateCarryTouched(git: (args: readonly string[]) => { status: number | null; stdout: string }, old: { base?: string; focused: readonly string[] } | undefined,
-  newHead: string, mainRef: string, maxFiles: number): string | null {
+export function pregateCarryTouched(git: (args: readonly string[]) => { status: number | null; stdout: string }, old: { base?: string; focused: readonly string[]; head?: string } | undefined,
+  newHead: string, mainRef: string, maxFiles: number, same?: SameContentRule): string | null {
   if (!old) return 'base touch unreadable (receipt missing)';
   if (!old.base) return 'receipt recorded no measured base — carry refused';
   const tip = git(['rev-parse', '--verify', `${mainRef}^{commit}`]);
   const main = tip.status === 0 ? tip.stdout.trim() : '';
   if (!/^[0-9a-f]{40}$/u.test(main)) return 'base touch unreadable (main tip)';
-  const names = (a: string, b: string): string[] | null => { const r = git(['diff', '--name-only', '--no-renames', a, b]); return r.status === 0 ? r.stdout.split('\n').map((l) => l.trim()).filter(Boolean) : null; };
+  // -z: real path names (a Hangul / space / quote path is never C-quoted · #47379 r1 must) — the same names ls-tree -z gives.
+  const names = (a: string, b: string): string[] | null => { const r = git(['diff', '--name-only', '-z', '--no-renames', a, b]); return r.status === 0 ? r.stdout.split('\0').filter(Boolean) : null; };
   const mb = git(['merge-base', mainRef, newHead]);
   const newBase = mb.status === 0 ? mb.stdout.trim() : '';
   if (!/^[0-9a-f]{40}$/u.test(newBase)) return 'base touch unreadable (no merge-base)';
   const own = names(newBase, newHead);
   if (own === null) return 'base touch unreadable (own diff)';
   if (main === old.base) return null;
-  const t = baseTouches(names(old.base, main), [...own, ...old.focused], { own: true, globs: [] }, maxFiles);
-  return t.touched ? `base ${old.base.slice(0, 12)}→main ${main.slice(0, 12)}: ${t.why}` : null;
+  const deps = [...own, ...old.focused];
+  const changed = names(old.base, main);
+  const t = baseTouches(changed, deps, { own: true, globs: [] }, maxFiles);
+  if (!t.touched) return null;
+  const why = `base ${old.base.slice(0, 12)}→main ${main.slice(0, 12)}: ${t.why}`;
+  // SMART-RECEIPT-GAPS-PREGATE: a dep file main changed whose bytes at the new head equal the measured head's is not a touch.
+  if (!same?.enabled || !old.head || changed === null || changed.length > maxFiles) return why;
+  const depSet = new Set(deps);
+  const hit = changed.filter((f) => depSet.has(f));
+  // What main changed after the new head's merge-base would reach the landed tree but not the head — those stay touched.
+  const after = names(newBase, main);
+  if (after === null) return why;
+  const afterSet = new Set(after);
+  const equal = sameBlobs(git, old.head, newHead, hit);
+  if (equal === null) return `${why} (content compare unreadable)`;
+  const real = hit.filter((f) => afterSet.has(f) || !equal.has(f) || (same.isSecurity?.(f) ?? false));
+  return real.length ? `base ${old.base.slice(0, 12)}→main ${main.slice(0, 12)}: main changed own file ${real[0]}` : null;
+}
+
+/** SMART-RECEIPT-GAPS-PREGATE (대표 12-16 «병합만 바뀐 head 는 관련 경로 안 겹치면 승계»): the land-no-spin.yaml
+ *  `pregate_carry.same_content_is_no_touch` switch ⊕ the security-4 path test (a security-4 file main touched always re-runs). */
+export interface SameContentRule { readonly enabled: boolean; readonly isSecurity?: (file: string) => boolean }
+
+/**
+ * The files of `paths` whose blob (mode ⊕ object id) is the same at `a` and `b` — from `git ls-tree -z` (NUL-separated, never
+ * quoted: a path with Hangul / tab / quote compares by its real name). A path absent at either head is NOT the same (a deleted
+ * dep file is no proof of equal content · fail closed). null = unreadable (the caller treats every file as changed).
+ */
+export function sameBlobs(git: (args: readonly string[]) => { status: number | null; stdout: string }, a: string, b: string, paths: readonly string[]): Set<string> | null {
+  if (!paths.length) return new Set();
+  const tree = (rev: string): Map<string, string> | null => {
+    const r = git(['ls-tree', '-r', '-z', '--full-tree', rev, '--', ...paths]);
+    if (r.status !== 0) return null;
+    const m = new Map<string, string>();
+    for (const rec of r.stdout.split('\0')) {
+      const tab = rec.indexOf('\t');
+      if (tab < 0) continue;
+      const meta = rec.slice(0, tab).split(' ');
+      if (meta.length === 3 && meta[1] === 'blob' && /^[0-9a-f]{40,64}$/u.test(meta[2]!)) m.set(rec.slice(tab + 1), `${meta[0]} ${meta[2]}`);
+    }
+    return m;
+  };
+  if (!/^[0-9a-f]{40}$/u.test(a) || !/^[0-9a-f]{40}$/u.test(b)) return null;
+  const ta = tree(a); const tb = tree(b);
+  if (!ta || !tb) return null;
+  return new Set(paths.filter((p) => { const x = ta.get(p); return x !== undefined && x === tb.get(p); }));
 }

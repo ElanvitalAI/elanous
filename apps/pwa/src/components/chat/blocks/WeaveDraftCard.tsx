@@ -9,7 +9,7 @@ import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { WorkflowGraph } from '@/components/workflows/WorkflowGraph';
 import { graphEditorHref } from '@/components/editor/graph-editor-mode';
 import { workflowText } from '../../../../../../src/ui/workflow-brand';
-import type { WeaveDraftCard as WeaveDraft } from '../../../../../../src/graph-v2/author/chat-weave';
+import type { WeaveDraftCard as WeaveDraft } from '../../../../../../src/graph-v2/author/chat-weave-types';
 import { weaveDraftFromOutput } from '@/lib/rich-widgets';
 
 export const WEAVE_CHECK_ORDER = ['schema', 'lint', 'cap', 'scope', 'dryRun'] as const;

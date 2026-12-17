@@ -87,6 +87,8 @@ export interface DeskPolicy {
   /** …except a host this job failed on this many times (params.avoid_log) — that host stays out. */
   readonly avoidHardStrikes?: number;
   readonly runnerLossHoldCount?: number;
+  /** PREGATE-DESK-KPI-CORE-PROOF: the lookback windows (minutes) of the pregate KPI row · the first is the one the KPI tree reads · absent = no row. */
+  readonly pregateKpiWindowsMin?: readonly number[];
 }
 export interface JobKinds { readonly kinds: ReadonlyMap<string, JobKind>; readonly desk: DeskPolicy }
 
@@ -181,14 +183,47 @@ export function answeredBySameHead(job: Pick<Job, 'kind' | 'params' | 'submitted
  * again at 04:3x with no token → a second run of a head that already had a GREEN): the REQUESTER reads the same-head receipt before it
  * asks. A tokenless ask for a job the desk already knows (cancelled · done · lost — a re-ask) whose head has a GREEN readable here is
  * answered by that GREEN — nothing is queued. A token ask · a first ask · a head without a readable GREEN is a normal submit. Pure over the store.
+ * PREGATE-REREQUEST-TOKEN-STALE-GREEN-FU (#46839 post-review must ①): the ask time is THIS request (`nowMs`), not the earlier job's
+ * queuedAt — a GREEN written between the earlier ask and this token ask is not an answer (the requester asked again after it, on
+ * purpose: regate · infra_retry run).
  */
-export function receiptAnswersAsk(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, find: (pr: number, head: string) => SameHeadReceipt | null): { receipt: string; why: string; job: Job } | null {
+export function receiptAnswersAsk(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, find: (pr: number, head: string) => SameHeadReceipt | null, nowMs: number): { receipt: string; why: string; job: Job } | null {
   const kind = kinds.kinds.get(input.kind);
   if (!kind?.reaskTokens?.length) return null;
   const cur = store.read(launchKey(kind, input.params));
   if (!cur || !TERMINAL.has(cur.status)) return null;
-  const a = answeredBySameHead({ kind: kind.id, params: input.params, submittedAt: cur.submittedAt, queuedAt: cur.queuedAt ?? cur.submittedAt, attempt: cur.attempt + 1 }, find, kind.reaskTokens);
+  const a = answeredBySameHead({ kind: kind.id, params: input.params, submittedAt: cur.submittedAt, queuedAt: iso(nowMs), attempt: cur.attempt + 1 }, find, kind.reaskTokens);
   return a ? { ...a, job: cur } : null;
+}
+
+/** The answer record of one ask: the earlier job's key ⊕ the asker ⊕ the earlier attempt (one answer per asker per earlier result). */
+export const answerKeyOf = (key: string, by: string, attempt: number): string => `${key}-ans-${by}-a${attempt}`;
+
+/**
+ * PREGATE-REREQUEST-TOKEN-STALE-GREEN-FU (#46839 post-review must ②): the requester's door records an answered ask as THE ASKER's
+ * finished job — done · rc 0 · the receipt · by = the asker — so `eln job submit` never reports a cancelled / failed job as answered
+ * and `eln job collect --by <asker>` returns the answer once. r1 must1: the answer is its OWN record (answerKeyOf) — the earlier job
+ * stays as it is, so its requester still collects its failed / cancelled result once. The same ask again returns the same answer
+ * record (idempotent · no second collect). The check runs again under the job's lock (a submit or a dispatch between the read and the
+ * write wins). null = not answered → a normal submit.
+ */
+export function answerAskFromReceipt(store: DeskStore, kinds: JobKinds, input: { kind: string; by: string; params: Readonly<Record<string, string>> }, find: (pr: number, head: string) => SameHeadReceipt | null, nowMs: number): { receipt: string; why: string; job: Job } | null {
+  const kind = kinds.kinds.get(input.kind);
+  if (!kind?.reaskTokens?.length || !SAFE.test(input.by)) return null;
+  if (!receiptAnswersAsk(store, kinds, input, find, nowMs)) return null;
+  return store.withLock(launchKey(kind, input.params), () => {
+    const a = receiptAnswersAsk(store, kinds, input, find, nowMs);
+    if (!a) return null;
+    const cur = a.job; const now = iso(nowMs);
+    const key = answerKeyOf(cur.key, input.by, cur.attempt);
+    const known = store.read(key);
+    if (known) return { receipt: known.result?.receiptPath ?? a.receipt, why: a.why, job: known };
+    const job: Job = { schema: GATE_DESK_SCHEMA, key, kind: cur.kind, by: input.by, params: { ...cur.params, ...input.params }, status: 'done', attempt: 1,
+      submittedAt: now, queuedAt: now, updatedAt: now, endedAt: now, result: { rc: 0, why: `answered: ${a.why}`.slice(0, 300), receiptPath: a.receipt } };
+    store.write(job);
+    store.event({ ev: 'answered', key, of: cur.key, kind: job.kind, by: input.by, receipt: a.receipt, why: a.why.slice(0, 200), was: cur.status, door: 'submit' });
+    return { receipt: a.receipt, why: a.why, job };
+  });
 }
 
 // ── kinds (YAML) ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -255,7 +290,12 @@ export function parseJobKinds(text: string): JobKinds {
     runnerLossWindowMin: d.runner_loss_window_min === undefined ? 0 : intOf(d.runner_loss_window_min, 'desk.runner_loss_window_min'),
     avoidSoftAfterMin: d.avoid_soft_after_min === undefined ? null : intOf(d.avoid_soft_after_min, 'desk.avoid_soft_after_min'),
     avoidHardStrikes: d.avoid_hard_strikes === undefined ? 2 : Math.max(1, intOf(d.avoid_hard_strikes, 'desk.avoid_hard_strikes')),
-    runnerLossHoldCount: d.runner_loss_hold_count === undefined ? 0 : intOf(d.runner_loss_hold_count, 'desk.runner_loss_hold_count') } };
+    runnerLossHoldCount: d.runner_loss_hold_count === undefined ? 0 : intOf(d.runner_loss_hold_count, 'desk.runner_loss_hold_count'),
+    ...(d.pregate_kpi_windows_min === undefined ? {} : { pregateKpiWindowsMin: (() => {
+      const w = d.pregate_kpi_windows_min;
+      if (!Array.isArray(w) || !w.length) throw new Error('job-kinds.yaml: desk.pregate_kpi_windows_min must list window minutes');
+      return w.map((m, i) => Math.max(1, intOf(m, `desk.pregate_kpi_windows_min[${i}]`)));
+    })() }) } };
 }
 
 const stable = (v: unknown): string => {
@@ -370,22 +410,34 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
     const refusal = cur && refuseExisting?.(cur);
     if (cur && refusal) return { job: cur, reused: true, requeued: false, reason: refusal };
     const now = iso(nowMs);
-    if (cur && !TERMINAL.has(cur.status)) {
-      // LAND-FACTS-HQ-ONLY: a QUEUED job takes the requester's current placement exclusions (a policy that widened the eligible hosts
-      // must not leave the jobs queued under the old one waiting forever — 12-10 82 land-facts sat 154 min on exclude_roles hand).
-      const routing = cur.status === 'queued'
-        ? Object.fromEntries(ROUTING_PARAMS.filter((k) => input.params[k] !== undefined && input.params[k] !== cur.params[k]).map((k) => [k, input.params[k]!]))
-        : {};
-      const avoid = avoidHosts(cur.params.avoid_hosts, input.params.avoid_hosts).join(',');
-      const avoidMoved = !!avoid && avoid !== cur.params.avoid_hosts;
-      if (!avoidMoved && !Object.keys(routing).length) return { job: cur, reused: true, requeued: false };
-      const job = { ...cur, params: { ...cur.params, ...routing, ...(avoidMoved ? { avoid_hosts: avoid } : {}) }, updatedAt: now };
-      store.write(job);
-      if (avoidMoved) store.event({ ev: 'avoid-updated', key, avoid });
-      if (Object.keys(routing).length) store.event({ ev: 'routing-updated', key, routing });
-      return { job, reused: true, requeued: false };
-    }
     if (cur) {
+      // An omitted list leaves placement alone. An explicit list (including empty) replaces
+      // the requester's preferences, never the desk's own infra failures or registry checks.
+      const requested = input.params.avoid_hosts;
+      const previous = cur.params.avoid_hosts ?? '';
+      const sameHead = kind.dedupe.includes('pr') && kind.dedupe.includes('head');
+      const avoid = requested === undefined || requested === previous ? previous
+        : sameHead ? avoidHosts(requested, cur.params.avoid_log).join(',')
+        : avoidHosts(previous, requested).join(',');
+      const avoidMoved = avoid !== previous;
+      const recordAvoid = (effective = avoid) => {
+        if (avoidMoved) store.event({ ev: 'avoid-updated', key, by: input.by, before: previous, avoid: effective,
+          why: input.params.avoid_reason?.trim() || 'resubmit: explicit avoid_hosts' });
+      };
+      const reuse = (): SubmitOutcome => {
+        // LAND-FACTS-HQ-ONLY: a QUEUED job takes the requester's current placement exclusions (a policy that widened the eligible hosts
+        // must not leave the jobs queued under the old one waiting forever — 12-10 82 land-facts sat 154 min on exclude_roles hand).
+        const routing = cur.status === 'queued'
+          ? Object.fromEntries(ROUTING_PARAMS.filter((k) => input.params[k] !== undefined && input.params[k] !== cur.params[k]).map((k) => [k, input.params[k]!]))
+          : {};
+        if (!avoidMoved && !Object.keys(routing).length) return { job: cur, reused: true, requeued: false };
+        const job = { ...cur, params: { ...cur.params, ...routing, ...(avoidMoved ? { avoid_hosts: avoid } : {}) }, updatedAt: now };
+        store.write(job);
+        recordAvoid();
+        if (Object.keys(routing).length) store.event({ ev: 'routing-updated', key, routing });
+        return { job, reused: true, requeued: false };
+      };
+      if (!TERMINAL.has(cur.status)) return reuse();
       const ended = Date.parse(cur.endedAt ?? cur.updatedAt);
       const unmeasuredRed = kind.id === 'pregate-light' && cur.status === 'done' && cur.result?.rc != null && cur.result.rc !== 0
         && (!cur.result.outTail?.trim() || (!!cur.host && hostLossState(store, nowMs, kinds).has(cur.host)));
@@ -402,14 +454,7 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
         // RECEIPT-SOURCE-REGATE: a requester's NEW regate token re-runs a finished job once even when it passed — its output was
         // refused downstream (a receipt written before its source digest existed). The requester bounds the count (one token per reason).
         || (cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate);
-      if (!again) {
-        const avoid = avoidHosts(cur.params.avoid_hosts, input.params.avoid_hosts).join(',');
-        if (!avoid || avoid === cur.params.avoid_hosts) return { job: cur, reused: true, requeued: false };
-        const job = { ...cur, params: { ...cur.params, avoid_hosts: avoid }, updatedAt: now };
-        store.write(job);
-        store.event({ ev: 'avoid-updated', key, avoid });
-        return { job, reused: true, requeued: false };
-      }
+      if (!again) return reuse();
       // an infra retry / a regate is a new run the requester must collect (collect marks per attempt) — it counts as one
       const infraRetry = cur.status === 'done' && !!input.params.infra_retry && input.params.infra_retry !== cur.params.infra_retry;
       const regate = cur.status === 'done' && !!input.params.regate && input.params.regate !== cur.params.regate;
@@ -417,11 +462,11 @@ export function submit(store: DeskStore, kinds: JobKinds, input: { kind: string;
       const infra = kind.infraRequeue === true && isInfraOutcome(cur);
       const infraAttempts = (cur.infraAttempts ?? 0) + (infra ? 1 : 0);
       // Keep all requested exclusions and avoid the host of an infra outcome or unmeasured red.
-      const avoid = avoidHosts(cur.params.avoid_hosts, input.params.avoid_hosts, infra || unmeasuredRed ? cur.host : undefined).join(',');
-      const params = { ...input.params, ...(avoid ? { avoid_hosts: avoid } : {}), ...(cur.params.avoid_log ? { avoid_log: cur.params.avoid_log } : {}), ...avoidLog(cur.params.avoid_log, infra || unmeasuredRed ? cur.host : undefined) };
+      const retryAvoid = avoidHosts(avoid, infra || unmeasuredRed ? cur.host : undefined).join(',');
+      const params = { ...input.params, ...(retryAvoid ? { avoid_hosts: retryAvoid } : {}), ...(cur.params.avoid_log ? { avoid_log: cur.params.avoid_log } : {}), ...avoidLog(cur.params.avoid_log, infra || unmeasuredRed ? cur.host : undefined) };
       const next: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params, status: 'queued', attempt, submittedAt: cur.submittedAt, queuedAt: now, updatedAt: now, ...(infraAttempts ? { infraAttempts } : {}), timeoutMin: kind.timeoutMin };
       const reason = unmeasuredRed ? (!cur.result?.outTail?.trim() ? 'outputless-red' : 'host-held-red') : undefined;
-      store.write(next); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status, ...(reason ? { reason, host: cur.host, action: 'retry-other-host' } : {}) });
+      store.write(next); recordAvoid(retryAvoid); store.event({ ev: 'requeued', key, kind: kind.id, by: input.by, attempt, was: cur.status, ...(reason ? { reason, host: cur.host, action: 'retry-other-host' } : {}) });
       return { job: next, reused: false, requeued: true, ...(reason ? { reason } : {}) };
     }
     const job: Job = { schema: GATE_DESK_SCHEMA, key, kind: kind.id, by: input.by, params: { ...input.params }, status: 'queued', attempt: 1, submittedAt: now, queuedAt: now, updatedAt: now, timeoutMin: kind.timeoutMin };
@@ -489,6 +534,8 @@ export function requeueBusy(store: DeskStore, key: string, attempt: number, why:
  *  own runs are subtracted from the pool only. Absent = `free` is a slot count (a leased room row) and the runs come off it. */
 export interface RoomHost { readonly host: string; readonly free: number; readonly slotCap?: number; readonly hq?: boolean; readonly fleet?: boolean; readonly roles?: readonly string[]; readonly tags?: readonly string[] }
 export interface DeskDeps {
+  /** Interactive claims plan higher-priority work but leave it queued for the desk runner. */
+  readonly claimKey?: string;
   readonly nowMs: number;
   readonly runnerHost: string;
   /** Is the runner process still alive? (same runner host only — another host's runner is judged by time alone) */
@@ -610,6 +657,18 @@ function hostLossState(store: DeskStore, now: number, kinds: JobKinds, lossHost?
   });
 }
 
+/** A caller cannot spend a slot the desk would give to a higher-priority lane job. */
+export function dispatchClaim(store: DeskStore, kinds: JobKinds, deps: DeskDeps, key: string): DispatchReport {
+  const target = store.read(key);
+  const priority = target && kinds.kinds.get(target.kind)?.priority;
+  const view: DeskStore = { ...store, list: () => store.list().filter((j) => {
+    if (j.status === 'running' || j.key === key) return true;
+    const k = kinds.kinds.get(j.kind);
+    return j.status === 'queued' && k?.room === 'lane' && priority != null && k.priority < priority;
+  }) };
+  return dispatchOnce(view, kinds, { ...deps, claimKey: key });
+}
+
 /** One desk pass: reap lost runs → plan launches inside the room (priority · min_share · age) → launch detached → gc. */
 export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps): DispatchReport {
   const now = deps.nowMs;
@@ -690,6 +749,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
   const queued = all.filter((j) => j.status === 'queued');
   const lanes = [...new Set(queued.map((j) => kinds.kinds.get(j.kind)).filter((k) => !!k && k.room === 'lane').map((k) => k!.lane))];
   const free = new Map<string, Map<string, number>>(); // lane → host → free slots (minus the desk's own running there)
+  const spent = new Map<string, number>(); // one debit ledger across all lane views of a host
   const roomMeta = new Map<string, Map<string, RoomHost>>();
   const laneBudget = new Map<string, number>();
   const laneOrder = new Map<string, Map<string, number>>();
@@ -763,7 +823,8 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     const known = new Set([...m.keys(), ...(registry ?? [])]);
     const lastResort = avoid.size > 0 && ![...known].some((h) => !avoid.has(h) && eligible(h));
     const express = isExpress(job) && (expressUsed.get(job.kind) ?? 0) + kind.slots <= (kind.express?.slots ?? 0);
-    const best = [...m.entries()].filter(([h, f]) => f >= kind.slots && eligible(h) && (lastResort || !avoid.has(h)))
+    const remaining = [...m].map(([h, f]) => [h, f - (spent.get(h) ?? 0)] as const);
+    const best = remaining.filter(([h, f]) => f >= kind.slots && eligible(h) && (lastResort || !avoid.has(h)))
       .sort((a, b) => (express ? Number(b[0] === expressHost) - Number(a[0] === expressHost) : 0) || b[1] - a[1] || (rank?.get(a[0]) ?? Number.MAX_SAFE_INTEGER) - (rank?.get(b[0]) ?? Number.MAX_SAFE_INTEGER) || a[0].localeCompare(b[0]))[0];
     if (best && lastResort && avoid.has(best[0])) avoidLastResort.add(job.key);
     if (!best) {
@@ -774,16 +835,13 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
         store.event({ ev: 'capability-wait', ...item });
         debug.log('gate-desk', 'capability-wait', item);
       }
-      if ([...m.entries()].some(([h, f]) => f >= kind.slots && eligible(h) && avoid.has(h)))
+      if (remaining.some(([h, f]) => f >= kind.slots && eligible(h) && avoid.has(h)))
         avoidOnlyRoom.push({ key: job.key, why: 'avoid-only-room: obtain non-avoided capacity or follow existing policy' });
       return null;
     }
-    // GATE-DESK-DISPATCH-ZERO (12-09 16:4x): a host's gate-remote slots are one physical pool shared by every lane — a launch
-    // spends them in each lane's view, else pregate ⊕ pr-facts both fill the same 2-slot host in one pass and lose the remote flock
-    // race (rc 98 «busy» → requeue → next pass · pregate 0 running for 25 min with room 20).
-    for (const view of free.values()) { const f = view.get(best[0]); if (f !== undefined) view.set(best[0], Math.max(0, f - kind.slots)); }
+    spent.set(best[0], (spent.get(best[0]) ?? 0) + kind.slots);
     if (budget !== undefined) laneBudget.set(kind.lane, budget - kind.slots);
-    if (isExpress(job)) {
+    if (isExpress(job) && (!deps.claimKey || job.key === deps.claimKey)) {
       const slot = express && best[0] === expressHost ? 'express' : 'standard';
       assignedSlots.set(job.key, slot);
       if (slot === 'express') expressUsed.set(job.kind, (expressUsed.get(job.kind) ?? 0) + kind.slots);
@@ -847,7 +905,7 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     }
     if (firstPass && shareFull(j, k)) { yieldedJobs.push(j); return; } // ② others of the kind go first · the second pass gives it what they left
     const host = take(j);
-    if (!host) return;
+    if (!host || (deps.claimKey && j.key !== deps.claimKey)) return;
     const ok = store.withLock(j.key, () => {
       const cur = store.read(j.key);
       if (!cur || cur.status !== 'queued' || cur.attempt !== j.attempt
@@ -875,9 +933,20 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
     handled.add(j.key);
     runningBy.set(`${j.kind}\u0000${j.by}`, (runningBy.get(`${j.kind}\u0000${j.by}`) ?? 0) + 1);
   };
-  for (const j of order) place(j, true);
+  // A requester yielding to peers of its own kind still precedes lower-priority borrowers.
+  const retried = new Set<string>();
+  for (const j of order) {
+    const kind = kinds.kinds.get(j.kind);
+    if (kind?.minShare === 0) for (const y of yieldedJobs) {
+      if (!retried.has(y.key) && kinds.kinds.get(y.kind)!.priority < kind.priority && !othersWaiting(y)) {
+        place(y, false);
+        retried.add(y.key);
+      }
+    }
+    place(j, true);
+  }
   // work-conserving: every other requester had its turn in the first pass — the slots it left go to the yielded jobs (FIFO)
-  for (const j of yieldedJobs) place(j, false);
+  for (const j of yieldedJobs) if (!retried.has(j.key)) place(j, false);
   for (const j of yieldedJobs) if (!handled.has(j.key)) { const yk = `${j.kind}:${j.by}`; yielded[yk] = (yielded[yk] ?? 0) + 1; }
   // ②b GATE-DESK-LAUNCH-ZERO: room > 0 ⊕ launchable jobs queued ⊕ launched 0 = a stall with its reason (never silent)
   const stalled: Record<string, LaneStall> = {};
@@ -1021,4 +1090,65 @@ export function jobKindOutcomes(events: string, kinds: JobKinds, now: number, wi
     results.set(kind, result);
   }
   return results;
+}
+
+/**
+ * PREGATE-DESK-KPI-CORE-PROOF (0.4.18 · P1 · OP-KPI-TREE-HONEST · accountable GATE-DESK): the pregate KPI row — per lookback window the
+ * number of receipts whose core proof is RED · whose core proof was NOT measured (receipt `coreProof` absent or neither green nor red)
+ * · whose ratchet step is RED. A count that cannot be measured is null — a window with no receipt, an unreadable receipt store, or
+ * receipts that never ran a ratchet step — never a made-up 0. A measurement line only: no ceiling, nothing here gates a PR.
+ * 세 얼굴: 관측 = PREGATE-GREEN ⊕ PREGATE-RED receipt.json (`coreProof.status` · `steps[]` · `failure`) / 판단 근거 = this pure fold / 수복과
+ * 인계 = last-tick kpi → situation board → liaison-map kpi_tree (null = the tree's «unmeasured» Rx to GATE-DESK, one per day).
+ */
+export const PREGATE_KPI_TREE = {
+  tree: 'OP-KPI-TREE-HONEST', accountable: 'GATE-DESK',
+  /** liaison-map kpi_tree stages (one KPI each) → the row's count they read (first window) */
+  kpis: { pregate_core_proof_red: 'coreProofRed', pregate_core_proof_unmeasured: 'coreProofUnmeasured', pregate_ratchet_red: 'ratchetRed' },
+} as const;
+/** The receipt step names that are the ratchet: the light pregate's `ratchet` · the full pregate's `rules-and-ratchets`. */
+const PREGATE_RATCHET_STEPS: ReadonlySet<string> = new Set(['ratchet', 'rules-and-ratchets']);
+export interface PregateKpiReceipt { readonly atMs: number; /** parsed receipt.json · null = the file could not be parsed */ readonly receipt: unknown }
+export interface PregateKpiWindow {
+  readonly windowMin: number;
+  /** receipts seen in the window · null = the store was not readable */
+  readonly receipts: number | null;
+  readonly coreProofRed: number | null;
+  readonly coreProofUnmeasured: number | null;
+  readonly ratchetRed: number | null;
+}
+export interface PregateKpiRow { readonly tree: string; readonly accountable: string; readonly kpis: Readonly<Record<string, string>>; readonly windows: readonly PregateKpiWindow[] }
+
+const objOf = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null);
+/** The receipt's core-proof verdict: green · red · null = not measured (no `coreProof.status` of either). */
+function coreProofOf(receipt: unknown): 'green' | 'red' | null {
+  const status = objOf(objOf(receipt)?.coreProof)?.status;
+  return status === 'green' || status === 'red' ? status : null;
+}
+/** The receipt's ratchet verdict: red · ok · null = the receipt carries no ratchet measurement (no ratchet step with an exit · no ratchet failure). */
+function ratchetOf(receipt: unknown): 'red' | 'ok' | null {
+  const r = objOf(receipt);
+  if (!r) return null;
+  if (typeof r.failure === 'string' && r.failure.startsWith('ratchet')) return 'red';
+  const step = (Array.isArray(r.steps) ? r.steps : []).map(objOf).find((s) => s && typeof s.name === 'string' && PREGATE_RATCHET_STEPS.has(s.name) && typeof s.exit === 'number');
+  return step ? (step.exit === 0 ? 'ok' : 'red') : null;
+}
+/** Pure: the row. `receipts` null = the store could not be read. A window holds the receipts with atMs in (now − window, now]. */
+export function pregateKpiRow(receipts: readonly PregateKpiReceipt[] | null, windowsMin: readonly number[], nowMs: number): PregateKpiRow {
+  const windows = windowsMin.map((windowMin): PregateKpiWindow => {
+    const inWindow = receipts?.filter((r) => r.atMs <= nowMs && nowMs - r.atMs < minutes(windowMin)) ?? null;
+    if (!inWindow?.length) return { windowMin, receipts: inWindow ? 0 : null, coreProofRed: null, coreProofUnmeasured: null, ratchetRed: null };
+    const ratchet = inWindow.map((r) => ratchetOf(r.receipt)).filter((v) => v !== null);
+    return {
+      windowMin, receipts: inWindow.length,
+      coreProofRed: inWindow.filter((r) => coreProofOf(r.receipt) === 'red').length,
+      coreProofUnmeasured: inWindow.filter((r) => coreProofOf(r.receipt) === null).length,
+      ratchetRed: ratchet.length ? ratchet.filter((v) => v === 'red').length : null,
+    };
+  });
+  return { ...PREGATE_KPI_TREE, windows };
+}
+/** Pure: the three numbers the KPI tree reads = the row's FIRST window (null stays null) · no window = all null. */
+export function pregateKpiPrimary(row: PregateKpiRow): { pregateCoreProofRed: number | null; pregateCoreProofUnmeasured: number | null; pregateRatchetRed: number | null } {
+  const w = row.windows[0];
+  return { pregateCoreProofRed: w?.coreProofRed ?? null, pregateCoreProofUnmeasured: w?.coreProofUnmeasured ?? null, pregateRatchetRed: w?.ratchetRed ?? null };
 }

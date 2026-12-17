@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
@@ -69,9 +69,9 @@ describe('SIM-WORLD-KERNEL', () => {
       .toEqual(SIM_WORLD_IDS.filter((id) => id !== 'memory'));
     expect(Object.keys(summary.worldWallMs)).toEqual([...SIM_WORLD_IDS]);
     // The contract verdict comes from the ledger device-fidelity store in each scenario's universe.
-    setTestStateRoot(join(root, 'sim-world', 'full', '.universe', 'K01'));
+    setTestStateRoot(join(root, 'sim-world', 'full', 'memory', '.universe', 'K01'));
     expect(deviceFidelityStatus('fake-github').verdict).toBe('green');
-    setTestStateRoot(join(root, 'sim-world', 'full', '.universe', 'K09'));
+    setTestStateRoot(join(root, 'sim-world', 'full', 'memory', '.universe', 'K09'));
     expect(deviceFidelityStatus('fake-github')).toEqual({ verdict: 'yellow', failedRecordingIds: ['shape.example-gh-pulls-open.0.K09.K-GH-LOOSE.gh-pulls-open'] });
     expect(summary.replay).toBeNull();
     expect(summary.ok).toBe(false);
@@ -79,7 +79,7 @@ describe('SIM-WORLD-KERNEL', () => {
     const written = JSON.parse(readFileSync(summary.summaryPath, 'utf8'));
     expect([written.schema, written.seed, written.engine, written.scenarios.length, written.ok]).toEqual(['sim-world.summary/1', 1, 'legacy', 8, false]);
     expect(written.mainSha).toMatch(/^[0-9a-f]{40}$/);
-    expect(JSON.parse(readFileSync(join(root, 'sim-world', 'full', 'K02', 'verdict.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(readFileSync(join(root, 'sim-world', 'full', 'memory', 'K02', 'verdict.json'), 'utf8'))).toEqual({
       actual: 'fail', diffFirstLine: 'context.memory: expected 1 line, got 0', engine: 'legacy', expected: 'red', observedReason: 'memory fixed to []',
       scenario: 'K02', seed: 1, verdict: 'xfail', world: 'memory',
     });
@@ -90,9 +90,9 @@ describe('SIM-WORLD-KERNEL', () => {
     await run('first', { only: 'K01' });
     await run('second', { only: 'K01' });
     for (const name of FILES) {
-      expect(readFileSync(join(root, 'sim-world', 'second', 'K01', name), 'utf8')).toBe(readFileSync(join(root, 'sim-world', 'first', 'K01', name), 'utf8'));
+      expect(readFileSync(join(root, 'sim-world', 'second', 'memory', 'K01', name), 'utf8')).toBe(readFileSync(join(root, 'sim-world', 'first', 'memory', 'K01', name), 'utf8'));
     }
-    expect(readFileSync(join(root, 'sim-world', 'first', 'K01', 'seam-calls.jsonl'), 'utf8')).toBe(
+    expect(readFileSync(join(root, 'sim-world', 'first', 'memory', 'K01', 'seam-calls.jsonl'), 'utf8')).toBe(
       '{"input":1,"output":{"ok":false},"seam":"gate","seq":0}\n{"input":2,"output":{"ok":true},"seam":"gate","seq":1}\n'
       + '{"input":{"state":"open"},"output":[{"base":{"ref":"main"},"body":null,"created_at":"2026-11-03T00:00:00.000Z","draft":false,'
       + '"head":{"ref":"feature/recorded","sha":"head7"},"labels":[],"merge_commit_sha":null,"merged_at":null,"number":7,"state":"open",'
@@ -110,7 +110,7 @@ describe('SIM-WORLD-KERNEL', () => {
   test('--engine both names dirs <scn>@<engine>; a red row that passes needs promote, and promote makes it ok', async () => {
     const { root, packs, run } = fixture(TABLE);
     const unpromoted = await run('both', { only: 'K04', engine: 'both' });
-    expect(unpromoted.scenarios.map((row) => [row.dir, row.verdict])).toEqual([[join(root, 'sim-world', 'both', 'K04@graph'), 'promote-required']]);
+    expect(unpromoted.scenarios.map((row) => [row.dir, row.verdict])).toEqual([[join(root, 'sim-world', 'both', 'memory', 'K04@graph'), 'promote-required']]);
     expect(unpromoted.events.map((event) => event.kind)).toContain('engine-unsupported');
     expect(unpromoted.ok).toBe(false);
     const base = join(root, 'base.json');
@@ -141,11 +141,31 @@ describe('SIM-WORLD-KERNEL', () => {
     await run('recorded', { only: 'K01' });
     const same = await run('replay-1', { only: 'K01', replayOf: 'recorded' });
     expect([same.replay, same.ok]).toEqual([{ of: 'recorded', mismatches: [] }, true]);
-    writeFileSync(join(root, 'sim-world', 'recorded', 'K01', 'walk.json'), '{}\n');
+    writeFileSync(join(root, 'sim-world', 'recorded', 'memory', 'K01', 'walk.json'), '{}\n');
     const tampered = await run('replay-2', { only: 'K01', replayOf: 'recorded' });
-    expect(tampered.replay?.mismatches.map((row) => `${row.dir}/${row.file}`)).toEqual(['K01/walk.json']);
+    expect(tampered.replay?.mismatches.map((row) => `${row.dir}/${row.file}`)).toEqual(['memory/K01/walk.json']);
     expect(tampered.replay?.mismatches[0]?.firstDiff).toBe('line 1: recorded "{}" · replayed "{"');
     expect([tampered.events.some((event) => event.kind === 'replay-mismatch'), tampered.ok]).toEqual([true, false]);
+  });
+
+  test('precheck 5: a multi-world run recorded before per-world dirs (flat <run>/<scn>) replays whole with 0 mismatches', async () => {
+    // a pre-PR flat multi-world run could not share an id (precheck 5 refused it), so its ids are unique — rebuilt here byte for byte:
+    // every world of the run, every row kept, records at <run>/<scn>, row.dir flat
+    const { root, run } = fixture(TABLE, ['K01', 'K02']);
+    await run('nested', { only: null });
+    const nested = join(root, 'sim-world', 'nested');
+    const flat = join(root, 'sim-world', 'flat');
+    mkdirSync(flat, { recursive: true });
+    const summary = JSON.parse(readFileSync(join(nested, 'summary.json'), 'utf8'));
+    expect(summary.worlds.length).toBeGreaterThan(1);
+    for (const row of summary.scenarios as { world: string; dir: string }[]) {
+      const leaf = row.dir.slice(row.dir.lastIndexOf('/') + 1);
+      cpSync(join(nested, row.world, leaf), join(flat, leaf), { recursive: true });
+      row.dir = join(flat, leaf);
+    }
+    writeFileSync(join(flat, 'summary.json'), JSON.stringify(summary));
+    const replayed = await run('replay-flat', { replayOf: 'flat' });
+    expect(replayed.replay).toEqual({ of: 'flat', mismatches: [] });
   });
 
   test('a world over its wall budget is a warning event naming the slowest scenarios, not a failure', async () => {
@@ -182,10 +202,32 @@ describe('SIM-WORLD-KERNEL', () => {
     expect(getTestStateRoot()).toBe(before);
   });
 
-  test('precheck 5: one scenario id in two packs is refused before anything runs (records would collide)', async () => {
-    const { packs, run } = fixture(TABLE, ['K01']);
+  test('precheck 5: one scenario id in two packs runs in both, each world recording under <run>/<world>/<scn>, with one info event', async () => {
+    // the same id recorded with different verdicts per world (memory green · ta still declared red → promote-required): each world's
+    // row, verdict.json and expected row stay its own — no reader sees one world's result as the other's
+    const { root, packs, run } = fixture({ ...TABLE, 'ta/K01': { expect: 'red', reason: 'not yet in ta', redReason: 'x' } }, ['K01']);
     writeFileSync(join(packs, 'sim-world-ta.yaml'), `schema: 1\nworld: ta\nscenarios:\n  - { id: K01, module: ${EXAMPLE} }\n`);
-    await expect(run('dup')).rejects.toThrow('sim world scenario id K01 appears in packs memory and ta');
+    const summary = await run('dup');
+    expect(summary.scenarios.map((row) => [row.world, row.dir, row.verdict])).toEqual([
+      ['memory', join(root, 'sim-world', 'dup', 'memory', 'K01'), 'pass'], ['ta', join(root, 'sim-world', 'dup', 'ta', 'K01'), 'promote-required']]);
+    for (const [world, verdict, expected] of [['memory', 'pass', 'green'], ['ta', 'promote-required', 'red']] as const)
+      expect(JSON.parse(readFileSync(join(root, 'sim-world', 'dup', world, 'K01', 'verdict.json'), 'utf8'))).toMatchObject({ world, verdict, expected });
+    expect(summary.events.filter((event) => event.kind === 'scenario-id-shared').map((event) => event.detail))
+      .toEqual(['1 scenario id(s) in two or more packs (records kept apart per world): K01 (memory, ta)']);
+    expect(summary.ok).toBe(false); // the ta red row that passes is promote-required — one world's red is never masked by the other's green
+    // replay of a meta-run moved to another state root keeps <world>/<scn>: each world diffs against its own record
+    const moved = mkdtempSync(join(tmpdir(), 'sim-world-kernel-moved-'));
+    roots.push(moved);
+    cpSync(join(root, 'sim-world', 'dup'), join(moved, 'sim-world', 'dup'), { recursive: true });
+    const replayOpts = { worldId: 'all', seed: 1, engine: 'legacy', only: null, expectBaseFile: null, stateRoot: moved, packRoot: packs, isolate: 'inline' } as const;
+    expect((await runSimWorlds({ ...replayOpts, runId: 'replay-same', replayOf: 'dup' })).replay).toEqual({ of: 'dup', mismatches: [] });
+    writeFileSync(join(moved, 'sim-world', 'dup', 'ta', 'K01', 'walk.json'), '{}\n');
+    const tampered = await runSimWorlds({ ...replayOpts, runId: 'replay-tampered', replayOf: 'dup' });
+    expect(tampered.replay?.mismatches.map((row) => `${row.dir}/${row.file}`)).toEqual(['ta/K01/walk.json']);
+    // a one-world run keeps the flat <run>/<scn> layout
+    const one = await runSimWorlds({ worldId: 'ta', seed: 1, engine: 'legacy', only: null, expectBaseFile: null, stateRoot: root, runId: 'one',
+      packRoot: packs, isolate: 'inline' });
+    expect(one.scenarios.map((row) => row.dir)).toEqual([join(root, 'sim-world', 'one', 'K01')]);
   });
 
   test('rule 14: every selected scenario skipped (engine-unsupported) is world-unmeasured and fails the run', async () => {

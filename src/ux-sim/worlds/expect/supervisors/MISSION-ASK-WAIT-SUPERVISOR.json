@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-ASK-WAIT-SUPERVISOR": {
+      "expect": "green",
+      "greenSince": "2026-12-16 MISSION-ASK-WAIT-SUPERVISOR",
+      "reason": "Real mission store waits for a supervisor answer, records a timeout default in the final report, and passes its first line through the real harvest node to a simulated PR edge."
+    }
+  }
+}

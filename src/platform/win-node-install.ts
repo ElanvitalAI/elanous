@@ -64,7 +64,8 @@ export interface WinNodeInstallDeps {
   exists?: (path: string) => boolean;
   run?: (cmd: string, args: readonly string[], env?: Readonly<Record<string, string | undefined>>) => WinNodeCommandResult | null;
   getUserPath?: () => string | null;
-  setUserPath?: (value: string) => boolean;
+  /** `kind` = the value kind to keep (REG_SZ stays REG_SZ · absent or REG_EXPAND_SZ → ExpandString). */
+  setUserPath?: (value: string, kind?: WinUserPathKind) => boolean;
   broadcastEnvChange?: () => boolean;
   fetchText?: (url: string) => { ok: true; text: string } | { ok: false; error: string };
   fetchBytes?: (url: string) => { ok: true; bytes: Uint8Array } | { ok: false; error: string };
@@ -74,6 +75,9 @@ export interface WinNodeInstallDeps {
   mkdtemp?: (prefix: string) => string;
   writeFile?: (path: string, data: Uint8Array | string) => void;
   removeTree?: (path: string) => void;
+  /** Rename a directory (quarantine / restore). Defaults to fs.renameSync. */
+  renameDir?: (from: string, to: string) => void;
+  now?: () => number;
   pathAdded?: readonly string[];
   policyPath?: string;
   locale?: 'en' | 'ko';
@@ -246,12 +250,35 @@ export function parseShasums256(text: string, filename: string): string | null {
   return null;
 }
 
-/** Merge a directory into Windows User PATH with zero duplicates (case/slash insensitive). */
-export function mergeUserPathEntry(currentUserPath: string, dir: string): { next: string; updated: boolean; alreadyPresent: boolean } {
+/** Merge a directory into Windows User PATH with zero duplicates (case/slash insensitive). Raw entries stay byte-for-byte;
+ *  with `env` (pass it only for a REG_EXPAND_SZ value — Windows never expands %VAR% in REG_SZ), an unexpanded entry
+ *  (`%USERPROFILE%\.cargo\bin`) that resolves to `dir` also counts as present. */
+export function mergeUserPathEntry(currentUserPath: string, dir: string, env?: Readonly<Record<string, string | undefined>>): { next: string; updated: boolean; alreadyPresent: boolean } {
   const targetKey = normalizeWinPathKey(dir);
-  const alreadyPresent = currentUserPath.split(';').some(entry => normalizeWinPathKey(entry) === targetKey);
+  const alreadyPresent = currentUserPath.split(';').some(entry => normalizeWinPathKey(entry) === targetKey ||
+    (!!env && entry.includes('%') && normalizeWinPathKey(expandWinEnvPath(entry, env) ?? '') === targetKey));
   if (!targetKey || alreadyPresent) return { next: currentUserPath, updated: false, alreadyPresent };
   return { next: currentUserPath ? dir + ';' + currentUserPath : dir, updated: true, alreadyPresent: false };
+}
+
+/** A directory that may become ONE user-PATH entry: drive (`C:\\x`) or UNC (`\\\\server\\share\\x`) absolute, and no `;`
+ *  (would split into two entries), quote or control character. Same absolute rule as #47506 isFixedWinPathEntry
+ *  (to be merged into one predicate when both land). */
+export function isWinUserPathDir(dir: string): boolean {
+  if (!dir || /[;"\x00-\x1f\x7f]/.test(dir) || dir !== dir.trim()) return false;
+  // Root = drive (`C:\\`) or UNC server + share; every name after it is free of the Windows-forbidden <>:"|?* (so `C:\\a:b` fails).
+  const root = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/<>:"|?*]+[\\/][^\\/<>:"|?*]+)/.exec(dir);
+  return !!root && !/[<>:"|?*]/.test(dir.slice(root[0].length));
+}
+
+/** WIN-ONBOARD-USER-PATH-EXPAND-SZ — the fix line for a directory missing from the user PATH. A real command
+ *  (`elanous doctor --user-path`) that runs ensureWinUserPathDir; the onboarding fix runner runs it in process. */
+export const winUserPathFixLine = (dir: string): string => `elanous doctor --user-path "${dir}"`;
+
+/** The directory of a {@link winUserPathFixLine} line — null for any other line. */
+export function parseWinUserPathFixLine(line: string): string | null {
+  const m = /^elanous doctor --user-path "([^"]+)"$/.exec(line.trim());
+  return m?.[1] && isWinUserPathDir(m[1]) ? m[1] : null;
 }
 
 function defaultRun(timeoutMs: number) {
@@ -267,34 +294,58 @@ function defaultRun(timeoutMs: number) {
   };
 }
 
-function readUserPath(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable<WinNodeInstallDeps['env']>, get?: WinNodeInstallDeps['getUserPath']): string | null {
+export type WinUserPathKind = 'ExpandString' | 'String';
+
+/** HKCU\Environment Path as stored: raw text (never expanded) ⊕ value kind (null = no value · or a caller that cannot tell). */
+function readUserPathValue(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable<WinNodeInstallDeps['env']>, get?: WinNodeInstallDeps['getUserPath']): { raw: string; kind: WinUserPathKind | null } | null {
   try {
-    if (get) return get();
+    if (get) {
+      const raw = get();
+      return raw === null ? null : { raw, kind: null };
+    }
     const script = [
       "$ErrorActionPreference = 'Stop'",
       "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
       "$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')",
+      // A profile without HKCU\Environment has no Path yet — not a read failure.
+      "if ($null -eq $key) { exit 0 }",
       "$value = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')",
       "if ($null -eq $value) { if ($key.GetValueNames() -contains 'Path') { exit 1 }; exit 0 }",
       "if ($value -isnot [string]) { exit 1 }",
-      "[Console]::Write($value)",
+      "[Console]::Write($key.GetValueKind('Path').ToString() + [char]10 + $value)",
     ].join('; ');
     const r = spawnWindowsPowerShell(run, ['-NoProfile', '-NonInteractive', '-Command', script], env);
-    return r && r.code === 0 ? r.stdout : null;
+    if (!r || r.code !== 0) return null;
+    const m = /^(ExpandString|String)\n/.exec(r.stdout);
+    return m ? { raw: r.stdout.slice(m[0].length), kind: m[1] as WinUserPathKind } : { raw: r.stdout, kind: null };
   } catch {
     return null;
   }
+}
+
+function readUserPath(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable<WinNodeInstallDeps['env']>, get?: WinNodeInstallDeps['getUserPath']): string | null {
+  return readUserPathValue(run, env, get)?.raw ?? null;
 }
 
 function defaultSetUserPath(
   run: NonNullable<WinNodeInstallDeps['run']>,
   env: Readonly<Record<string, string | undefined>>,
   nextPath: string,
+  kind: WinUserPathKind = 'ExpandString',
 ): boolean {
+  // A runner that drops the env overlay must not blank the user's PATH: an empty value is never written.
+  if (!nextPath) return false;
   const r = spawnWindowsPowerShell(
     run,
-    ['-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference = 'Stop'; $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true); $key.SetValue('Path', $env:ELANOUS_WIN_NODE_USER_PATH, 'ExpandString')"],
-    { ...env, ELANOUS_WIN_NODE_USER_PATH: nextPath },
+    ['-NoProfile', '-NonInteractive', '-Command', [
+      "$ErrorActionPreference = 'Stop'",
+      "if ([string]::IsNullOrEmpty($env:ELANOUS_WIN_NODE_USER_PATH)) { exit 3 }",
+      // CreateSubKey opens HKCU\Environment writable and creates it when the profile has none (OpenSubKey would be $null).
+      "$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')",
+      "$kind = if ($env:ELANOUS_WIN_NODE_USER_PATH_KIND -eq 'String') { 'String' } else { 'ExpandString' }",
+      "$key.SetValue('Path', $env:ELANOUS_WIN_NODE_USER_PATH, $kind)",
+    ].join('; ')],
+    { ...env, ELANOUS_WIN_NODE_USER_PATH: nextPath, ELANOUS_WIN_NODE_USER_PATH_KIND: kind },
   );
   return !!r && r.code === 0;
 }
@@ -317,24 +368,34 @@ export function broadcastWinEnvChange(
   return !!r && r.code === 0;
 }
 
+/** The one door for adding a directory to HKCU\Environment Path (Node, Rust · WIN-RUST-USER-PATH-EXPAND-SZ): read the raw
+ *  value (DoNotExpandEnvironmentNames) and its kind, prepend only when absent (%VAR% entries count only in REG_EXPAND_SZ),
+ *  write back with the same kind (a missing value or key is created as REG_EXPAND_SZ), then WM_SETTINGCHANGE.
+ *  Never `[Environment]::SetEnvironmentVariable('Path', …, 'User')` — that stores REG_SZ with every %VAR% frozen. */
 export function ensureWinUserPathDir(
   dir: string,
   deps: Pick<WinNodeInstallDeps, 'getUserPath' | 'setUserPath' | 'broadcastEnvChange' | 'run' | 'env'> = {},
   policy: WinNativeNodePolicy = loadWinNativeNodePolicy(),
 ): { ok: boolean; updated: boolean; alreadyPresent: boolean; broadcast: boolean; userPath: string; error?: string } {
+  if (!isWinUserPathDir(dir)) {
+    return { ok: false, updated: false, alreadyPresent: false, broadcast: false, userPath: '', error: 'not a single absolute directory' };
+  }
   const run = deps.run ?? defaultRun(policy.timeoutsMs.probe);
   const env = deps.env ?? process.env;
-  const current = readUserPath(run, env, deps.getUserPath);
-  if (current === null) {
+  const value = readUserPathValue(run, env, deps.getUserPath);
+  if (value === null) {
     return { ok: false, updated: false, alreadyPresent: false, broadcast: false, userPath: '', error: 'could not read user PATH' };
   }
-  const merged = mergeUserPathEntry(current, dir);
+  const current = value.raw;
+  // REG_SZ: Windows hands %USERPROFILE%\x to programs literally, so only a REG_EXPAND_SZ entry may match after expansion.
+  const merged = mergeUserPathEntry(current, dir, value.kind === 'ExpandString' ? env : undefined);
+  const kind: WinUserPathKind = value.kind === 'String' ? 'String' : 'ExpandString';
   if (merged.alreadyPresent) {
     return { ok: true, updated: false, alreadyPresent: true, broadcast: false, userPath: merged.next };
   }
   const wrote = deps.setUserPath
-    ? deps.setUserPath(merged.next)
-    : defaultSetUserPath(run, env, merged.next);
+    ? deps.setUserPath(merged.next, kind)
+    : defaultSetUserPath(run, env, merged.next, kind);
   if (!wrote) {
     return { ok: false, updated: false, alreadyPresent: false, broadcast: false, userPath: current, error: 'could not write user PATH' };
   }
@@ -420,7 +481,29 @@ function freshShellPath(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNul
 
 function whereNode(run: NonNullable<WinNodeInstallDeps['run']>, env: NonNullable<WinNodeInstallDeps['env']>) {
   const result = run('where', ['node'], env);
-  return result?.code === 0 ? result.stdout.split(/\r?\n/)[0]?.trim() || null : null;
+  if (result?.code !== 0) return null;
+  // where.exe lists the current directory before PATH; a PATH resolution must not be decided by the shell's cwd
+  // (a stray node.exe there made the MCP path check fail on a healthy install · Skydive 12-17 실기).
+  // Relative PATH entries (`.` · `bin`) are ignored on purpose: they resolve against whatever the cwd is, the same
+  // hijack as above. A Node found only through one is not trusted as external Node → the managed install is used
+  // (over-install, never a wrong Node · OP 12-17 r1c 결정).
+  const pathDirs = new Set(absolutePathEntries(env).map(d => normalizeWinPathKey(win32.resolve(d))));
+  const hits = result.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return hits.find(hit => pathDirs.has(normalizeWinPathKey(win32.dirname(hit)))) ?? null;
+}
+
+function pathEntries(env: Readonly<Record<string, string | undefined>>): string[] {
+  return (env.PATH ?? env.Path ?? '').split(';').map(d => d.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+}
+
+function absolutePathEntries(env: Readonly<Record<string, string | undefined>>): string[] {
+  return pathEntries(env).filter(d => win32.isAbsolute(d));
+}
+
+/** PATH entries that are relative (`.` · `bin` · `C:foo`) — ignored when resolving Node (see whereNode). */
+export function relativeWinPathEntries(env: Readonly<Record<string, string | undefined>>): string[] {
+  const absolute = new Set(absolutePathEntries(env));
+  return pathEntries(env).filter(d => !absolute.has(d));
 }
 
 export function detectWinNativeNode(
@@ -521,6 +604,8 @@ const nextActionMessages = {
     extract: 'Zip extraction failed — free disk space in %LOCALAPPDATA% and retry `elanous doctor --fix --yes`.',
     path: 'User PATH update failed — add %LOCALAPPDATA%\\elanous\\tools\\node to your User PATH and open a new terminal.',
     verify: 'Installed Node failed verification — retry `elanous doctor --fix --yes`.',
+    verifyQuarantined: 'The new Node.js failed verification and was moved aside (not deleted) — run `elanous doctor --fix --yes` again for a fresh download; if it repeats, check antivirus quarantine and free space in %LOCALAPPDATA%.',
+    verifyRestored: 'The new Node.js failed verification and was moved aside; your previous working Node.js was restored — retry `elanous doctor --fix --yes` later; if it repeats, check antivirus quarantine in %LOCALAPPDATA%.',
     localAppData: 'LOCALAPPDATA is unset — run from a normal Windows user session and retry `elanous doctor --fix --yes`.',
     arch: 'Unsupported Windows CPU architecture — install Node.js LTS manually from https://nodejs.org.',
   },
@@ -531,6 +616,8 @@ const nextActionMessages = {
     extract: '압축 해제 실패 — %LOCALAPPDATA% 디스크 여유 공간을 확인한 뒤 `elanous doctor --fix --yes` 를 다시 실행하세요.',
     path: '사용자 PATH 갱신 실패 — 사용자 PATH 에 %LOCALAPPDATA%\\elanous\\tools\\node 를 추가하고 새 터미널을 여세요.',
     verify: '설치된 Node 확인 실패 — `elanous doctor --fix --yes` 를 다시 실행하세요.',
+    verifyQuarantined: '새로 받은 Node.js 가 확인에 실패해 옆으로 옮겼습니다(삭제 안 함) — `elanous doctor --fix --yes` 를 다시 실행하면 새로 받습니다. 반복되면 백신 격리와 %LOCALAPPDATA% 여유 공간을 확인하세요.',
+    verifyRestored: '새로 받은 Node.js 가 확인에 실패해 옆으로 옮기고, 이전에 잘 되던 Node.js 를 되돌려 두었습니다 — 나중에 `elanous doctor --fix --yes` 를 다시 실행하세요. 반복되면 %LOCALAPPDATA% 의 백신 격리를 확인하세요.',
     localAppData: 'LOCALAPPDATA 환경 변수가 없습니다 — 일반 Windows 사용자 세션에서 `elanous doctor --fix --yes` 를 다시 실행하세요.',
     arch: '지원하지 않는 Windows 아키텍처입니다 — https://nodejs.org 에서 Node.js LTS 를 직접 설치하세요.',
   },
@@ -595,15 +682,53 @@ export function defaultInstallExtractedDir(
   }
 }
 
-export function verifyManagedNode(dir: string, deps: WinNodeInstallDeps, policy: WinNativeNodePolicy): boolean {
+export interface ManagedNodeHealth {
+  ok: boolean;
+  nodeVersion: string | null;
+  npxOk: boolean;
+  detail: string;
+}
+
+/** Child env for probing a managed install: its own dir first on PATH (npx.cmd resolves node through PATH). */
+function managedProbeEnv(dir: string, parent: NonNullable<WinNodeInstallDeps['env']>) {
+  return withPath(parent, preferDir(dir, parent.PATH ?? parent.Path ?? ''));
+}
+
+/** Observe a managed Node folder: files, `node -v`, `npx -v`. `wantVersion` null accepts any parseable version. */
+export function diagnoseManagedNode(dir: string, deps: WinNodeInstallDeps, policy: WinNativeNodePolicy,
+  wantVersion: string | null = policy.version): ManagedNodeHealth {
   const run = deps.run ?? defaultRun(policy.timeoutsMs.probe);
-  const parent = deps.env ?? process.env;
-  const env = withPath(parent, preferDir(dir, parent.PATH ?? parent.Path ?? ''));
+  const env = managedProbeEnv(dir, deps.env ?? process.env);
   const exists = deps.exists ?? existsSync;
-  if (!['node.exe', 'npm.cmd', 'npx.cmd'].every(file => exists(win32.join(dir, file)))) return false;
-  const node = run('cmd', ['/d', '/c', 'node', '-v'], env);
-  const npx = run('cmd', ['/d', '/c', 'npx', '-v'], env);
-  return node?.code === 0 && parseNodeVersion(node.stdout) === policy.version && npx?.code === 0;
+  const missing = ['node.exe', 'npm.cmd', 'npx.cmd'].filter(file => !exists(win32.join(dir, file)));
+  if (missing.length) return { ok: false, nodeVersion: null, npxOk: false, detail: `missing ${missing.join(', ')} in ${dir}` };
+  // Run the managed files by absolute path: a bare `node`/`npx` resolves the current directory before PATH on Windows,
+  // so a stray node.exe there could pass for a broken managed install (r1 should ①).
+  const node = run(win32.join(dir, 'node.exe'), ['-v'], env);
+  const nodeVersion = node?.code === 0 ? parseNodeVersion(node.stdout) : null;
+  const npx = run('cmd', ['/d', '/c', win32.join(dir, 'npx.cmd'), '-v'], env);
+  const npxOk = npx?.code === 0;
+  if (!nodeVersion) return { ok: false, nodeVersion, npxOk, detail: `node -v exited ${node?.code ?? 'error'} in ${dir}` };
+  if (wantVersion && nodeVersion !== wantVersion) {
+    return { ok: false, nodeVersion, npxOk, detail: `node -v returned ${nodeVersion}, expected ${wantVersion}` };
+  }
+  if (!npxOk) return { ok: false, nodeVersion, npxOk, detail: `npx -v exited ${npx?.code ?? 'error'} in ${dir}` };
+  return { ok: true, nodeVersion, npxOk, detail: `node ${nodeVersion} and npx verified in ${dir}` };
+}
+
+export function verifyManagedNode(dir: string, deps: WinNodeInstallDeps, policy: WinNativeNodePolicy): boolean {
+  return diagnoseManagedNode(dir, deps, policy).ok;
+}
+
+/** Move a managed folder aside (renamed, never deleted) so the next install starts clean. Returns the new path. */
+function quarantineManagedDir(dir: string, tag: 'broken' | 'previous', deps: WinNodeInstallDeps): string {
+  const exists = deps.exists ?? existsSync;
+  const stamp = new Date((deps.now ?? Date.now)()).toISOString().replace(/\D/g, '').slice(0, 14);
+  const base = `${dir}.${tag}-${stamp}`;
+  let target = base;
+  for (let i = 1; exists(target) || exists(win32.join(target, 'node.exe')); i++) target = `${base}-${i}`;
+  (deps.renameDir ?? renameSync)(dir, target);
+  return target;
 }
 
 /** Fresh shell and practice paths are separate observations. Never repair the Machine PATH. */
@@ -728,11 +853,11 @@ export function installWinNativeNode(
   const managedExe = managedDir && win32.join(managedDir, 'node.exe');
   const managed = probe.belowMinimum && probe.source !== 'elanous' && managedExe && exists(managedExe)
     ? probeRun(managedExe, ['-v'], env) : null;
-  if (managedDir && managedExe && ((probe.source === 'elanous' && probe.matchesPolicyVersion) ||
-      (managed?.code === 0 && parseNodeVersion(managed.stdout) === policy.version))) {
-    if (!verifyManagedNode(managedDir, { ...deps, env, run: probeRun }, policy)) {
-      return fail('verify-failed', 'managed node -v or npx -v failed verification', 'verify', { installDir: managedDir });
-    }
+  const managedCandidate = !!managedDir && !!managedExe && ((probe.source === 'elanous' && probe.matchesPolicyVersion) ||
+      (managed?.code === 0 && parseNodeVersion(managed.stdout) === policy.version));
+  // A broken managed install (e.g. npx -v fails) is not a dead end: fall through to quarantine + re-download below.
+  const managedHealth = managedCandidate ? diagnoseManagedNode(managedDir!, { ...deps, env, run: probeRun }, policy) : null;
+  if (managedDir && managedExe && managedHealth?.ok) {
     const pathRes = ensureWinUserPathDir(managedDir, { ...deps, run: probeRun, env }, policy);
     if (!pathRes.ok) {
       return fail('path-failed', pathRes.error!, 'path', { installDir: managedDir });
@@ -757,6 +882,7 @@ export function installWinNativeNode(
       detail: `Node.js ${policy.version} (elanous-managed) verified for Elanous and Codex MCP (fresh shell managed: ${paths.fresh})`,
     };
   }
+  const brokenManagedDetail = managedHealth && !managedHealth.ok ? managedHealth.detail : null;
 
   const arch = winNativeNodeArch(deps.arch, policy);
   if (!arch) {
@@ -887,11 +1013,33 @@ export function installWinNativeNode(
     const stagedNodeRoot = exists(win32.join(nestedRoot, 'node.exe')) || exists(join(nestedRoot, 'node.exe'))
       ? nestedRoot
       : extractRoot;
+    const rename = deps.renameDir ?? renameSync;
+    // 4b. Set the existing folder aside (renamed, never deleted): a broken one stays for diagnosis,
+    //     a working one is the rollback target if the new copy fails verification.
+    let prior: { path: string; healthy: boolean; version: string | null } | null = null;
+    if (exists(installDir) || ['node.exe', 'npm.cmd', 'npx.cmd'].some(f => exists(win32.join(installDir, f)))) {
+      const health = diagnoseManagedNode(installDir, { ...deps, env, run: probeRun }, policy, null);
+      try {
+        prior = { path: quarantineManagedDir(installDir, health.ok ? 'previous' : 'broken', deps), healthy: health.ok, version: health.nodeVersion };
+      } catch (error) {
+        return fail('extract-failed', `could not move the existing ${installDir} aside: ${error instanceof Error ? error.message : String(error)}`,
+          'extract', { downloaded: true, checksumVerified: true, signatureVerified, installDir });
+      }
+    }
+    const restorePrior = (): string => {
+      if (!prior?.healthy) return '';
+      try {
+        rename(prior.path, installDir);
+        return `; previous working Node.js${prior.version ? ` ${prior.version}` : ''} restored at ${installDir}`;
+      } catch (error) {
+        return `; previous working Node.js left at ${prior.path} (restore failed: ${error instanceof Error ? error.message : String(error)})`;
+      }
+    };
     const moved = deps.installExtractedDir
       ? deps.installExtractedDir(stagedNodeRoot, installDir)
       : defaultInstallExtractedDir(stagedNodeRoot, installDir);
     if (!moved.ok) {
-      return fail('extract-failed', `failed to place Node.js into ${installDir}: ${moved.error ?? 'unknown error'}`, 'extract', {
+      return fail('extract-failed', `failed to place Node.js into ${installDir}: ${moved.error ?? 'unknown error'}${restorePrior()}`, 'extract', {
         downloaded: true,
         checksumVerified: true,
         signatureVerified,
@@ -899,37 +1047,42 @@ export function installWinNativeNode(
       });
     }
 
-    // 5. Verify installed node.exe and npx.cmd work.
+    // 5. Verify installed node.exe and npx.cmd work. A failing copy is moved aside, the previous working one restored.
+    const verifyFail = (why: string): WinNodeInstallResult => {
+      let aside = '';
+      let movedAside = false;
+      try {
+        aside = `; failed copy moved aside to ${quarantineManagedDir(installDir, 'broken', deps)}`;
+        movedAside = true;
+      } catch (error) {
+        aside = `; failed copy left in ${installDir} (move aside failed: ${error instanceof Error ? error.message : String(error)})`;
+      }
+      // The previous copy can only come back into an emptied install folder; the hint never claims a move that failed (r1 should ②).
+      const restored = movedAside ? restorePrior() : prior?.healthy ? `; previous working Node.js kept at ${prior.path}` : '';
+      const earlier = prior && !prior.healthy ? `; earlier broken install kept at ${prior.path}` : '';
+      const stage = !movedAside ? 'verify' : restored && !restored.includes('restore failed') ? 'verifyRestored' : 'verifyQuarantined';
+      return fail('verify-failed', `${why}${aside}${restored}${earlier}`, stage, {
+        downloaded: true, checksumVerified: true, signatureVerified, installDir,
+      });
+    };
     const nodeExe = win32.join(installDir, 'node.exe');
     const npxCmd = win32.join(installDir, 'npx.cmd');
     const npmCmd = win32.join(installDir, 'npm.cmd');
     if (!exists(nodeExe) || !exists(npmCmd) || !exists(npxCmd)) {
-      return fail('verify-failed', `installed archive in ${installDir} is missing node.exe, npm.cmd or npx.cmd`, 'verify', {
-        downloaded: true,
-        checksumVerified: true,
-        signatureVerified,
-        installDir,
-      });
+      return verifyFail(`installed archive in ${installDir} is missing node.exe, npm.cmd or npx.cmd`);
     }
-    const nodeCheck = probeRun(nodeExe, ['-v'], env);
+    // npx.cmd finds node through PATH — probe with the new install first on PATH.
+    const verifyEnv = managedProbeEnv(installDir, env);
+    const nodeCheck = probeRun(nodeExe, ['-v'], verifyEnv);
     const gotVersion = nodeCheck && nodeCheck.code === 0 ? parseNodeVersion(nodeCheck.stdout) : null;
     if (gotVersion !== policy.version) {
-      return fail('verify-failed', `installed node -v returned ${gotVersion ?? 'error'}, expected ${policy.version}`, 'verify', {
-        downloaded: true,
-        checksumVerified: true,
-        signatureVerified,
-        installDir,
-      });
+      return verifyFail(`installed node -v returned ${gotVersion ?? 'error'}, expected ${policy.version}`);
     }
-    const npxCheck = probeRun('cmd', ['/d', '/c', npxCmd, '-v'], env);
+    const npxCheck = probeRun('cmd', ['/d', '/c', npxCmd, '-v'], verifyEnv);
     if (!npxCheck || npxCheck.code !== 0) {
-      return fail('verify-failed', `installed npx -v exited ${npxCheck?.code ?? 'error'}`, 'verify', {
-        downloaded: true,
-        checksumVerified: true,
-        signatureVerified,
-        installDir,
-      });
+      return verifyFail(`installed npx -v exited ${npxCheck?.code ?? 'error'}`);
     }
+    if (prior?.healthy) { try { removeTree(prior.path); } catch { /* previous copy is only disk space */ } }
 
     // 6. Add installDir to User PATH (single deduped entry) + broadcast WM_SETTINGCHANGE.
     const pathRes = ensureWinUserPathDir(installDir, { ...deps, run: probeRun, env }, policy);
@@ -959,7 +1112,8 @@ export function installWinNativeNode(
       pathBroadcast: pathRes.broadcast,
       adminRequired: false,
       wslRequired: false,
-      detail: `Node.js ${gotVersion} (${arch}, SHASUMS256 verified) installed at ${installDir} and added to user PATH (fresh shell managed: ${paths.fresh})`,
+      detail: `Node.js ${gotVersion} (${arch}, SHASUMS256 verified) installed at ${installDir} and added to user PATH (fresh shell managed: ${paths.fresh})${
+        brokenManagedDetail ? ` — repaired broken install (${brokenManagedDetail}); broken copy kept at ${prior?.path ?? 'n/a'}` : ''}`,
     };
   } finally {
     try { removeTree(workDir); } catch { /* best-effort staging cleanup */ }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/E4-SCENE-DESKTOP-DEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-17 E4-SCENE-DESKTOP-DEPS",
+      "reason": "A scene's declared packages are installed on the remote e4 checkout (scripts off); undeclared scenes get none; an install failure is infra."
+    }
+  }
+}

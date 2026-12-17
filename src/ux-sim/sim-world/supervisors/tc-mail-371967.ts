@@ -10,14 +10,14 @@ const cell = 'TC-MAIL-371967';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: cell,
-  title: 'TC delegates the complete pre-gate repair request',
+  title: 'TC delegates the complete pre-gate repair request a person relays (newline normalized · MACHINE-MAIL-NOT-CELL: the LAND-GRAPH copy itself is a lane event)',
   async run(ctx) {
     const organ = loadOrgans().find(entry => entry.spec?.id === 'tc')?.spec;
     if (!organ) return { ok: false, diff: 'TC organ did not load' };
 
     for (const [form, separator] of [['single-line', ' '], ['wrapped', '\n']] as const) {
       const root = join(ctx.universeRoot, form);
-      const mail = { id: 371967, from: 'LAND-GRAPH', kind: 'request', body: incident + separator + instruction };
+      const mail = { id: 371967, from: 'OP', kind: 'request', body: incident + separator + instruction };
       const goals: { id: string; title: string; owner: string; source: number; body: string; claim: string }[] = [];
       let seen = false;
       const port = ctx.recorder.wrapSeams({
@@ -40,8 +40,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           !readRx(prescriptionsPath(root, organ.id)).some(row => row.actor === 'DSP' && row.status === 'verified')) {
         return { ok: false, diff: `${form}: expected one acknowledged DSP delegation` };
       }
-      if (goal.body !== mail.body || !goal.title.startsWith('[LAND-GRAPH mail#371967]') || goal.title.includes('\n') ||
-          goal.claim !== `[LAND-GRAPH mail#371967] ${incident} ${instruction}`) {
+      if (goal.body !== mail.body || !goal.title.startsWith('[OP mail#371967]') || goal.title.includes('\n') ||
+          goal.claim !== `[OP mail#371967] ${incident} ${instruction}`) {
         return { ok: false, diff: `${form}: fleet goal lost the repair instruction: ${goal.claim}` };
       }
     }

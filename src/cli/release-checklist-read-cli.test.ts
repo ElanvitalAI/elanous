@@ -854,3 +854,26 @@ test('dispatch readback: partial read with the bound row → observed; without i
   expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: FAILURE_RC, stdout: `${receiptRow(boundReceipt)}\n` } }))).toBe(false);
   expect(remoteEvidenceEventObserved('msb1', receipt, scopedLogsRunner({ prod: emptyProd, all: { status: ELN_LOGS_PARTIAL_READ_EXIT, stdout: `${unreadableMetaLine}\n${receiptRow({ ...boundReceipt, cellId: 'OTHER-CELL' })}\n` } }))).toBe(false);
 });
+
+// NEXUS-TEST-CANDIDATES-HEALTH-FILTER (12-17 live: aws2 = world host@1 unhealthy · registry down, still tried first)
+test('evidence run skips a registered test host the world ledger reads as down (health-only · registry-only) and runs on the next', () => {
+  const hostLogs: Record<string, unknown>[] = [];
+  const ran = fakeTestHost(SUCCESS_RC, hostLogs, 'mbp');
+  const fake = evidenceRunFake({ status: SUCCESS_RC, host: 'mshq', registry: testRegistry, dispatch: ran });
+  const healthOnly = runChecklistEvidence('0.3.31', runCell.id, { ...fake.deps, hostHealth: () => [{ id: 'msb1', health: 'unhealthy', registryHealth: 'ready', state: 'active' }] });
+  expect(healthOnly.dispatch?.executedOn).toBe('mbp');
+  const registryOnly = runChecklistEvidence('0.3.31', runCell.id, { ...fake.deps, hostHealth: () => [{ id: 'msb1', health: 'healthy', registryHealth: 'down', state: 'active' }] });
+  expect(registryOnly.dispatch?.executedOn).toBe('mbp');
+  expect(fake.dispatched.map((request) => request.host)).toEqual(['mbp', 'mbp']);
+});
+
+test('evidence run: every registered test host down in the world ledger → «no test host reached» (the desk\'s infra words), not «no test host registered»', () => {
+  const fake = evidenceRunFake({ status: SUCCESS_RC, host: 'mshq', registry: testRegistry });
+  const down = (id: string) => ({ id, health: 'unhealthy', registryHealth: 'down', state: 'active' });
+  const deps = { ...fake.deps, hostHealth: () => testRegistry.map((entry) => down(entry.key)) };
+  expect(() => runChecklistEvidence('0.3.31', runCell.id, deps)).toThrow('등록 시험 호스트 어디에도 닿지 않았다');
+  expect(fake.dispatched).toEqual([]);
+  // a registry with no test host at all stays the user error
+  const empty = evidenceRunFake({ status: SUCCESS_RC, host: 'mshq', registry: [registryEntry('mshq')] });
+  expect(() => runChecklistEvidence('0.3.31', runCell.id, { ...empty.deps, hostHealth: () => [] })).toThrow('등록된 시험 호스트가 없다');
+});

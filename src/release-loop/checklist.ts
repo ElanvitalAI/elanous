@@ -10,7 +10,7 @@ import { recordFact } from '../fed-state/ledger.js';
 import { debug } from '../debug/log.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { parseTargetPathHintLine } from './checklist-target-path-hint.js';
-import { parseEvidenceRunCommand } from './checklist-evidence-run.js';
+import { parseEvidenceRunCommand, simEvidenceHead } from './checklist-evidence-run.js';
 import { replayUpstreamCheck } from './upstream-check-replay.js';
 import { parseProvenanceEvidenceLine, provenanceEvidenceLine, validateProvenance, type Provenance } from '../provenance/provenance.js';
 import { messageRouteFor } from '../loops/msg-address.js';
@@ -242,7 +242,8 @@ export function judgeCellInput(i: ChecklistItem, writerSeat?: string) {
 
 /** Test runs (bun test · tsc · pregate) — the seat host refuses to execute these locally. */
 export function isTestRunCommand(command: string): boolean {
-  if (/^eln +sim +(?:run|elan) /u.test(command.trim())) return true;
+  // EVIDENCE-RUN-TREE-SIM-FORM: every policy head (judging.yaml evidence_command.sim_heads) is a sim run — dispatched like `eln sim`
+  if (simEvidenceHead(command)) return true;
   return /(?:^|[\s;&|(])(?:bun\s+(?:run\s+)?test|bunx?\s+tsc|tsc|npx\s+tsc|(?:\S*\/)?pregate(?:\.py)?)(?=$|[\s;&|)])/u.test(command);
 }
 
@@ -254,12 +255,14 @@ export const EVIDENCE_COMMIT_ABBREV = 12;
  * from the HQ host also names the ledger host and the commit it ran at («원장 <hq> · 실행 @<sha12>»). A run that fell back past a
  * declaration outside the allow-list ends with «· 폴백: <evidenceFallbackNote>» (JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK).
  */
-export function checklistEvidenceRunLine(input: { runId: string; at: string; cellId: string; command: string; host: string; ledgerHost?: string; commit?: string; cwd?: string; fallback?: string | null }): string {
+export function checklistEvidenceRunLine(input: { runId: string; at: string; cellId: string; command: string; host: string; ledgerHost?: string; commit?: string; cwd?: string; fallback?: string | null; universe?: string }): string {
   const dispatched = input.ledgerHost && input.commit ? ` · 원장 ${input.ledgerHost} · 실행 ${input.host} @${input.commit.slice(0, EVIDENCE_COMMIT_ABBREV)}` : '';
+  // EVIDENCE-RUN-TREE-SIM-FORM: a tree-form sim command names its universe and the HEAD it ran at («universe tree @<sha>»).
+  const universe = input.universe ? ` · universe ${input.universe}${input.commit ? ` @${input.commit.slice(0, EVIDENCE_COMMIT_ABBREV)}` : ''} · tree_clean=true` : '';
   // A workspace package's tests run from that package directory («cwd apps/pwa»); a root run carries no cwd token.
   const cwd = input.cwd ? ` · cwd ${input.cwd}` : '';
-  const label = input.command.trimStart().startsWith('eln ') ? '증거 명령' : '명령';
-  return `E4 test 층 — runId ${input.runId} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${input.at} · host ${input.host} · 칸 ${input.cellId} · ${label}: ${input.command}${cwd} · rc 0${dispatched} (evidence run · synthetic/test)${input.fallback ? ` · 폴백: ${input.fallback}` : ''}`;
+  const label = input.command.trimStart().startsWith('eln ') || simEvidenceHead(input.command) ? '증거 명령' : '명령';
+  return `E4 test 층 — runId ${input.runId} · event: ${CHECKLIST_EVIDENCE_RUN_EVENT} · ${input.at} · host ${input.host} · 칸 ${input.cellId} · ${label}: ${input.command}${cwd} · rc 0${dispatched}${universe} (evidence run · synthetic/test)${input.fallback ? ` · 폴백: ${input.fallback}` : ''}`;
 }
 
 export function devVersion(): string {
@@ -825,7 +828,9 @@ function assertNoOuterWhitespaceCellId(id: string): void {
 export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; contract?: GoalContract; dataPointer?: CellDataPointer; source?: string;
   /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
    *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
-  origin?: CellOrigin };
+  origin?: CellOrigin;
+  /** GOAL-CONTRACT-AT-REGISTRATION — the writer's security4 DECLARATION for a contract drafted at the door (never inferred) · not stored */
+  security4?: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss' | 'unknown' };
 
 function validateCellNature(value: unknown): void {
   if (value === undefined || value === null) return;
@@ -935,8 +940,36 @@ function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by
   return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
-export function addItem(v: string, input: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
-  const refs = validateAddInput(input);
+/** GOAL-CONTRACT-AT-REGISTRATION — a new code cell without a contract gets a goal-contract@1 drafted at the door from its own fields
+ *  (src/kit/contract-intake) when the writer DECLARES security4 (`security4` · never inferred — OP 12-17 fail-closed) · otherwise the
+ *  door's refusal names why (needs-contract: <reason> · e.g. «security4 미선언 — 초안 준비됨»). Rollover copies never pass here.
+ *  Returns the input to validate (the same object when untouched). */
+export function draftContractAtDoor(input: ChecklistAddInput): { input: ChecklistAddInput; needs?: string } {
+  if (input.contract !== undefined || typeof input.id !== 'string' || typeof input.title !== 'string') return { input };
+  const intake = require('../kit/contract-intake/draft.js') as typeof import('../kit/contract-intake/draft.js');
+  if (!intake.isCodeCell(input)) return { input };
+  const { loadCellDoorPolicy } = require('../kit/cell-door/index.js') as typeof import('../kit/cell-door/index.js');
+  const d = intake.draftCellContract(input, loadCellDoorPolicy(), input.security4);
+  if (d.outcome !== 'drafted') return { input, needs: d.reason };
+  const mark = intake.draftMark(d.scene, d.security4);
+  return { input: { ...input, contract: d.contract, doneProof: input.doneProof ?? d.doneProof, source: input.source?.trim() ? `${input.source}\n${mark}` : mark } };
+}
+
+/** Validate a drafted row: only the contract refusal is annotated with needs-contract (the same error object · its type and findings
+ *  stay) — every other input error reads as before. */
+function validateDrafted(drafted: { input: ChecklistAddInput; needs?: string }): string[] | undefined {
+  try { return validateAddInput(drafted.input); }
+  catch (error) {
+    const findings = (error as { findings?: ReadonlyArray<{ rule?: string }> } | null)?.findings;
+    if (drafted.needs && error instanceof Error && findings?.some(f => f.rule === 'core-edge-proof')) error.message = `${error.message}\nneeds-contract: ${drafted.needs}`;
+    throw error;
+  }
+}
+
+export function addItem(v: string, raw: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
+  const drafted = draftContractAtDoor(raw);
+  const input = drafted.input;
+  const refs = validateDrafted(drafted);
   return mutate(v, (data, otherItems) => {
     if (data.items.some((item) => item.id === input.id)) throw new CliUserError(`이미 있는 칸: ${input.id}`, 'set <id> 로 고친다');
     const collisions = otherItems(input.id);
@@ -1012,8 +1045,16 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
     entry.errors.push(message);
     errors.set(index, entry);
   };
-  const refs = inputs.map((input, index) => {
-    try { return validateAddInput(input); } catch (error) { fail(index, error instanceof Error ? error.message : String(error)); return undefined; }
+  // GOAL-CONTRACT-AT-REGISTRATION: each row drafts once at the door — the drafted row is the one validated AND stored; a draft that
+  // throws is that row's error (never swallowed)
+  const drafts = inputs.map((input, index) => {
+    try { return draftContractAtDoor(input); } catch (error) { fail(index, error instanceof Error ? error.message : String(error)); return null; }
+  });
+  inputs = drafts.map((d, index) => d?.input ?? inputs[index]!);
+  const refs = inputs.map((_input, index) => {
+    const d = drafts[index];
+    if (!d) return undefined;
+    try { return validateDrafted(d); } catch (error) { fail(index, error instanceof Error ? error.message : String(error)); return undefined; }
   });
   const firstRow = new Map<string, number>();
   inputs.forEach((input, index) => {
@@ -1159,7 +1200,7 @@ function parseBulkMarkdown(lines: string[]): ChecklistAddInput[] {
   });
 }
 
-export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; contract?: GoalContract; origin?: CellOrigin; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null; reason?: string }, by: string): Checklist {
+export function setItem(v: string, id: string, patch: { status?: ChecklistStatus; evidence?: string; provenance?: Provenance; knownIssue?: string | null; body?: string | null; doneCriterion?: string | null; doneProof?: DoneProof | null; contract?: GoalContract | null; origin?: CellOrigin; dataPointer?: CellDataPointer | null; source?: string | null; refs?: string[]; owner?: string; disposition?: ChecklistDisposition; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>> | null; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean | null; reserve?: boolean | null; reason?: string }, by: string): Checklist {
   const out = setItemGuarded(v, id, patch, by);
   recordCellFacts(v, [id], patch, by);
   return out;
@@ -1392,7 +1433,8 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         }
       }
       validateDoneProof(patch.doneProof);
-      if (patch.contract !== undefined) {
+      // GOAL-CONTRACT-AT-REGISTRATION: `contract: null` = the undo of a drafted contract (contract-intake --undo) — clears it
+      if (patch.contract !== undefined && patch.contract !== null) {
         const contract = requireChecklistContract(patch.contract);
         const completion = contractCompletion(contract);
         patch = {
@@ -1410,7 +1452,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       if (patch.contract !== undefined || patch.doneCriterion !== undefined || patch.doneProof !== undefined || patch.kind !== undefined || patch.dispatchKind !== undefined || patch.owner !== undefined) {
         const proof = patch.doneProof === null ? undefined : patch.doneProof ?? item.doneProof;
         const checksDoneProof = patch.contract !== undefined || patch.doneCriterion !== undefined || patch.doneProof !== undefined;
-        cellDoor({ id, title: item.title, body: patch.body ?? item.body, existingCard: patch.dispatchKind === undefined || patch.dispatchKind === item.dispatchKind, contract: patch.contract ?? item.contract, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}), ...(checksDoneProof && patch.origin ? { origin: patch.origin } : {}) }, 'set');
+        cellDoor({ id, title: item.title, body: patch.body ?? item.body, existingCard: patch.dispatchKind === undefined || patch.dispatchKind === item.dispatchKind, contract: patch.contract === null ? undefined : patch.contract ?? item.contract, ...(patch.owner !== undefined ? { owner: patch.owner } : {}), kind: patch.kind ?? item.kind, dispatchKind: patch.dispatchKind ?? item.dispatchKind, ...(proof ? { doneProof: proof } : {}), ...(checksDoneProof && patch.origin ? { origin: patch.origin } : {}) }, 'set');
       }
       const fields = (['evidence', 'knownIssue', 'body', 'doneCriterion', 'doneProof', 'contract', 'dataPointer', 'source', 'owner', 'status', 'disposition', 'kind', 'dispatchKind', 'nature', 'priority', 'predecessors', 'deadlineVersion', 'ceoMinutes', 'ceoDate', 'accelerator', 'reserve', 'refs'] as const).filter((field) => patch[field] !== undefined && JSON.stringify(patch[field]) !== JSON.stringify(item[field] ?? null));
       // CHECKLIST-PROOF-AMEND E1: amending the proof or the contract of a signed (green) cell reopens it — the old signature
@@ -1428,7 +1470,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         const from = item[field];
         const reopened = field === 'status' && patch.status === undefined;
         const to = reopened ? 'yellow' : field === 'dataPointer' && patch.dataPointer !== null && patch.dataPointer !== undefined ? normalizeCellDataPointer(patch.dataPointer) : patch[field]!;
-        if ((field === 'accelerator' || field === 'reserve' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'dataPointer' || field === 'source' || field === 'nature') && to === null) delete (item as unknown as Record<string, unknown>)[field];
+        if ((field === 'accelerator' || field === 'reserve' || field === 'knownIssue' || field === 'body' || field === 'doneCriterion' || field === 'doneProof' || field === 'contract' || field === 'dataPointer' || field === 'source' || field === 'nature') && to === null) delete (item as unknown as Record<string, unknown>)[field];
         else (item as unknown as Record<string, unknown>)[field] = to;
         item.updatedAt = at;
         item.updatedBy = by;

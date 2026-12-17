@@ -7,8 +7,12 @@ import { aggregateLandAttribution, buildAttributedLandFact, type LandAttribution
 import type { StageRow } from '../kit/stage-ledger/index.js';
 import { loadRailPolicy } from '../kit/stage-ledger/rail.js';
 import { type Fact, readFacts } from './ledger.js';
+import { simulationKpi } from './simulation-kpi.js';
+import { defaultSeatStateRoot } from '../knowledge/docs-roots.js';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
 
 export interface FedKpi {
+  simulation?: ReturnType<typeof simulationKpi>;
   windowStart: string; windowEnd: string; hours: number;
   idleWithWorkHands: number; idleWithWorkSeats: string[];
   landedPerHour: number; landed: number;
@@ -455,7 +459,13 @@ function formatAchievementLine(a: import('./actions.js').SeatAchievement): strin
   return `${a.seat} actions: ${a.actions} (${a.perHour}/h)${kinds ? ` · ${kinds}` : ''} · 성과 ${a.score}/5`;
 }
 
+// Only the CLI needs the weekly receipt scan. Keep pulse and historical chart reads ledger-only.
+export function withSimulationKpi(k: FedKpi, root = elanousStateRoot(), seatState = defaultSeatStateRoot()): FedKpi {
+  return { ...k, simulation: simulationKpi(root, seatState, Date.parse(k.windowEnd), parseWindow('7d')) };
+}
+
 export function formatFedKpi(k: FedKpi): string {
+  const percent = (value?: number | null) => value == null ? '미측정' : `${value}%`;
   return [
     `fed kpi ${k.windowStart} → ${k.windowEnd} (${k.hours}h)`,
     `idle-with-work hands: ${k.idleWithWorkHands}${k.idleWithWorkSeats.length ? ` (${k.idleWithWorkSeats.join(',')})` : ''}`,
@@ -463,6 +473,9 @@ export function formatFedKpi(k: FedKpi): string {
     `OP inbound/h: ${k.opInboundPerHour} (${k.opInbound})`,
     `OP turns opened by mail: ${k.opTurnsByMailPct === null ? 'n/a' : `${k.opTurnsByMailPct}%`} (${k.opTurnsByMail}/${k.opTurns})`,
     `aux: work-next ${k.aux.workNext} · claims ${k.aux.claims} · steward wakes ${k.aux.stewardWakes} · reclaims ${k.aux.reclaims} · blocks ${k.aux.blocks} · greens ${k.aux.greens}`,
+    `Policy changes passing the simulation gate (7d): ${percent(k.simulation?.gatePassPct)}`,
+    `Incidents caught in advance by simulation (7d): ${k.simulation?.caught ?? '미측정'}`,
+    `Expectation-table pass rate: ${percent(k.simulation?.expectationPassPct)}`,
     ...(k.opAchievement ? [formatAchievementLine(k.opAchievement)] : []),
     ...(k.opReadjust ? [(require('../kit/op-purpose/index.js') as typeof import('../kit/op-purpose/index.js')).readjustKpiLine(k.opReadjust)] : []),
     ...(k.railLostWork ? [formatRailLostWork(k.railLostWork)] : []),

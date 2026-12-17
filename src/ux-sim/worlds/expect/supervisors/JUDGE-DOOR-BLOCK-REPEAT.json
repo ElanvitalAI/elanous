@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-DOOR-BLOCK-REPEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-17 JUDGE-DOOR-BLOCK-REPEAT",
+      "reason": "Under the shipped agent.yaml policies the judge butler's door holds a refusal whose judgment inputs stand still: a 14-tick replay of the 12-17 WIN-NATIVE-EDGES-1215 run (a new butler build every tick · facts re-read as carried · the same evidence lines re-written) writes 2 door-blocks under one fingerprint — the first judgment and the one ceiling re-judgment at door_hold_min 180 (was 14 under 14 fingerprints); a new receipt line re-judges at once under a new fingerprint; a build-only change stays held."
+    }
+  }
+}

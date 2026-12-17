@@ -100,3 +100,27 @@ describe('SIM-RUNNER-WALL-CAP', () => {
     expect(summary.scenarios[0]!.diffFirstLine).toContain('wall cap 1500ms');
   }, 30_000);
 });
+
+test('JOB-OVERRUN-REAPER: the pack kill constant equals simkit.yaml run.pack_kill_ms (the reaper measures sim-runner jobs against it)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { parse } = await import('yaml');
+  const { SIM_WORLD_PACK_KILL_MS } = await import('./kernel.js');
+  const doc = parse(readFileSync(new URL('../../../graphs/policies/simkit.yaml', import.meta.url), 'utf8')) as { run: { pack_kill_ms: number } };
+  expect(doc.run.pack_kill_ms).toBe(SIM_WORLD_PACK_KILL_MS);
+});
+
+test('JOB-OVERRUN-REAPER: a sandbox runner registers one sim-runner job row — in an isolated registry, never the real one', async () => {
+  const root = scratch();
+  const registry = join(root, 'job-registry');
+  const prior = process.env.ELANOUS_JOB_REGISTRY_ROOT;
+  process.env.ELANOUS_JOB_REGISTRY_ROOT = registry;
+  try {
+    const quick = join(root, 'quick-runner.ts');
+    writeFileSync(quick, 'console.log(JSON.stringify({ rows: [], events: [] }));\n');
+    await runPackInSandbox({ world: 'memory', only: 'QUICK', seed: 1, engine: 'legacy' } as never, root, {}, 30_000, quick);
+  } finally { if (prior === undefined) delete process.env.ELANOUS_JOB_REGISTRY_ROOT; else process.env.ELANOUS_JOB_REGISTRY_ROOT = prior; }
+  const rows = readFileSync(join(registry, 'res', 'reaper', 'registry.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { kind: string; job: string; pgid: number; pid: number });
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ kind: 'sim-runner', job: expect.stringContaining('memory/QUICK') });
+  expect(rows[0]!.pgid).toBe(rows[0]!.pid);
+});

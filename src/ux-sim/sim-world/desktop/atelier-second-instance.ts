@@ -98,6 +98,7 @@ async function exercise(check: Check, seed: number) {
           return Response.json({ error: { code: 'code-revoked', message: 'Code withdrawn.' } }, { status: 403 });
         }
         return Response.json({
+          badge: offer,
           seats: [{
             grant: `g-${seed}`,
             seat: `s-${seed}`,

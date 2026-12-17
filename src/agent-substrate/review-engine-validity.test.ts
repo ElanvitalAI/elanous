@@ -55,3 +55,13 @@ describe('assessReviewEngineValidity', () => {
     expect(assessReviewEngineValidity({})).toEqual({ invalid: false, respondedEngine: 'unmeasured' });
   });
 });
+
+test('policy-authorized fallback accepts only a measured member of the chain', () => {
+  const fallback = { requestSource: 'fallback' as const, allowedFallbackModels: ['gpt-6.1-terra'] };
+  expect(assessReviewEngineValidity({ requested: 'acp:claude', respondedModel: 'gpt-6.1-terra', landingGateState: 'mismatch', ...fallback }).invalid).toBe(false);
+  expect(assessReviewEngineValidity({ requested: 'acp:claude', respondedModel: 'z-ai/glm-5.3', landingGateState: 'mismatch', ...fallback }).invalid).toBe(true);
+  expect(assessReviewEngineValidity({ requested: 'acp:claude', respondedModel: 'gpt-6.1-terra', landingGateState: 'mismatch', ...fallback, requestSource: 'explicit' }).invalid).toBe(true);
+  expect(assessReviewEngineValidity({ requested: 'acp:claude', respondedModel: 'gpt-6.1-terra', landingGateState: 'denied', ...fallback }).invalid).toBe(true);
+  expect(assessReviewEngineValidity({ requested: 'acp:claude', landingGateState: 'mismatch', ...fallback }).invalid).toBe(true);
+  expect(assessReviewEngineValidity({ requested: 'acp:claude', respondedModel: 'deepseek-v3', ...fallback }).invalid).toBe(true);
+});

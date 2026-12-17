@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: HANDLE-DRIVES-PUBLIC-SLUG
+    module: src/ux-sim/sim-world/nexus/HANDLE-DRIVES-PUBLIC-SLUG.ts

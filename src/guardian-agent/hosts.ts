@@ -16,6 +16,7 @@ import { foldWorld } from '../resource-ledger/world-registry.js';
 import { availabilityStep, liveAvailabilityPolicy, POLICY_ABSENT, type AvailabilityPolicy } from '../kit/resource-facts/availability.js';
 import type { WorldActor } from '../resource-ledger/world-types.js';
 import { diskHoldOf } from '../kit/reap/hand-wt-age.js';
+import { ps51Argv } from '../kit/win-ps/ps51.js';
 
 /** Paid VMs only as a last resort and never auto-started here (cloud set · the facts' `paid` flag is the routing truth).
  *  CLOUD-HQ-FORMAL (대표 12-03): the probe set and «which host is the HQ» come from resource facts (kit/resource-facts
@@ -29,7 +30,10 @@ export interface HostProbe { readonly host: string; readonly reachable: boolean;
   /** Available bytes on the home filesystem, in MiB; null means measurement failed. */
   readonly diskFreeMb?: number | null;
   /** The HQ host (resource facts `hq` · lease holder ⊕ federation.yaml) — never runs heavy work (HQ_HEAVY_FORBIDDEN). */
-  readonly hq?: boolean }
+  readonly hq?: boolean;
+  /** HOST-PROBE-RC-NOT-TRANSPORT: the ssh exit code of a failed probe (255 = transport · 1 = the remote shell answered but the POSIX
+   *  probe did not run · 0 = answered, unparsable) · absent = no ssh ran (tailnet offline · timeout) */
+  readonly rc?: number | null }
 export const ratio = (p: HostProbe): number => (p.load1 !== null && p.ncpu ? p.load1 / p.ncpu : Number.POSITIVE_INFINITY);
 export const isPaid = (host: string): boolean => (PAID_HOSTS as readonly string[]).includes(host);
 
@@ -59,11 +63,47 @@ export function probeHost(host: string, deps: { ssh?: typeof spawnSync; tailnetP
     if ((deps.tailnetPresence ?? liveTailnetPresence)(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
   } catch { /* no tailnet view → the ssh probe decides */ }
   const r = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}'`], { encoding: 'utf8', timeout: 10_000 });
-  if (r.status !== 0) return { host, reachable: false, load1: null, ncpu: null, why: (r.stderr || r.error?.message || `rc ${r.status}`).trim().slice(0, 80) };
-  const lines = (r.stdout ?? '').trim().split('\n');
-  const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
-  return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), diskFreeMb: parseDiskFreeKb(lines[3]) } : { host, reachable: false, load1: null, ncpu: null, why: 'unparsable probe' };
+  // WIN-PS51-OVER-SSH: the shell answered but the POSIX probe did not run (rc ≠ 255 · or rc 0 with no numbers) → the same four
+  // lines from PowerShell 5.1 (a Windows host · elangram). ssh 255 / timeout is transport: no second try.
+  const parsed = (out: string) => {
+    const lines = out.replace(/\r/gu, '').trim().split('\n');
+    const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
+    return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), diskFreeMb: parseDiskFreeKb(lines[3]) } : null;
+  };
+  const first = r.status === 0 ? parsed(r.stdout ?? '') : null;
+  if (first) return first;
+  // ssh's own transport words on stderr, an empty stderr with 255, or no exit at all = the host was not reached: no second ssh
+  // (pulse budget). A remote cmd.exe can exit 255 too (12-17 elangram — its stderr is cmd's own text), so the rc alone does not decide.
+  const status = typeof r.status === 'number' ? r.status : null;
+  const err = String(r.stderr ?? '').trim();
+  const transport = (st: number | null, e: string) => st === null || (st === 255 && (!e || SSH_TRANSPORT_ERR.test(e)));
+  let rc: number | null = status;
+  let why = (err || r.error?.message || `rc ${r.status}`).slice(0, 80);
+  if (!transport(status, err)) {
+    const w = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, ...ps51Argv(WIN_PROBE_PS)], { encoding: 'utf8', timeout: 10_000 });
+    const win = w.status === 0 ? parsed(w.stdout ?? '') : null;
+    if (win) return win;
+    // the second answer decides: timeout · 255 with an empty or ssh-own stderr = transport · 255 with a remote program's own words
+    // (the host answered twice — 12-17 r1 should 1) = answered, not measurable (1) · 0 = answered, unparsable · other rc = that rc
+    const w2 = typeof w.status === 'number' ? w.status : null;
+    const e2 = String(w.stderr ?? '').trim();
+    // r1 should 2: a first answer with a real exit (0 unparsable · 1 · 127 …, not 255) already proved the host reached — a second
+    // that times out or dies in transport must not turn it into a transport fail (3 of those would down a live host): keep the first rc
+    const reached = status !== null && status !== 255;
+    rc = transport(w2, e2) ? (reached ? status : w2) : w2 === 255 ? 1 : w2;
+    const werr = e2 || (w.error?.message ?? '') || `rc ${w.status}`;
+    why = `${why} · ps51: ${werr}`.slice(0, 160);
+    if (rc === 0) return { host, reachable: false, load1: null, ncpu: null, rc: 0, why: 'unparsable probe' };
+  }
+  if (r.status !== 0 || rc !== 0) return { host, reachable: false, load1: null, ncpu: null, rc, why };
+  return { host, reachable: false, load1: null, ncpu: null, rc: 0, why: 'unparsable probe' };
 }
+/** ssh's own failure lines (never a remote program's) */
+const SSH_TRANSPORT_ERR = /^(ssh: |ssh_exchange_identification:|kex_exchange|client_loop:|mux_client_|Received disconnect|Disconnected from|Connection (timed out|refused|closed|reset)|Connection to \S+ closed|packet_write_wait:|Read from remote host|Permission denied|Host key verification|banner exchange|Could not resolve)/mu;
+/** PowerShell 5.1 twin of the POSIX probe: ncpu · load (CPU % × ncpu — Windows has no load average) · free RAM KiB · home-drive free KiB. */
+const WIN_PROBE_PS = `$c=[Environment]::ProcessorCount;$l=(Get-CimInstance Win32_Processor|Measure-Object LoadPercentage -Average).Average;` +
+  `$o=Get-CimInstance Win32_OperatingSystem;$d=(Get-PSDrive ($env:USERPROFILE.Substring(0,1))).Free;` +
+  `"$c";[string]::Format([System.Globalization.CultureInfo]::InvariantCulture,'{0:F2}',[double]($l/100*$c));"$($o.FreePhysicalMemory)";"$([math]::Floor($d/1024))"`;
 
 // ── 임대관 host facts → WORLD-REGISTRY (CEO 10:5x «machines must be routed by the ledger») ──────────────────────
 // kit/resource-facts (#40405) routes from the host rows; the 임대관 keeps them live each pulse: `health` (healthy · unhealthy ·

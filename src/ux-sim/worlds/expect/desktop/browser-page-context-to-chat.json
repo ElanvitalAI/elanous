@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PAGE-CONTEXT-TO-CHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real BrowserPane «Send Page to Chat» with fake Electron/CDP; one masked bounded chip, password/agent-tab/stale/no-chat refused."
+    }
+  }
+}

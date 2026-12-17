@@ -28,6 +28,8 @@ export type Route = 'goal' | 'decompose' | 'human';
 export type FailureAction = 'retry' | 'organ' | 'human' | 'next' | 'repair';
 
 export interface BoardItem {
+  readonly source?: string | null;
+  readonly body?: string | null;
   readonly id: string;
   readonly title?: string | null;
   readonly status?: string | null;
@@ -50,6 +52,7 @@ export interface BoardItem {
 }
 
 export interface Candidate {
+  readonly split?: { parent: string; files: string[]; text: string };
   readonly id: string;
   readonly version: string;
   readonly priority: string;
@@ -62,7 +65,12 @@ export interface Candidate {
 }
 
 export interface RouteRule { readonly route: Route; readonly id?: RegExp; readonly text?: RegExp; readonly why: string }
-export interface FailureClassRule { readonly cls: string; readonly match: RegExp; readonly action: FailureAction; readonly organ: string | null }
+export interface FailureClassRule { readonly cls: string; readonly match: RegExp; readonly action: FailureAction; readonly organ: string | null;
+  /** CARDED-NO-PR-RECARD: `judge` = before the retry, a main commit naming the cell hands it to the judge butler's path (that PR as
+   *  the cell's evidence · the goal ends · never done) — only a cell main does not name is re-authored */
+  readonly onMain?: 'judge';
+  /** CARDED-NO-PR-RECARD: the retry leaves the host it failed on (its account / brain pin) — the next placement takes another */
+  readonly avoidHost?: boolean }
 
 export interface FleetConductorPolicy {
   readonly pregateFailureNodeId?: string;
@@ -153,7 +161,7 @@ export interface FleetConductorPolicy {
     readonly budgetSec: number;
   };
   /** recardPerTick: carded goals the current classes re-route per tick (FLEET-UNCLASSIFIED-RECLASSIFY) */
-  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[];
+  readonly autopsy: { readonly classes: readonly FailureClassRule[]; readonly defaultAction: FailureAction; readonly recardPerTick: number; /** CARDED-NO-PR-RECARD: main subjects an on_main class reads */ readonly onMainScan: number; readonly splitWhenSpent: readonly string[]; readonly splitNow: readonly string[];
     /** REAUTHOR-INHERITS-GOAL-CONTRACT: autopsy.reauthor_max — re-authorings (recard · rewrite_on_retry) one goal row (one cell · one
      *  LAND-REPAIR PR) gets in total. Cumulative: a revive or a new head never resets it · spent = a card. Absent = unbounded. */
     readonly reauthorMax?: number };
@@ -276,7 +284,11 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
     const at = `autopsy.classes[${i}]`; const o = rec(x, at);
     const action = o.action as FailureAction;
     if (!ACTIONS.includes(action)) throw new Error(`fleet-conductor policy: ${at}.action must be one of ${ACTIONS.join('|')}`);
-    return { cls: str(o, 'class', at), match: re(o.match, `${at}.match`), action, organ: typeof o.organ === 'string' && o.organ ? o.organ : null };
+    if (o.on_main !== undefined && o.on_main !== 'judge') throw new Error(`fleet-conductor policy: ${at}.on_main must be judge`);
+    if (o.avoid_host !== undefined && typeof o.avoid_host !== 'boolean') throw new Error(`fleet-conductor policy: ${at}.avoid_host must be a boolean`);
+    if ((o.on_main !== undefined || o.avoid_host !== undefined) && action !== 'retry') throw new Error(`fleet-conductor policy: ${at}.on_main / avoid_host need action retry`);
+    return { cls: str(o, 'class', at), match: re(o.match, `${at}.match`), action, organ: typeof o.organ === 'string' && o.organ ? o.organ : null,
+      ...(o.on_main === 'judge' ? { onMain: 'judge' as const } : {}), ...(o.avoid_host === true ? { avoidHost: true } : {}) };
   });
   const defaultAction = a.default_action as FailureAction;
   if (!ACTIONS.includes(defaultAction)) throw new Error('fleet-conductor policy: autopsy.default_action must be an action');
@@ -323,7 +335,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       spawnMaxBufferBytes: num(p, 'spawn_max_buffer_bytes', 'placement'), lostAfterMin: num(p, 'lost_after_min', 'placement'), unreachableTicks: num(p, 'unreachable_ticks', 'placement'),
     },
     ship,
-    autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
+    autopsy: { classes, defaultAction, recardPerTick: num(a, 'recard_per_tick', 'autopsy'), onMainScan: num(a, 'on_main_scan', 'autopsy'), splitWhenSpent: strs(a, 'split_when_spent', 'autopsy', true), splitNow: strs(a, 'split_now', 'autopsy', true),
       ...(a.reauthor_max === undefined ? {} : { reauthorMax: num(a, 'reauthor_max', 'autopsy', false) }) },
     infraFailure: ((x) => ({ patterns: strs(x, 'patterns', 'infra_failure').map((v, i) => re(v, `infra_failure.patterns[${i}]`)),
       noHoldPatterns: (x.no_hold_patterns === undefined ? [] : strs(x, 'no_hold_patterns', 'infra_failure', true))
@@ -418,20 +430,38 @@ export function boardCandidateEligible(x: BoardItem, taken: ReadonlySet<string>,
 }
 
 export const CONTRACTLESS_CELL_REASON = 'Skipped (missing contract)';
+/** GOAL-CONTRACT-AT-REGISTRATION: the reason a skipped contractless cell carries on candidates.json — the BRD supply queue's name */
+export const NEEDS_CONTRACT_REASON = 'needs-contract';
 
-/** Reject otherwise eligible code cells before either the general or feature candidate slots are assigned. */
-export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): { eligible: BoardItem[]; contractless: number } {
+/** Reject otherwise eligible code cells before either the general or feature candidate slots are assigned. `needsContract` names
+ *  every skipped cell (GOAL-CONTRACT-AT-REGISTRATION — a bare count hid which cells BRD has to supply). */
+export function admitBoardCells(items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, nowMs: number): { eligible: BoardItem[]; contractless: number; needsContract: string[] } {
   const eligible: BoardItem[] = [];
+  const needsContract: string[] = [];
   let contractless = 0;
   for (const item of items) {
     if (!boardCandidateEligible(item, taken, p, nowMs)) continue;
     if (!cellContractOf(item) && !inheritedContract({ id: item.id, kind: kindOf(item.id, p) }, p)) {
       contractless++;
+      needsContract.push(item.id);
       continue;
     }
     eligible.push(item);
   }
-  return { eligible, contractless };
+  return { eligible, contractless, needsContract };
+}
+
+// A decomposition lane owns this goal until harvest. Supply refill must not inject a second, generic goal for it.
+export function splitOf(x: Pick<BoardItem, 'source' | 'body'>): Candidate['split'] {
+  const parent = /^parent:(\S+) \(FLEET-GOAL-AUTO-DECOMPOSE\)/.exec(x.source ?? '')?.[1];
+  if (!parent) return undefined;
+  const body = /^Split files: (.+)\n([\s\S]+)$/.exec(x.body ?? '');
+  if (!body) return undefined;
+  try {
+    const files: unknown = JSON.parse(body[1]!);
+    if (Array.isArray(files) && files.every(f => typeof f === 'string')) return { parent, files, text: body[2]! };
+  } catch { /* unstructured board text */ }
+  return undefined;
 }
 
 /** Rank board cells within the given limit. The read node admits cells before ranking. */
@@ -445,7 +475,8 @@ export function pickCandidates(version: string, items: readonly BoardItem[], tak
     .slice(0, Math.max(0, limit))
     .map(({ x }) => {
       const contract = cellContractOf(x);
-      return { id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
+      const split = splitOf(x);
+      return { ...(split ? { split } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
         kind: kindOf(x.id, p), world: worldOf(x.id, p), ...(contract ? { contract } : {}) };
     });
 }
@@ -667,11 +698,11 @@ export function infraFailureOf(text: string, p: FleetConductorPolicy): string | 
   return null;
 }
 
-export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null; pr?: number } {
+export function classifyEnvelope(summary: string, p: FleetConductorPolicy): { cls: string; action: FailureAction; organ: string | null; pr?: number; onMain?: 'judge'; avoidHost?: boolean } {
   for (const c of p.autopsy.classes) {
     const m = c.match.exec(summary);
     if (!m) continue;
-    if (c.action !== 'repair') return { cls: c.cls, action: c.action, organ: c.organ };
+    if (c.action !== 'repair') return { cls: c.cls, action: c.action, organ: c.organ, ...(c.onMain ? { onMain: c.onMain } : {}), ...(c.avoidHost ? { avoidHost: true } : {}) };
     // FLEET-SALVAGE-TO-REPAIR: the PR the failure left (first group) — none readable → a person's card under the same class
     const pr = Number(m[1]);
     return Number.isInteger(pr) && pr > 0 ? { cls: c.cls, action: 'repair', organ: c.organ, pr } : { cls: c.cls, action: 'human', organ: c.organ };

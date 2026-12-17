@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-USERNS-JOB-MIRROR-ACCESS-FAIL": {
+      "expect": "green",
+      "reason": "The e4 evidence door tries the desk-picked host first even when the nexus registry does not list it; «no test host reached» is an infra outcome.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

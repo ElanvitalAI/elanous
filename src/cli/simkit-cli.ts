@@ -87,6 +87,22 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
 }
 
 export function registerSimKitCommands(sim: Command): void {
+  sim.command('fixture-from-clone <source>')
+    .description('Make a network-zero SimKit site from a local webclone mirror or project capture image')
+    .requiredOption('--out <dir>', 'new fixture directory')
+    .option('--json', 'structured output')
+    .action(async (source: string, opts: { out: string; json?: boolean }) => {
+      try {
+        const { siteFixtureFromClone } = await import('../ux-sim/site-fixtures/site-fixture.js');
+        const result = siteFixtureFromClone(source, opts.out);
+        if (opts.json) console.log(JSON.stringify(result));
+        else console.log(result.status === 'saved' ? `site fixture saved: ${result.output}` : `site fixture rejected: ${result.reason}`);
+        if (result.status !== 'saved') process.exitCode = 2;
+      } catch (error) {
+        console.error(`sim fixture-from-clone: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
   sim.command('new <target>')
     .description('SimKit: scaffold a scene <world>/<SCENE-ID> — pack row · expect row (red until real) · scene module')
     .option('--title <text>', 'one line: what the scene proves')

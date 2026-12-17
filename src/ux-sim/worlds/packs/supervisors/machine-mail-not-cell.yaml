@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MACHINE-MAIL-NOT-CELL, module: src/ux-sim/sim-world/supervisors/machine-mail-not-cell.ts }

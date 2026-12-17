@@ -1,0 +1,17 @@
+# TC-SUBCOORD-WATCH 엣지 (g) — 12-17 14:2x 실측 재생: train-manager last-tick kpiOk true · kpiLine «lands_per_hour 8 /h (target ≥ 50)».
+# 자기 줄은 위반인데 판정은 충족 → TC 가 잡아 결함 칸 1(판정 코드 결함) · 같은 결함 다음 틱 = 칸 0 · 위반 ∧ 행동 0 이 TC 틱 2번 → 그 조율자에 처방 1.
+schema: elan-sim-scene@1
+id: TC-E8-SUBCOORD-KPI-MISJUDGE
+title: 하위 조율자 KPI 판정 오류(8/50 인데 충족) → 결함 칸 1 · 행동 0 2틱 → 처방 1
+agent: tc-super-agent
+assumptions: { seed: 108, clock: "2026-12-17T14:20:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { "phase:lands_per_hour": 50, "phase:greens_per_hour": 10 }
+    context: { "subtick:TRAIN-MANAGER": '{"ageMin":3,"kpiOk":true,"kpiLine":"lands_per_hour 8 /h (target ≥ 50)","acted":0}' }
+  - context: { "subtick:TRAIN-MANAGER": '{"ageMin":2,"kpiOk":true,"kpiLine":"lands_per_hour 8 /h (target ≥ 50)","acted":0}' }
+expect:
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 1 }
+  - { tick: 2, kind: acted, row: fleet-goal, none: true }
+  - { tick: 1, kind: acted, row: prescribe, none: true }
+  - { tick: 2, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 1 }

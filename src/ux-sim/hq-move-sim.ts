@@ -84,6 +84,11 @@ function createMirrorFixture(root: string, clock: SimClock): MirrorFixture {
   const msgStore = openMsgStore(sourceMail);
   msgStore.post({ from: 'OPT', to: 'OP', kind: 'report', body: 'pending-op-reply' });
   msgStore.close();
+  // A byte-copied WAL database needs its journal checkpointed and a portable
+  // rollback journal mode before a read-only Python integrity check can open it.
+  const portableMail = new Database(sourceMail);
+  portableMail.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE');
+  portableMail.close();
   const features = new Database(join(root, 'source', 'features.sqlite'));
   features.run('create table features (id text primary key)');
   features.run("insert into features values ('SIM-HQ-MOVE')");

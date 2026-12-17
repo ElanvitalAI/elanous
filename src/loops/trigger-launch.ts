@@ -193,6 +193,10 @@ export interface SupervisorReserve {
    *  carve the 29 members took all 12 slots (p90 12 · 12-11 02:54–03:38Z ordinary open mean 1.2) and the ordinary floor was 0. */
   mode?: 'carve' | 'additive' | 'partition';
   landingCritical?: { graphs: readonly string[]; slotsRange: readonly [number, number]; slots: number };
+  /** RESERVE-MEMBER-PRIORITY (OP 12-17 10:1x KST · 0.4.18 P0): members ranked last inside the reserve — such a member takes a reserve
+   *  slot only while `keepFree` slots stay free for the other members, so it never overtakes a waiting supervisor for the last slots
+   *  (12-17: the spot door joined the 11 slots · a 10/11 reserve let it take the 11th ahead of land-graph · judge-butler). Absent = one rank. */
+  yieldLast?: { graphs: readonly string[]; keepFree: number };
 }
 export interface RunTimeoutPolicy {
   defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number;
@@ -452,6 +456,10 @@ export function admitLaneLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserv
   return admitLaunch(policy, graphId, holders.filter(h => h.lane !== 'reflex'), attempt);
 }
 
+/** RESERVE-MEMBER-PRIORITY: the reserve slots a last-ranked member leaves free for the others (0 = not ranked last). */
+const yieldFree = (reserve: SupervisorReserve | undefined, graphId: string): number =>
+  reserve?.yieldLast?.graphs.includes(graphId) ? reserve.yieldLast.keepFree : 0;
+
 /** Pure admission. In partition mode the landing share comes out of the non-supervisor share inside hq_max. */
 export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>, graphId: string, holders: readonly SlotHolder[],
   attempt = 1): { ok: true } | { ok: false; why: string } {
@@ -477,8 +485,11 @@ export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>,
       return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached (live=${live}, pending=${pending})` };
     }
     if (wantsReserve) {
-      if (sup < keep) return { ok: true };
-      return { ok: false, why: `run_concurrency.supervisor_reserve ${sup}/${keep} full (partition · live=${live}, pending=${pending})` };
+      const room = keep - yieldFree(policy.reserve, graphId);
+      if (sup < room) return { ok: true };
+      return { ok: false, why: room < keep
+        ? `run_concurrency.supervisor_reserve ${sup}/${keep} · yield_last keeps ${keep - room} free for the other members (partition · live=${live}, pending=${pending})`
+        : `run_concurrency.supervisor_reserve ${sup}/${keep} full (partition · live=${live}, pending=${pending})` };
     }
     if (landingSlots > 0) {
       if (ordinary < nonSupervisorMax && critical < landingSlots && attempt <= 1 && landing?.graphs.includes(graphId)) return { ok: true };
@@ -495,8 +506,14 @@ export function admitLaunch(policy: Pick<RunTimeoutPolicy, 'hqMax' | 'reserve'>,
     const total = holders.length;
     if (wantsReserve) {
       // A retry of a reserved graph counts as ordinary, so a free reserve slot stays open even when the ordinary share is full.
-      if (sup < keep || total < policy.hqMax) return { ok: true };
-      return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} reached · supervisor reserve ${sup}/${keep} carved inside (live=${live}, pending=${pending})` };
+      // RESERVE-MEMBER-PRIORITY r1: a last-ranked member borrows a free slot only while the reserve's keep_free empty slots stay
+      // empty — `total < hq_max` alone let it take the reserve's last free slot when the ordinary share was full.
+      const free = yieldFree(policy.reserve, graphId);
+      const left = free ? Math.max(0, Math.min(free, keep - sup)) : 0;
+      if (sup < keep - free || total + left < policy.hqMax) return { ok: true };
+      return { ok: false, why: free
+        ? `run_concurrency.supervisor_reserve ${sup}/${keep} · yield_last keeps ${free} free for the other members (carve · total=${total}/${policy.hqMax} · live=${live}, pending=${pending})`
+        : `run_concurrency.hq_max=${policy.hqMax} reached · supervisor reserve ${sup}/${keep} carved inside (live=${live}, pending=${pending})` };
     }
     if (total < policy.hqMax && ordinary < policy.hqMax - keep) return { ok: true };
     return { ok: false, why: `run_concurrency.hq_max=${policy.hqMax} − supervisor reserve ${keep} reached for ordinary runs (live=${live}, pending=${pending})` };
@@ -582,9 +599,22 @@ function parseReserve(raw: unknown): SupervisorReserve | undefined {
   const batch = r.batch_over_sec === undefined ? undefined : int('batch_over_sec');
   const landingCritical = parseLandingCritical(r.landing_critical);
   if (landingCritical && mode !== 'partition') fail('landing_critical', 'used with partition mode');
+  const yieldLast = parseYieldLast(r.yield_last, int('slots'));
   return { slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive' | 'partition',
     ...((derive as string[]).length ? { deriveAuthority: derive as string[] } : {}), ...(kpiInputs ? { deriveKpiInputs: 'primary' as const } : {}),
-    ...(batch !== undefined ? { batchOverSec: batch } : {}), ...(landingCritical ? { landingCritical } : {}) };
+    ...(batch !== undefined ? { batchOverSec: batch } : {}), ...(landingCritical ? { landingCritical } : {}), ...(yieldLast ? { yieldLast } : {}) };
+}
+
+function parseYieldLast(raw: unknown, slots: number): SupervisorReserve['yieldLast'] {
+  if (raw === undefined) return undefined;
+  const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.supervisor_reserve.yield_last${key ? `.${key}` : ''} must be ${what}`); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('', 'a map');
+  const r = raw as Record<string, unknown>;
+  const graphs = r.graphs;
+  if (!Array.isArray(graphs) || !graphs.length || !graphs.every(g => typeof g === 'string' && g.length > 0)) fail('graphs', 'a non-empty list of graph ids');
+  const keepFree = r.keep_free;
+  if (typeof keepFree !== 'number' || !Number.isSafeInteger(keepFree) || keepFree < 1 || keepFree >= slots) fail('keep_free', `an integer in 1..${slots - 1} (below slots)`);
+  return { graphs: graphs as string[], keepFree: keepFree as number };
 }
 
 /** Pure: the trigger-registry pack text → its launch policy. Throws on a missing / non-positive value. */

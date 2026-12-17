@@ -63,3 +63,7 @@ review-waiver-reason:
     fields: { reason: string, classes: string, outcome: [ok] }
     outcome: outcome
     retries: 1
+
+# graphs/land/op-emergency-enqueue.yaml: the OP asks to re-admit a PR whose GREEN re-admission cap is reached (the intake's own human case).
+land-op-enqueue-repeat-cap:
+  approval: 'OP emergency enqueue: this PR reached the GREEN re-admission cap (it left the train repeatedly). Approve = put it on the train queue as p0 · reject = leave it off (the refusal row names the cause).'

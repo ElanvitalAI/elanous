@@ -7,32 +7,48 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BOOT_SMOKE_RUNTIME_MISSING, bootSmoke, bootSmokeRuntime, buildMainForSmoke } from '../../../../apps/desktop/scripts/boot-smoke.js';
-import { parseProcessTerminatePolicy, processTerminatePolicyFile, readProcessTerminatePolicy } from '../../../shell-primitive/terminate-tree.js';
+import { bootSmoke, buildMainForSmoke } from '../../../../apps/desktop/scripts/boot-smoke.js';
+import { processTerminatePolicyFile, readProcessTerminatePolicy } from '../../../shell-primitive/terminate-tree.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-MAIN-BOOT-NODE-SAFE',
   title: 'The desktop main bundle loads under Node (no Bun-only API at module top level)',
   async run(ctx) {
-    const runtime = bootSmokeRuntime();
-    if (!runtime) return { ok: false, diff: BOOT_SMOKE_RUNTIME_MISSING };
-    const work = mkdtempSync(join(tmpdir(), 'boot-node-safe-'));
+    const runtime = { command: 'node', name: 'node', env: {} };
+    const work = mkdtempSync(join(ctx.universeRoot || tmpdir(), 'boot-node-safe-'));
     try {
       // C1/U1 — today's main bundle
-      const main = bootSmoke(await buildMainForSmoke(join(work, 'out')), { runtime });
+      const bundle = await buildMainForSmoke(join(work, 'dist'));
+      const main = bootSmoke(bundle, { runtime });
       ctx.recorder.event('desktop.boot-smoke.main', { ok: main.ok, runtime: main.runtime, code: main.code ?? null });
       if (!main.ok) return { ok: false, diff: `desktop main bundle threw while loading: ${main.code ?? ''} ${main.detail}` };
-      // C2 — the smoke catches the class: a bundle with a Bun-only path at module load goes RED
+      // The isolated bundle has no graphs directory. A site override would expose a leaked repo policy.
+      const source = readFileSync(bundle, 'utf8');
+      const probe = join(work, 'fallback.js');
+      writeFileSync(probe, source + `
+if (terminateGraceMs('plugin-hook') !== 2000 || readProcessTerminatePolicy().killWaitMs !== 1000)
+        throw new Error('Missing YAML did not select the default termination policy');`);
+      const fallback = bootSmoke(probe, { runtime });
+      if (!fallback.ok) return { ok: false, diff: fallback.detail };
+
+      // C2/U1 — revert just the initializer in a private copy of the same build.
       const bad = join(work, 'bun-only.js');
-      writeFileSync(bad, "import { join } from 'node:path';\nexport const POLICY = join(import.meta.dir, '../policy.yaml');\n");
+      const reverted = source.replace(/(\bPROCESS_TERMINATE_POLICY_FILE\s*=\s*)[^;]+;/,
+        `$1bootPolicyJoin(import.meta.dir, '../../graphs/policies/process-terminate.yaml');`);
+      if (reverted === source) return { ok: false, diff: 'Termination policy initializer missing from desktop main' };
+      writeFileSync(bad, `import { join as bootPolicyJoin } from 'node:path';
+` + reverted);
       const red = bootSmoke(bad, { runtime });
       ctx.recorder.event('desktop.boot-smoke.bun-only', { ok: red.ok, code: red.code ?? null });
       if (red.ok || red.code !== 'ERR_INVALID_ARG_TYPE') return { ok: false, diff: `smoke did not catch a Bun-only top-level path: ${JSON.stringify(red)}` };
       // E1 — under Bun the policy file is the repo YAML, read exactly as before
       const file = processTerminatePolicyFile();
-      const same = !!file && file.endsWith(join('graphs', 'policies', 'process-terminate.yaml'))
-        && JSON.stringify(readProcessTerminatePolicy()) === JSON.stringify(parseProcessTerminatePolicy(readFileSync(file, 'utf8')));
+      // Independent values from graphs/policies/process-terminate.yaml, including both non-default sites.
+      const policy = readProcessTerminatePolicy();
+      const same = file === join(import.meta.dir, '../../../../graphs/policies/process-terminate.yaml')
+        && policy.graceMs === 2000 && policy.killWaitMs === 1000
+        && policy.sites['plugin-hook'] === 200 && policy.sites['mcp-dispose'] === 5000;
       ctx.recorder.event('desktop.boot-smoke.bun-policy', { same });
       return same ? { ok: true } : { ok: false, diff: `under Bun the terminate policy no longer comes from the repo YAML (${file})` };
     } finally {

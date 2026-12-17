@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ACTOR-RESOLVE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "ACTOR-RESOLVE checks first-write succession and missing-v2 reporting with continued execution."
+    }
+  }
+}

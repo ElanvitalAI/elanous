@@ -66,7 +66,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const child = {
       execFileSync(file: string, args: string[]) {
         probes++;
-        assert.equal(file, 'powershell.exe');
+        // WIN-PS-CHILD-MODULEPATH (#46982): the preflight goes through spawnWindowsPowerShell, which resolves the bare name to a
+        // full path (pwsh 7 when probed, else System32 Windows PowerShell 5.1) — the boundary is «a PowerShell executable».
+        assert.match(file, /(?:^|[\\/])(?:powershell|pwsh)\.exe$/i);
         assert.equal(args.at(-1), join(desktop, 'build/win-sign-logon-preflight.ps1'));
         if (!output) throw new Error('ENOENT fixture-user fixture-secret fixture.codesigning.azure.net');
         return output;

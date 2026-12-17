@@ -17,7 +17,7 @@ export async function draftDoneWhen(
   const text = goal.trim();
   if (!text) return { kind: 'chat', why: 'empty line' };
   // CUSTOMER-A-REHEARSAL-1208 D9: a question is a chat line — no brain call (≈15 s on mbpo) and no goal card for «…몇 개야?».
-  if (isQuestionLine(text)) return { kind: 'chat', why: 'a question' };
+  if (isQuestionLine(text) || isLookupLine(text, deps.policy)) return { kind: 'chat', why: 'a question' };
   const { system, user } = clarifyPrompt(text, deps.world, deps.policy, null);
   let answer: string;
   try { answer = await deps.llm(system, user); } catch (e) { return { kind: 'chat', why: `brain: ${e instanceof Error ? e.message : String(e)}` }; }
@@ -25,6 +25,35 @@ export async function draftDoneWhen(
   if ('error' in c) return { kind: 'chat', why: c.error };
   if (c.doneWhen.length < deps.policy.clarify.minChecks) return { kind: 'chat', why: `only ${c.doneWhen.length} checks` };
   return { kind: 'goal', doneWhen: c.doneWhen, deliverable: c.deliverable, questions: c.questions };
+}
+
+/** FIRST-LINE-LOOKUP-NO-GOAL-CARD — a line with a lookup ending is a chat line («지연된 과제 보여줘»), unless a making verb
+ *  stands before the ending: that is work by default («만들어서 보여줘» · «작성한 후 보여줘»). The only lookup with a making verb
+ *  is the adnominal form directly modifying a noun that is not a time/order noun («작성된 보고서 보여줘» · «만든 파일 보여줘»).
+ *  Endings, verbs and the time/order nouns = policy (goal.ts defaults when a key is missing). */
+export function isLookupLine(line: string, policy: CopilotPolicy): boolean {
+  const body = line.trim().replace(/[.!]\s*$/u, '');
+  const ending = (policy.clarify.lookupEndings ?? []).find((e) => e && body.endsWith(e));
+  if (!ending) return false;
+  const head = body.slice(0, body.length - ending.length);
+  const verbs = policy.clarify.lookupWorkVerbs ?? [];
+  const exceptions = new Set(policy.clarify.lookupAdnominalExceptions ?? []);
+  const words = head.split(/\s+/u).filter(Boolean);
+  // a verb written with its trailing space («써 » in «글 써 보여줘») is a connective form — always work
+  if (verbs.some((v) => v.endsWith(' ') && ` ${head} `.includes(` ${v}`))) return false;
+  return !words.some((word, i) => verbs.some((v) => !v.endsWith(' ') && word.includes(v)) && !modifiesNoun(word, words[i + 1], exceptions));
+}
+
+/** «작성된» · «만든» · «만들어진» · «작성하는» — the last syllable closes on ㄴ (된/ㄴ/은/진/는). */
+function isAdnominal(word: string): boolean {
+  const last = word.codePointAt(word.length - 1) ?? 0;
+  return last >= 0xac00 && last <= 0xd7a3 && (last - 0xac00) % 28 === 4;
+}
+
+/** The making word names a thing («작성된 보고서») when it is adnominal and the next word is a noun other than a time/order noun. */
+function modifiesNoun(word: string, next: string | undefined, exceptions: ReadonlySet<string>): boolean {
+  if (!isAdnominal(word) || !next) return false;
+  return !exceptions.has(next) && ![...exceptions].some((e) => next.startsWith(e) && /^(?:에|엔|에는|로|부터)?$/u.test(next.slice(e.length)));
 }
 
 const QUESTION_END = /[?？]\s*$/u;

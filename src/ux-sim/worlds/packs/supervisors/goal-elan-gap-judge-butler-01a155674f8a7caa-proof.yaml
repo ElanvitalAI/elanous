@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ELAN-GAP-JUDGE-BUTLER-01A155674F8A7CAA-PROOF, module: src/ux-sim/sim-world/supervisors/goal-elan-gap-judge-butler-01a155674f8a7caa-proof.ts }

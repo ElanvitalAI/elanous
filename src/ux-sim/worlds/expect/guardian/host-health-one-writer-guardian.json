@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-HEALTH-ONE-WRITER-GUARDIAN": {
+      "expect": "green",
+      "reason": "Guardian converges health from ledger observations and two network probes.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

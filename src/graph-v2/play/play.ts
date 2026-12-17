@@ -35,6 +35,7 @@ import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-imple
 import { lowerGraphV2 } from '../lower.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
 import { createFakeClock, createSimWorld, type SimBoundaryCall, type SimWorld } from './sim-world.js';
+import type { ScreenRecording } from './screen-recording.js';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -67,6 +68,8 @@ export interface PlayWeaveInput {
   readonly recipes?: string;
   /** llm: replay — recorded cassette path. */
   readonly cassettePath?: string;
+  /** RTCU-WEAVE-PLAY-NODE — recorded screen brains for `computer-use.run@1` nodes (absent = «녹화 없음» · pending). */
+  readonly screenRecordings?: readonly ScreenRecording[];
 }
 
 /** Facts an edge judge reads beside the wire result (not on the wire). */
@@ -77,6 +80,8 @@ export interface PlayDetail {
   readonly terminals: readonly string[];
   readonly lastNode: string | null;
   readonly stubbedHandlers: readonly string[];
+  /** `freefall_act` calls that reached a recorded screen brain — input injection, must be 0. */
+  readonly screenInputs?: number;
 }
 
 export type PlayWeaveOutcome =
@@ -417,7 +422,8 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const clockStart = prior ? new Date(prior.clockMs).toISOString() : set.clock === 'now' ? new Date().toISOString() : set.clock ?? policy.sim.defaultClock;
   const clock = createFakeClock(clockStart);
   const contracts = template.nodes.map(n => (n as { requires?: string }).requires).filter((c): c is string => typeof c === 'string');
-  const world: SimWorld = createSimWorld({ set, policy, clock, contracts, ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}) });
+  const world: SimWorld = createSimWorld({ set, policy, clock, contracts, ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}),
+    ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
   const by = input.by ?? 'canvas';
 
   // The run-local graph copy: the set's vars ⊕ (on continue) every earlier live edit ⊕ this one.
@@ -551,7 +557,7 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   for (const id of state.path) visits[id] = (visits[id] ?? 0) + 1;
   const visitCaps: Record<string, number> = {};
   for (const node of template.nodes) visitCaps[node.nodeId] = node.maxVisits;
-  return { ok: true, play: result, detail: { calls: world.calls, visits, visitCaps, terminals, lastNode, stubbedHandlers: [...world.stubbedHandlers] } };
+  return { ok: true, play: result, detail: { calls: world.calls, visits, visitCaps, terminals, lastNode, stubbedHandlers: [...world.stubbedHandlers], screenInputs: world.screenInputs() } };
 }
 
 function validateChaosCards(nodes: ReadonlySet<string>, cards: readonly ChaosCard[], catalog: ReturnType<typeof loadChaosCatalog>) {

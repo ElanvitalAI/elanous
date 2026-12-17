@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELAN-SIM-SCENE-COS-REVERT-CONFOUNDER
+    module: src/ux-sim/sim-world/ops/elan-sim-scene-cos-revert-confounder.ts

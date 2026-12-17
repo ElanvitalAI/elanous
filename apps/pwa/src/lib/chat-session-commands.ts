@@ -1,5 +1,5 @@
 import type { DaemonClient } from './daemon-client';
-import type { MetaResult } from './chat-runtime';
+import type { MetaResult } from './chat-meta-commands';
 import { cardToSummary, type SessionSummary } from './sessions-service';
 import { relativeTime, SessionsStoreApi } from './sessions-store-api';
 

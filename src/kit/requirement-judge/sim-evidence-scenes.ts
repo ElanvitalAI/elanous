@@ -36,18 +36,48 @@ function registeredScenes() {
  *  unreadable. Live: gitSceneSourceAt(<repo>). */
 export type SceneSourceAt = (head: string, path: string, pr: number) => string | null;
 
-/** The live reader: `git cat-file blob <head>:<path>` in `repo` · a head object the repo lacks is fetched once (`pull/<pr>/head`) ·
- *  blobs are immutable → a bounded memo. A failed read is null (the gate refuses). */
+/** JUDGE-RECEIPT-HEAD-FETCH: the receipt head's commit is not in the repo and could not be fetched, or a path at it could not be
+ *  read (timeout · signal · git failure) — infrastructure (nothing was read), never a refusal of the cell and never «absent». */
+export class SceneHeadUnavailable extends Error {
+  constructor(readonly head: string, readonly pr: number, why: string) { super(`head ${head.slice(0, 12)} (PR #${pr}) 없음 · ${why}`); this.name = 'SceneHeadUnavailable'; }
+}
+
+/** The private ref a receipt head is fetched into (never a shared `origin/*` ref — the land train holds those locks). */
+export const judgeHeadRef = (pr: number): string => `refs/judge/pr/${pr}`;
+
+/** The live reader: `git cat-file blob <head>:<path>` in `repo` · a head object the repo lacks is fetched once per reader into the
+ *  private ref refs/judge/pr/<pr> (no FETCH_HEAD write) · blobs are immutable → a bounded memo. null ONLY for a path confirmed
+ *  absent at the head (ls-tree empty) · a head that stays absent after the fetch or a failed read throws SceneHeadUnavailable
+ *  (infra — retried, not a refusal). */
 export function gitSceneSourceAt(repo: string, timeoutMs = 60_000): SceneSourceAt {
   const memo = new Map<string, string>();
+  const fetched = new Map<string, string | null>(); // head → null (present) | the fetch failure
   const git = (args: readonly string[]) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  const has = (head: string): boolean => git(['cat-file', '-e', `${head}^{commit}`]).status === 0;
   return (head, path, pr) => {
     const key = `${head}:${path}`;
     const hit = memo.get(key);
     if (hit !== undefined) return hit;
-    if (git(['cat-file', '-e', `${head}^{commit}`]).status !== 0 && pr > 0) git(['fetch', '-q', 'origin', `pull/${pr}/head`]);
+    if (!fetched.has(head)) {
+      let gone: string | null = null;
+      if (!has(head)) {
+        if (pr > 0) {
+          const f = git(['fetch', '-q', '--no-write-fetch-head', 'origin', `+pull/${pr}/head:${judgeHeadRef(pr)}`]);
+          if (!has(head)) gone = f.status === 0 ? `pull/${pr}/head 가 이 head 가 아님` : `fetch rc ${String(f.status)} ${(f.stderr ?? '').trim().slice(0, 120)}`;
+        } else gone = 'PR 번호 없음';
+      }
+      fetched.set(head, gone);
+    }
+    const gone = fetched.get(head);
+    if (gone) throw new SceneHeadUnavailable(head, pr, gone);
     const r = git(['cat-file', 'blob', `${head}:${path}`]);
-    if (r.status !== 0 || typeof r.stdout !== 'string') return null;
+    if (r.status !== 0 || typeof r.stdout !== 'string') {
+      // r1c m1: null = the path is CONFIRMED absent at this head (ls-tree rc 0 · empty) — any other failure (timeout · signal ·
+      // another rc · ls-tree failing) is a read failure: infra, never «absent» (a receipt there must not be set aside)
+      const t = git(['ls-tree', '--name-only', head, '--', path]);
+      if (t.status === 0 && typeof t.stdout === 'string' && t.stdout.trim() === '') return null;
+      throw new SceneHeadUnavailable(head, pr, `read ${path} rc ${String(r.status)}${r.signal ? ` ${r.signal}` : ''} · ls-tree rc ${String(t.status)}`);
+    }
     if (memo.size >= 512) memo.clear();
     memo.set(key, r.stdout);
     return r.stdout;
@@ -67,9 +97,14 @@ export function sceneInjectedResultWhy(world: string | undefined, scene: string,
   if (!at?.head) return why('has no receipt head to be read at');
   if (!at.read) return why(`at receipt head ${at.head.slice(0, 12)} (PR #${at.pr}) has no source reader`);
   let source: string | null = null;
-  try { source = at.read(at.head, module, at.pr); } catch { source = null; }
+  try { source = at.read(at.head, module, at.pr); } catch (e) { if (e instanceof SceneHeadUnavailable) throw e; source = null; }
   if (source === null) return why(`at receipt head ${at.head.slice(0, 12)} (PR #${at.pr}) is unreadable — fetch the PR head and judge again`);
   return injectedResultWhy(scene, module, injectedResultHits(source, policy), policy);
+}
+
+/** JUDGE-RECEIPT-HEAD-FETCH: the registered module path of «world/scene» · null = none (no world · unregistered · no module). */
+export function sceneModule(world: string | undefined, scene: string): string | null {
+  return world ? registeredScenes().moduleOf.get(`${world}/${scene}`) ?? null : null;
 }
 
 /** Bare scene names used by legacy free-text evidence discovery. */

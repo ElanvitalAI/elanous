@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
 import type { GraphRunState } from '../graph-runner/runner-types.js';
@@ -83,6 +84,158 @@ export function warnMemo(error: unknown): void {
 export function graphDigest(path: string): string | null {
   try { return new Bun.CryptoHasher('sha256').update(readFileSync(path)).digest('hex'); }
   catch { return null; }
+}
+
+/** Consecutive completed exception windows, ordered by their scheduled window; in-flight windows do not erase history. */
+export function readTriggerExceptionStreak(db: Database, graphId: string): { count: number; firstAt: string | null } {
+  const row = db.query<{ count: number; first_at: string | null }, [string, string]>(
+    `SELECT COUNT(*) AS count, MIN(updated_at) AS first_at FROM graph_trigger_fires
+     WHERE graph_id = ? AND status = 'exception'
+       AND window > COALESCE((SELECT MAX(window) FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done'), '')`,
+  ).get(graphId, graphId);
+  return { count: row?.count ?? 0, firstAt: row?.first_at ?? null };
+}
+
+export interface TriggerHealthPolicy {
+  consecutiveExceptions: number;
+  unresolvedMinutes: number;
+  responseDeadlineMinutes: number;
+  deliveryLeaseMinutes: number;
+  completionMaxExceptions: number;
+  completionMedianMinutes: number;
+  responsible: string;
+  inform: string;
+  owners: Record<string, string>;
+}
+
+export function loadTriggerHealthPolicy(): TriggerHealthPolicy {
+  const shipped = new URL('./trigger-health-owner.policy.yaml', import.meta.url).pathname;
+  const config = getElanousConfigDirOverride();
+  const override = config ? join(config, basename(shipped)) : null;
+  const raw = parse(readFileSync(override && existsSync(override) ? override : shipped, 'utf8')) as Record<string, unknown>;
+  const positive = (key: string): number => {
+    const value = raw[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new Error(`trigger health policy: invalid ${key}`);
+    return value;
+  };
+  if (raw.version !== 1 || !raw.owners || typeof raw.owners !== 'object' || Array.isArray(raw.owners)
+      || Object.values(raw.owners).some(v => typeof v !== 'string' || !v.trim())) throw new Error('trigger health policy: invalid owners');
+  if (typeof raw.responsible !== 'string' || !raw.responsible.trim() || typeof raw.inform !== 'string' || !raw.inform.trim())
+    throw new Error('trigger health policy: invalid recipients');
+  return { consecutiveExceptions: positive('consecutive_exceptions'), unresolvedMinutes: positive('unresolved_minutes'),
+    responseDeadlineMinutes: positive('response_deadline_minutes'), deliveryLeaseMinutes: positive('delivery_lease_minutes'),
+    completionMaxExceptions: positive('completion_max_exceptions'), completionMedianMinutes: positive('completion_median_minutes'),
+    responsible: raw.responsible, inform: raw.inform, owners: raw.owners as Record<string, string> };
+}
+
+export function ensureTriggerHealth(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_health (
+    id INTEGER PRIMARY KEY, graph_id TEXT NOT NULL, owner TEXT NOT NULL, first_at TEXT NOT NULL,
+    closed_at TEXT, cause TEXT NOT NULL, action TEXT NOT NULL, deadline_at TEXT NOT NULL,
+    notified_at TEXT, escalated_at TEXT, first_window TEXT
+  )`);
+  const columns = db.query<{ name: string }, []>('PRAGMA table_info(graph_trigger_health)').all();
+  if (!columns.some(column => column.name === 'first_window')) db.exec('ALTER TABLE graph_trigger_health ADD COLUMN first_window TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS graph_trigger_health_open ON graph_trigger_health(graph_id) WHERE closed_at IS NULL');
+  db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_health_delivery (
+    health_id INTEGER NOT NULL, role TEXT NOT NULL, recipient TEXT NOT NULL, claimed_at TEXT, sent_at TEXT,
+    PRIMARY KEY (health_id, role)
+  )`);
+}
+
+/** Project the current fire history into one durable episode per trigger. */
+export function syncTriggerHealth(db: Database, graphId: string, declaredOwner: string, now: Date, policy: TriggerHealthPolicy): void {
+  const streak = readTriggerExceptionStreak(db, graphId);
+  const open = db.query<{ id: number; first_at: string; first_window: string | null }, [string]>(
+    'SELECT id, first_at, first_window FROM graph_trigger_health WHERE graph_id = ? AND closed_at IS NULL').get(graphId);
+  if (open) {
+    const recovery = open.first_window
+      ? db.query<{ updated_at: string }, [string, string]>(
+        // `>=`: a retry of the first failed window itself (retryWindow → done in that same window) is a recovery too.
+        "SELECT updated_at FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done' AND window >= ? ORDER BY window ASC LIMIT 1").get(graphId, open.first_window)
+      : (!streak.count || streak.firstAt !== open.first_at) ? db.query<{ updated_at: string }, [string, string]>(
+        "SELECT updated_at FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done' AND julianday(updated_at) >= julianday(?) ORDER BY window ASC LIMIT 1").get(graphId, open.first_at) : null;
+    if (recovery) db.query('UPDATE graph_trigger_health SET closed_at = ? WHERE id = ? AND closed_at IS NULL').run(recovery.updated_at, open.id);
+  }
+  if (!streak.count || !streak.firstAt) return;
+  const firstWindow = db.query<{ first_window: string }, [string, string]>(
+    "SELECT MIN(window) AS first_window FROM graph_trigger_fires WHERE graph_id = ? AND status = 'exception' AND window > COALESCE((SELECT MAX(window) FROM graph_trigger_fires WHERE graph_id = ? AND status = 'done'), '')").get(graphId, graphId)?.first_window;
+  const latest = db.query<{ error: string | null }, [string]>(
+    "SELECT error FROM graph_trigger_fires WHERE graph_id = ? AND status = 'exception' ORDER BY window DESC LIMIT 1").get(graphId);
+  const owner = policy.owners[graphId] ?? declaredOwner;
+  const deadline = new Date(now.getTime() + policy.responseDeadlineMinutes * 60_000).toISOString();
+  db.query(`INSERT INTO graph_trigger_health (graph_id, owner, first_at, cause, action, deadline_at, first_window)
+    VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`).run(graphId, owner, streak.firstAt, latest?.error ?? 'unknown', 'investigate and repair', deadline, firstWindow ?? null);
+  db.query('UPDATE graph_trigger_health SET owner = ?, cause = ? WHERE graph_id = ? AND closed_at IS NULL')
+    .run(owner, latest?.error ?? 'unknown', graphId);
+}
+
+/** The R&R domain (graphs/policies/liaison-map.yaml rnr) whose C names who is consulted on a trigger health episode. */
+export const TRIGGER_HEALTH_DOMAIN = '트리거 건강';
+/** The R&R group that stands for «this trigger's owner» — resolved per episode to graph_trigger_health.owner. */
+export const TRIGGER_OWNER_PARTY = 'TRIGGER-OWNER';
+
+/** C of 트리거 건강 for one episode: TRIGGER-OWNER → the episode owner, other parties as written · no map → the owner alone. */
+export function resolveTriggerHealthConsulted(consulted: readonly string[] | null | undefined, owner: string): string[] {
+  const parties = consulted?.length ? consulted : [TRIGGER_OWNER_PARTY];
+  return [...new Set(parties.map(party => party === TRIGGER_OWNER_PARTY ? owner : party))];
+}
+
+export async function notifyTriggerHealth(
+  db: Database, graphId: string, now: Date, policy: TriggerHealthPolicy,
+  post: (recipient: string, body: string) => Promise<string>,
+  consulted: readonly string[] | null = null,
+): Promise<void> {
+  type Health = { id: number; owner: string; first_at: string; cause: string; action: string; deadline_at: string; notified_at: string | null };
+  const getOpen = () => db.query<Health, [string]>('SELECT * FROM graph_trigger_health WHERE graph_id = ? AND closed_at IS NULL').get(graphId);
+  const at = now.toISOString();
+  const open = getOpen();
+  if (!open) return;
+  const streak = readTriggerExceptionStreak(db, graphId);
+  if (!open.notified_at && (streak.count >= policy.consecutiveExceptions
+      || now.getTime() - Date.parse(open.first_at) >= policy.unresolvedMinutes * 60_000)) {
+    db.transaction(() => {
+      const deadline = new Date(now.getTime() + policy.responseDeadlineMinutes * 60_000).toISOString();
+      const changed = db.query('UPDATE graph_trigger_health SET notified_at = ?, deadline_at = ? WHERE id = ? AND notified_at IS NULL AND closed_at IS NULL')
+        .run(at, deadline, open.id).changes;
+      if (!changed) return;
+      const enqueue = db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)');
+      for (const party of resolveTriggerHealthConsulted(consulted, open.owner)) {
+        enqueue.run(open.id, party === open.owner ? 'owner' : `consult:${party}`, party);
+      }
+      enqueue.run(open.id, 'responsible', policy.responsible);
+      enqueue.run(open.id, 'inform', policy.inform);
+    }).immediate();
+  }
+  const active = getOpen();
+  if (!active?.notified_at) return;
+  if (now.getTime() > Date.parse(active.deadline_at)) {
+    // Escalation state: the first overdue tick stamps escalated_at and queues the one overdue notice (KPI «escalated»).
+    db.transaction(() => {
+      db.query('UPDATE graph_trigger_health SET escalated_at = ? WHERE id = ? AND escalated_at IS NULL AND closed_at IS NULL').run(at, active.id);
+      db.query('INSERT OR IGNORE INTO graph_trigger_health_delivery (health_id, role, recipient) VALUES (?, ?, ?)')
+        .run(active.id, 'overdue', policy.inform);
+    }).immediate();
+  }
+  const deliveries = db.query<{ role: string; recipient: string }, [number]>(
+    'SELECT role, recipient FROM graph_trigger_health_delivery WHERE health_id = ? AND sent_at IS NULL ORDER BY rowid').all(active.id);
+  const expired = new Date(now.getTime() - policy.deliveryLeaseMinutes * 60_000).toISOString();
+  for (const delivery of deliveries) {
+    const claimed = db.query(`UPDATE graph_trigger_health_delivery SET claimed_at = ?
+      WHERE health_id = ? AND role = ? AND sent_at IS NULL AND (claimed_at IS NULL OR claimed_at <= ?)
+      AND EXISTS (SELECT 1 FROM graph_trigger_health WHERE id = ? AND closed_at IS NULL)`)
+      .run(at, active.id, delivery.role, expired, active.id).changes;
+    if (!claimed) continue;
+    const body = `[trigger-health] ${graphId} owner ${active.owner}; cause: ${active.cause}; action: ${active.action}; deadline: ${active.deadline_at}${delivery.role === 'overdue' ? '; overdue' : ''}`;
+    try {
+      await post(delivery.recipient, body);
+      db.query('UPDATE graph_trigger_health_delivery SET sent_at = ? WHERE health_id = ? AND role = ? AND claimed_at = ?')
+        .run(at, active.id, delivery.role, at);
+    } catch {
+      db.query('UPDATE graph_trigger_health_delivery SET claimed_at = NULL WHERE health_id = ? AND role = ? AND claimed_at = ?')
+        .run(active.id, delivery.role, at);
+    }
+  }
 }
 
 interface MemoLaunch {

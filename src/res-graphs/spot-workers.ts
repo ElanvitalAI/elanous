@@ -74,7 +74,9 @@ export interface SpotPolicy {
   watch: { concurrency: number; deadlineS: number; writeReserveS: number };
   launchWhen: { autoscaleDir: string; requireOnDemandPoolExhausted: boolean; maxFactAgeMin: number };
   /** demand → how many spot workers (the guardian's stage-slots · stages in priority order · only stages that are on count) */
-  demand: { waitPerSlotTarget: number; slotsPerWorker: number; drainTargetMin: number; gateTime: { windowH: number; fallbackMin: number }; stages: Array<{ stage: string; on: boolean; blocked: string[] }>; deskAskMaxAgeMin: number };
+  demand: { waitPerSlotTarget: number; slotsPerWorker: number; drainTargetMin: number; gateTime: { windowH: number; fallbackMin: number }; stages: Array<{ stage: string; on: boolean; blocked: string[] }>; deskAskMaxAgeMin: number;
+    /** SPOT-WANT-FROM-QUEUE-DEPTH: read the desk's queue-depth need (reason.needSlots) instead of its step-capped ask · absent = false */
+    deskNeedFromQueue: boolean };
   /** the federation phase (대표 12-04 07:11): HQ on a paid cloud VM (the HQ-move special case) vs HQ back on a local host */
   phases: Record<SpotPhase, { minWorkers: number; spotFirst: boolean }>;
   /** 대표 decision cards raised once when the phase turns hq_local (stop the cloud HQ · delete replaced disks) */
@@ -179,7 +181,8 @@ export function parseSpotPolicy(text: string, path = spotPolicyPath()): SpotPoli
     scaleUp: { stepMax: Math.min(maxWorkers, Math.max(1, Math.floor(num(su, 'step_max', 'scale_up', true)))), failureBackoffMin: num(su, 'failure_backoff_min', 'scale_up', true) },
     demand: { waitPerSlotTarget: num(dm, 'wait_per_slot_target', 'demand'), slotsPerWorker: num(dm, 'slots_per_worker', 'demand', true), drainTargetMin: num(dm, 'drain_target_min', 'demand', true),
       gateTime: { windowH: num(rec(dm.gate_time, 'demand.gate_time'), 'window_h', 'demand.gate_time', true), fallbackMin: num(rec(dm.gate_time, 'demand.gate_time'), 'fallback_min', 'demand.gate_time', true) }, stages,
-      deskAskMaxAgeMin: num(dm, 'desk_ask_max_age_min', 'demand', true) },
+      deskAskMaxAgeMin: num(dm, 'desk_ask_max_age_min', 'demand', true),
+      deskNeedFromQueue: dm.desk_need_from_queue === undefined ? false : bool(dm, 'desk_need_from_queue', 'demand') },
     phases: { hq_on_cloud: phaseOf('hq_on_cloud'), hq_local: phaseOf('hq_local') }, hqLocalCards: cards,
     stepdown: d.stepdown === undefined || d.stepdown === null ? null : (() => {
       const sd = rec(d.stepdown, 'stepdown'); const k = rec(sd.kpi, 'stepdown.kpi'); const dr = rec(sd.drain, 'stepdown.drain');
@@ -386,7 +389,10 @@ export function spotDaySpendUsd(fleet: SpotFleet, now: Date): number {
 
 export type StageSlots = { at?: string; stages?: Record<string, { cap?: number; requestedCap?: number; localRoom?: number; localUnknown?: true; queueDepth?: number; waitP50Min?: number | null; signalAgeMin?: number; blocked?: string | null; kpi?: { waitPerSlot?: number | null } }> } | null;
 export interface SpotDemand { extra: number; why: string; stageLocal?: true; hold?: true; tscDemand?: true; minMemGb?: number; desk?: DeskAsk }
-type DeskAsk = { workers: number; why: string; tscDemand?: true; sustained?: true };
+type DeskAsk = { workers: number; why: string; tscDemand?: true; sustained?: true;
+  /** SPOT-WANT-FROM-QUEUE-DEPTH r1: the oldest queue-depth ask counted — its need already subtracted the room/running of then; spots
+   *  that turned ready after it are NOT added on top (else every new ready spot lifts the target again for the ask's 45 min) */
+  needAskedAt?: string };
 /**
  * GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0 · the gate desk asked «scale-up test-run +4» every 20–30 min for 14 h, the lease pool
  * answered «빈 후보 호스트 없음» and spot demand stayed 0 — the desk's ask never reached the spot fleet): the desk's latest scale-up
@@ -424,21 +430,31 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
   }
   const triedL1 = new Set([...settled].filter(([, v]) => v.unfilled).map(([lane]) => lane));
   let slots = 0; const why: string[] = [];
+  let needAskedAt: string | undefined;
   let tscDemand: true | undefined;
   let sustained: true | undefined;
   for (const [lane, req] of latest) {
     const at = parseTs(req.at);
     if (!at || at > now || minutesBetween(now, at) > pol.demand.deskAskMaxAgeMin) continue;
     const a = answers.get(req.id);
-    const unfilled = !a ? req.slots : a.decision === 'approved' ? 0 : Math.max(0, req.slots - (a.decision === 'partial' ? a.grantedSlots : 0));
+    // SPOT-WANT-FROM-QUEUE-DEPTH (12-17 12:3x live: userns queue 151 · target 15 min · the desk's ask is capped at step_max_slots 4 →
+    // ⌈4 ÷ 3⌉ = 2 spots while its own need read 15+): with demand.desk_need_from_queue the ask counts the desk's queue-depth need
+    // (reason.needSlots = ⌈queued × est ÷ target⌉ − room − running) — what drains the lane inside its wait target. max_workers · budget
+    // pace · stage daily cap · quota still bound it; idle_min still retires what the queue no longer needs.
+    const need = pol.demand.deskNeedFromQueue && Number.isFinite(req.reason?.needSlots) ? Math.ceil(req.reason.needSlots) : 0;
+    const wanted = Math.max(req.slots, need);
+    // approved = the lease pool filled this ask — the desk re-asks with its fresh need if the lane is still short (no residual here)
+    const granted = !a ? 0 : a.decision === 'approved' ? wanted : a.decision === 'partial' ? a.grantedSlots : 0;
+    const unfilled = Math.max(0, wanted - granted);
     if (unfilled <= 0) continue;
     slots += unfilled;
+    if (wanted > req.slots && (!needAskedAt || req.at < needAskedAt)) needAskedAt = req.at;
     const ttlOver = (parseTs(req.expiresAt)?.getTime() ?? Infinity) <= now.getTime();
     if (a || ttlOver || triedL1.has(lane)) sustained = true;
     if (lane === 'pregate' || lane === 'land') tscDemand = true;
-    why.push(`${lane} +${unfilled} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : triedL1.has(lane) ? 'unanswered · earlier ask unfilled' : 'unanswered'})`);
+    why.push(`${lane} +${unfilled}${wanted > req.slots ? ` (need ${need} > ask ${req.slots})` : ''} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : triedL1.has(lane) ? 'unanswered · earlier ask unfilled' : 'unanswered'})`);
   }
-  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}), ...(sustained ? { sustained } : {}) } : null;
+  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}), ...(sustained ? { sustained } : {}), ...(needAskedAt ? { needAskedAt } : {}) } : null;
 }
 /** The desk ask rides on the stage demand (never replaces it) · a stage hold does not mute a desk that is starving now. */
 export function withDeskAsk(demand: SpotDemand | null, ask: DeskAsk | null): SpotDemand | null {
@@ -580,7 +596,7 @@ function activeLease(leases: readonly Lease[], host: string, now: Date): Lease |
 }
 
 /** Mass preemption: ≥ count notices inside window_min → hold spot launches for hold_min (mutates fleet.massHoldUntil). */
-export function massHold(fleet: SpotFleet, pol: SpotPolicy, now: Date): string | null {
+export function massHold(fleet: SpotFleet, pol: SpotPolicy, now: Date, mustInclude?: (host: string) => boolean): string | null {
   // A global spot hold only when the cloud takes back DIFFERENT pools (type @ zone) together — the whole region is short. One pool
   // reclaimed at once (08:03 live: two r8g.2xlarge in 2c) is that pool's problem: the launch ranks its zone last (zone_cooloff_h)
   // and the placement score steers to spare capacity. Derived from the preemption rows (no stored clock to go stale).
@@ -590,10 +606,40 @@ export function massHold(fleet: SpotFleet, pol: SpotPolicy, now: Date): string |
   for (const r of rows) {
     const win = rows.filter(x => x.t <= r.t && minutesBetween(r.t, x.t) <= pol.massPreemption.windowMin);
     const pools = new Set(win.map(x => x.pool));
+    if (mustInclude && !win.some(x => mustInclude(x.host))) continue;   // massHoldScopes: only a window holding an unknown-scope row
     if (pools.size >= pol.massPreemption.count || new Set(win.map(x => x.host)).size >= pol.massPreemption.hostCount) { const u = new Date(r.t.getTime() + pol.massPreemption.holdMin * 60_000); if (!until || u > until) { until = u; n = pools.size; } }
   }
   if (until && until > now) { fleet.massHoldUntil = until.toISOString(); return `mass preemption (${n} pools in ${pol.massPreemption.windowMin}분) — spot held to ${fleet.massHoldUntil}`; }
   return null;
+}
+
+/** SPOT-PREEMPT-HOLD-PER-PROVIDER (12-17 02:06Z live: two AWS ap-northeast-2 pools reclaimed → the global hold also skipped every GCP
+ *  offer for 60 min · fleet 0 · test-run userns room 0). The same rule as massHold, judged per provider/region: a reclaim wave in one
+ *  cloud region holds that region's spot offers only — the others stay open to replace the lost capacity. A preemption whose worker
+ *  row is gone (unknown scope) holds every scope (fail closed). Returns scope → hold reason. */
+export function massHoldScopes(fleet: SpotFleet, pol: SpotPolicy, now: Date): Map<string, string> {
+  const scopeOf = new Map(fleet.workers.map(w => [w.host, `${w.provider}/${w.region}`]));
+  const byScope = new Map<string, SpotPreemption[]>();
+  for (const p of fleet.preemptions) { const k = scopeOf.get(p.host) ?? '*'; byScope.set(k, [...(byScope.get(k) ?? []), p]); }
+  const out = new Map<string, string>();
+  // Terra/neon #47257 r1 must: an unknown-scope reclaim may belong to any region — a window that holds one is judged the old global
+  // way over ALL rows (known 1 + unknown 1 = 2 pools → '*'), never as two half-buckets that each stay under the count (fail-open).
+  // r1b: only a window that itself holds an unknown row — rows live 24 h, so an old unknown outside the wave must not turn a later
+  // «AWS 2 pools» wave back into a global hold
+  if (byScope.has('*')) {
+    const why = massHold({ ...fleet, massHoldUntil: null }, pol, now, host => !scopeOf.has(host));
+    if (why) { out.set('*', `${why} · all scopes (unknown pool in the window)`); return out; }
+  }
+  for (const [scope, preemptions] of byScope) {
+    if (scope === '*') continue;
+    const why = massHold({ ...fleet, preemptions, massHoldUntil: null }, pol, now);
+    if (why) out.set(scope, `${why} · ${scope}`);
+  }
+  return out;
+}
+/** The hold reason for one offer under per-scope holds (null = open). */
+export function offerHold(o: Pick<SpotOffer, 'provider' | 'region'>, scopes: ReadonlyMap<string, string>): string | null {
+  return scopes.get('*') ?? scopes.get(`${o.provider}/${o.region}`) ?? null;
 }
 
 function spotTarget(count: number, facts: SpotFacts, pol: SpotPolicy, autoscale: SpotFacts['autoscale'], ready: number): number {
@@ -603,13 +649,16 @@ function spotTarget(count: number, facts: SpotFacts, pol: SpotPolicy, autoscale:
   return Math.min(pol.fleet.maxWorkers, Math.max(pol.fleet.minWorkers, Math.floor(facts.demand?.extra ?? 0), desk, pressure ? count + 1 : 0));
 }
 
-function scaleUpInspection(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, now: Date) {
+export function scaleUpInspection(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, now: Date) {
   const observedAt = parseTs(facts.autoscale?.at);
   const autoscale = observedAt !== null && observedAt <= now && minutesBetween(now, observedAt) <= pol.launchWhen.maxFactAgeMin
     ? facts.autoscale : null;
   // a desk ask the lease pool left unfilled is observed sustained local pressure too (GUARDIAN-SCALE-DESK-SUSTAINED · deskAsk)
   const sustainedPressure = (autoscale?.pressureOn === true && autoscale.sustained === true) || facts.demand?.desk?.sustained === true;
-  const want = spotTarget(fleet.workers.filter(live).length, facts, pol, autoscale, fleet.workers.filter(w => w.state === 'ready').length);
+  // the desk need's baseline: ready spots as of the ask (a queue-depth need already counted their room) — later ones fill the need
+  const askedAt = parseTs(facts.demand?.desk?.needAskedAt);
+  const readyBase = fleet.workers.filter(w => w.state === 'ready' && (!askedAt || (parseTs(w.stateAt) ?? now) <= askedAt)).length;
+  const want = spotTarget(fleet.workers.filter(live).length, facts, pol, autoscale, readyBase);
   const recentLaunches = fleet.workers.filter(w => {
     const at = parseTs(w.launchedAt);
     return at && at <= now && minutesBetween(now, at) < 60 && (w.instanceId || w.state === 'launching');
@@ -786,6 +835,8 @@ export function ruleSpot(c: readonly SpotCandidate[]): { choice: 'launch' | 'ret
 
 /** Offers in policy order, judged: price (live spot price · cap · spike vs on-demand) ⊕ budget ⊕ mass hold. */
 export function rankOffers(pol: SpotPolicy, input: { prices: Record<string, number | null>; onDemand: Record<string, number | null>; hold: string | null; spentUsd: number;
+  /** per provider/region holds (massHoldScopes) — when given, a spot offer is held only by its own scope (and `hold` is not read) */
+  heldScopes?: ReadonlyMap<string, string>;
   /** live spot workers per zone · zones preempted within price.zone_cooloff_h (12-04 live: both pilots in 2c went together) */
   liveByZone?: Record<string, number>; preemptedZones?: ReadonlySet<string>;
   /** the cloud's spot placement score per offer id (1–10 · higher = more spare capacity) · absent = unknown (ranks after known) */
@@ -794,7 +845,8 @@ export function rankOffers(pol: SpotPolicy, input: { prices: Record<string, numb
   const usable: Array<{ offer: SpotOffer; hourlyUsd: number }> = []; const skipped: Array<{ id: string; why: string }> = [];
   for (const o of pol.offers) {
     if (o.market === 'on-demand' && !pol.price.onDemandFallback) { skipped.push({ id: o.id, why: 'on-demand fallback off' }); continue; }
-    if (o.market === 'spot' && input.hold) { skipped.push({ id: o.id, why: input.hold }); continue; }
+    const heldWhy = o.market !== 'spot' ? null : input.heldScopes ? offerHold(o, input.heldScopes) : input.hold;
+    if (heldWhy) { skipped.push({ id: o.id, why: heldWhy }); continue; }
     const od = input.onDemand[o.type] ?? null;
     // the price we may be charged: aws spot = the live price · gcp spot = no live API → the on-demand rate (upper bound) · on-demand = the table rate
     const price = o.market === 'spot' ? (input.prices[o.id] ?? (o.provider === 'gcp' ? od : null)) : od;
@@ -1092,7 +1144,10 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
       deskQueued = 0;
       for (const job of jobs) {
         if (job.status === 'queued') deskQueued++;
-        const host = job.runner?.host ?? job.host;
+        // SPOT-IDLE-DESK-EXEC-HOST (12-17 11:0x live): `host` is where the job EXECUTES (the spot) · `runner.host` is the desk machine
+        // that launched it. Reading runner first booked every spot job under the desk host, so a spot running sim-scene/e4 read
+        // «no desk job» → idle-retired mid-run (02:01Z: 11 retired · test-run userns room 0 · 113 queued).
+        const host = job.host ?? job.runner?.host;
         if (!host) continue;
         if (job.status === 'running') running[host] = (running[host] ?? 0) + 1;
         const ended = parseTs(job.endedAt ?? (job.status === 'done' ? job.updatedAt : undefined));
@@ -1287,7 +1342,8 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
         return { fleet, wave: [] };
       }
       room ??= only ? 1 : Math.min(inspection.want - count, pol.scaleUp.stepMax, inspection.launchLimit - inspection.recentLaunches);
-      const hold = only ? null : massHold(fleet, pol, d.now);
+      const hold = only ? null : massHold(fleet, pol, d.now);   // status/report (fleet.massHoldUntil) — offers read the per-scope holds
+      const heldScopes = only ? new Map<string, string>() : massHoldScopes(fleet, pol, d.now);
       const liveByZone: Record<string, number> = {};
       for (const w of fleet.workers.filter(live)) liveByZone[w.zone] = (liveByZone[w.zone] ?? 0) + 1;
       const zoneOf = new Map(fleet.workers.map(w => [w.host, w.zone]));
@@ -1304,7 +1360,7 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
       for (let i = 0; i < limit; i++) {
         const spent = facts.monthSpendUsd + (facts.spotMonthUsd ?? 0) + liveSpendUsd(fleet, pol.budget.horizonH);
         const ranked = rankOffers({ ...pol, offers: pol.offers.filter(o => !outOfStock.has(o.id) && (!facts.demand?.stageLocal || o.market === 'spot')) },
-          { prices, onDemand, hold, spentUsd: spent, liveByZone, preemptedZones, scores, tscFloorGb });
+          { prices, onDemand, hold, heldScopes, spentUsd: spent, liveByZone, preemptedZones, scores, tscFloorGb });
         for (const skip of ranked.skipped) {
           const key = JSON.stringify(skip);
           if (!loggedSkips.has(key)) { loggedSkips.add(key); event(d, { kind: 'offer-skip', ...skip }); }
@@ -1549,6 +1605,31 @@ export async function nodeOnboard(d: SpotDeps, host?: string): Promise<Out> {
   return { outcome: cleanup || results.some(r => r.outcome === 'fail') ? 'fail' : 'ok', results };
 }
 
+/** SPOT-ONBOARD-CATCHUP-TIMEOUT (첫 조각 · 12-17 01:06Z live: seven spots joined, then no onboard / onboard-fail row for 55 min —
+ *  the onboard node hit its 30 min timeout inside the steps and was killed, so nothing said WHICH step hung). Each onboarding step
+ *  writes a start row and an end row (rc · wall ms · stderr tail) as it happens, stamped with the wall clock (`at`) — the run's
+ *  `ts` is the node's start. A start with no end = the step that hung. Pure over its emit and clock. */
+export function withStepEvents(actuate: (step: string, host: string, tag: string) => Promise<ActResult>,
+  emit: (row: Record<string, unknown>) => void, clock: () => number = Date.now): (step: string, host: string, tag: string) => Promise<ActResult> {
+  // r1: a row that cannot be written never stops or masks the step · a stderr tail never carries a token-like run
+  const safeEmit = (row: Record<string, unknown>) => { try { emit(row); } catch { /* observation only */ } };
+  const tailOf = (text: string) => text.slice(-160).replace(/[A-Za-z0-9_\-+/=]{24,}/gu, '«redacted»');
+  return async (step, host, tag) => {
+    const t0 = clock();
+    safeEmit({ kind: 'onboard-step', host, step, phase: 'start', at: new Date(t0).toISOString() });
+    try {
+      const r = await actuate(step, host, tag);
+      const t1 = clock();
+      safeEmit({ kind: 'onboard-step', host, step, phase: 'end', at: new Date(t1).toISOString(), rc: r.status, ms: t1 - t0, ...(r.status !== 0 ? { err: tailOf(r.stderr) } : {}) });
+      return r;
+    } catch (error) {
+      const t1 = clock();
+      safeEmit({ kind: 'onboard-step', host, step, phase: 'end', at: new Date(t1).toISOString(), rc: null, ms: t1 - t0, err: tailOf(String(error)) });
+      throw error;
+    }
+  };
+}
+
 /** SPOT-GATE-MIRROR: an unreadable gate-remote config is an onboarding failure (never «caught up» without the pregate mirror). */
 export async function catchupStep(d: SpotDeps, host: string): Promise<ActResult> {
   let mirror: string | null;
@@ -1601,11 +1682,11 @@ export function commitOnboarding(d: Pick<SpotDeps, 'root' | 'now'>, host: string
 async function onboardLockedSpot(d: SpotDeps, w: SpotWorker,
   input = { requester: 'guardian-spot', reason: `spot worker ${w.offerId}` }): Promise<OnboardOutcome & { handHeld?: string }> {
   const offer = offerById(d.policy, w.offerId);
-  const actuate = async (step: string, host: string, tag: string): Promise<ActResult> =>
+  const actuate = withStepEvents(async (step: string, host: string, tag: string): Promise<ActResult> =>
     step === 'catchup' ? catchupStep(d, host)
       : step === 'auth' ? actuateSpot(d, 'auth', host, { repoDir: workerRepoDir(d.policy) })
       : step === 'smoke' ? actuateSpot(d, 'smoke', host, { ...(offer ? offerArg(offer, d.policy) : {}), ...taskArg(d.policy, d.policy.onboard.smokeTests) })
-      : d.resAsync ? d.resAsync(step, host, tag) : d.res(step, host, tag);
+      : d.resAsync ? d.resAsync(step, host, tag) : d.res(step, host, tag), row => event(d, row));
   let held: string | null = null;
   /** Publish ⊕ register ⊕ the ready row as ONE step under the fleet lock — nodeWatch applies a preemption under the same lock, so
    *  either the watch wrote first (the row is no longer onboarding: nothing is published) or it sees the ready row and drains it. */

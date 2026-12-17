@@ -21,11 +21,21 @@ const scene = (text: string) => {
 };
 
 describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on supervisorTick', () => {
-  test('the registered scene files: brd 3 · dsp 1 · federation 1', () => {
+  test('the registered scene files: brd 3 · dsp 2 · federation 1', () => {
     const names = (a: string) => registeredScenes(a).map(f => f.split('/').pop());
     expect(names('brd')).toEqual(['BRD-DENY-LIST.yaml', 'BRD-RATE-VS-STOCK.yaml', 'BRD-TRIGGER-STARVATION.yaml']);
-    expect(names('dsp')).toEqual(['DSP-LINT-REFUSED.yaml']);
+    expect(names('dsp')).toEqual(['DSP-LINT-REFUSED.yaml', 'ELAN-SIM-BIND-DSP.yaml']);
     expect(names('federation')).toEqual(['HOLD-PINGPONG-SPLIT1-HAND04.yaml']);
+  });
+
+  test('fed-auditor grades the five facts and regrades a fresh tick without a breach', async () => {
+    const text = readFileSync(join(REPO, 'src/ux-sim/elan-sim/scenes/fed-auditor/FED-AUDITOR-HOMEOSTASIS.yaml'), 'utf8');
+    const result = await runElanSimScene(scene(text));
+    expect(result.verdict).toBe('pass');
+    expect(result.ticks.map(t => t.kpi.value)).toEqual([1, null]);
+    expect(result.ticks[0]!.actions.map(a => a.row)).toEqual(['prescribe']);
+    const fresh = await runElanSimScene(scene(text.replace('T00:00:00Z', 'T02:59:00Z')));
+    expect(fresh.ticks[0]!.kpi).toEqual({ name: 'coord_unhealthy', value: 0, ok: true });
   });
 
   test('BRD-RATE-VS-STOCK: flow 11 · stock 52 · «no action» twice → refused · fallback ask-dsp → DSP mail · 2 brain calls · $0', async () => {
@@ -101,7 +111,7 @@ describe('ELAN-SIM-M0 · negative and honest cases', () => {
     const x = await runElanSimScene(scene('schema: elan-sim-scene@1\nid: DSP-PLAIN\nagent: dsp\nstart: "2026-12-12T00:00:00Z"\nticks: [{}]\nexpect: [{ kind: acted }]\n'));
     expect(x.verdict).toBe('unsupported');
     expect(x.kind).toBe('dsp.observe');
-    expect(x.reason).toBe('unsupported-kind dsp.observe — M0 바인더: elan-organ.observe, rights-turn.observe');
+    expect(x.reason).toBe('unsupported-kind dsp.observe — M0 바인더: coord-homeostasis.observe, elan-organ.observe, rights-turn.observe');
     expect(exitCodeOf([{ file: 'x', receipt: x, errors: [] }])).toBe(2);
   });
 

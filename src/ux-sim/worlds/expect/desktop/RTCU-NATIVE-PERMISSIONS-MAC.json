@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-PERMISSIONS-MAC": {
+      "expect": "green",
+      "greenSince": "RTCU-NATIVE-PERMISSIONS-MAC",
+      "reason": "Injected macOS preferences exercise first enable, Settings links, signature badge, API failure and update reset through the desktop doctor."
+    }
+  }
+}

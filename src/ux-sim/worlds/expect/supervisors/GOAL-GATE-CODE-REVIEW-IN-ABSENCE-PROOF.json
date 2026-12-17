@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-CODE-REVIEW-IN-ABSENCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 GATE-CODE-REVIEW-IN-ABSENCE",
+      "reason": "Inside the absence delegation window a PR touching the landing gate code (src/land-guard · land-graph · review policies) with no review is review-required and admitted once a PASS is on its head; an ordinary code file and a docs-only PR stay not-required; a live policy without gate_code_paths fails closed."
+    }
+  }
+}

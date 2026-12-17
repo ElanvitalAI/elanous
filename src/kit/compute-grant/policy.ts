@@ -66,6 +66,9 @@ export interface LlmKeyProviderSpec {
   pendingMintGraceMs: number;
   /** provider workspace (slug or id) keys are made in · null = the management key's default */
   workspace: string | null;
+  /** GRANT-CLASS-WORKSPACE-REQUIRED — `eln grant class` / `eln grant create` refuse (`workspace-required`) when no workspace is named (flag or policy) ·
+   *  `--workspace default` = the deliberate Default workspace (no workspace_id is sent) */
+  requireWorkspace: boolean;
   /** how a seat gets the class LLM (GRANT-CLASS-LLM-ALL-TOOLS): `key` = its own limited key is handed to the device once ·
    *  `relay` = the seat key stays in the relay's memory and the device holds only its seat token, calling the relay's protocol
    *  surfaces (llm-relay.ts) — no provider key on the student PC */
@@ -324,6 +327,7 @@ function parseLlmKeys(raw: unknown): Record<string, LlmKeyProviderSpec> {
       // never shorter than a provider call can take (20 s timeout · llm-keys.ts): a slow first mint can't overlap a second (r3)
       pendingMintGraceMs: Math.round(num(v.pending_mint_grace_sec, 60, 30) * 1000),
       workspace: ident(v.workspace, '') || null,
+      requireWorkspace: v.require_workspace !== false, // fail-closed: a policy or overlay without the line still requires one
       delivery: v.delivery === 'relay' ? 'relay' : 'key',
       surfaces: parseSurfaces(v.relay_surfaces),
       codex: {

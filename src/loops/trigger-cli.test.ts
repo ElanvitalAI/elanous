@@ -241,3 +241,73 @@ test('live graph-trigger card = intent request ⊕ needsAck, addressed to the tr
       .toEqual({ from: 'GRAPH-TRIGGER', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true }); // the store keeps addresses upper-case
   } finally { store.close(); }
 });
+
+// RAIL-TRIGGER-REGISTER-AUTOPSY-SUB (12-17 rail 912e7037: trigger-register rc=1 · 52 refusals every pass since 12-14 · none a registered row):
+// the install pass (rail `register --update`) skips events-only subscribers · a never-registered invalid declaration is drift (exit 0)
+// · a REGISTERED trigger whose declaration now fails still exits 1.
+test('rail install pass: events-only skipped · unregistered invalid = drift (exit 0) · registered refusal = exit 1', async () => {
+  const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs');
+  const root = join(dir, 'pkg');
+  const stateRoot = join(dir, 'state');
+  mkdirSync(join(root, 'graphs', 'triggers'), { recursive: true });
+  mkdirSync(join(root, 'graphs', 'supervisors'), { recursive: true });
+  mkdirSync(join(root, 'graphs', 'loop-agents', 'sim-owner'), { recursive: true });
+  writeFileSync(join(root, 'graphs', 'loop-agents', 'sim-owner', 'agent.yaml'), 'id: sim-owner\n');
+  const good = (cron: string) => ['graph_id: good', "supervisors: [{ ref: 'loop:sim-owner@1', role: primary, scope: run }]",
+    'loop:', '  owner: OP', `  trigger: { cron: '${cron}' }`, "  goal: { kind: file-mtime, path: '/tmp/x.done' }", ''].join('\n');
+  writeFileSync(join(root, 'graphs', 'triggers', 'good.yaml'), good('*/10 * * * *'));
+  writeFileSync(join(root, 'graphs', 'supervisors', 'autopsy.yaml'), 'graph_id: autopsy-subscriber\nloop:\n  trigger:\n    events: [release.failed]\n');
+  writeFileSync(join(root, 'graphs', 'supervisors', 'no-owner.yaml'), "graph_id: no-owner\nloop:\n  trigger: { cron: '*/5 * * * *' }\n");
+  const run = async (): Promise<{ code: number; errs: string[] }> => {
+    const errs: string[] = [];
+    const origErr = console.error; const prior = process.exitCode;
+    console.error = (...a: unknown[]) => { errs.push(a.join(' ')); };
+    try {
+      process.exitCode = 0;
+      const p = new Command().exitOverride();
+      registerTriggerCommands(p.command('loop'), { root, stateRoot, reconcileTabs: async () => {} });
+      await p.parseAsync(['loop', 'trigger', 'register', '--update', '--json'], { from: 'user' });
+      return { code: Number(process.exitCode ?? 0), errs };
+    } finally { console.error = origErr; process.exitCode = prior ?? 0; }
+  };
+  const first = await run();
+  expect(first.code).toBe(0);
+  expect(first.errs.some(e => e.includes('autopsy'))).toBe(false);
+  expect(first.errs.filter(e => e.startsWith('refused '))).toEqual([expect.stringContaining('graphs/supervisors/no-owner.yaml')]);
+  writeFileSync(join(root, 'graphs', 'triggers', 'good.yaml'), "graph_id: good\nloop:\n  trigger: { cron: '*/10 * * * *' }\n");
+  const second = await run();
+  expect(second.code).toBe(1);
+  expect(second.errs.some(e => e.startsWith('refused graphs/triggers/good.yaml'))).toBe(true);
+  expect(readFileSync(join(stateRoot, 'loop-logs', 'elanous-loop-trigger-declaration-drift.log'), 'utf8')).toContain('no-owner');
+  // ③ the pass leaves its counts · an unbroken M>0 keeps its first «rejectedSince»
+  const summary = JSON.parse(readFileSync(join(stateRoot, 'loops', 'trigger-register-last.json'), 'utf8')) as { registered: number; rejected: number; rejectedRegistered: number; rejectedSince: string | null };
+  expect([summary.rejected, summary.rejectedRegistered]).toEqual([2, 1]);
+  const firstSince = JSON.parse(readFileSync(join(stateRoot, 'loops', 'trigger-register-last.json'), 'utf8')).rejectedSince;
+  expect(firstSince).toBeString();
+  const priorRun = process.env.OPS_RUN;
+  process.env.OPS_RUN = 'rail-run-7';
+  try {
+    await run();
+    const third = JSON.parse(readFileSync(join(stateRoot, 'loops', 'trigger-register-last.json'), 'utf8'));
+    expect([third.state, third.rejectedSince, third.runId]).toEqual(['done', firstSince, 'rail-run-7']);
+    // r1d: a pass that dies after its start marker leaves {state: running} for ITS run — rejectedSince carried, never the last counts
+    const { rmSync } = await import('node:fs');
+    rmSync(join(root, 'graphs'), { recursive: true, force: true });
+    process.env.OPS_RUN = 'rail-run-8';
+    await run();
+    const died = JSON.parse(readFileSync(join(stateRoot, 'loops', 'trigger-register-last.json'), 'utf8'));
+    expect([died.state, died.runId, died.rejectedSince, died.rejected]).toEqual(['running', 'rail-run-8', firstSince, undefined]);
+    // r1e: a start marker that cannot be written stops the pass (exit 1 · nothing registered) — no earlier same-run `done` survives as this attempt's
+    const { mkdirSync: mk } = await import('node:fs');
+    // r1f: a same-run `done` summary already there · only the marker write fails (a directory at its tmp path) → exit 1 · no summary left
+    const { writeFileSync: wf, existsSync: ex } = await import('node:fs');
+    const sum = join(stateRoot, 'loops', 'trigger-register-last.json');
+    wf(sum, JSON.stringify({ runId: 'rail-run-8', state: 'done', registered: 9, rejected: 0 }));
+    mk(`${sum}.${process.pid}.tmp`);
+    const blocked = await run();
+    expect(blocked.code).toBe(1);
+    expect(blocked.errs.some(e => e.includes('start marker write failed'))).toBe(true);
+    expect(ex(sum)).toBe(false);
+    // (the done-mark then names it unreadable — ops-work.test «done builtin attach» covers a missing run-scoped summary)
+  } finally { if (priorRun === undefined) delete process.env.OPS_RUN; else process.env.OPS_RUN = priorRun; }
+});

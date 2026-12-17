@@ -1,0 +1,36 @@
+# COORD-ACT-BODY-COMMON (대표 12-17 15:5x «몸이 없는 조율자 케이스 — 트레인? 판정 부분은? 몸을 만들어주세요» · 내부 문서 `TC-SUPER-ELAN`
+# §3 B1 · §4.4) — the lever table a coordinator pulls ON ITS OWN when its flow KPI is breached (no TC row needed).
+# Same shape as rx-levers.yaml (lever ⊕ authority) · read by src/kit/elan-organ/self-breach-act.ts at the shared tick door
+# (rx-levers-live.ts subRxAtDoor · fail-open). Rules only — no running values:
+#   kpi         = the actor's flow KPI (liaison-map primary_kpi · agent.yaml kpis[0]) — target IN FORCE = the OP phase ledger over the
+#                 agent.yaml base (phasePolicies · the same read as ORGAN-TARGET-FROM-PHASE-LEDGER)
+#   levers      = in order of preference · one successful pull per tick · a lever in its settle window / at its hourly cap / refused this
+#                 hour / with no authority / not wired → the next lever (the skip reason is logged)
+#   authority   = coordinator-authority.yaml organs.tc.decisions.<id> — owner must be this actor · per_hour_max caps its pulls
+#   settle_min  = the lever's verify window: a pull is judged (verified = the KPI met its target or moved toward it · else unverified)
+#                 this long after it, and the lever is not pulled again inside it (the contract's cooldown — a rule of the lever)
+#   escalate    = no lever left while breached → ONE Rx row per (actor · kpi · hour) up this chain with every skip reason
+schema: self-breach-levers@1
+actors:
+  TRAIN-MANAGER:
+    kpi: lands_per_hour
+    # TRAIN-MANAGER-ACT-BODY: the land ORDER first (slot hog last · decide-budget victims and churn-refused cars first · runtime pin ·
+    # src/kit/elan-organ/self-levers-train.ts) — then the repair lane re-wake (#47344). A base≠main · draft · held PR is off both.
+    levers:
+      - { lever: land-order-pin, authority: land-order-pin, settle_min: 20 }
+      - { lever: land-repair-lane, authority: land-repair, settle_min: 20 }
+      # TRAIN-MANAGER-STACK-REBIND-LEVER: a stacked PR over a merged (not retargeted) · closed · stalled base → its own commits onto
+      # main (smart-merge rebuild · never forced) ⊕ base main · chain / held base / unknown → left (fail closed)
+      - { lever: land-stack-rebind, authority: land-stack-rebind, settle_min: 30 }
+    escalate: [TC, COS, OP]
+  JUDGE-BUTLER:
+    kpi: greens_per_hour
+    # JUDGE-BUTLER-ACT-BODY (src/kit/elan-organ/self-levers-judge.ts): the supply owner of each block reason, not COS —
+    #   core review of a landed head → REVIEW-LOOP (review ledger · via judge · scope core) · scene receipt → the gate desk sim-scene job
+    #   on the PR head · receipts → DSP (#47330 mail) · one shared cause → ONE defect row to TC
+    levers:
+      - { lever: landed-review-core-request, authority: judge-review-core-request, settle_min: 30 }
+      - { lever: judge-scene-request, authority: judge-scene-request, settle_min: 30 }
+      - { lever: judge-evidence-rerequest, authority: judge-rerequest, settle_min: 30 }
+      - { lever: judge-defect-bundle, authority: judge-defect-bundle, settle_min: 60 }
+    escalate: [TC, COS, OP]

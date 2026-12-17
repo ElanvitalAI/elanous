@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGAN-TARGET-FROM-PHASE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-17 ORGAN-TARGET-FROM-PHASE-LEDGER",
+      "reason": "One reader (organTargetInForce) gives every organ its KPI target from the OP phase ledger in force over the YAML base: under ACCEL --land 30 TRAIN-MANAGER and BRD both read 30, and TRAIN-MANAGER's flow verdict (8 < 30) is a breach, so kpiOk can no longer contradict the printed line."
+    }
+  }
+}

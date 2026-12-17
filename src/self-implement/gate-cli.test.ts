@@ -279,6 +279,9 @@ test('dirty worktree forces a real full-radius run and cannot overwrite a passin
 describe('runSelfGateCli', () => {
   test('local artifact emission uses the train marker captured by sync and async entry points', async () => {
     const previousMarker = process.env.ELANOUS_TRAIN_GATE;
+    // a LOCAL emission scene: when the suite itself runs inside a gate remote child (pregate exports ELANOUS_GATE_REMOTE_CHILD=1),
+    // that flag ⊕ the train marker would take the remote-train «version required» refusal path — not what this test measures
+    const previousRemoteChild = process.env.ELANOUS_GATE_REMOTE_CHILD;
     const syncDir = mkdtempSync(join(tmpdir(), 'gate-local-train-marker-sync-'));
     const asyncDir = mkdtempSync(join(tmpdir(), 'gate-local-train-marker-async-'));
     const deps = {
@@ -287,6 +290,7 @@ describe('runSelfGateCli', () => {
       envKey: () => 'test-env',
     };
     try {
+      delete process.env.ELANOUS_GATE_REMOTE_CHILD;
       process.env.ELANOUS_TRAIN_GATE = '0';
       const sync = runSelfGateCli('/repo', { artifactDir: syncDir, trainGate: true }, deps);
       expect(JSON.parse(readFileSync(join(syncDir, 'summary.json'), 'utf8'))).toMatchObject({ trainGate: true });
@@ -299,6 +303,8 @@ describe('runSelfGateCli', () => {
     } finally {
       if (previousMarker === undefined) delete process.env.ELANOUS_TRAIN_GATE;
       else process.env.ELANOUS_TRAIN_GATE = previousMarker;
+      if (previousRemoteChild === undefined) delete process.env.ELANOUS_GATE_REMOTE_CHILD;
+      else process.env.ELANOUS_GATE_REMOTE_CHILD = previousRemoteChild;
       rmSync(syncDir, { recursive: true, force: true });
       rmSync(asyncDir, { recursive: true, force: true });
     }

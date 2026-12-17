@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { parse, stringify } from 'yaml';
 import { Database } from 'bun:sqlite';
 import { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
@@ -117,9 +118,38 @@ test('JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: deterministic sim options come from 
     'eln sim run supervisors/PRINCIPLES-DOOR --cell X && rm -rf /',
   ]) expect(parseEvidenceRunCommand(refused)).toEqual({ refused: expect.any(String) });
   // the policy decides: the same command flips with the policy value
-  expect(parseEvidenceRunCommand('eln sim run supervisors/PRINCIPLES-DOOR --cell X', EVIDENCE_COMMAND_POLICY_FLOOR)).toEqual({ refused: expect.stringContaining('허용 밖 옵션: --cell') });
-  expect(parseEvidenceRunCommand('eln sim elan brd --scene A --brain live', { simRunOptions: {}, simElanOptions: { scene: 'identifier', brain: ['live'] } }))
-    .toEqual({ argv: ['eln', 'sim', 'elan', 'brd', '--scene', 'A', '--brain', 'live'] });
+  expect(parseEvidenceRunCommand('eln sim run supervisors/PRINCIPLES-DOOR --cell X', { ...policy, simRunOptions: {} })).toEqual({ refused: expect.stringContaining('허용 밖 옵션: --cell') });
+  expect(parseEvidenceRunCommand('eln sim elan brd --scene BRD-DENY-LIST --brain live', { ...policy, simElanOptions: { scene: 'identifier', brain: ['live'] } }))
+    .toEqual({ argv: ['eln', 'sim', 'elan', 'brd', '--scene', 'BRD-DENY-LIST', '--brain', 'live'] });
+});
+
+test('evidence command patterns change acceptance only through judging.yaml', () => {
+  const file = join(root(), 'judging.yaml');
+  const { evidence_command } = parse(readFileSync(join(import.meta.dir, '../../graphs/policies/judging.yaml'), 'utf8'));
+  const commands = [
+    'bun test src/example.test.ts',
+    'eln sim run supervisors/PRINCIPLES-DOOR',
+    'eln sim elan brd --scene BRD-DENY-LIST',
+  ];
+  for (const command of commands) expect(parseEvidenceRunCommand(command)).toHaveProperty('argv');
+  Object.assign(evidence_command.patterns, {
+    bun_test: 'verify +(?<paths>.+)',
+    sim_run: 'check +(?<ref>[^ ]+)(?<tail>.*)',
+    sim_elan: 'exercise +(?<agent>[^ ]+)(?<tail>.*)',
+  });
+  writeFileSync(file, stringify({ evidence_command }));
+  const changed = loadEvidenceCommandPolicy(file);
+  for (const command of commands) expect(parseEvidenceRunCommand(command, changed)).toHaveProperty('refused');
+  expect(parseEvidenceRunCommand('verify src/example.test.ts', changed)).toEqual({ argv: ['bun', 'test', 'src/example.test.ts'] });
+  expect(parseEvidenceRunCommand('eln check supervisors/PRINCIPLES-DOOR', changed))
+    .toEqual({ argv: ['eln', 'sim', 'run', 'supervisors/PRINCIPLES-DOOR'] });
+  expect(parseEvidenceRunCommand('eln exercise brd', changed)).toEqual({ argv: ['eln', 'sim', 'elan', 'brd'] });
+  const invalid = join(root(), 'invalid.yaml');
+  evidence_command.patterns.sim_run = '[';
+  writeFileSync(invalid, stringify({ evidence_command }));
+  expect(parseEvidenceRunCommand('verify src/example.test.ts', loadEvidenceCommandPolicy(invalid))).toHaveProperty('refused');
+  for (const command of ['eln sim elan unknown-agent', 'eln sim elan brd --scene UNKNOWN', 'eln sim elan brd --scene DSP-LINT-REFUSED'])
+    expect(parseEvidenceRunCommand(command)).toHaveProperty('refused');
 });
 
 test('JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: a malformed or partial evidence_command block falls back to the floor, never wider', () => {

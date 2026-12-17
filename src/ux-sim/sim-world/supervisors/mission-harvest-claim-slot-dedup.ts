@@ -1,0 +1,147 @@
+// MISSION-HARVEST-CLAIM-NO-SLOT ⊕ MISSION-HARVEST-OPEN-PR-DEDUP (0.4.18 P0 · 12-17 06:56 KST)
+// S: a supervisor registers its mission with --claim and renews it while the mission's work rides a PR it opened by hand.
+// C: three RTCU missions done 17h earlier, held only by that claim, filled 3 of msb1's 5 batch slots (8 verified goals · 0 placed);
+//    and the claim could not lapse — the harvester would open a duplicate PR (#46957 #46958 #46965).
+// Q: does an ended claimed mission still take a slot · does the harvester open a PR for work an open PR already carries?
+// A: real conductor nodes (nodeHarvest · hostBatchRoom) over a synthetic ledger + ports: done-claim batches take no slot (room 3 of
+//    5 with 2 live batches) · a running mission keeps its slot · a mission whose head is in an open PR naming its cell is linked to
+//    that PR (0 new PRs) · a failed PR read holds the harvest · no candidate → the ship path as before.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { hostBatchRoom, ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadMissionHarvestPolicy, registerSupervisorMission } from '../../../kit/fleet-conductor/mission-harvest.js';
+import type { SimWorldScenario } from '../types.js';
+
+const HEAD = 'abcdef1234567890abcdef1234567890abcdef12';
+const mid = (n: number): string => `11111111-aaaa-4bbb-8ccc-${String(n).padStart(12, '0')}`;
+
+function world(root: string) {
+  const dir = mkdtempSync(join(root, 'mh-slot-'));
+  const missionHarvest = loadMissionHarvestPolicy();
+  const policy = loadFleetConductorPolicy();
+  return { dir, missionHarvest, policy, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const events = (dir: string): Array<Record<string, unknown>> => {
+  try { return readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; }
+};
+
+/** Scene 1: a 30-core host (cap 5) with 2 live conductor batches ⊕ 3 ended claimed missions ⊕ (optionally) 1 running claimed mission. */
+export function claimSlotScene(root: string, opts: { running?: boolean; resume?: boolean } = {}): { before: number; after: number; cap: number; placed: number; ended: number } {
+  const w = world(root);
+  try {
+    const start = new Date('2026-12-16T04:10:00Z');
+    const now = new Date('2026-12-16T21:54:00Z');
+    const ids = [1, 2, 3, ...(opts.running ? [4] : [])];
+    for (const n of ids) {
+      const r = registerSupervisorMission(w.dir, w.missionHarvest, {
+        missionId: mid(n), host: 'worker-a', cell: `SIM-SLOT-${n}`, version: '9.9.18', priority: 'P1', title: 'sim', branch: `OP/sim-slot-${n}`,
+        checkout: `~/wt/sim-slot-${n}`, base: w.missionHarvest.base, seat: 'OP', claim: true,
+      }, new Date(now.getTime() - 60_000));   // a claim renewed a minute ago (the hold loop) — still live
+      if (!r.ok) throw new Error(r.why);
+    }
+    // two batches the conductor itself placed on the same host
+    writeFileSync(ledgerPath({ dir: w.dir }), JSON.stringify({ goals: {}, pregates: {}, batches: {
+      'fc-1': { id: 'fc-1', host: 'worker-a', goals: ['G1'], at: start.toISOString(), state: 'placed', account: null },
+      'fc-2': { id: 'fc-2', host: 'worker-a', goals: ['G2'], at: start.toISOString(), state: 'placed', account: null },
+    } }));
+    let ships = 0;
+    const ports = {
+      hosts: () => ['worker-a'], batchHost: () => ({ cpus: 30, load1: 1, ramFreeMb: 64000 }),
+      readMission: (_h: string, _b: string, id?: string) => (id === mid(4) ? { status: 'running' } : { status: 'done', summary: 'committed' }),
+      readBatch: () => null,
+      shipToHq: () => { ships++; return { ok: false, detail: 'sim: no ship expected' }; },
+      boardList: () => [], boardSet: () => true, evidenceAdd: () => true,
+    } as unknown as ConductorPorts;
+    const d = { dir: w.dir, ports, missionHarvest: w.missionHarvest, policy: w.policy, now, runId: 'sim-slot', pregateClock: () => 0 };
+    // first tick adopts the inbox lines (batches placed · nothing read yet) → every adopted batch counts
+    const adoptOnly = { ...d, ports: { ...ports, readMission: () => ({ unreachable: 'sim: first read' }) } as unknown as ConductorPorts };
+    nodeHarvest(adoptOnly);
+    const before = hostBatchRoom(d, readLedger(d), 'worker-a').left;
+    nodeHarvest(d);   // the mission status reads: 3 done (claim keeps the harvest) · 1 running
+    // a supervisor resumes mission 1 outside the conductor (a reply) → it runs again and takes its slot again
+    if (opts.resume) nodeHarvest({ ...d, ports: { ...ports, readMission: (_h: string, _b: string, id?: string) => (id === mid(1) || id === mid(4) ? { status: 'running' } : { status: 'done', summary: 'committed' }) } as unknown as ConductorPorts });
+    const l = readLedger(d);
+    const room = hostBatchRoom(d, l, 'worker-a');
+    if (ships) throw new Error('a claimed mission was shipped');
+    const ended = Object.values(l.batches).filter(b => b.adopted?.endedAt && b.state === 'placed').length;
+    return { before, after: room.left, cap: room.cap, placed: room.placed, ended };
+  } finally { w.done(); }
+}
+
+/** Scene 2: an unclaimed ended mission whose head is (or is not) in an open PR naming its cell. */
+export function openPrDedupScene(root: string, inPr: 'ancestor' | 'patch-id' | 'absent' | 'error' | 'no-candidate' | 'snapshot-error' | 'strict-missing'):
+    { ships: number; linked: number; unread: number; pr: number | null; status: string | undefined; evidence: string[] } {
+  const w = world(root);
+  try {
+    const now = new Date('2026-12-16T23:00:00Z');
+    const r = registerSupervisorMission(w.dir, w.missionHarvest, {
+      missionId: mid(7), host: 'worker-a', cell: 'SIM-DEDUP', version: '9.9.18', priority: 'P1', title: 'sim', branch: 'OP/sim-dedup.r3',
+      checkout: '~/wt/sim-dedup.r3', base: w.missionHarvest.base, seat: 'OP', claim: false,
+    }, new Date('2026-12-16T04:27:00Z'));
+    if (!r.ok) throw new Error(r.why);
+    let ships = 0;
+    const evidence: string[] = [];
+    const ports = {
+      hosts: () => ['worker-a'], readBatch: () => null,
+      readMission: () => ({ status: 'done', summary: 'committed' }),
+      missionBranch: () => ({ ahead: 1, head: HEAD }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
+      openPrForBranch: () => null,
+      openPrs: () => inPr === 'strict-missing' ? [] : inPr === 'snapshot-error' ? (() => { throw new Error('sim: snapshot unreadable'); })() : inPr === 'no-candidate' ? [{ number: 46900, title: '[OP] p1 OTHER-CELL — x', state: 'OPEN' }]
+        : [{ number: 46900, title: '[OP] p1 OTHER-CELL — x', state: 'OPEN' }, { number: 46946, title: '[OP] p1 SIM-DEDUP — by hand', body: '칸: SIM-DEDUP\n\nshipped by its supervisor', state: 'OPEN' }],
+      // the live shape: the lenient openPrs falls back to [] while the harvest's strict read has no snapshot at all
+      ...(inPr === 'strict-missing' ? { missionOpenPrs: () => { throw new Error('sim: source failed and no snapshot file'); } } : {}),
+      missionInPr: (input: { pr: number }) => {
+        if (input.pr !== 46946) throw new Error(`read a PR that does not name the cell: #${input.pr}`);
+        if (inPr === 'error') return { error: 'sim: PR head fetch failed' };
+        return inPr === 'absent' ? { landed: false, missing: 1 } : { landed: true, via: inPr, main: null, pr: null };
+      },
+      shipToHq: () => { ships++; return { ok: true, pr: 47999, head: HEAD, created: true } },
+      prView: () => ({ state: 'OPEN', head: HEAD, isDraft: false, title: 'x', body: '' }),
+      boardList: () => [], boardSet: () => true, evidenceAdd: (_v: string, _c: string, line: string) => { evidence.push(line); return true; },
+    } as unknown as ConductorPorts;
+    const d = { dir: w.dir, ports, missionHarvest: w.missionHarvest, policy: w.policy, now, runId: 'sim-dedup', pregateClock: () => 0 };
+    nodeHarvest(d);
+    const g = readLedger(d).goals['SIM-DEDUP'];
+    const ev = events(w.dir);
+    return { ships, linked: ev.filter(e => e.kind === 'mission-harvest-linked').length, unread: ev.filter(e => e.kind === 'mission-harvest-unread').length,
+      pr: g?.pr ?? null, status: g?.status, evidence };
+  } finally { w.done(); }
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'MISSION-HARVEST-CLAIM-NO-SLOT',
+  title: 'An ended mission held only by its claim takes no host batch slot',
+  async run(ctx) {
+    const s = claimSlotScene(ctx.universeRoot);
+    ctx.recorder.event('mission.harvest.claim-slot', s);
+    if (s.cap !== 5 || s.before !== 0 || s.after !== 3 || s.ended !== 3) return { ok: false, reason: 'done-claim slots', diff: JSON.stringify(s) };
+    const r = claimSlotScene(ctx.universeRoot, { running: true });
+    ctx.recorder.event('mission.harvest.claim-slot', { running: true, ...r });
+    if (r.after !== 2 || r.ended !== 3) return { ok: false, reason: 'a running claimed mission keeps its slot', diff: JSON.stringify(r) };
+    const q = claimSlotScene(ctx.universeRoot, { resume: true });
+    ctx.recorder.event('mission.harvest.claim-slot', { resume: true, ...q });
+    if (q.after !== 2 || q.ended !== 2) return { ok: false, reason: 'a resumed mission takes its slot again', diff: JSON.stringify(q) };
+    return { ok: true };
+  },
+}, {
+  id: 'MISSION-HARVEST-OPEN-PR-DEDUP',
+  title: 'A mission whose work rides an open PR is linked to it, never shipped again',
+  async run(ctx) {
+    for (const via of ['ancestor', 'patch-id'] as const) {
+      const s = openPrDedupScene(ctx.universeRoot, via);
+      ctx.recorder.event('mission.harvest.dedup', { via, ...s });
+      if (s.ships !== 0 || s.linked !== 1 || s.pr !== 46946 || s.status !== 'done' || s.evidence.length !== 1) return { ok: false, reason: `linked via ${via}`, diff: JSON.stringify(s) };
+    }
+    for (const mode of ['error', 'snapshot-error', 'strict-missing'] as const) {
+      const err = openPrDedupScene(ctx.universeRoot, mode);
+      ctx.recorder.event('mission.harvest.dedup', { via: mode, ...err });
+      if (err.ships !== 0 || err.linked !== 0 || err.unread !== 1 || err.status !== 'placed') return { ok: false, reason: `${mode}: a failed read holds`, diff: JSON.stringify(err) };
+    }
+    for (const mode of ['absent', 'no-candidate'] as const) {
+      const s = openPrDedupScene(ctx.universeRoot, mode);
+      ctx.recorder.event('mission.harvest.dedup', { via: mode, ...s });
+      if (s.ships !== 1 || s.linked !== 0) return { ok: false, reason: `${mode} ships as before`, diff: JSON.stringify(s) };
+    }
+    return { ok: true };
+  },
+}];

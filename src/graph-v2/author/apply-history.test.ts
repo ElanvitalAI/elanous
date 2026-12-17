@@ -18,6 +18,7 @@ import {
   pinActiveGraph,
   readCanvasApplyHistory,
   rollbackCanvas,
+  weaveApplyKpis,
   type ApplyCheck,
 } from './apply-history.js';
 
@@ -339,4 +340,19 @@ test('canvas apply emits one success on retransmission and one structured refusa
       ['failed', expect.objectContaining({ reason: 'graph_id_mismatch' })],
     ]);
   } finally { off(); }
+});
+
+test('Weave ignores no-op saves and suggests each repeated refusal only once per window', () => {
+  const noop = { firstChatDraft: true, manuallyEdited: false,
+    result: { ok: true, changed: false, reason: 'same-version', hash: 'same' } } as const;
+  const refused = (check: string) => ({
+    firstChatDraft: true, manuallyEdited: false,
+    result: { ok: false, error: 'checks_failed', issues: [{ check, path: 'entry', message: 'invalid' }] },
+  } as const);
+  expect(weaveApplyKpis([noop])).toEqual({ firstDraftApplyRate: null, uneditedApplyRate: null, suggestions: [] });
+  const history = [noop, refused('schema'), refused('lint'), refused('schema'), refused('lint')];
+  expect(weaveApplyKpis(history)).toEqual({ firstDraftApplyRate: 0, uneditedApplyRate: null, suggestions: [] });
+  expect(weaveApplyKpis([...history, refused('schema'), refused('schema')]).suggestions).toEqual([
+    { reason: 'checks_failed: schema', field: 'Authoring constraints for checks_failed: schema' },
+  ]);
 });

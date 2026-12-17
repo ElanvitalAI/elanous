@@ -12,7 +12,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { loadavg, cpus, hostname } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { defaultLandDeps, liveReviewHoldFor } from '../../cli/land-graph-cli.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { assessLocalGitLatest, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
@@ -53,7 +53,7 @@ import { contractFromDocument } from '../../kit/goal-contract/index.js';
 import { greenIntakeReviewOverCap, reviewRoundsByOwnDiff, type RoundCapReleaseFacts } from '../../agent-substrate/self-review-cli.js';
 import { loadReviewHoldPolicy, readReviewWaivers, verifyReceiptSecurity } from '../review-hold.js';
 import { loadInterRoundPolicy, readSavedRounds, triageRound, type RoundTriage } from '../../kit/review-loop/inter-round.js';
-import { greenReceiptIn, type GreenCarries, type GreenPr } from './green-intake.js';
+import { greenReceiptIn, intakeBlockers, type GreenCarries, type GreenPr } from './green-intake.js';
 import type { classifyTrainPregateCarry } from '../../../scripts/release-loop/gate-train-receipts.js';
 import { rehomeCurrent, type ReceiptRehome } from '../receipt-rehome.js';
 import { eligibleOverride, liveKnobLookup, type KnobCarrier } from '../../kit/resource-facts/cap-knobs.js';
@@ -359,9 +359,12 @@ function releaseOrphanLandingClaim(stateRoot: string, prs: readonly number[], no
   };
 }
 
+/** One PR resolveCars did not turn into a car. `lane` = the boarding envelope's lane (absent for the pre-envelope checks). */
+export type ResolveSkip = { pr: number; why: string; transient?: boolean; hold?: { head: string }; lane?: string; reviewFail?: true };
+
 export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths(), d = defaultLandDeps(), _refresh?: (prs: readonly number[]) => unknown,
   stateDirect: (pr: number) => string | null = (pr) => readPrStateDirect(paths.repo, pr),
-  effects?: { ledger(event: Record<string, unknown>): void; rehome?: ReceiptRehome | null; reviewAskAhead?: ReturnType<typeof liveReviewAskAhead> }): Promise<{ cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] }> {
+  effects?: { ledger(event: Record<string, unknown>): void; rehome?: ReceiptRehome | null; reviewAskAhead?: ReturnType<typeof liveReviewAskAhead> }): Promise<{ cars: Car[]; skipped: ResolveSkip[] }> {
   void _refresh; // GIT-OCCAM-TRAIN-SERVE: a caller-supplied refresher is not run. The shared snapshot is the only head source.
   const refusals = new Map<number, number>();
   // TRAIN-LANE-DOUBLE-CLAIM: a PR the single-PR land graph is landing right now (its open `landing` row) is that lane's — the train
@@ -376,7 +379,7 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
   // snapshot and never spawns git fetch — a stale or missing snapshot fails the head closed (transient skip).
   const diverted = repairDiversions(paths.stateRoot);
   const newerGreen = greenAfterDiversion(paths);
-  const cars: Car[] = []; const skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] = [];
+  const cars: Car[] = []; const skipped: ResolveSkip[] = [];
   const fetched = readSharedPrHeads(paths, prs);
   // the open-PR list once per resolve (snapshot read · API 0) · unreadable = empty → every absent PR gets its direct read
   let openCache: Promise<Set<number>> | null = null;
@@ -434,7 +437,8 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
         }
         effects.ledger({ event: 'train.review-ask-ahead', ...request, state: dispatch.state });
       }
-      skipped.push({ pr: n, why: verdict.why,
+      // OP-EMERGENCY-ENQUEUE-GRAPH: the lane (and a review FAIL) ride along so the OP enqueue graph names the train's own refusal
+      skipped.push({ pr: n, why: verdict.why, lane: verdict.lane, ...('reviewFail' in verdict && verdict.reviewFail ? { reviewFail: true } : {}),
         ...(verdict.lane === 'repair' || verdict.lane === 'unreadable' ? { transient: true } : {}),
         ...(verdict.lane === 'held' ? { hold: { head: pr.head } } : {}) });
       continue;
@@ -447,7 +451,25 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
   return { cars, skipped };
 }
 
-type ResolveOut = { cars: Car[]; skipped: { pr: number; why: string; transient?: boolean; hold?: { head: string } }[] };
+/**
+ * LAND-TRAIN-DIAG-SHARED-JUDGE: the diagnosis doors (`land train plan` · `land train resolve --diagnose`) ask the intake's own verdict
+ * (green-intake intakeBlockers: culprit · receipt predates departure · repeat-cap) for every car resolveCars accepts — a «car» in the
+ * diagnosis is one the serve would really board. Read-only (train ledger + the car's receipt mtime). The serve's resolve child does
+ * not pass --diagnose (the intake already judged its queue lines).
+ */
+export function diagnoseIntakeBlocks(cars: readonly Pick<Car, 'pr' | 'head' | 'receipt'>[], paths: LivePaths, cap: number | undefined): Map<number, string> {
+  if (!cars.length || cap === undefined) return new Map();
+  let log = '';
+  try { log = readFileSync(paths.ledgerFile, 'utf8'); } catch { return new Map(); }
+  const greenDir = liveGreenDir(paths.seatState);
+  return intakeBlockers(log, cap, cars.map(c => {
+    const dir = isAbsolute(c.receipt) ? c.receipt : join(greenDir, c.receipt);
+    const at = greenReceiptIn(dir, c.pr)?.at;
+    return { pr: c.pr, head: c.head, ...(at === undefined ? {} : { receiptAt: at }) };
+  }));
+}
+
+type ResolveOut = { cars: Car[]; skipped: ResolveSkip[] };
 /**
  * TRAIN-SERVE-LOOP-STARVE (0.4.12 P0 · 12-12 03:2x KST): resolveCars is ~all spawnSync git (merge-tree · diff · merge-base · rev-parse
  * · show) ⊕ a full parse of the 16 MB land ledger — run inline in the serve it held the main thread for minutes per pick (`sample`

@@ -6,7 +6,7 @@ import { runSeatControl, SEAT_STOP_OWNER_WINDOW_MS } from '../cli/seat-control-c
 import { loadIncidentPolicy, raise, readIncidents, resolve, type IncidentIo, type IncidentNotice } from '../kit/incident/index.js';
 import { listPtyManifestRowsStrict, setPtyManifestDbPathForTesting } from '../pty-shell/pty-manifest.js';
 import { createSeatStopDriver } from '../tui/seat-stop-port.js';
-import {
+import { loadUpdateAllPolicy,
   buildLagIncidentKey,
   computeRemoteBuildLagBoard,
   formatRemoteBuildLagBoard,
@@ -392,7 +392,7 @@ test('synthetic remote delay reports countdown and always clears its timer on fa
     remoteUpdate: async () => { time = 30_000; tick(); time = 60_000; tick(); throw new Error('offline'); },
     progress: message => progress.push(message), sleep: async () => {}, now: () => time,
   });
-  expect(progress).toEqual(['Remote update requested: mbp · 1 seats awaiting confirmation', 'Remote mbp · 1 seats awaiting confirmation · 1830s remaining', 'Remote mbp · 1 seats awaiting confirmation · 1800s remaining']);
+  expect(progress).toEqual(['Remote update requested: mbp · 1 seats awaiting confirmation', 'Remote mbp · 1 seats awaiting confirmation · 450s remaining', 'Remote mbp · 1 seats awaiting confirmation · 420s remaining'] /* RAIL-UPDATE-ALL-TIMEOUT: 480 s budget (was 31 min) */);
   expect(stopped).toBe(true);
   expect(result.ok).toBe(false);
 });
@@ -1107,7 +1107,6 @@ test('synthetic E4 (UPDATEALL-PIN-TARGET ③ msg:253443): idle remote eln replac
 
   expect(remoteLocalRun.ok).toBe(true);
   expect(idleMigratedNow).toBe(1);
-  expect(busyMigratedNow).toBe(1);
   expect(busyInterrupted).toBe(false);
   expect(remoteLocalRun.rows.find(r => r.seat === 'IDLE')).toMatchObject({
     result: 'updated',
@@ -1115,12 +1114,17 @@ test('synthetic E4 (UPDATEALL-PIN-TARGET ③ msg:253443): idle remote eln replac
     verifiedSessionId: 'sess-IDLE',
     replaceMode: 'in-place-idle',
   });
+  // UPDATE-ALL-REMOTE-NO-TURN-WAIT (12-17 minim5): the remote --local-only child does not wait for the busy tab's turn boundary —
+  // its migration is requested, the row says waiting at once, the child returns before the turn ends (clock 3 000) and the next
+  // wave verifies it.
+  expect(busyMigratedNow).toBe(0);
+  expect(clock).toBeLessThan(3_000);
   expect(remoteLocalRun.rows.find(r => r.seat === 'BUSY')).toMatchObject({
-    result: 'updated',
-    executedSha: shaA,
-    verifiedSessionId: 'sess-BUSY',
+    result: 'waiting',
+    cause: 'turn-boundary-deferred',
     replaceMode: 'turn-boundary',
   });
+  expect(remoteLocalRun.waits ?? {}).toEqual({});
 
   // Part B: Unverified state-loss replacement, migrate failure, and unreachable remote never count as success.
   let badTicks = 0;
@@ -1213,4 +1217,10 @@ test('synthetic E4 (UPDATEALL-PIN-TARGET ③ msg:253443): idle remote eln replac
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('UPDATE-ALL-REMOTE-NO-TURN-WAIT: the remote child verify window comes from update-all.yaml and fits inside the parent SSH budget', async () => {
+  const policy = loadUpdateAllPolicy();
+  expect(policy.remoteLocalVerifyMs).toBe(120_000);
+  expect(policy.remoteLocalVerifyMs * 2).toBeLessThan(policy.remoteUpdateTimeoutMs);
 });

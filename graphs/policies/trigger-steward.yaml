@@ -1,0 +1,79 @@
+# TRIGGER-STEWARD-MULTILANE (0.4.18 P0 · 대표 12-17 09:4x «트리거를 멀티 감독자/매니저가 감독해야 · 멀티레인 관리 없으면 수많은 트리거
+# 관리 안 됨») — the trigger steward elan's table (graphs/loop-agents/trigger-steward · kind trigger-steward.observe · src/kit/trigger-steward).
+#
+# S: 12-17 09:4x `eln loop trigger list` — 등록 ~211(live 183 · retired 27) · 마지막 상태 retry-wait 78 · exception 5 · stale-skipped 3 ·
+#    주인 OP 83 · GUARDIAN 75 · TC 23 … · 선언됐지만 등록 거절 23(한 번도 안 돎) · events 전용 29 오선택(#47172). 전담 감독 없음 —
+#    GUARDIAN 항상성 노드가 «트리거 재등록» 만 겸했다.
+# C: 트리거 건강의 숫자는 레지스트리 · 드리프트 로그(register --update) · liaison-map 에 이미 있다. 묶어서 레인(주인)별로 보는 몸이 없었다.
+# Q: 200개 넘는 트리거를 누가, 어떤 숫자로, 어떤 처방으로 감독하나?
+# A: 레인 = 트리거 행의 owner(liaison-map 행위자). 레인마다 KPI 5 — 선언↔등록 드리프트 · retry-wait 비율(⊕ 급증) · exception 수 ·
+#    예정 대비 마지막 발화 지연 · 주인 공백. 넘으면 처방 행(prescriptions.jsonl · 원장 행 · 우편 아님). 1차 = 관측 ⊕ KPI 줄 ⊕ 처방 행
+#    (주인 기관 request 발송 · GUARDIAN 재등록 손잡이 = 2차 · OP 주인 재배정 제안 = 3차). 새 수집기 없음 — 읽는 문은 아래 sources.
+schema: 1
+sources:
+  registry: graph-trigger-registry.db                          # src/loops/trigger-ledger-read listTriggers (stateRoot)
+  drift_log: trigger-declaration-drift                         # src/loops/trigger-cli TRIGGER_DECLARATION_DRIFT_LOG (마지막 install pass 묶음)
+  owners: graphs/policies/liaison-map.yaml                     # src/kit/liaison loadLiaisonMap — 레인 = actors 키
+lanes:
+  # 실행 주인이 아닌 행위자(조율·사람) — 이 주인의 트리거는 «주인 공백»(재배정 제안 대상)
+  not_executor: [OP, CROWN, CLAUDE-OP]
+kpi:
+  retry_wait_ratio_max: 0.25         # 레인 live 트리거 중 마지막 상태 retry-wait 비율 상한
+  retry_wait_spike: 5                # 지난 주기 대비 레인 retry-wait 증가 수 — 이 이상이면 급증
+  exception_max: 0                   # 레인 마지막 상태 exception 허용 수
+  lag_cadence_factor: 3              # 마지막 발화가 자기 주기 × 이 배수보다 늦으면 지연(주기 모름 = 세지 않음)
+  condition_cadence_min: 60          # max_wait 없는 condition 트리거의 기본 주기(분) — trigger-registry.yaml 과 같은 뜻
+  drift_max: 0                       # 레인 드리프트(등록 행이 낡음 · 미등록 선언) 허용 수
+  drift_batch_max_age_h: 6           # 마지막 install pass 묶음이 이보다 낡으면 드리프트 «미측정»(레일 2h 주기 ⊕ 여유 · 묶음 고착 금지)
+  # events 전용(loop.trigger.events) 오선택은 드리프트가 아니다 — #47172 선택기 수리 대상 · 정보 줄로만 센다
+  event_only_why: 'needs exactly one of cron | condition'
+# 2차(12-17): retry-wait = 용량 대기(run_concurrency 가 창을 미룸) vs 실패 재시도. 실측 68 중 67 이 용량 대기 — 레인 KPI 는 실패 재시도만 세고,
+# 용량 대기는 HQ 용량 처방 한 통으로(정책 주인 = liaison-map 에서 policy_path 를 action_rights 로 가진 도메인의 A · 없으면 owner_fallback).
+# 값은 바꾸지 않는다 — 처방 행에 근거 숫자(예약 점유 비감독 · 코어당 부하 · 예약 사용률 · 오프로드 후보)를 싣는다.
+capacity:
+  marker: 'deferred: run_concurrency'
+  wait_min: 10                       # 용량 대기 트리거가 이 이상이면 용량 처방 한 통
+  window_h: 12                       # 발사 원장 측정 창
+  policy_path: graphs/policies/trigger-registry.yaml
+  policy_key: run_concurrency        # 주인 = action_rights 에 `<policy_path>#run_concurrency` 또는 파일 전체를 가진 도메인 A(다른 키만 가진 도메인은 아님)
+  owner_fallback: GUARDIAN           # 자원 A (OP 12-17 결정)
+  reserve_hogger_hours: 2            # 예약 점유가 창 안에서 이 시간 이상인 회원만 처방에 올린다
+  reserve_long_run_sec: 300          # 선언된 회원(입장 규칙 도출 · trigger-registry reserve.graphs)은 예약 유지 — 1회 평균이 이 이상이면 «점유 줄이기»
+                                     # (증분·원격 실행·압축 창 · 예: DR 백업 t1 15분 RPO) · 선언 사유 없는 회원만 «예약 자격 재검토»(OP 12-17 정정)
+  offload_mean_sec: 600              # 평균 실행이 이 이상인 보통 몫 = 원격 오프로드 후보
+  offload_top: 5
+  load_per_cpu_high: 1.5             # 이 이상이면 «CPU 가 병목 — 칸 증설은 역효과»
+prescriptions:
+  # kind → 실행 주체(2차부터 발송) · 1차는 행만 쓴다
+  reregister: { actor: GUARDIAN, why: 등록된 트리거의 선언이 거절됨 — 지금 도는 행이 낡음 }
+  declaration-fix: { actor: owner, why: 선언됐지만 한 번도 등록 안 됨(owner·goal·supervisor 결함) }
+  cause-card: { actor: owner, why: 실패 재시도 급증·비율 초과 · exception · 발화 지연 — 원인 카드 }
+  capacity: { actor: run_concurrency 정책 주인, why: 용량 대기 묶음 — 근거 숫자만(값 변경 아님) }
+  reassign-owner: { actor: OP, why: 실행 주인이 아닌 행위자(또는 지도에 없는 주소)가 주인 }
+  top_ids: 8                         # 처방 행 하나에 싣는 트리거 id 상한
+  reopen_after_min: 360              # 같은 처방 키(레인 · 종류)를 다시 쓰기까지(분) — 그 사이 같은 행 반복 금지
+  ledger_scan_max_mb: 64             # 중복 판정 때 처방 원장을 reopen 창 시작까지 뒤로 읽는 상한 — 넘으면 미측정 = 그 주기 쓰기 보류
+# 3차(OP 12-17 확정): 주인 재배정 제안 표 — 감독은 주인을 바꾸지 않는다(적용 = 레지스트리 원장 문 · OP 결정). 받는 이 = liaison-map R&R 도메인 A
+# (관측·감사 → FED-AUDITOR · 판정·리뷰 → JUDGE-BUTLER/REVIEW-LOOP · 공급 → BRD/DSP · 발행 → RELEASE-ROCKET · 응급 → RUN-DOCTOR · 자원·위생만 GUARDIAN).
+# supervisor 필드 기계 매핑 금지. 행이 옛 주인(from)일 때만 제안 — 이미 옮겨졌으면 «적용» 으로 센다 · 지도에 없는 받는 이 = 행 없음(받는 이 없음).
+# 실측(12-17): OP live 68 전부(trigger-steward-agent → RUN-DOCTOR · OP 결정) · GUARDIAN 68 중 26 이동 → GUARDIAN live 62(목표 40% 미만).
+reassign:
+  - { from: OP, to: GUARDIAN, domain: 자원·위생, ids: [cond-host-baseline-drift, cron-hq-retire-old-daily, disk-exhaustion-forecast, gh-budget-exhaustion-forecast, gh-budget-forecast, gh-mirror, guardian, hand-converge, hand-model-enforce, hand-pool, hq-standby, hq-standby-drill, macrophage-agent, quota-exhaustion-forecast, res-patrol, res-planner, stage-slots, vm-roster, world-guide-refresh, world-sweep] }   # 20
+  - { from: OP, to: FED-AUDITOR, domain: 연방 항상성 진단(관측·감사), ids: [cond-watch-sweep, elan-sim-fed-sweep, fed-analyst-agent, fed-auditor-agent, fed-observe, host-liveness-absent, hq-input-sync-mismatch, loop-status-notify-absent, mirror-fresh-mismatch, op-silence-absent, ops-script-census, outcome-kpi-breach-unacted, outcome-mail-unseen-absent, outcome-wake-unconfirmed, queue-mirror-mismatch, receipt-ledger-rollup, silence-watch-agent, supervisor-auditor-agent, watchers-check-agent] }   # 19
+  - { from: OP, to: COS, domain: 알림·국면·회고(OP 입구), ids: [op-bulletin, op-ceo-tick, op-hourly-retro, op-phase-calibrate, op-pulse, org-change-notify, qa-retro, risk-phase, steward-mail] }   # 9
+  - { from: OP, to: RELEASE-ROCKET, domain: 발행·레일, ids: [feed-sync-absent, rail, rail-on-condition, release-rocket, release-rocket-agent, release-traffic] }   # 6
+  - { from: OP, to: RUN-DOCTOR, domain: 응급·수호자 대리, ids: [autopsy-agent, hand-tab-health, homeostasis-drill, homeostasis-outer-op] }   # 4
+  # 기관 자기 틱 트리거(OP 12-17 결정): 기관 생존(틱 정지) = RUN-DOCTOR 몫 · 감독이 자기 틱 트리거의 주인인 꼴 금지(homeostasis-outer-guardian 과 같은 원칙)
+  - { from: OP, to: RUN-DOCTOR, domain: 기관 생존(자기 틱), ids: [trigger-steward-agent] }   # 1
+  - { from: OP, to: BRD, domain: 공급, ids: [board-steward, brd-agent] }   # 2
+  - { from: OP, to: DSP, domain: 배정, ids: [dsp-agent, idle-with-work-wake] }   # 2
+  - { from: OP, to: TRAIN-MANAGER, domain: 착지, ids: [cond-land-slot-pressure, pipeline-check] }   # 2
+  - { from: OP, to: REVIEW-LOOP, domain: 리뷰, ids: [dev-review-post-impl] }   # 1
+  - { from: OP, to: JUDGE-BUTLER, domain: 판정, ids: [decision-bus] }   # 1
+  - { from: OP, to: MEMORY-STEWARD, domain: 기억, ids: [memory-steward-agent] }   # 1
+  - { from: GUARDIAN, to: STOCK-OPS, domain: 주식 수집·신호, ids: [cron-backtest-cycle-1c7c, cron-buzz-dict-evolve-39e7, cron-buzz-discovery-0bf7, cron-buzz-validate-6b20, cron-collect-market-backbone-4d6e, cron-collect-market-daily-c60f, cron-dart-disclosure-alert-5ded, cron-market-posture-cycle-13de, cron-oos-verify-f0df, cron-price-guard-cycle-ae3f, cron-regime-refresh-cycle-7aa7, cron-weekly-alpha-1a2a, cron-x-breaking-alert-1373] }   # 13
+  - { from: GUARDIAN, to: FED-AUDITOR, domain: 연방 항상성 진단(관측·감사), ids: [cron-mirror-freshness-watch-cdf4, cron-ops-health-check-436d, cron-silent-fallback-watch-865f, federation-health-sweep, hq-unhealthy, ops-dash-snapshot-1209, signal-judge, signal-tick] }   # 8
+  - { from: GUARDIAN, to: RELEASE-ROCKET, domain: 발행·레일, ids: [cron-feed-sync-1112-749b, latest-refresh] }   # 2
+  - { from: GUARDIAN, to: GATE-DESK, domain: 게이트 접수, ids: [gate-desk] }   # 1
+  - { from: GUARDIAN, to: RUN-DOCTOR, domain: 응급·수호자 대리(짝 감시 승인), ids: [homeostasis-outer-guardian] }   # 1
+  - { from: GUARDIAN, to: MEMORY-STEWARD, domain: 기억, ids: [knowhow-harvest] }   # 1

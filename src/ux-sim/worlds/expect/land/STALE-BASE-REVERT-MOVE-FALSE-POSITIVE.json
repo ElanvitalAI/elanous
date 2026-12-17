@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STALE-BASE-REVERT-MOVE-FALSE-POSITIVE": {
+      "expect": "green",
+      "reason": "A pure move that rewrites private reads as this['x'] is read as a move, and the same removal from a stale copy is still refused.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

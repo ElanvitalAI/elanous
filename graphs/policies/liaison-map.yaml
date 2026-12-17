@@ -36,7 +36,7 @@ actors:
   #   apex = OP · COS · GUARDIAN | brain-high(terra) = BRD · DSP · JUDGE-BUTLER · TRAIN-MANAGER · REVIEW-LOOP · RUN-DOCTOR · RELEASE-ROCKET · GATE-DESK |
   #   brain-base(luna · 반복형) = ADMIN · MEMORY-STEWARD · RAIL-CANARY | TC · MK · UX 슈퍼 엘란 = 매니페스트 voice 사다리(UX/MK/TC-SUPER-ELAN-LIVE)
   # OP 수신 = COS 한 문(graphs/policies/cos-door.yaml · 일급만 직행 = first-class-decision-lane.yaml) · OP 결정 = 일급만(decision-routing.yaml first_class)
-  OP:             { kind: seat, area: HQ 조율 · KPI 정렬 · 조직 진단 · 연락 구조 · 일급 결정(조직·KPI·국면·예산 초과) — 수신 = COS 한 문, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, FED-AUDITOR] }
+  OP:             { kind: seat, area: HQ 조율 · KPI 정렬 · 조직 진단 · 연락 구조 · 일급 결정(조직·KPI·국면·예산 초과) — 수신 = COS 한 문, answerable: true, sla_min: 15, up: CROWN, side: [CLAUDE-OP], down: [BRD, TC, MK, UX, JUD, COS, DSP, GUARDIAN, RUN-DOCTOR, RELEASE-ROCKET, RAIL-CANARY, ADMIN, MEMORY-STEWARD, FED-AUDITOR, TRIGGER-STEWARD] }
   # RNR-REFRESH-1203: «착지 의무» 삭제 — org duty landing = TRAIN-MANAGER(rnr 착지 A) · TC 는 루프 예외(decision-routing loop-exception)·기술 막힘 1차
   TC:             { kind: loop, area: CTO 슈퍼 엘란(tc-super-agent) · 기술 파이프라인 판단·위임·쓰레드 우선순위 · 기술 1차 응답 · 루프 그래프 예외 · 기술 막힘(C) — 실행 문은 조력 엘란, answerable: budget, sla_min: 30, up: OP, side: [BRD, DSP, RUN-DOCTOR, GUARDIAN], down: [UX, TRAIN-MANAGER, REVIEW-LOOP, JUDGE-BUTLER, GATE-DESK], deputy: COS }
   # TC-ORG-REPARENT (대표 12-17 02:4x «TC 밑에 조율자 · 소유자·TC 문제 Claude 가 직접»): 기술 파이프라인 4 기관(리뷰·게이트·판정·착지)의 up = TC · BRD·DSP·RUN-DOCTOR 는 OP 직속 유지 · TC 와 side(C · 대표 03:1x Bloom 4·5 재평가 «판 전체 기관은 OP 직속») · TC 몸이 없거나 응답 없음 = deputy COS 로 상향 흘림(우편 증발 방지) · 근거 내부 문서 `TC-SUPER-ELAN` §4.9
@@ -78,10 +78,14 @@ actors:
   # COORD-PROBE-30M (대표 12-05 08:43·08:50·08:51 · 내부 문서 `FEDERATION-HOMEOSTASIS`): 진단 엘란 = 조율자의 조율자 · 감독의 감독 —
   # 활력 징후 7 ⊕ 인프라 위생 → 등급 · 처방은 수호자 원장 행(행동 A = GUARDIAN) · 다음 주기 검증 · 손은 쓰지 않는다 · 상향 OP · 요약 COS
   FED-AUDITOR:    { kind: loop, area: 연방 항상성 진단 · 조율자 활력 징후 7 · 인프라 위생 · 처방(수호자 원장 행) · 다음 주기 검증, answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, COS, RUN-DOCTOR] }
+  TRIGGER-STEWARD: { kind: loop, area: 트리거 레지스트리 레인(주인)별 감독 · 드리프트 · retry-wait · exception · 발화 지연 · 주인 공백 → 처방 행, answerable: budget, sla_min: 30, up: OP, side: [GUARDIAN, FED-AUDITOR] }
+  # STOCK-OPS (TRIGGER-STEWARD-MULTILANE 3차 · OP 12-17): 주식 수집·신호 트리거 레인(시장 수집 · 버즈 · 공시 · 국면 · 가격 가드 · 백테스트 · 주간 알파)의
+  # 주인 — 새 기관 코드 없음(몸 없는 service 행위자) · 몸이 없으니 우편은 deputy GUARDIAN(graphs/policies/mail-readers.yaml deputy_when_silent).
+  STOCK-OPS:      { kind: service, area: 주식 수집·신호 트리거 레인(시장 수집 · 버즈 · 공시 · 국면 · 가격 가드 · 백테스트 · 주간 알파) — 실매매 없음, answerable: budget, sla_min: 60, up: GUARDIAN, side: [TRIGGER-STEWARD], deputy: GUARDIAN }
   # AUD reads audit requests on the existing supervisor-auditor-agent tick.
   # GATE-DESK (게이트 접수처 · 수호자 산하 · 내부 문서 `GATE-INTAKE` · 2b 착지 = 루프 에이전트 v4 graphs/loop-agents/gate-desk): 수요 → 증설·축소 요청 행 · 집행은 GUARDIAN
   # PIPELINE-RNR-ONE-STREAM: pregate 단계 A(옛 GUARDIAN) — 실행 문 주인 = 책임 주인 · 수호자 = 공급(옆) · 둘째 칸 = COS
-  GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: TC, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER], deputy: GUARDIAN }
+  GATE-DESK:      { kind: loop, area: 게이트 접수처 · pregate 단계 A · 의뢰 줄 · 수요 → 증설·축소 요청(집행 = 수호자), answerable: budget, sla_min: 10, up: TC, side: [GUARDIAN, JUDGE-BUTLER, TRAIN-MANAGER], deputy: GUARDIAN, kpis: { pregate_core_proof_red: at_most, pregate_core_proof_unmeasured: at_most, pregate_ratchet_red: at_most } }
 
 # Incident modules are read in order (first matching route wins).
 event_imports:
@@ -109,6 +113,11 @@ kpi_tree:
     - { stage: 손 정지,  kpi: stalled_hands_over_10m,        sign: '-', measure: null,           want: null }   # A = RUN-DOCTOR · 10분+ 정지 손 0 (graphs/policies/hand-stall.yaml · <agentHome>/hand-stall-kpi.json)
     # PIPELINE-RNR-ONE-STREAM: 파이프라인 단계(graphs/contracts/pipeline.yaml order)의 measure null = eln federation lint error · want = A 의 agent.yaml KPI 목표와 같은 값
     - { stage: pregate,  kpi: pregate_waiting,              sign: '-', measure: awaitingPregate, want: { at_most: 3 } }   # A = GATE-DESK(pregate_waiting_max 3)
+    # PREGATE-DESK-KPI-CORE-PROOF (OP-KPI-TREE-HONEST): measurement lines only (want: null = no ceiling) · GATE-DESK's last-tick kpi, first window of the desk's pregate KPI row ·
+    # null = not measured (no receipt in the window · unreadable store) → the tree's unmeasured Rx, never a made-up 0
+    - { stage: pregate-core-proof-red,        owner: GATE-DESK, kpi: pregate_core_proof_red,        sign: '-', measure: pregateCoreProofRed,        want: null }
+    - { stage: pregate-core-proof-unmeasured, owner: GATE-DESK, kpi: pregate_core_proof_unmeasured, sign: '-', measure: pregateCoreProofUnmeasured, want: null }
+    - { stage: pregate-ratchet-red,           owner: GATE-DESK, kpi: pregate_ratchet_red,           sign: '-', measure: pregateRatchetRed,           want: null }
     - { stage: 리뷰,     kpi: review_waiting,               sign: '-', measure: reviewWaitingOverSlots, want: { at_most: 0 } }   # 리뷰 단계 원장 대기 − 리뷰 슬롯(한 바퀴로 못 받는 대기) · A = REVIEW-LOOP(review_waiting_max 0)
     - { stage: 판정,     kpi: greens_per_hour,              sign: '+', measure: greensPerH,     want: { at_least: $targets.greens_per_hour } }
     - { stage: 착지,     kpi: lands_per_hour,               sign: '+', measure: landsPerH,      want: { at_least: $targets.lands_per_hour } }
@@ -191,6 +200,7 @@ rnr:
     AUTHOR: 작성 손(그 PR 의 주인)
     ALL-SEATS: 전 자리
     COORDINATORS: 전 조율자
+    TRIGGER-OWNER: 트리거 주인(그 트리거의 owner · src/loops/trigger-health-owner.policy.yaml owners 가 덮어씀 · 사건 카드 role=owner)
   domains:
     # KPI-ORPHAN-CLEANUP: 지원 KPI 단계별 책임(회고 전 제안값).
     op-대기열:
@@ -247,6 +257,16 @@ rnr:
         commands: [eln msg list, eln msg post, eln msg upward-kpi]
         ledgers: [msg-ledger, context-bus]
         policies: [graphs/policies/cos-door.yaml, graphs/policies/upward-mail.yaml]
+    트리거 건강:
+      kind: stage
+      A: GUARDIAN
+      R: [RUN-DOCTOR]
+      C: [TRIGGER-OWNER]   # 개별 트리거의 실제 주인 — 사건마다 graph_trigger_health.owner 로 풀린다
+      I: [OP]
+      action_rights:
+        commands: [eln msg post]
+        ledgers: [graph-trigger-registry, msg-ledger]
+        policies: [graphs/policies/trigger-registry.yaml]
     자원-정규화:
       kind: stage
       A: GUARDIAN
@@ -551,6 +571,42 @@ rnr:
         commands: [eln job status, eln job capacity, eln job dispatch, eln msg post]
         ledgers: [gate-desk-jobs, pregate-receipts, stage-slots]
         policies: [graphs/policies/job-kinds.yaml, graphs/policies/stage-slots.yaml, graphs/contracts/pipeline.yaml]
+    pregate-core-proof-red:
+      kind: stage
+      A: GATE-DESK
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [GATE-DESK]
+      C: [GUARDIAN]
+      I: [TRAIN-MANAGER, OP]
+      note: PREGATE-DESK-KPI-CORE-PROOF — 영수 coreProof RED 수 (측정 줄만 · 못 재면 null)
+      action_rights:
+        commands: [eln job status, eln msg post]
+        ledgers: [gate-desk-jobs, pregate-receipts]
+        policies: [graphs/policies/job-kinds.yaml]
+    pregate-core-proof-unmeasured:
+      kind: stage
+      A: GATE-DESK
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [GATE-DESK]
+      C: [GUARDIAN]
+      I: [TRAIN-MANAGER, OP]
+      note: PREGATE-DESK-KPI-CORE-PROOF — 영수 coreProof 미측정 수 (측정 줄만 · 못 재면 null)
+      action_rights:
+        commands: [eln job status, eln msg post]
+        ledgers: [gate-desk-jobs, pregate-receipts]
+        policies: [graphs/policies/job-kinds.yaml]
+    pregate-ratchet-red:
+      kind: stage
+      A: GATE-DESK
+      rights: [graphs/policies/agent-rights/coordinator.yaml]   # COORDINATOR-RIGHTS-PROFILE: A 의 목소리 행동권 = 공용 조율자 프로필(거부 목록 → L0 카드)
+      R: [GATE-DESK]
+      C: [GUARDIAN]
+      I: [TRAIN-MANAGER, OP]
+      note: PREGATE-DESK-KPI-CORE-PROOF — 영수 래칫 RED 수 (측정 줄만 · 못 재면 null)
+      action_rights:
+        commands: [eln job status, eln msg post]
+        ledgers: [gate-desk-jobs, pregate-receipts]
+        policies: [graphs/policies/job-kinds.yaml]
     리뷰:
       kind: stage
       A: REVIEW-LOOP
@@ -740,6 +796,34 @@ rnr:
     # ── FEDERATION-HOMEOSTASIS (대표 12-05 08:50~08:57 crown 7908·7909·7911 · 내부 문서 `FEDERATION-HOMEOSTASIS` §2·§3) ──
     # 진단 A(FED-AUDITOR «연방 항상성 진단») · 행동 A(GUARDIAN «연방 항상성 복구») 두 도메인은 COORD-PROBE-30M(#42822)이 선언한다 — 여기는 그 밖 R&R 만.
     # 두 PR 이 다 착지하면: FED-AUDITOR 행에 deputy: COS · primary_kpi(건강 조율자 비율) · GUARDIAN 의 처방 소비·건강 호스트 KPI 를 «머신 관리» 에서 «연방 항상성 복구» kpis 로.
+    # TRIGGER-STEWARD-MULTILANE (0.4.18 P0 · 대표 12-17 09:4x «트리거를 멀티 감독자/매니저가 감독») — 진단 A = TRIGGER-STEWARD(레인별 KPI → 처방 행) ·
+    # 재등록·강등 실행 = GUARDIAN(2차 · 손잡이 재사용) · 원인 수리 = 각 레인 주인 · 감독의 감독 = FED-AUDITOR.
+    트리거 레인 감독:
+      kind: ops
+      A: TRIGGER-STEWARD
+      R: [GUARDIAN]
+      C: [FED-AUDITOR]
+      I: [OP]
+      kpis: [trigger_lanes_unhealthy]
+      rights: [graphs/policies/agent-rights/coordinator.yaml]
+      note: 레인 = 트리거 주인 · KPI 5(드리프트 · retry-wait 비율·급증 · exception · 발화 지연 · 주인 공백) → 처방 행(steward/prescriptions.jsonl) · 1차 = 행만 · 2차 = 주인 기관 request ⊕ GUARDIAN 재등록·강등 · 3차 = OP 주인 재배정 제안 표
+      action_rights:
+        commands: [eln loop trigger list]
+        ledgers: [trigger-steward-prescriptions]
+        policies: [graphs/policies/trigger-steward.yaml]
+    # STOCK-OPS 레인(3차 · OP 12-17 «GUARDIAN 은 자원·위생만»): 주식 수집·신호 트리거 13 의 책임 — 실행 R = GUARDIAN(호스트·자원) · 레인 감독 = TRIGGER-STEWARD.
+    주식 수집·신호:
+      kind: ops
+      A: STOCK-OPS
+      R: [GUARDIAN]
+      C: [TRIGGER-STEWARD]
+      I: [OP]
+      kpis: []
+      note: 시장 수집 · 버즈 · 공시 · 국면 · 가격 가드 · 백테스트 · 주간 알파 트리거 레인 · 실매매 = 사람 승인(이 도메인 밖) · 재배정 제안 = graphs/policies/trigger-steward.yaml reassign
+      action_rights:
+        commands: [eln loop trigger list]
+        ledgers: [graph-trigger-registry]
+        policies: [graphs/policies/trigger-steward.yaml]
     수호자 대리:
       kind: ops
       A: RUN-DOCTOR
@@ -926,7 +1010,7 @@ rnr:
       kind: ops
       A: TC
       I: [OP, DSP]
-      kpis: [organ_contract_breaches, capsule_reassignments]
+      kpis: [organ_contract_breaches, capsule_reassignments, seat_cells_waiting, oldest_cell_wait_min]   # MAIN-RED-LIAISON-BASELINE: TC-SUPER-ELAN-YAML(#47051) 의 칸 대기 KPI 둘을 TC 도메인에(kpi-orphan)
       note: UX 는 TC 하위(편제 B안)
       action_rights:
         commands: [eln msg post, eln work next]

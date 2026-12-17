@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GUARDIAN-GATE-LADDER-CAPACITY-LOSS": {
+      "expect": "green",
+      "greenSince": "GUARDIAN-GATE-LADDER-CAPACITY-LOSS",
+      "reason": "The resident neuron replays capacity loss, recovery rungs, invalid inputs and ready-host routing."
+    }
+  }
+}

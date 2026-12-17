@@ -30,6 +30,7 @@ export interface PrTriagePolicy {
   };
   readonly rules: readonly Rule[];
   readonly fallback: { readonly cls: TriageClass; readonly why: string };
+  readonly afterMerge?: readonly string[];
   readonly doors: Readonly<Record<'A' | 'B' | 'C', readonly string[] | null>>;
 }
 
@@ -95,6 +96,7 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
       skeletonBodyCharsMax: num(s, 'skeleton_body_chars_max', 'signals.'),
     },
     rules, fallback: { cls: fb.class, why: str(fb, 'why', 'fallback.') },
+    afterMerge: strs(d, 'after_merge', 'doors.'),
     doors: { A: door('A'), B: door('B'), C: door('C') },
   };
 }
@@ -245,7 +247,7 @@ export interface Plan {
   readonly hitl: readonly TriageRow[]; readonly autopsy: readonly TriageRow[]; readonly ledger: MissionLedger;
 }
 
-const fill = (argv: readonly string[], r: TriageRow): string[] => argv.map(a => a.replaceAll('{pr}', String(r.pr)).replaceAll('{head}', r.head).replaceAll('{branch}', r.branch));
+export const fill = (argv: readonly string[], r: Pick<TriageRow, 'pr' | 'head' | 'branch'>): string[] => argv.map(a => a.replaceAll('{pr}', String(r.pr)).replaceAll('{head}', r.head).replaceAll('{branch}', r.branch));
 /** A tiny stable hash (FNV-1a) — the mail key over the owner's PR@head set. */
 export function stableKey(s: string): string {
   let h = 0x811c9dc5;

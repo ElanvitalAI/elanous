@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-KPI-OPS": {
+      "expect": "green",
+      "reason": "The fed KPI reader and formatter show three unmeasured lines, then 50%, two incidents and 75% from isolated receipts.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

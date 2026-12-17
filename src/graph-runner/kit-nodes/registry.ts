@@ -8,6 +8,7 @@ import { runChaosDrillKitNode } from './chaos-drill.js';
 import { runCosCapacityKitNode } from './cos-capacity.js';
 import { runGitRefHygieneKitNode } from './git-ref-hygiene.js';
 import { runHostPickKitNode } from './host-pick.js';
+import { runLandEnqueueKitNode } from './land-enqueue.js';
 import { runMailRouteKitNode } from './mail-route.js';
 import { runPhaseGuardKitNode } from './phase-guard.js';
 import { runReapKitNode } from './reap.js';
@@ -29,6 +30,7 @@ export const KIT_NODE_HANDLERS: Readonly<Record<string, KitNodeHandler>> = Objec
   'bottleneck-doctor': runBottleneckDoctorKitNode,
   'chaos-drill': runChaosDrillKitNode,
   'brain-supply': runBrainSupplyKitNode,
+  'land-enqueue': runLandEnqueueKitNode,
 });
 
 /** Own-property lookup only, so `toString` / `__proto__` stay unknown kits (as the former switch did). */

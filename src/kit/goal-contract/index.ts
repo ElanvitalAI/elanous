@@ -12,7 +12,7 @@ export interface GoalContract {
   contract: 'goal-contract@1';
   /** Stable goal id (cell · goal doc · mission) — the goal life ledger key; core/edge ids are unique within it. */
   goal?: string;
-  core: { id: string; claim: string; security4: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss'; proof: GoalProof }[];
+  core: { id: string; claim: string; security4: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss' | 'unknown'; proof: GoalProof }[];
   edges: { id: string; case: string; expect: 'fixed' | 'pinned'; proof: GoalProof; from_catalogue?: string }[];
   sim?: { device: SimWorldPackId; status: GoalProof['status'] };
   universe?: { id: string; universe: 'test' | 'ops-synthetic'; event: string; proof: GoalProof }[];
@@ -45,7 +45,8 @@ export function parseGoalContract(raw: unknown): ContractResult {
   if (!Array.isArray(raw.core) || raw.core.length === 0) return { error: 'Add at least one core row' };
   for (const row of raw.core) {
     if (!record(row) || !text(row.id) || !text(row.claim)) return { error: 'Every core row needs an id and claim' };
-    if (!oneOf(row.security4, ['none', 'secret', 'authz', 'exec-approval', 'data-loss'])) return { error: `Core ${row.id} needs explicit security4` };
+    // `unknown` (GOAL-CONTRACT-AT-REGISTRATION) = explicitly not declared — a drafted contract · scored post-land, never inferred
+    if (!oneOf(row.security4, ['none', 'secret', 'authz', 'exec-approval', 'data-loss', 'unknown'])) return { error: `Core ${row.id} needs explicit security4` };
     if (!proof(row.proof)) return { error: `Core ${row.id} needs proof with kind, ref and status` };
   }
   const edges = raw.edges === undefined ? [] : raw.edges;

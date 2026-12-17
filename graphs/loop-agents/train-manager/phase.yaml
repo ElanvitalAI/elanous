@@ -5,6 +5,10 @@ knobs:
   pins_active_max: { NORMAL: 4,   ACCEL: 6,  SURGE: 8,  MAINT: 2,   BUDGET-TIGHT: 4,   RECOVERY: 2 }    # RECOVERY: fewer lanes · the owner's fix first (desired.recovery)
   pin_ttl_min:     { NORMAL: 120, ACCEL: 90, SURGE: 60, MAINT: 180, BUDGET-TIGHT: 120 }
   cooldown_min:    { NORMAL: 30,  ACCEL: 15, SURGE: 10, MAINT: 60,  BUDGET-TIGHT: 30,  RECOVERY: 10 }
+# ORGAN-TARGET-FROM-PHASE-LEDGER (대표 12-17 13:2x): the flow KPI target = the phase ledger's land target in force (`eln phase set ACCEL
+# --land 30` → 30) — the YAML $targets number is only the base (12-17 13:1x: the tick printed «target ≥ 50» under ACCEL 30). Same binding as BRD.
+targets:
+  lands_per_hour_min: lands_per_hour
 capacity:
   rate_per_h: { file: '{stateRoot}/loops/throughput-controller.jsonl', jsonl: true, path: [lands] }
   room:       { file: '{stateRoot}/loop-agents/guardian/stage-slots.json', path: [stages, land, cap] }

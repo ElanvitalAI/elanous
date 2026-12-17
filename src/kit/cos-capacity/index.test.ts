@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { executeKitNode } from '../../graph-runner/kit-node-kinds.js';
 import { loadLiaisonMap } from '../liaison/index.js';
 import { decideIntake, deriveOwner, intakeLedgerRow, loadCosCapacity, type IntakeInput } from './index.js';
+import { capacityGraphStep } from './supervisor.js';
 
 const start = Date.parse('2026-12-07T00:00:00+09:00');
 const map = loadLiaisonMap()!;
@@ -51,4 +53,22 @@ test('dedupes inside the configured window and reconsiders a fresh occurrence af
     decision: 'fold', reason: 'duplicate', related: 'signal-1',
   });
   expect(intakeLedgerRow(retry, initial, map, Date.parse('2026-12-07T02:00:00+09:00')).decision).toBe('direct');
+});
+
+test('an action outside verify|card is refused in one line and writes nothing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cos-inspector-refuse-'));
+  try {
+    const before = existsSync(root) ? readdirSync(root) : [];
+    for (const action of ['', 'missing-id', 'no response', 'permission denied']) {
+      const refused = capacityGraphStep(root, action);
+      expect(refused).toEqual({ refused: `refused: ${action || 'empty action'} is outside verify|card` });
+      expect(String((refused as { refused: string }).refused).includes('\n')).toBe(false);
+    }
+    expect(existsSync(root) ? readdirSync(root) : []).toEqual(before);
+    const door = await executeKitNode({ kitName: 'cos-capacity', action: 'permission denied', inputs: {}, root, artifactsDir: root });
+    expect(door).toMatchObject({ ok: false, error: 'refused: permission denied is outside verify|card' });
+    expect(existsSync(root) ? readdirSync(root) : []).toEqual(before);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
 });

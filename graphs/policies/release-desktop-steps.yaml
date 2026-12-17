@@ -1,0 +1,7 @@
+# Daily executor adapter. Initial planning estimates in minutes, independent of recipe timeouts.
+command: bun scripts/release-loop/desktop-build-node.ts --daily
+steps:
+  - { id: desktop-build, needs: verify, minutes: 20 }
+  - { id: desktop-win-sign, needs: desktop-build, minutes: 10 }
+  - { id: desktop-win-feed-stage, needs: desktop-win-sign, minutes: 1 }
+  - { id: desktop-feed-publish, needs: desktop-win-feed-stage, minutes: 2 }

@@ -31,6 +31,7 @@ import { startPty as realStartPty, onPtyEvent as realOnPtyEvent } from '../../pt
 import type { StartOpts, PtyHandle, PtyEvent } from '../../pty-shell/registry.js';
 
 import { readUserConfig } from '../config/user-config.js';
+import { skippedRelativeLine, userPathRefresh, type UserPathRefreshDeps } from '../../platform/win-user-path.js';
 import { debug } from '../../debug/log.js';
 import { resolveSessionProjectContext } from '../../project/session-context.js';
 
@@ -163,6 +164,8 @@ export interface RegistryBackendDeps {
   shellDeps?: ShellAdapterDeps;
   startPty: (opts: StartOpts) => PtyHandle;
   onPtyEvent: (cb: (ev: PtyEvent) => void) => () => void;
+  /** WIN-RUST-PATH-REFRESH-NOTICE — Windows: re-read HKCU\Environment Path per session (default = live). */
+  userPath?: UserPathRefreshDeps;
 }
 
 /**
@@ -189,7 +192,12 @@ export function createRegistryBackend(
   // 프로세스 정체성(identityEnv) ⊕ caller overlay. 여기서 또 합성하면 이중 호출이 되고 관측
   // (`instance.identity pty-env-propagated`)도 중복된다. 그래서 **overlay 만** 넘긴다.
   // ⚠️ 전체 env dict 를 넘기면 registry 에서 caller overlay 로 취급돼 **정체성을 덮어 지운다**.
-  const env = opts.env ?? { TERM: term, COLORTERM: 'truecolor' };
+  // WIN-RUST-PATH-REFRESH-NOTICE — on Windows the long-lived nexus keeps the PATH it started with; a tool installed
+  // since (doctor --add rust → HKCU\Environment Path) must reach the next app terminal like a fresh Windows terminal.
+  const refresh = opts.env ? null : userPathRefresh(deps.userPath?.env ?? process.env, deps.userPath);
+  const skippedLine = refresh ? skippedRelativeLine(refresh.skippedRelative) : null;
+  if (skippedLine) debug.log('nexus.pty.user-path.relative-skipped', skippedLine, { level: 'warn' });
+  const env = opts.env ?? { TERM: term, COLORTERM: 'truecolor', ...refresh!.overlay };
 
   const handle = deps.startPty({ cmd: shell, args, workdir: cwd, env, cols, rows, term, kind: 'webterm', accessMode: 'write' });
   const id = handle.id;

@@ -130,8 +130,11 @@ describe('liveness — unmeasured is never green', () => {
     expect(st['bot-poller']).toBe('unmeasured');
     expect(st.golden).toBe('unmeasured'); expect(st.backup).toBe('unmeasured'); expect(st['cred-bundle']).toBe('unmeasured');
     expect(st['door-dry-run']).toBe('unmeasured');   // VM state unreadable
-    expect(rc).toBe(0);
-    expect(w.sent).toEqual([]);
+    // Contract correction: the former rc 0 contradicted “unmeasured is never green”.
+    expect(r.broken).toEqual([]);
+    expect(r.ok).toBe(false);
+    expect(rc).toBe(1);
+    expect(w.sent).toEqual([]); // alert policy is independent of the health verdict
     expect(w.lines[0]).toContain('unmeasured');
   });
 });

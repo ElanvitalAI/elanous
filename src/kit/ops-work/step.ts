@@ -304,8 +304,24 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
     else if (builtin === 'done') {
       const dir = expandVars(deps.policy.step.ledgerDir, deps.vars);
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, `${ctx.graphId}.done`), `${JSON.stringify({ runId: ctx.runId, at: deps.now().toISOString() })}\n`);
-      r = { outcome: 'ok', rc: 0, event: 'done' };
+      // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: `attach: { name: <json file> | { path, run_scoped: true } }` copies each readable JSON value
+      // into the done row as-is (arrays · strings · numbers too). A run-scoped object is THIS run's only: no/other `runId` → stale ·
+      // this run but `state: running` → incomplete (the producer died mid-way). A missing or unreadable file is named, never fatal.
+      const attached: Record<string, unknown> = {};
+      for (const [name, raw] of Object.entries(rec(n.attach))) {
+        const spec = rec(raw);
+        const path = expandVars(String(typeof raw === 'string' ? raw : spec.path ?? ''), deps.vars);
+        const runScoped = typeof raw !== 'string' && spec.run_scoped === true;
+        let value: unknown;
+        try { value = JSON.parse(readFileSync(path, 'utf8')); } catch { attached[name] = { unreadable: path }; continue; }
+        const obj = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+        if (runScoped && (!obj || obj.runId !== ctx.runId)) attached[name] = { stale: true, runId: obj?.runId ?? null, path };
+        else if (runScoped && obj?.state === 'running') attached[name] = { incomplete: true, runId: obj.runId, rejectedSince: obj.rejectedSince ?? null, path };
+        else attached[name] = value;
+      }
+      const row = { runId: ctx.runId, at: deps.now().toISOString(), ...(Object.keys(attached).length ? { attached } : {}) };
+      writeFileSync(join(dir, `${ctx.graphId}.done`), `${JSON.stringify(row)}\n`);
+      r = { outcome: 'ok', rc: 0, event: 'done', ...(Object.keys(attached).length ? { attached } : {}) };
     } else if (builtin === 'incident') {
       const key = `${String(n.key ?? `${ctx.graphId}-failed`)}:${ctx.runId}`;
       const owner = String(n.owner ?? deps.header?.owner ?? 'OP').toUpperCase();

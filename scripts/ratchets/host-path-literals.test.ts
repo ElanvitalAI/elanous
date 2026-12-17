@@ -60,9 +60,12 @@ test('the unchanged main baseline passes', () => {
   expect(runHostPathLiteralsGate({ diff: '', log: quiet })).toBe(0);
 });
 
+// FULL-TREE-RATCHET-TIMEOUTS: a whole-worktree scan — 0.45 s alone, but 5.0 s (the bun default bound) inside the pregate rules stage on a
+// loaded host (#47147 pregate RED · minim5 12-17 08:59 · «timed out after 5000ms») → its own bound, not the default one.
+const WHOLE_TREE_SCAN_TIMEOUT_MS = 60_000; // 출처: #47147 pregate 실측 5.0 s 초과(minim5 부하) · 로컬 0.45 s · 넉넉한 상한(시험이 재는 것은 래칫 결과 · 속도 아님)
 test('the current worktree obeys the host path ratchet', () => {
   expect(runHostPathLiteralsGate()).toBe(0);
-});
+}, WHOLE_TREE_SCAN_TIMEOUT_MS);
 
 test('real git diff detects a changed path beyond hunk context', () => {
   const before = "const value = join(\n  homedir(),\n  /* one\n   * two\n   * three\n   * four\n   */\n  'legacy-bench');\n";
@@ -85,9 +88,31 @@ test('real git diff accepts a comment added between existing arguments', () => {
 test('the shipped policy allows the instance root and tool dot dirs but not a new top-level (12-11 host maint)', () => {
   const allowed = allowedHomeTops(parse(readFileSync(join(import.meta.dir, '../../graphs/policies/elan-workdir.yaml'), 'utf8')));
   const file = (line: string) => ({ 'src/example.ts': { before: '', after: `import { homedir } from 'node:os';\nimport { join } from 'node:path';\n${line}\n` } });
-  for (const ok of ["join(homedir(), '.elanous', 'x')", "join(homedir(), '.claude')", "join(homedir(), 'elanous-hq', 'seat-state')", "join(homedir(), 'elanous', 'work')"]) {
+  for (const ok of ["join(homedir(), '.elanous', 'x')", "join(homedir(), '.claude')", "join(homedir(), 'elanous', 'work')"]) {
     expect(findHostPathLiterals('', allowed, file(ok))).toEqual([]);
   }
   expect(findHostPathLiterals('', allowed, file("join(homedir(), 'tmp-op-review')")).length).toBe(1);
+  expect(findHostPathLiterals('', allowed, file("join(homedir(), 'elanous-hq', 'seat-state')"))).toHaveLength(1);
   expect(() => allowedHomeTops({ host_layout: { root: '/abs' } })).toThrow('invalid host_layout.root');
+});
+
+test('home literals report the added line and cannot trade against a removed baseline path', () => {
+  for (const [file, line] of [
+    ['src/path.ts', "const path = '~/new-bench';"],
+    ['scripts/path.sh', 'cd "$HOME/new-bench"'],
+    ['graphs/path.yaml', 'path: ~/new-bench'],
+    ['graphs/step.yaml', "run: join(homedir(),'new-bench')"],
+  ] as const) {
+    const before = line.replace('new-bench', 'legacy');
+    const files = { [file]: { before, after: '\n' + line } };
+    expect(findHostPathLiterals('', [], files)).toEqual([expect.objectContaining({ file, line: 2 })]);
+    expect(runHostPathLiteralsGate({ diff: '', files: { [file]: { before, after: '\n' + before } }, log: quiet })).toBe(0);
+    expect(runHostPathLiteralsGate({ diff: '', files: { [file]: { before, after: before + '\n' + before } }, log: quiet })).toBe(1);
+    expect(runHostPathLiteralsGate({ diff: diff(line).replaceAll('src/example.ts', file), log: quiet })).toBe(1);
+  }
+});
+
+test('policy roots and cache producer are accepted', () => {
+  expect(findHostPathLiterals(diff("const paths = ['~/elanous/work', '$HOME/.claude/config']"), ['elanous', '.claude'])).toEqual([]);
+  expect(runHostPathLiteralsGate({ diff: diff("hostPath('cache',{id:'new-bench'})"), log: quiet })).toBe(0);
 });

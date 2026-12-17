@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-BROWSER-PANE-A7FF45-R2": {
+      "expect": "green",
+      "reason": "After the split the real BrowserPane still runs the tab strip, find, zoom, menu and downloads through the moved modules, and a malformed toolbar command changes nothing.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

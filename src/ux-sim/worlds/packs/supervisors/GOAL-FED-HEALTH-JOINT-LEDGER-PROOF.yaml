@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FED-HEALTH-JOINT-LEDGER-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FED-HEALTH-JOINT-LEDGER-PROOF.ts }

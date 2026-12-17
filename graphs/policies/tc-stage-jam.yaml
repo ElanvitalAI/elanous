@@ -1,0 +1,83 @@
+# TC-STAGE-JAM-PRESCRIBE (내부 문서 `TC-SUPER-ELAN` §4.4 A7 · §6 T4 · 대표 12-17 13:4x «TC 슈퍼로 설계해 달라 했는데 왜 아직 부족하게 도나»)
+# — the TC organ reads the pipeline stage outputs (I1 · I3), finds the FIRST short stage in pipeline order, names its technical cause
+# (the first cause rule that matches) and writes ONE machine-verifiable Rx row to that stage's owner. The next ticks re-read the same
+# facts: verify holds → verified · due passed → the succession ladder (owner → COS → OP · kit/elan-ledger sweep).
+#
+# Rules only — no running values here. Targets are never copied: `target:<name>` resolves against the phase ledger in force
+# (`eln phase` · kit/op-phase liveTargetsInForce · ORGAN-KPI-FROM-PHASE B7). A metric that is not measured never makes a stage short
+# (unmeasured is not green — it is listed on the observation, never prescribed on).
+#
+# Facts (live) = the bottleneck doctor's last observation `metrics` (loop-agents/bottleneck-doctor/observations.jsonl — the same row the
+# COS pipeline council reads as source `doctor`). Owners = liaison-map actors (TC down · GUARDIAN for resource causes A9).
+# The COS council prescribes the stage's general action (pipeline-council.yaml signals); this table is TC's own technical diagnosis
+# (which cause · which owner · which number proves recovery) — one row per (stage · cause · head).
+schema: tc-stage-jam@1
+organ: tc
+# Rx due after it is written (관측 정의: one council meeting · pipeline-council.yaml meeting.due_min).
+due_min: 60
+# rows written per stage inside the last hour (any status — verified / handoff count too · r1 m4) · the organ-wide cap below
+per_stage_hour_max: 3
+per_hour_max: 6
+# runaway (S7 · TC-SUPER-ELAN §4.7): attempts on one stage within the hour ≥ per_stage_hour_max × this → that tick acts 0 ⊕ one OP line
+runaway_factor: 2
+# the succession after the owner misses its due (ladder TC → COS → OP · the ledger appends OP · DIRECTOR)
+succession: [COS, OP]
+# a sub-coordinator whose loop body has not ticked this long (doctor metric organ_stalled:<ADDRESS> · minutes) is silent → the row goes
+# to its liaison-map deputy, then up, in the same tick (OWNER-LIVENESS-GATE B4 on facts the organ already reads)
+owner_stalled_max_min: 30
+# stage facts older than this (the doctor observation's own `at`) are unmeasured: no new row and no «verified» on them (r1 m1 ·
+# 관측 정의: the doctor ticks every few minutes · the COS council's freshness on the same source is 90 min for test-run — one TC
+# prescription window is the tighter bound here)
+facts_max_age_min: 30
+# the runaway line goes here (L0)
+notify_to: OP
+stages:
+  # pipeline order (TC domain: impl → review → pregate → judge → land) — the first short stage wins
+  - id: impl
+    short_when: [{ metric: stalled_hands, op: '>=', value: 1 }]
+    causes:
+      - { id: hands-stalled, triage: stage-jammed, owner: RUN-DOCTOR, door: run-doctor stalled-hand ladder, verify: { metric: stalled_hands, op: '<=', value: 0 } }
+  - id: review
+    short_when: [{ metric: review_held_prs, op: '>=', value: 11 }]
+    causes:
+      - { id: review-tick-down, triage: stage-jammed, owner: REVIEW-LOOP, door: review-loop tick recover, when: [{ metric: review_tick_health, op: '>=', value: 1 }], verify: { metric: review_tick_health, op: '<=', value: 0 } }
+      - { id: review-held, triage: stage-jammed, owner: REVIEW-LOOP, door: review-loop reviewer-swap · hold clear, verify: { metric: review_held_prs, op: '<=', value: 10 } }
+  - id: pregate
+    short_when: [{ metric: pregate_waiting, op: '>=', value: 4 }, { metric: pregate_desk_steady, op: '<=', value: 0 }]
+    causes:
+      - { id: pregate-queue, triage: stage-jammed, owner: GATE-DESK, door: gate-desk dispatch · room request, verify: { metric: pregate_waiting, op: '<=', value: 3 } }
+  - id: judge
+    # jammed (not starved): greens under the phase target AND the judge queue is old
+    short_when: [{ metric: greens_per_hour, op: '<', value: 'target:greens_per_hour' }, { metric: judge_queue_median_wait, op: '>', value: 240 }]
+    causes:
+      # 12-17 live: the test-run fleet at 0 (idle-misread reclaim ⊕ global preempt hold) — a resource cause → GUARDIAN (A9)
+      - { id: test-run-fleet-zero, triage: resource, owner: GUARDIAN, door: guardian test-run fleet restore, when: [{ metric: test_run_queued, op: '>=', value: 1 }, { metric: test_run_running, op: '<=', value: 0 }], verify: { metric: test_run_running, op: '>=', value: 1 } }
+      - { id: judge-queue-jam, triage: stage-jammed, owner: JUDGE-BUTLER, door: judge-butler re-request · receipt supply, verify: { metric: judge_queue_median_wait, op: '<=', value: 240 } }
+  - id: land
+    # jammed: under the phase target while cars wait in the queue
+    short_when: [{ metric: lands_per_hour, op: '<', value: 'target:lands_per_hour' }, { metric: land_queue_depth, op: '>=', value: 10 }]
+    causes:
+      - { id: land-queue-jam, triage: stage-jammed, owner: TRAIN-MANAGER, door: train-manager refusal repair · next hand, verify: { metric: lands_per_hour, op: '>=', value: 'target:lands_per_hour' } }
+# TC-SUBCOORD-WATCH (대표 12-17 13:5x «TC 는 서브 조율자를 거느리므로 설계가 잘되어야 합니다») — TC reads each sub-coordinator's own last
+# tick (<state>/loop-agents/<id>/last-tick.json · kpiOk · kpiLine · acted · at) and checks four things every tick:
+#   stalled    — clock beat: loop-liveness silent · event beat: an input event unanswered past its promise → Rx to its liaison-map deputy
+#   misjudge   — the sub's own kpiOk disagrees with its own kpiLine (value vs target) → one defect cell (a code defect: the sub's judge)
+#   off-phase  — the sub's kpiLine target for a phase KPI (lands_per_hour · greens_per_hour) ≠ the phase ledger in force → one defect
+#                cell ⊕ Rx to the sub (verify subcoord_target_gap:<SUB> <= 0 · the sub reads the phase, never a copy)
+#   idle       — breached (re-judged on its own line) with nothing acted for idle_ticks of TC's ticks → Rx to the sub (verify its KPI holds)
+subcoords:
+  # TC's sub-coordinators (liaison-map TC down ⊕ RUN-DOCTOR · RAIL-CANARY per TC-SUPER-ELAN §4.9) — addresses, the agent id comes from the
+  # loop-agent facts (msg-wake loopAgentIdOf)
+  watch: [TRAIN-MANAGER, REVIEW-LOOP, GATE-DESK, JUDGE-BUTLER, RUN-DOCTOR, RAIL-CANARY]
+  # TC ticks in a row a breached sub acted nothing before TC prescribes (관측 정의: two TC ticks ≈ 20 min at wake.max_wait_min 10)
+  idle_ticks: 2
+  # new sub rows (Rx ⊕ cells) per TC tick — the rest wait for the next tick (never dropped: the check repeats)
+  per_tick_max: 3
+  # an event-beat sub (agent.yaml wake predicate state-changed · e.g. RAIL-CANARY on install.json) is silent only when an input changed
+  # after its last tick and it has not answered within its own promise (cooldown_min + max_wait_min) plus this grace — a quiet input
+  # is never a stall (OP 12-17 13:3x «사건형은 마지막 입력 사건 이후 응답 없음»). A clock-beat sub uses the shared loop-liveness.
+  event_grace_min: 5
+  # TC-RX-LEVERS: a silent sub's row goes to the address that can relaunch its loop (RUN-DOCTOR · liaison «막힘 자가 치유 · 루프 예외»
+  # · its lever = rx-levers.yaml subcoord-stalled → relaunch); the deputy keeps holding the sub's STAGE (stage-jam reroute · B4). When the
+  # silent sub IS the reviver — or the reviver is itself silent on the same tick (r1 m1) — the sub's deputy takes the row, then up.
+  revive_by: RUN-DOCTOR

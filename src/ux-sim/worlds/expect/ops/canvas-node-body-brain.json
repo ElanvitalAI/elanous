@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CANVAS-NODE-BODY-BRAIN": {
+      "expect": "green",
+      "reason": "The inspector renders inheritance and Auto routing, and its controls persist node overrides in YAML.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

@@ -240,7 +240,7 @@ function readState(deps: CodexSetupDeps): StateRead {
   return { owners: [] };
 }
 
-function readOwnerLedger(deps: CodexSetupDeps): OwnerLedger {
+function readOwnerLedger(deps: CodexSetupDeps, strict = false): OwnerLedger {
   try {
     const parsed = JSON.parse(readFileSync(ownerLedgerPath(deps), 'utf8')) as {
       v?: unknown;
@@ -272,7 +272,10 @@ function readOwnerLedger(deps: CodexSetupDeps): OwnerLedger {
       const activeOwner = isKnownOwner(parsed.activeOwner) ? parsed.activeOwner : undefined;
       return { v: 1, activeOwner, commands, requested, ...(seatsPaths !== undefined ? { seatsPaths } : {}) };
     }
-  } catch { /* Missing or unreadable owner ledger falls back to kit state. */ }
+    if (strict) throw new Error('Invalid Studio MCP owner ledger');
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
   return { v: 1, commands: {} };
 }
 
@@ -543,12 +546,24 @@ export async function connectCodex(owner: StudioOwner, deps: CodexConnectDeps): 
       owners: readState(deps.kitDeps).owners,
     };
   }
+  try {
+    mkdirSync(dirname(target.target), { recursive: true });
+    return withFileLockSync(target.target + '.studio.lock', () =>
+      connectLocked(owner, deps, spec, target), { breakDeadHolder: true });
+  } catch {
+    return { ok: false, code: 'config-error', message: connectRefusalMessage('config-error', deps.locale), owners: readState(deps.kitDeps).owners };
+  }
+}
+
+type ValidTarget = Exclude<ConfigTarget, { kind: 'invalid' }>;
+
+function connectLocked(owner: StudioOwner, deps: CodexConnectDeps, spec: McpServerSpec, target: ValidTarget): CodexConnectResult {
   let prevConfig: string | undefined;
   try {
     prevConfig = readFileSync(target.target, 'utf8');
   } catch { prevConfig = undefined; }
   const previousOwners = readState(deps.kitDeps).owners;
-  const prev = readOwnerLedger(deps.kitDeps);
+  const prev = readOwnerLedger(deps.kitDeps, true);
   const normalized = normalizeManagedBlockCrlf(target.target);
   const result = applyCodexServer(spec, deps.kitDeps, owner, target);
   const owners = knownOwners(result.owners);
@@ -629,6 +644,12 @@ export async function disconnectCodex(owner: StudioOwner, deps: CodexDisconnectD
   if (target.kind === 'invalid') {
     return { restored: false, owners: readState(deps.kitDeps).owners };
   }
+  if (target.kind === 'absent' && !existsSync(dirname(target.target))) return { restored: false, owners: [] };
+  return withFileLockSync(target.target + '.studio.lock', () =>
+    disconnectLocked(owner, deps, target), { breakDeadHolder: true });
+}
+
+function disconnectLocked(owner: StudioOwner, deps: CodexDisconnectDeps, target: ValidTarget): CodexDisconnectResult {
   normalizeManagedBlockCrlf(target.target);
   const result = undoCodexServer(deps.kitDeps, owner, target);
   const owners = knownOwners(result.owners);

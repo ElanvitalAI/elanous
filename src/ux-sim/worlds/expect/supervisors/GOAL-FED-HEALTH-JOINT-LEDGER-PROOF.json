@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FED-HEALTH-JOINT-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 FED-HEALTH-JOINT-LEDGER",
+      "reason": "A synthetic outcome-kpi-breach-unacted incident bound for OP writes one observe row to the OP+GUARDIAN joint ledger, its OP line is not folded by the COS door, GUARDIAN's sweep writes one prescribe row, a non-health incident is still folded, and a GUARDIAN→OP request passes the door."
+    }
+  }
+}

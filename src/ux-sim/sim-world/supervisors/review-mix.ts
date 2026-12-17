@@ -43,7 +43,7 @@ const T0 = Date.parse('2026-11-30T00:00:00.000Z');
 
 const okClaude: ClaudePick = { account: 'default', home: '/h/.claude', looked: [], unmeasured: false };
 const noClaude: ClaudePick = { account: null, home: null, looked: [{ account: 'default', resetAt: null, resetFrom: 'none', verdict: 'overage — skipped' }], unmeasured: false };
-const signals = (over: Partial<ReviewSignals> = {}): ReviewSignals => ({ codexLevel: 'L0', claude: okClaude, grokUsable: true, geminiBlocked: null, ...over });
+const signals = (over: Partial<ReviewSignals> = {}): ReviewSignals => ({ codexLevel: 'L0', claude: okClaude, grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, ...over });
 const agyOut = 'agy usage limit until 2026-11-30T05:00:00.000Z';
 const prsFrom = (ctx: SimWorldScenarioContext): number[] => { const base = 40000 + Math.floor(ctx.random() * 900); return Array.from({ length: 10 }, (_, i) => base + i); };
 const tally = (ds: readonly ReviewDecision[]): string => {
@@ -58,7 +58,7 @@ async function split(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   if (tally(ds) !== 'terra 0 · claude-acp 5 · gemini-acp 5 · grok 0 · none 0') return fail('S1-five-five', tally(ds));
   // Re-reviews: the head never enters the decision — the same PR asked again (any round, any signals that leave both open) is the same.
   for (const pr of prs) {
-    const again = [decideReviewer({ pr, policy, signals: signals({ grokUsable: false }) }), decideReviewer({ pr, policy, signals: signals({ codexLevel: 'L2' }) })];
+    const again = [decideReviewer({ pr, policy, signals: signals({ grokUsable: false, weeklyUsableAt: () => false }) }), decideReviewer({ pr, policy, signals: signals({ codexLevel: 'L2' }) })];
     const first = ds.find((d) => d.pr === pr)!.reviewer;
     if (again.some((d) => d.reviewer !== first)) return fail('S2-sticky', { pr, first, again: again.map((d) => d.reviewer) });
   }
@@ -93,8 +93,8 @@ async function blocked(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
     ['B2-claude-limit', run(signals({ claude: noClaude })), 'terra 0 · claude-acp 0 · gemini-acp 10 · grok 0 · none 0'],
     ['B3-agy-limit', run(signals({ geminiBlocked: agyOut })), 'terra 0 · claude-acp 10 · gemini-acp 0 · grok 0 · none 0'],
     ['B4-both-acp-grok', run(signals({ claude: noClaude, geminiBlocked: agyOut })), 'terra 0 · claude-acp 0 · gemini-acp 0 · grok 10 · none 0'],
-    ['B5-grok-out-terra', run(signals({ claude: noClaude, geminiBlocked: agyOut, grokUsable: false })), 'terra 10 · claude-acp 0 · gemini-acp 0 · grok 0 · none 0'],
-    ['B6-all-out', run(signals({ codexLevel: 'L3', claude: noClaude, geminiBlocked: agyOut, grokUsable: false })), 'terra 0 · claude-acp 0 · gemini-acp 0 · grok 0 · none 10'],
+    ['B5-grok-out-terra', run(signals({ claude: noClaude, geminiBlocked: agyOut, grokUsable: false, weeklyUsableAt: () => false })), 'terra 10 · claude-acp 0 · gemini-acp 0 · grok 0 · none 0'],
+    ['B6-all-out', run(signals({ codexLevel: 'L3', claude: noClaude, geminiBlocked: agyOut, grokUsable: false, weeklyUsableAt: () => false })), 'terra 0 · claude-acp 0 · gemini-acp 0 · grok 0 · none 10'],
   ];
   // Both ACP halves out: grok first, terra after it (when_blocked order).
   if (rows[3]![1].some((d) => d.order.join(',') !== 'grok,terra')) return fail('B7-fallback-order', rows[3]![1].map((d) => d.order));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GRANT-RELAY-PROXY-PEER": {
+      "expect": "green",
+      "reason": "Two clients behind a trusted loopback proxy keep distinct peers and separate per-peer counters. An untrusted socket's X-Forwarded-For is ignored and the socket address stands. A host-local overlay sets public_base, the trusted proxy, and a per-peer limit of 2.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

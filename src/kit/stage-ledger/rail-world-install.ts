@@ -1,21 +1,35 @@
 // RAIL-HOSTS-FROM-WORLD-FACTS-1: snapshot the install targets before pinning.
 // The rail ledger records the selected hosts and their observed SHAs. A failed
-// device leaves the run failed, so the rail door restores the previous pin.
+// local host or a failing majority of remotes leaves the run failed, so the rail door
+// restores the previous pin; a failing remote minority is isolated (rail-ledger-cli
+// worldInstallVerdict · RAIL-INSTALL-FAIL-NO-REASON).
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
-import type { ResourceFacts } from '../resource-facts/types.js';
+import type { HostFact, ResourceFacts } from '../resource-facts/types.js';
 import type { HostInstallCall, HostInstallOutcome } from './rail-desired.js';
 
-export type RailInstallOutcome = HostInstallOutcome & { readonly patchPath?: string };
+/** `transportRc` = ssh's own exit code (255 · the host did not answer) — set only by the ssh transport, never parsed from text. */
+export type RailInstallOutcome = HostInstallOutcome & { readonly patchPath?: string; readonly transportRc?: number };
+
+/** One device step that failed: the step's exit code and whether ssh carried it (rc 255 over ssh = transport, not the step). */
+class RailStepError extends Error {
+  constructor(message: string, readonly code: string | number, readonly viaSsh: boolean) { super(message); }
+}
 
 const HOSTNAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/u;
 const validHost = (host: string) => HOSTNAME.test(host) && !/[\/\\\r\n]|\.\./u.test(host);
 
-export function worldRailTargets(facts: ResourceFacts, localHost: string, selection?: string): string[] {
-  const candidates = facts.hosts.filter(host => host.source !== 'default'
+/** A world-facts host the rail may touch: registered (not a default) · healthy (the local host may be unknown) · paid only if approved.
+ *  RAIL-UPDATE-ALL-PARTIAL-HOSTS: els update-all reads the same rule — a host outside it holds «ghost tabs», not update targets. */
+export function worldRailEligible(host: HostFact, localHost: string): boolean {
+  return host.source !== 'default'
     && (host.health === 'healthy' || (host.host === localHost && host.health === 'unknown'))
-    && (!host.paid || host.paidApproved));
+    && (!host.paid || host.paidApproved === true);
+}
+
+export function worldRailTargets(facts: ResourceFacts, localHost: string, selection?: string): string[] {
+  const candidates = facts.hosts.filter(host => worldRailEligible(host, localHost));
   const registered = new Set(candidates.map(host => host.host));
   const requested = selection?.trim();
   const targets = requested && requested !== 'all'
@@ -66,11 +80,19 @@ printf '%s\\n' "$patch"`;
 // A dedicated checkout survives installs because self-update records its source.
 export const RAIL_EDGE_CHECKOUT = 'source/elanous-rail-edge';
 
+/**
+ * The remote side of one device step. r1b m2: ssh passes the remote command's own exit code through, so a remote 255 would read as
+ * «the host did not answer». The remote command's 255 is folded to 254 — a 255 the device sees is then ssh's own (transport).
+ */
+export function remoteStepScript(argv: readonly [string, ...string[]]): string {
+  return `${argv.map(shellArg).join(' ')}; rc=$?; [ "$rc" = 255 ] && rc=254; exit $rc`;
+}
+
 /** Device transport for the pinned install binding. SSH carries one argv at a time. */
 export function createRailInstallDevice(localHost: string, pinRepo: string | undefined, boundary?: {
   origin: () => Promise<string>;
   run: (host: string, argv: readonly [string, ...string[]], timeout?: number) => Promise<string>;
-}) {
+}, transport: { readonly sshCommand?: string } = {}) {
   const checkout = RAIL_EDGE_CHECKOUT;
   let origin: Promise<string> | undefined;
   const readOrigin = async () => {
@@ -88,13 +110,13 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       if (boundary) return boundary.run(host, argv, timeout);
       try {
         if (host === localHost) return (await exec(bin, args, { cwd: homedir(), timeout })).stdout;
-        return (await exec('ssh', ['-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', host,
-          argv.map(shellArg).join(' ')], { timeout })).stdout;
+        return (await exec(transport.sshCommand ?? 'ssh', ['-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', host,
+          remoteStepScript(argv)], { timeout })).stdout;
       } catch (error) {
         // execFile includes argv in errors. Keep origin and environment values out of receipts.
         const code = (error as { code?: string | number; signal?: string }).code
           ?? (error as { signal?: string }).signal ?? 'unknown error';
-        throw new Error(`${bin === 'env' ? 'self-update' : bin} failed (${code})`);
+        throw new RailStepError(`${bin === 'env' ? 'self-update' : bin} failed (${code})`, code, host !== localHost);
       }
     };
     let patchPath: string | undefined;
@@ -123,7 +145,8 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       return { ok: installedSha === sha, installedSha, ...(patchPath ? { patchPath } : {}), ...(installedSha === sha ? {} : { detail: 'installed SHA mismatch' }) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { ok: false, installedSha: null, detail: message, ...(patchPath ? { patchPath } : {}) };
+      const transport = error instanceof RailStepError && error.viaSsh && error.code === 255;
+      return { ok: false, installedSha: null, detail: message, ...(patchPath ? { patchPath } : {}), ...(transport ? { transportRc: 255 } : {}) };
     }
   };
 }

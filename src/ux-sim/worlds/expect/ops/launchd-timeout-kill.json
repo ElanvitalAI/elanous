@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LAUNCHD-TIMEOUT-KILL": {
+      "expect": "green",
+      "reason": "LAUNCHD-TIMEOUT-KILL: Launchd applies a five-second kill grace and preserves unbounded loops.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

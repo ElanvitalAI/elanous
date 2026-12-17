@@ -34,10 +34,10 @@ health_to_route:
   down: unhealthy
   retired: unhealthy
 # A host with no registry health yet reads its route health back this way (so tag consumers work before the first beat).
-# unknown → onboarding: a host nobody measured (a code-default seed row) is never picked by a tag selector.
+# unmeasured is a derived reading only. A seed row needs a measurement before it can enter a lane.
 route_to_health:
   healthy: ready
-  unknown: onboarding
+  unknown: unmeasured
   reserved: degraded
   unhealthy: down
 # capacity facts GUARDIAN writes (numbers · each optional)
@@ -68,6 +68,12 @@ capacity_knobs:
     max: 128
     default: land-checks-remote.yaml slots.mem_reserve_gb
     means: RAM the host keeps for itself (OS ⊕ its own seats / hands) — never handed to land checks. A gate-only spot needs less.
+  # JOB-OVERRUN-REAPER (0.4.18 P1): a job past its kind's cap × this factor is reaped on this host (graphs/policies/job-overrun-reaper.yaml).
+  overrun_factor:
+    min: 1
+    max: 3
+    default: job-overrun-reaper.yaml overrun.factor_default
+    means: a loaded or slow host may get a wider margin (never below the declared cap · never more than 3× it).
   # eligible.<purpose> (route purposes · src/kit/resource-facts/route.ts ROUTE_PURPOSES): 1 = the host takes this purpose even without
   # the role/tag · 0 = never (health · state · HQ · paid approval still apply on top). Absent = the role/tag decides (as before).
   eligible:
@@ -153,6 +159,10 @@ topics:
       release_host_slots: 1
       release_host_restore_slots: 5
       absorb_slots: 5
+  job-overrun-reaper:
+    select: 'role:gate|role:test|role:hand|role:hq health:*'
+    consumer: graphs/triggers/job-overrun-reaper.yaml (src/kit/job-overrun/live.ts)
+    effect: the host's registered jobs are measured against their kind's cap · unreachable = «측정 불가» and out of the desk room.
   gate-review-hand:
     select: 'role:gate | role:test | role:review | role:hand | role:burst'
     consumer: every purpose route (eln route host <purpose> · src/kit/resource-facts/route.ts)

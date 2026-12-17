@@ -32,7 +32,7 @@ function isolatedCliEnvironment(home: string, env?: NodeJS.ProcessEnv): NodeJS.P
   };
 }
 
-type Fixture = { stdout?: Buffer; stderr?: Buffer; status?: number; attempts?: Buffer[] };
+type Fixture = { stall?: boolean; stdout?: Buffer; stderr?: Buffer; status?: number; attempts?: Buffer[] };
 
 /**
  * ⏱️ GATE-SPEED ③ — 실물 엔트리(`bin/elanous.mjs gh`) spawn 은 1회 ~4초(전 모듈 그래프 콜드 스타트)다.
@@ -56,7 +56,7 @@ function invokeGh(args: string[], fixture: Fixture, via: InvokeVia = 'cli') {
   const retryScript = fixture.attempts
     ? `count=0; if [ -f '${countPath}' ]; then count=$(cat '${countPath}'); fi; count=$((count + 1)); printf %s "$count" > '${countPath}'; cat '${outPath}'; cat '${binDir}'/err-$((count - 1)).bin >&2; if [ "$count" -lt ${fixture.attempts.length} ]; then exit 1; fi; exit ${fixture.status ?? 0}`
     : `cat '${outPath}'; cat '${errPath}' >&2; exit ${fixture.status ?? 0}`;
-  writeFileSync(ghPath, `#!/bin/sh\nprintf '<%s>\\n' "$@" > '${join(binDir, 'args')}'\n${retryScript}\n`);
+  writeFileSync(ghPath, `#!/bin/sh\nprintf '<%s>\\n' "$@" >> '${join(binDir, 'args')}'\n${fixture.stall ? 'exec sleep 40' : retryScript}\n`);
   chmodSync(ghPath, 0o755);
   try {
     const result = inIsolatedGhWorktree((cwd) => {
@@ -81,8 +81,7 @@ function invokeGh(args: string[], fixture: Fixture, via: InvokeVia = 'cli') {
           maxBuffer: Infinity,
         });
         const registry = existsSync(registryPath) ? readFileSync(registryPath, 'utf8') : '';
-        expect(registry).toContain(stateDir);
-        expect(registry).not.toContain(process.env.HOME ?? '');
+        expect(JSON.parse(registry)).toEqual({ instances: [{ stateDir }] });
         return result;
       } finally {
         rmSync(home, { recursive: true, force: true });
@@ -303,4 +302,22 @@ describe('elanous gh', () => {
       rmSync(binDir, { recursive: true, force: true });
     }
   }, 90_000);
+});
+
+const viewArgs = ['pr', 'view', '123', '--repo', 'example/repo', '--json', 'title'];
+const viewArgv = '<pr>\n<view>\n<123>\n<--repo>\n<example/repo>\n<--json>\n<title>\n';
+
+test('fresh state pr view does not synchronously refresh the entire snapshot before asking gh', () => {
+  const { result, argv } = invokeGh(viewArgs, { status: 7 });
+  expect(result.status).toBe(7);
+  expect(argv).toBe(viewArgv);
+});
+
+test('a stalled PATH gh pr view returns failure at its default deadline', () => {
+  // The fixture would exit successfully after twice gh-governor.yaml's 20 s refresher wait.
+  const { result, argv } = invokeGh(viewArgs, { stall: true });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(1);
+  expect(result.stderr.toString()).toContain('ETIMEDOUT');
+  expect(argv).toBe(viewArgv);
 });

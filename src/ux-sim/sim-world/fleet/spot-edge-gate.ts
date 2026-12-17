@@ -112,7 +112,7 @@ export async function observeEdgeH(universe: string, seed: number) {
     const PR = 45301 + 2 * seed;   // keep a claude-acp-only mix so the PR number does not change the reviewer
     const mix = () => ({ ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 1, 'gemini-acp': 0 } });
     const decision = decideReviewer({ pr: PR, policy: mix(), signals: {
-      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false } });
+      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false, weeklyUsableAt: () => false } });
     const HQ = 'hq-sim';
     const runOnce = async (hosts: PlacementHost[], vanished: ReadonlySet<string>) => {
       const dispatched: string[] = []; const retryFailures: string[] = []; const fails: string[] = []; const logs: string[] = [];

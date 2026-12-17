@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: FLEET-PROPOSAL-CLOSE-ON-PARENT-LAND
+    module: src/ux-sim/sim-world/enterprise/fleet-proposal-close-on-parent-land.ts

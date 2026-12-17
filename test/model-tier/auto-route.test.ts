@@ -2,7 +2,6 @@
 
 import { describe, it, expect } from 'bun:test';
 import { resolveAutoRoute } from '../../src/model-tier/auto-route.js';
-import type { LlmRunner } from '../../src/model-tier/preset-suggest-llm.js';
 
 describe('resolveAutoRoute', () => {
   it('returns null (no override) when disabled', async () => {
@@ -38,13 +37,23 @@ describe('resolveAutoRoute', () => {
     expect(r?.reasoningLevel).toBeDefined();
   });
 
-  it('uses the classifier LLM on ambiguous input when supplied', async () => {
-    const runner: LlmRunner = async () => '{"tier":"loaded","confidence":0.9}';
+  it('routes ambiguous member text through Jev even with a legacy runner', async () => {
+    let legacyCalls = 0;
     const r = await resolveAutoRoute(
       { text: 'help me put together an agenda for the team offsite next month' },
-      { provider: 'anthropic', runLlm: runner },
+      {
+        provider: 'anthropic',
+        runLlm: async () => { legacyCalls++; return '{"tier":"best"}'; },
+        jevDeps: {
+          transport: async () => ({
+            model: 'synthetic',
+            answers: { tier: { type: 'choice', probabilities: { loaded: 0.9 } } },
+          }),
+        },
+      },
       { enabled: true },
     );
+    expect(legacyCalls).toBe(0);
     expect(r?.source).toBe('llm');
     expect(r?.tier).toBe('loaded');
   });

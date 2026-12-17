@@ -1,0 +1,61 @@
+# OP-EMERGENCY-ENQUEUE-GRAPH (대표 12-17 «land-enqueue.sh 같은 것은 그래프 러너로 변경») — the OP's emergency door onto the land train queue.
+# Replaces seat-state/OP/tools/land-enqueue.sh: that script judged the review with its own old rules (12-17 02:5x: 6/6 OP registrations
+# REFUSEd «review-missing» / FAIL for PRs the train admits — review not required · delegated waiver) and wrote the retired OP
+# land-queue.tsv. Here every verdict is the train's own (src/land-graph/train/op-enqueue.ts):
+#   facts (code · kit:land-enqueue facts) = resolveCars — the boarding envelope: draft · base · [hold]/land hold · freshness · same-head
+#     GREEN receipt · the review door (reviewHoldOf: not required · delegated waiver · clearing review · review FAIL · security repair) —
+#     ⊕ intakeBlockers (culprit · receipt predates departure · repeat-cap) ⊕ the queue drop book → one word `blocked`
+#   route (decision · rule) = none → enqueue · repeat_cap → approve (the intake sends the same case to a human) · anything else → autopsy
+#   approve (hitl) = only the repeat-cap re-admission
+#   enqueue (code) = the verdict judged again right before the write (a human may have waited at approve: head moved · hold added ·
+#     review FAIL · drop → refused) ⊕ the PR's p0 line under the queue's flock (a dead holder's lock is released by the kernel — no stale-lock state;
+#     a live holder = busy → autopsy «lock busy», run again) · verify (gate) = the line reads back with this head
+#   autopsy (code · kit:land-enqueue autopsy) = one `train.op-enqueue-refused` row in train.jsonl naming cause ⊕ next door. The cause is
+#     already the train's classified verdict, so no LLM autopsy@1 call (deterministic · zero model spend).
+# Run: `eln graph run graphs/land/op-emergency-enqueue.yaml --input '{"pr":46900,"head":"<12–40 hex · optional>","by":"OP"}'`
+# 세 얼굴: 관측 = train.jsonl train.op-enqueue / train.op-enqueue-refused ⊕ the run · 판단 근거 = the train's judges · 수복과 인계 = autopsy row next door.
+graph_id: land-op-emergency-enqueue
+version: 1
+supervisors:
+  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: OP emergency enqueue onto the land train
+  root: 판정국
+  owner: TRAIN-MANAGER
+  description: >-
+    facts (the train's boarding envelope ⊕ intake history ⊕ drop book) → route (rule) → enqueue (p0 line under the queue flock) → verify
+    (read back) · repeat-cap → approve (hitl) · any refusal → autopsy (one ledger row naming cause and next door).
+entry_node: facts
+terminal_nodes: [done, refused]
+nodes:
+  - { node_id: facts, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: facts, pr: '$input.pr', head: '$input.head?' } }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [enqueue, approve, refuse]
+      rules:
+        - { when: 'blocked == none', choice: enqueue, rationale: 'the train would board this head (same verdict as the serve)' }
+        - { when: 'blocked == repeat_cap', choice: approve, rationale: 'the GREEN re-admission cap is reached — a person decides (as the intake)' }
+      default_choice: refuse
+  - { node_id: approve, kind: hitl, recipe: 'approval:land-op-enqueue-repeat-cap', max_visits: 1 }
+  - { node_id: enqueue, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: enqueue, facts: '$facts.result', by: '$input.by?' } }
+  - { node_id: verify, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: verify, facts: '$facts.result' } }
+  # one autopsy step per stage, each bound only to outputs that exist on its path (an output binding never resolves to «absent»)
+  - { node_id: autopsy, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: autopsy, stage: judge, facts: '$facts.result' } }
+  - { node_id: autopsy-enqueue, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: autopsy, stage: enqueue, facts: '$facts.result', failed: '$enqueue.result' } }
+  - { node_id: autopsy-verify, kind: 'kit:land-enqueue', recipe: none, max_visits: 1, input: { action: autopsy, stage: verify, facts: '$facts.result', failed: '$verify.result' } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: refused, kind: gate, recipe: none, max_visits: 1 }
+terminal_status: { done: done, refused: failed }
+edges:
+  - { from: facts, on: outcome, map: { ok: route, fail: refused, error: refused } }
+  - { from: route, on: outcome, map: { enqueue: enqueue, approve: approve, refuse: autopsy, failed: refused, hitl: approve } }
+  - { from: approve, on: outcome, map: { ok: enqueue, approved: enqueue, fail: autopsy, rejected: autopsy } }
+  - { from: enqueue, on: outcome, map: { ok: verify, refused: autopsy-enqueue, fail: autopsy, error: autopsy } }
+  - { from: verify, on: outcome, map: { ok: done, mismatch: autopsy-verify, fail: autopsy, error: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: refused, fail: refused, error: refused } }
+  - { from: autopsy-enqueue, on: outcome, map: { ok: refused, fail: refused, error: refused } }
+  - { from: autopsy-verify, on: outcome, map: { ok: refused, fail: refused, error: refused } }

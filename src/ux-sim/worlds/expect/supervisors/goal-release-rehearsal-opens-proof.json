@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-REHEARSAL-OPENS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-15 RELEASE-REHEARSAL-OPENS",
+      "reason": "The rehearsal door creates and resets its own checkout to the cut base for rc-7h, hard-5h and rc-150m; a forced no-checkout and a skipped step each count as one late milestone, and a step that cannot run raises one incident with its reason and owner."
+    }
+  }
+}

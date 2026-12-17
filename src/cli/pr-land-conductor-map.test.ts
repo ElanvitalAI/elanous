@@ -28,19 +28,19 @@ test('post-land generated map PR is Terra-reviewed and pinned into the serialize
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'create') return { status: 0, stdout: 'https://github.com/example/repo/pull/99', stderr: '' };
     if (command === 'gh' && args[0] === 'pr' && args[1] === 'view' && args[2] === '99')
       return { status: 0, stdout: JSON.stringify({ state: 'OPEN', headRefName: branch, headRefOid: head }), stderr: '' };
+    if (command === 'bun' && args[0] === 'bin/elanous.mjs' && args[1] === 'graph')
+      return { status: 0, stdout: 'land-op-emergency-enqueue r1: done (facts → route → enqueue → verify → done, executed: 4)\n', stderr: '' };
     if (command === 'bun' && args[0] === 'bin/elanous.mjs')
       return { status: 0, stdout: JSON.stringify({ verdict: 'warn', mustFix: [], headCommit: head }), stderr: '' };
-    if (command.endsWith('/land-enqueue.sh'))
-      return { status: 0, stdout: `OK #99 head=${head.slice(0, 12)} headFull=${head}\n`, stderr: '' };
     return { status: 0, stdout: '', stderr: '' };
   };
   try {
     expect(await openConductorMapRefreshPr(17, root, runner)).toBe('https://github.com/example/repo/pull/99');
     const review = calls.findIndex((call) => call.command === 'bun' && call.args.includes('review'));
-    const enqueue = calls.findIndex((call) => call.command.endsWith('/land-enqueue.sh'));
+    const enqueue = calls.findIndex((call) => call.command === 'bun' && call.args[1] === 'graph');
     expect(review).toBeGreaterThanOrEqual(0);
     expect(enqueue).toBeGreaterThan(review);
     expect(calls[review]?.args).not.toContain('--model'); // the review-mix policy picks the reviewer
-    expect(calls[enqueue]?.args).toEqual(['99', expect.any(String), '--expected-head', head]);
+    expect(calls[enqueue]?.args).toEqual(['bin/elanous.mjs', 'graph', 'run', 'graphs/land/op-emergency-enqueue.yaml', '--input', JSON.stringify({ pr: 99, head, by: 'OP' })]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { runGitCommand } from '../src/git-fs/runner.js';
 
@@ -15,13 +15,29 @@ function matcher(pattern: string) {
   return (file: string) => glob.match(file);
 }
 
-function resolveImport(files: Set<string>, from: string, spec: string) {
+/** Node's resolution order for a relative specifier (exact file → .js · .json · .node → directory /index.*) ⊕ the TS sources this
+ *  package ships (.ts · .tsx · .mjs · .cjs) — #47628 r1: a bare `require('./config')` that Node answers with config.json was missed. */
+const NODE_EXTENSIONS = ['.js', '.json', '.node'];
+const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mjs', '.cjs'];
+export function importCandidates(from: string, spec: string): string[] {
   const path = posix.join(posix.dirname(from), spec);
-  const base = path.replace(/\.js$/, '');
-  const extensions = ['.ts', '.tsx', '.js', '.mjs'];
-  const candidates = path.endsWith('.js') ? [base + '.ts', base + '.tsx', path]
-    : [path, ...extensions.map(ext => path + ext), ...extensions.map(ext => path + '/index' + ext)];
-  return candidates.find(candidate => files.has(candidate));
+  if (path.endsWith('.js')) { const base = path.slice(0, -3); return [base + '.ts', base + '.tsx', path]; }
+  const ext = [...NODE_EXTENSIONS, ...SOURCE_EXTENSIONS];
+  return [path, ...ext.map(e => path + e), ...ext.map(e => path + '/index' + e)];
+}
+
+function resolveImport(files: Set<string>, from: string, spec: string) {
+  return importCandidates(from, spec).find(candidate => files.has(candidate));
+}
+
+/** PKG-IMPORT-CLOSURE-RELATIVE-FAILOPEN-FU (#46857 post-land review): a relative import / require that resolves to no tracked file is
+ *  not always the compiler's — one that climbs out of the package root, or lands on a file that exists on disk but is not tracked
+ *  (so never packed), loads fine here and is missing from the package. Named (RED) · a target that exists nowhere stays the compiler's. */
+export function unpackableRelative(root: string, from: string, spec: string): string | null {
+  const joined = posix.normalize(posix.join(posix.dirname(from), spec));
+  if (joined === '..' || joined.startsWith('../')) return `${joined} (outside the package root)`;
+  const onDisk = importCandidates(from, spec).find(candidate => { try { return existsSync(join(root, candidate)) && statSync(join(root, candidate)).isFile(); } catch { return false; } });
+  return onDisk ? `${onDisk} (untracked — never packed)` : null;
 }
 
 /** As in the release audit, unresolved paths belong to the compiler. Follow even
@@ -56,7 +72,11 @@ export function packageImportClosure(root: string, paths = tracked(root)): strin
     for (const { kind, path } of imports) {
       if ((kind !== 'import-statement' && kind !== 'dynamic-import' && kind !== 'require-call' && kind !== 'require-resolve') || !/^\.\.?\//.test(path)) continue;
       const target = resolveImport(files, from, path);
-      if (!target) continue;
+      if (!target) {
+        const gap = unpackableRelative(root, from, path);
+        if (gap && !missing.has(gap)) missing.set(gap, from);
+        continue;
+      }
       if (!packed.has(target) && !missing.has(target)) missing.set(target, from);
       if (source(target)) pending.push(target);
     }

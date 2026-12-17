@@ -1,0 +1,22 @@
+# TC-STAGE-JAM 엣지 (c) — 처방했는데 기한(60분) 안 회복 0 → 사다리: 주인 JUDGE-BUTLER → COS(인계 30분 · 기한 같음 = 아직) → OP. 같은 머리 = 새 처방 0.
+schema: elan-sim-scene@1
+id: TC-E3-RX-LADDER
+title: 기한 안 회복 0 → JUDGE-BUTLER → COS → OP 사다리 · 새 처방 0
+agent: tc-super-agent
+assumptions: { seed: 103, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 30
+ticks:
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 900, lands_per_hour: 9, land_queue_depth: 5 }
+  - measures: { judge_queue_median_wait: 930 }
+  - measures: { judge_queue_median_wait: 960 }
+  - measures: { judge_queue_median_wait: 990 }
+  - measures: { judge_queue_median_wait: 1020 }
+  - measures: { judge_queue_median_wait: 1050 }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 3, kind: acted, row: rx-handoff, none: true }
+  - { tick: 4, kind: acted, row: rx-handoff, to: COS, count: 1 }
+  - { tick: 5, kind: acted, row: rx-handoff, none: true }
+  - { tick: 6, kind: acted, row: rx-handoff, to: OP, count: 1 }
+  - { kind: acted, row: prescribe, count: 1 }
+  - { kind: acted, row: rx-verified, none: true }

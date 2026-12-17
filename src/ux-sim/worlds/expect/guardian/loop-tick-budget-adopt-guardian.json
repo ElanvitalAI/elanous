@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LOOP-TICK-BUDGET-ADOPT-GUARDIAN": {
+      "expect": "green",
+      "reason": "Three due subs respect the pulse deadline and a killed pulse resumes at the interrupted sub.",
+      "greenSince": "0.4.10 LOOP-TICK-BUDGET-ADOPT-GUARDIAN"
+    }
+  }
+}

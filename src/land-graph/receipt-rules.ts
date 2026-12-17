@@ -16,5 +16,6 @@ export const noFocusedStage = (r: { readonly focusedCount: number; readonly grad
   r.focusedCount === 0 || (r.grade === 'L0' && r.focusedExit == null);
 
 /** pregate A244 ③ same-host focused-vs-main: the head has failures, and every one of them also fails on main (0 head-only names). */
-export const preexistingOnly = (fb: { readonly mine: number; readonly newFailures: readonly string[] } | null | undefined): boolean =>
-  !!fb && fb.mine > 0 && fb.newFailures.length === 0;
+export const preexistingOnly = (fb: { readonly mine: number; readonly onMain?: number; readonly newFailures: readonly string[] } | null | undefined): boolean =>
+  !!fb && Number.isSafeInteger(fb.mine) && fb.mine > 0 && fb.newFailures.length === 0
+  && (fb.onMain === undefined || (Number.isSafeInteger(fb.onMain) && fb.onMain >= fb.mine));

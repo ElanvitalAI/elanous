@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CARDED-NO-PR-RECARD": {
+      "expect": "green",
+      "greenSince": "2026-12-17 CARDED-NO-PR-RECARD (this PR)",
+      "reason": "The real route node classes the live machine-failure summaries of carded no-PR goals: nothing-to-ship goes to the judge path when main names the cell (never done) and is re-authored otherwise, auth refusals retry off the failed host, HQ identity unknown retries until retry_max and then stays a named card."
+    }
+  }
+}

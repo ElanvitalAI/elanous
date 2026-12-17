@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHANGED-TSC-FULL-FALLBACK-IMPORT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "A literal .cjs/.mjs import resolves to its same-named .cts/.mts source or is a JavaScript leaf, so one such import no longer sends every PR's changed-tsc to the whole program; a real missing import still does; the pregate receipt names the plan's reason and file."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-EDGES-1215": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-NATIVE-EDGES-1215",
+      "reason": "Aggregate of the 8 Windows native 12-15 edge scenes: each runs its real product path at the win32 seam and the rows equal the literal edge table (E1 BUNDLE … E8 PLUGIN)."
+    }
+  }
+}

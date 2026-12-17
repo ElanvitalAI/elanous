@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-MAIL-DRAIN-REFUSAL-MEMORY, module: src/ux-sim/sim-world/supervisors/TC-MAIL-DRAIN-REFUSAL-MEMORY.ts }

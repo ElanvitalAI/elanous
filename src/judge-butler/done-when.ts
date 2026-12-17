@@ -78,6 +78,8 @@ export interface CellIn { readonly id: string; readonly title?: string; readonly
   readonly verifiedSimE4?: string }
 export type FocusedIn = { readonly pass: number; readonly fail: number } | { readonly exit: number } | null;
 export interface PrFacts {
+  /** Collected on a previous pass. Cannot validate an unchanged refusal. */
+  readonly carried?: true;
   readonly pr: number;
   readonly merged: boolean;
   /** The head that landed (land-graph ledger «landed» row, else the PR's final head); null = unknown. */
@@ -101,6 +103,11 @@ export interface PrFacts {
   readonly securityPostLand?: boolean;
   readonly reviewCoreClear?: boolean;
   readonly securityClear?: boolean;
+  /** JUDGE-LANDED-HEAD-REVIEW-CARRY: the older head whose review stands for the landed head (identity-equal change) · why none did ·
+   *  fixed core findings whose named scene is registered nowhere (src/kit/requirement-judge/contract-review.ts contractReviewAtLanded). */
+  readonly reviewCarriedFrom?: string;
+  readonly reviewCarryWhy?: string;
+  readonly reviewSceneAbsent?: readonly string[];
   /** JUDGE-GREEN-PR-BINDING: what the PR says about itself (body «칸» · title · branch · its post-merge sweep row);
    *  null = unknown (body not read yet · not merged) → the PR counts for no cell. */
   readonly binding: PrCellBinding | null;

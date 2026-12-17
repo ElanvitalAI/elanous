@@ -117,6 +117,7 @@ builtinCapabilities:
   - llm-judge
   - hand-mission
   - hand-handoff
+  - computer-use
 builtinOutcomes:
   - done
   - ok

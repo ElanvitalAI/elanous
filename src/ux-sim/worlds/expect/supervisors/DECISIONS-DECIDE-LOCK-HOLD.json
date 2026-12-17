@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DECISIONS-DECIDE-LOCK-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "decide holds the ledger lock only for its append, a live owner's lock makes a waiter give up at the 10 s bound without a write, and a dead owner's old lock is reclaimed with every earlier row kept."
+    }
+  }
+}

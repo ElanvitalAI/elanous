@@ -1,0 +1,13 @@
+graph_id: browser-session-stall
+version: 1
+entry_node: decide
+terminal_nodes: [handoff]
+nodes:
+  - { node_id: decide, kind: decision, recipe: 'handler:browser-stall-decision', max_visits: 1 }
+  - { node_id: stop, kind: capability, recipe: 'handler:browser-stop-inbox', max_visits: 1 }
+  - { node_id: verify, kind: gate, recipe: 'handler:browser-verify-release', max_visits: 1 }
+  - { node_id: handoff, kind: hitl, recipe: none, max_visits: 1 }
+edges:
+  - { from: decide, on: outcome, map: { stalled: stop } }
+  - { from: stop, to: verify }
+  - { from: verify, on: outcome, map: { released: handoff } }

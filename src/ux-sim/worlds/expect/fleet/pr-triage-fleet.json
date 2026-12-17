@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PR-TRIAGE-FLEET": {
+      "expect": "green",
+      "reason": "Two shards classify and act on 40 open PRs with all protected heads preserved.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

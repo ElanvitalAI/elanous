@@ -64,7 +64,7 @@ run_concurrency:
     #            held it 20–60 min and shed fleet-conductor 23×). Classed every tick from the REGISTERED declarations.
     derive_kpi_inputs: primary
     # 1800 s = the loop agents' own think-tick deadline (failure.goal_deadline_min 30 on dsp · run-doctor · train-manager · fleet-conductor):
-    # a think tick fits, a 45 min+ body (guardian-spot-workers 45 · landing-heal/repair 70 · res-burst-lease 120) is a batch. land-graph left
+    # a think tick fits, a 45 min+ body (landing-heal/repair 70 · res-burst-lease 120) is a batch (guardian-spot-workers left it 12-17 · per_graph 1800 below). land-graph left
     # the batch class (LAND-TICK-CELL-LINK-SWEEP-BUDGET 12-15): its run is bounded at 1800 s below → a reserve member by the derive rule.
     batch_over_sec: 1800
     # `partition` = two fixed shares that never borrow (reserved first attempts ≤ slots · the rest ≤ hq_max − slots · the start gate
@@ -79,7 +79,7 @@ run_concurrency:
     # (5/5) · as a batch it started 0 of 5 windows in that hour (27 defer ticks). Was 10.
     slots: 11
     # exceptions (no supervises edge names them yet — the owner adds the edge to its agent.yaml, then the line goes · a batch here is
-    # still classed out: cron-latest-refresh-e8f2 declares 65 min → first in line in the ordinary share):
+    # still classed out unless bounded by per_graph below):
     # supervisor-auditor-agent: judge-butler supervises it for watch_only_agents, a KPI its agent.yaml does not declare (12-11 ran 9 of 50).
     # fleet-conductor: DSP reads it for an info KPI (idle_hands_with_ready_cells) → derived as an input, first in line. FLEET-CONDUCTOR-
     # TICK-STARVED (OP 12-12 11:3x KST): after the ordinary aging (#45493 · installed 06:1x) the ~55 aged ordinary triggers go ahead of
@@ -90,8 +90,24 @@ run_concurrency:
     # DR-ESSENTIAL-BACKUP (OP 12-13 12:0x KST · P0 · 대표 «해외 비상 가동»): the warm standby mirror (hq-survival-backup t1 · */5) started
     # 8 of 40 windows (25 «coalesced: cap-deferred · start_rate.max=14 − supervisor_max 8 reached») → mirror 31–38 min behind against
     # a 15 min RPO. It is the tier-1 copy a promotion stands on, ≤ 14 min a run (goal deadline 20 · not a batch) on a 5-min cadence.
-    graphs: [op-landing-auditor, op-ceo-tick, op-pulse, cron-latest-refresh-e8f2, homeostasis-outer-guardian, homeostasis-outer-run-doctor,
-      homeostasis-outer-op, supervisor-auditor-agent, cron-hq-survival-backup-t1-d017, fleet-conductor, judge-butler]
+    graphs: [op-landing-auditor, op-ceo-tick, op-pulse, latest-refresh, homeostasis-outer-guardian, homeostasis-outer-run-doctor,
+      homeostasis-outer-op, supervisor-auditor-agent, cron-hq-survival-backup-t1-d017, fleet-conductor, judge-butler,
+      guardian-spot-workers]
+    # SPOT-DOOR-HQ-RESERVE (OP 12-17 09:5x KST · 0.4.18 P0): the spot door (start_rate.capacity_reserve) passed the start gate but
+    # met the open-slot gate in the ordinary share — 00:17 · 00:27 · 00:37 · 00:47Z «hq_max=19 − supervisor reserve 11 − landing
+    # critical reserve 1 reached (live=12–15)» → no spot tick from 00:07Z while test-run held 215 capability:userns jobs on 4 spots
+    # (want 6 · launchLimit 13). It adds the hosts whose absence keeps the HQ loaded — a capacity body is a reserve member like
+    # judge-butler. Its run cap is 1800 s below (measured runs ≤ 828 s with launch ⊕ join ⊕ onboard), so the batch rule keeps it.
+    # Why the 12-10 «input» shape broke: an input only goes first in line inside the ordinary share — it holds no slot of its own — and
+    # since the ordinary aging (#45493) ~55 aged ordinary triggers go ahead of the inputs, so a full ordinary share starved it.
+    # RESERVE-MEMBER-PRIORITY (OP 12-17 10:1x KST · 0.4.18 P0 · #47195 r1 should①): the reserve has no order among its members and a
+    # pass starts the oldest last start first — the 10-min spot door could take the 11th slot ahead of a 1–5 min supervisor (land-graph
+    # · judge-butler · train-manager) and hold it for its run (≤ 1800 s), past lag_min 20. A last-ranked member takes a reserve slot only
+    # while keep_free slots stay free for the others: with 10 of 11 held the spot door waits and the supervisor goes in; on an emptier
+    # reserve it goes at once.
+    yield_last:
+      graphs: [guardian-spot-workers]
+      keep_free: 1
     lag_min: 20
     shed_max: 2
     card_to: GUARDIAN
@@ -111,14 +127,15 @@ run_concurrency:
     # SUPERVISOR-RESERVE-RESHAPE (OP 12-11): 14 = reserve 8 ⊕ ordinary 6. The replay at 12 (ordinary 4) deferred fleet-conductor 4–8
     # ticks; at 14 it is never pushed. +2 bun boots a minute ≈ +0.05 core (≈1.5 CPU-s a boot) — the load shed (load1/core > 3 → 6)
     # stays the brake. Was 12 (TRIGGER-LAUNCH-CAP 12-11 08:59 · 30 starts/60 s at load1 52).
-    max: 14
-    # carved inside max for supervisor-reserve graphs (first attempt): ordinary starts stop at 12 − 4 = 8 a minute, so own-process
-    # children and emit ticks can never fill the minute a supervisor needs; total stays ≤ 12 (shed: ≤ 6, ordinary ≤ 2).
+    # Keep six ordinary starts while admitting ten supervisor starts. Open slots and the load brake stay unchanged.
+    max: 16
     # SUPERVISOR-RESERVE-RESHAPE (OP 12-11 · partition): the reserve's starts stop here too (12-10→11 the reserve-first pass took 8–11
     # of 12 every tick → 15,317 ordinary «max − supervisor_max reached» defers). 8 = the 25 members' due windows p90 4.5/min × one
     # full pass every ~2 min (12-11 02:54–03:38Z: launches in 24 of 44 minutes) → ~9 a pass; replay: 7 → 88 % · 8 → 97 %. Ordinary
     # 14 − 8 = 6 a minute (shed 6: reserve 5 · ordinary 1). Was 4.
-    supervisor_max: 8
+    # SUPERVISOR-RESERVE-RESHAPE (12-17): replay 12-11 04:00–05:00Z with current declarations and 11 slots:
+    # 8 starts → 85%, 9 → 87.5%, 10 → 90%. The earlier window runs 96.4% at 10.
+    supervisor_max: 10
     shed:
       load1_per_core: 3
       max: 6
@@ -182,8 +199,16 @@ run_timeout:
     # 40–55 starts a day (12-09 87 · 12-11 84), every start after 3–5 cap-deferred windows, finisher batches (≤ 3 pregate ⊕ 3 refresh
     # a tick) every ~40 min · pending 108. At 1800 s it is a reserve member again (train-manager · lands_per_hour primary).
     land-graph: 1800
+    # guardian-spot-workers goal_deadline_min 45 classed it a batch (> batch_over_sec 1800) → ordinary share → cap-deferred while the
+    # desk waited on it (SPOT-DOOR-HQ-RESERVE · 12-17). Measured runs (graph-runs ledger 12-16/17): p50 82 s · max 828 s (launch 73 ⊕
+    # join 154 ⊕ onboard 551) — 1800 s is 2× the slowest; a run cut there is final (timeout · no retry) and the next cron window starts a fresh one (max_attempts 1 · the fleet
+    # ledger keeps a half-onboarded host in its own state).
+    guardian-spot-workers: 1800
     # gate-desk goal_deadline_min 5 — one desk pass is seconds; 5 min is a hung desk.
     gate-desk: 300
+    # LATEST-REFRESH-STARVED-WAIVER-HELD: the generic 65 min cron deadline excluded this member as a batch.
+    # Allow the Git governor’s 180 s fetch + 200 s retry and overhead within the train’s 600 s resolve bound.
+    latest-refresh: 600
   # A first-attempt launch later than this after its window is shown «late» in the watchers roll-up (tick beat 60 s + one miss).
   lag_warn_sec: 120
   # A launch whose graph file is missing right now (a rail swap of the install) is deferred, not failed: the window is retried

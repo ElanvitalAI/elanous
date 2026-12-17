@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-CORE-PROOF-AT-READY": {
+      "expect": "green",
+      "greenSince": "2026-12-17 CELL-CORE-PROOF-AT-READY (this PR)",
+      "reason": "A PR bound to a cell with a goal contract is checked for that contract's core scenes on its head by the same cellProofCheck dev-review post-impl calls; a missing core scene makes the pregate launcher RED with core-proof-absent lines, while cells without contracts and PRs without cells are untouched."
+    }
+  }
+}

@@ -682,6 +682,8 @@ export function assertCodexHomeSafeForStoreWrite(
 export interface MirrorGuardTestOptions {
   /** Test seam to treat a temp fixture home as non-temporary while still exercising real on-disk symlinks. */
   readonly isTempPath?: (path: string) => boolean;
+  /** Override OS account home for isolated tests; never use the operator's files. */
+  readonly operatingHome?: string;
 }
 
 /** ⛔ 테스트 심 — 가드를 «실물에 쓰지 않고» 검증할 수 있게 내보낸다.
@@ -695,6 +697,23 @@ export function assertMirrorTargetIsSafeUnderTest(
 ): void {
   if (!isUnderTestRunner(env)) return;
   const isTemp = opts?.isTempPath ?? isResolvedTemporaryPath;
+  let operatingHome = opts?.operatingHome;
+  if (operatingHome === undefined) {
+    try { operatingHome = userInfo().homedir; } catch {
+      throw new Error('Cannot determine operating home; refusing test mirror write');
+    }
+  }
+  if (!operatingHome) throw new Error('Cannot determine operating home; refusing test mirror write');
+  const targetCandidates = new Set([resolve(mirrorPath), resolveMirrorGuardPath(mirrorPath)]);
+  const operatingHomes = new Set([resolve(operatingHome), resolveMirrorGuardPath(operatingHome)]);
+  for (const home of operatingHomes) {
+    for (const target of targetCandidates) {
+      const rel = relativeSubpathWithin(home, target);
+      if (rel && /^\.codex(?:-[^/\\]+)?[/\\]auth\.json$/.test(rel)) {
+        throw new Error('⛔ 테스트가 실제 ~/.codex/auth.json 또는 ~/.codex* 계정 미러를 덮으려 했다');
+      }
+    }
+  }
   if (isTemp(mirrorPath) || isTemp(realHomeDir)) return;
   const realDefaultHome = join(realHomeDir, '.codex', 'auth.json');
   if (resolve(mirrorPath) === resolve(realDefaultHome) || sameRealFile(mirrorPath, realDefaultHome)) {
@@ -705,7 +724,6 @@ export function assertMirrorTargetIsSafeUnderTest(
       + '   ⚠️ beforeEach 에서 CODEX_HOME 을 «지우면» 기본값이 실홈이 된다 — 지우지 말고 임시 경로로 «세워라».',
     );
   }
-  const targetCandidates = new Set([resolve(mirrorPath), resolveMirrorGuardPath(mirrorPath)]);
   const homeCandidates = new Set([resolve(realHomeDir), resolveMirrorGuardPath(realHomeDir)]);
   for (const homeCandidate of homeCandidates) {
     for (const targetCandidate of targetCandidates) {

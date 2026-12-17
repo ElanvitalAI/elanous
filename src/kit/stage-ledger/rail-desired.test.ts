@@ -3,10 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { railDesiredPin, railDesiredRollback, railDesiredView, railLedgerRun } from '../../cli/rail-ledger-cli.js';
+import { railDesiredPin, railDesiredRollback, railDesiredView, railLedgerRun, worldInstallVerdict } from '../../cli/rail-ledger-cli.js';
 import { resolveFacts } from '../resource-facts/facts.js';
 import { DEFAULT_RETRY_HOSTS } from '../resource-facts/defaults.js';
 import { desiredSha } from '../../nexus/host-registry/desired-sha.js';
+import { partialHostsVerdict } from './partial-hosts-verdict.js';
+import { createRailInstallDevice, remoteStepScript } from './rail-world-install.js';
 import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 import {
   acquireRailLock,
@@ -349,4 +351,272 @@ describe('RAIL-PIN-DESIRED-SHA · SIM-WORLD supervisors/RAIL-PIN-DESIRED-SHA (se
       rmSync(stateRoot, { recursive: true, force: true });
     }
   }, 30_000); // 출처: kernel.test.ts inline runs — allowance for a loaded gate host.
+});
+
+describe('RAIL-INSTALL-FAIL-NO-REASON · one dying remote host is isolated · the rail goes on and says why', () => {
+  const fleet = ['hq', 'worker-a', 'worker-b', 'spot-1'];
+  const facts = resolveFacts({
+    policy: null,
+    actors: fleet.map(host => ({
+      id: `host:${host}`, kind: 'host', host, declaredState: 'on', state: 'on', reason: null,
+      meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' },
+    })),
+  });
+
+  test('verdict: a remote minority is isolated · the local host or a remote majority is systemic', () => {
+    expect(worldInstallVerdict(fleet, 'hq', [])).toEqual({ systemic: false, isolated: [], line: '' });
+    const one = worldInstallVerdict(fleet, 'hq', [{ host: 'spot-1', detail: 'git failed (255)' }]);
+    expect(one.systemic).toBe(false);
+    expect(one.isolated.map(f => f.host)).toEqual(['spot-1']);
+    expect(one.line).toContain('isolated 1 host(s)');
+    expect(one.line).toContain('spot-1 (git failed (255))');
+    const local = worldInstallVerdict(fleet, 'hq', [{ host: 'hq', detail: 'installed SHA mismatch' }]);
+    expect(local).toMatchObject({ systemic: true, isolated: [] });
+    expect(local.line).toContain('local host failed');
+    const most = worldInstallVerdict(fleet, 'hq', ['worker-a', 'worker-b'].map(host => ({ host, detail: 'probe failed' })));
+    expect(most.systemic).toBe(true); // 2 of 3 remotes is a majority — the SHA, not a host
+    expect(most.line).toContain('2/3 remote hosts failed');
+    const majority = worldInstallVerdict(fleet, 'hq', ['worker-a', 'worker-b', 'spot-1'].map(host => ({ host, detail: 'probe failed' })));
+    expect(majority.systemic).toBe(true);
+    expect(majority.line).toContain('3/3 remote hosts failed');
+  });
+
+  type Fail = string | { detail: string; transportRc?: number } | { reject: Error };
+  const runWith = async (failing: Record<string, Fail>) => {
+    const stateRoot = makeTempDir('rail-isolate-');
+    const railDir = join(stateRoot, 'rail');
+    const errs: string[] = [];
+    const observed: Array<{ host: string; rc: number | null }> = [];
+    const incidents: Array<{ key: string; owner: string; severity: string; detail: string }> = [];
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      const rc = await railLedgerRun([], {
+        stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:isolate' },
+        out: () => {}, err: line => errs.push(line), railAllowed: () => true,
+        readWorldFacts: () => facts,
+        installHost: async call => {
+          const f = failing[call.host];
+          if (!f) return { ok: true, installedSha: call.sha };
+          if (typeof f === 'string') return { ok: false, installedSha: null, detail: f };
+          if ('reject' in f) throw f.reject;
+          return { ok: false, installedSha: null, ...f };
+        },
+        observeHostFailure: (host, _detail, rc) => observed.push({ host, rc }),
+        raiseIncident: i => { incidents.push(i); return 'raised'; },
+        spawn() { throw new Error('world-host rail invoked a shell wrapper'); },
+      }, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true });
+      const ledger = readFileSync(join(stateRoot, 'stage-ledger', 'rail.jsonl'), 'utf8').trim().split('\n')
+        .map(line => JSON.parse(line) as { phase?: string; meta?: { failedHosts?: Array<{ host: string; detail: string }>; isolatedHosts?: Array<{ host: string; detail: string; pinnedSha: string; installedSha: string | null; transportRc?: number }> } });
+      const result = ledger.filter(row => row.phase === 'result').at(-1)?.meta;
+      const isolatedHosts = result?.isolatedHosts ?? [];
+      const failedHosts = result?.failedHosts ?? [];
+      return { rc, errs, observed, incidents, isolatedHosts, failedHosts, desired: readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha };
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  };
+
+  test('12-17 09:45 replay: 1 spot of 4 fails with git 255 → rc 0 · pin kept · guardian hears it · last stderr line names the host', async () => {
+    const r = await runWith({ 'spot-1': { detail: 'git failed (255)', transportRc: 255 } });
+    expect(r.rc).toBe(0);
+    expect(r.desired).toBe(SHA_2);
+    expect(r.observed).toEqual([{ host: 'spot-1', rc: 255 }]);
+    expect(r.incidents).toEqual([]);
+    expect(r.isolatedHosts).toEqual([{ host: 'spot-1', detail: 'git failed (255)', pinnedSha: SHA_2, installedSha: null, transportRc: 255 }]);
+    expect(r.errs.at(-1)).toContain('isolated 1 host(s), rail goes on — 3/4 installed · spot-1 (git failed (255))');
+    expect(r.errs.some(l => l.includes('rolled back'))).toBe(false);
+  });
+
+  test('local host failure still fails and rolls back · the cause is the last stderr line (not the rollback note)', async () => {
+    const r = await runWith({ hq: 'installed SHA mismatch' });
+    expect(r.rc).toBe(1);
+    expect(r.desired).toBe(SHA_1);
+    expect(r.observed).toEqual([]);
+    expect(r.incidents).toEqual([]);
+    expect(r.errs.some(l => l.includes('rolled back DESIRED.json'))).toBe(true);
+    expect(r.errs.at(-1)).toContain('install failed — local host failed · 3/4 installed · hq (installed SHA mismatch)');
+  });
+
+  test('r1 m3: a «255» in free text is not a transport failure — no guardian observation · one RELEASE-ROCKET P2 incident instead', async () => {
+    const r = await runWith({ 'spot-1': 'probe 192.168.1.255 failed (1)' });
+    expect(r.rc).toBe(0);
+    expect(r.observed).toEqual([]);
+    expect(r.incidents).toHaveLength(1);
+    expect(r.incidents[0]).toMatchObject({ key: `rail-install-isolated:${SHA_2.slice(0, 12)}`, owner: 'RELEASE-ROCKET', severity: 'P2' });
+    expect(r.incidents[0]!.detail).toContain('spot-1 (probe 192.168.1.255 failed (1))');
+    expect(r.isolatedHosts.map(h => [h.host, h.transportRc])).toEqual([['spot-1', undefined]]);
+  });
+
+  test('r1 m1: a rejected install keeps its reason in the stderr line and the verdict', async () => {
+    const r = await runWith({ 'worker-a': { reject: new Error('ssh: connect to host refused') } });
+    expect(r.rc).toBe(0);
+    expect(r.errs.at(-1)).toContain('worker-a (device rejected the install: ssh: connect to host refused)');
+    expect(r.incidents).toHaveLength(1);
+  });
+
+  test('r1 m2: a multi-line failure detail is folded to one line — the real last stderr line names the host and the verdict', async () => {
+    const r = await runWith({ hq: 'self-update failed (1)\nhealth probe: nexus did not answer\n' });
+    expect(r.rc).toBe(1);
+    const last = r.errs.at(-1)!;
+    expect(last.includes('\n')).toBe(false);
+    expect(last).toContain('install failed — local host failed');
+    expect(last).toContain('hq (self-update failed (1) ⏎ health probe: nexus did not answer)');
+    expect(r.errs.every(l => !l.includes('\n'))).toBe(true);
+  });
+
+  test('a two-host fleet: the one remote failing is the remote majority → systemic, rolled back', async () => {
+    const stateRoot = makeTempDir('rail-two-');
+    const railDir = join(stateRoot, 'rail');
+    const errs: string[] = [];
+    const two = resolveFacts({ policy: null, actors: ['hq', 'worker-a'].map(host => ({
+      id: `host:${host}`, kind: 'host', host, declaredState: 'on', state: 'on', reason: null,
+      meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } })) });
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      const rc = await railLedgerRun([], {
+        stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:two' }, out: () => {}, err: l => errs.push(l),
+        railAllowed: () => true, readWorldFacts: () => two,
+        installHost: async call => call.host === 'worker-a' ? { ok: false, installedSha: null, detail: 'git failed (255)', transportRc: 255 } : { ok: true, installedSha: call.sha },
+        observeHostFailure: () => {}, raiseIncident: () => 'raised',
+        spawn() { throw new Error('shell wrapper'); },
+      }, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true });
+      expect(rc).toBe(1);
+      expect(readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha).toBe(SHA_1);
+      expect(errs.at(-1)).toContain('1/1 remote hosts failed');
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  });
+
+  test('r1b m1: a systemic failure keeps every failing host and its reason in the ledger result row', async () => {
+    const r = await runWith({ hq: { reject: new Error('self-update failed (1)\nnexus probe refused') }, 'spot-1': 'git failed (128)' });
+    expect(r.rc).toBe(1);
+    expect(r.isolatedHosts).toEqual([]);
+    expect(r.failedHosts).toEqual([
+      { host: 'hq', detail: 'device rejected the install: self-update failed (1) ⏎ nexus probe refused' },
+      { host: 'spot-1', detail: 'git failed (128)' },
+    ]);
+  });
+
+  test('should: an isolated host catches up on the next rail at the same pin (no rolled-back-sha refusal)', async () => {
+    const stateRoot = makeTempDir('rail-catchup-');
+    const railDir = join(stateRoot, 'rail');
+    const installed = new Map<string, string>();
+    let spotDown = true;
+    const deps = {
+      stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:catchup' }, out: () => {}, err: () => {},
+      railAllowed: () => true, readWorldFacts: () => facts, observeHostFailure: () => {}, raiseIncident: () => 'raised',
+      installHost: async (call: { host: string; sha: string }) => {
+        if (call.host === 'spot-1' && spotDown) return { ok: false, installedSha: null, detail: 'git failed (255)', transportRc: 255 };
+        installed.set(call.host, call.sha); return { ok: true, installedSha: call.sha };
+      },
+      spawn() { throw new Error('shell wrapper'); },
+    };
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      expect(await railLedgerRun([], deps, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true })).toBe(0);
+      expect(installed.has('spot-1')).toBe(false);
+      spotDown = false;
+      expect(await railLedgerRun([], deps, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true })).toBe(0);
+      expect(installed.get('spot-1')).toBe(SHA_2);
+      expect(readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha).toBe(SHA_2);
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  });
+});
+
+describe('PARTIAL-HOSTS-VERDICT · the one rule both rail fan-outs use', () => {
+  test('local failure or a strict remote majority is systemic · a remote minority is isolated', () => {
+    expect(partialHostsVerdict({ remoteHosts: ['a', 'b', 'c'], failedRemote: [], localFailed: false })).toEqual({ systemic: false, isolated: [], why: '' });
+    expect(partialHostsVerdict({ remoteHosts: ['a', 'b', 'c'], failedRemote: ['a'], localFailed: false })).toMatchObject({ systemic: false, isolated: ['a'] });
+    expect(partialHostsVerdict({ remoteHosts: ['a', 'b'], failedRemote: ['a'], localFailed: false })).toMatchObject({ systemic: false, isolated: ['a'] });
+    expect(partialHostsVerdict({ remoteHosts: ['a', 'b', 'c'], failedRemote: ['a', 'b'], localFailed: false })).toMatchObject({ systemic: true, why: '2/3 remote hosts failed' });
+    expect(partialHostsVerdict({ remoteHosts: ['a'], failedRemote: [], localFailed: true })).toMatchObject({ systemic: true, why: 'local host failed' });
+    expect(partialHostsVerdict({ remoteHosts: [], failedRemote: [], localFailed: false }).systemic).toBe(false);
+  });
+});
+
+describe('r1b m2: ssh exit 255 is a transport failure only when ssh itself said it — the remote command\'s 255 folds to 254', () => {
+  const fakeSsh = (dir: string, body: string) => {
+    const path = join(dir, 'fake-ssh');
+    writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    return path;
+  };
+  const withOrigin = (dir: string) => {
+    const repo = join(dir, 'pin');
+    mkdirSync(repo, { recursive: true });
+    execFileSync('git', ['init', '-q', repo]);
+    execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://example.invalid/repo.git']);
+    return repo;
+  };
+
+  test('remoteStepScript folds only 255', () => {
+    expect(remoteStepScript(['git', 'fetch'])).toBe(`'git' 'fetch'; rc=$?; [ "$rc" = 255 ] && rc=254; exit $rc`);
+    expect(() => execFileSync('sh', ['-c', `sh -c 'exit 255'; rc=$?; [ "$rc" = 255 ] && rc=254; exit $rc`])).toThrow();
+    try { execFileSync('sh', ['-c', `sh -c 'exit 255'; rc=$?; [ "$rc" = 255 ] && rc=254; exit $rc`]); } catch (e) { expect((e as { status: number }).status).toBe(254); }
+    try { execFileSync('sh', ['-c', `sh -c 'exit 3'; rc=$?; [ "$rc" = 255 ] && rc=254; exit $rc`]); } catch (e) { expect((e as { status: number }).status).toBe(3); }
+  });
+
+  test('the remote command exits 255 → detail «(254)» · no transportRc · ssh itself exits 255 → transportRc 255', async () => {
+    const dir = makeTempDir('rail-ssh-');
+    try {
+      const pin = withOrigin(dir);
+      // the fake «remote» runs the last argument with a git that always exits 255 (a remote command failure, not ssh)
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'git'), '#!/bin/sh\nexit 255\n', { mode: 0o755 });
+      const remoteFails = fakeSsh(dir, `for a; do last="$a"; done; PATH="${bin}:$PATH" exec sh -c "$last"`);
+      const viaRemote = await createRailInstallDevice('hq', pin, undefined, { sshCommand: remoteFails })({ host: 'spot-1', sha: SHA_1, env: {} });
+      expect(viaRemote.ok).toBe(false);
+      expect(viaRemote.detail).toBe('git failed (254)');
+      expect(viaRemote.transportRc).toBeUndefined();
+      const sshDown = join(dir, 'ssh-down');
+      writeFileSync(sshDown, '#!/bin/sh\nexit 255\n', { mode: 0o755 });
+      const viaSsh = await createRailInstallDevice('hq', pin, undefined, { sshCommand: sshDown })({ host: 'spot-1', sha: SHA_1, env: {} });
+      expect(viaSsh.detail).toBe('git failed (255)');
+      expect(viaSsh.transportRc).toBe(255);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+// #47232 r1c should (closed here): the real entry (railLedgerRun --world-hosts) on the fleet shapes the verdict rule names, and the
+// ledger keeping the lag after a catch-up.
+describe('RAIL-INSTALL-FAIL-NO-REASON · entry-point fleet shapes and the lag left in the ledger', () => {
+  const fleetOf = (hosts: readonly string[]) => resolveFacts({ policy: null, actors: hosts.map(host => ({
+    id: `host:${host}`, kind: 'host', host, declaredState: 'on', state: 'on', reason: null,
+    meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } })) });
+  const run = async (hosts: readonly string[], down: () => readonly string[], times = 1) => {
+    const stateRoot = makeTempDir('rail-shape-');
+    const railDir = join(stateRoot, 'rail');
+    const facts = fleetOf(hosts);
+    const rcs: number[] = [];
+    try {
+      expect(pinDesiredSha({ railDir, sha: SHA_1, by: 'OP' }).ok).toBe(true);
+      for (let i = 0; i < times; i++) rcs.push(await railLedgerRun([], {
+        stateRoot, host: 'hq', env: { ELANOUS_ACTOR: 'graph:rail', ELANOUS_WHY: 'rail:shape' }, out: () => {}, err: () => {},
+        railAllowed: () => true, readWorldFacts: () => facts, observeHostFailure: () => {}, raiseIncident: () => 'raised',
+        installHost: async call => down().includes(call.host) ? { ok: false, installedSha: null, detail: 'git failed (255)', transportRc: 255 } : { ok: true, installedSha: call.sha },
+        spawn() { throw new Error('shell wrapper'); },
+      }, { worldHosts: true, railDir, pin: SHA_2, rollbackOnFail: true }));
+      const results = readFileSync(join(stateRoot, 'stage-ledger', 'rail.jsonl'), 'utf8').trim().split('\n')
+        .map(line => JSON.parse(line) as { phase?: string; meta?: { isolatedHosts?: Array<{ host: string; pinnedSha: string }> } })
+        .filter(row => row.phase === 'result').map(row => row.meta?.isolatedHosts?.map(h => h.host) ?? []);
+      return { rcs, results, desired: readDesiredRecord(join(railDir, DESIRED_FILENAME))?.sha };
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  };
+
+  test('two remotes, one down → isolated, rc 0, pin moves', async () => {
+    const r = await run(['hq', 'worker-a', 'worker-b'], () => ['worker-b']);
+    expect(r.rcs).toEqual([0]);
+    expect(r.desired).toBe(SHA_2);
+    expect(r.results).toEqual([['worker-b']]);
+  });
+
+  test('a local-only fleet whose local install fails → systemic, rc 1, rolled back', async () => {
+    const r = await run(['hq'], () => ['hq']);
+    expect(r.rcs).toEqual([1]);
+    expect(r.desired).toBe(SHA_1);
+  });
+
+  test('catch-up: the first rail\'s isolatedHosts row stays in the ledger · the next row has none once the host installs', async () => {
+    let n = 0;
+    const r = await run(['hq', 'worker-a', 'worker-b'], () => (n++ < 3 ? ['worker-b'] : []), 2);
+    expect(r.rcs).toEqual([0, 0]);
+    expect(r.results).toEqual([['worker-b'], []]);
+  });
 });

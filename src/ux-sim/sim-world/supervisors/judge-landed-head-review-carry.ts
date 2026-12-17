@@ -1,0 +1,121 @@
+// JUDGE-LANDED-HEAD-REVIEW-CARRY (0.4.18 P0 · 12-17): the judge's review_core at a PR's LANDED head.
+// core  = a merge-only landed head with no review of its own takes the review of the identity-equal older head (12-17: 9 Windows PRs
+//         landed on a carried review and never settled) · a fixed core finding whose scene is registered nowhere is named.
+// edges = unmeasured identity / a changed own diff never carry (fail closed) · a review AT the landed head wins over any carry ·
+//         a review in a rotated ledger generation is still carried · a world-prefixed scene label keeps its scene.
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { parseReviewResult } from '../../../agent-substrate/pr-reviewer.js';
+import { contractReviewAtLanded, reviewCarryDoor } from '../../../kit/requirement-judge/contract-review.js';
+import type { IdentityMatch } from '../../../kit/receipt-identity/index.js';
+import { resourceFacts } from '../../../kit/resource-facts/facts.js';
+import { stageLedgerPath } from '../../../kit/stage-ledger/index.js';
+import { recordReviewResult, REVIEW_STAGE } from '../../../kit/stage-ledger/review.js';
+import { liveReviewIo } from '../../../kit/stage-ledger/review-live.js';
+import { loadReceiptIdentityPolicy } from '../../../kit/receipt-identity/index.js';
+import type { SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'JUDGE-LANDED-HEAD-REVIEW-CARRY',
+  title: 'review_core at the landed head: a merge-only head carries the older review · unmeasured or changed never carries · absent scenes are named',
+  async run(ctx) {
+    const root = ctx.universeRoot;
+    const io = liveReviewIo(root);
+    if (!io) return { ok: false, diff: 'review stage policy unreadable' };
+    const model = resourceFacts().review.primary;
+    const base = 81_000 + ctx.seed * 10;
+    const h = (c: string) => c.repeat(40);
+    const record = (pr: number, head: string, verdict: string, findings: unknown[]) => recordReviewResult(io, {
+      pr, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model, reviewed: true, verdict, securityFindings: [], findings,
+    } as Parameters<typeof recordReviewResult>[1], new Date()).ok;
+    const edge = { text: 'add a regression scene for the empty profile', class: 'edge' as const };
+    // identity door stand-in: «a→b» pairs the test declares same / different / unmeasured (the door itself is #47394's)
+    const door = (table: Record<string, IdentityMatch>) => (o: string, n: string): IdentityMatch =>
+      table[`${o[0]}>${n[0]}`] ?? { same: false, unmeasured: false, reason: 'PR-own diff changed' };
+    const same: IdentityMatch = { same: true, via: 'own-content', patchId: 'p' };
+    const unmeasured: IdentityMatch = { same: false, unmeasured: true, reason: 'old: head unreadable' };
+    const registered = (s: string) => s === 'REAL-SCENE';
+
+    // core ① — review clean at old head a · landed head b (merge-only, same change) → carried, clear
+    if (!record(base + 1, h('a'), 'warn', [edge])) return { ok: false, diff: 'record 1 failed' };
+    const c1 = contractReviewAtLanded(root, base + 1, h('b'), { carries: door({ 'a>b': same }), sceneRegistered: registered });
+    if (c1.reviewCoreClear !== true || c1.reviewCarriedFrom !== h('a')) return { ok: false, diff: `merge-only carry: clear ${c1.reviewCoreClear} from ${c1.reviewCarriedFrom} (want true from ${h('a')})` };
+    // without the door (the old behaviour) the same landed head stays unclear — the scene measures the carry, not the review
+    const c1old = contractReviewAtLanded(root, base + 1, h('b'), {});
+    if (c1old.reviewCoreClear !== false) return { ok: false, diff: 'no door still cleared the landed head' };
+
+    // edge ② — identity unmeasured → no carry (fail closed) and the why says so
+    const c2 = contractReviewAtLanded(root, base + 1, h('b'), { carries: door({ 'a>b': unmeasured }) });
+    if (c2.reviewCoreClear !== false || !/unmeasured/.test(c2.reviewCarryWhy ?? '')) return { ok: false, diff: `unmeasured: clear ${c2.reviewCoreClear} why ${c2.reviewCarryWhy}` };
+    // edge ③ — own diff changed → no carry
+    const c3 = contractReviewAtLanded(root, base + 1, h('b'), { carries: door({}) });
+    if (c3.reviewCoreClear !== false || !/PR-own diff changed/.test(c3.reviewCarryWhy ?? '')) return { ok: false, diff: `changed: clear ${c3.reviewCoreClear} why ${c3.reviewCarryWhy}` };
+
+    // edge ④ — a review AT the landed head (open core) wins over a clean older review
+    if (!record(base + 4, h('c'), 'warn', [edge])) return { ok: false, diff: 'record 4a failed' };
+    if (!record(base + 4, h('d'), 'fail', [{ text: 'wrong total', class: 'core', scene: 'CORE-TOTAL' }])) return { ok: false, diff: 'record 4b failed' };
+    const c4 = contractReviewAtLanded(root, base + 4, h('d'), { carries: door({ 'c>d': same }) });
+    if (c4.reviewCoreClear !== false || c4.reviewCarriedFrom) return { ok: false, diff: `landed review must win: clear ${c4.reviewCoreClear} from ${c4.reviewCarriedFrom}` };
+
+    // core ⑤ — fixed core findings, one scene registered nowhere, one with no scene → named as absent (never a silent wait)
+    if (!record(base + 5, h('e'), 'warn', [{ text: 'cap drops files', class: 'core', scene: 'GHOST-SCENE', fixed: true },
+      { text: 'path read null', class: 'core', fixed: true }, { text: 'kept', class: 'core', scene: 'REAL-SCENE', fixed: true }])) return { ok: false, diff: 'record 5 failed' };
+    const c5 = contractReviewAtLanded(root, base + 5, h('e'), { sceneRegistered: registered });
+    const absent = [...(c5.reviewSceneAbsent ?? [])].sort().join(',');
+    if (c5.reviewCoreClear !== false || absent !== '(none),GHOST-SCENE') return { ok: false, diff: `scene absent: clear ${c5.reviewCoreClear} absent [${absent}] (want [(none),GHOST-SCENE])` };
+
+    // edge ⑥ — the older review rotated out of review.jsonl (10 MB → .1) is still carried
+    if (!record(base + 6, h('f'), 'warn', [edge])) return { ok: false, diff: 'record 6 failed' };
+    const live = stageLedgerPath(root, REVIEW_STAGE);
+    renameSync(live, `${live}.1`);
+    if (!record(base + 7, h('9'), 'warn', [edge])) return { ok: false, diff: 'record after rotation failed' };
+    const c6 = contractReviewAtLanded(root, base + 6, h('0'), { carries: door({ 'f>0': same }) });
+    if (c6.reviewCoreClear !== true || c6.reviewCarriedFrom !== h('f')) return { ok: false, diff: `rotated carry: clear ${c6.reviewCoreClear} from ${c6.reviewCarriedFrom}` };
+
+    // edge ⑦ — a world-prefixed scene label keeps its scene (bare id) and leaves the finding text
+    const parsed = parseReviewResult('VERDICT: WARN\nMUST-FIX:\n- [core scene=desktop/WIN-X-PROOF] fsync skipped\n');
+    const f = parsed.findings?.find(x => x.text === 'fsync skipped');
+    if (f?.scene !== 'WIN-X-PROOF' || f.class !== 'core') return { ok: false, diff: `scene label: ${JSON.stringify(f)} (want scene WIN-X-PROOF · core)` };
+
+    // core ⑧ — the landed head was reviewed, but only the saved review file has it (no ledger row · 12-17 #46890 류) → read, clear
+    const results = join(root, 'review-results');
+    mkdirSync(results, { recursive: true });
+    const saved = (pr: number, head: string, body: Record<string, unknown>) => writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), `${JSON.stringify({ reviewed: true, headCommit: head, ...body })}\n`);
+    saved(base + 8, h('8'), { verdict: 'warn', mustFix: [], securityFindings: [], findings: [edge] });
+    const c8 = contractReviewAtLanded(root, base + 8, h('8'), {});
+    if (c8.reviewCoreClear !== true || c8.reviewFromSavedFile !== true) return { ok: false, diff: `saved landed review: clear ${c8.reviewCoreClear} saved ${c8.reviewFromSavedFile} (want true · true)` };
+    // edge ⑨ — a saved file with an open core finding · a file of another head · a waiver file alone → never clear
+    saved(base + 9, h('7'), { verdict: 'warn', mustFix: [], findings: [{ text: 'wrong total', class: 'core', scene: 'CORE-TOTAL' }] });
+    writeFileSync(join(results, `pr-${base + 10}-${h('6').slice(0, 12)}.json`), `${JSON.stringify({ reviewed: true, headCommit: h('5'), verdict: 'pass', mustFix: [] })}\n`);
+    writeFileSync(join(results, `opwaiver-${base + 11}-${h('4').slice(0, 12)}.json`), `${JSON.stringify({ headCommit: h('4'), verdict: 'pass', reviewer: 'OP-waiver' })}\n`);
+    const c9 = [contractReviewAtLanded(root, base + 9, h('7'), {}), contractReviewAtLanded(root, base + 10, h('6'), {}), contractReviewAtLanded(root, base + 11, h('4'), {})];
+    if (c9.some(r => r.reviewCoreClear !== false)) return { ok: false, diff: `saved-file edges cleared: ${c9.map(r => r.reviewCoreClear).join(',')} (want false,false,false)` };
+
+    // edge ⑩ (#47453 r1 must) — one door judges two PRs; the second PR's heads are not local yet → the door fetches THAT PR's ref
+    const g = (cwd: string, ...args: string[]) => { const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 's', GIT_AUTHOR_EMAIL: 's@x', GIT_COMMITTER_NAME: 's', GIT_COMMITTER_EMAIL: 's@x' } }); if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim(); };
+    const up = join(root, 'carry-up'); const local = join(root, 'carry-local');
+    mkdirSync(up, { recursive: true });
+    g(up, 'init', '-q', '-b', 'main'); writeFileSync(join(up, 'base.txt'), 'base\n'); g(up, 'add', '.'); g(up, 'commit', '-qm', 'm0');
+    const m0 = g(up, 'rev-parse', 'HEAD');
+    const pr = (n: number, file: string): [string, string] => {
+      g(up, 'checkout', '-q', '--detach', m0); writeFileSync(join(up, file), `${file}\n`); g(up, 'add', '.'); g(up, 'commit', '-qm', `pr${n}`);
+      return [g(up, 'rev-parse', 'HEAD'), ''];
+    };
+    const [a1] = pr(1, 'one.txt'); const [a2] = pr(2, 'two.txt');
+    g(up, 'checkout', '-q', 'main'); writeFileSync(join(up, 'main.txt'), 'main moved\n'); g(up, 'add', '.'); g(up, 'commit', '-qm', 'm1');
+    const merged = (a: string, n: number) => { g(up, 'checkout', '-q', '--detach', a); g(up, 'merge', '-q', '--no-edit', 'main'); const b = g(up, 'rev-parse', 'HEAD'); g(up, 'update-ref', `refs/pull/${n}/head`, b); return b; };
+    const b1 = merged(a1, 1); const b2 = merged(a2, 2);
+    g(up, 'checkout', '-q', 'main');
+    g(root, 'clone', '-q', '--no-local', up, local);
+    g(local, 'fetch', '-q', 'origin', 'pull/1/head');
+    const has = (sha: string) => spawnSync('git', ['cat-file', '-e', `${sha}^{commit}`], { cwd: local }).status === 0;
+    if (has(a2) || has(b2)) return { ok: false, diff: 'fixture: PR 2 objects already local' };
+    const carry = reviewCarryDoor(local, root, { store: false, policy: () => ({ ...loadReceiptIdentityPolicy(), mainRef: 'origin/main' }) });
+    const r1 = carry(1, a1, b1); const r2 = carry(2, a2, b2);
+    if (!r1.same || !r2.same) return { ok: false, diff: `two-PR door: pr1 ${JSON.stringify(r1)} · pr2 ${JSON.stringify(r2)} (want both same — pr2 heads fetched from pull/2/head)` };
+
+    ctx.recorder.event('judge.review-core.carried', { carried: c1.reviewCarriedFrom, absent: c5.reviewSceneAbsent, rotated: c6.reviewCarriedFrom });
+    return { ok: true };
+  },
+}];

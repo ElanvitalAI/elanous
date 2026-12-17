@@ -597,3 +597,94 @@ symlinkTest('symlinked CODEX_HOME gives the same state across link and real path
   expect(await readFile(path)).toEqual(original);
   expect(lstatSync(codexLink).isSymbolicLink()).toBe(true);
 }));
+
+test('disconnect propagates undo failure without reporting a ledger warning', () => studioFixture(async ({ path, desktopDeps }) => {
+  expect((await studio.connectCodex('elanous-desktop', desktopDeps)).ok).toBe(true);
+  const state = codexMcpStatePath(studio.studioServerKey, desktopDeps.kitDeps);
+  const ledger = ledgerPath(state);
+  const before = await Promise.all([readFile(path), readFile(state), readFile(ledger)]);
+  // Force undo's atomic config write to fail, before state or ledger removal.
+  mkdirSync(staging(path), { recursive: true });
+  await expect(studio.disconnectCodex('elanous-desktop', desktopDeps)).rejects.toThrow();
+  expect(await Promise.all([readFile(path), readFile(state), readFile(ledger)])).toEqual(before);
+}));
+
+test('corrupt existing owner ledger refuses a second registration without changing config or state', () => studioFixture(async ({ path, desktopDeps, atelierDeps }) => {
+  expect((await studio.connectCodex('elanous-desktop', desktopDeps)).ok).toBe(true);
+  const state = codexMcpStatePath(studio.studioServerKey, desktopDeps.kitDeps);
+  const ledger = state.replace(/\.json$/, '') + '.owners.json';
+  const configBefore = await readFile(path);
+  const stateBefore = await readFile(state);
+  await writeFile(ledger, '{broken');
+  const result = await studio.connectCodex('atelier', atelierDeps);
+  expect(result.ok).toBe(false);
+  expect(await readFile(path)).toEqual(configBefore);
+  expect(await readFile(state)).toEqual(stateBefore);
+  expect(await readFile(ledger, 'utf8')).toBe('{broken');
+}));
+
+test('separate processes concurrently register seats and preserve them across restarts', async () => {
+  for (let round = 0; round < 12; round++) await studioFixture(async ({ path, desktopDeps, atelierDeps }) => {
+    const original = readFileSync(path, 'utf8');
+    const root = mkdtempSync(join(tmpdir(), 'studio-workers-'));
+    const modulePath = new URL('./connect.ts', import.meta.url).href;
+    const script = `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { connectCodex, disconnectCodex } from ${JSON.stringify(modulePath)};
+      const [mode, owner, data, ready, gate] = process.argv.slice(1);
+      const deps = JSON.parse(data);
+      if (mode === 'connect') {
+        writeFileSync(ready, 'ready');
+        const deadline = Date.now() + 15000;
+        while (!existsSync(gate)) {
+          if (Date.now() >= deadline) throw new Error('worker gate timed out');
+          await Bun.sleep(1);
+        }
+      }
+      const result = mode === 'connect' ? await connectCodex(owner, deps) : await disconnectCodex(owner, deps);
+      console.log(JSON.stringify(result));
+    `;
+    const seatsDesktop = join(root, 'desktop-seats.json');
+    const seatsAtelier = join(root, 'atelier-seats.json');
+    const d = { ...desktopDeps, seatsPath: seatsDesktop };
+    const a = { ...atelierDeps, seatsPath: seatsAtelier };
+    const gate = join(root, 'go');
+    const launch = (mode: string, owner: string, deps: unknown) => Bun.spawn([process.execPath, '-e', script, mode, owner, JSON.stringify(deps), join(root, `${owner}.ready`), gate], { stdout: 'pipe', stderr: 'pipe' });
+    const collect = async (p: ReturnType<typeof launch>) => {
+      const [out, err, exit] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      expect([exit, err]).toEqual([0, '']);
+      return JSON.parse(out.trim());
+    };
+    try {
+      const p1 = launch('connect', 'elanous-desktop', d);
+      const p2 = launch('connect', 'atelier', a);
+      const until = Date.now() + 10000;
+      while ((!existsSync(join(root, 'elanous-desktop.ready')) || !existsSync(join(root, 'atelier.ready'))) && Date.now() < until) await Bun.sleep(5);
+      expect(existsSync(join(root, 'elanous-desktop.ready')) && existsSync(join(root, 'atelier.ready'))).toBe(true);
+      writeFileSync(gate, 'go');
+      const results = await Promise.all([collect(p1), collect(p2)]);
+      expect(results.map(r => r.ok)).toEqual([true, true]);
+      const config = Bun.TOML.parse(readFileSync(path, 'utf8')) as any;
+      const args = config.mcp_servers[studio.studioServerKey].args;
+      expect(args.filter((x: string) => x === seatsDesktop)).toHaveLength(1);
+      expect(args.filter((x: string) => x === seatsAtelier)).toHaveLength(1);
+      expect((await studio.codexStatus({ kitDeps: d.kitDeps }) as any).owners.sort()).toEqual(['atelier', 'elanous-desktop']);
+      // New processes act on state left by the prior processes, not in-memory state.
+      expect((await collect(launch('disconnect', 'elanous-desktop', d))).owners).toEqual(['atelier']);
+      const surviving = (Bun.TOML.parse(readFileSync(path, 'utf8')) as any).mcp_servers[studio.studioServerKey].args;
+      expect(surviving).toContain(seatsAtelier);
+      expect(surviving).not.toContain(seatsDesktop);
+      expect((await collect(launch('disconnect', 'atelier', a))).restored).toBe(true);
+      expect(readFileSync(path, 'utf8')).toBe(original);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}, 60000);
+
+test('first connection creates the default Codex home before locking', () => studioFixture(async ({ cwd, desktopDeps }) => {
+  const codexHome = join(cwd, '.codex');
+  desktopDeps = { ...desktopDeps, kitDeps: { ...desktopDeps.kitDeps, env: {} } };
+  expect(await studio.disconnectCodex('elanous-desktop', desktopDeps)).toEqual({ restored: false, owners: [] });
+  expect(existsSync(codexHome)).toBe(false);
+  expect((await studio.connectCodex('elanous-desktop', desktopDeps)).ok).toBe(true);
+  expect((await studio.disconnectCodex('elanous-desktop', desktopDeps)).restored).toBe(true);
+}));

@@ -410,3 +410,16 @@ export function createAppLifecycleMutationWriters(
     },
   };
 }
+
+/**
+ * Boot-time create writer: every app already known to the host gets exactly one successful `created` event.
+ * Idempotent through the store's ensureCreated, so a restart never duplicates history.
+ */
+export function backfillAppLifecycleCreated(
+  store: AppLifecycleWriterStore,
+  appIds: Iterable<string>,
+  options: AppLifecycleEventOptions = {},
+): void {
+  const writers = createAppLifecycleMutationWriters(store, options);
+  for (const appId of appIds) writers.recordCreated({ appId });
+}

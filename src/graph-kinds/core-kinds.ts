@@ -29,6 +29,7 @@ export const BUILTIN_KIT_KINDS: readonly Readonly<{
   { kind: 'kit:bottleneck-doctor', kit: 'bottleneck-doctor', description: 'Rank measured causes in the first red stage' },
   { kind: 'kit:chaos-drill', kit: 'chaos-drill', description: 'Run chaos monkeys through the shared drill executor and report who healed' },
   { kind: 'kit:git-ref-hygiene', kit: 'git-ref-hygiene', description: 'Converge managed Git refs on the registered fleet and record ref counts and fetch time' },
+  { kind: 'kit:land-enqueue', kit: 'land-enqueue', description: 'OP emergency land-train enqueue: the train\'s own verdict (facts) · queue line under its flock (enqueue) · read back (verify) · refusal row (autopsy)' },
   { kind: 'kit:phase-guard', kit: 'phase-guard', description: 'Read or publish world.phase ledger fact and enforce graph phase-guard with logs.db audit (in-process, no shell)' },
 ];
 

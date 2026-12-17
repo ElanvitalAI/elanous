@@ -12,6 +12,15 @@ remote_retry:
   # Bounded per-retry backoff delays in milliseconds.
   backoff_ms: [1000, 2000, 4000]
 
+# RAIL-UPDATE-ALL-TIMEOUT (12-17 rail 912e7037): one remote host's SSH catch-up budget. Must stay well under the rail's update-all node
+# cap (graphs/ops/rail.yaml update-all timeout_ms 1500000) with room for the local migrate slice — the old 31 min code cap let one silent
+# host hold the wave until the rail's SIGTERM, so rail.done was never written. Normal hosts finish in 2–5 min (wave history).
+remote_update_timeout_ms: 480000
+
+# UPDATE-ALL-REMOTE-NO-TURN-WAIT (12-17 minim5: the remote `--local-only` child waited on busy hand tabs for 20 min+, past the parent's
+# 480 s): on that child a tab in a turn is marked waiting at once (the next wave verifies it); idle in-place restarts get this window.
+remote_local_verify_ms: 120000
+
 build_lag:
   # Raise a GUARDIAN incident when a remote eln tab lags behind the host's installed build
   # by strictly more than this many minutes (60 min boundary: 60 = ok, 61 = incident).

@@ -46,7 +46,7 @@ describe('nexus keeps OP alive (revival R1)', () => {
     expect(w.restarts).toEqual(['loop trigger tick', 'loop trigger tick']);
     const f = await w.sweep(35);
     expect(f.status).toBe('fallback');
-    expect(w.mails.map(x => x.to)).toEqual(['CLAUDE-OP']);
+    expect(w.mails.map(x => x.to)).toEqual(['OP']); // the Director reads the OP box (OP-ELAN-DECIDES-FIRST)
     expect(w.mails[0]!.body.startsWith('[NEXUS · OP 부활 실패 → Director 승계]')).toBe(true);
     expect((await w.sweep(40)).status).toBe('stale');          // one mail per episode
     expect(w.mails.length).toBe(1);

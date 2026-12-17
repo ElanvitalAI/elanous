@@ -239,6 +239,68 @@ export function layerDisplayText(layer: Pick<DesignLayer, 'name' | 'text'>): str
 /** The layer kinds whose canvas body is their text (PreviewLayer). */
 const SHOWS_TEXT: ReadonlySet<DesignLayer['kind']> = new Set(['text', 'button', 'component']);
 
+/** Text colour when a layer names no `foreground` token (the canvas frame's text-neutral-900). */
+export const DESIGN_PREVIEW_TEXT_COLOR = '#171717';
+
+/** DESIGN-EXPORT-PNG-HTML: what one layer paints — the ONE paint contract the canvas preview (PWA PreviewLayer) and the frame
+ *  export (renderDesignFrameSvg) both draw from. Text is single-line in both (the export cannot wrap like a browser). */
+export interface LayerPaint {
+  readonly fill: string | null;
+  readonly color: string;
+  readonly radius: number | null;
+  readonly padding: readonly [number, number] | null;
+  readonly fontFamily: string;
+  readonly fontWeight: number;
+  readonly fontSize: number;
+  readonly lineHeight: number;
+  /** The body text (text · button · component without children), else null. */
+  readonly text: string | null;
+  readonly singleLine: true;
+}
+
+export function layerPaint(board: DesignBoard, layer: DesignLayer): LayerPaint {
+  const v = resolveLayerVisual(board, layer);
+  const fontSize = v.fontSize ?? 16;
+  return {
+    fill: v.fill, color: board.themeTokens[layer.tokenRefs.foreground ?? ''] ?? DESIGN_PREVIEW_TEXT_COLOR,
+    radius: v.radius, padding: v.padding, fontFamily: v.fontFamily ?? 'sans-serif',
+    fontWeight: v.fontWeight ?? (layer.kind === 'button' ? 500 : 400), fontSize, lineHeight: Math.round(fontSize * 1.5),
+    text: !layer.children?.length && SHOWS_TEXT.has(layer.kind) ? layerDisplayText(layer) : null,
+    singleLine: true,
+  };
+}
+
+/** DESIGN-EXPORT-PNG-HTML: how one layer lays out its box — the ONE layout contract the canvas preview (PWA PreviewLayer) and the
+ *  frame export (SVG) both follow. A container, or any layer that has children, is a column (children stacked at full width ·
+ *  12px gap for a container, 0 otherwise); a text body is one line clipped to its box. */
+export interface LayerLayout {
+  readonly column: boolean;
+  readonly gap: number;
+  /** [vertical, horizontal] px — the layer's own padding, else the kind's default. */
+  readonly padding: readonly [number, number];
+  /** Fixed box height (an input without children), else null = from content. */
+  readonly height: number | null;
+  /** The body text is clipped to the layer box (preview overflow:hidden · export clipPath). */
+  readonly clip: boolean;
+}
+
+const LAYOUT_PAD: Readonly<Record<DesignLayer['kind'], number>> = { container: 16, button: 12, input: 0, text: 4, image: 4, component: 4 };
+const INPUT_HEIGHT = 48; // not-policy: the canvas input box height (h-12)
+const CONTAINER_GAP = 12; // not-policy: the canvas container column gap (gap-3)
+
+export function layerLayout(layer: DesignLayer): LayerLayout {
+  const hasChildren = !!layer.children?.length;
+  const column = layer.kind === 'container' || hasChildren;
+  const pad = LAYOUT_PAD[layer.kind];
+  return {
+    column,
+    gap: layer.kind === 'container' ? CONTAINER_GAP : 0,
+    padding: layer.style?.padding ?? [pad, pad],
+    height: layer.kind === 'input' && !hasChildren ? INPUT_HEIGHT : null,
+    clip: !hasChildren && SHOWS_TEXT.has(layer.kind),
+  };
+}
+
 /** The text a property-panel field shows for a layer (inverse of parseLayerStyleInput). */
 export function layerStyleFieldText(board: DesignBoard, layer: DesignLayer, prop: LayerStyleProp): string {
   switch (prop) {

@@ -17,7 +17,7 @@ afterAll(restoreFixedReviewColumn);
 // CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): the shipped no-subscription column is agy alone now (claude-acp 0) — this file tests the
 // decision logic over the two-ACP pair, so it pins that pair here instead of reading it from the shipped pack.
 const policy = { ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 50, 'gemini-acp': 50 } };
-const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
+const ok: ReviewSignals = { codexLevel: 'L0', grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, claude: { account: 'a', home: '/h/a', looked: [], unmeasured: false } };
 
 test('author families: branch patterns read the head branch only · trailers read the commits only (several = all) · nothing = unknown', () => {
   expect(authorFamilies({ branch: 'hand-agy-1/jud-loop-e4', commits: 'feat: x' }, policy)).toEqual(['gemini']);

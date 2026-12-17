@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE": {
+      "expect": "green",
+      "greenSince": "REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE",
+      "reason": "A repeated scoped WARN preserves both the original verdict and any open scoped FAIL."
+    }
+  }
+}

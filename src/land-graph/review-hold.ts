@@ -77,6 +77,18 @@ export interface ReviewHoldPolicy {
    *  expiry, a PR whose EVERY changed file sits under one of `prefixes` AND ends with one of `suffixes` still needs no review
    *  (a goal contract yaml under docs/goals/ is not a doc — it needs the review) · null / absent = no exemption. */
   readonly docsOnlyExempt?: { readonly prefixes: readonly string[]; readonly suffixes: readonly string[] } | null;
+  /** GATE-CODE-REVIEW-IN-ABSENCE (0.4.18 P0 · OP 12-17 · #47446 · require_review.gate_code_paths): the landing gate's own code (land
+   *  guard · land graph · review triage · waiver judge · their policies). A PR touching one needs a clearing review even while the
+   *  absence delegation is in force — the gate decides every other PR's landing · null / absent = no such scope (the live load refuses that). */
+  readonly gateCodePaths?: readonly RegExp[] | null;
+  /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (#47545 · OP 12-17): the absence delegation does not cover a head the review-reject auto repair
+   *  pushed (its head commit carries the trailer `<trailer>: <value>` · the capsule writes it — capsule-repair-target.ts) on a PR with a
+   *  FAIL on file — it needs a new clearing review · an unreadable mark = needs it (fail closed) · null / absent = no such rule (the live
+   *  load refuses that). */
+  readonly absenceRepairPush?: { readonly trailer: string; readonly value: string;
+    /** #47545 r1c: a marked head admits only on a clear (or waiver) of ITS OWN — nothing carries to it from an earlier head of the same
+     *  PR-own diff (the empty mark commit keeps the diff, so an earlier PASS would otherwise stand for it). */
+    readonly ownClearOnly: boolean } | null;
   /** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② · `unknown_count_reread`): same-head re-reads a FAIL whose finding count is
    *  unknown gets before it goes to the delegation judgement list — unknown-count readings of one PR-own diff ≤ this = `review-required`
    *  (the review loop reads the head again · no person) · more = `review-fail` · absent = 0 (no re-read: the first one is `review-fail`). */
@@ -94,9 +106,9 @@ export function scopedReviewFile(kind: string, pr: number | string, head: string
   if (!/^[a-z][a-z-]*$/.test(kind)) throw new Error(`scoped review: invalid scope «${kind}»`);
   return `${SCOPED_REVIEW_PREFIX}-${kind}-${pr}-${head.slice(0, 12).toLowerCase()}.json`;
 }
-/** `scoped-<kind>-<PR>-<head12>.json` → its kind and PR · null = not a scoped review file. */
+/** `scoped-<kind>-<PR>-<head12>[.<uuid>].json` → its kind and PR · null = not a scoped review file. */
 export function parseScopedReviewFile(name: string): { kind: string; pr: number } | null {
-  const m = /^scoped-([a-z][a-z-]*?)-(\d+)-[0-9a-f]+\.json$/.exec(name);
+  const m = /^scoped-([a-z][a-z-]*?)-(\d+)-[0-9a-f]+(?:\.[0-9a-f-]{36})?\.json$/.exec(name);
   return m ? { kind: m[1]!, pr: Number(m[2]) } : null;
 }
 /** REVIEW-SAME-HEAD-FULL-NO-LOWER: `route-<route>-<PR>-<head12>.json` — the review router's copy of a verdict (llm-route/route-cli.ts ·
@@ -182,6 +194,21 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       if (!prefixes.length || !suffixes.length) throw new Error('land-review-hold policy: require_review.docs_only_exempt needs prefixes and suffixes');
       return { prefixes, suffixes };
     })(),
+    absenceRepairPush: (() => {
+      const r = req.absence_excludes_repair_push;
+      if (r === undefined || r === null) return null;
+      const ok = isObj(r) && typeof r.trailer === 'string' && /^[A-Za-z][A-Za-z0-9-]*$/u.test(r.trailer) && typeof r.value === 'string' && /^[A-Za-z0-9._-]+$/u.test(r.value)
+        && typeof r.own_clear_only === 'boolean';
+      if (!ok) throw new Error('land-review-hold policy: require_review.absence_excludes_repair_push needs trailer (a git trailer key) · value (a word) · own_clear_only (true/false)');
+      return { trailer: r.trailer as string, value: r.value as string, ownClearOnly: r.own_clear_only as boolean };
+    })(),
+    gateCodePaths: (() => {
+      const g = req.gate_code_paths;
+      if (g === undefined || g === null) return null;
+      const list = strs(req, 'gate_code_paths', 'require_review.').filter(x => x.trim() !== '');
+      if (!list.length) throw new Error('land-review-hold policy: require_review.gate_code_paths must list at least one path regex');
+      return list.map((x, i) => { try { return new RegExp(x, 'iu'); } catch (e) { throw new Error(`land-review-hold policy: require_review.gate_code_paths[${i}] is no regex: ${String(e)}`); } });
+    })(),
     scopedReview: (() => {
       const s0 = p.scoped_review;
       if (s0 === undefined || s0 === null) return null;
@@ -234,6 +261,10 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
   // OP-AUTO-WAIVER-EXPIRE (review #45511 r1): the live policy must carry the absence delegation row — a dropped row must never
   // reopen «review not required» (callers fail closed on this throw → review-required · the waiver node → STOP).
   if (!policy.absenceDelegation) throw new Error('land-review-hold policy: require_review.absence_delegation missing (fail closed)');
+  // GATE-CODE-REVIEW-IN-ABSENCE: the delegation never covers the gate's own code — a dropped scope must never let it land unreviewed.
+  if (!policy.gateCodePaths?.length) throw new Error('land-review-hold policy: require_review.gate_code_paths missing (fail closed)');
+  // #47545: a dropped repair-push rule must never let an auto-repaired head land unreviewed inside the window.
+  if (!policy.absenceRepairPush) throw new Error('land-review-hold policy: require_review.absence_excludes_repair_push missing (fail closed)');
   policyCache = { path, statKey, delegationPath, delegationKey, policy };
   return policy;
 }
@@ -354,6 +385,9 @@ export interface ReviewHoldFacts {
   /** LAND-SMART-RECEIPT-PATCHID: does a receipt of `kind` measured on `oldHead` stand for the current head? (kit/receipt-identity:
    *  same PR-own diff identity ⊕ the policy's carry switch · unreadable = not the same). */
   carries(kind: ReceiptKind, oldHead: string): IdentityMatch;
+  /** #47545: does this head carry the auto-repair push mark (policy absence_excludes_repair_push)? true · false · null = unreadable ·
+   *  absent = unreadable (asked only for a PR with a FAIL on another head inside the absence window — fail closed). */
+  readonly repairPush?: () => boolean | null;
 }
 
 /** The receipt an admission rests on when it was measured on an older head of the same identity (→ `receipt.carried`). */
@@ -391,8 +425,61 @@ export function securityNotApplicable(files: readonly string[], policy: Pick<Rev
 }
 
 /** Does this PR need a clearing review before it lands? */
-export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand' | 'now'>, policy: ReviewHoldPolicy): string | null {
-  return securityReviewRequired(f, policy) ?? (docsOnly(f.files, policy) ? null : absenceExpiredNeed(f.now ?? Date.now(), policy));
+export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand' | 'now'> & Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'repairPush'>>, policy: ReviewHoldPolicy): string | null {
+  return securityReviewRequired(f, policy) ?? gateCodeNeed(f.files, policy) ?? repairPushNeed(f, policy)
+    ?? (docsOnly(f.files, policy) ? null : absenceExpiredNeed(f.now ?? Date.now(), policy));
+}
+
+/** #47545 — the proof scene's mutation switches only, never set live: `nullCarriesOutsideWindow` = the r1c rule (an unreadable mark
+ *  outside the absence window kept the ordinary carry) · `earlyAdmit` = the r1d rule (an own-clear-only head still took «review not
+ *  required» when no rule asked a review). */
+export const repairOwnClearMutation = { nullCarriesOutsideWindow: false, earlyAdmit: false };
+
+/** #47545 r1c ⊕ r1d — must this head be cleared on itself (no clear / waiver carried from an earlier head)? A PR with a FAIL on another
+ *  head whose head carries the auto-repair mark in its range (policy own_clear_only) — or whose mark cannot be read (head not fetched ·
+ *  no merge-base · git error) — in ANY window: r1d found the r1c exception (unreadable outside the window = ordinary carry) fail-open —
+ *  an unreadable auto-repair head of the same PR-own diff then landed on an earlier PASS without a review of its own. A PR with no FAIL
+ *  on file is untouched. Returns the reason · null = no. */
+export function repairOwnClearOnly(f: Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'repairPush' | 'now'>>, policy: Pick<ReviewHoldPolicy, 'absenceDelegation' | 'absenceRepairPush' | 'failVerdicts'>): string | null {
+  const rule = policy.absenceRepairPush;
+  if (!rule?.ownClearOnly) return null;
+  if (!(f.reviews ?? []).some(r => r.head !== f.head && policy.failVerdicts.includes(r.verdict.toLowerCase()))) return null;
+  let mark: boolean | null = null;
+  try { mark = f.repairPush ? f.repairPush() : null; } catch { mark = null; }
+  if (mark === true) return `only a clear of this head counts (${rule.trailer}: ${rule.value} in its range)`;
+  if (mark === false) return null;
+  if (repairOwnClearMutation.nullCarriesOutsideWindow && !(!!policy.absenceDelegation && absenceExpiredNeed(f.now ?? Date.now(), policy) === null)) return null;
+  return `only a clear of this head counts (${rule.trailer} unreadable on a PR with a FAIL on file — fail closed)`;
+}
+
+/** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (#47545 · OP 12-17 decision): inside the absence window, a head the review-reject auto repair
+ *  pushed onto a PR that already has a FAIL (on another head) needs a new clearing review — the delegation frees only a PR with no
+ *  review yet, and an auto-pushed head may carry a red child gate. The mark is the head commit's trailer; unreadable = needs it.
+ *  Outside the window every PR needs a review anyway (absenceExpiredNeed) · no FAIL on file = not a review-reject repair. */
+export function repairPushNeed(f: Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'repairPush' | 'now'>>, policy: Pick<ReviewHoldPolicy, 'absenceDelegation' | 'absenceRepairPush' | 'failVerdicts'>): string | null {
+  const rule = policy.absenceRepairPush;
+  if (!rule || !policy.absenceDelegation || absenceExpiredNeed(f.now ?? Date.now(), policy) !== null) return null;
+  const failedBefore = (f.reviews ?? []).some(r => r.head !== f.head && policy.failVerdicts.includes(r.verdict.toLowerCase()));
+  if (!failedBefore) return null;
+  let mark: boolean | null = null;
+  try { mark = f.repairPush ? f.repairPush() : null; } catch { mark = null; }
+  if (mark === false) return null;
+  return mark === true
+    ? `review (auto-repair push ${rule.trailer}: ${rule.value} on a PR with a FAIL on file — absence delegation ${policy.absenceDelegation.id} does not cover it)`
+    : `review (auto-repair push mark ${rule.trailer} unreadable on a PR with a FAIL on file — fail closed)`;
+}
+
+/** GATE-CODE-REVIEW-IN-ABSENCE (#47446): the review need of a PR that touches the landing gate's own code — whatever the absence
+ *  delegation says (it frees the wait of an ordinary unreviewed PR, never the gate that judges all of them) · null = no gate path.
+ *  #47474 r1: paths are normalised (backslash → slash · leading «./» dropped · the policy regexes are case-insensitive) and an EMPTY
+ *  file list (the PR's files unreadable — e.g. the prNow fallback) with the scope on file needs the review (fail closed). */
+export function gateCodeNeed(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'gateCodePaths'>): string | null {
+  const paths = policy.gateCodePaths ?? [];
+  if (!paths.length) return null;
+  if (!files.length) return 'review (land gate code scope on file but the PR files are unknown — fail closed)';
+  const norm = (f: string) => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  const hit = files.find(f => paths.some(r => r.test(norm(f))));
+  return hit ? `review (land gate code ${norm(hit)} — the absence delegation does not cover the gate itself)` : null;
 }
 
 /** DOCS-ONLY-EXEMPT: every changed file is a doc by the policy (prefix ∧ suffix) · an empty list is never docs-only (fail closed). */
@@ -472,10 +559,17 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   const mark = heldMark(f, policy);
   if (mark) return { admit: false, cls: 'held', why: `held (${mark}) — explicit hold, never auto-readied or landed; remove the mark to release` };
   if (f.landHold) return { admit: false, cls: 'held', why: `held (land hold: ${f.landHold})` };
-  const need = reviewRequired(f, policy);
+  // #47545 r1c: an auto-repair head (mark in its PR range) on a PR with a FAIL on file admits only on its own clear / waiver — a clear or
+  // waiver of an earlier head never carries to it (a FAIL still does: it blocks)
+  const ownOnly = repairOwnClearOnly(f, policy);
+  // #47545 r1e: and it is never «review not required» — every early admit below (`!need`: docs-only · post-land security · no absence row
+  // on file · any rule that asks nothing) would otherwise admit it with no review of its own. With ownOnly the need always stands, so the
+  // only admits left are a waiver signed on THIS head and a clear of THIS head (the carry is cut in ident above).
+  const need = reviewRequired(f, policy) ?? (ownOnly && !repairOwnClearMutation.earlyAdmit ? `review (${ownOnly})` : null);
   const memo = new Map<string, IdentityMatch>();
   const ident = (kind: ReceiptKind, h: string): IdentityMatch => {
     if (h === f.head) return { same: true, via: 'same-head', patchId: '' };
+    if (ownOnly && (kind === 'review-clear' || kind === 'waiver')) return { same: false, unmeasured: false, reason: `auto-repair head — ${ownOnly}` };
     const k = `${kind}\0${h}`;
     if (!memo.has(k)) { let m: IdentityMatch; try { m = f.carries(kind, h); } catch (e) { m = { same: false, unmeasured: true, reason: String(e).slice(0, 80) }; } memo.set(k, m); }
     return memo.get(k)!;
@@ -803,7 +897,10 @@ export function createReviewIndex(configRoot: string, accept: Accept,
                       proof: readReviewProof(j),
                       postLandProof: postLandProofOf(readReviewProof(j), j.securityFindings),
                       findingsUnreadable: findingsUnreadable(j),
-                      ...(parseScopedReviewFile(name) ? { scope: typeof j.reviewScope === 'string' && j.reviewScope ? j.reviewScope : parseScopedReviewFile(name)!.kind }
+                      // REVIEW-LEDGER-WRITE-GAP-FU ①: a verdict saved without its ledger row (stageLedgerGap) reads like a scoped file —
+                      // its clear never clears the head (fail closed) · its FAIL still counts.
+                      ...(typeof j.stageLedgerGap === 'string' && j.stageLedgerGap.trim() ? { scope: 'stage-ledger-gap' }
+                        : parseScopedReviewFile(name) ? { scope: typeof j.reviewScope === 'string' && j.reviewScope ? j.reviewScope : parseScopedReviewFile(name)!.kind }
                         : parseRouteReviewFile(name) ? { scope: `route-${parseRouteReviewFile(name)!.route}` } : {}),
                     },
                   };
@@ -1068,11 +1165,13 @@ export function receiptSourceFp(dirs: readonly string[]): string {
 }
 
 /** A short fingerprint of everything the admission reads besides the receipt (incremental decide cache key). */
-export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers' | 'now'>, policy: ReviewHoldPolicy): string {
+export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels' | 'reviews' | 'waivers' | 'now'> & { readonly files?: readonly string[] }, policy: ReviewHoldPolicy): string {
   // OP-AUTO-WAIVER-EXPIRE: a cached «review not required» decision must not outlive the absence delegation's expiry ·
   // CROWN-ABSENCE-DELEGATION-1215: nor a cached «review-required» survive a renewed row (its id is part of the key).
   const absence = policy.absenceDelegation ? [policy.absenceDelegation.id, absenceExpiredNeed(f.now ?? Date.now(), policy) !== null] : [];
-  return `rh:${JSON.stringify([heldMark(f, policy), ...absence,
+  // GATE-CODE-REVIEW-IN-ABSENCE (#47474 r1): a cached decision flips when the gate-code need of the PR's files does.
+  const gate = f.files ? [gateCodeNeed(f.files, policy) !== null] : [];
+  return `rh:${JSON.stringify([heldMark(f, policy), ...absence, ...gate,
     f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null,
       ...(r.proof ? [proofAdvisory(r, policy)] : []), ...(r.unknownCount ? [`unknown:${r.unknownReads ?? 1}`] : [])]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
@@ -1092,6 +1191,8 @@ export function createLiveReviewHold(o: {
   readonly carries: (kind: ReceiptKind, oldHead: string, head: string, pr: number) => IdentityMatch; readonly policy?: () => ReviewHoldPolicy;
   readonly fetchReceiptSource?: FetchReceiptSource;
   readonly verifiedSmartMergeCarry?: (pr: number, oldHead: string, head: string) => boolean;
+  /** #47545: the auto-repair push mark of a head (its commit's trailer · repairPushMarkOf) · true · false · null = unreadable. */
+  readonly repairPushMark?: (head: string, policy: ReviewHoldPolicy) => boolean | null;
   readonly onReceiptSecurity?: (pr: number, head: string, result: ReceiptSecurityRecovered | ReceiptSecurityRepair) => void;
   /** RECEIPT-REPAIR-PARK: the park book (absent = never park) ⊕ the parked sink (called once when a head is parked). */
   readonly repairPark?: RepairParkStore;
@@ -1182,6 +1283,7 @@ export function createLiveReviewHold(o: {
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         gateWaiver: () => { const n = landGateWaiverFile(pr.number, pr.head); return existsSync(join(o.configRoot, 'review-results', n)) ? n : null; },
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
+        ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
       }, policy);
       // Preserve pending review requests and all other existing refusals.
@@ -1199,7 +1301,29 @@ export function createLiveReviewHold(o: {
       const policy = pol();
       const win = pr.files && pr.head ? windowsGate().decide({ number: pr.number, files: pr.files, head: pr.head }) : 'not-windows';
       return (win === 'not-windows' ? '' : win + '/') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
-        ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
+        ...(pr.files ? { files: pr.files } : {}), ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };
+}
+
+/** #47545 — does `head` carry an auto-repair push? Any commit of the PR's own range merge-base(`mainRef`, head)..head whose message
+ *  carries the trailer `<trailer>: <value>` (git's own trailer parser) — so an author's unmarked push on top of a marked repair is still
+ *  a head carrying it (#47545 r3 risk ②: the head-only read let that push ride the absence window) · null = the commits cannot be read
+ *  here (head not fetched · no merge-base · git error) — the caller fails closed. `headOnly` = the old head-only read (the proof
+ *  scene's mutation only). */
+export function repairPushMarkOf(git: (args: readonly string[]) => { status: number | null; stdout: string }, head: string,
+  rule: { readonly trailer: string; readonly value: string }, mainRef: string, o: { readonly headOnly?: boolean } = {}): boolean | null {
+  if (!/^[0-9a-f]{40}$/iu.test(head)) return null;
+  try {
+    let range: string[] = ['-1', head];
+    if (!o.headOnly) {
+      const mb = git(['merge-base', mainRef, head]);
+      const base = mb.stdout.trim();
+      if (mb.status !== 0 || !/^[0-9a-f]{40}$/iu.test(base)) return null;
+      range = [`${base}..${head}`];
+    }
+    const r = git(['log', `--format=%(trailers:key=${rule.trailer},valueonly)`, ...range]);
+    if (r.status !== 0) return null;
+    return r.stdout.split('\n').some(l => l.trim() === rule.value);
+  } catch { return null; }
 }

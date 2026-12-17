@@ -82,6 +82,13 @@ export function classifyBrainError(text: string, policy: BrainDoorPolicy, now: D
 
 /** Pure: is this (provider, account) held on this host now, and why. */
 export function holdOf(book: BrainBook, policy: BrainDoorPolicy, host: string, provider: string, account: string, nowMs: number): string | null {
+  return holdsOf(book, policy, host, provider, account, nowMs)[0]?.reason ?? null;
+}
+
+/** Pure: EVERY live hold of (provider, account) on this host, newest first, with its class — holdOf is the first one's reason.
+ *  REVIEW-ROUTE-HONORS-MIX (OP 12-17): a release must see an older non-quota hold under a newer quota one. */
+export function holdsOf(book: BrainBook, policy: BrainDoorPolicy, host: string, provider: string, account: string, nowMs: number): { cls: string; reason: string }[] {
+  const out: { cls: string; reason: string }[] = [];
   const accounts = account === '*' ? ['*'] : [account, '*'];
   const local: BrainCell[] = accounts.map(a => book.get(cellKey(host, provider, a))).filter((c): c is BrainCell => !!c);
   const anyHost: BrainCell[] = [...book.values()].filter(c => c.provider === provider && (account === '*' || accounts.includes(c.account)));
@@ -89,16 +96,22 @@ export function holdOf(book: BrainBook, policy: BrainDoorPolicy, host: string, p
   const max = (xs: (string | null | undefined)[]) => Math.max(-Infinity, ...xs.map(x => (x ? Date.parse(x) : -Infinity)));
   const localOk = max(local.map(c => c.lastOkAt));
   const anyOk = max(anyHost.map(c => c.lastOkAt));
+  // REVIEW-ROUTE-HONORS-MIX (OP 12-17 · #47115 r1 m2): for a QUOTA failure a provider-wide ('*') question counts only provider-wide
+  // successes — a named account's room clears that account's question (and the account-less '*' quota row FOR it), never the provider
+  // as a whole. Quota always ends (its reset or hold_min), so this never makes a '*' question wait forever; other classes keep «any ok».
+  const anyStarOk = max(anyHost.filter(c => c.account === '*').map(c => c.lastOkAt));
   // sign-in: a fresh «not signed in» on this host with no newer success here
   for (const c of local) {
     if (!c.signin || c.signin.signedIn) continue;
     const at = Date.parse(c.signin.at);
-    if (nowMs - at <= staleMs && at > localOk) return `not signed in on ${host} (checked ${iso(at)})`;
+    if (nowMs - at <= staleMs && at > localOk) out.push({ cls: 'signin', reason: `not signed in on ${host} (checked ${iso(at)})` });
   }
   const localSignedInAt = max(local.map(c => (c.signin?.signedIn ? c.signin.at : null)));
   const fails = [
     ...local.flatMap(c => c.failures.filter(f => policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f, okAt: Math.max(localOk, f.class === 'auth' || f.class === 'expired' ? localSignedInAt : -Infinity), scope: host }))),
-    ...anyHost.flatMap(c => c.failures.filter(f => !policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f, okAt: anyOk, scope: 'account' }))),
+    // a '*' quota row needs a '*' success · a NAMED account's quota row is answered by that account's own success (#47115 r1c should)
+    ...anyHost.flatMap(c => c.failures.filter(f => !policy.hostScoped.has(f.class as HoldClass)).map(f => ({ f,
+      okAt: account === '*' && f.class === 'quota' ? (c.account === '*' ? anyStarOk : max(anyHost.filter(x => x.account === c.account).map(x => x.lastOkAt))) : anyOk, scope: 'account' }))),
   ].filter(({ f }) => {
     // Older ledger rows may already have recorded an observation error as quota.
     if (policy.holdMin[f.class as HoldClass] === 0) return false;
@@ -119,10 +132,10 @@ export function holdOf(book: BrainBook, policy: BrainDoorPolicy, host: string, p
     else until = at + base * 60_000 * (recent >= policy.flap.count ? 2 ** Math.min(policy.flap.maxDoublings, recent - policy.flap.count + 1) : 1);
     if (nowMs < until) {
       const err = f.error ? ` — ${f.error.slice(0, 120)}` : '';
-      return `${cls} ${scope === 'account' ? 'on the account' : `on ${host}`} since ${iso(at)}${until === Infinity ? ' (until a sign-in or a success)' : ` until ${iso(until)}`}${err}`;
+      out.push({ cls, reason: `${cls} ${scope === 'account' ? 'on the account' : `on ${host}`} since ${iso(at)}${until === Infinity ? ' (until a sign-in or a success)' : ` until ${iso(until)}`}${err}` });
     }
   }
-  return null;
+  return out;
 }
 
 /** Pure: the window verdict of a candidate's accounts — at cap → reason; else the pace sort key. */

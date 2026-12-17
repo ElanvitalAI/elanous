@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BATCH-REMOTE-CONCURRENCY": {
+      "expect": "green",
+      "reason": "Two independent 30-minute goals finish together before 45 minutes. Shared files serialize and an exhausted coordinator waits without decomposing.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { MISSION_WORKBENCH_PATH } from '../../../../../src/nexus/api/rest-route-paths';
-import type { MissionWorkbenchSession } from '../../../../../src/els/mission-workbench';
+import type { MissionWorkbenchSession } from '../../../../../src/els/mission-workbench-types';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { MissionTerminal } from './MissionTerminal';
 

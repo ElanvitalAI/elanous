@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ORGAN-TARGET-FROM-PHASE-LEDGER, module: src/ux-sim/sim-world/supervisors/ORGAN-TARGET-FROM-PHASE-LEDGER.ts }

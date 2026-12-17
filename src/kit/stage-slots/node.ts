@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { expireFast } from './fast.js';
 import { stageWaitP50Map, type StageSlotsPolicy, type StageSlotsSnapshot } from './index.js';
-import { measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, writeStageSlotsSnapshot } from './live.js';
+import { measureStageSlots, raiseLaneIncidents, raiseSilenceIncidents, recordAllocatorSignals, withTickReads, writeStageSlotsSnapshot } from './live.js';
 
 function stageOf(): string {
   try {
@@ -31,16 +31,25 @@ function knobGate(snapshot: StageSlotsSnapshot, policy: StageSlotsPolicy, action
   } catch (e) { actions.push(`knob-gate error: ${String(e).slice(0, 160)}`); return snapshot; }
 }
 
+/** One tick. STAGE-SLOTS-TICK-TIMEOUT-BUSY: every big ledger is read once (`reads`) and the time of each step is in the outcome
+ *  (`stepMs` · `totalMs`) — a tick that nears its 240 s node budget names the step that spent it. */
 export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
-  // Live: the allocator's own rows first (a carried land row while the land tick is busy · the review row it measures itself).
-  const signals = stage === 'live' ? recordAllocatorSignals() : [];
-  // THROUGHPUT-FAST-MODE: a window past its end closes here (one `expired` ledger row) before the measure reads it.
-  if (stage === 'live') { try { const x = expireFast(elanousStateRoot(), new Date()); if (x) signals.push(x); } catch { /* the window check never stops the tick */ } }
-  const measured = measureStageSlots();
-  // KNOB-LEDGER (ELAN-V2 · knob.ts): live up-steps are knob rows · a frozen stage holds its cap ⊕ one Rx to the parent
-  const m = stage === 'live' ? { ...measured, snapshot: knobGate(measured.snapshot, measured.policy, signals) } : measured;
-  const actions = stage === 'live' ? [...signals, ...raiseLaneIncidents(m), ...raiseSilenceIncidents(m.snapshot)] : [];
-  const wrote = writeStageSlotsSnapshot({ ...m.snapshot, stage, actions });
+  const stepMs: Record<string, number> = {};
+  const t0 = Date.now();
+  const step = <T>(name: string, fn: () => T): T => { const s0 = Date.now(); try { return fn(); } finally { stepMs[name] = Date.now() - s0; } };
+  const { value, reads } = withTickReads(() => {
+    // Live: the allocator's own rows first (a carried land row while the land tick is busy · the review row it measures itself).
+    const signals = stage === 'live' ? step('allocatorSignals', () => recordAllocatorSignals()) : [];
+    // THROUGHPUT-FAST-MODE: a window past its end closes here (one `expired` ledger row) before the measure reads it.
+    if (stage === 'live') { try { const x = step('expireFast', () => expireFast(elanousStateRoot(), new Date())); if (x) signals.push(x); } catch { /* the window check never stops the tick */ } }
+    const measured = step('measure', () => measureStageSlots());
+    // KNOB-LEDGER (ELAN-V2 · knob.ts): live up-steps are knob rows · a frozen stage holds its cap ⊕ one Rx to the parent
+    const m = stage === 'live' ? { ...measured, snapshot: step('knobGate', () => knobGate(measured.snapshot, measured.policy, signals)) } : measured;
+    const actions = stage === 'live' ? step('incidents', () => [...signals, ...raiseLaneIncidents(m), ...raiseSilenceIncidents(m.snapshot)]) : [];
+    const wrote = step('write', () => writeStageSlotsSnapshot({ ...m.snapshot, stage, actions }));
+    return { m, actions, wrote };
+  });
+  const { m, actions, wrote } = value;
   const land = m.snapshot.stages.land as { cap?: number; blocked?: string | null } | undefined;
   const test = m.snapshot.stages.test as { cap?: number; blocked?: string | null } | undefined;
   const impl = m.snapshot.stages.impl as { cap?: number; blocked?: string | null } | undefined;
@@ -54,6 +63,7 @@ export function stageSlotsNodeTick(stage: string): Record<string, unknown> {
     releaseCap: release?.cap ?? null,
     waitP50: stageWaitP50Map(m.snapshot),
     open: m.open, dropped: m.dropped.length, actions,
+    stepMs, totalMs: Date.now() - t0, reads,
   };
 }
 

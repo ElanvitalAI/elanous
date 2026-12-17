@@ -12,7 +12,7 @@ import { wslInstallKitMode } from '../../../src/desktop/wsl-first-run.js';
 // The CLI runs inside WSL (`wsl.exe -d <distro> --exec bash -lc 'cd ~ && eln …'`); Windows user environment keys reach it
 // through WSLENV (names only on the command line — values travel in the environment, never in argv or a log).
 import { execFile, spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import daemonProbePolicyPack from '../../../graphs/policies/desktop-daemon-probe.yaml';
@@ -20,7 +20,9 @@ import kitScript from '../../../scripts/windows-setup.ps1' with { type: 'text' }
 import {
   connectDaemon, decodeWslOutput, defaultWslExec, parseWslList, pickWslDistro, type DaemonConnection, type WslExec,
 } from './daemon-probe.js';
-import type { Detected, FirstRunPolicy, HealthAnswer, KitCliPackage, KitResult, KitRun, RunResult, SignInProcess } from './first-run-setup.js';
+import type {
+  Detected, FirstRunPolicy, HealthAnswer, KitCheckRowId, KitCheckStatus, KitCliPackage, KitEnvCheck, KitResult, KitRun, RunResult, SignInProcess,
+} from './first-run-setup.js';
 import { runAdminTask, setupTaskName, type SchedulerProcess } from './win-schtask-elevate.js';
 import { windowsToWslPath } from './wsl-path.js';
 
@@ -133,6 +135,51 @@ export function cliSourceText(pkg: KitCliPackage): string | null {
   return `version=${pkg.version}\ninstaller=${installer}\ntarball=${tarball}\n`;
 }
 
+// DESKTOP-WIN-ENV-AUTOSETUP: the kit's final check, beside its log (scripts/windows-setup.ps1 Invoke-Check):
+//   {checkedAt, rows:{WSL:[st,txt],Ubuntu:[..],PowerShell:[..],Elanous:[..],Tools:[..],SignIn:[..]}, base:[..], it:[..], blocked:[code..]}
+// PowerShell 5.1 `Set-Content -Encoding UTF8` puts a BOM in front.
+export const KIT_CHECK_FILE = 'check.json';
+const KIT_CHECK_ROWS: readonly KitCheckRowId[] = ['WSL', 'Ubuntu', 'PowerShell', 'Elanous'];
+const KIT_TEXT_MAX = 400;
+const KIT_IT_MAX = 12;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+/** A JSON list as PowerShell 5.1 may write it: an array, one bare value, or the `{ value: [...], Count }` wrapper. */
+const listOf = (v: unknown): unknown[] => Array.isArray(v) ? v : isRecord(v) && Array.isArray(v.value) ? v.value : v === undefined || v === null ? [] : [v];
+const kitText = (v: unknown): string => typeof v === 'string' || typeof v === 'number'
+  ? String(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, KIT_TEXT_MAX) : '';
+
+/** The kit finished writing this check: valid JSON (BOM stripped) carrying its end mark `complete: true` (windows-setup.ps1 writes
+ *  it whole to check.json.tmp and moves it into place). Half a file, another shape or an older kit's unmarked file → false. */
+export function kitCheckComplete(bytes: Uint8Array): boolean {
+  try {
+    const doc: unknown = JSON.parse(decodeKitLog(bytes).replace(/^\uFEFF/, ''));
+    return isRecord(doc) && doc.complete === true;
+  } catch { return false; }
+}
+
+/** check.json → the table and the blocked codes; null when it is not that JSON (broken, or nothing the screen can show). */
+export function readKitCheck(bytes: Uint8Array): KitEnvCheck | null {
+  let doc: unknown;
+  try { doc = JSON.parse(decodeKitLog(bytes).replace(/^﻿/, '')); } catch { return null; }
+  if (!isRecord(doc) || doc.complete !== true || !isRecord(doc.rows)) return null;
+  const rowsDoc = doc.rows;
+  let present = 0;
+  const rows = KIT_CHECK_ROWS.map((id) => {
+    const cell = listOf(rowsDoc[id]);
+    if (!cell.length) return { id, status: 'UNKNOWN' as KitCheckStatus, text: '' };
+    present += 1;
+    const st = kitText(cell[0]).toUpperCase();
+    const status: KitCheckStatus = st === 'OK' || st === 'FAIL' || st === 'SKIP' ? st : 'UNKNOWN';
+    return { id, status, text: kitText(cell[1]) };
+  });
+  const blocked = [...new Set(listOf(doc.blocked).map((c) => kitText(c).toLowerCase()).filter((c) => /^[a-z][a-z0-9-]{0,39}$/.test(c)))];
+  if (!present && !blocked.length) return null;
+  const it = [...new Set(listOf(doc.it).map(kitText).filter(Boolean))].slice(0, KIT_IT_MAX);
+  const checkedAt = typeof doc.checkedAt === 'string' && doc.checkedAt.trim() ? doc.checkedAt.trim().slice(0, 64) : null;
+  return { checkedAt, rows, blocked, it };
+}
+
 /** The installed CLI's version from install.json (read inside WSL), or null. */
 export function parseInstallJsonVersion(text: string): string | null {
   try {
@@ -197,6 +244,7 @@ export function createWindowsHost(deps: WindowsHostDeps) {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const kitDir = join(deps.localAppData, 'Elanous', 'setup-kit');
   const logPath = join(kitDir, deps.policy.windowsKit.logFile);
+  const checkPath = join(kitDir, KIT_CHECK_FILE);
   let distro: string | null = null;
 
   const probe = daemonProbePolicyPack.desktop_daemon_probe;
@@ -245,9 +293,16 @@ export function createWindowsHost(deps: WindowsHostDeps) {
   // Windows — measured 12-03 on the Azure VM, where the app started a second kit beside the resumed one).
   const taskState = `(Get-ScheduledTask -TaskName '${deps.policy.windowsKit.resumeTask}' -ErrorAction SilentlyContinue).State`;
   const resumeRunning = deps.resumeRunning ?? (() => new Promise<boolean>((resolve) => {
-    spawnWindowsPowerShell((file, args, env) => execFile(file, args, { env, windowsHide: true, timeout: 15_000 }, (error, stdout) => { // 출처: #42315 — Get-ScheduledTask answers in ~1-2 s; 15 s for a loaded PC
-      resolve(!error && parseTaskRunning(String(stdout)));
-    }), ['-NoProfile', '-NonInteractive', '-Command', taskState], env, 'powershell.exe');
+    // WIN-POLICY-PATH-BAKED: a PowerShell that cannot even be resolved is «no resumed kit», like a failed query — never a
+    // rejected detect (12-17: the throw here left the first run on «Checking this computer…» for good).
+    try {
+      spawnWindowsPowerShell((file, args, env) => execFile(file, args, { env, windowsHide: true, timeout: 15_000 }, (error, stdout) => { // 출처: #42315 — Get-ScheduledTask answers in ~1-2 s; 15 s for a loaded PC
+        resolve(!error && parseTaskRunning(String(stdout)));
+      }), ['-NoProfile', '-NonInteractive', '-Command', taskState], env, 'powershell.exe');
+    } catch (error) {
+      console.log(`[desktop] first-run: resume task check failed: ${error instanceof Error ? error.message : String(error)}`);
+      resolve(false);
+    }
   }));
 
   const launchKit = deps.launchKit ?? (async (scriptPath: string, elevate: boolean) => {
@@ -314,6 +369,8 @@ export function createWindowsHost(deps: WindowsHostDeps) {
 
   // PowerShell 5.1 writes the kit log in the Windows ANSI code page (Korean = CP949), not UTF-8 (12-03 Azure ko VM).
   const readLogBytes = (): Buffer => { try { return readFileSync(logPath); } catch { return Buffer.alloc(0); } };
+  const checkBytes = (): Buffer => { try { return readFileSync(checkPath); } catch { return Buffer.alloc(0); } };
+  const checkPending = () => existsSync(`${checkPath}.tmp`);
 
   // The CLI inside WSL (install.json under install.sh's default prefix) — an older one is raised to the app's release.
   const installedVersion = async (d: string | undefined): Promise<string | null> => {
@@ -377,18 +434,33 @@ export function createWindowsHost(deps: WindowsHostDeps) {
       const resumeCompleted = (text: string) =>
         text.split(/\r?\n/).some((line) => resumedCheck?.test(kitLogMessage(line)));
       let launchSucceeded = true;
+      let followedCheck: Buffer | undefined;
+      let stillRunning = false;
       let reopens = false;
       if (run.mode === 'attach') {
-        // Older resume tasks can still report Running after the final check.
-        while (Date.now() < deadline && await resumeRunning()) {
+        // The stop line can precede both Invoke-Check and its first log line. Only the kit deadline bounds that wait.
+        const checkBefore = checkBytes();
+        while ((stillRunning = await resumeRunning())) {
+          // A task already finished when we first attach may have published its answer before the app opened.
+          followedCheck = checkBefore;
           const state = follow();
-          if (state.failed || (state.done && resumeCompleted(state.text))) break;
-          await sleep(deps.policy.windowsKit.pollMs);
+          if (state.failed) {
+            const bytes = checkBytes();
+            if (!checkPending() && !bytes.equals(checkBefore) && kitCheckComplete(bytes)) break;
+          } else if (state.done && resumeCompleted(state.text)) break;
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) {
+            return { ok: false, restartPending: false, manualRetry: true, checkIssue: 'timeout',
+              detail: `Windows setup timeout: the resumed kit is still running.${reopenLeft ? LEFT_NOTE : ''}` };
+          }
+          await sleep(Math.min(deps.policy.windowsKit.pollMs, remaining));
         }
       } else {
         const scriptPath = join(kitDir, 'windows-setup.ps1');
         writePs1File(scriptPath, kitScript);
         stageCli(run.cliPackage);
+        // a new run writes its own check: an older one must not stand in for it (a resumed run keeps the file it is writing)
+        rmSync(checkPath, { force: true });
         reopenLeft = false;
         reopens = await stageResume();
         let finished = false;
@@ -408,16 +480,33 @@ export function createWindowsHost(deps: WindowsHostDeps) {
           : 'Windows needs to restart to finish WSL. After you sign in, open Elanous from the desktop to continue setup.' };
       }
       if (!(await dropReopen(reopens))) reopenLeft = true;
-      if (state.failed) return { ok: false, restartPending: false, detail: `${state.failed}${reopenLeft ? LEFT_NOTE : ''}` };
+      const bytes = checkBytes();
+      const pending = checkPending();
+      // Recheck the final bytes even if the stop and task exit happened between polls.
+      const stopped = !!state.failed && followedCheck !== undefined;
+      const fresh = !pending && followedCheck !== undefined && !bytes.equals(followedCheck) && kitCheckComplete(bytes);
+      const checkUsable = fresh || (!stillRunning && !stopped);
+      const envCheck = checkUsable && !pending ? readKitCheck(bytes) : null;
+      const incomplete = pending || (stopped && !stillRunning && !fresh && existsSync(checkPath))
+        || (!envCheck && existsSync(checkPath) && (checkUsable || !kitCheckComplete(bytes)));
+      const missing = followedCheck !== undefined && !stillRunning && !envCheck && !resumeCompleted(state.text);
+      if (missing || incomplete) {
+        const checkIssue = incomplete ? 'incomplete' : 'missing';
+        const reason = state.failed ?? 'The Windows setup kit did not finish its checks.';
+        return { ok: false, restartPending: false, manualRetry: true, checkIssue,
+          detail: `${reason}${reopenLeft ? LEFT_NOTE : ''}` };
+      }
+      const check = envCheck ? { envCheck } : {};
+      if (state.failed) return { ok: false, restartPending: false, detail: `${state.failed}${reopenLeft ? LEFT_NOTE : ''}`, ...check };
       if (run.mode === 'attach' && !resumeCompleted(state.text)) {
-        return { ok: false, restartPending: false, detail: 'The Windows setup kit did not finish its checks after restarting.' };
+        return { ok: false, restartPending: false, detail: 'The Windows setup kit did not finish its checks after restarting.', ...check };
       }
       if (!launchSucceeded || !state.done) {
         const last = kitLogMessage(state.text.trimEnd().split(/\r?\n/).at(-1) ?? '');
-        return { ok: false, restartPending: false, detail: `${last || (launchSucceeded ? 'The Windows setup kit did not write a log.' : 'The Windows setup kit exited unsuccessfully and did not write a log.')}${reopenLeft ? LEFT_NOTE : ''}` };
+        return { ok: false, restartPending: false, detail: `${last || (launchSucceeded ? 'The Windows setup kit did not write a log.' : 'The Windows setup kit exited unsuccessfully and did not write a log.')}${reopenLeft ? LEFT_NOTE : ''}`, ...check };
       }
       distro = null;
-      return { ok: true, restartPending: false, ...(reopenLeft ? { detail: LEFT_NOTE.trim() } : {}) };
+      return { ok: true, restartPending: false, ...check, ...(reopenLeft ? { detail: LEFT_NOTE.trim() } : {}) };
     },
 
     /** eln inside WSL; Windows env keys are visible to it through WSLENV (for `secret shell-keys`). */

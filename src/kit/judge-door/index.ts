@@ -4,12 +4,13 @@
 // S: 11-30 live ledger — 6,472 «sign-refused» cases of 10,556; nearly all the SAME cell refused for the SAME reason every tick
 //    (sim / E4 receipt missing · scene regression · no evidence command). Each tick re-judged the cell, re-ran the checks and
 //    wrote another case — the refusals were noise, and the real work (the owner producing the receipt) was asked for once.
-// C: a refusal is a fact about the cell's INPUTS (its evidence · criterion · PR facts · the butler build). Until one of them
+// C: a refusal is a fact about the cell's INPUTS (its evidence · criterion · PR facts · the judging rules version). Until one of them
 //    changes, judging again can only refuse again.
 // Q: where does a cell that cannot be signed stop, and when may it come back?
 // A: the door. The first refusal of a reason records a door block {reason · input fingerprint · at}; while the fingerprint is
-//    unchanged and the hold (= the butler's existing self-run retry window) has not passed, the cell is held at the door — no
-//    judgment, no new case. A new receipt / evidence line / PR head / build = a new fingerprint = the door opens at once.
+//    unchanged and the hold (agent.yaml policies.door_hold_min · JUDGE-DOOR-BLOCK-REPEAT) has not passed, the cell is held at the
+//    door — no judgment, no new case. A new receipt / evidence line / PR head / rules version = a new fingerprint = the door opens
+//    at once (the butler's install commit is not an input — JUDGE-DOOR-BLOCK-REPEAT).
 //
 // 세 얼굴: 관측 = one `door-block` case per (cell · reason · fingerprint) ⊕ TickReport.doorHeld / 판단 근거 = the reason class
 //          below (structured from the refusal text) ⊕ the input fingerprint / 수복과 인계 = the refusal's existing request to the
@@ -33,11 +34,28 @@ export function doorReasonOf(why: string): DoorReason {
   return 'unmet';
 }
 
-/** The inputs a refusal depends on. Any change (a new evidence line · receipt · PR head · criterion · build) = a new door. */
+/** JUDGE-DOOR-BLOCK-REPEAT (0.4.18 P0 · 12-17 live: 605 door blocks / 6h on 77 cells · WIN-NATIVE-EDGES-1215 blocked 14× under 11
+ *  different fingerprints): the fingerprint is the JUDGMENT's inputs only — never the butler's own install commit (a rail update
+ *  re-opened every door · 392 of 629 re-blocks changed nothing but `build`) and never the shape of a fact read (`carried` = «read
+ *  on an earlier pass» flips between ticks with the same content). The evidence is its set of lines: re-writing / re-ordering the
+ *  same lines is no new input · a new line (receipt · PR reference) is. `rules` = the judging rules version (RULES_VERSION) —
+ *  a rules change re-opens the door; a code roll-out under the same rules does not (the hold ceiling still re-judges). */
+export function evidenceFacts(evidence: string | null | undefined): string[] {
+  return [...new Set((evidence ?? '').split(/\r?\n/u).map(l => l.trim()).filter(Boolean))].sort();
+}
+
+/** A PR fact as judged: read-bookkeeping keys (`carried`) dropped. */
+export function judgedFact(fact: unknown): unknown {
+  if (!fact || typeof fact !== 'object' || Array.isArray(fact)) return fact;
+  const { carried: _carried, ...rest } = fact as Record<string, unknown>;
+  return rest;
+}
+
+/** The inputs a refusal depends on. Any change (a new evidence line · receipt · PR head · criterion · rules) = a new door. */
 export function doorFingerprint(input: { readonly status: string; readonly title?: string | null; readonly evidence?: string | null; readonly doneCriterion?: string | null;
-  readonly contract?: unknown; readonly facts: Iterable<readonly [number, unknown]>; readonly build?: string | null }): string {
-  const facts = [...input.facts].sort((a, b) => a[0] - b[0]);
-  return createHash('sha256').update(JSON.stringify([input.status, input.title ?? '', input.evidence ?? '', input.doneCriterion ?? '', facts, input.build ?? '', ...(input.contract ? [input.contract] : [])])).digest('hex').slice(0, 16);
+  readonly contract?: unknown; readonly facts: Iterable<readonly [number, unknown]>; readonly rules?: string | null }): string {
+  const facts = [...input.facts].sort((a, b) => a[0] - b[0]).map(([pr, f]) => [pr, judgedFact(f)] as const);
+  return createHash('sha256').update(JSON.stringify([input.status, input.title ?? '', evidenceFacts(input.evidence), input.doneCriterion ?? '', facts, input.rules ?? '', ...(input.contract ? [input.contract] : [])])).digest('hex').slice(0, 16);
 }
 
 /** Does this block still hold the cell? Same fingerprint and younger than `holdMs` (0 = the door is off). */

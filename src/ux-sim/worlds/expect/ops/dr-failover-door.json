@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DR-FAILOVER-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Dream refuses unsafe starts, defaults to dry-run and accepts a token or a single confirmed card."
+    }
+  }
+}

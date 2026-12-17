@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TWO-TIER-CLOCK-REFLEX-THINK": {
+      "expect": "green",
+      "reason": "All three installed sensors launch under think saturation and the hung sensor alone reaches its reflex timeout.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

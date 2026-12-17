@@ -207,3 +207,22 @@ test('real app host: an unmounted slot gets the member session, a mounted slot k
     expect((await key(mounted.body.sessionToken))?.status).toBe(201);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('unmounted slot: the connect aps_ registers the handle and the slot public slug follows it', async () => {
+  const box = fixture({ mounted: false });
+  try {
+    const exchanged = await box.connect();
+    expect(exchanged.status).toBe(200);
+    const token = String(exchanged.body.sessionToken);
+    const appSlug = String((exchanged.body.appSlot as { appSlug: string }).appSlug);
+    const put = (bearer: string, handle: string) => box.api.handle(new Request(apiOrigin + '/v1/members/handle', {
+      method: 'PUT', headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json' },
+      body: JSON.stringify({ handle }) }));
+    const registered = await put(token, 'slotowner');
+    expect(registered?.status).toBe(200);
+    expect(box.store.handleForMember(box.member.id)).toBe('slotowner');
+    expect(box.store.publicUserSlugForApp(appSlug)).toBe('slotowner');
+    expect(box.store.handleForMember(box.other.id)).toBeNull();
+    expect((await put('aps_forged-session', 'forgedname'))?.status).toBe(401);
+  } finally { box.close(); }
+});

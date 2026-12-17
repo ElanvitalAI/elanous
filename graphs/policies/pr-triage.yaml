@@ -50,10 +50,10 @@ rules:
   - { class: D, when: [red_other, '!draft'], ask: B, why: 'red at head without a formulaic class — owner, or a re-gate when the LLM reads it as flaky' }
   - { class: F, when: [draft], why: 'draft or skeleton — kept' }
 fallback: { class: D, why: 'no rule matched — the owner decides' }
-# Where A · B · C go. null = the row is written to the mission outbox (outbox.jsonl · one key per PR per head) and the follow-up
-# cell BRD-PR-TRIAGE-DOORS wires the door (A: the land train green-intake already admits a non-draft GREEN · B: land smart-merge →
-# job pregate-light · C: the repair lane). argv = an eln command (`{pr}` · `{head}` · `{branch}` filled) run once per key.
+# A checks the train's green-intake verdict. The running train owns receipt admission and queue writes.
+# B submits the resulting head only after smart-merge succeeds. C uses the repair lane's normal focused route.
 doors:
-  A: null
-  B: null
-  C: null
+  A: [land, train, resolve, '{pr}', --diagnose, --json]
+  B: [land, smart-merge, '{pr}', --head, '{head}', --branch, '{branch}', --json]
+  after_merge: [job, submit, --kind, pregate-light, --by, BRD, --param, 'pr={pr}', --param, 'head={head}', --json]
+  C: [land, repair, one, '{pr}', --head, '{head}', --branch, '{branch}', --class, normal, --hosts, '{hosts}']

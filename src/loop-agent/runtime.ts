@@ -1,4 +1,5 @@
 import { budget, createPhaseClock, tickHasTime, withTickBudget, TickBudgetExpired, type TickBudget } from '../kit/tick-clock/index.js';
+import { cardLabel, postedMsgRef } from './posted-ref.js';
 // LOOP-AGENT v2 generic shell — the runtime: body tick (L1) ⊕ voice turn ⊕ L0 escalation ⊕ heartbeat ⊕ audit ⊕ self-learning.
 //
 // 세 얼굴:
@@ -123,7 +124,7 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
       const parkTo = routeDecisionLive({ kind: 'act-parked', from: card.address, fallback: card.supervisor }).to;
       const id = ports.post(`act-parked:${card.id}:${key}:${since}`, parkTo,
         `[${card.name} → ${parkTo === card.supervisor ? `L0 ${parkTo}` : parkTo}] ${key} 가 ${n}번 연속 실패 — 같은 대상 재시도를 멈춘다(${PARK_RETRY_H}h 뒤 한 번 다시) · 마지막: ${r.line.slice(0, 200)} · 판단: @loop:${card.id} 또는 eln loop agent ${card.id} status`, 'request');
-      mem.appendCase({ at, kind: 'act-parked', subject: key, why: `${n}번 연속 실패 — ${r.line.slice(0, 160)}`, ...(id !== null ? { refs: [`msg:${id}`] } : {}), decidedBy: by, supervisedBy: card.supervisor });
+      mem.appendCase({ at, kind: 'act-parked', subject: key, why: `${n}번 연속 실패 — ${r.line.slice(0, 160)}`, ...(id !== null ? { refs: [postedMsgRef(id)] } : {}), decidedBy: by, supervisedBy: card.supervisor });
     }
   }
   mem.appendCase({ at, kind: r.ok ? 'act' : 'act-failed', subject: key, why: `${r.line} · 이유: ${pa.why}`, ...(r.ref ? { refs: [r.ref] } : {}),
@@ -167,6 +168,10 @@ interface TickRun {
   readonly budgetDeferred: Set<string>;
   judged: boolean;
   obs: Observation | null; ok: boolean | null; err: string | null; subjectLost: boolean;
+  /** ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow KPI line when it missed its target in force (ports.flowKpi) · null = met / unmeasured / no port. */
+  flowMiss: string | null;
+  /** the flow port answered «unmeasured» (ok null) — the ladder then claims no recovery on the control KPI alone. */
+  flowUnmeasured: boolean;
   plan: PlannedAction[]; actionSlotsUsed: number; acted: string[]; refused: string[]; failed: string[]; candidates: string[]; promoted: string[]; journal: JournalRow[];
   breach: TickReport['breach']; escalated: boolean; walked: string[];
   /** DETECT-TO-ACTION: why each planned action waits (cooldown · parked) — the 11-27 journals counted these as «거절». */
@@ -177,6 +182,15 @@ interface TickRun {
   actSteps: ActSteps | null;
   v2?: V2TickHookOption | null;
   v2MemoryWrite?: ElanMemoryWriteHookResult | null;
+}
+
+/** The incident ladder's verdict (ORGAN-TARGET r1e): a flow KPI that missed its target in force is a breach whatever the control
+ *  KPI says · an unmeasured flow KPI never turns a held control KPI into «recovered» (null = the ladder holds where it is) · no
+ *  flow port = the control KPI alone. */
+function ladderOk(r: TickRun): boolean | null {
+  if (r.flowMiss !== null) return false;
+  if (r.flowUnmeasured && r.ok === true) return null;
+  return r.ok;
 }
 
 function provisionalKpi(r: TickRun): boolean {
@@ -237,6 +251,9 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       return 'unknown';
     }
     r.ok = kpiOk(card.kpi, r.obs.kpi);
+    // ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow verdict is read BEFORE act ⊕ judge, so a missed flow KPI (lands 8 /h against 30)
+    // keeps the breach open and cards the L0 in this tick — never a «recovered» because the control KPI held. Fail-open.
+    try { const flow = ports.flowKpi?.(); r.flowMiss = flow?.ok === false ? flow.line : null; r.flowUnmeasured = flow?.ok === null; } catch { r.flowMiss = null; r.flowUnmeasured = false; }
     r.subjectLost = noteSubject(card, ports, state, !r.obs.unreadable && (r.obs.kpi !== null || r.obs.subjects.length > 0), at,
       r.obs.unreadable ?? (r.obs.facts.slice(0, 3).join(' · ') || 'KPI unknown · no subject seen'));
     return r.ok === false ? 'breach' : r.ok === true ? 'ok' : 'unknown';
@@ -258,7 +275,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
         const id = ports.post(`${card.id}:${handoff.key}:${at.slice(0, 10)}`, card.supervisor, handoff.detail, 'request');
         if (id !== null) {
           r.escalated = true;
-          mem.appendCase({ at, kind: 'escalate', subject: handoff.key, why: handoff.detail, refs: [`msg:${id}`], decidedBy: card.address, supervisedBy: card.supervisor });
+          mem.appendCase({ at, kind: 'escalate', subject: handoff.key, why: handoff.detail, refs: [postedMsgRef(id)], decidedBy: card.address, supervisedBy: card.supervisor });
         }
       } catch (error) {
         mem.appendCase({ at, kind: 'escalate', subject: handoff.key, why: `Warning: owner card delivery failed (${String(error)})`, decidedBy: card.address, supervisedBy: card.supervisor });
@@ -335,25 +352,26 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     if (!obs || obs.partial || r.budgetDeferred.has('observe')) return 'ok';
     // KPI breach — speak once in the channel; card the L0 once if it lasts
     r.judged = true;
-    const step = breachStep({ ok: state.kpiOk, since: state.breachSince }, r.ok, at);
+    const breachWhy = r.flowMiss ?? kpiLine(card.kpi, obs.kpi);
+    const step = breachStep({ ok: state.kpiOk, since: state.breachSince }, ladderOk(r), at);
     r.breach = step.event; state.breachSince = step.next.since;
     if (r.breach === 'new') {
-      mem.appendCase({ at, kind: 'kpi-breach', subject: card.kpi.name, why: kpiLine(card.kpi, obs.kpi), decidedBy: card.address, supervisedBy: card.supervisor });
-      ports.speak?.(`⚠️ [${card.name}] ${kpiLine(card.kpi, obs.kpi)} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length ? r.acted.join(', ') : '없음'}`);
+      mem.appendCase({ at, kind: 'kpi-breach', subject: card.kpi.name, why: breachWhy, decidedBy: card.address, supervisedBy: card.supervisor });
+      ports.speak?.(`⚠️ [${card.name}] ${breachWhy} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length ? r.acted.join(', ') : '없음'}`);
     } else if (r.breach === 'ongoing') {
       const since = step.next.since ?? at;
       if ((step.breachMin ?? 0) >= card.escalateAfterMin) {
         const id = ports.post(`kpi-breach:${card.id}:${since}`, card.supervisor,
-          `[${card.name} → L0 ${card.supervisor}] KPI 위반 ${Math.round((now.getTime() - Date.parse(since)) / 60_000)}분 — ${kpiLine(card.kpi, obs.kpi)} · 대상 ${obs.subjects.slice(0, 5).map(s => s.id).join(', ') || '없음'} · 내 행동으로 안 닫힌다 · 판단: @loop:${card.id} 또는 eln loop agent ${card.id} status`, 'request');
-        if (id !== null) { r.escalated = true; mem.appendCase({ at, kind: 'escalate', subject: card.kpi.name, why: `L0 ${card.supervisor} 카드 #${id}`, refs: [`msg:${id}`], decidedBy: card.address, supervisedBy: card.supervisor }); }
+          `[${card.name} → L0 ${card.supervisor}] KPI 위반 ${Math.round((now.getTime() - Date.parse(since)) / 60_000)}분 — ${breachWhy} · 대상 ${obs.subjects.slice(0, 5).map(s => s.id).join(', ') || '없음'} · 내 행동으로 안 닫힌다 · 판단: @loop:${card.id} 또는 eln loop agent ${card.id} status`, 'request');
+        if (id !== null) { r.escalated = true; mem.appendCase({ at, kind: 'escalate', subject: card.kpi.name, why: `L0 ${card.supervisor} 카드 ${cardLabel(id)}`, refs: [postedMsgRef(id)], decidedBy: card.address, supervisedBy: card.supervisor }); }
       }
     } else if (r.breach === 'recovered') {
-      mem.appendCase({ at, kind: 'kpi-recovered', subject: card.kpi.name, why: kpiLine(card.kpi, obs.kpi), decidedBy: card.address, supervisedBy: card.supervisor });
-      ports.speak?.(`✅ [${card.name}] 회복 — ${kpiLine(card.kpi, obs.kpi)}`);
+      mem.appendCase({ at, kind: 'kpi-recovered', subject: card.kpi.name, why: breachWhy, decidedBy: card.address, supervisedBy: card.supervisor });
+      ports.speak?.(`✅ [${card.name}] 회복 — ${breachWhy}`);
     }
     // ELAN-V2: invoke `v2.memory.write_hook` (or report non-compliance) once outcome & breach status are known.
     if (r.v2) {
-      if (r.v2.hasV2Block && r.ok === false && r.acted.length > 0) {
+      if (r.v2.hasV2Block && ladderOk(r) === false && r.acted.length > 0) {
         const firstAct = r.acted[0]!;
         const sep = firstAct.indexOf(':');
         const action = sep >= 0 ? firstAct.slice(0, sep) : firstAct;
@@ -431,7 +449,8 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     }
     const obs = r.obs!;
     if (!provisionalKpi(r)) {
-      if (r.ok !== null) state.kpiOk = r.ok;
+      const ok = ladderOk(r);
+      if (ok !== null) state.kpiOk = ok;
       state.lastKpi = obs.kpi; state.kpiHistory.push({ at, v: obs.kpi });
     }
     state.lastTickAt = at; state.ticks += 1;
@@ -587,7 +606,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const finishReserveMs = (policies.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
     const actReserveMs = (policies.tick_act_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
     const maintenanceReserveMs = (policies.tick_maintenance_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
-    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), judged: false, ctx: null, obs: null, ok: null, err: null, subjectLost: false,
+    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), judged: false, ctx: null, obs: null, ok: null, flowMiss: null, flowUnmeasured: false, err: null, subjectLost: false,
       plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
       smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null, clock, actSteps: null, v2: opts.v2 ?? null, v2MemoryWrite: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;
@@ -947,7 +966,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
     const to = escalationOwner(loadDecisionRouting(), toAsked, card.address) ?? card.supervisor;
     const label = to === card.supervisor ? `L0 ${to}` : to;
     const id = ports.post(`voice-esc:${card.id}:${msg.channel}:${msg.id}`, to, `[${card.name} → ${label}] ${msg.from} ${msg.channel}#${msg.id}: ${why2.slice(0, 300)}`, 'request');
-    lines.push(`→ ${label}${id !== null ? ` #${id}` : ' (이미 올림)'}`); if (id !== null) refs.push(`msg:${id}`); tokens.push(actionToken('escalate', to)); escalated = true;
+    lines.push(`→ ${label}${id !== null ? ` ${cardLabel(id)}` : ' (이미 올림)'}`); if (id !== null) refs.push(postedMsgRef(id)); tokens.push(actionToken('escalate', to)); escalated = true;
   };
   // A proposed write is incomplete until the rights runner confirms it.
   // This includes writes that fall beyond the per-reply action limit.
@@ -1043,7 +1062,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
               for (const c of denyCards(d, card.supervisor)) {
                 const head = c.kind === 'request' ? `[${card.name} · 거부 목록 → 결정 ${c.to}]` : `[${card.name} · 참조(I) — 결정자에게 올림]`;
                 const id = ports.post(`voice-deny:${card.id}:${msg.channel}:${msg.id}:${c.to}`, c.to, `${head} ${msg.from} ${msg.channel}#${msg.id}: 거부 목록 ${d.id} — ${d.why} · 요청 ${JSON.stringify(a).slice(0, 160)}`, c.kind);
-                if (id !== null) { lines.push(`→ ${c.kind === 'request' ? '결정' : '참조'} ${c.to} #${id}`); refs.push(`msg:${id}`); } // a repeat in the same mail = the same card
+                if (id !== null) { lines.push(`→ ${c.kind === 'request' ? '결정' : '참조'} ${c.to} ${cardLabel(id)}`); refs.push(postedMsgRef(id)); } // a repeat in the same mail = the same card
                 if (c.kind === 'request') { tokens.push(actionToken('escalate', c.to)); escalated = true; }
               }
             }
@@ -1053,7 +1072,7 @@ async function voiceAgentTurn(deps: VoiceDeps, msg: VoiceMessage): Promise<Voice
               if (d.status === 'done' && d.notices?.length) {
                 for (const n of d.notices) {
                   const id = ports.post(`voice-warn:${card.id}:${msg.channel}:${msg.id}:${n.to}`, n.to, `[${card.name} · ${n.title}] ${msg.from} ${msg.channel}#${msg.id}: ${n.detail}`, 'info');
-                  if (id !== null) { lines.push(`→ 경고 ${n.to} #${id}`); refs.push(`msg:${id}`); }
+                  if (id !== null) { lines.push(`→ 경고 ${n.to} ${cardLabel(id)}`); refs.push(postedMsgRef(id)); }
                   tokens.push(actionToken('warn', n.to));
                 }
               }

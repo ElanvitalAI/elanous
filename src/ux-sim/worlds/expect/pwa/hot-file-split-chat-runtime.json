@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HOT-FILE-SPLIT-CHAT-RUNTIME-4CA156": {
+      "expect": "green",
+      "reason": "Chat commands and HUD state are separate while the public dispatcher preserves its behavior.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

@@ -36,6 +36,9 @@ const info = (d: Record<string, unknown>): ProviderKeyInfo => ({
 });
 
 /** OpenRouter provisioning API (`/api/v1/keys`). The management key is used for these calls only and never leaves an error unmasked. */
+/** the explicit escape for keys in the management key's Default workspace (GRANT-CLASS-WORKSPACE-REQUIRED) */
+export const DEFAULT_WORKSPACE = 'default';
+
 export function openRouterKeysClient(managementKey: string, opts: { apiBase: string; fetch?: Fetch; callTimeoutMs?: number; workspace?: string | null }): LlmKeysClient {
   const doFetch: Fetch = opts.fetch ?? ((u, i) => fetch(u, i));
   const base = `${opts.apiBase}/keys`;
@@ -58,7 +61,8 @@ export function openRouterKeysClient(managementKey: string, opts: { apiBase: str
   // default workspace unless told (live 12-08: `workspace_id` on create puts it in the class workspace)
   let workspaceId: string | null = null;
   const resolveWorkspace = async (): Promise<string | null> => {
-    if (!opts.workspace) return null;
+    // `default` = the deliberate Default workspace (`eln grant class --workspace default`) — no workspace_id, as before
+    if (!opts.workspace || opts.workspace === DEFAULT_WORKSPACE) return null;
     if (workspaceId) return workspaceId;
     let r: Record<string, any>;
     try {

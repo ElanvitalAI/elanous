@@ -69,7 +69,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         pushState: ({ note }: { note: string }) => notes.push(note),
         log() {}, stopPick: async () => {},
         chromeTarget: () => null, tab: () => tab,
-        history: { list: () => [] }, downloads: [],
+        history: { list: () => [] }, downloads: [], personTabs: [], tabs: {}, multiPicks: [],
         cdpFor: () => async (method: string, params: Record<string, unknown> = {}) => {
           if (method === 'DOM.resolveNode') {
             assert.equal(params.backendNodeId, fixture.backend_node_id);

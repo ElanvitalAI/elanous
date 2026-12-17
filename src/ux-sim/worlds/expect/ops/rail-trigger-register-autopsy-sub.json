@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-TRIGGER-REGISTER-AUTOPSY-SUB": {
+      "expect": "red",
+      "reason": "RAIL-TRIGGER-REGISTER-AUTOPSY-SUB: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

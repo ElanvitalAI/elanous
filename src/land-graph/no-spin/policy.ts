@@ -22,7 +22,12 @@ export interface NoSpinPolicy {
     readonly deps: Readonly<Record<CarryKind, { readonly own: boolean; readonly globs: readonly string[] }>>;
     readonly maxBaseDiffFiles: number; readonly maxAgeH: number; readonly bookMax: number;
   };
-  readonly pregateCarry: { readonly invalidateOnBaseTouch: boolean };
+  readonly pregateCarry: {
+    readonly invalidateOnBaseTouch: boolean;
+    /** SMART-RECEIPT-GAPS-PREGATE: a dep file main changed whose bytes at the new head equal the measured head's is not a touch
+     *  (main landed the same content · a stack base landed) · absent = false (the old name-only rule). */
+    readonly sameContentIsNoTouch: boolean;
+  };
   readonly baselineDebt: { readonly owner: string; readonly cc: string | null };
   readonly reviewRequest: { readonly oncePerIdentity: boolean; readonly actor: string };
   readonly refusalNext: { readonly defectOnMissing: boolean };
@@ -73,7 +78,8 @@ export function parseNoSpinPolicy(text: string): NoSpinPolicy {
       unstackAfterFailures: num(st, 'unstack_after_failures', 'stack', 1), childStateTtlSec: num(st, 'child_state_ttl_sec', 'stack', 0) },
     carry: { kinds: k, verdicts: strs(vc, 'verdicts', 'verdict_carry'), deps: d, maxBaseDiffFiles: num(vc, 'max_base_diff_files', 'verdict_carry', 1),
       maxAgeH: num(vc, 'max_age_h', 'verdict_carry', 0), bookMax: num(vc, 'book_max', 'verdict_carry', 1) },
-    pregateCarry: { invalidateOnBaseTouch: bool(pc, 'invalidate_on_base_touch', 'pregate_carry') },
+    pregateCarry: { invalidateOnBaseTouch: bool(pc, 'invalidate_on_base_touch', 'pregate_carry'),
+      sameContentIsNoTouch: pc.same_content_is_no_touch === undefined ? false : bool(pc, 'same_content_is_no_touch', 'pregate_carry') },
     baselineDebt: { owner: str(bd, 'owner', 'baseline_debt'), cc: typeof bd.cc === 'string' && bd.cc.trim() ? bd.cc.trim() : null },
     reviewRequest: { oncePerIdentity: bool(rr, 'once_per_identity', 'review_request'), actor: str(rr, 'actor', 'review_request') },
     refusalNext: { defectOnMissing: bool(rn, 'defect_on_missing', 'refusal_next') },

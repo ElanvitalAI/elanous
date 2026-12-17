@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PR-TRIAGE-FLEET-ORGAN": {
+      "expect": "green",
+      "reason": "Remote Git evidence and same-head judge verdicts preserve protected PRs.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

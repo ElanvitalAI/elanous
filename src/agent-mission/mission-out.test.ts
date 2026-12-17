@@ -393,6 +393,28 @@ test('ask deadline returns its default after expiry and consumes only the matchi
   expect(await waitForMissionAnswer(store, id, liveAsk, 'continue', { now: () => 1_000 })).toEqual({ text: 'No, stop after the targeted repair.', usedDefault: false });
 });
 
+test('non-hand CLI persists reply-to and rejects invalid sequences', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  const mission = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'tmp'), targetOutputPath: join(root, 'out') });
+  const ask = await store.reply(mission.missionId, 'Which branch?', false, { kind: 'ask', defaults: 'main', deadline: '2099-01-01T00:00:00.000Z' });
+  const errors: string[] = [];
+  const invoke = async (sequence: string) => {
+    const cli = new Command();
+    registerMissionOutCommand(cli, { stateRoot: () => root, write: () => {}, error: text => errors.push(text), emit: () => {} });
+    await cli.parseAsync(['mission', 'reply', '--mission', mission.missionId, '--kind', 'answer', '--reply-to', sequence, 'feature'], { from: 'user' });
+  };
+  await invoke(String(ask.sequence));
+  expect(createMissionOutStore(root).replies(mission.missionId).at(-1)).toMatchObject({ kind: 'answer', replyTo: ask.sequence, text: 'feature' });
+  expect(await waitForMissionAnswer(store, mission.missionId, ask, 'main')).toEqual({ text: 'feature', usedDefault: false });
+  const previousExitCode = process.exitCode;
+  try {
+    await invoke('0');
+    expect(errors.join('')).toContain('--reply-to');
+    expect(createMissionOutStore(root).replies(mission.missionId)).toHaveLength(2);
+  } finally { process.exitCode = previousExitCode ?? 0; }
+});
+
 test('stateless CLI accepts two agent replies and status returns both pushed events', async () => {
   const root = makeRoot();
   const id = '12345678-1234-4234-8234-123456789abc';

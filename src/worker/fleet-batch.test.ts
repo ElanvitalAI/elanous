@@ -1,4 +1,5 @@
 // CHILD-HARNESS-PARALLEL-BATCH — unit tests. Expected values are independent literals (rule 11), not product constants.
+import { fleetBatchEnvelopeLines } from './fleet-batch-cli-summary.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -237,4 +238,71 @@ test('LAND-REPAIR-45093: a refused agy spawn frees the paced slot for queued goa
     '[waiting] g3 · account agy paced (1/1 live · factor 0.5)',
   ]);
   expect(result.envelopes.map((envelope) => envelope.state)).toEqual(['refused', 'done', 'done']);
+});
+
+test('leased lanes respect remote room, LLM, paced account and smaller fallback capacity', async () => {
+  const goals = ['a', 'b', 'c', 'd', 'e'].map(goal => ({ goal }));
+  for (const [llmSlots, factor, fallback, expected] of [
+    [null, 1, false, 4], [3, 1, false, 3], [3, 0.5, false, 2], [null, 1, true, 1], [0, 1, false, 0],
+  ] as const) {
+    let live = 0;
+    let peak = 0;
+    const f = fakeFleet();
+    const result = await run(goals, f, {
+      host: host(16, { cpus: 8, load1: 8 }), llmSlots, accountGate: { payer: 'test', concurrency: 4, factor },
+      remoteRoom: { slots: { primary: 4, spare: 1 }, skipped: [] },
+      remote: {
+        leaseMs: POLICY.pollMs,
+        async ready(target) { return !fallback || target === 'spare'; },
+        async run(target, goal) {
+          peak = Math.max(peak, ++live);
+          await Promise.resolve();
+          live -= 1;
+          return { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: goal.id!, workerId: target,
+            state: 'done', summary: 'ok', left: [] } };
+        },
+      },
+    });
+    expect(f.order).toEqual([]);
+    expect([peak, result.maxConcurrent]).toEqual([expected, expected]);
+    expect(result.envelopes.map(e => e.workerId)).toEqual(goals.map(() => !expected ? null : fallback ? 'spare' : 'primary'));
+  }
+});
+
+test('CPU load decays inside the wait window and both goals launch without refusals', async () => {
+  const f = fakeFleet();
+  let t = 0;
+  const reads: number[] = [];
+  const result = await run([{ goal: 'a' }, { goal: 'b' }], f, {
+    host: host(16, { load1: 18 }), policy: { ...POLICY, slotWait: { maxMin: 3, remeasureSec: 60 } },
+    now: () => t, sleep: async ms => { t += ms; },
+    remeasureHost: () => { reads.push(t); return host(16, { load1: reads.length === 1 ? 16 : 14 }); },
+  });
+  expect(reads).toEqual([60_000, 120_000]);
+  expect(f.order).toEqual(['a', 'b']);
+  expect(result.envelopes.map(e => e.state)).toEqual(['done', 'done']);
+});
+
+test('one shared CPU timeout prints one refusal and one freshly measured next host', async () => {
+  const f = fakeFleet();
+  let t = 0;
+  const sleeps: number[] = [];
+  const busy = host(16, { load1: 18 });
+  const result = await run([{ goal: 'a' }, { goal: 'b' }], f, {
+    host: busy, policy: { ...POLICY, slotWait: { maxMin: 2, remeasureSec: 60 } },
+    now: () => t, sleep: async ms => { sleeps.push(ms); t += ms; }, remeasureHost: () => busy,
+  });
+  expect(sleeps).toEqual([60_000, 60_000]);
+  expect(f.order).toEqual([]);
+  expect(result.envelopes.map(e => e.refusal)).toEqual(['slot-timeout', 'slot-timeout']);
+  let refreshes = 0;
+  const lines = fleetBatchEnvelopeLines(result.envelopes, () => {
+    refreshes++;
+    return { slots: { spare: 1, east: 3 }, skipped: [] };
+  });
+  expect(refreshes).toBe(1);
+  expect(lines).toEqual([
+    '  [refused] g1, g2 · slot-timeout: no slot on laptop within 2 min (re-measured every 60s): limited by cpu (ram 3 · cpu 0 · llm —)',
+    '  Next host: east',
+  ]);
 });

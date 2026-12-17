@@ -22,6 +22,13 @@ clarify:
   world_head_bytes: 1200
   # a done-when needs at least this many checks; a clarify answer with fewer is rejected (needs-you)
   min_checks: 1
+  lookup_endings: [보여줘, 보여주세요, 알려줘, 알려주세요, 찾아줘, 찾아주세요, 출력해줘, 출력해주세요]
+  # FIRST-LINE-LOOKUP-NO-GOAL-CARD — a lookup ending with a making verb before it is work by default («만들어서 보여줘» ·
+  # «작성한 후 보여줘»: brain + goal card). It stays a lookup only when the verb is adnominal (…된/ㄴ/은/진/는) and directly
+  # modifies a noun that is not a time/order noun («작성된 보고서 보여줘» · «만든 파일 보여줘»). A missing key = the built-in
+  # defaults in goal.ts (not an empty list).
+  lookup_work_verbs: [만들, 만든, 작성, 생성, 정리, 준비, 그려, 그린, 써, 쓴, 써서, '써 ', 분석, 요약, 번역, 편집, 수정, 고쳐, 고친, 구현, 짜, 짠, 짜서]
+  lookup_adnominal_exceptions: [후, 후에, 뒤, 뒤에, 다음, 다음에, 이후, 이후에, 직후, 뒤로]
 
 plan:
   max_parts: 6

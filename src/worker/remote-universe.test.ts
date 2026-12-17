@@ -16,7 +16,7 @@ describe('remote-universe policy', () => {
   test('the shipped YAML parses with its literal numbers', () => {
     const p = loadRemoteUniversePolicy();
     expect([p.repoDir, p.cacheDir, p.stateRootDir, p.cacheMaxEntries, p.cacheMaxMb, p.patchMaxMb]).toEqual(['~/fleet-repo', '~/fleet-repo/.universe-cache', '~/.elanous-remote-universes', 6, 8000, 8]);
-    expect(p.exit).toEqual({ fetchFailed: 83, patchHashMismatch: 84, patchApplyFailed: 85, prodRootRefused: 86 });
+    expect(p.exit).toEqual({ fetchFailed: 83, patchHashMismatch: 84, patchApplyFailed: 85, prodRootRefused: 86, credentialMirrorFailed: 87 });
   });
   test('a missing field is refused by name', () => {
     expect(() => parseRemoteUniversePolicy({ repo_url: 'x' })).toThrow('repo_dir');
@@ -60,6 +60,47 @@ describe('launcher', () => {
   });
   test('universe lines are the prefixed stderr lines only', () => {
     expect(universeLines('noise\nremote-universe: fetch abc\nremote-universe: run kind=test\n')).toEqual(['fetch abc', 'run kind=test']);
+  });
+});
+
+describe('credential-mirror universe boundary (REMOTE-CHILD-TEST-UNIVERSE-2)', () => {
+  for (const kind of ['test', 'sim'] as const) {
+    test(`${kind} agents only start after sync in their own state root`, () => {
+      const home = mkdtempSync(join(tmpdir(), 'rtu-sync-'));
+      try {
+        const bin = join(home, 'bin');
+        mkdirSync(bin);
+        writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in *rev-parse*) echo ${STAMP.baseSha};; esac\n`, { mode: 0o755 });
+        writeFileSync(join(bin, 'flock'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        writeFileSync(join(bin, 'bun'), `#!/bin/sh
+shift # skip the entry script path, covered by the argv test above
+echo "$ELANOUS_REMOTE_UNIVERSE $ELANOUS_STATE_DIR $*" >> "$HOME/calls"
+if [ "$3" = config ]; then exit "$SYNC_RC"; fi
+`, { mode: 0o755 });
+        const tree = join(home, 'fleet-repo', '.universe-cache', STAMP.baseSha);
+        mkdirSync(tree, { recursive: true });
+        writeFileSync(join(tree, '.universe-ready'), STAMP.baseSha);
+        const stamp = { ...STAMP, kind, stateRootName: `rtu-${kind}-cfg123456789` };
+        const script = remoteUniverseScript({ stamp, patch: null, argv: ['eln', 'agent', 'hi'], child: 'agent', runTag: 't', policy: loadRemoteUniversePolicy() });
+        const state = join(home, '.elanous-remote-universes', `rtu-${kind}-cfg123456789-t`);
+        for (const rc of ['1', '0']) {
+          writeFileSync(join(home, 'calls'), '');
+          const result = spawnSync('bash', ['-s'], { cwd: home, input: script, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SYNC_RC: rc }, encoding: 'utf8' });
+          const prefix = `${kind} ${state} --config-dir ${state}`;
+          const sync = `${prefix} config sync-test --state-dir ${state}\n`;
+          expect(result.status).toBe(rc === '1' ? 87 : 0);
+          expect(readFileSync(join(home, 'calls'), 'utf8')).toBe(rc === '1' ? sync : `${sync}${prefix} agent hi\n`);
+          expect(existsSync(state)).toBe(false);
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  }
+  test('plain commands skip config sync but retain mirror diagnostics', () => {
+    const script = remoteUniverseScript({ stamp: STAMP, patch: null, argv: ['bun', 'x.ts'], child: 'command', runTag: 't', policy: loadRemoteUniversePolicy() });
+    expect(script).not.toContain('config sync-test');
+    expect(script).toContain('credential-mirror kind=test');
   });
 });
 
@@ -139,7 +180,7 @@ test('the whole generated launcher removes read-only state roots — its own and
     // The run itself leaves a read-only store in its own state root (as worktree-deps does).
     const plant = 'd="$ELANOUS_STATE_DIR/worktree-deps/k"; mkdir -p "$d" && touch "$d/f" && chmod 444 "$d/f" && chmod 555 "$d" && echo "$ELANOUS_STATE_DIR" > "$HOME/state-path"';
     const script = remoteUniverseScript({ stamp: STAMP, patch: null, argv: ['bash', '-c', plant], child: 'command', runTag: 't', policy });
-    const r = spawnSync('bash', ['-s'], { input: script, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
+    const r = spawnSync('bash', ['-s'], { cwd: home, input: script, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
     expect(r.status).toBe(0);
     const own = readFileSync(join(home, 'state-path'), 'utf8').trim();
     expect(own.startsWith(states)).toBe(true);

@@ -50,6 +50,8 @@ describe('registration', () => {
     writeFileSync(join(graphs, 'triggers', 'recipes.yaml'), 'recipes: []\n');
     writeFileSync(join(graphs, 'release', 'rocket', 'rocket.yml'), 'loop: { trigger: { cron: invalid } }\n');
     writeFileSync(join(graphs, 'release', 'graph.yaml'), 'loop: { title: ordinary }\n');
+    // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB: an events-only trigger is an event-door subscriber, not a registry row — never selected
+    writeFileSync(join(graphs, 'release', 'subscriber.yaml'), 'graph_id: sub\nloop: { trigger: { events: [release.failed] } }\n');
     writeFileSync(broken, 'unclosed: [\n');
     expect(shippedTriggerFiles(dir, new Set([broken]))).toEqual([
       'graphs/release/broken.yaml',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-EXPORT-PREVIEW-PARITY": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The frame export paints fill, foreground colour and single-line text from the same layerPaint the canvas preview uses."
+    }
+  }
+}

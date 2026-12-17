@@ -43,8 +43,18 @@ export function createAppLifecycleStore(databasePath = join(nexusRootDir(), 'app
   mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
   const db = new Database(databasePath);
   try {
-    db.exec('PRAGMA busy_timeout = 5000');
-    db.exec('PRAGMA journal_mode = WAL');
+    const busyTimeoutMs = 5000;
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+    // Concurrent first opens can return SQLITE_BUSY immediately when switching to WAL.
+    const deadline = performance.now() + busyTimeoutMs;
+    for (;;) {
+      try { db.exec('PRAGMA journal_mode = WAL'); break; }
+      catch (error) {
+        const remaining = deadline - performance.now();
+        if ((error as { code?: string }).code !== 'SQLITE_BUSY' || remaining <= 0) throw error;
+        Bun.sleepSync(Math.min(25, remaining));
+      }
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS app_lifecycle_events (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       event_id TEXT NOT NULL UNIQUE,

@@ -52,7 +52,7 @@ import { createElsCore, type ElsCore, type ElsPty, type ElsResult } from './core
 import { createUnifiedWorkerRegistry, type UnifiedWorkerRegistry } from './worker-registry.js';
 import { openCliWorkerTab, type CliWorkerTab, type OpenCliWorker } from './cli-worker-tab.js';
 import type { CliEngine, CliWorkerSession, CliWorkerSource } from '../agent-mission/cli-worker-session.js';
-import { createLiveElsWorkerReporter, livePaneFacts } from './worker-ledger-live.js';
+import { createServeElsWorkerReporter, livePaneFacts, type HostProbeAnswer } from './worker-ledger-live.js';
 import type { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import type { PodTabStopHandler, PodWorkerRegistryMirror } from './pod-tab-worker.js';
 import {
@@ -2856,6 +2856,8 @@ export interface ElsServerOptions {
   /** ELS-WORKER-LEDGER-LIVE: the ONE worker registry (the nexus file) — `els serve` passes it, so every pty pane is a registry
    *  worker (spawn · state on change · reconcile on start · terminal sweep). Absent (tests · sims) = no registry write. */
   readonly workerLedger?: WorkerRegistryStore;
+  /** ELS-LS-HQ-CACHE-1: remote-host probe for the worker-ledger reconcile (default = ssh BatchMode · tests inject). */
+  readonly workerLedgerProbeHost?: (host: string) => Promise<HostProbeAnswer>;
   /** CAPSULE-VISIBLE-IN-ELS-TAB: custom spectator manager override for isolated tests. */
   readonly capsules?: CapsuleSpectatorManager;
   /** SHELL-WORKER-SESSION: session shell = 1 els tab = 1 Nexus worker bridge (wired when workerLedger or store is set; false disables). */
@@ -3017,11 +3019,30 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
   };
   // ELS-WORKER-LEDGER-LIVE: pane spawn/state → the nexus worker registry (a failed write never blocks a pane · stderr once per pane·op).
   const ledgerReporter = options.workerLedger
-    ? createLiveElsWorkerReporter(options.workerLedger, {
+    ? createServeElsWorkerReporter(options.workerLedger, {
       ...(options.now ? { now: options.now } : {}),
-      journalPaneIds: () => { try { return new Set(loadJournal(journalPath).panes.map((pane) => pane.id)); } catch { return new Set<string>(); } },
+      ...(options.workerLedgerProbeHost ? { probeHost: options.workerLedgerProbeHost } : {}),
+      journalPaneIds: () => {
+        // Abort late probes before touching a closed store. A failed read must never look like an empty journal.
+        if (cliClosing) throw new Error('server closing');
+        return new Set(loadJournal(journalPath).panes.map((pane) => pane.id));
+      },
     })
     : undefined;
+  // ELS-LS-HQ-CACHE-1: the ONE reconcile door of this server — startup and every reap tick go through the same reporter,
+  // so an offline remote host cached on it is not probed again inside host_probe_ttl_ms and is probed again after it.
+  let ledgerReconcileArmed = false;
+  let ledgerReconcileInFlight = false;
+  const reconcileWorkerLedger = (log: boolean): void => {
+    if (!ledgerReporter || !ledgerReconcileArmed || ledgerReconcileInFlight) return;
+    const skipped = (error: unknown): void => { process.stderr.write(`els worker-ledger: reconcile skipped: ${error instanceof Error ? error.message : String(error)}\n`); };
+    ledgerReconcileInFlight = true;
+    try {
+      void Promise.resolve(ledgerReporter.reconcile(livePaneFacts(loadJournal(journalPath)))).then((r) => {
+        if (log) process.stderr.write(`els worker-ledger: reconcile registered ${r.registered} · closed ${r.closed} · swept ${r.swept} · refused ${r.refused}\n`);
+      }, skipped).finally(() => { ledgerReconcileInFlight = false; });
+    } catch (error) { ledgerReconcileInFlight = false; skipped(error); }
+  };
   const ledgerErrorsSeen = new Set<string>();
   const ledgerDeps = ledgerReporter ? {
     workerReporter: ledgerReporter,
@@ -3425,7 +3446,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     : null;
   // …and the plain `worker:` stop door of this process (person · run doctor · CLI) reaches the same live handles.
   const heldWorkers = options.workerLedger ? holdWorkersInProcess(registryHolder(workerRegistry), options.workerLedger) : null;
-  const reapTimer = setInterval(() => { core.reapExited(); sweepSideShells(core); }, options.reapIntervalMs ?? 60_000);
+  const reapTimer = setInterval(() => { core.reapExited(); sweepSideShells(core); reconcileWorkerLedger(false); }, options.reapIntervalMs ?? 60_000);
   const sideSweep = core.onChange(() => scheduleSideSweep(core));   // ELN-INPUT-API §4: a closed tab's side shell goes with it
   foregroundTimer.unref();
   drainTimer.unref();
@@ -3533,14 +3554,10 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
     return refused;
   }
   core.reapExited();
-  if (ledgerReporter) {
-    try {
-      const r = ledgerReporter.reconcile(livePaneFacts(loadJournal(journalPath)));
-      process.stderr.write(`els worker-ledger: reconcile registered ${r.registered} · closed ${r.closed} · swept ${r.swept} · refused ${r.refused}\n`);
-    } catch (error) {
-      process.stderr.write(`els worker-ledger: reconcile skipped: ${error instanceof Error ? error.message : String(error)}\n`);
-    }
-  }
+  // ELS-LS-HQ-CACHE-1: reconcile probes remote hosts (offline answers cached on this reporter) — never blocks startup;
+  // from here on the reap tick runs the same reconcile on the same reporter.
+  ledgerReconcileArmed = true;
+  reconcileWorkerLedger(true);
   // ELS-ELEMENT-HOST-FU ②: an element's tab comes back as that element — a host pane that lost its PTY is drawn again.
   try { tabHosts.restore(overlaysOf.get(core)?.stack().layers ?? []); } catch { /* the layers stay; frame switch still works */ }
   // ELS-ORPHAN-SERVE-REAP (OP #131393③ · 골 #132048③): a stateRoot can keep holder residue nobody owns —

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONFLICT-REWORK-SKIP-VERDICT": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Repair-lane rework dispatches and cross-board ids are reused."
+    }
+  }
+}

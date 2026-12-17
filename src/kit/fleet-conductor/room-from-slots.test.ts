@@ -45,15 +45,15 @@ test('read records per-host slots and the unmeasured reason; placement uses each
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries([0, 1, 2].map(i => [`G-${i}`, goal(i, 'verified')])), batches: {}, pregates: {} }));
     await nodeRead(d);
     const capacity = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')).capacity;
-    expect(capacity.room).toBe(31);
+    expect(capacity.room).toBe(30); // The small host has one slot but load 7/8 exceeds the gate limit.
     expect(capacity.hosts).toEqual([
       { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 0, left: 5 } }, { host: 'spot', slots: 9, limitedBy: 'cpu', batches: { cap: 3, placed: 0, left: 3 } },
-      { host: 'small', slots: 1, limitedBy: 'cpu', batches: { cap: 1, placed: 0, left: 1 } },
+      { host: 'small', slots: 1, limitedBy: 'cpu', excluded: 'hot', batches: { cap: 1, placed: 0, left: 1 } },
       { host: 'missing', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', batches: { cap: 1, placed: 0, left: 1 } },
     ]);
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(Array.from({ length: 34 }, (_, i) => [`G-${i}`, goal(i, 'verified')])), batches: {}, pregates: {} }));
     nodePlace(d);
-    expect(launched).toEqual([['big', 18], ['spot', 9], ['small', 1], ['missing', 6]]);
+    expect(launched).toEqual([['spot', 9], ['big', 18], ['missing', 6]]);
     const broken = { ...d, ports: { ...ports, batchHost: () => { throw new Error('facts offline'); } } };
     expect(hostBatchCapacity(broken, 'broken')).toEqual({ host: 'broken', slots: 6, limitedBy: 'unmeasured', reason: 'facts offline' });
   } finally { rmSync(dir, { recursive: true, force: true }); }

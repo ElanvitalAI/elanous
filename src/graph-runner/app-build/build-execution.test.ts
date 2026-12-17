@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createBuildExecution } from './build-execution.js';
+import { macAppSandboxProfile } from '../../nexus/apps/app-service-runtime.js';
 import { DEFAULT_TIMEOUT_MS } from '../../shell-primitive/types.js';
 import { APP_BUILD_MAX_FILES } from './contracts.js';
 import type { runShell } from '../../shell-primitive/index.js';
@@ -313,6 +314,32 @@ test('verify sets HOME and TMPDIR to the real path so an alias temp root can mkd
   expect(report.passed).toBe(true);
   expect(report.diagnostic).not.toContain('EPERM');
 });
+
+test.skipIf(process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec'))(
+  'verify records a real sandbox EPERM from a temporary directory write as a failed test', async () => {
+    const h = setup();
+    const grant = await h.host.reserve(h.grant.ownerId, h.grant.runId, h.grant.appSlug);
+    const content = [
+      'import { test } from "bun:test";',
+      'import { mkdtempSync } from "node:fs";',
+      'import { tmpdir } from "node:os";',
+      'import { join } from "node:path";',
+      'test("temp write denied", () => { mkdtempSync(join(tmpdir(), "blocked", "probe-")); });',
+    ].join('\n');
+    const file = { path: 'tests/eperm.test.ts', content };
+    const strategy = [{ id: 'eperm-check', kind: 'unit' as const, target: 'denied temp write',
+      testFile: file.path, device: 'bun-test-sandbox' as const,
+      command: ['bun', 'test', './tests/eperm.test.ts'] as ['bun', 'test', string] }];
+    const host = createBuildExecution({ ...h.options, shell: undefined, sandboxProfile: input =>
+      macAppSandboxProfile(input) + '(deny file-write* (subpath ' + JSON.stringify(join(input.writeRoot, 'blocked')) + '))' });
+    const report = await host.verify(grant, [file, { path: 'blocked/keep.txt', content: '' }], undefined, strategy);
+    expect(report.passed).toBe(false);
+    expect(report.sandbox).toBe('darwin-private-netoff-envempty');
+    expect(report.diagnostic).toContain('EPERM');
+    expect(report.diagnostic).toContain('1 fail');
+    expect(report.testReceipts?.[0]).toEqual(expect.objectContaining({ strategyId: 'eperm-check', passed: false, exitCode: 1 }));
+  },
+);
 
 test('alias scratch root gives verify, save, and load the same canonical verdict', async () => {
   const alias = mkdtempSync(join(tmpdir(), 'scratch-alias-'));

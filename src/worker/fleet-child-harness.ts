@@ -39,7 +39,7 @@ import { endAfterShip, isShipMode, loadShipToHqPolicy, shipLocal, type ShipToHqP
 import { liveCapsuleSnapshot, loadSpotCheckpointPolicy, pollInterruption, spotCheckpointPolicyPath, startCapsuleCheckpointer, type InterruptionNotice, type SpotCheckpointPolicy } from './spot-checkpoint.js';
 import { capsuleRulesGate, endAfterRulesGate, liveRulesGateOps, loadRulesGatePolicy, type RulesGateOps, type RulesGatePolicy } from './capsule-rules-gate.js';
 import {
-  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairCommitMessage, repairNote, repairPushBack, repairTargetOf,
+  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairCommitMessage, repairNote, repairPushBack, repairPushStage, repairTargetOf,
   type RepairPrHead, type RepairTarget, type RepairTargetPolicy,
 } from './capsule-repair-target.js';
 import {
@@ -205,6 +205,12 @@ export interface ChildHarnessDriverOptions {
   readonly afterDone?: ((worktree: string, headSha: string) => Promise<CapsulePregateOutcome>) | null;
   /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH policy — default: read from graphs/policies/worker-fleet.yaml (only for a repair goal). */
   readonly repairTargetPolicy?: RepairTargetPolicy;
+  /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ①: does this run's committed repair go to the PR branch? Default = repairPushStage (a done
+   *  run ⊕ the policy's push_on_terminal stages). A seam for the proof scene's mutation (the old «done only» rule) — never set live. */
+  readonly repairPushDecision?: (end: ChildHarnessContinueResult, policy: RepairTargetPolicy) => boolean;
+  /** #47545: the auto-repair push mark (trailer ⊕ value) — default: land-review-hold.yaml require_review.absence_excludes_repair_push ·
+   *  null = unreadable → nothing is pushed (an unmarked auto push would pass the review door inside the absence window). */
+  readonly repairMark?: { readonly trailer: string; readonly value: string } | null;
   /** CAPSULE-RULES-GATE-BEFORE-PR policy — default: read from graphs/policies/worker-fleet.yaml · null = never gate. */
   readonly rulesGatePolicy?: RulesGatePolicy | null;
   /** hetero-body@1 contract — default: graphs/contracts/hetero-body.yaml (read only for a plain body). */
@@ -582,8 +588,17 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         // FLEET-BATCH-PR-REPAIR-NO-COMMIT: the worktree-only completion's uncommitted repair is committed in its checkout first (C1) ·
         // the PR is read once more right before the push (E2: landed / closed meanwhile = no push)
         const target = repair;
+        const mark = options.repairMark !== undefined ? options.repairMark : (() => {
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-require-imports
+            return (require('../land-graph/review-hold.js') as typeof import('../land-graph/review-hold.js')).loadReviewHoldPolicy().absenceRepairPush ?? null;
+          } catch { return null; }
+        })();
+        const wanted = (options.repairPushDecision ?? ((e, p) => repairPushStage(e, p) !== null))(end, repairPolicy);
         const r = repairPushBack({ target, checkouts: [...capsuleCheckouts(worktree, (cwd, args) => host.git(cwd, args)), worktree], remote: repairPolicy.remote, repo,
-          push: end.state === 'done', commitMessage: repairCommitMessage(repairPolicy, target),
+          push: wanted && mark !== null, commitMessage: repairCommitMessage(repairPolicy, target),
+          ...(mark ? { mark: { ...mark, subject: `repair #${target.pr}: auto-repair push mark (from ${target.head.slice(0, 12)})` } } : {}),
+          ...(wanted && !mark ? { noPushWhy: 'the auto-repair push mark policy is unreadable — not pushed (fail closed)' } : {}),
           ops: { git: (cwd, args) => host.git(cwd, args), ...(host.prHead ? { prState: () => host.prHead!(target.pr, repo)?.state ?? null } : {}) } });
         emit({ kind: 'output', stream: 'stdout', text: `child harness ${r.line}\n` });
         const goalId = typeof params.goalId === 'string' && params.goalId.trim() ? params.goalId.trim() : `capsule-${id}`;

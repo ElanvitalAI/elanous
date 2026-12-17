@@ -1,0 +1,96 @@
+// Test seam: an in-memory Parallels guest that answers the prlctl calls the transport makes.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { winStore } from '../../../land-graph/win-real-machine.js';
+import { runScenario, scenarioConfig, scenarioPython } from '../../../land-graph/win-scenario-runner.js';
+import { prlctlTransport, vmProbe, withSnapshot, type PrlRun } from '../../../land-graph/win-scenario-prlctl-transport.js';
+import type { SimWorldScenario } from '../types.js';
+
+export function fakePrl(o: { fail?: 'script' | 'timeout' | 'switch' | 'resume'; steps?: string[]; resumeTo?: string } = {}) {
+  const files = new Map<string, Buffer>();
+  const calls: string[][] = [];
+  let state = 'suspended';
+  const name = (body: string, re: RegExp) => body.match(re)?.[1] ?? '';
+  const run: PrlRun = (args) => {
+    calls.push(args);
+    const [verb] = args;
+    if (verb === 'status') return { status: 0, stdout: `VM x exist ${state}\n` };
+    if (verb === 'snapshot-switch') { if (o.fail === 'switch') return { status: 1, stdout: '' }; state = 'suspended'; return { status: 0, stdout: '' }; }
+    if (verb === 'resume') { if (o.fail === 'resume') return { status: 1, stdout: '' }; state = o.resumeTo ?? 'running'; return { status: 0, stdout: '' }; }
+    if (verb === 'suspend') { state = 'suspended'; return { status: 0, stdout: '' }; }
+    if (verb !== 'exec' || args[2] !== '--current-user') return { status: 2, stdout: '' };
+    if (state !== 'running') return { status: 1, stdout: '' };
+    const body = args.at(-1)!;
+    if (body.includes('Add-Content')) {
+      const n = name(body, /'([\w.-]+)\.b64'/);
+      files.set(n + '.b64', Buffer.concat([files.get(n + '.b64') ?? Buffer.alloc(0), Buffer.from(name(body, /-Value '([^']*)'/))]));
+    } else if (body.includes('WriteAllBytes')) {
+      const n = name(body, /'([\w.-]+)'\), \[Convert\]/);
+      files.set(n, Buffer.from(files.get(n + '.b64')!.toString(), 'base64'));
+    } else if (body.includes('ToBase64String')) {
+      const f = files.get(name(body, /'([\w.-]+)'\)\)\)$/));
+      return f ? { status: 0, stdout: f.toString('base64') + '\r\n' } : { status: 1, stdout: '' };
+    } else if (body.includes("'probe.ps1'")) {
+      if (o.fail === 'timeout') return { status: null, stdout: '', timedOut: true };
+      if (o.fail === 'script') return { status: 1, stdout: '' };
+      files.set('probe.json', Buffer.from(JSON.stringify({ ps: '5.1.26100', build: 26300, arch: 'ARM64', win11: true, winget: 'v1.30', culture: 'ko-KR', frame: true })));
+      files.set('probe.png', Buffer.from('png'));
+    } else if (body.includes('uia_runner.py')) {
+      for (const line of o.steps ?? []) files.set(JSON.parse(line).id + '.step.json', Buffer.from(line));
+      for (const line of o.steps ?? []) if (JSON.parse(line).sha256) files.set(JSON.parse(line).id + '.png', Buffer.from('frame'));
+      if (o.fail === 'timeout') return { status: null, stdout: '', timedOut: true };
+    }
+    return { status: 0, stdout: '' };
+  };
+  return { run, files, calls, state: () => state };
+}
+
+const head = 'a'.repeat(40);
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const pass = ['install', 'first-window', 'no-wsl', 'doctor', 'atelier'].map(id =>
+  JSON.stringify({ id, result: 'pass', sha256: sha('frame'), ms: 31, ...(id === 'doctor' ? { rc: 0 } : {}),
+    ...(id === 'install' ? { install: { rc: 0, dir: true, key: true, fresh: true, busy: false, ms: 29 } } : {}) }));
+
+export async function prlScenario(root: string, pr: number, fake: ReturnType<typeof fakePrl>) {
+  const store = winStore(root, () => 'b'.repeat(40));
+  const vm = { host: 'local', vm: 'sim-vm', snapshot: '{sim-snap}' };
+  const out = await withSnapshot(vm, fake.run, () => runScenario({ root, store, pr, head, scenario: 'first-run-no-wsl',
+    hosts: [], target: 'prl:sim-vm@local',
+    transport: (_h, dir) => prlctlTransport({ run: fake.run, vm: vm.vm, dir, timeoutMs: 1000, python: scenarioPython(),
+      config: steps => scenarioConfig(steps, head) }) }));
+  return { out, store };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'WIN-SCENARIO-PRLCTL-TRANSPORT',
+  title: 'Parallels VM transport: snapshot → run → evidence → restore, whatever the run did',
+  async run(ctx) {
+    for (const [pr, fake, result] of [
+      [201, fakePrl({ steps: pass }), 'pass'],
+      [202, fakePrl({ steps: pass.slice(0, 2), fail: 'timeout' }), 'fail'],
+      [203, fakePrl({ steps: [...pass.slice(0, 2), JSON.stringify({ id: 'no-wsl', result: 'fail', sha256: sha('frame'), ms: 9 })] }), 'fail'],
+    ] as const) {
+      const { out, store } = await prlScenario(ctx.universeRoot, pr, fake);
+      assert('value' in out, JSON.stringify(out));
+      assert.equal(out.value?.result, result);
+      assert.equal(out.restore.ok, true);
+      assert.equal(fake.state(), 'suspended');
+      assert.deepEqual(store.show(pr).map(r => r.result), [result]);
+      assert(fake.calls.every(c => c[0] !== 'exec' || c[2] === '--current-user'));
+      ctx.recorder.event('desktop.prl-scenario', { pr, result, restore: out.restore.state });
+    }
+    const probe = fakePrl();
+    const dir = join(ctx.universeRoot, 'probe');
+    mkdirSync(dir, { recursive: true });
+    const r = await vmProbe({ host: 'local', vm: 'sim-vm', snapshot: '{sim-snap}' }, dir, probe.run);
+    assert.equal(r.result, 'pass');
+    const switched = fakePrl({ fail: 'switch' });
+    const refused = await vmProbe({ host: 'local', vm: 'sim-vm', snapshot: '{sim-snap}' }, dir, switched.run);
+    assert.equal(refused.result, 'fail');
+    assert(!switched.calls.some(c => c[0] === 'exec'));
+    ctx.recorder.event('desktop.prl-probe', { result: r.result, refused: refused.result });
+    return { ok: true };
+  },
+}];

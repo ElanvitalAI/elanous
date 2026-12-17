@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-SUB-COORD-CONSUME, module: src/ux-sim/sim-world/supervisors/tc-sub-coord-consume.ts }

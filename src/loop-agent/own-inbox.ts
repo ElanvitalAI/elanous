@@ -36,19 +36,22 @@ export interface OwnInboxPolicy {
   readonly maxBundledRepliesPerTick: number;
   /** The pending window the door fetches before grouping per sender (the SQL LIMIT — the backlog one tick drains). */
   readonly pendingFetchMax: number;
+  /** GUARDIAN-INBOX-BACKLOG: self-sent informational rows (the agent's own events · its replies routed back by an alias) marked seen per tick. */
+  readonly selfInfoAckPerTick: number;
 }
 /** Fail-closed row — the SAME values as `graphs/policies/own-inbox.yaml` (a missing/unreadable/malformed pack never crashes the door). */
-const OWN_INBOX_FAIL_CLOSED: OwnInboxPolicy = { maxBundledRepliesPerTick: 12, pendingFetchMax: 40 };
+const OWN_INBOX_FAIL_CLOSED: OwnInboxPolicy = { maxBundledRepliesPerTick: 12, pendingFetchMax: 40, selfInfoAckPerTick: 200 };
 export const ownInboxPolicyPath = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'policies', 'own-inbox.yaml');
 /** Pure: parse the own-inbox policy pack — a malformed knob throws, no silent default (DSP-INBOX-BACKLOG-38 · YAML-SYSTEM). */
 export function parseOwnInboxPolicy(text: string): OwnInboxPolicy {
-  const y = (parseYaml(text) ?? {}) as { version?: unknown; max_bundled_replies_per_tick?: unknown; pending_fetch_max?: unknown };
+  const y = (parseYaml(text) ?? {}) as { version?: unknown; max_bundled_replies_per_tick?: unknown; pending_fetch_max?: unknown; self_info_ack_per_tick?: unknown };
   if (y.version !== 1) throw new Error(`own-inbox policy pack: version must be 1 (got ${JSON.stringify(y.version)})`);
   const knob = (v: unknown, key: string): number => {
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw new Error(`own-inbox policy pack: ${key} must be a positive integer (got ${JSON.stringify(v)})`);
     return v;
   };
-  return { maxBundledRepliesPerTick: knob(y.max_bundled_replies_per_tick, 'max_bundled_replies_per_tick'), pendingFetchMax: knob(y.pending_fetch_max, 'pending_fetch_max') };
+  return { maxBundledRepliesPerTick: knob(y.max_bundled_replies_per_tick, 'max_bundled_replies_per_tick'), pendingFetchMax: knob(y.pending_fetch_max, 'pending_fetch_max'),
+    selfInfoAckPerTick: y.self_info_ack_per_tick === undefined ? OWN_INBOX_FAIL_CLOSED.selfInfoAckPerTick : knob(y.self_info_ack_per_tick, 'self_info_ack_per_tick') };
 }
 /** Live: the door's knobs from `graphs/policies/own-inbox.yaml`, read fresh per tick; any failure (missing · unreadable ·
  *  malformed) fails closed to OWN_INBOX_FAIL_CLOSED — the same values as the pack — so the door never throws. */
@@ -146,6 +149,30 @@ export function ackInboundReplies(store: MsgStore, address: string, nowMs: numbe
   return count;
 }
 
+/** GUARDIAN-INBOX-BACKLOG (12-17 · GUARDIAN unread 1,524: GUARDIAN→GUARDIAN event 1,225 · reply 149 · since 12-02): a row the agent
+ *  sent to ITSELF is never pending (pendingOwnMail · ackInboundReplies · the backlog disposer all read `sender != address`), so its own
+ *  informational rows — the incident ledger's events to the owner that detected them, a reply that an alias routed back — stayed
+ *  unread forever. Mark them delivered → seen (the compat ack), oldest first, at most `max` per tick (the 12-02 backlog drains over
+ *  ticks · no bulk write). By structured fields only: intent info (or no intent and an informational kind) and not needs-ack — a
+ *  self-sent request / decision / alert stays (it is a real ask the agent's body owns). Never throws. */
+export function ackSelfInformational(store: MsgStore, address: string, max: number): number {
+  let count = 0;
+  try {
+    if (!tickHasTime() || max < 1) return count;
+    const rows = store.db.query(`SELECT m.id FROM msg_messages m WHERE m.recipient = ? AND m.sender = ?
+      AND (m.intent = 'info' OR (m.intent IS NULL AND m.kind IN ('event','reply','incident','info','status','report','fact')))
+      AND COALESCE(m.needs_ack, 0) = 0
+      AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
+      ORDER BY m.id ASC LIMIT ?`).all(address, address, max) as Array<{ id: number }>;
+    for (const r of rows) {
+      if (!tickHasTime()) break;
+      receipt(store, r.id, address, 'delivered');
+      if (receipt(store, r.id, address, 'seen')) count += 1;
+    }
+  } catch { /* fail-soft — the next tick tries again */ }
+  return count;
+}
+
 /** The reply as one line that names the mail it answers (`근거 msg:<id>`). Pure. */
 export function oneLineReply(reply: string, msgId: number): string {
   const line = flat(reply.replace(/\n— 근거: [^\n]*$/u, '')) || '(빈 답)';
@@ -177,6 +204,7 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
     const cursor = readInboxCursor(d.answerCursorFile);
     page = tickInboxPage(d.store, d.address, cursor, d.answerAfterId);
     out.seen += ackInboundReplies(d.store, d.address, d.now.getTime(), d.answerAfterId ? page?.ids.length : undefined, page);
+    out.seen += ackSelfInformational(d.store, d.address, policy.selfInfoAckPerTick);
     if (!tickHasTime()) return { ...out, deferred: true };
     mails = pendingOwnMail(d.store, d.address, d.now.getTime(), policy.pendingFetchMax + 1, { page });
   } catch { return out; }

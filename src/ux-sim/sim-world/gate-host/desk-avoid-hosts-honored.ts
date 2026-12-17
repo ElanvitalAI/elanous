@@ -23,13 +23,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     ctx.recorder.event('gate.desk.avoid', actual);
     return actual.launched === 0 && actual.status === 'queued' && actual.reason === true ? { ok: true } : { ok: false, diff: JSON.stringify(actual) };
   } },
-  { id: 'DESK-AVOID-UNION-ON-RESUBMIT', title: 'Resubmission preserves both lists', async run(ctx) {
+  { id: 'DESK-AVOID-UNION-ON-RESUBMIT', title: 'Resubmission preserves infra failures alongside the latest list', async run(ctx) {
     const store = fileDeskStore(mkdtempSync(join(ctx.universeRoot, 'desk-')));
-    submit(store, kinds, input(hosts[0]!), 0);
+    const first = input(hosts[0]!);
+    submit(store, kinds, { ...first, params: { ...first.params, avoid_log: hosts[0]! } }, 0);
     const job = submit(store, kinds, input(hosts[1]!), 1).job;
     const actual = job.params.avoid_hosts;
     ctx.recorder.event('gate.desk.union', { actual });
-    return actual === [hosts[0], hosts[1]].join(',') ? { ok: true } : { ok: false, diff: String(actual) };
+    return actual === [hosts[1], hosts[0]].join(',') ? { ok: true } : { ok: false, diff: String(actual) };
   } },
   { id: 'DESK-AVOID-EVENT', title: 'Synthetic gate job is submitted in the isolated universe', async run(ctx) {
     const root = mkdtempSync(join(ctx.universeRoot, 'universe-'));

@@ -53,18 +53,20 @@ for (const ledger of ['incident', 'landing']) {
   });
 }
 
-test('an incident before the measurement window still allows exactly one rollback', async () => {
-  const { scene } = parseElanSimScene(readFileSync(join(REPO_ROOT, CONF), 'utf8'));
-  const { scene: control } = parseElanSimScene(readFileSync(join(REPO_ROOT, CONTROL), 'utf8'));
-  const world = scene!.world!;
-  const incident = (world.incidents as Record<string, unknown>[])[0]!;
-  const calibration = world.calibration as Record<string, unknown>;
-  const receipt = await runElanSimScene({
-    ...control!,
-    world: { ...world, incidents: [{ ...incident, at_min: calibration.at_min }] },
+// The minute-35 KPI counts the trailing hour, including minute -25 even before adoption.
+for (const [minute, expected] of [[-26, CONTROL], [-25, CONF]] as const) {
+  test(`incident at minute ${minute} respects the trailing-hour boundary`, async () => {
+    const { scene } = parseElanSimScene(readFileSync(join(REPO_ROOT, CONF), 'utf8'));
+    const { scene: oracle } = parseElanSimScene(readFileSync(join(REPO_ROOT, expected), 'utf8'));
+    const world = scene!.world!;
+    const incident = (world.incidents as Record<string, unknown>[])[0]!;
+    const receipt = await runElanSimScene({
+      ...oracle!,
+      world: { ...world, incidents: [{ ...incident, at_min: minute }] },
+    });
+    expect(receipt.verdict, JSON.stringify(receipt.expect)).toBe('pass');
   });
-  expect(receipt.verdict, JSON.stringify(receipt.expect)).toBe('pass');
-});
+}
 
 test('a broken op-phase.yaml is an error (exit 2), never a pass', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cos-revert-gate-')); dirs.push(root);

@@ -6,7 +6,7 @@
 // it was shown (`confirm`) — the daemon re-folds and refuses a mismatch — and only appears for a person.
 import { useCallback, useEffect, useState } from 'react';
 import type { NexusClient, WeaveFreezeDoorResponse } from '@/nexus/client';
-import type { FreezeProposal } from '../../../../../src/graph-v2/author/weave-freeze';
+import type { FreezeProposal } from '../../../../../src/graph-v2/author/weave-freeze-types';
 import { applyButton, freezeStripView } from './weave-freeze';
 
 export type WeaveFreezeClient = Pick<NexusClient, 'getWeaveFreeze' | 'postWeaveFreeze'>;

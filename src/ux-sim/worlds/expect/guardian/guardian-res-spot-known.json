@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-RES-SPOT-KNOWN": {
+      "expect": "green",
+      "reason": "Guardian spot ledger rows are known to RES and their prices are included in spending.",
+      "greenSince": "GUARDIAN-RES-SPOT-KNOWN"
+    }
+  }
+}

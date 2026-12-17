@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-REVIEW-MERGE-DELTA-RESOLUTION-HUNK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-REVIEW-MERGE-DELTA-RESOLUTION-HUNK-PROOF.ts }

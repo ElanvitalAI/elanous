@@ -6,7 +6,7 @@ import { hostname, homedir } from 'node:os';
 import { join } from 'node:path';
 import { stageLedgerPath } from './index.js';
 import {
-  fileReviewLedgerStore, loadReviewStagePolicy, projectReviewLedger, readGuardianReviewActivity, readLandReview,
+  fileReviewLedgerStore, loadReviewStagePolicy, reviewGapLedgerPath, projectReviewLedger, readGuardianReviewActivity, readLandReview,
   readReviewQueueSummary, reviewSubject, REVIEW_STAGE, type GuardianReviewActivity, type ReviewIo, type ReviewQueueSummary,
   type ReviewSlotPort, type ReviewStagePolicy,
 } from './review.js';
@@ -39,6 +39,8 @@ function landProjectionLive(stateRoot: string): ReturnType<typeof projectReviewL
   const path = stageLedgerPath(stateRoot, REVIEW_STAGE);
   let key: string;
   try { const st = statSync(path); key = `${path}:${st.mtimeMs}:${st.size}`; } catch { return null; }
+  // REVIEW-LEDGER-WRITE-GAP-FU ②: the gap file is part of the ledger version (a new gap row changes the projection)
+  try { const g = statSync(reviewGapLedgerPath(stateRoot)); key += `:${g.mtimeMs}:${g.size}`; } catch { /* no gap file */ }
   if (landProjection?.key === key) return landProjection.proj;
   const read = fileReviewLedgerStore(stateRoot).read();
   if (!read.ok) return null;

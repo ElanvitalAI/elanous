@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-GREEN-ZERO-1209
+    module: src/ux-sim/sim-world/judge/judge-green-zero-1209.ts

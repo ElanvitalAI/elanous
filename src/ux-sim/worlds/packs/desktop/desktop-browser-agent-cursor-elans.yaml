@@ -13,5 +13,7 @@ scenarios:
     module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
   - id: DESKTOP-BROWSER-AGENT-CURSOR-STOP-DECIDED
     module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
+  - id: DESKTOP-BROWSER-AGENT-CURSOR-STOP-DECIDED-ELSEWHERE
+    module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts
   - id: DESKTOP-BROWSER-AGENT-CURSOR-STALE-DRAW
     module: src/ux-sim/sim-world/desktop/desktop-browser-agent-cursor-elans.ts

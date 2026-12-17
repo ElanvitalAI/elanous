@@ -10,7 +10,7 @@
  *   retry <id> --window <iso>            re-arm an exception window
  */
 import type { Command } from 'commander';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { availableParallelism, cpus, homedir, loadavg } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
@@ -40,6 +40,15 @@ import type { RowIsolateDeps } from './trigger-registry.js';
 import type { CronPortBundle } from './cron-port.js';
 
 export const TRIGGER_DECLARATION_DRIFT_LOG = 'trigger-declaration-drift';
+/** RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: the install pass's counts — `{stateRoot}/loops/<this>` (the rail done-mark attaches it). */
+export const TRIGGER_REGISTER_SUMMARY = 'trigger-register-last.json';
+/** tmp → rename in the same directory (a reader sees the old or the new file, never a half-written one) · throws on failure. */
+function writeJsonAtomic(path: string, body: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(body)}\n`);
+  renameSync(tmp, path);
+}
 /** Marker on the one crontab line that drives every registered trigger. */
 export const TRIGGER_TICK_LOOP_ID = 'graph-trigger-tick';
 export const TRIGGER_TICK_MARKER = `elanous-loop=${TRIGGER_TICK_LOOP_ID}`;
@@ -504,11 +513,34 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     .option('--update', 'Replace a changed declaration').option('--state-root <dir>').option('--json')
     .action((files: string[], opts: { update?: boolean; stateRoot?: string; json?: boolean }) => handle(async () => {
       const { root, stateRoot } = roots(opts);
+      // LOOP-AGENTS-AS-PLUGINS P3: with no files, installed plugins' loop-agent shims register too (a rail re-register keeps them)
+      // (a shim the package itself ships under graphs/triggers/ is the package's — never registered twice)
+      const installPass = !files.length && !!opts.update;
+      // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB r1d: the summary is a run-stamped marker, written atomically BEFORE anything can fail
+      // ({runId, state: running, rejectedSince carried}) and replaced at the end ({state: done, counts}). A pass that dies in between
+      // leaves «running» for its own run (the done-mark reads incomplete) — never the last pass's counts — and rejectedSince survives.
+      const summaryPath = join(stateRoot, 'loops', TRIGGER_REGISTER_SUMMARY);
+      const runId = process.env.OPS_RUN?.trim() || null;
+      let carriedSince: string | null = null;
+      const writeSummary = (body: Record<string, unknown>): void => {
+        try { writeJsonAtomic(summaryPath, body); }
+        catch (error) { console.error(`trigger register: summary write failed (${summaryPath}): ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+      };
+      if (installPass) {
+        try {
+          const prev = JSON.parse(readFileSync(summaryPath, 'utf8')) as { state?: string; rejected?: number; rejectedSince?: string | null };
+          if ((prev.rejected ?? 0) > 0 || prev.state === 'running') carriedSince = prev.rejectedSince ?? null;
+        } catch { /* first pass */ }
+        // r1e: no start marker = no pass — an earlier `done` of this same run could otherwise be attached as this attempt's counts
+        try { writeJsonAtomic(summaryPath, { runId, state: 'running', at: (deps.now?.() ?? new Date()).toISOString(), rejectedSince: carriedSince, driftLog: TRIGGER_DECLARATION_DRIFT_LOG }); }
+        catch (error) {
+          // r1f: also drop the old summary (a same-run `done` from an earlier visit must not be attached) — a failed unlink keeps the first error
+          try { unlinkSync(summaryPath); } catch { /* the original error is what we report */ }
+          throw new Error(`trigger register: start marker write failed (${summaryPath}) — pass not run: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
       const db = openTriggerRegistry(stateRoot, root);
       try {
-        // LOOP-AGENTS-AS-PLUGINS P3: with no files, installed plugins' loop-agent shims register too (a rail re-register keeps them)
-        // (a shim the package itself ships under graphs/triggers/ is the package's — never registered twice)
-        const installPass = !files.length && !!opts.update;
         const known = new Map(listTriggers(db).map(row => [row.graphId, row]));
         const knownByPath = new Map([...known.values()].map(row => [pinnedGraphPath(root, row.file), row]));
         const shipped = files.length ? [] : installPass ? shippedTriggerFiles(root, new Set(knownByPath.keys())) : triggerGraphFiles(root);
@@ -546,6 +578,14 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
             return [];
           }
         });
+        if (installPass) {
+          // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: the pass leaves its counts (the rail's done-mark attaches them to rail.done) —
+          // «rejected M» stays visible on every rail, and `rejectedSince` carries the first pass of an unbroken M>0 streak.
+          const at = (deps.now?.() ?? new Date()).toISOString();
+          // runId = the rail graph run that called this pass (ops-step OPS_RUN) — the done-mark attaches only its own run's counts
+          writeSummary({ runId, state: 'done', at, registered: results.length, rejected: refused.length, rejectedRegistered: refused.filter(r => r.registrySha !== null).length,
+            rejectedSince: refused.length ? (carriedSince ?? at) : null, driftLog: TRIGGER_DECLARATION_DRIFT_LOG });
+        }
         if (installPass && refused.length) {
           const at = (deps.now?.() ?? new Date()).toISOString();
           appendLoopLog(TRIGGER_DECLARATION_DRIFT_LOG, refused.map(({ refused: why, ...drift }) =>
@@ -557,7 +597,11 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         for (const issue of issues) console.error(`${issue.kind} ${issue.id}: ${issue.reason} (${issue.path})`);
         if (issues.length) process.exitCode = 1;
         for (const s of stale) console.error(`skipped ${s.file} (${s.graphId}): ${s.skipped}`);
-        if (refused.length) { for (const r of refused) console.error(`refused ${r.file}: ${r.refused}`); process.exitCode = 1; }
+        for (const r of refused) console.error(`refused ${r.file}: ${r.refused}`);
+        // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB: in the install pass (rail re-register) a declaration that was never registered and still
+        // does not validate is drift (the drift log above) — the pass fails only when a REGISTERED trigger's declaration is refused
+        // (that would leave a live loop on a stale row). Named files and the plain batch keep «any refusal = exit 1».
+        if (installPass ? refused.some(r => r.registrySha !== null) : refused.length) process.exitCode = 1;
       } finally { db.close(); }
       await (deps.reconcileTabs ?? reconcileLoopTabsQuietly)(root, stateRoot);
     }));

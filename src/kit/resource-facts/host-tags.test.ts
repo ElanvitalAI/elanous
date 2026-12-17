@@ -106,7 +106,7 @@ describe('facts carry tags · state · registry health', () => {
     const vmOnboard = { id: 'vm:spot-new', kind: 'vm', host: 'spot-new', declaredState: 'live', state: 'live', reason: null,
       meta: { registryState: 'active', tags: [] } };
     const fOnboard = facts({}, [vmOnboard]);
-    expect(fOnboard.hosts.find(h => h.host === 'spot-new')?.registryHealth).toBe('onboarding');
+    expect(fOnboard.hosts.find(h => h.host === 'spot-new')?.registryHealth).toBe('unmeasured');
   });
   test('a guardian spot row keeps its policy tags over its registry row · a person\'s row does not (TEST-RUN-DESK-ZERO-RUN)', () => {
     const reg = (host: string, tags: string[]) => [
@@ -128,12 +128,12 @@ describe('facts carry tags · state · registry health', () => {
     expect(ownedTags).not.toContain('capability:userns');
     expect(ownedTags).not.toContain('role:release-host');
   });
-  test('no registry health yet: healthy reads as ready · unknown as onboarding · an unapproved paid VM is never picked', () => {
+  test('no registry health yet: healthy reads as ready · unknown as unmeasured · an unapproved paid VM is never picked', () => {
     const f = facts({ vmD: { roles: ['review'], health: 'healthy', tags: ['role:codex-mirror'] },
       seedOnly: { roles: ['gate'], tags: ['role:codex-mirror'] },
       unpaid: { roles: ['gate'], health: 'healthy', paid: true, paidApproved: false, tags: ['role:codex-mirror'] } });
     expect(f.hosts.find(h => h.host === 'vmD')!.registryHealth).toBe('ready');
-    expect(f.hosts.find(h => h.host === 'seedOnly')!.registryHealth).toBe('onboarding');
+    expect(f.hosts.find(h => h.host === 'seedOnly')!.registryHealth).toBe('unmeasured');
     expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual(['vmD']);
   });
 });

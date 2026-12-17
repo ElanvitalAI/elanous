@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-NATIVE-SCREEN-LEDGER
+    module: src/ux-sim/sim-world/desktop/rtcu-native-screen-ledger.ts

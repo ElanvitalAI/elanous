@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-HARVEST-CLAIM-NO-SLOT
+    module: src/ux-sim/sim-world/supervisors/mission-harvest-claim-slot-dedup.ts
+  - id: MISSION-HARVEST-OPEN-PR-DEDUP
+    module: src/ux-sim/sim-world/supervisors/mission-harvest-claim-slot-dedup.ts

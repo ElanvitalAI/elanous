@@ -52,6 +52,9 @@ providers:
     # management ports — opened only to these sources (never 0.0.0.0/0). tailnet = the CGNAT range of the tailnet; the requester's
     # public egress IP is added at request time (`--admin-from <cidr>` adds more).
     admin_ports: { linux: [22], windows: [3389] }
+    # WIN-LEASE-SSH-ALIAS: `eln res lease ssh-alias <id> --host <ledger name> --user <account>` writes a managed ssh block
+    # (<res root>/lease-ssh/config · used with `ssh -F` · ~/.ssh/config untouched) · the vm stop path removes it. The account is an argument.
+    ssh_alias: { identity_file: '~/.ssh/id_ed25519' }
     admin_sources: [100.64.0.0/10]
     add_requester_egress_ip: true
   # the capacity planner's catalog hosts (aws1 · gcp1 …) are linux machines started/stopped by the burst graph. They are asked for by

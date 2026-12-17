@@ -1391,18 +1391,14 @@ test('throwing delivery retries superseded and no-checkout alerts on the next ti
   for (const step of ['rc-7h', 'hard-5h', 'rc-150m'] as const) expect(stamp(root, step).notifiedAt).toBe(at(20).toISOString());
 
   const missing = newRoot(), m = harness(at(420));
-  const env = process.env.ELANOUS_REHEARSAL_GIT_CWD;
-  try {
-    delete process.env.ELANOUS_REHEARSAL_GIT_CWD;
-    m.deps.notify = () => { throw new Error('offline'); };
-    expect((await runRehearsalTick({ ledgerRoot: missing, apply: true }, m.deps)).notificationFailures).toBe(1);
-    const retry = harness(at(400));
-    await runRehearsalTick({ ledgerRoot: missing, apply: true }, retry.deps);
-    expect(retry.calls).toEqual([]);
-    expect(retry.notifications).toHaveLength(1);
-    expect(retry.notifications[0]).toContain('ELANOUS_REHEARSAL_GIT_CWD');
-    expect(stamp(missing, 'rc-7h')).toMatchObject({ outcome: 'no-checkout', notifiedAt: at(400).toISOString() });
-  } finally { if (env === undefined) delete process.env.ELANOUS_REHEARSAL_GIT_CWD; else process.env.ELANOUS_REHEARSAL_GIT_CWD = env; }
+  m.deps.notify = () => { throw new Error('offline'); };
+  expect((await runRehearsalTick({ ledgerRoot: missing, apply: true, forceNoCheckout: 'rc-7h' }, m.deps)).notificationFailures).toBe(1);
+  const retry = harness(at(400));
+  await runRehearsalTick({ ledgerRoot: missing, apply: true }, retry.deps);
+  expect(retry.calls).toEqual([]);
+  expect(retry.notifications).toHaveLength(1);
+  expect(retry.notifications[0]).toContain('could not open its own checkout');
+  expect(stamp(missing, 'rc-7h')).toMatchObject({ outcome: 'no-checkout', notifiedAt: at(400).toISOString() });
 });
 
 test('late wake runs only rc-150m; from -45m on every unstamped step is superseded', async () => {
@@ -1432,22 +1428,30 @@ test('unmeasured is not green; absent or dirty checkout has one notification and
   expect(stamp(unknown, 'rc-7h').outcome).toBe('unmeasured');
   expect(u.calls).toHaveLength(1);
   const missing = newRoot(), m = harness(at(420));
-  const prior = process.env.ELANOUS_REHEARSAL_GIT_CWD;
-  try {
-    delete process.env.ELANOUS_REHEARSAL_GIT_CWD;
-    await runRehearsalTick({ ledgerRoot: missing, apply: true }, m.deps);
-  } finally { if (prior === undefined) delete process.env.ELANOUS_REHEARSAL_GIT_CWD; else process.env.ELANOUS_REHEARSAL_GIT_CWD = prior; }
+  const forced = await runRehearsalTick({ ledgerRoot: missing, apply: true, forceNoCheckout: 'rc-7h' }, m.deps);
   expect(stamp(missing, 'rc-7h').outcome).toBe('no-checkout');
+  expect(forced.lateMilestones).toBe(1);
+  expect(forced.incident).toMatchObject({ key: `rehearsal:${schedule.version}:rc-7h`, owner: 'RELEASE-ROCKET', outcome: 'opened' });
   expect(m.calls).toHaveLength(0);
   expect(m.gitCalls).toHaveLength(0);
   expect(m.notifications).toHaveLength(1);
-  expect(m.notifications[0]).toContain('ELANOUS_REHEARSAL_GIT_CWD');
+  expect(m.notifications[0]).toContain('could not open its own checkout');
   const dirty = newRoot(), d = harness(at(420), rc(), true);
   await runRehearsalTick({ ledgerRoot: dirty, apply: true, checkout: '/fake/checkout' }, d.deps);
   expect(stamp(dirty, 'rc-7h').outcome).toBe('checkout-dirty');
   expect(d.gitCalls).toEqual(['status --porcelain']);
   expect(d.calls).toHaveLength(0);
   expect(d.notifications).toHaveLength(1);
+});
+
+test('an explicit rehearsal checkout preserves local files before any fetch or reset', async () => {
+  const root = newRoot(), checkout = newRoot(false), h = harness(at(420));
+  expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: checkout }).status).toBe(0);
+  writeFileSync(join(checkout, 'notes'), 'keep this draft');
+  await runRehearsalTick({ ledgerRoot: root, apply: true, checkout }, { ...h.deps, git: undefined });
+  expect(stamp(root, 'rc-7h').outcome).toBe('checkout-dirty');
+  expect(readFileSync(join(checkout, 'notes'), 'utf8')).toBe('keep this draft');
+  expect(h.calls).toEqual([]);
 });
 
 test('regression, unclassified failures, git failure and runner throw remain distinct in stamps and alerts', async () => {
@@ -1717,22 +1721,25 @@ test('CLI apply reports unmeasured and no-checkout as failures without suppressi
     registerReleaseCommands(cli, { ledgerRoot: root }, {}, {}, {}, h.deps);
     const output: string[] = [];
     const original = process.stdout.write, oldError = console.error, exit = process.exitCode;
-    const env = process.env.ELANOUS_REHEARSAL_GIT_CWD;
     try {
-      delete process.env.ELANOUS_REHEARSAL_GIT_CWD;
       process.exitCode = 0;
       process.stdout.write = ((chunk: string) => { output.push(String(chunk)); return true; }) as typeof process.stdout.write;
       console.error = () => {};
+      h.deps.repoSource = '/fake/source';
+      h.deps.git = (args) => {
+        h.gitCalls.push(args.join(' '));
+        if (missing && args[0] === 'clone') return { rc: 1, stdout: '', stderr: 'clone refused' };
+        return { rc: 0, stdout: args[0] === 'rev-parse' ? '1234567890abcdef\n' : '', stderr: '' };
+      };
       await cli.parseAsync(['release', 'rehearsal', 'tick', '--apply', ...(missing ? [] : ['--checkout', '/fake/checkout']), '--json'], { from: 'user' });
       expect(process.exitCode).toBe(1);
     } finally {
       process.exitCode = exit ?? 0;
       process.stdout.write = original;
       console.error = oldError;
-      if (env === undefined) delete process.env.ELANOUS_REHEARSAL_GIT_CWD; else process.env.ELANOUS_REHEARSAL_GIT_CWD = env;
     }
     expect(output).toHaveLength(1);
-    expect(JSON.parse(output[0]!)).toMatchObject({ ok: false, stamps: [{ outcome: missing ? 'no-checkout' : 'unmeasured' }] });
+    expect(JSON.parse(output[0]!)).toMatchObject({ ok: false, stamps: [{ outcome: missing ? 'no-checkout' : 'unmeasured' }], lateMilestones: missing ? 1 : 0 });
     expect(h.calls).toHaveLength(missing ? 0 : 1);
     expect(h.notifications).toHaveLength(1);
   }
@@ -1788,7 +1795,7 @@ test('graph tick routes a successful JSON recipe outcome to done and errors to f
   const graph = join(import.meta.dir, '..', '..', 'graphs', 'release-rehearsal', 'release-rehearsal.yaml');
   const recipe = parseYaml(readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'release-rehearsal', 'recipes.yaml'), 'utf8')) as { tick: { command: string; timeout_ms: number } };
   expect(recipe.tick.timeout_ms).toBe(18_000_000);
-  expect(recipe.tick.command).toContain('ELANOUS_REHEARSAL_GIT_CWD');
+  expect(recipe.tick.command).not.toContain('ELANOUS_REHEARSAL_GIT_CWD');
   expect(recipe.tick.command).toContain('"--apply", "--json"');
   for (const [exitCode, expected] of [[0, 'done'], [1, 'failed']] as const) {
     const result = await runGraph(graph, { deps: { root, runBash: async (command) => {
@@ -1808,10 +1815,10 @@ test('recipe actually launches in configured checkout and passes the CLI JSON in
   chmodSync(join(bin, 'bun'), 0o755);
   const recipe = parseYaml(readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'release-rehearsal', 'recipes.yaml'), 'utf8')) as { tick: { command: string } };
   const result = spawnSync('/bin/bash', ['-c', recipe.tick.command], { cwd: import.meta.dir,
-    encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELANOUS_GRAPH_DIR: join(import.meta.dir, '..', '..', 'graphs', 'release-rehearsal'), ELANOUS_REHEARSAL_GIT_CWD: checkout } });
+    encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELANOUS_GRAPH_DIR: join(import.meta.dir, '..', '..', 'graphs', 'release-rehearsal') } });
   expect(result.status).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ outcome: 'ok', tick: { ok: true, status: 'no-schedule' } });
-  expect(realpathSync(readFileSync(seen, 'utf8').trim())).toBe(realpathSync(checkout));
+  expect(realpathSync(readFileSync(seen, 'utf8').trim())).toBe(realpathSync(join(import.meta.dir, '..', '..')));
 });
 
 test('REHEARSAL-RECOVERY-PATH: gate shard measurement gap resumes from gate and records recovery evidence', async () => {

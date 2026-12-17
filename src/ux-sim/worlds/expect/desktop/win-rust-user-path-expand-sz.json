@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-RUST-USER-PATH-EXPAND-SZ": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-RUST-USER-PATH-EXPAND-SZ",
+      "reason": "doctor --add rust adds cargo bin to HKCU\\Environment Path through ensureWinUserPathDir: the value stays REG_EXPAND_SZ (created as ExpandString when absent), %USERPROFILE%/%LOCALAPPDATA% entries keep their raw text, cargo bin is prepended once, WM_SETTINGCHANGE is broadcast, a re-run or an existing entry (case/trailing backslash/raw %VAR% form) writes nothing, and a refused write is a failed path step. r1 must: a REG_SZ Path keeps its kind and its literal %USERPROFILE%\\.cargo\\bin never counts as cargo bin (cargo bin added once), and a profile without HKCU\\Environment gets the key and a REG_EXPAND_SZ Path (CreateSubKey). Reverting to SetEnvironmentVariable('Path', …, 'User') turns the scene red."
+    }
+  }
+}

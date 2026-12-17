@@ -1,8 +1,9 @@
-import { runElanSimScene } from '../../elan-sim/run.js';
+import { join } from 'node:path';
+import { runElanSimFile, runElanSimScene, scenesDir } from '../../elan-sim/run.js';
 import { parseElanSimScene } from '../../elan-sim/scene.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
-async function runCase(ctx: SimWorldScenarioContext, hands: number, cells: number, ticks = 1, refill = false) {
+async function runCase(ctx: SimWorldScenarioContext, hands: number, cells: number, refill = false) {
   const parsed = parseElanSimScene(JSON.stringify({
     schema: 'elan-sim-scene@1', id: 'DSP-SYNTHETIC', agent: 'dsp', start: '2026-12-12T00:00:00Z', tick_min: 10,
     world: {
@@ -10,7 +11,7 @@ async function runCase(ctx: SimWorldScenarioContext, hands: number, cells: numbe
       cells: Array.from({ length: cells }, (_, i) => ({ id: `READY-${i}`, title: 'Ready', status: 'yellow', priority: 'P1', paths: refill && i === 2 ? ['src/kit/example/refill.ts'] : [] })),
       mainPaths: refill ? ['src/kit/example/refill.ts', 'src/kit/example/refill.test.ts'] : [],
     },
-    ticks: Array.from({ length: ticks }, () => ({})),
+    ticks: [{}],
     expect: [{ kind: 'acted', row: 'supply-refill' }],
   }));
   if (!parsed.scene) throw new Error(parsed.errors.join('; '));
@@ -22,12 +23,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'DSP assignment, reclamation, and supply refill',
   async run(ctx) {
     const zero = await runCase(ctx, 0, 1);
-    const one = await runCase(ctx, 1, 1, 3);
-    const two = await runCase(ctx, 2, 3, 1, true);
+    const { receipt: one, errors } = await runElanSimFile(
+      join(scenesDir('dsp'), 'ELAN-SIM-BIND-DSP.yaml'), 'dsp', { universeRoot: ctx.universeRoot },
+    );
+    if (!one) return { ok: false, diff: errors.join('; ') };
+    const two = await runCase(ctx, 2, 3, true);
     const events = (receipt: typeof one, tick: number, row: string) => receipt.ticks[tick - 1]?.events.filter(e => e.row === row) ?? [];
     const detail = (receipt: typeof one) => events(receipt, 1, 'supply-refill')[0]?.detail;
     ctx.recorder.event('dsp.checked', { zero, one, two });
     if ([zero, one, two].some(r => r.verdict !== 'pass')) return { ok: false, diff: 'DSP receipt did not pass' };
+    if (zero.ticks[0]?.events.filter(e => e.kind === 'card').length !== 1) return { ok: false, diff: 'No idle hands must raise exactly one card' };
     if (events(zero, 1, 'assign').length !== 0 || !detail(zero)?.startsWith('ready=1;')) return { ok: false, diff: 'No hand must leave one ready cell unassigned' };
     if (events(one, 1, 'assign').length !== 1 || events(one, 1, 'supply-refill').length !== 1 || detail(one) !== 'ready=0; exhausted') return { ok: false, diff: 'One idle hand and one ready cell must assign once, leave ready zero, and run one refill' };
     if (events(two, 1, 'assign').length !== 2 || detail(two) !== 'ready=1; partial'

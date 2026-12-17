@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CONTRACT-AT-REGISTRATION": {
+      "expect": "green",
+      "greenSince": "2026-12-17 GOAL-CONTRACT-AT-REGISTRATION (this PR)",
+      "reason": "The real cell door drafts a goal-contract@1 for a contractless code cell from its own fields (or refuses naming needs-contract and why · security4 never guessed), contract-intake drafts the legacy contractless cells through the set door with an undo row first, and the fleet conductor names the skipped cells as needs-contract."
+    }
+  }
+}

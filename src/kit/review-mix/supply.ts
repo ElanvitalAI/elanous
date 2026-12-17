@@ -24,11 +24,19 @@ export type ReviewerSupplyRow = MemberSupplyRow<MixReviewer>;
 export interface AdaptiveMix { readonly mix: MixWeights; readonly rows: readonly ReviewerSupplyRow[]; readonly line: string }
 
 /** The review split = the common supply split (kit/llm-supply splitByPace) over the review allowed set → MixWeights. */
-export function adaptiveReviewMix(input: { base: MixWeights; supply: readonly ReviewerSupply[]; policy: AdaptivePolicy; now: number }): AdaptiveMix {
-  const s = splitByPace<MixReviewer>({ base: input.base as Readonly<Record<MixReviewer, number>>, supply: input.supply, policy: input.policy, now: input.now });
+export function adaptiveReviewMix(input: { base: MixWeights; supply: readonly ReviewerSupply[]; policy: AdaptivePolicy & Pick<AdaptiveConfig, 'equalPair'>; now: number }): AdaptiveMix {
+  const split = (policy: AdaptivePolicy) => splitByPace<MixReviewer>({ ...input, base: input.base as Readonly<Record<MixReviewer, number>>, policy });
+  let s = split(input.policy);
+  const pair = input.policy.equalPair;
+  // Apply parity only after the quota and availability checks. Keep the account picks and ledger in sync with the split.
+  if (pair && s.rows.filter(r => r.percent > 0).length === pair.length && pair.every(r => s.shares[r] > 0)) {
+    const half = 100 / pair.length;
+    s = split({ ...input.policy, floorPercent: half, ceilingPercent: half });
+  }
   const pct = (r: MixReviewer) => s.shares[r] ?? 0;
   const grok = pct('grok');
-  return { mix: { terra: pct('terra'), 'claude-acp': pct('claude-acp'), 'gemini-acp': pct('gemini-acp'), ...(grok > 0 ? { grok } : {}) }, rows: s.rows, line: s.line };
+  const agyClaude = pct('agy-claude');
+  return { mix: { terra: pct('terra'), 'claude-acp': pct('claude-acp'), 'gemini-acp': pct('gemini-acp'), ...(agyClaude > 0 ? { 'agy-claude': agyClaude } : {}), ...(grok > 0 ? { grok } : {}) }, rows: s.rows, line: s.line };
 }
 
 
@@ -38,7 +46,10 @@ export function adaptiveReviewMix(input: { base: MixWeights; supply: readonly Re
 /** review.yaml `adaptive.supply.<reviewer>`: `pace` = a usage pace id (`provider:account`) or a provider (every `<provider>:*` row) ·
  *  `pool: claude` = the Claude review accounts (fuel samples) · `cap_percent` = a lower stop line for reviews (grok 70). */
 export interface SupplySource { readonly pace?: string; readonly pool?: 'claude'; readonly capPercent?: number }
-export interface AdaptiveConfig extends AdaptivePolicy { readonly supply: Readonly<Partial<Record<MixReviewer, SupplySource>>> }
+export interface AdaptiveConfig extends AdaptivePolicy { readonly supply: Readonly<Partial<Record<MixReviewer, SupplySource>>>;
+  readonly equalPair?: readonly MixReviewer[];
+  /** GUARDIAN-ALLOC-PUBLISH-LIVE: the Guardian snapshot is the split while younger than this (absent = always compute live). */
+  readonly snapshotMaxAgeMin?: number }
 
 /** The usage pace row shape read here (kit/resource-facts/llm-mix PaceRow). */
 export interface PaceFact { readonly id: string; readonly usedPercent: number | null; readonly capPercent: number; readonly endMs: number | null }
@@ -95,5 +106,10 @@ export function parseAdaptive(raw: unknown, reviewers: readonly MixReviewer[], b
     const capPercent = s.cap_percent === undefined ? undefined : typeof s.cap_percent === 'number' && s.cap_percent > 0 && s.cap_percent <= 100 ? s.cap_percent : bad(`adaptive.supply.${k}.cap_percent`); // 출처: #47055 review.yaml adaptive / scene value
     supply[k as MixReviewer] = { ...(pace ? { pace } : {}), ...(pool ? { pool } : {}), ...(capPercent !== undefined ? { capPercent } : {}) };
   }
-  return { floorPercent, ceilingPercent, minHours, unknownResetHours, supply };
+  const pair = v.equal_pair;
+  if (pair !== undefined && (!Array.isArray(pair) || pair.length !== 2 || pair[0] === pair[1] || !pair.every(r => reviewers.includes(r)))) {
+    bad('adaptive.equal_pair (two distinct reviewers)');
+  }
+  const snapshotMaxAgeMin = v.snapshot_max_age_min === undefined ? undefined : pct('snapshot_max_age_min', 1, 1440);
+  return { floorPercent, ceilingPercent, minHours, unknownResetHours, supply, ...(pair ? { equalPair: pair as MixReviewer[] } : {}), ...(snapshotMaxAgeMin !== undefined ? { snapshotMaxAgeMin } : {}) };
 }

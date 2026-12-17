@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-AUTO-CAPTURE-DOCS-VIDEO": {
+      "expect": "green",
+      "greenSince": "2026-12-16 RTCU-AUTO-CAPTURE-DOCS-VIDEO",
+      "reason": "Elanous capture keeps masked evidence without a partial receipt. Stale windows fail with an incomplete timeline."
+    }
+  }
+}

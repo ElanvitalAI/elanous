@@ -6,6 +6,7 @@
 //   E2:      A web page whose HTML read is CORS-refused but allows framing is shown inline by address; a
 //            frame-refusing page renders an explicit notice with «Open beside chat».
 import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 import type { SimWorldScenario } from '../types.js';
 
@@ -87,11 +88,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const initialFrame = cardHost.querySelector('iframe[data-elanous-html-preview]') as HTMLIFrameElement | null;
       if (!initialFrame) return { ok: false, reason: 'missing-initial-iframe', diff: cardHost.innerHTML };
 
-      // Simulate scroll position & stateful input inside the preview frame before opening beside chat.
-      initialFrame.scrollTop = 240;
-      const syntheticInput = win.document.createElement('input');
-      syntheticInput.value = `quarter-seed-${ctx.seed}`;
-      initialFrame.appendChild(syntheticInput);
+      // JSDOM lacks Chromium's atomic moveBefore. Model the report document by browsing
+      // context. Ordinary reparenting creates a fresh window and loses the report.
+      const reports = new WeakMap<Window, Document>();
+      const reportOf = (frame?: HTMLIFrameElement | null) =>
+        frame?.contentWindow ? reports.get(frame.contentWindow) ?? frame.contentDocument : null;
+      if (!('moveBefore' in win.Element.prototype)) {
+        Object.defineProperty(win.Element.prototype, 'moveBefore', {
+          value(this: Element, node: Node, before: Node | null) {
+            if (!(node instanceof win.HTMLIFrameElement) || !node.isConnected || !this.isConnected
+                || node.ownerDocument !== this.ownerDocument) throw new Error('invalid atomic iframe move');
+            const report = reportOf(node);
+            this.insertBefore(node, before);
+            if (report && node.contentWindow) reports.set(node.contentWindow, report);
+          },
+        });
+      }
+      const report = win.document.implementation.createHTMLDocument('Quarterly report');
+      if (!initialFrame.contentWindow) throw new Error('missing report window');
+      reports.set(initialFrame.contentWindow, report);
+      report.documentElement.scrollTop = 240;
+      const input = report.createElement('input');
+      input.value = 'quarter two';
+      report.body.append(input);
 
       await click(cardHost.querySelector('[data-elanous-html-beside]'));
       await settle();
@@ -99,8 +118,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const panel = win.document.querySelector('[data-elanous-html-panel]');
       const panelFrame = panel?.querySelector('iframe[data-elanous-html-preview]') as HTMLIFrameElement | null;
       const totalIframesInPanelState = win.document.querySelectorAll('iframe[data-elanous-html-preview]').length;
-      const scrollInPanel = panelFrame?.scrollTop ?? -1;
-      const inputInPanel = (panelFrame?.querySelector('input') as HTMLInputElement | null)?.value ?? '';
+      const scrollInPanel = reportOf(panelFrame)?.documentElement?.scrollTop ?? -1;
+      const inputInPanel = (reportOf(panelFrame)?.querySelector('input') as HTMLInputElement | null)?.value ?? '';
 
       record(
         'C1 beside moves same iframe with no window.open',
@@ -111,7 +130,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           && cardHost.querySelector('iframe') === null
           && opened.length === 0
           && scrollInPanel === 240
-          && inputInPanel === `quarter-seed-${ctx.seed}`,
+          && inputInPanel === 'quarter two',
         {
           sameNode: panelFrame === initialFrame,
           totalIframesInPanelState,
@@ -121,20 +140,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
       );
 
+      report.documentElement.scrollTop = 410;
+      input.value = 'revised in panel';
       await click(panel?.querySelector('[data-elanous-html-panel-back]'));
       await settle();
 
       const returnedFrame = cardHost.querySelector('iframe[data-elanous-html-preview]') as HTMLIFrameElement | null;
-      const scrollAfterBack = returnedFrame?.scrollTop ?? -1;
-      const inputAfterBack = (returnedFrame?.querySelector('input') as HTMLInputElement | null)?.value ?? '';
+      const scrollAfterBack = reportOf(returnedFrame)?.documentElement?.scrollTop ?? -1;
+      const inputAfterBack = (reportOf(returnedFrame)?.querySelector('input') as HTMLInputElement | null)?.value ?? '';
 
       record(
         'U1 back to chat keeps same iframe node and scroll offset',
-        'same iframe node returned to card, panel gone, scroll=240 & input preserved',
+        'same iframe node returned to card, panel gone, scroll=410 & input preserved',
         win.document.querySelector('[data-elanous-html-panel]') === null
+          && opened.length === 0
           && returnedFrame === initialFrame
-          && scrollAfterBack === 240
-          && inputAfterBack === `quarter-seed-${ctx.seed}`,
+          && scrollAfterBack === 410
+          && inputAfterBack === 'revised in panel',
         { sameNodeAfterBack: returnedFrame === initialFrame, scrollAfterBack, inputAfterBack },
       );
 
@@ -154,15 +176,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const srcdocCard = srcdocReportHost.querySelector('[data-elanous-html-card]');
       const srcdocFrame = srcdocReportHost.querySelector('iframe[data-elanous-html-preview]') as HTMLIFrameElement | null;
       const srcdocHtml = srcdocFrame?.getAttribute('srcdoc') ?? '';
-      const token = /var tok="([^"]+)"/.exec(srcdocHtml)?.[1] ?? '';
-      const renderedSrcdocFirst = srcdocCard?.getAttribute('data-render') === 'srcdoc' && token.length > 0;
-
-      // Simulate the injected CORS detector posting elanousHtmlCorsFallback when same-origin JSON fetch fails under CORS.
+      const renderedSrcdocFirst = srcdocCard?.getAttribute('data-render') === 'srcdoc';
+      // Execute the injected detector from this fixture. Only the network and parent bridge are fake.
+      const scripts = new win.DOMParser().parseFromString(srcdocHtml, 'text/html').scripts;
+      const guard = Array.from(scripts).find((script) => script.text.includes('elanousHtmlCorsFallback'));
+      if (!guard) throw new Error('missing srcdoc CORS detector');
+      const network = { fetch: async (_url: string) => { throw new TypeError('Failed to fetch'); } };
+      const parent = {
+        postMessage(data: unknown) {
+          win.dispatchEvent(new win.MessageEvent('message', { data, source: srcdocFrame?.contentWindow ?? null }));
+        },
+      };
       await act(async () => {
-        win.dispatchEvent(new win.MessageEvent('message', {
-          data: { elanousHtmlCorsFallback: true, reason: 'srcdoc-same-origin-cors', token },
-          source: srcdocFrame?.contentWindow ?? null,
-        }));
+        runInNewContext(guard.text, { window: network, parent, URL, addEventListener() {} });
+        await network.fetch('data.json').catch(() => {});
       });
       await settle();
 

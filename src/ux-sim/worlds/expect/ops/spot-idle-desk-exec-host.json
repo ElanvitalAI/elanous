@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-IDLE-DESK-EXEC-HOST": {
+      "expect": "green",
+      "reason": "A desk job is booked under the spot that executes it (job.host), not the desk machine (runner.host) — no idle retire mid-run.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

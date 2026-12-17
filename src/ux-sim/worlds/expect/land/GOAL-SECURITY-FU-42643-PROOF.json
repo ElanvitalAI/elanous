@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-42643-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The real saveTokens mirror rejects operating-home targets through both configuration paths and aliases, preserves sentinels, and writes a safe redirected target."
+    }
+  }
+}

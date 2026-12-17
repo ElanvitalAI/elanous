@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-CEO-TICK-OVERLOAD-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The CEO tick sends the top three observed causes to their owners, routes 164 worktrees to cleanup at 2.7x load, and promotes standby only for reboot or unresponsiveness."
+    }
+  }
+}

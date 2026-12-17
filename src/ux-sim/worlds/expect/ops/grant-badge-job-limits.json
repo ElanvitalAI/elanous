@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GRANT-BADGE-JOB-LIMITS": {
+      "expect": "green",
+      "reason": "A seat's /v1/grant/me and /v1/grant/run badge carries holds {job: micros one run reserves} and jobLimits {job: {maxSeconds}} for the grant's runnable jobs, equal to the relay's own hold and deadline. A run answer has max_seconds; a one-job grant also has badge.max_seconds.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

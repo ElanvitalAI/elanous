@@ -12,7 +12,8 @@ export interface DoorBeforeFreshInput<TCell extends DoorCellSnapshot = DoorCellS
   readonly cell: TCell;
   readonly viewPrFacts: ReadonlyMap<number, TFact>;
   readonly held: DoorBlock | undefined;
-  readonly build: string | null;
+  /** The judging rules version (RULES_VERSION) — not the butler's install commit (JUDGE-DOOR-BLOCK-REPEAT). */
+  readonly rules: string | null;
   readonly nowMs: number;
   readonly doorHoldMs: number;
 }
@@ -52,12 +53,16 @@ export function viewFactsForCell<TFact>(
 export function checkDoorBeforeFresh<TCell extends DoorCellSnapshot, TFact>(
   input: DoorBeforeFreshInput<TCell, TFact>,
 ): DoorBeforeFreshResult<TFact> {
-  const { cell, viewPrFacts, held, build, nowMs, doorHoldMs } = input;
+  const { cell, viewPrFacts, held, rules, nowMs, doorHoldMs } = input;
   if (cell.status !== 'yellow') {
     return { skippedFresh: false, held, preFp: null };
   }
   const facts = viewFactsForCell(cell, viewPrFacts);
-  const preFp = doorFingerprint({ ...cell, facts: facts.entries(), build });
+  // JUDGE-DOOR-BLOCK-REPEAT: a fact carried from an earlier pass cannot prove the inputs still stand — read fresh, then compare.
+  if ([...facts.values()].some(f => !!f && typeof f === 'object' && (f as { carried?: unknown }).carried === true)) {
+    return { skippedFresh: false, held, preFp: null };
+  }
+  const preFp = doorFingerprint({ ...cell, facts: facts.entries(), rules });
   if (doorHolds(held, preFp, nowMs, doorHoldMs)) {
     return { skippedFresh: true, held, doorFp: preFp, facts };
   }
@@ -86,11 +91,11 @@ export function resolveFactsWithDoorPrecheck<TCell extends DoorCellSnapshot, TFa
       freshCalled: false,
     };
   }
-  const { cell, held, build, nowMs, doorHoldMs } = input;
+  const { cell, held, rules, nowMs, doorHoldMs } = input;
   const facts = cell.status === 'yellow' ? fetchFresh(cell) : new Map<number, TFact>();
   const doorFp =
     cell.status === 'yellow'
-      ? doorFingerprint({ ...cell, facts: facts.entries(), build })
+      ? doorFingerprint({ ...cell, facts: facts.entries(), rules })
       : null;
   const doorHeld = doorFp && doorHolds(held, doorFp, nowMs, doorHoldMs) ? held : null;
   return {

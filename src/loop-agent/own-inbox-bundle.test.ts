@@ -212,7 +212,7 @@ describe('DSP-INBOX-BACKLOG-38 · own-inbox same-hand bundling + per-tick cap', 
     expect(policy.maxBundledRepliesPerTick).toBe(12);
     expect(policy.pendingFetchMax).toBe(40);
     expect(loadOwnInboxPolicy()).toEqual(policy);
-    expect(loadOwnInboxPolicy('/nonexistent/own-inbox-policy-pack.yaml')).toEqual({ maxBundledRepliesPerTick: 12, pendingFetchMax: 40 }); // missing file → fail closed (the same values)
+    expect(loadOwnInboxPolicy('/nonexistent/own-inbox-policy-pack.yaml')).toEqual({ maxBundledRepliesPerTick: 12, pendingFetchMax: 40, selfInfoAckPerTick: 200 }); // missing file → fail closed (the same values)
     expect(() => parseOwnInboxPolicy('version: 2\nmax_bundled_replies_per_tick: 12\npending_fetch_max: 40')).toThrow(/version/);
     expect(() => parseOwnInboxPolicy('max_bundled_replies_per_tick: 12\npending_fetch_max: 40')).toThrow(/version/);
     expect(() => parseOwnInboxPolicy('version: 1\nmax_bundled_replies_per_tick: 0\npending_fetch_max: 40')).toThrow(/max_bundled_replies_per_tick/);

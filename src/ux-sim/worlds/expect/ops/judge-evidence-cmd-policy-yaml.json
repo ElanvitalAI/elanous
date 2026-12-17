@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/JUDGE-EVIDENCE-CMD-POLICY-YAML": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "All three command forms follow judging.yaml and Elan scenes must belong to the named agent."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STALE-BASE-REVERT-SPLIT-FALSE-POSITIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-17 STALE-BASE-REVERT-SPLIT-FAILOPEN-FU",
+      "reason": "A kept file the PR edits is no stale revert when its owner is already in the merge-base; a rolled-back value or a dropped YAML key still refuses."
+    }
+  }
+}

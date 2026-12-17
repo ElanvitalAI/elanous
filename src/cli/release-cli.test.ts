@@ -631,7 +631,9 @@ describe('release checklist CLI', () => {
     };
     try {
       const title = '대상 경로: src/release-loop/checklist.ts\n- 완료 경계 코드: green 권한 검사\n- 완료 경계 실물: CLI actor 판정\n- 완료 경계 증거 명령: bun test src/cli/release-cli.test.ts';
-      await run('OP', 'add', 'GREEN-OP', title, '--owner', 'TC');
+      // CELL-GREEN-JUDGE-ONLY (#46525): a contract cell goes green only through the judge door — this test is about the CLI's
+      // green authority (OP · OPC), so its fixture cells are ops cells (no contract · the cell door asks none of them)
+      await run('OP', 'add', 'GREEN-OP', title, '--owner', 'TC', '--kind', 'ops');
       const beforeTcAttempt = checklistHistory('GREEN-OP');
       await expect(run('TC', 'set', 'GREEN-OP', '--status', 'green')).rejects.toThrow('판정국에 [GREEN-REQ]');
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'GREEN-OP')?.status).toBe('yellow');
@@ -644,7 +646,7 @@ describe('release checklist CLI', () => {
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'GREEN-OP')?.status).toBe('green');
       await expect(run('OP/q1', 'set', 'GREEN-OP', '--status', 'green')).rejects.toThrow('judge-only');
 
-      await run('OPC', 'add', 'GREEN-OPC', title);
+      await run('OPC', 'add', 'GREEN-OPC', title, '--kind', 'ops');
       await run('OPC', 'set', 'GREEN-OPC', '--status', 'green');
       expect(listChecklist('9.9.9').items.find((item) => item.id === 'GREEN-OPC')?.status).toBe('green');
     } finally {
@@ -822,7 +824,8 @@ describe('release checklist CLI', () => {
     const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
       await run('--version', '9.9.8', 'add', 'A', '절 칸', '--ref', 'package.json#§1');
-      await run('--version', '9.9.9', 'add', 'B', '파일 칸', '--ref', 'package.json');
+      // CELL-GREEN-JUDGE-ONLY (#46525): the green fixture is an ops cell (a contract cell goes green only through the judge door)
+      await run('--version', '9.9.9', 'add', 'B', '파일 칸', '--ref', 'package.json', '--kind', 'ops');
       await run('--version', '9.9.9', 'add', 'D', '남의 문서', '--ref', 'src/release-loop/checklist.ts');
       await run('--version', '9.9.9', 'set', 'B', '--status', 'green');
       const before = [listChecklist('9.9.8').history.length, listChecklist('9.9.9').history.length];
@@ -1139,7 +1142,8 @@ describe('release checklist CLI', () => {
     const output = spyOn(console, 'log').mockImplementation((line: string) => { lines.push(line); });
     const run = async (...args: string[]) => { const cmd = new Command(); registerReleaseCommands(cmd); await cmd.parseAsync(['release', 'checklist', ...withChecklistProof(args)], { from: 'user' }); };
     try {
-      await run('add', 'L13e', '옛 제목', '--version', '0.2.9');
+      // CELL-GREEN-JUDGE-ONLY (#46525): the green fixture is an ops cell (a contract cell goes green only through the judge door)
+      await run('add', 'L13e', '옛 제목', '--version', '0.2.9', '--kind', 'ops');
       await run('set', 'L13e', '--version', '0.2.9', '--status', 'green');
       await run('retitle', 'L13e', '새 제목', '--version', '0.2.9');
       await run('evidence', 'add', 'L13e', '#123', '--version', '0.2.9');

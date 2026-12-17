@@ -20,7 +20,7 @@ const hostLine = (host: string, meta: Record<string, unknown>, extra: Record<str
 });
 
 test('pregate list routes reject low and missing disk without changing other purposes', () => {
-  const facts = resolveFacts({ actors: null, policy: { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, msb1: { registryHealth: 'ready' }, minih: { registryHealth: 'ready' } } } });
+  const facts = resolveFacts({ actors: null, policy: { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, 'msb1': { registryHealth: 'ready' }, 'minih': { registryHealth: 'ready' } } } });
   const names = hostsFor('tsc', { facts, capacity: null });
   expect(names.length).toBeGreaterThanOrEqual(3);
   const [good, low, unknown] = names;
@@ -39,7 +39,8 @@ test('ledger and policy both missing → code defaults, a «default used» warni
   expect(f.review.primary).toBe('terra');
   expect(capOf('accountCap', f)).toBe(0.95);
   // the HQ host is never a test/gate candidate, paid VMs are not approved by default
-  expect(hostsFor('tsc', { facts: f })).toEqual(['minim5', 'mbp', 'msb1', 'minih']);
+  expect(new Set(f.hosts.map(h => h.registryHealth))).toEqual(new Set(['unmeasured']));
+  expect(hostsFor('tsc', { facts: f })).toEqual([]);
   expect(hostsFor('pregate', { facts: f, probe: flat(1) })).not.toContain('mshq');
 });
 
@@ -53,7 +54,7 @@ test('a corrupt policy file and a corrupt ledger fall back with warnings', () =>
 
 test('policy file overrides defaults: roles, health, review, caps, expiries, retry hosts', () => {
   writeFileSync(join(dir, 'policy.json'), JSON.stringify({
-    hosts: { 'minih': { health: 'reserved', note: 'A164 queue' }, newbox: { roles: ['test', 'gate'], priority: 0 } },
+    hosts: { 'minih': { health: 'reserved', note: 'A164 queue' }, newbox: { registryHealth: 'ready', roles: ['test', 'gate'], priority: 0 } },
     review: { primary: 'terra', fallback: 'grok', fallbackAfterFailures: 3 },
     caps: { accountCap: 0.9 }, expiries: { 'review-auto-chain': '2026-12-01T00:00:00Z' }, retryHosts: ['minim5', 'msb1'],
   }));
@@ -72,19 +73,19 @@ test('migrated call sites pick hosts from the registry: ledger roles and health 
   const ledger = join(dir, 'events.jsonl');
   recordWorldEvents([
     hostLine('msb1', { roles: ['test', 'gate', 'review'], health: 'unhealthy', healthNote: 'load 135/32' }),
-    hostLine('minim5', { roles: ['test', 'gate'] }),
-    hostLine('studio2', { roles: ['test', 'gate'], ncpu: 24, priority: 0 }),
+    hostLine('minim5', { registryHealth: 'ready', roles: ['test', 'gate'] }),
+    hostLine('studio2', { registryHealth: 'ready', roles: ['test', 'gate'], ncpu: 24, priority: 0 }),
   ], ledger);
   const f = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: ledger });
   expect(f.sources).toContain('ledger');
-  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toEqual(['studio2', 'minim5', 'mbp', 'minih']);
+  expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toEqual(['studio2', 'minim5']);
   const r = pickHost('pregate', { facts: f, probe: flat(1), leaseFull: new Set() });
   expect(r.host).toBe('studio2');
   expect(r.skipped.find(s => s.host === 'msb1')?.why).toBe('unhealthy (load 135/32)');
 });
 
 test('pickHost: least load per core wins; needCpu, exclude, leases at capacity and unreachable hosts are skipped', () => {
-  const f = resolveFacts({ actors: null, policy: { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, msb1: { registryHealth: 'ready' }, minih: { registryHealth: 'ready' } } } });
+  const f = resolveFacts({ actors: null, policy: { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, 'msb1': { registryHealth: 'ready' }, 'minih': { registryHealth: 'ready' } } } });
   const loads: Record<string, number> = { minim5: 9, mbp: 2, 'msb1': 1, 'minih': 5 }; // Source: R-TST36 synthetic per-host load fixture
   const probe = (h: string): HostProbe => (h === 'minih' ? { host: h, reachable: false, load1: null, ncpu: null, why: 'ssh timeout' } : { host: h, reachable: true, load1: loads[h]!, ncpu: 10 });
   expect(pickHost('tsc', { facts: f, probe, leaseFull: new Set() }).host).toBe('msb1');
@@ -97,7 +98,7 @@ test('pickHost: least load per core wins; needCpu, exclude, leases at capacity a
 
 test('paid VMs: routed only once approved — for burst too', () => {
   const ledgerPath = join(dir, 'events.jsonl');
-  recordWorldEvents([hostLine('gcp2', { roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true })], ledgerPath);
+  recordWorldEvents([hostLine('gcp2', { registryHealth: 'ready', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true })], ledgerPath);
   const f = resourceFacts({ ledgerPath, policyFile: join(dir, 'none.json') });
   expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toContain('gcp2');
   expect(hostsFor('pregate', { facts: f, probe: flat(1) })).not.toContain('aws1');
@@ -106,7 +107,7 @@ test('paid VMs: routed only once approved — for burst too', () => {
 
 test('a malformed policy entry is dropped alone: the ledger and the other entries still apply', () => {
   const actors = [{ id: 'host:msb1', kind: 'host', host: 'msb1', declaredState: 'live', state: 'live', reason: null, meta: { health: 'unhealthy' } }];
-  const policy = { hosts: { 'msb1': null, 'minih': { health: 'reserved' } }, caps: 'x', review: { primary: 'terra' } } as unknown as Parameters<typeof resolveFacts>[0]['policy'];
+  const policy = { hosts: { minim5: { registryHealth: 'ready' }, mbp: { registryHealth: 'ready' }, 'msb1': null, 'minih': { health: 'reserved' } }, caps: 'x', review: { primary: 'terra' } } as unknown as Parameters<typeof resolveFacts>[0]['policy'];
   const f = resolveFacts({ actors, policy });
   expect(hostsFor('pregate', { facts: f, probe: flat(1) })).toEqual(['minim5', 'mbp']);
   expect(f.warnings).toContain('policy hosts.msb1 is not an object — ignored');
@@ -127,7 +128,7 @@ test('caps out of range are refused with a warning (shares 0..1 · Percent 0..10
 
 test('a host declared off in the world registry disappears from routing', () => {
   const ledger = join(dir, 'events.jsonl');
-  recordWorldEvents([hostLine('mbp', {}, { declaredState: 'off' })], ledger);
+  recordWorldEvents([hostLine('minim5', { registryHealth: 'ready' }), hostLine('msb1', { registryHealth: 'ready' }), hostLine('mbp', { registryHealth: 'ready' }, { declaredState: 'off' })], ledger);
   const f = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: ledger });
   expect(hostsFor('review', { facts: f })).toEqual(['minim5', 'msb1']);
 });

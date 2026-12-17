@@ -74,7 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             signals: allBlocked ? {
               codexLevel: null,
               claude: { account: null, home: null, looked: [], unmeasured: false },
-              grokUsable: false,
+              grokUsable: false, weeklyUsableAt: () => false,
               geminiBlocked: 'unavailable',
               failing: { terra: 'unavailable' },
             } : null,

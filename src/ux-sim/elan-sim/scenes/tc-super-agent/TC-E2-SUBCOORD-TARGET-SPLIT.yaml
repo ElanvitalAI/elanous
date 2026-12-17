@@ -1,0 +1,26 @@
+# TC-SUBCOORD-WATCH 엣지 (b) — 하위 둘이 서로 다른 목표 출처로 판정: TRAIN-MANAGER lands 목표 50(옛 YAML 사본) · JUDGE-BUTLER greens 목표 20,
+# 국면 원장 = lands 30 · greens 10. TC 가 국면 기준으로 둘 다 처방(정렬) ⊕ 결함 칸(틱당 상한 3 — 넷째는 이월돼 다음 틱 발행 · 유실 0) ·
+# 다음 틱 둘 다 국면 목표로 판정 → 처방 verified.
+schema: elan-sim-scene@1
+id: TC-E2-SUBCOORD-TARGET-SPLIT
+title: 하위 둘 목표 엇갈림(50 · 20) → 국면(30 · 10) 기준 처방 2 · 정렬 뒤 verified
+agent: tc-super-agent
+assumptions: { seed: 102, clock: "2026-12-17T14:30:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { "phase:lands_per_hour": 30, "phase:greens_per_hour": 10 }
+    context:
+      "subtick:TRAIN-MANAGER": '{"ageMin":2,"kpiOk":false,"kpiLine":"lands_per_hour 12 /h (target ≥ 50)","acted":1}'
+      "subtick:JUDGE-BUTLER": '{"ageMin":4,"kpiOk":false,"kpiLine":"greens_per_hour 6 /h (target ≥ 20)","acted":2}'
+  - context:
+      "subtick:TRAIN-MANAGER": '{"ageMin":1,"kpiOk":false,"kpiLine":"lands_per_hour 12 /h (target ≥ 30)","acted":1}'
+      "subtick:JUDGE-BUTLER": '{"ageMin":3,"kpiOk":false,"kpiLine":"greens_per_hour 6 /h (target ≥ 10)","acted":2}'
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 1 }
+  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 1, kind: acted, row: fleet-goal, to: DSP, count: 1 }
+  - { tick: 2, kind: acted, row: rx-verified, to: TRAIN-MANAGER, count: 1 }
+  - { tick: 2, kind: acted, row: rx-verified, to: JUDGE-BUTLER, count: 1 }
+  # r1 m2: 틱 1 상한(3)에 걸린 결함 칸 1 은 이월 → 틱 2 에 발행(정렬돼도 유실 0)
+  - { tick: 2, kind: acted, row: fleet-goal, to: DSP, count: 1 }
+  - { kind: acted, row: fleet-goal, to: DSP, count: 2 }

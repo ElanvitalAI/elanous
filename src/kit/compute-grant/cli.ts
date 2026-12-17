@@ -17,7 +17,7 @@ import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, 
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
 import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, pickClassModel, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy, type LlmKeyProviderSpec } from './policy.js';
 import { applyClassLlm, localCodexDeps, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
-import { mintSheet, writeSecretFile, openRouterKeysClient, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
+import { mintSheet, writeSecretFile, openRouterKeysClient, DEFAULT_WORKSPACE, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import type { GrantRow } from './store.js';
 import { higgsfieldAdapter, meshyAdapter, runpodAdapter, runpodServerlessAdapter } from './providers.js';
 import { makeLlmRelay } from './llm-relay.js';
@@ -439,6 +439,19 @@ export const liveGrantDeployDeps: GrantDeployDeps = {
   },
 };
 
+/** GRANT-CLASS-WORKSPACE-REQUIRED — the provider workspace a class's keys are made in, decided before anything is written: with
+ *  `require_workspace` on and no workspace named (flag or policy/host overlay) the class is refused, so no key lands in the account
+ *  Default workspace outside the workspace budget cap (fence 2) by accident · `--workspace default` = Default on purpose. */
+export function classWorkspace(spec: LlmKeyProviderSpec, flag: string | undefined):
+  { ok: true; workspace: string | null } | { ok: false; code: 'workspace-required'; message: string } {
+  const workspace = flag?.trim() || spec.workspace;
+  if (!workspace && spec.requireWorkspace) {
+    return { ok: false, code: 'workspace-required', message: 'workspace-required: Pick the provider workspace whose budget cap fences these keys:' +
+      ` --workspace <slug> (or set llm_keys.${spec.id}.workspace in the host overlay) · keys in the account Default workspace on purpose: --workspace ${DEFAULT_WORKSPACE}` };
+  }
+  return { ok: true, workspace: workspace || null };
+}
+
 /** CLASS-MODEL-LUNA-TERRA — the class grant `eln grant class` makes: `model` (a policy choice name like «terra», or none = the policy
  *  default) is checked before anything is written, so a name the policy does not offer leaves the store as it was. */
 export function createClassGrant(store: GrantStore, spec: LlmKeyProviderSpec, g: { label: string; provider: string; secretRef: string; budgetMicros: number; perSeatMicros: number; expiresAt: string; validFrom: string | null; keyPrefix: string; workspace: string | null; model?: string }):
@@ -575,18 +588,21 @@ export function registerGrantCommands(program: Command): void {
     .option('--allow <jobs>', 'comma list of jobs from graphs/policies/compute-grant.yaml, e.g. image-to-3d (not for key grants)')
     .option('--label <text>', 'what people see as the giver, e.g. "Joosung\'s GPU credit"')
     .option('--runs-per-hour <n>', 'per seat')
+    .option('--workspace <slug>', 'key grants: provider workspace the keys are made in (its budget cap = fence 2) · `default` = the account Default on purpose')
     .action(async (o) => {
       const policy = loadGrantPolicy();
       const spec = policy.llmKeys[o.provider];
       if (spec) {
         // class code v1 — one official key per seat (budget/per-member may be in won: «100000krw» · «₩3000»)
+        const ws = classWorkspace(spec, o.workspace);
+        if (!ws.ok) return fail(ws.message);
         const secret = o.secret === '-' ? spec.managementSecret : o.secret;
         if (!/^[A-Za-z0-9_.:/-]{1,128}$/.test(secret)) fail('bad secret id');
         if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, o.provider));
         const budget = parseMoney(o.budget, policy.display.krwPerUsd);
         const per = Math.min(parseMoney(o.perMember, policy.display.krwPerUsd), spec.maxPerSeatMicros);
         const store = openStore();
-        const row = store.createGrant({ label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: endOfDay(o.expires, policy.display.expiryUtcOffsetMinutes), allow: ['llm-key'], runsPerHour: 0, concurrent: 0 });
+        const row = store.createGrant({ label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: endOfDay(o.expires, policy.display.expiryUtcOffsetMinutes), allow: ['llm-key'], runsPerHour: 0, concurrent: 0, workspace: ws.workspace });
         store.close();
         out(`grant ${row.id} · ${row.label} · ${o.provider} keys · budget ${usdKrw(row.budget_micros, policy.display.krwPerUsd)} · per seat ${usdKrw(row.per_seat_micros, policy.display.krwPerUsd)} · keys end ${row.expires_at} · up to ${Math.floor(row.budget_micros / Math.max(1, row.per_seat_micros))} seats`);
         out(`next: eln grant share ${row.id} --seats <n>   (or a printed sheet: eln grant sheet ${row.id} --count <n> --out <file.csv>)`);
@@ -704,7 +720,7 @@ export function registerGrantCommands(program: Command): void {
     .option('--valid-from <time>', 'keys open — 2027-01-04T09:00 (KST) · no key works before')
     .option('--budget <amount>', 'whole-class stop (default: seats × limit) — keep the provider workspace cap at or under it')
     .option('--key-prefix <name>', 'key names <prefix>-001 …', 'class')
-    .option('--workspace <slug>', 'provider workspace the keys are made in (its budget cap = fence 2) — default from policy')
+    .option('--workspace <slug>', 'provider workspace the keys are made in (its budget cap = fence 2) — required unless the policy names one · `default` = the account Default on purpose')
     .option('--label <text>', 'what students see as the giver')
     .option('--secret <id>', 'eln secret id of the workspace management key (default from policy)')
     .option('--with <providers>', 'add credit providers from class-bundle.yaml: meshy,runpod (each at --per-seat-limit) or meshy=0.60,runpod=0.40 (each its own per-seat share)')
@@ -727,6 +743,8 @@ export function registerGrantCommands(program: Command): void {
       for (const credit of credits) {
         if (!(await secretPresent(credit.secretRef))) fail(`secret ${credit.secretRef} is not stored — run: eln secret set ${credit.secretRef}`);
       }
+      const ws = classWorkspace(spec, o.workspace);
+      if (!ws.ok) return fail(ws.message);
       const secret = o.secret ?? spec.managementSecret;
       if (!(await secretPresent(secret))) fail(missingManagementKeyMessage(secret, o.provider));
       const per = Math.min(parseMoney(o.perSeatLimit, policy.display.krwPerUsd), spec.maxPerSeatMicros);
@@ -737,7 +755,7 @@ export function registerGrantCommands(program: Command): void {
       if (!/^[a-z0-9][a-z0-9-]{0,23}$/.test(o.keyPrefix)) fail('--key-prefix: lowercase letters, digits, dashes');
       const store = openStore();
       const result = issuePrivate(store, o, policy, () => {
-        const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: o.workspace ?? spec.workspace, model: o.model }, seats, credits);
+        const made = createClassCode(store, policy, spec, { label: o.label ?? `${hostname().split('.')[0]}'s class credit`, provider: o.provider, secretRef: secret, budgetMicros: budget, perSeatMicros: per, expiresAt: until, validFrom: from, keyPrefix: o.keyPrefix, workspace: ws.workspace, model: o.model }, seats, credits);
         if (!made.ok) throw new ClassInputError(made.message);
         return made;
       });

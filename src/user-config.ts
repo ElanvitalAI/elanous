@@ -182,12 +182,12 @@ const SR_DEFAULTS: SkillRouterConfig = {
 // ⛔ 2026-09-23 — 손으로 적은 목록이라 새 provider 를 «조용히» 거른다: `openrouter` 를 배선(#19900)했는데
 //   여기 없어서 config 로 고르면 정규화가 `auto` 로 떨궜다(「직렬화 드롭」). 자 = `test/llm-provider-name-lists.test.ts`.
 export const CONFIG_LLM_PROVIDER_NAMES: readonly LLMProviderName[] = [
-  'auto', 'grok', 'openai', 'anthropic', 'local', 'openai-codex', 'gemini', 'openrouter', 'opengateway', 'timelyrouter', 'bedrock', 'hq-proxy',
+  'auto', 'grok', 'openai', 'anthropic', 'local', 'openai-codex', 'gemini', 'openrouter', 'opengateway', 'timelyrouter', 'bedrock', 'hq-proxy', 'acp:claude',
 ];
 
 /** `ELANOUS_LLM_PROVIDER` additionally permits every declared runtime provider. */
 export const RUNTIME_LLM_PROVIDER_NAMES: readonly LLMProviderName[] = [
-  'auto', 'grok', 'openai', 'anthropic', 'local', 'openai-codex', 'gemini', 'kimi', 'qwen', 'glm', 'openrouter', 'opengateway', 'timelyrouter', 'bedrock', 'hq-proxy',
+  'auto', 'grok', 'openai', 'anthropic', 'local', 'openai-codex', 'gemini', 'kimi', 'qwen', 'glm', 'openrouter', 'opengateway', 'timelyrouter', 'bedrock', 'hq-proxy', 'acp:claude',
 ];
 
 const LLM_DEFAULTS: LLMConfig = { provider: 'auto', grokWeeklyCapPct: 80 };
@@ -2345,6 +2345,13 @@ function defaultModelForProvider(provider: LLMProviderName): string | undefined 
     //   종전 GLM_MODEL(BigModel glm-4.7-flash)은 코딩 엔드포인트가 모르는 id 였다. env GLM_MODEL 은 그대로 이긴다.
     case 'glm': return process.env.GLM_MODEL || lookupLlmTierSpec('glm', 'balanced').model;
     case 'bedrock': return BEDROCK_DEFAULT_MODEL;
+    // LLM-PROVIDER-ACP-CLAUDE-CONFIG — the subscription brain's own ref, not a paid model id.
+    // Lazy: backends.ts reaches user-config through the ACP hand runner (CHAIN-CUT-USER-CONFIG).
+    case 'acp:claude': {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { SUBSCRIPTION_BRAIN_REF } = require('./llm/acp-llm/backends.js') as typeof import('./llm/acp-llm/backends.js');
+      return SUBSCRIPTION_BRAIN_REF.claude;
+    }
     case 'auto': return undefined;
   }
 }
@@ -3010,7 +3017,9 @@ export function buildUserConfig(path: string = defaultPath()): UserConfig {
           ...(cred.baseUrl ? { baseUrl: cred.baseUrl } : {}),
         };
       })(),
-      model: resolveRuntimeLlmModel(baseProvider, selectedProvider, str(llm.model), escalationProvider || undefined),
+      model: resolveRuntimeLlmModel(baseProvider, selectedProvider, str(llm.model), escalationProvider || undefined)
+        // LLM-PROVIDER-ACP-CLAUDE-CONFIG — a saved acp:claude with no model still names its subscription brain.
+        ?? (selectedProvider === 'acp:claude' ? defaultModelForProvider('acp:claude') : undefined),
       codexTokenOwnerHost: typeof llm.codexTokenOwnerHost === 'string'
         && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(llm.codexTokenOwnerHost.trim())
         ? llm.codexTokenOwnerHost.trim() : undefined,
@@ -3807,6 +3816,8 @@ export const PROVIDER_DEFAULT_MODEL: Record<LLMProviderName, string> = {
   glm: 'glm-5.3',
   // BEDROCK-PROVIDER (2026-10-10) — Bedrock 의 Claude(`anthropic.` 접두 · 공식 «Supported models» 표).
   bedrock: BEDROCK_DEFAULT_MODEL,
+  // LLM-PROVIDER-ACP-CLAUDE-CONFIG — display default is the subscription brain ref (claude:sonnet).
+  'acp:claude': 'claude:sonnet',
 };
 
 /** Resolve the display model for a rotation entry — falls back to the

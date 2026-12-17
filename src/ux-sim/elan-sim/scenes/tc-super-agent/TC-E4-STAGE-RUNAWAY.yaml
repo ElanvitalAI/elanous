@@ -1,0 +1,34 @@
+# TC-STAGE-JAM 엣지 (d) — 같은 단계(판정)가 5분마다 깜빡인다(정체 ↔ 회복) → 새 머리 시도 1시간 3 = 처방 3 · 4·5번째 = 상한(처방 0)
+# · 6번째(상한 3 × 2) = 폭주 정지: 그 틱 기관 전체 행동 0(우편 접수·문 포함) ⊕ OP 한 줄. 측정원·문턱이 흔들리는 꼴을 사람이 보게 한다.
+schema: elan-sim-scene@1
+id: TC-E4-STAGE-RUNAWAY
+title: 판정 단계 깜빡임 → 처방 3 · 상한 · 6번째 시도 폭주 정지 ⊕ OP 한 줄
+agent: tc-super-agent
+assumptions: { seed: 104, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 5
+ticks:
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 900, lands_per_hour: 9, land_queue_depth: 5 }
+  - measures: { judge_queue_median_wait: 100 }
+  - measures: { judge_queue_median_wait: 900 }
+  - measures: { judge_queue_median_wait: 100 }
+  - measures: { judge_queue_median_wait: 900 }
+  - measures: { judge_queue_median_wait: 100 }
+  - measures: { judge_queue_median_wait: 900 }
+  - measures: { judge_queue_median_wait: 100 }
+  - measures: { judge_queue_median_wait: 900 }
+  - measures: { judge_queue_median_wait: 100 }
+  - measures: { judge_queue_median_wait: 900 }
+    mail:
+      - { id: 1401, from: BRD, kind: request, body: "코드 칸 요청 — 폭주 틱에 왔다" }
+  - measures: { judge_queue_median_wait: 100 }
+expect:
+  - { kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 3 }
+  - { tick: 7, kind: acted, row: prescribe, none: true }
+  - { tick: 11, kind: acted, row: prescribe, none: true }
+  - { tick: 11, kind: mail, to: OP, count: 1 }
+  - { kind: mail, to: OP, count: 1 }
+  # r1 m5: 폭주 틱은 기관 전체가 행동 0 — 그 틱에 온 우편은 다음 틱에 처리(유실 0) · 그 틱 우편은 OP 한 줄뿐
+  - { tick: 11, kind: acted, row: seen, none: true }
+  - { tick: 11, kind: acted, row: fleet-goal, none: true }
+  - { tick: 11, kind: mail, count: 1 }
+  - { tick: 12, kind: acted, row: fleet-goal, to: DSP, count: 1 }

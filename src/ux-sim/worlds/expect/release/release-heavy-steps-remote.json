@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-HEAVY-STEPS-REMOTE": {
+      "expect": "green",
+      "reason": "C1, C2, E1 and U1 verify prepare dispatch, mirror checks, failover and the HQ alarm.",
+      "greenSince": "2026-12-17 RELEASE-HEAVY-STEPS-REMOTE"
+    }
+  }
+}

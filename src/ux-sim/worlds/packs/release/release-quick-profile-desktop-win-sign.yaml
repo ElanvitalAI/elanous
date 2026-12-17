@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-QUICK-PROFILE-DESKTOP-WIN-SIGN
+    module: src/ux-sim/sim-world/release/release-quick-profile-desktop-win-sign.ts

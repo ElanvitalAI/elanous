@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KPI-TREE-NO-NULL-MEASURE": {
+      "expect": "green",
+      "reason": "The ledger flags unknown measures, filters receipts and legacy elans report missing v2 while running.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

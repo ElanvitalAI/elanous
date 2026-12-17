@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-45959-FU": {
+      "expect": "green",
+      "reason": "Scheduled sync requires a local source manifest and preserves published copies on MANIFEST failure.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

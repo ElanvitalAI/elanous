@@ -53,7 +53,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const failures = ledger.rows.filter(r => r.phase === 'result' && r.meta?.reviewer === 'claude-acp' && r.meta?.failed === true && String(r.meta?.failureReason).startsWith('reviewer-bin-missing:'));
       const policy = { ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 1, 'gemini-acp': 1 } };
       const failing = liveReviewFailureBlocks(root, policy);
-      const next = decideReviewer({ pr: 5506, policy, signals: { codexLevel: null, claude: { account: 'default', home: null, looked: [], unmeasured: false }, grokUsable: false, geminiBlocked: null, failing } });
+      const next = decideReviewer({ pr: 5506, policy, signals: { codexLevel: null, claude: { account: 'default', home: null, looked: [], unmeasured: false }, grokUsable: false, weeklyUsableAt: () => false, geminiBlocked: null, failing } });
       const cli = outcomes.every(o => o.results[0]?.reviewErrorCode === 'reviewer-bin-missing') && failures.length === 3 && failing['claude-acp'] === 'reviewer-bin-missing' && next.primary === 'claude-acp' && next.reviewer === 'gemini-acp';
       ctx.recorder.event('post-land-core-45690.proof', { upgrade, cli, failures: failures.length, reviewer: next.reviewer });
       ctx.recorder.event('simkit.metric', { tasks: 2, completed: Number(upgrade) + Number(cli) });

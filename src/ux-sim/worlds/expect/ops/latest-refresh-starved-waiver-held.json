@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LATEST-REFRESH-STARVED-WAIVER-HELD": {
+      "expect": "green",
+      "reason": "Six current heads measured on three ticks and at least 16 of 20 refresh windows completed under ordinary saturation.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

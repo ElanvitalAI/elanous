@@ -1,8 +1,6 @@
 // CELL-SPLITTER-THROUGH-DOOR — split children go through the cell door.
-//   C1 (r1 must 1): the REAL split entry runs — register → runSubCell → `eln fleet batch` (its goals-file reader) → runFleetBatch → the
-//      child-harness driver. Faked boundaries only: the ledger CLI · the `eln fleet batch` process (run in-process here) · the host
-//      slot ledger · the child process (it looks at its checkout, commits, «opens» a PR) · the PR read. The three proof shards are
-//      observed in the child's checkout when it starts.
+//   C1: register → runSubCell → conductor → goals reader → runFleetBatch → child-harness driver.
+//   The fixture replaces the board and host. The child commits and opens a simulated PR.
 //   C2 (r1 must 2): a child whose PR head drops the shards is not done — the driver reads the PR head's tree and names what is missing.
 //   C3 (r2): with no PR read, a child that SAYS a sha (one that carries the shards) other than its PR ref's head is refused — the reply
 //      sha counts only when refs/pull/<n>/head names the same commit.
@@ -11,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { splitFixture } from '../ops/fleet-decompose-launch-via-conductor.js';
 import { parseGoalsText } from '../../../cli/fleet-cli.js';
 import { contractFromGoal } from '../../../kit/goal-contract/index.js';
 import { liveFleetDecomposePorts } from '../../../worker/fleet-decompose-live.js';
@@ -43,7 +42,6 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
   writeFileSync(join(repo, 'README.md'), 'split fixture\n');
   commitIn(repo, 'base');
   git(repo, ['remote', 'add', 'origin', repo]); // the PR refs (refs/pull/<n>/head) live in this repo
-  const board = mkdtempSync(join(ctx.universeRoot, 'split-chain-board-'));
   const DROP = 'SPLIT-SIM-3';
   const LIAR = 'SPLIT-SIM-4';
   const children = ['SPLIT-SIM-1', 'SPLIT-SIM-2', DROP, LIAR];
@@ -71,7 +69,7 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
       if (id === LIAR) noPrRead.add(pr);
       const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => true });
       setTimeout(() => {
-        child.stdout.emit('data', Buffer.from(`${JSON.stringify({ stage: 'pr-opened', ok: true, runId: `r-${id}`, engine: 'graph', prNumber: pr, prUrl: `https://example.invalid/o/r/pull/${pr}`,
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({ stage: 'pr-opened', ok: true, runId: `r-${id}`, engine: 'graph', prNumber: pr, prUrl: `https://github.com/simkit/fixture/pull/${pr}`,
           ...(claimed ? { detail: `pushed sha ${claimed}` } : {}) })}\n`));
         child.emit('close', 0);
       }, 1);
@@ -96,9 +94,8 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
     },
     async stop() { return { ok: true, detail: 'stopped' }; },
   };
-  // the `eln fleet batch --goals-file` process, in-process: its own goals reader → contracts → runFleetBatch (cell door = always granted)
-  const batch = async (args: readonly string[]): Promise<{ ok: boolean; out: string }> => {
-    const goals: BatchGoal[] = parseGoalsText(readFileSync(args[args.indexOf('--goals-file') + 1]!, 'utf8')).map((g, i) => {
+  const { worker: ports } = await splitFixture(repo, async rows => {
+    const goals: BatchGoal[] = parseGoalsText(JSON.stringify(rows)).map((g, i) => {
       const contract = contractFromGoal(g);
       if ('error' in contract) throw new Error(contract.error);
       return { ...g, id: g.id ?? `g${i + 1}`, contract: contract.value } as BatchGoal;
@@ -107,16 +104,8 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
       cellDoor: { claim: () => ({ ok: true }), bind: () => {}, release: () => {} },
       host: { hostname: 'sim', totalRamMb: 32768, freeRamMb: 32768, cpus: 1, load1: 0 },
       policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true } });
-    return { ok: true, out: JSON.stringify({ envelopes: out.envelopes }) };
-  };
-  const ports = await liveFleetDecomposePorts({ repo, policy: loadFleetDecomposePolicy(), eln: [], batch,
-    hostClaim: () => ({ granted: true, why: 'sim slot', release: () => {} }),
-    ledger: async (args, contract) => {
-      const id = args[3];
-      if (!id || !contract) return { ok: false, out: 'missing contract' };
-      writeFileSync(join(board, `${id}.json`), contract);
-      return { ok: true, out: 'registered' };
-    } });
+    return JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: out.envelopes });
+  });
   const parent = { id: 'SPLIT-SIM', goal: 'legacy parent' };
   const subs: SubCell[] = children.map(id => ({ id, title: id, files: [`src/${id.toLowerCase()}.test.ts`], doneWhen: 'child behavior', dependsOn: [], sim: `eln sim new supervisors/${id}` }));
   const plan = { subcells: subs };

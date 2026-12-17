@@ -4,7 +4,8 @@
 //   `eln work cell check`    refuses a PR head whose cell names a scene that is not registered there (or is still red) — by name.
 //   `eln work cell proof-gaps`    the board's contract cells whose scenes are missing, grouped by owner (supply, not a ceiling).
 // World-general: a cell/contract is a product concept (anyone's automations/goals) — no host, seat or HQ path literals here.
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Command } from 'commander';
@@ -244,6 +245,102 @@ export function contractSceneGaps(contract: GoalContract, registry: ReadonlyMap<
   return [...seen.values()];
 }
 
+/** CELL-CORE-PROOF-AT-READY: the scene registry of a PR head, read from `repo` without a checkout (git archive of the registry ⊕
+ *  sim-world) — the one reader dev-review post-impl and the pregate core-proof step share. Throws when the head is unreadable. */
+export function headSceneRegistry(repo: string, head: string, policy: CellDoorPolicy): ReadonlyMap<string, SceneRow> {
+  const root = mkdtempSync(join(tmpdir(), 'cell-door-head-'));
+  try {
+    const archive = join(root, 'head.tar');
+    const git = spawnSync('git', ['archive', `--output=${archive}`, head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world'], { cwd: repo });
+    if (git.status !== 0) throw new Error('PR head scene registry unavailable');
+    const tar = spawnSync('tar', ['-xf', archive, '-C', root]);
+    if (tar.status !== 0) throw new Error('PR head scene registry extraction failed');
+    return sceneRegistry(root, policy);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+/** CELL-CORE-PROOF-AT-READY: one cell's contract scene check on a registry — `core` = the core rows only (the claim's own proof ·
+ *  the pregate gate) · `all` = every proof row (dev-review post-impl). Same gaps function, same refusal line. */
+export function cellProofCheck(cell: string, contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>,
+  opts: { scope: 'core' | 'all'; e4Missing?: boolean }): { gaps: SceneGap[]; refusal: string | null } {
+  const scoped = opts.scope === 'core' ? { ...contract, edges: [], universe: [] } : contract;
+  const gaps = contractSceneGaps(scoped, registry, policy);
+  return { gaps, refusal: cellCheckRefusal(cell, gaps, opts.e4Missing === true) };
+}
+
+export interface CoreProofOut {
+  /** cells the PR names that are on the board */
+  readonly cells: string[];
+  /** of those, the ones with a readable contract (the only ones checked — no contract / no cell = no effect) */
+  readonly checked: string[];
+  readonly unreadable: string[];
+  /** `core-proof-absent: <cell>·<scene>` per missing core scene */
+  readonly absent: string[];
+  /** sha256 of the bound cells' contracts as read now (id-sorted) — the RED lane keeps it; the same head relaunched with the same
+   *  hash is refused from that lane without reading the head again (a changed contract is checked again) */
+  readonly contractHash: string;
+}
+/** CELL-CORE-PROOF-AT-READY: the board cells a PR binds — its declared «칸:» cells, else the board ids in its title. */
+export function prBoundCells(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, board: readonly BoardCell[]): string[] {
+  const { prCellBinding } = require('../../land-graph/cell-link.js') as typeof import('../../land-graph/cell-link.js');
+  const b = prCellBinding(pr, board);
+  return [...new Set(b.declared.length ? b.declared : b.title)].filter(id => board.some(i => i.id === id)).sort();
+}
+/** sha256 over the bound cells' contracts as stored now (id-sorted · a cell without one counts as null) ⊕ the policy value the check reads. */
+export function coreProofContractHash(cells: readonly string[], board: readonly BoardCell[], policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): string {
+  const { createHash } = require('node:crypto') as typeof import('node:crypto');
+  // the judgment's inputs: the contracts ⊕ the policy value the check reads (#47182 r1e should — a policy change re-checks)
+  return createHash('sha256').update(JSON.stringify({ sceneExpectGreen: policy.sceneExpectGreen, cells: cells.map(id => [id, board.find(i => i.id === id)?.contract ?? null]) })).digest('hex');
+}
+
+/** CELL-CORE-PROOF-AT-READY: the PR's bound cells (prCellBinding · its declared «칸:» cells, else the board ids in its title — a
+ *  declaration wins, so a title that merely mentions another cell never binds it) → their core contract scenes on the PR head. */
+export function prCoreProof(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, board: readonly BoardCell[],
+  registry: () => ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): CoreProofOut {
+  const cells = prBoundCells(pr, board);
+  const contractHash = coreProofContractHash(cells, board, policy);
+  const checked: string[] = []; const unreadable: string[] = []; const absent: string[] = [];
+  let reg: ReadonlyMap<string, SceneRow> | null = null;
+  for (const id of cells) {
+    const raw = board.find(i => i.id === id)?.contract;
+    if (!raw) continue;
+    const parsed = parseGoalContract(raw);
+    if (!('value' in parsed)) { unreadable.push(id); continue; }
+    checked.push(id);
+    reg ??= registry();
+    for (const g of cellProofCheck(id, parsed.value, reg, policy, { scope: 'core' }).gaps) absent.push(`core-proof-absent: ${id}·${g.ref}${g.why === 'unregistered' ? '' : ` (${g.why})`}`);
+  }
+  return { cells, checked, unreadable, absent, contractHash };
+}
+
+/** CELL-CORE-PROOF-AT-READY: the `eln work cell core-proof` body (gh and the board are its ports — the scene mocks only gh).
+ *  code 1 = a valid contract's core scene absent (RED · its lines · an unreadable contract beside it is named on stderr) ·
+ *  0 = pass or no contract cell bound · 2 = unmeasured (an unreadable contract · gh / head / registry failure) — never a pass. */
+export async function corePrProofRun(o: { pr: string; head: string; repo: string; ifHash?: string }, ports: { prView(pr: string): string | null; board(): Promise<BoardCell[]> | BoardCell[] }):
+  Promise<{ code: 0 | 1 | 2 | 3; stdout: string; stderr: string; out?: CoreProofOut }> {
+  try {
+    if (!/^[1-9][0-9]*$/u.test(o.pr) || !/^[0-9a-f]{40}$/u.test(o.head)) throw new Error('core-proof: --pr <n> --head <40-hex sha>');
+    const raw = ports.prView(o.pr);
+    if (raw === null) throw new Error(`core-proof: gh pr view ${o.pr} failed`);
+    const pr = JSON.parse(raw) as { title: string; body?: string; headRefName?: string; headRefOid?: string };
+    if (pr.headRefOid && pr.headRefOid !== o.head) throw new Error(`core-proof: PR head moved (${pr.headRefOid.slice(0, 12)} ≠ ${o.head.slice(0, 12)})`);
+    const policy = loadCellDoorPolicy();
+    const board = await ports.board();
+    const view = { title: pr.title, body: pr.body ?? '', headRef: pr.headRefName ?? null };
+    // code 3 = the bound contracts are exactly the ones a RED lane of this head was judged on — the launcher refuses from that lane
+    // (no head read) · any change → the full check below
+    const hash = coreProofContractHash(prBoundCells(view, board), board, policy);
+    if (o.ifHash && o.ifHash === hash) return { code: 3, stdout: `core-proof-unchanged ${hash}`, stderr: '' };
+    const out = prCoreProof(view, board, () => headSceneRegistry(o.repo, o.head, policy), policy);
+    const unreadable = out.unreadable.length ? `core-proof unmeasured: contract unreadable ${out.unreadable.join(' ')}` : '';
+    if (out.absent.length) return { code: 1, stdout: [...out.absent, `core-proof-contract ${out.contractHash}`].join('\n'), stderr: unreadable, out };
+    if (out.unreadable.length) return { code: 2, stdout: '', stderr: unreadable, out };
+    return { code: 0, stdout: `PASS core-proof #${o.pr}: ${out.checked.length ? `core scenes present (${out.checked.join(' ')})` : 'no contract cell bound — no effect'}`, stderr: '', out };
+  } catch (error) {
+    return { code: 2, stdout: '', stderr: `core-proof unmeasured: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 /** The refusal line of a PR head — the exact scene ids, never a bare «incomplete». Empty = pass. */
 export function cellCheckRefusal(cell: string, gaps: readonly SceneGap[], e4Missing: boolean): string | null {
   if (!gaps.length && !e4Missing) return null;
@@ -458,6 +555,26 @@ export function registerCellCommands(parent: Command): void {
         if (plan.newScenes.length) console.log(`  next: make run() real · flip the expect row(s) to green · eln work cell check ${id} --contract ${shq(out)}`);
         console.log(`  register: ${register}`);
       } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 2; }
+    });
+  // CELL-CORE-PROOF-AT-READY: the pregate launcher's core-proof step (seat-state/RES/tools/pregate.py) — exit 1 = RED with each
+  // «core-proof-absent: <cell>·<scene>» line · 0 = pass (or no contract cell) · 2 = unmeasured (the launcher records it, never a pass)
+  cell.command('core-proof')
+    .description('PR 이 묶인 칸의 계약 코어 장면이 PR head 등록부에 있는지 — 없으면 core-proof-absent 줄 · rc 1 (계약 없는 칸 · 칸 없는 PR 은 rc 0 · 못 읽은 계약은 rc 2)')
+    .requiredOption('--pr <n>', 'PR number').requiredOption('--head <sha>', 'the PR head the pregate runs')
+    .option('--repo <dir>', 'git repo holding the head (default: the HQ repo)').option('--version <v>', 'board version (default: the active board)')
+    .option('--if-hash <sha256>', '이 head 의 RED 레인이 판정한 계약 해시 — 지금도 같으면 rc 3(core-proof-unchanged · head 를 다시 읽지 않음)')
+    .option('--json', 'structured output')
+    .action(async (o: { pr: string; head: string; repo?: string; version?: string; ifHash?: string; json?: boolean }) => {
+      const { runGhCliWithResult } = await import('../../git-fs/gh-cli.js');
+      const { HQ_REPO_DIR } = await import('../../release-loop/green-triage.js');
+      const repo = o.repo ?? HQ_REPO_DIR;
+      const r = await corePrProofRun({ pr: o.pr, head: o.head, repo, ...(o.ifHash ? { ifHash: o.ifHash } : {}) }, {
+        prView: pr => { const v = runGhCliWithResult(['pr', 'view', pr, '--json', 'title,body,headRefName,headRefOid'], { cwd: repo, timeoutMs: 30_000 }); return v.exitCode === 0 ? String(v.stdout) : null; },
+        board: () => boardItems(o.version),
+      });
+      if (o.json && r.out) console.log(JSON.stringify(r.out)); else if (r.stdout) console.log(r.stdout);
+      if (r.stderr) console.error(r.stderr);
+      process.exitCode = r.code;
     });
   cell.command('check <id>')
     .description('Refuse when the cell\'s contract names a scene this checkout (a PR head) does not register, or still red · names each scene')

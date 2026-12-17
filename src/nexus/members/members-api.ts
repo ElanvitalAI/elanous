@@ -2239,8 +2239,13 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
         const bearer = /^Bearer\s+(aps_[A-Za-z0-9_-]+)$/i.exec(
           authorization ?? "",
         )?.[1];
+        // MEMBER-CONNECT-NO-MOUNT: a store-issued connect `aps_` (unmounted slot exchange) names its owner first;
+        // a found-but-mismatched session (null) is refused, never re-read as a mounted app key.
+        const connectOwner = bearer ? connectSessionOwner(bearer, null) : undefined;
         const appOwner = bearer
-          ? options.resolveVerifiedMemberOwner?.(bearer, options.store)
+          ? connectOwner === undefined
+            ? options.resolveVerifiedMemberOwner?.(bearer, options.store)
+            : connectOwner
           : null;
         const memberId = request.headers.has("authorization")
           ? appOwner &&
@@ -2359,7 +2364,8 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
             ownerUnlocked = true;
           }
           const slot = options.store.appSlotForMember(memberId);
-          const previousUrl = slot ? options.publicAppUrl?.(slot) : null;
+          const canonicalSlug = options.store.publicUserSlugForMember(memberId);
+          const previousUrl = slot && canonicalSlug !== requested ? options.publicAppUrl?.(slot) : null;
           let previousUserSlug: string | undefined;
           if (previousUrl && slot) {
             try {

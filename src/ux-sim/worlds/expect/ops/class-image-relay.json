@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLASS-IMAGE-RELAY": {
+      "expect": "green",
+      "reason": "CLASS-IMAGE-RELAY: Studio MCP saves the pinned relay PNG and synthetic seat usage. Unauthorized and exhausted requests stop before inference.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

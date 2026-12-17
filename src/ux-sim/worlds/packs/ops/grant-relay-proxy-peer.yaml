@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GRANT-RELAY-PROXY-PEER
+    module: src/ux-sim/sim-world/ops/grant-relay-proxy-peer.ts

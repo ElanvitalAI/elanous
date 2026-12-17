@@ -24,8 +24,8 @@ test('only Microsoft-signed Windows tools act on Windows; Linux packages are ins
   expect(kit).toContain("Run 'wsl.exe' @('--install', '--no-distribution') 1800 -Console");
   expect(kit).toContain("if ($count -ge 2) {");
   expect(kit).toContain("Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch') 3600");
-  expect(kit).toContain('curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -');
-  expect(kit).toContain('apt-get -o DPkg::Lock::Timeout=600 install -y -q git curl ca-certificates build-essential python3 python3-venv unzip xz-utils ripgrep');
+  expect(kit).toContain('curl -fsSL https://deb.nodesource.com/setup_${node_major}.x | bash -');
+  expect(kit).toContain('apt-get -o DPkg::Lock::Timeout=600 install -y -q git curl ca-certificates build-essential python3 python3-venv unzip xz-utils ripgrep pkg-config');
   expect(kit).toContain("$made = Bash 'root'");
   // An existing Linux user (Ubuntu first-run, IT pre-setup) keeps its password; only a user the kit creates gets none.
   expect(kit).toMatch(/if ! id -u "\$u" >\/dev\/null 2>&1; then\n[^\n]*\n  useradd --create-home --shell \/bin\/bash "\$u"\n  passwd -d "\$u"/);
@@ -146,8 +146,15 @@ test('check.json gives the desktop its final table (WSL, Ubuntu, PowerShell, Ela
   expect([...order].sort((a, b) => a - b)).toEqual(order);
   expect(check).toContain("$rows.Ubuntu = if ($linux.user -and $linux.user -ne 'root')");
   expect(check).toContain('$blocked = @($it.Keys | Where-Object { $itLines -contains $it[$_] } | Sort-Object)');
-  expect(check).toContain('blocked = $blocked }');
-  expect(check).toContain("Set-Content -LiteralPath (Join-Path $stateDir 'check.json') -Encoding UTF8");
+  expect(check).toContain('blocked = $blocked; complete = $true }');
+  // the desktop's signal that a whole check.json is coming (policy windows_kit.check_begins_match) — logged before any probe
+  expect(check.includes("Log 'check begins'")).toBe(true);
+  expect(check.indexOf("Log 'check begins'")).toBeLessThan(check.indexOf('$rows.WSL ='));
+  // written whole to a temporary file, then moved into place: the desktop never reads half a check.json
+  expect(check).toContain("$checkTmp = Join-Path $stateDir 'check.json.tmp'");
+  expect(check).toContain('Set-Content -LiteralPath $checkTmp -Encoding UTF8');
+  expect(check).toContain("Move-Item -LiteralPath $checkTmp -Destination (Join-Path $stateDir 'check.json') -Force");
+  expect(check.indexOf('Set-Content -LiteralPath $checkTmp')).toBeLessThan(check.indexOf('Move-Item -LiteralPath $checkTmp'));
 });
 
 test.skipIf(!powershell)('actual PowerShell: the real kit with only winget, wsl.exe, the package list and PATH mocked — installs, one retry, PATH runtime version, disk stop, check.json', () => {
@@ -213,3 +220,17 @@ test.skipIf(!powershell)('install.ps1 --yes skips confirmation and reaches archi
     }
   } finally { rmSync(prefix, { recursive: true, force: true }); }
 }, 30000);
+
+test('WSL base tools use release policies and never stop the kit on a partial failure', () => {
+  const stage = kit.slice(kit.indexOf("Step '4/7 Base tools"), kit.indexOf("Step '5/7 Codex"));
+  expect(stage).toMatch(/\n  Invoke-WslBaseTools\s*$/);
+  expect(stage).toContain("Bash 'root' ($cache + $common + $baseScript)");
+  expect(stage).toContain('Bash $linuxUser ($common + $devScript)');
+  expect(stage).toContain('policy .python-version');
+  expect(stage).toContain('policy graphs/policies/subscription-sign-in.yaml');
+  expect(stage).toContain('policy graphs/policies/dev-toolchains.yaml');
+  expect(stage).toContain('uv python install "$pin"');
+  expect(stage).toContain('--default-toolchain "$channel" --profile minimal');
+  expect(stage).not.toMatch(/3\.12\.12|\b26\b|1\.100\.1|\bstable\b|setup_lts|\bsudo\b|set -e|Invoke-Check; return/);
+  expect(stage).toMatch(/prepare_python && py=.*\|\| py=.*\nprepare_node && js=.*\|\| js=.*\nprepare_rust && rs=.*\|\| rs=/);
+});

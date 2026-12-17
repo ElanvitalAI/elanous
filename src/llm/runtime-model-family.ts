@@ -74,6 +74,8 @@ export function isRuntimeLlmModelCompatibleWithProvider(
   if (provider === 'local') return family === 'local';
   // bedrock 은 1st-party claude id 도 받는다(공급자가 `anthropic.` 접두로 바꿔 보낸다).
   if (provider === 'bedrock') return family === 'bedrock' || family === 'anthropic';
+  // LLM-PROVIDER-ACP-CLAUDE-CONFIG — a bare Claude id (no `claude:` ref) still belongs to this subscription route.
+  if (provider === 'acp:claude') return family === 'anthropic';
   return provider === family;
 }
 

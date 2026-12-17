@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FULL-TREE-RATCHET-TIMEOUTS": {
+      "expect": "green",
+      "reason": "Measured limits and real ratchet clean and violation paths remain effective.",
+      "greenSince": "2026-12-17 FULL-TREE-RATCHET-TIMEOUTS"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JOB-OVERRUN-REAPER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Every registered job kind is measured against its declared cap on every ledger host; only overrun groups are reaped, reused pids refused, unreachable hosts unmeasured, repeats judged to RUN-DOCTOR"
+    }
+  }
+}

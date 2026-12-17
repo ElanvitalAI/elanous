@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: WIN-DOCTOR-RUST
     module: src/ux-sim/sim-world/desktop/win-doctor-rust.ts
+  - id: WIN-RUST-PATH-REFRESH
+    module: src/ux-sim/sim-world/desktop/win-doctor-rust.ts

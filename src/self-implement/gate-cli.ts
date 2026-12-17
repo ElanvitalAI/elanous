@@ -1114,6 +1114,8 @@ export function runSelfGateCli(cwd: string, options: SelfGateCliOptions = {}, de
 
 /** Production path: shard bundles use async Bun children; all non-shard policy and timeout logic is shared. */
 export async function runSelfGateCliAsync(cwd: string, options: SelfGateCliOptions = {}, deps: SelfGateCliDeps = {}): Promise<SelfGateCliResult> {
+  // JOB-OVERRUN-REAPER: one self gate = one job row (this process · its group when it leads one) — reaped past the self-gate cap. Fail-open.
+  try { (require('../kit/job-overrun/live.js') as typeof import('../kit/job-overrun/live.js')).registerJob({ kind: 'self-gate', job: `self-gate-${process.pid}`, by: 'self-gate' }); } catch { /* fail-open */ }
   const capture: GateArtifactCapture = {};
   const trainGate = options.trainGate ?? process.env.ELANOUS_TRAIN_GATE === '1';
   const result = await runSelfGateCliCore(cwd, options, deps, capture, true);

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: JUDGE-RECEIPT-HEAD-FETCH
+    module: src/ux-sim/sim-world/supervisors/JUDGE-RECEIPT-HEAD-FETCH.ts

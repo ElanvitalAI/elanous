@@ -4,6 +4,7 @@
  * promote preflight verification of standby service plists, and single-owner nexus port
  * arbitration so `promote` + `launchctl bootstrap com.elanous.nexus` incur zero port contention.
  */
+import { launchdTimeoutArguments } from '../auth/launchd.js';
 import type { SshRunner } from './lease.js';
 import type { HqManagedServiceLabel, HqServiceController } from './transfer.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
@@ -122,7 +123,7 @@ export function standbyHqServiceSpecs(opts: StandbyPlistOptions): StandbyHqServi
 
 /** Render a launchd XML plist for an inactive standby HQ service. */
 export function renderStandbyServicePlist(spec: StandbyHqServiceSpec): string {
-  const argsXml = spec.programArguments
+  const argsXml = launchdTimeoutArguments(spec.programArguments)
     .map(arg => `    <string>${xmlEscape(arg)}</string>`)
     .join('\n');
   const envXml = Object.entries(spec.environment)

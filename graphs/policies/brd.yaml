@@ -12,6 +12,15 @@
 #   수복과 인계 = 거부 목록 = L0(OP) 카드 1장 · 단계 실패 = 그 줄로 멈춤(앞 단계 ref 는 남는다) · 되돌리기 = 같은 표의 반대 행동(이월↔당김 · 우선순위 재설정).
 rights:
   agent: BRD
+  # Structured inbox only (never a voice command). One OP or DSP request with refs
+  # needs-contract, version:<version>, cell:<id>. Undo with contract-undo:<receipt>.
+  contract_intake:
+    mode: act
+    senders: [OP, DSP]
+    per_hour_max: 12  # count durable reservations, including interrupted or rolled-back attempts
+    ledger: contract-acts.jsonl
+    verify: conductor-admission
+    undo: contract-undo
   deny:                               # 거부 목록 — 실행하지 않고 L0(OP) 카드 1장(돈·보안·비가역)
     - { id: release-publish, why: "판 발행 = 비가역 바깥 행동 — 발행국(RELEASE-ROCKET)·OP 몫 · BRD 는 판 장부까지" }
     - { id: cut-time-change, why: "컷·발행 시각 변경 = 전 연방 일정(비가역) — OP 결정(release schedule)" }
@@ -29,6 +38,11 @@ rights:
       steps:
         - { port: record, kind: rights, subject: "request msg:{msg}", why: "접수 — 담당 {agent} · 항목: {items}" }
         - { port: receipt, msg: "{msg}", state: accepted }
+    - id: contract-intake
+      describe: "Draft one queued cell contract. Declare security4 as none, secret, authz, exec-approval, data-loss or unknown. Use unknown when uncertain."
+      args: { version: cell, cell: cell, security4: cell }
+      steps:
+        - { port: eln, argv: [release, checklist, contract-intake, --version, "{version}", --cell, "{cell}", --security4, "{security4}", --apply, --json] }
     - id: cell-add
       describe: "칸 등록 — 판(version)에 새 칸(코어만 · 완료조건 = 합성 E4 우선 · 주인 = 실제 자리) · 겹침 먼저 본다(오컴: 삭제>병합>유지>신규)"
       args: { version: cell, id: cell, title: text, owner: seat, priority: cell, done: text }

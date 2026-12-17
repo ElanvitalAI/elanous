@@ -403,7 +403,7 @@ export function list(version: string, released?: string, dev = devVersion(), roo
 /** The checklist API supplies its existing validation, field ordering and legacy history shape. */
 export interface ChecklistCollision { version: string; owner?: string; title: string }
 
-export function mutate(version: string, released: string, dev: string, apply: (data: Checklist, otherItems: (id: string) => ChecklistCollision[], readVersion: (version: string) => Checklist) => boolean): Checklist {
+export function mutate(version: string, released: string, dev: string, apply: (data: Checklist, otherItems: (id: string) => ChecklistCollision[], readVersion: (version: string) => Checklist) => boolean, verifyWrite?: (stored: Checklist) => void): Checklist {
   validateVersion(version);
   // COORD-HA ①(RFC-loop-agent-map §A8b): a write carries the generation this process saw; a stale one is refused only
   // under hq.boardFencing 'enforce' (default shadow = write and log). The lease is read ONCE, before the write transaction —
@@ -484,6 +484,8 @@ export function mutate(version: string, released: string, dev: string, apply: (d
           if (recordedGeneration !== null) entry.generation = recordedGeneration;
           record(db, version, entry);
         }
+        // A failed read-back must roll back the assignment and its events together.
+        verifyWrite?.(snapshot(db, version, released, dev));
       }
       return data;
     });

@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/kit/job-overrun/live.ts
+    count: 1
+    status: registered
+    reason: JOB-OVERRUN-REAPER — a job re-executed as its own process-group leader (reexecAsGroupLeader) checks once a second that the parent waiting for it is alive; when that parent is gone (SIGKILL) it ends its own group. One per re-executed job, unref'd, cleared when it fires; lives and dies with that job.
   - file: src/worker/spot-checkpoint.ts
     count: 1
     status: registered

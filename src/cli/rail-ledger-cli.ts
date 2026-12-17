@@ -2,6 +2,7 @@
 //   rail ledger [--host <h>] [--json] [--limit <n>] — the projection (who · why · what · rc) ⊕ rail.yaml's KPIs
 //   rail run -- <command…>                         — the rail door for a wrapper script: request row (actor from env)
 //                                                  → the command (stdio inherited) → result row (rc) · exit = the command's rc
+import { partialHostsVerdict } from '../kit/stage-ledger/partial-hosts-verdict.js';
 import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -113,6 +114,10 @@ async function emitLandingRail(args: readonly string[], cwd: string): Promise<bo
 export interface RailLedgerCliDeps extends RailSeams {
   readonly readWorldFacts?: () => ResourceFacts;
   readonly installHost?: (call: HostInstallCall) => Promise<RailInstallOutcome>;
+  /** RAIL-INSTALL-FAIL-NO-REASON: report an isolated host's transport failure to the guardian's stream (live = host observation). */
+  readonly observeHostFailure?: (host: string, detail: string, rc: number | null) => void;
+  /** RAIL-INSTALL-FAIL-NO-REASON r2: raise the «isolated host, not a transport failure» incident (live = kit/incident raise). */
+  readonly raiseIncident?: (i: { key: string; owner: string; severity: string; detail: string; by: string }) => string;
   readonly railAllowed?: () => boolean;
   /** WORLD-PHASE-PRODUCER-MISSING: the world.phase snapshot the world-host gate reads (live = readWorldPhase on the state root). */
   readonly worldPhase?: () => import('../world-phase/index.js').WorldPhaseSnapshot;
@@ -123,6 +128,22 @@ export interface RailLedgerCliDeps extends RailSeams {
   readonly now?: () => Date;
   /** World facts used to evaluate eligibility for a partial rail. */
   readonly facts?: ResourceFacts;
+  /** RAIL-REGULAR-DOWNGRADE: this host's installed commit (live = the install record · null = unknown → no guard). */
+  readonly installedCommit?: () => string | null;
+}
+
+/** RAIL-REGULAR-DOWNGRADE: exit code of a rail that refused an older main target (install skipped · the graph's retry re-fetches main). */
+export const RAIL_OLD_TARGET_RC = 3;
+
+/** RAIL-REGULAR-DOWNGRADE (P0 · 12-17 09:05Z regular2h installed a775a98d over the newer 27068ef4 → the judge bodies #47387/#47453 fell
+ *  off the install): an automatic `--pin-repo` target that is a STRICT ancestor of the installed commit is an older build — refused
+ *  (fail closed · no pin, no install). Unknown installed commit retains the old path; ancestry errors must propagate. Pure
+ *  over the git port. An explicit `--pin <sha>` is a person's choice (rollback) and never reaches this check. */
+export function olderThanInstalled(target: string, installed: string | null, isAncestor: (a: string, b: string) => boolean): boolean {
+  if (!installed || !/^[a-f0-9]{7,40}$/iu.test(installed)) return false;
+  const t = target.toLowerCase(); const i = installed.toLowerCase();
+  if (t.startsWith(i) || i.startsWith(t)) return false;
+  return isAncestor(t, i);
 }
 
 export interface RailRunOpts {
@@ -181,7 +202,7 @@ export async function railLedgerRun(
     err(`rail run: refused — incident freeze (${freeze.incidentId ?? 'active'} · commander ${freeze.commander ?? 'OP'})`);
     return 78;
   }
-  let worldInstall: { hosts: string[]; install: NonNullable<RailLedgerCliDeps['installHost']> } | undefined;
+  let worldInstall: { hosts: string[]; localHost: string; install: NonNullable<RailLedgerCliDeps['installHost']> } | undefined;
   if (opts.worldHosts) {
     const { resourceFacts } = await import('../kit/resource-facts/facts.js');
     const { createRailInstallDevice, worldRailTargets } = await import('../kit/stage-ledger/rail-world-install.js');
@@ -197,14 +218,14 @@ export async function railLedgerRun(
         return 78;
       }
       const hosts = worldRailTargets((deps.readWorldFacts ?? resourceFacts)(), localHost, opts.hosts ?? env.RAIL_HOSTS);
-      worldInstall = { hosts, install: deps.installHost ?? createRailInstallDevice(localHost, opts.pinRepo) };
+      worldInstall = { hosts, localHost, install: deps.installHost ?? createRailInstallDevice(localHost, opts.pinRepo) };
     } catch (error) {
       err(`rail run: ${error instanceof Error ? error.message : String(error)}`);
       return 2;
     }
   }
   const spawn = deps.spawn ?? ((a: readonly string[], e: RailEnv) => spawnSync(a[0]!, a.slice(1), { stdio: 'inherit', env: e as NodeJS.ProcessEnv }).status);
-  const { out: _o, err: _e, spawn: _s, now: _n, facts, ...seams } = deps;
+  const { out: _o, err: _e, spawn: _s, now: _n, facts, observeHostFailure: _ob, raiseIncident: _ri, installedCommit: _ic, ...seams } = deps;
   const withPinOrLock = Boolean(
     opts.worldHosts || opts.railDir || opts.lock || opts.pin !== undefined || opts.pinRepo !== undefined
     || opts.useDesired || opts.expectedSha !== undefined || opts.rollbackOnFail,
@@ -227,6 +248,9 @@ export async function railLedgerRun(
     return 75;
   }
 
+  // RAIL-INSTALL-FAIL-NO-REASON: the world-host install's verdict line — said LAST on stderr so the graph step's `why`
+  // (childFailureLine = stderr's last line) names the failing hosts instead of the rollback note.
+  let worldVerdict = '';
   try {
     const childEnv: Record<string, string | undefined> = { ...env, ELANOUS_RAIL_LOCK_HELD: '1' };
     let didPin = false;
@@ -269,6 +293,34 @@ export async function railLedgerRun(
       if (expectedSha && expectedSha !== normalized) {
         err(`rail run: pinned SHA ${normalized} does not match expected ${expectedSha}`);
         return 2;
+      }
+      // RAIL-REGULAR-DOWNGRADE: the automatic main target (pin-repo, no explicit --pin) behind the installed build = refused under
+      // the lock — one ledger row «old target refused» (rc RAIL_OLD_TARGET_RC) · DESIRED untouched · the graph's retry edge
+      // re-enters lock → fetch, so the next attempt takes main's newest.
+      if (opts.pin === undefined && opts.pinRepo) {
+        let installed: string | null = null;
+        try {
+          installed = deps.installedCommit ? deps.installedCommit()
+            : (require('./self-update.js') as typeof import('./self-update.js')).readInstalledIdentity().installedCommit;
+        } catch { installed = null; }
+        const repo = opts.pinRepo;
+        let older: boolean;
+        try {
+          older = olderThanInstalled(normalized, installed, (a, b) => {
+            const result = spawnSync('git', ['-C', repo, 'merge-base', '--is-ancestor', a, b], { timeout: 10_000, stdio: 'ignore' });
+            if (result.status !== 0 && result.status !== 1) throw new Error('git ancestry check failed');
+            return result.status === 0;
+          });
+        } catch {
+          err('rail run: failed to check installed commit ancestry; install skipped');
+          return 2;
+        }
+        if (older) {
+          const detail = `old target refused: main ${normalized.slice(0, 12)} from ${repo} is behind installed ${installed!.slice(0, 12)} — install skipped (RAIL-REGULAR-DOWNGRADE · the next rail re-fetches main)`;
+          await liveRailDoor({ kind: 'rail', door: 'rail run', target: normalized }, async () => ({ value: RAIL_OLD_TARGET_RC, rc: RAIL_OLD_TARGET_RC, detail }), { ...seams, env: childEnv });
+          err(`rail run: ${detail}`);
+          return RAIL_OLD_TARGET_RC;
+        }
       }
       // Check under the run lock before overwriting DESIRED or starting a scoped install.
       if (readDesiredRecord(join(railDir, DESIRED_FILENAME))?.rolledBackFrom === normalized) {
@@ -324,7 +376,7 @@ export async function railLedgerRun(
         const results = await Promise.allSettled(worldInstall.hosts.map(async host =>
           worldInstall.install({ host, sha, env: installEnv })));
         const out = deps.out ?? ((line: string) => process.stdout.write(`${line}\n`));
-        let failed = 0;
+        const failures: { host: string; detail: string; installedSha: string | null; transportRc?: number }[] = [];
         const patches: { host: string; patchPath: string }[] = [];
         for (const [index, result] of results.entries()) {
           const host = worldInstall.hosts[index]!;
@@ -335,12 +387,39 @@ export async function railLedgerRun(
           if (result.status === 'fulfilled' && result.value.ok && result.value.installedSha === sha) {
             out(`${host}: installed=${sha}`);
           } else {
-            failed++;
-            err(`${host}: install failed (${result.status === 'fulfilled' ? result.value.detail ?? 'installed SHA mismatch' : 'device rejected the install'})`);
+            // r1 m1: a rejected install keeps its reason (one line · capped) — never a bare «device rejected»
+            const detail = oneLineDetail(result.status === 'fulfilled' ? result.value.detail ?? 'installed SHA mismatch'
+              : `device rejected the install: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+            const fulfilled = result.status === 'fulfilled' ? result.value : null;
+            failures.push({ host, detail, installedSha: fulfilled?.installedSha ?? null,
+              ...(fulfilled?.transportRc !== undefined ? { transportRc: fulfilled.transportRc } : {}) });
+            err(`${host}: install failed (${detail})`);
           }
         }
-        const rc = failed ? 1 : 0;
-        return { value: rc, rc, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}`, ...(patches.length ? { patchPaths: patches } : {}) };
+        const verdict = worldInstallVerdict(worldInstall.hosts, worldInstall.localHost, failures);
+        const isolated = failures.filter(f => verdict.isolated.some(i => i.host === f.host));
+        if (isolated.length) {
+          // the isolated hosts leave this rail only. A transport failure (the ssh transport's own 255 · a structured field, never
+          // parsed from text) goes to the guardian as one host observation; any other failure may be the SHA breaking a few hosts
+          // (12-17 #46857 kind) → one incident for RELEASE-ROCKET (P2 · the rail itself goes on).
+          const live = !deps.installHost;
+          const observe = deps.observeHostFailure ?? (live ? liveObserveHostFailure : undefined);
+          const raise = deps.raiseIncident ?? (live ? liveRaiseIncident(stateRoot) : undefined);
+          for (const f of isolated) if (f.transportRc !== undefined && observe) observe(f.host, f.detail, f.transportRc);
+          const notTransport = isolated.filter(f => f.transportRc === undefined);
+          if (notTransport.length && raise) {
+            raise({ key: `rail-install-isolated:${sha.slice(0, 12)}`, owner: 'RELEASE-ROCKET', severity: 'P2', by: 'rail-run',
+              detail: `rail isolated ${notTransport.length} host(s) at ${sha.slice(0, 12)} (not a transport failure — a SHA fault on some hosts?): ${notTransport.map(f => `${f.host} (${f.detail})`).join(' · ')}`.slice(0, 600) });
+          }
+        }
+        worldVerdict = verdict.line;
+        const failed = failures.length;
+        const rc = verdict.systemic ? 1 : 0;
+        return { value: rc, rc, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}${isolated.length ? ` · isolated ${isolated.map(f => f.host).join(',')}` : ''}`, ...(patches.length ? { patchPaths: patches } : {}),
+          // r1b m1: the failing hosts and why stay in the ledger whatever the verdict (systemic included)
+          ...(failures.length ? { failedHosts: failures.map(f => ({ host: f.host, detail: f.detail })) } : {}),
+          ...(isolated.length ? { isolatedHosts: isolated.map(f => ({ host: f.host, detail: f.detail, pinnedSha: sha, installedSha: f.installedSha,
+            ...(f.transportRc !== undefined ? { transportRc: f.transportRc } : {}) })) } : {}) };
       }
       const rc = spawn(argv, { ...childEnv, ELANOUS_STAGE_REQUEST: id });
       return { value: rc, rc, detail: argv.join(' ').slice(0, 300) };
@@ -352,11 +431,66 @@ export async function railLedgerRun(
       if (rb.ok) err(`rail run: rolled back DESIRED.json to ${rb.rolledBackTo} (from ${rb.rolledBackFrom ?? 'none'})`);
       else err(`rail run: rollback skipped — ${rb.reason}`);
     }
+    if (worldVerdict) err(worldVerdict);
     if (r.refused) { err(`rail run: refused — ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}`); return 78; }
     return exitCode;
   } finally {
     lock.release();
   }
+}
+
+/** r1 m2: an install failure detail as ONE line (newlines folded · capped) — the verdict line stays stderr's real last line. */
+export function oneLineDetail(detail: string, max = 240): string {
+  const line = detail.trim().replace(/\s*[\r\n]+\s*/gu, ' ⏎ ') || 'no detail';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+function liveRaiseIncident(stateRoot: string) {
+  return (i: { key: string; owner: string; severity: string; detail: string; by: string }): string => {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const live = require('../kit/incident/live.js') as typeof import('../kit/incident/live.js');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const kit = require('../kit/incident/index.js') as typeof import('../kit/incident/index.js');
+      const io = live.liveIncidentIo(stateRoot, live.msgStoreMail(i.by.slice(0, 32)));
+      return io ? kit.raise(io, i, new Date()).outcome : 'no-policy';
+    } catch (e) { return `error:${e instanceof Error ? e.message : String(e)}`; }
+  };
+}
+
+function liveObserveHostFailure(host: string, detail: string, rc: number | null): void {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const ob = require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js');
+    ob.recordHostObservations([ob.hostObservation({ host, signal: 'ssh', ok: false, rc, source: 'rail-run', detail: `rail install: ${detail}` })]);
+  } catch { /* an observer is never broken by its report */ }
+}
+
+export interface WorldInstallVerdict {
+  /** true = the rail fails (and the pin rolls back): the local host failed, or most remote hosts failed (the SHA, not a host). */
+  readonly systemic: boolean;
+  /** remote hosts left behind this rail only (the rest goes on) — empty when systemic. */
+  readonly isolated: readonly { host: string; detail: string }[];
+  /** one stderr line naming the failing hosts and why ('' when every host installed). */
+  readonly line: string;
+}
+
+/**
+ * RAIL-INSTALL-FAIL-NO-REASON (12-17 09:45): one spot host dying mid-rail (git 255) failed the whole rail — 7/8 hosts installed,
+ * DESIRED.json rolled back and the run said only «rolled back DESIRED.json». A failing minority of remote hosts is a host
+ * problem: isolate those hosts and go on. The local host failing, or most remotes failing, is a SHA problem: fail (and roll back).
+ */
+export function worldInstallVerdict(hosts: readonly string[], localHost: string, failures: readonly { host: string; detail: string }[]): WorldInstallVerdict {
+  if (!failures.length) return { systemic: false, isolated: [], line: '' };
+  const names = failures.map(f => `${f.host} (${oneLineDetail(f.detail)})`).join(' · ');
+  // a fleet with no local host in it (a remote-only selection) fails only when every host failed
+  const localFailed = failures.some(f => f.host === localHost);
+  const allFailed = failures.length >= hosts.length;
+  const v = partialHostsVerdict({ remoteHosts: hosts.filter(h => h !== localHost), failedRemote: failures.map(f => f.host).filter(h => h !== localHost),
+    localFailed: localFailed || allFailed });
+  const installed = hosts.length - failures.length;
+  if (v.systemic) return { systemic: true, isolated: [], line: `rail run: install failed — ${allFailed && !localFailed ? 'every host failed' : v.why} · ${installed}/${hosts.length} installed · ${names}` };
+  return { systemic: false, isolated: failures.filter(f => v.isolated.includes(f.host)), line: `rail run: isolated ${failures.length} host(s), rail goes on — ${installed}/${hosts.length} installed · ${names}` };
 }
 
 export function railDesiredView(opts: { dir?: string; json?: boolean }, deps: Pick<RailLedgerCliDeps, 'out' | 'stateRoot'> = {}): number {

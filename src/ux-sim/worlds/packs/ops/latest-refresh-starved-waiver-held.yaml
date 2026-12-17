@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LATEST-REFRESH-STARVED-WAIVER-HELD
+    module: src/ux-sim/sim-world/ops/latest-refresh-starved-waiver-held.ts

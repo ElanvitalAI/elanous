@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-SUP-AUDIT-FALSE-NORMAL": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "20 active ticks with a flat breached KPI produce one breach-long verdict and zero normal verdicts. Recovery restores normal."
+    }
+  }
+}

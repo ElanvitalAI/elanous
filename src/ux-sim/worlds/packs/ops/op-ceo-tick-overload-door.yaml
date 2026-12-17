@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-CEO-TICK-OVERLOAD-DOOR
+    module: src/ux-sim/sim-world/ops/op-ceo-tick-overload-door.ts

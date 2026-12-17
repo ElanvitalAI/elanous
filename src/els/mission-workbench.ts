@@ -1,20 +1,7 @@
 import type { MissionStep, MissionSummary } from './side-mission.js';
+import type { MissionWorkbenchSession } from './mission-workbench-types.js';
+export type { MissionWorkbenchSession } from './mission-workbench-types.js';
 
-/** DESKTOP-MISSION-WORKBENCH: presentation data for one existing els pane. */
-export interface MissionWorkbenchSession {
-  readonly pane: string;
-  readonly startedAt: number;
-  readonly goal: string;
-  readonly steps: readonly Readonly<MissionStep>[];
-  readonly currentStep?: number;
-  readonly commands: number;
-  readonly artifacts?: readonly string[];
-  readonly endedAt?: number;
-  readonly recording: 'idle' | 'recording' | 'saved';
-  readonly recordingStartedAt?: number;
-  readonly recordingEndedAt?: number;
-  readonly approvals: readonly { readonly id: string; readonly title: string }[];
-}
 
 export interface MissionWorkbenchListing {
   readonly sideMissions?: Readonly<Record<string, MissionSummary & {

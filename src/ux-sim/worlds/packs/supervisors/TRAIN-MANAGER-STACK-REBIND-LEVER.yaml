@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TRAIN-MANAGER-STACK-REBIND-LEVER, module: src/ux-sim/sim-world/supervisors/TRAIN-MANAGER-STACK-REBIND-LEVER.ts }

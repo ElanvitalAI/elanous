@@ -16,6 +16,7 @@ host:
   - { id: host-ready, tokens: ['host-ready.py'], reason: 'host readiness probe (each host reports itself)' }
 # Retire candidates (OP reviews; nothing is removed by the dry-run). Exact duplicate lines are always retire candidates.
 retire:
+  - { id: latest-refresh, tokens: ['/ops/tools/latest-refresh.sh'], reason: "The shipped latest-refresh trigger owns this three-minute job." }
   - { id: decommissioned-host, tokens: ['decom/evidence/step-perso'], reason: 'runs a step script out of the decommissioned host evidence folder (MBP-DECOM)' }
   - { id: demo-window-over, tokens: ['demo-live-smoke'], reason: 'demo smoke for a demo date that has passed (11-26)' }
 # Where the generated trigger YAMLs go. They are copies of a real HQ crontab (real hosts · real paths), so they are NEVER

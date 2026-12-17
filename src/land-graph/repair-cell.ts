@@ -200,7 +200,7 @@ export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number
 const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on another board/u;
 
 /** LAND-REPAIR-CELL-AUTO: plan this tick's repair cells and (live) register them · every failure is reported, never thrown. */
-export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean, red?: ReadonlyMap<number, { dir: string; steps: readonly string[] }>): RepairCellTick {
+export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisions'], prs: ReadonlyMap<number, PrInfo>, jobs: readonly FinishJob[], live: boolean, red?: ReadonlyMap<number, { dir: string; steps: readonly string[] }>, canStart?: () => boolean): RepairCellTick {
   let policy: RepairCellPolicy;
   let board: { version: string; ids: ReadonlySet<string> } | null;
   try { policy = rc.policy(); } catch (e) { return { outcomes: [], error: `policy unreadable: ${String(e).slice(0, 200)}` }; }
@@ -209,6 +209,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   const refused: RefusedPr[] = [];
   const held: RepairCellTick['outcomes'] = [];
   for (const x of decisions) {
+    if (canStart && !canStart()) break;
     const pr = prs.get(x.pr);
     // CONFLICT-REWORK-SKIP-VERDICT: the repair lane's rework verdict is `skip · merge-conflict` (not `refuse`) — it is read here
     // like a refusal. Only the PR's CURRENT head counts (a newer head is re-decided) · closed / merged PRs are skipped by the plan.
@@ -246,6 +247,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   try { plans = planRepairCells(refused, jobs, board.ids, policy, originalOf); }
   catch (e) { return { version: board.version, outcomes, error: `repair planning failed: ${String(e).slice(0, 200)}` }; }
   for (const p of plans) {
+    if (canStart && !canStart()) break;
     if (p.kind === 'skip') { outcomes.push({ pr: p.pr, action: 'skip', why: p.why }); continue; }
     if (!live) { outcomes.push({ pr: p.pr, id: p.id, action: 'would-add', why: p.deadEnd }); continue; }
     try { rc.add(board.version, p.input); outcomes.push({ pr: p.pr, id: p.id, action: 'added', why: p.deadEnd }); }

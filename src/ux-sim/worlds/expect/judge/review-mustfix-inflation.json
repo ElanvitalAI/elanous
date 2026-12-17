@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-MUSTFIX-INFLATION": {
+      "expect": "green",
+      "reason": "Four fixed claims disappear and the two open claims plus one new finding survive a second delta exactly once.",
+      "greenSince": "2026-12-18 REVIEW-MUSTFIX-INFLATION"
+    }
+  }
+}

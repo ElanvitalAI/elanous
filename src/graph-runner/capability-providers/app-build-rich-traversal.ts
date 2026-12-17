@@ -9,7 +9,7 @@ import { runFirecrawl } from '../../agent/firecrawl-plugin.js';
 import { createAsideCapabilityProvider } from './aside.js';
 import { createSourceBuildWithApprovalRegistry } from './app-build-publish-approval.js';
 import { createBookforgeAppDocsRegistry } from './bookforge-app-docs.js';
-import { MAX_DIAGNOSTIC_BYTES } from './source-build.js';
+import { MAX_DIAGNOSTIC_BYTES, VERIFICATION_REASONS } from './source-build.js';
 import { registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
   type GraphCapabilityRegistry, type GraphContractId } from '../capabilities.js';
 import type { InProcessHandlerContext, InProcessHandlerResult } from '../in-process-registry.js';
@@ -215,15 +215,17 @@ export function registerAppBuildRichTraversal(registry: GraphCapabilityRegistry,
     // a separate budget, evidenced by a prior repair-note output in this run
     // (either static repair-* nodes or dynamically appended app-build-arg-repair-* nodes).
     const graphRepairUsed = [
-      'repair-plan', 'repair-generation', 'repair-verification',
+      'repair-plan', 'repair-generation', 'repair-verification', 'repair-seed', 'repair-route', 'repair-build',
       ...Object.keys(context.outputs).filter(name => name.startsWith('app-build-arg-repair-')),
     ].some(node => typeof result(context, node).instruction === 'string');
     const exhausted = graphRepairUsed || phase === 'acceptance'
       && Number(detail.repairUsed ?? row(previous.evidence).repairUsed) >= APP_BUILD_MAX_REPAIRS;
-    const cause = exhausted || phase === 'acceptance' && ['RUNTIME_UNAVAILABLE', 'VISITOR_WRITE_UNAUTHORIZED'].includes(String(reason)) ? 'fatal'
-      : phase === 'acceptance' && ['DB_PATH_MISMATCH', 'SEED_NOT_STARTED', 'EMPTY_LIST'].includes(String(reason)) ? 'seed_missing'
-        : phase === 'acceptance' && reason === 'ROUTE_MISMATCH' ? 'route_auth'
-          : phase === 'acceptance' ? 'build_error'
+    const acceptanceLike = phase === 'acceptance'
+      || phase === 'verify-repair' && typeof reason === 'string' && VERIFICATION_REASONS.includes(reason);
+    const cause = exhausted || acceptanceLike && ['RUNTIME_UNAVAILABLE', 'VISITOR_WRITE_UNAUTHORIZED'].includes(String(reason)) ? 'fatal'
+      : acceptanceLike && ['DB_PATH_MISMATCH', 'SEED_NOT_STARTED', 'EMPTY_LIST'].includes(String(reason)) ? 'seed_missing'
+        : acceptanceLike && reason === 'ROUTE_MISMATCH' ? 'route_auth'
+          : acceptanceLike ? 'build_error'
             : /PLAN|RUNTIME_MISMATCH|ARCHITECTURE/u.test(error) ? 'plan'
         : /IMPORT|FILE|MODEL|CONTEXT_BUDGET/u.test(error) ? 'generation'
           : phase === 'verify-repair' ? 'verification' : 'fatal';
@@ -249,7 +251,7 @@ export function registerAppBuildRichTraversal(registry: GraphCapabilityRegistry,
       ? row(context.input).diagnosticExcerpt : undefined;
     const excerpt = typeof finding.diagnosticExcerpt === 'string' ? finding.diagnosticExcerpt : inputDiagnosticExcerpt;
     return done({ cause, diagnosticSha256: finding.diagnosticSha256 ?? inputDiagnosticSha,
-      ...(cause === 'verification' && typeof excerpt === 'string'
+      ...((cause === 'verification' || finding.phase === 'verify-repair') && typeof excerpt === 'string'
         ? { diagnosticExcerpt: excerpt } : {}),
       instruction: cause === 'plan' ? 'Revise the file plan to match the declared runtime and dependencies.'
         : cause === 'generation' ? 'Revise the file plan to eliminate unavailable imports and generation gaps.'

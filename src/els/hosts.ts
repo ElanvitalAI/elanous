@@ -47,6 +47,8 @@ function attachTransport(raw: unknown, baseUrl: string, platform: NodeJS.Platfor
 }
 
 export interface HostRegistry {
+  /** Active federation declarations without an ELS role or endpoint. Never contacted. */
+  readonly noElsUrlHosts?: readonly string[];
   readonly hosts: readonly FederatedHost[];
   /** Entries left out, each with why (public URL, bad name, duplicate). */
   readonly rejected: readonly string[];
@@ -271,7 +273,7 @@ interface DeriveWorldHostsOptions extends DeriveHostsOptions {
   readonly syncFile?: boolean;
 }
 
-function readWorldFactsForEls(opts: DeriveWorldHostsOptions): ResourceFacts | null {
+export function readWorldFactsForEls(opts: DeriveWorldHostsOptions): ResourceFacts | null {
   if (opts.facts) return opts.facts;
   const ledgerPath = opts.ledgerPath ?? join(opts.stateRoot, 'resource-ledger', 'events.jsonl');
   const policyFile = opts.policyFile ?? join(opts.stateRoot, 'resource-facts', 'policy.json');
@@ -352,8 +354,8 @@ function readWorldElsBaseUrls(opts: DeriveWorldHostsOptions): Map<string, string
   if (existsSync(ledgerPath)) {
     for (const row of worldActorRows(ledgerPath)) {
       try {
-        if (row.event !== 'world-actor' || row.actor?.kind !== 'host') continue;
-        const host = (row.actor.host ?? row.actor.id?.replace(/^host:/u, '') ?? '').trim().toLowerCase();
+        if (row.event !== 'world-actor' || (row.actor?.kind !== 'host' && row.actor?.kind !== 'vm')) continue;
+        const host = (row.actor.host ?? row.actor.id?.replace(/^(host|vm):/u, '') ?? '').trim().toLowerCase();
         const u = pickElsBaseUrl(row.actor.meta);
         if (host && u) urls.set(host, u);
       } catch { /* ignore a malformed row */ }
@@ -384,6 +386,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const worldByName = new Map((facts?.hosts ?? []).map((h) => [h.host.toLowerCase(), h]));
   const elsUrls = readWorldElsBaseUrls(opts);
   const retiredNames = new Set((facts?.retiredHosts ?? []).map((h) => h.host.toLowerCase()));
+  const noElsUrlHosts = new Set<string>();
   const notAPeer = (name: string): boolean => {
     const key = name.toLowerCase();
     if (selfNames.has(key)) return true;
@@ -394,7 +397,9 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
     // «aws2: cannot derive tailnet baseUrl» — aws2 is a live world host (gate·review·hand · codex mirror) declared in
     // federation.yaml only for ssh, and it runs no els (rail els-refresh: no-service). The world ledger says who is an els
     // peer: `role:els` or an elsBaseUrl. A host it gives neither is not an els peer, so a missing URL is not an error.
-    return !w.tags?.includes('role:els') && !elsUrls.has(key);
+    if (w.tags?.includes('role:els') || elsUrls.has(key)) return false;
+    noElsUrlHosts.add(key);
+    return true;
   };
   const baseRegistry: HostRegistry = {
     ...fedRegistry,
@@ -447,6 +452,7 @@ export function deriveHostsFromWorldLedger(opts: DeriveWorldHostsOptions): HostR
   const next: HostRegistry = {
     hosts,
     rejected,
+    ...(noElsUrlHosts.size ? { noElsUrlHosts: [...noElsUrlHosts] } : {}),
     ...(baseRegistry.problem ? { problem: baseRegistry.problem } : {}),
   };
 

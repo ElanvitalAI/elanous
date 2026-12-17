@@ -69,8 +69,6 @@ export interface RepairPolicy {
   /** SMART-MERGE-REMOTE: where a repair (worktree merge ⊕ ladder ⊕ focused ⊕ push) runs — `remote` = the whole `land repair one`
    *  on a room host of `focusedRoute` over ssh (that host's checkout · its own GitHub credential pushes) · `hq` = here (old rule). */
   readonly mergeOn?: 'hq' | 'remote';
-  /** repairs at once when they run on room hosts (the HQ only waits on ssh) · absent = `parallel`. */
-  readonly parallelRemote?: number;
   /** «repaired → waiting for a land slot» over land slot cap × this → one case to the guardian (land_slot_wait_p50). */
   readonly landWaitAlarmPerCap: number;
   /** Registry files merged by key (policy.yaml `registry_files.paths`) — settled in pre-sort when `registryListKeys` is active. */
@@ -146,7 +144,6 @@ export function parseRepairPolicy(text: string): RepairPolicy | null {
     return { refusalsMin, refusalsMinByClass, windowH, staleBehind, perTickMax, maxFailures, needsRebuildAfter, takeMain, mainDeletionWins, mainWinsKeys, generators, fix,
       parallel, landWaitAlarmPerCap, focusedRoute: r.focused_route.trim(),
       ...(r.merge_on === 'remote' || r.merge_on === 'hq' ? { mergeOn: r.merge_on } : {}),
-      ...(posInt(r.parallel_remote) ? { parallelRemote: posInt(r.parallel_remote)! } : {}),
       reworkOwnerFallback: typeof r.rework_owner_fallback === 'string' && r.rework_owner_fallback.trim() ? r.rework_owner_fallback.trim() : 'DSP',
       ...(registryPaths ? { registryPaths } : {}),
       ...(registryListKeys ? { registryListKeys } : {}) };
@@ -680,17 +677,53 @@ export function remoteFocused(hosts: readonly string[], run: RemoteFocusedRun): 
     return { ok: false, transient: true, why: hosts.length ? `no remote host ran the focused tests (${tried.join(' · ')})` : 'no remote host under the guardian headroom' };
   };
 }
-/**
- * SMART-MERGE-REMOTE (대표 «무거운 일은 모두 수출» · 12-10 08:2x KST HQ load 47–52 with 6 HQ worktree merges at once): where the i-th
- * repair of a tick runs. `capable` = room hosts whose installed `land repair one` answers `--here` (probed once per run) · none
- * capable, or the policy says `hq` → the HQ (the old rule, `parallel` at once) · else round robin over the capable hosts and the
- * run's concurrency is `parallelRemote`. Pure.
- */
-export function repairPlacement(policy: Pick<RepairPolicy, 'mergeOn' | 'parallel' | 'parallelRemote'>, capable: readonly string[]):
-  { where: 'hq'; parallel: number; host: (i: number) => null } | { where: 'remote'; parallel: number; host: (i: number) => string } {
-  if (policy.mergeOn !== 'remote' || !capable.length) return { where: 'hq', parallel: policy.parallel, host: () => null };
-  const hosts = [...capable];
-  return { where: 'remote', parallel: policy.parallelRemote ?? policy.parallel, host: (i) => hosts[i % hosts.length]! };
+/** One tick owns the available test-run slots. Lease until SSH finishes, even when
+ * workers finish out of order. Retire a lost host for this tick and retry the
+ * original PR/head on the next free slot. The child's plain push guards retries. */
+export function repairPlacement(hosts: readonly string[], remote: {
+  capacity(host: string): number;
+  dir: string;
+  seat: string;
+  run(argv: string[]): Promise<{ status: number | null; stdout: string }>;
+}) {
+  const { capacity, dir, seat, run } = remote;
+  const room = [...new Set(hosts)].map(host => ({ host, free: capacity(host) })).filter(h => h.free > 0);
+  const parallel = room.reduce((sum, h) => sum + h.free, 0);
+  const waiting: Array<() => void> = [];
+  async function repair(t: Pick<Target, 'pr' | 'head' | 'branch' | 'cls'>): Promise<RepairOutcome> {
+    const transient = (why: string): RepairOutcome => ({ pr: t.pr, head: t.head, result: 'transient', why });
+    const lost: string[] = [];
+    while (room.length) {
+      const slot = room.find(h => h.free > 0);
+      if (!slot) { await new Promise<void>(resolve => waiting.push(resolve)); continue; }
+      slot.free--;
+      const { host } = slot;
+      try {
+        const argv = remoteRepairArgv(host, dir, seat, ['land', 'repair', 'one', String(t.pr), '--head', t.head,
+          '--branch', t.branch, '--class', t.cls ?? 'normal', '--hosts', '-', '--here'], 10);
+        const out = await run(argv);
+        if (out.status === 0) {
+          const res = JSON.parse(out.stdout.trim().split('\n').at(-1) ?? '') as RepairOutcome;
+          if (res?.pr !== t.pr || res.head !== t.head || typeof res.why !== 'string' ||
+            !['repaired', 'up-to-date', 'rework', 'red', 'failed', 'transient'].includes(res.result) ||
+            (res.result === 'repaired' && (!res.receipt || !/^[a-f0-9]{40}$/i.test(res.newHead ?? '')))) {
+            return transient(`invalid remote repair receipt @${host}`);
+          }
+          return { ...res, why: `${res.why} · @${host}${lost.length ? ' after losing ' + lost.join(', ') : ''}` };
+        }
+      } catch { /* SSH failed or its final outcome line was lost */ }
+      finally {
+        slot.free++;
+        waiting.shift()?.();
+      }
+      lost.push(host);
+      const index = room.indexOf(slot);
+      if (index >= 0) room.splice(index, 1);
+      if (!room.length) waiting.splice(0).forEach(wake => wake());
+    }
+    return transient(`no remote repair room${lost.length ? ' after losing ' + lost.join(', ') : ''}`);
+  }
+  return { parallel, repair };
 }
 /** The ssh argv that runs one repair on `host` in its checkout (`dir` · `~`-relative) — the child prints one RepairOutcome line. */
 export function remoteRepairArgv(host: string, dir: string, seat: string, args: readonly string[], connectTimeoutSec: number): string[] {

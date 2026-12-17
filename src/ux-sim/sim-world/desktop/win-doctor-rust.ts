@@ -4,11 +4,14 @@ import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
 import { addWindowsRust, liveRustRunner, rustRow, type RustHost } from '../../../platform/win-rust.js';
 import { planDoctorFixes, type DoctorFixDeps } from '../../../cli/doctor-fix.js';
 import { buildOnboardingReport, settleOnboardingFixes, type OnboardingDeps } from '../../../cli/doctor-onboarding.js';
+import { createRegistryBackend } from '../../../nexus/webterm/pty.js';
+import { skippedRelativeLine, userPathRefresh } from '../../../platform/win-user-path.js';
+import type { PtyHandle, StartOpts } from '../../../pty-shell/registry.js';
 import type { SimWorldScenario } from '../types.js';
 
 type Branch = 'gnu' | 'conflict' | 'stale' | 'checksum' | 'clean' | 'existing' | 'download' | 'absent' | 'declined' | 'failed' | 'arm';
-export function windows(branch: Branch) {
-  const home = 'C:\\Users\\student';
+export function windows(branch: Branch, opts: { home?: string; lang?: string } = {}) {
+  const home = opts.home ?? 'C:\\Users\\student';
   const bin = home + '\\.cargo\\bin';
   const user: string[] = [];
   const approvals: string[][] = [];
@@ -17,13 +20,45 @@ export function windows(branch: Branch) {
   let installed = branch === 'conflict';
   let linker = branch === 'conflict';
   const ok = (stdout: string) => ({ code: 0, stdout });
+  // HKCU\Environment Path as Windows stores it: raw text ⊕ value kind. GetEnvironmentVariable('Path','User') expands only REG_EXPAND_SZ.
+  const registry: { keyExists: boolean; kind: 'ExpandString' | 'String'; raw: string | null; writes: number; broadcasts: number } =
+    { keyExists: true, kind: 'ExpandString', raw: installed ? bin + ';C:\\old' : 'C:\\old', writes: 0, broadcasts: 0 };
+  const vars: Record<string, string> = { USERPROFILE: home, LOCALAPPDATA: home + '\\AppData\\Local' };
+  const userView = () => registry.kind === 'ExpandString'
+    ? (registry.raw ?? '').replace(/%([^%]+)%/g, (all, name: string) => vars[name.toUpperCase()] ?? all) : registry.raw ?? '';
+  const registryDoor = (script: string, env?: Readonly<Record<string, string | undefined>>) => {
+    if (script.includes("GetValue('Path', $null, 'DoNotExpandEnvironmentNames')")) {
+      // OpenSubKey('Environment') is $null on a profile without the key.
+      if (!registry.keyExists) return script.includes('if ($null -eq $key) { exit 0 }') ? ok('') : { code: 1, stdout: '' };
+      if (registry.raw === null) return ok('');
+      return ok(script.includes("GetValueKind('Path')") ? registry.kind + '\n' + registry.raw : registry.raw);
+    }
+    if (script.includes("SetValue('Path', $env:ELANOUS_WIN_NODE_USER_PATH")) {
+      if (script.includes("CreateSubKey('Environment')")) registry.keyExists = true;
+      else if (!registry.keyExists) return { code: 1, stdout: '' };
+      registry.raw = env?.ELANOUS_WIN_NODE_USER_PATH ?? '';
+      registry.kind = script.includes('$env:ELANOUS_WIN_NODE_USER_PATH_KIND') && env?.ELANOUS_WIN_NODE_USER_PATH_KIND === 'String' ? 'String' : 'ExpandString';
+      registry.writes++;
+      return ok('');
+    }
+    if (script.includes('SendMessageTimeout') && script.includes('"Environment"')) { registry.broadcasts++; return ok(''); }
+    return undefined;
+  };
+  // The pre-fix script (#46923) rewrote the whole value through .NET: REG_SZ, every %VAR% already expanded.
+  const legacyWrite = (line: string) => {
+    if (!/SetEnvironmentVariable\('Path', .*'User'\)/.test(line)) return;
+    const rest = userView().split(';').filter(e => e && e.replace(/\\+$/, '').toLowerCase() !== bin.toLowerCase());
+    Object.assign(registry, { raw: [bin, ...rest].join(';'), kind: 'String', writes: registry.writes + 1 });
+  };
   const probe: OnboardingDeps = {
-    platform: 'win32', home, env: { USERPROFILE: home, LANG: 'en', PROCESSOR_ARCHITECTURE: branch === 'arm' ? 'ARM64' : 'AMD64' },
+    platform: 'win32', home, env: { USERPROFILE: home, LANG: opts.lang ?? 'en', PROCESSOR_ARCHITECTURE: branch === 'arm' ? 'ARM64' : 'AMD64' },
     exists: p => p === bin + '\\rustup.exe' ? installed || existing : installed && [bin + '\\cargo.exe', bin + '\\rustc.exe'].includes(p),
-    run(cmd, args) {
+    run(cmd, args, env) {
+      const door = /powershell|pwsh/i.test(cmd) ? registryDoor(args.at(-1) ?? '', env) : undefined;
+      if (door) return door;
       if (cmd === 'pwsh.exe' && args.at(-1)?.includes('::UserInteractive')) return ok('True');
       if (cmd === 'where' && args[0] === 'winget' && branch !== 'absent') return ok('C:\\winget.exe');
-      if (cmd === 'pwsh.exe' && args.at(-1)?.includes("GetEnvironmentVariable('Path','User')")) return ok(installed ? bin + ';C:\\old' : 'C:\\old');
+      if (cmd === 'pwsh.exe' && args.at(-1)?.includes("GetEnvironmentVariable('Path','User')")) return ok(userView());
       if (cmd === 'where.exe' && installed && branch !== 'stale') {
         if (branch === 'conflict' && args[0] === 'rustc') return ok('C:\\system\\rustc.exe\r\n' + bin + '\\rustc.exe');
         if (args[0] === 'cargo' || args[0] === 'rustc') return ok(bin + '\\' + args[0] + '.exe');
@@ -56,8 +91,13 @@ export function windows(branch: Branch) {
     probe,
     run(line) {
       user.push(line);
-      assert.match(line, /SetEnvironmentVariable\('Path', .*'User'\)/);
+      assert.match(line, /ELN_RUST_STAGE=path/);
       assert.doesNotMatch(line, /Machine|winget|RunAs/i);
+      // PATH-only repair: the toolchain is fine, only the user PATH entry is missing.
+      if (installed && !/ELN_RUST_STAGE=(?!path)/.test(line)) {
+        legacyWrite(line);
+        return { code: 0, output: '', stderr: 'ELN_RUST_STAGE=path' };
+      }
       if (existing) {
         assert.match(line, /toolchain install stable-x86_64-pc-windows-msvc;/);
         assert.doesNotMatch(line, /rustup-init|\$rustup default/);
@@ -74,6 +114,7 @@ export function windows(branch: Branch) {
       }
       accounts.push('rustup:user');
       installed = true;
+      legacyWrite(line);
       const stages = existing ? ['toolchain', 'path'] : ['download', 'sha256', 'rustup-init', 'toolchain', 'path'];
       assert.deepEqual([...line.matchAll(/ELN_RUST_STAGE=([a-z0-9-]+)/g)].map(m => m[1]), stages);
       return { code: 0, output: '', stderr: stages.map(id => 'ELN_RUST_STAGE=' + id).join('\r\n') };
@@ -93,7 +134,7 @@ export function windows(branch: Branch) {
     keyNames: [], exists: () => false, readdir: () => [] };
   const row = () => rustRow(probe);
   const fix = () => addWindowsRust(rustHost, () => {});
-  return { deps, row, fix, user, approvals, accounts, rustHost };
+  return { deps, row, fix, user, approvals, accounts, rustHost, registry };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -183,6 +224,80 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(pc.approvals[0]?.length, 1);
     assert.deepEqual(pc.user, []);
     assert.deepEqual(pc.accounts, []);
+    return { ok: true };
+  },
+}, {
+  id: 'WIN-RUST-PATH-REFRESH',
+  title: 'After doctor --add rust a stale terminal learns where cargo is, and the next app terminal finds it',
+  async run(ctx) {
+    // ① doctor: cargo installed but not on this process PATH → new-terminal notice with the absolute cargo path.
+    const cases = [
+      { branch: 'stale', lang: 'en', home: 'C:\\Users\\student',
+        human: 'Open a new terminal to use cargo · in this window run C:\\Users\\student\\.cargo\\bin\\cargo.exe' },
+      { branch: 'stale', lang: 'ko_KR.UTF-8', home: 'C:\\Users\\student',
+        human: '새 터미널을 열어야 cargo 를 쓸 수 있습니다 · 지금 창에서는 C:\\Users\\student\\.cargo\\bin\\cargo.exe' },
+      // A profile folder with a space is quoted so the line can be pasted as is.
+      { branch: 'stale', lang: 'en', home: 'C:\\Users\\Jo Doe',
+        human: 'Open a new terminal to use cargo · in this window run & "C:\\Users\\Jo Doe\\.cargo\\bin\\cargo.exe"' }, // PowerShell: a bare quoted path is only a string — `&` runs it
+      // cargo already resolves in this process → no notice at all.
+      { branch: 'clean', lang: 'en', home: 'C:\\Users\\student', human: undefined },
+    ] as const;
+    for (const c of cases) {
+      const pc = windows(c.branch, { lang: c.lang, home: c.home });
+      const lines: string[] = [];
+      let exit = 0;
+      const program = new Command().exitOverride();
+      registerDoctorCommand(program, {
+        onboardingDeps: pc.rustHost.probe, onboardingFixRunner: pc.rustHost.run, onboardingAdminRunner: pc.rustHost.admin,
+        out: { log: line => lines.push(line) }, setExitCode: code => { exit = code; },
+      });
+      await program.parseAsync(['doctor', '--add', 'rust', '--json'], { from: 'user' });
+      assert.equal(exit, 0);
+      const report = JSON.parse(lines.at(-1)!);
+      assert.equal(report.status, 'ok');
+      assert.equal(report.human, c.human);
+      assert.equal(report.restartRequired, c.human ? true : undefined);
+      assert.equal(report.cargoPath, c.human ? c.home + '\\.cargo\\bin\\cargo.exe' : undefined);
+      ctx.recorder.event('doctor.rust.notice', { branch: c.branch, lang: c.lang, spaced: c.home.includes(' '), notice: !!c.human });
+    }
+
+    // ② app terminal: the nexus started before the install; the next webterm session re-reads HKCU\Environment Path.
+    const pc = windows('stale');
+    pc.fix();
+    const bin = 'C:\\Users\\student\\.cargo\\bin';
+    const registryUserPath = () => pc.rustHost.probe.run('pwsh.exe', ['-NoProfile', '-Command', "[Environment]::GetEnvironmentVariable('Path','User')"])?.stdout ?? null;
+    assert.equal(registryUserPath(), bin + ';C:\\old');
+    const open = (platform: NodeJS.Platform, env: Record<string, string>, read: () => string | null) => {
+      let spawned: StartOpts | undefined;
+      let reads = 0;
+      createRegistryBackend({ shell: 'C:\\tools\\pwsh.exe', shellArgs: ['-NoLogo'], cwd: 'C:\\work' }, {
+        startPty(opts) { spawned = opts; return { id: 'webterm_00000001' } as PtyHandle; },
+        onPtyEvent: () => () => {},
+        userPath: { platform, env, readUserPath: () => { reads++; return read(); } },
+      });
+      return { env: spawned!.env!, reads };
+    };
+    const stale = { Path: 'C:\\Windows\\system32;C:\\old', SystemRoot: 'C:\\Windows' };
+    const fresh = open('win32', stale, registryUserPath);
+    assert.equal(fresh.env.Path, 'C:\\Windows\\system32;C:\\old;' + bin);
+    assert.equal(Object.keys(fresh.env).filter(k => k.toLowerCase() === 'path').length, 1);
+    assert.equal(fresh.env.TERM, 'xterm-256color');
+    // Edges: already on PATH (trailing backslash) · registry unreadable · not Windows.
+    const present = open('win32', { Path: bin + '\\;C:\\old' }, registryUserPath);
+    assert.equal(present.env.Path, undefined);
+    const unreadable = open('win32', stale, () => null);
+    assert.equal(unreadable.env.Path, undefined);
+    // Relative user-PATH entries (`.` · `.\\bin` · `bin`) are never lifted (cwd hijack · OP 12-17 #47506 r1) — absolute ones still are.
+    const withRelative = () => `.;.\\bin;bin;${bin};C:\\old`;
+    const relative = open('win32', stale, withRelative);
+    assert.equal(relative.env.Path, 'C:\\Windows\\system32;C:\\old;' + bin);
+    const relRefresh = userPathRefresh(stale, { platform: 'win32', env: stale, readUserPath: withRelative });
+    assert.deepEqual(relRefresh.skippedRelative, ['.', '.\\bin', 'bin']);
+    assert.match(skippedRelativeLine(relRefresh.skippedRelative) ?? '', /^상대 경로 PATH 항목 3개를 올리지 않았습니다/);
+    const posix = open('darwin', stale, registryUserPath);
+    assert.equal(posix.reads, 0);
+    assert.equal(posix.env.Path, undefined);
+    ctx.recorder.event('webterm.user-path', { refreshed: fresh.env.Path, present: present.env.Path ?? null, reads: posix.reads });
     return { ok: true };
   },
 }];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-MANAGER-STACK-REBIND-LEVER": {
+      "expect": "green",
+      "greenSince": "2026-12-17 TRAIN-MANAGER-STACK-REBIND-LEVER",
+      "reason": "TRAIN-MANAGER with lands/h under the target and nothing for the order pin or the repair lane pulls land-stack-rebind through the shared self-breach door: on the 12-17 20:2x replay a child over a merged-not-retargeted base, over a closed base (#46440 <- #46115) and over a base stalled 63 h (#46521 <- #46519) gets its own commits rebuilt onto main (dry run first, then a plain push) and its base set to main; a child whose dry run is a plain main merge (#46136) is a rebuild goal with nothing pushed; a base being worked (<24 h), a held or draft base, a chain, an unknown base PR and a draft child are left with their reasons; the undo file holds every stacked PR's old base and head; 3 fewer stacked PRs after the pull; verified after the settle; per-pull cap and stall bar are policy; a refused base edit is named STUCK with the hand command; unreadable limits fail closed and climb to TC."
+    }
+  }
+}

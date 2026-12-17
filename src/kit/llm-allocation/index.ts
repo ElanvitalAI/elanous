@@ -122,6 +122,8 @@ export interface ComputeLlmAllocationInput {
   readonly claudeAccounts: readonly ClaudeAccountState[];
   readonly claudeLiveHands?: Readonly<Record<string, number>>;
   readonly grokUsable: boolean;
+  /** #47147 r1b (REVIEW-NO-HARDCODED-REVIEWERS B2): the grok weekly usage judged at each reviewer row's own cap percent. */
+  readonly weeklyUsableAt: (capPercent: number, provider: string) => boolean;
   readonly geminiBlocked?: string | null;
   readonly now: Date;
   readonly prev?: LlmAllocationSnapshot | null;
@@ -353,6 +355,7 @@ export function computeLlmAllocation(input: ComputeLlmAllocationInput): LlmAlloc
       unmeasured: claudePick.unmeasured,
     },
     grokUsable: input.grokUsable,
+    weeklyUsableAt: input.weeklyUsableAt,
     geminiBlocked,
   };
   // REVIEW-SUPPLY-ADAPTIVE: the same split function as the live decision (one rule · one source).
@@ -515,7 +518,9 @@ export type ReadLlmAllocationResult =
 /** The ONE read door for DSP and REVIEW-LOOP. Corrupt, non-GUARDIAN, or GLM-tainted snapshots fail closed. */
 export function readLlmAllocationLedger(
   stateRoot: string,
-  options: { readonly consumer?: LlmAllocationConsumer; readonly recordAudit?: boolean; readonly now?: Date } = {},
+  options: { readonly consumer?: LlmAllocationConsumer; readonly recordAudit?: boolean; readonly now?: Date;
+    /** GUARDIAN-ALLOC-PUBLISH-LIVE: a snapshot older than this = stale → `missing` (the consumer computes the same split live). */
+    readonly maxAgeMin?: number } = {},
 ): ReadLlmAllocationResult {
   const paths = llmAllocationPaths(stateRoot);
   if (!existsSync(paths.snapshotPath)) {
@@ -544,6 +549,12 @@ export function readLlmAllocationLedger(
   if (glmErr) return { ok: false, missing: false, error: `llm-allocation refused on read: ${glmErr}` };
 
   const snapshot = snap as LlmAllocationSnapshot;
+  if (options.maxAgeMin !== undefined) {
+    const age = (options.now ?? new Date()).getTime() - Date.parse(snapshot.writtenAt);
+    // a missing / unparsable writtenAt is a corrupt snapshot (fail-closed), not an old one (#47081 r1 should ①)
+    if (!Number.isFinite(age)) return { ok: false, missing: false, error: `llm-allocation snapshot corrupt: writtenAt ${String(snapshot.writtenAt)}` };
+    if (age > options.maxAgeMin * 60_000) return { ok: false, missing: true, error: `llm-allocation snapshot stale (written ${snapshot.writtenAt} · max ${options.maxAgeMin} min)` };
+  }
   if (options.consumer && options.recordAudit) {
     try {
       const row: LlmAllocationReadAudit = {

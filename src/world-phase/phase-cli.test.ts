@@ -24,7 +24,7 @@ test('WORLD-PHASE-PRODUCER-MISSING: no fact → rail closed and the refusal name
   expect(shown.source).toBe('unknown');
   expect(shown.rail.open).toBe(false);
   expect(shown.rail.why).toContain('world.phase fact missing');
-  expect(shown.rail.why).toContain('eln fed phase set <phase>');
+  expect(shown.rail.why).toContain('eln world-phase set <phase>');
 });
 
 test('WORLD-PHASE-PRODUCER-MISSING: --default writes default_phase dev-normal through the one writer · rail opens', () => {

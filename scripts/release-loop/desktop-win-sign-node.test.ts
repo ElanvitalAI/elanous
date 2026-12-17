@@ -498,6 +498,21 @@ describe('DESKTOP-WIN-SIGN-RAIL node execution paths', () => {
     }
   });
 
+  test('WIN-INSTALLER-NAME-SELF-KILL: a build exe named like the product exe is refused before any ssh (NSIS taskkill self-kill)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'win-sign-selfkill-'));
+    try {
+      const fx = createFixture(root);
+      const build = fx.context.outputs['desktop-build'] as { assets: { name: string; sha256: string }[] };
+      build.assets = build.assets.map(a => a.name === fx.exeName ? { ...a, name: 'Elanous.exe' } : a);
+      let invoked = 0;
+      const runner: WinSignCommandRunner = () => { invoked++; return { status: 0, stdout: '', stderr: '' }; };
+      await expect(runDesktopWinSign(fx.context, { run: runner, facts: makeFacts([]) })).rejects.toThrow(/installer name/);
+      expect(invoked).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('no healthy host -> unsigned_fallback with ledger reason and zero ssh calls', async () => {
     const root = mkdtempSync(join(tmpdir(), 'win-sign-nohost-'));
     try {

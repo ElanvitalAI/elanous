@@ -75,7 +75,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const older = sameDiffAs?.(pr.number);
       const hold = createLiveReviewHold({ stateRoot, configRoot, accept: () => true, postLand: () => true, nowIso: () => NOW.toISOString(),
         carries: (_kind, oldHead): IdentityMatch => (older && oldHead === older ? { same: true, via: 'patch-id', patchId: 'p'.repeat(40) }
-          : { same: false, unmeasured: false, reason: 'sim: each head is its own PR-own diff' }) });
+          : { same: false, unmeasured: false, reason: 'sim: each head is its own PR-own diff' }),
+        // #47545: these heads are the author's own pushes (no auto-repair mark in their range) — the ordinary carry stands
+        repairPushMark: () => false });
       const admission = (head = pr.head): ReviewAdmission => hold.admission({ number: pr.number, head, title: pr.title, labels: [], files: pr.files }, null, null);
       const landCalls: number[] = [];
       const single = async () => {

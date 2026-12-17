@@ -4,7 +4,11 @@
 // step's receipt (a stop marker stays for the decision) · the person taking the mouse takes the marker down and the agent
 // yields · two Elans on one tab leave one marker, the later Elan's · a narrow or zoomed window keeps the marker on target
 // and the bubble inside the window.
+import { dirname } from 'node:path';
 import { JSDOM } from 'jsdom';
+import { watchedStepCards } from '../../../../apps/desktop/src/browser-consent-watch.js';
+import { parseWorldPolicy } from '../../../browser-world/policy.js';
+import { StepLedger } from '../../../browser-world/receipts.js';
 import desktopPolicy from '../../../../graphs/policies/desktop-browser.yaml';
 import { cursorColorFor, memberColorBook } from '../../../browser-shared/browser-cursor-members.js';
 import { browserCursor } from '../../../browser-shared/browser-agent-cursor.js';
@@ -210,6 +214,70 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       await p.act('click', { selector: '#pay' });
       await p.pane.agentAction('click', { selector: '#a' });
       check('a newer step replaced the stop marker', p.marker()?.firstChild?.textContent, '↖');
+    } finally { p.close(); }
+  }),
+
+  // VIEW-BROWSER-AGENT-TAB A3 — only the drawer's «decide» used to take a stop marker down. A card answered by another
+  // process (`eln work browser decide` · the companion · a phone: same ledger, another StepLedger) or one that expired left
+  // the marker on the page forever. Now the pane watches each waiting card and settles it through the drawer's own path.
+  scene('DESKTOP-BROWSER-AGENT-CURSOR-STOP-DECIDED-ELSEWHERE', 'A stop card answered outside the drawer, or expired, takes its marker down; once', async (ctx, check) => {
+    const p = await page(ctx, LINKS, { '#a': [40, 60], '#pay': [300, 300] });
+    const world = (p.pane as unknown as { world: { bridge: { ledger: StepLedger }; op(c: Record<string, unknown>): Promise<unknown> } }).world;
+    const mine = world.bridge.ledger;
+    const policy = parseWorldPolicy();
+    // Another process on the same config dir (the CLI · the companion hub): its own StepLedger, never this pane's object.
+    const other = new StepLedger(dirname(mine.dir), policy);
+    const cardOf = (out: Record<string, unknown>) => String((out.confirmation as { cardId?: unknown } | undefined)?.cardId);
+    const until = async (done: () => boolean) => { for (let i = 0; i < 80 && !done(); i++) await wait(50); };
+    try {
+      check('the outside ledger is the same file', other.dir, mine.dir);
+
+      // C1 · answered by the CLI → the marker goes without any drawer call; the watch ends.
+      const first = await p.act('click', { selector: '#pay' });
+      check('a stop marker waits for its card, watched', [p.hosts(), p.marker()?.firstChild?.textContent, watchedStepCards(p.pane as never)], [1, 'Ⅱ', 1]);
+      check('the CLI answers the card', other.answerCard(cardOf(first), 'approve', 'cli').ok, true);
+      await until(() => p.hosts() === 0);
+      check('approve elsewhere → the stop marker is gone and nothing is watched', [p.hosts(), watchedStepCards(p.pane as never)], [0, 0]);
+
+      // E1 · nobody answers; the card runs past its time. Expiry is computed on read — the file never changes, so no watch
+      // event says so: the pane's ledger clock moves past the card's TTL and only the poll can see it.
+      const second = await p.act('click', { selector: '#pay' });
+      const clock = mine as unknown as { now: () => Date };
+      const realNow = clock.now;
+      clock.now = () => new Date(Date.now() + policy.consent.cardTtlMs + 60_000);
+      try {
+        check('the card now reads as expired', mine.card(cardOf(second))?.status, 'expired');
+        await until(() => p.hosts() === 0);
+        check('expiry → the stop marker is gone and nothing is watched', [p.hosts(), watchedStepCards(p.pane as never)], [0, 0]);
+      } finally { clock.now = realNow; }
+
+      // E2 · two waiting cards; the OLDER one is declined from a phone → the newer step's marker stays, still watched.
+      const third = await p.act('click', { selector: '#pay' });
+      const fourth = await p.act('click', { selector: '#pay' });
+      check('two cards watched', watchedStepCards(p.pane as never), 2);
+      check('a phone declines the older card', other.answerCard(cardOf(third), 'decline', 'phone').ok, true);
+      await until(() => watchedStepCards(p.pane as never) === 1);
+      await wait(100);
+      check('the newer stop marker stays, its card still watched', [p.hosts(), p.marker()?.firstChild?.textContent, watchedStepCards(p.pane as never)], [1, 'Ⅱ', 1]);
+
+      // E3 · the drawer answers first, the CLI is late → one settlement: the late answer is refused, nothing is left over.
+      await world.op({ op: 'decide', cardId: cardOf(fourth), answer: 'approve' });
+      check('the drawer took it down at once and ended the watch', [p.hosts(), watchedStepCards(p.pane as never)], [0, 0]);
+      check('the late CLI answer is refused by the ledger', other.answerCard(cardOf(fourth), 'decline', 'cli').ok, false);
+      await p.pane.agentAction('click', { selector: '#a' });
+      await wait(100);
+      check('a later plain step draws its own marker undisturbed', p.marker()?.firstChild?.textContent, '↖');
+
+      // E4 (#47511 r1 must ①) · the window closes while a card waits: its watch stops at once; a later outside answer
+      // reaches nothing of the closed window.
+      const fifth = await p.act('click', { selector: '#pay' });
+      check('a waiting card is watched before the close', watchedStepCards(p.pane as never), 1);
+      (p.pane as unknown as { disposeTabs(): void }).disposeTabs();
+      check('closing the window stops every card watch', watchedStepCards(p.pane as never), 0);
+      const markersAtClose = p.hosts();
+      check('the CLI answers after the close', other.answerCard(cardOf(fifth), 'approve', 'cli').ok, true);
+      await wait(policy.consent.watchPollMs + 300);
+      check('nothing settles through the closed window', [watchedStepCards(p.pane as never), p.hosts()], [0, markersAtClose]);
     } finally { p.close(); }
   }),
 

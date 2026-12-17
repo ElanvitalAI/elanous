@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/OP-ELAN-LANDING-AUDITOR-3": {
+      "expect": "green",
+      "reason": "Only the remote branch tip triggers repair. A tag-only head records a branch-unknown skip.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

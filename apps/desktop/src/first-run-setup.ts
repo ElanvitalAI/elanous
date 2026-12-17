@@ -55,6 +55,10 @@ export interface FirstRunPolicy {
     readonly logFile: string; readonly resumeTask: string; readonly pollMs: number; readonly timeoutMs: number;
     readonly progress: ReadonlyArray<{ readonly match: RegExp; readonly percent: number; readonly label?: string }>;
     readonly restartMatch: RegExp; readonly failMatch: RegExp; readonly doneMatch: RegExp; readonly resumedCheckMatch?: RegExp;
+    /** Invoke-Check's first log line: a whole check.json (complete: true) follows — after it the app waits for that file or the run's end. */
+    readonly checkBeginsMatch?: RegExp;
+    /** Legacy policy field. A running task is bounded by timeoutMs even before «check begins». */
+    readonly checkWaitMs?: number;
   };
 }
 
@@ -160,6 +164,8 @@ export function parseFirstRunPolicy(raw: unknown): FirstRunPolicy {
       failMatch: new RegExp(str(kit.fail_match, 'windows_kit.fail_match'), 'i'),
       doneMatch: new RegExp(str(kit.done_match, 'windows_kit.done_match'), 'i'),
       ...(kit.resumed_check_match === undefined ? {} : { resumedCheckMatch: new RegExp(str(kit.resumed_check_match, 'windows_kit.resumed_check_match'), 'i') }),
+      ...(kit.check_begins_match === undefined ? {} : { checkBeginsMatch: new RegExp(str(kit.check_begins_match, 'windows_kit.check_begins_match'), 'i') }),
+      ...(kit.check_wait_ms === undefined ? {} : { checkWaitMs: num(kit.check_wait_ms, 'windows_kit.check_wait_ms') }),
     },
   };
 }
@@ -176,6 +182,9 @@ export type SetupState = 'not-installed' | 'not-registered' | 'unhealthy' | 'hea
 export type StepId = 'account' | 'wsl' | 'install' | 'kit' | 'keys' | 'restore' | 'vault' | 'register' | 'health' | 'brain' | 'backup' | 'open';
 /** `waiting` = paused for something outside the app (Windows restarting to finish WSL); the run resumes on its own. */
 export type StepStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'waiting';
+
+/** The row a failed first check shows (WIN-POLICY-PATH-BAKED) — its «Fix» checks this computer again. */
+export const CHECK_LABEL = 'Check this computer';
 
 export const STEP_LABEL: Readonly<Record<StepId, string>> = {
   account: 'Sign in to Elanous',
@@ -363,6 +372,8 @@ export interface StepView { id: StepId; label: string; status: StepStatus; detai
 
 export interface SetupView {
   nativeStopWarning?: string;
+  /** WIN-POLICY-PATH-BAKED: the first check failed — one failed row («Fix» = check again) instead of the steps. */
+  checkFailed?: boolean;
   state: SetupState | 'detecting';
   steps: StepView[];
   /** Where AI sign-in opens the browser (same win32 split as main.ts openInPane) — set before sign-in starts too. */
@@ -396,6 +407,9 @@ export interface SetupView {
   canContinueNative?: boolean;
   /** Paused for Windows to restart (the setup kit resumes after sign-in). */
   waiting?: string;
+  /** Windows: the kit's final check (DESKTOP-WIN-ENV-AUTOSETUP) — the table and, for each `blocked` code, what · where · how. */
+  envCheck?: KitEnvCheck;
+  checkIssue?: KitResult['checkIssue'];
   finished: boolean;
   logLines: number;
 }
@@ -423,8 +437,38 @@ export interface KitRun {
 /** DESKTOP-WIN-BUNDLED-CLI: the package inside the app (or a verified feed package saved by the app). */
 export interface KitCliPackage { readonly version: string; readonly installer: string; readonly tarball: string }
 
-/** `native` (WIN-NATIVE-FALLBACK): WSL could not run, so Elanous was installed and started on Windows itself — `detail` is the line. */
-export interface KitResult { nativeChoice?: 'unknown' | 'port-busy'; manualRetry?: boolean; ok: boolean; restartPending: boolean; declined?: boolean; detail?: string; native?: boolean }
+export interface KitResult {
+  ok: boolean;
+  restartPending: boolean;
+  declined?: boolean;
+  detail?: string;
+  /** WIN-NATIVE-FALLBACK: Elanous was installed and started on Windows itself. */
+  native?: boolean;
+  nativeChoice?: 'unknown' | 'port-busy';
+  manualRetry?: boolean;
+  /** Only the kit's completed check can supply rows on success or failure. */
+  envCheck?: KitEnvCheck;
+  checkIssue?: 'missing' | 'incomplete' | 'timeout';
+}
+
+/** The four environment rows the setup screen draws (the kit's Tools / SignIn rows are not this app's setup — hidden). */
+export type KitCheckRowId = 'WSL' | 'Ubuntu' | 'PowerShell' | 'Elanous';
+/** `UNKNOWN` = the kit wrote no such row (an older kit) or a status this app does not know. */
+export type KitCheckStatus = 'OK' | 'FAIL' | 'SKIP' | 'UNKNOWN';
+
+/**
+ * DESKTOP-WIN-ENV-AUTOSETUP — the kit's final check, as the screen shows it: WSL · Ubuntu · PowerShell · Elanous ✓/✗, and the codes
+ * of what stopped it from outside the app (virtualization · build · policy · admin · network · disk · winget · restarts — a code this
+ * build does not know yet is kept and gets the general line). `it` = the kit's own lines for an IT team (English, as written).
+ * `checkedAt` = when the kit checked (its ISO time, this PC's clock) — the card shows it, so a «Check again» with the same rows is
+ * still visibly a new check.
+ */
+export interface KitEnvCheck {
+  checkedAt: string | null;
+  rows: Array<{ id: KitCheckRowId; status: KitCheckStatus; text: string }>;
+  blocked: string[];
+  it: string[];
+}
 
 /** Remembered answers (under the app's userData folder): asked once, never again. */
 export interface SetupConsent { keys?: 'yes' | 'no'; account?: 'signed-in' | 'not-now'; vault?: 'local'; ai?: 'none' }
@@ -698,8 +742,17 @@ export class FirstRunSetup {
   async start(native: Pick<NativeHost, 'install'> | undefined = this.deps.windowsHost?.nativeInstaller, locale?: string, wslChoice?: 'resume' | 'native', windows?: FirstRunSetup['windowsOptions']): Promise<void> {
     if (this.running) return;
     this.running = true;
+    this.detectRetry = null;
     try {
-      const detected = await (this.deps.detect ?? (() => detectSetupState(this.deps)))();
+      let detected: Detected;
+      try {
+        detected = await (this.deps.detect ?? (() => detectSetupState(this.deps)))();
+      } catch (error) {
+        // WIN-POLICY-PATH-BAKED — a check that throws is a failed step with its cause and «Fix» (= check again), never an
+        // endless «Checking this computer…» (12-17 signed 0.4.17 on a clean Win11 x64: an unhandled rejection here).
+        this.detectFailed(error, () => this.start(native, locale, wslChoice, windows));
+        return;
+      }
       const win = this.deps.platform === 'win32' && this.deps.flow !== 'account' && !this.deps.signInArgs;
       this.windowsOptions = windows;
       this.nativeRecovery = detected.nativeRecovery;
@@ -842,8 +895,28 @@ export class FirstRunSetup {
     await this.retry('kit');
   }
 
+  /** WIN-POLICY-PATH-BAKED: «Fix» after a failed check runs the whole check again (the steps are not known yet). */
+  private detectRetry: (() => Promise<void>) | null = null;
+
+  private detectFailed(error: unknown, again: () => Promise<void>): void {
+    const reason = `Could not check this computer: ${error instanceof Error ? error.message : String(error)}`;
+    this.addLog(`[setup] ${reason}`);
+    this.detectRetry = again;
+    this.view = {
+      state: 'not-installed',
+      steps: [{ ...this.stepView('install'), label: CHECK_LABEL, status: 'failed', detail: sanitizeLogLine(reason) }],
+      browserTarget: this.browserTarget(),
+      checkFailed: true,
+      finished: false,
+      logLines: this.log.length,
+    };
+    this.changed();
+  }
+
   /** «Retry» on a failed step: run again from it. */
   async retry(id: StepId): Promise<void> {
+    const again = this.detectRetry;
+    if (again && !this.running) { this.detectRetry = null; await again(); return; }
     const list = this.view.aiList;
     if (id === 'brain' && list && !list.busy && list.rows.some((row) => row.installUrl)) {
       const ticket = this.aiKeyTicket;
@@ -1008,8 +1081,9 @@ export class FirstRunSetup {
             this.view.canContinueNative = true;
           }
           this.set(step.id, { status: 'failed', detail: sanitizeLogLine(reason), progress: undefined });
-          // A person's «no» (sign-in stopped) is not retried automatically.
-          if (error instanceof StoppedByPerson) break;
+          // A person's «no» (sign-in stopped) is not retried automatically — nor a kit blocked from outside the app (BIOS,
+          // Windows build, company policy…): running it again by itself would only ask Windows again; «Check again» is the person's.
+          if (error instanceof StoppedByPerson || error instanceof BlockedOutside) break;
           if (error instanceof ModeSwitchRetry) break;
           if (error instanceof RestartPending) {
             this.set(step.id, { status: 'waiting', detail: error.message, progress: undefined });
@@ -1022,7 +1096,9 @@ export class FirstRunSetup {
         }
       }
       if (!ok) {
-        if (step.id === 'install' || step.id === 'kit' || step.id === 'register' || step.id === 'health') this.view.fallback = [...this.policy.fallbackCommands[this.deps.platform]];
+        // blocked from outside: the guidance lines say what to change — the terminal lines would not get past it
+        const blocked = step.id === 'kit' && !!this.view.envCheck?.blocked.length;
+        if (!blocked && (step.id === 'install' || step.id === 'kit' || step.id === 'register' || step.id === 'health')) this.view.fallback = [...this.policy.fallbackCommands[this.deps.platform]];
         this.changed();
         return;
       }
@@ -1298,10 +1374,20 @@ export class FirstRunSetup {
       approved();
       throw e;
     }
+    // DESKTOP-WIN-ENV-AUTOSETUP: the kit's final check goes on the screen whether it finished or stopped (a declined prompt ran
+    // nothing — the last check still describes this PC).
+    if (r.checkIssue) this.view.checkIssue = r.checkIssue;
+    else delete this.view.checkIssue;
+    if (r.envCheck) this.view.envCheck = shownEnvCheck(r.envCheck);
+    else if (!r.declined) delete this.view.envCheck;
     // A declined UAC prompt is the person's answer: no automatic re-prompt; «Fix» asks again (the mode stays elevated).
     if (r.declined) this.view.approval = { phase: 'declined', ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
     else approved();
     if (r.nativeChoice) r = await this.resolveNativeChoice(r);
+    if (r.checkIssue) {
+      const reason = r.checkIssue === 'incomplete' ? 'Check incomplete. No result is available.' : 'No check result.';
+      throw new ModeSwitchRetry([reason, r.detail].filter(Boolean).join(' '));
+    }
     if (r.manualRetry) {
       // An embedded Add has its own retry / continue buttons. Keep them available
       // after a failed elevation when the original Windows daemon is back.
@@ -1314,6 +1400,13 @@ export class FirstRunSetup {
     }
     if (r.declined) throw new StoppedByPerson(r.detail ?? 'Windows did not get permission to install WSL. Press Fix to ask again.');
     if (r.restartPending) { this.kitMode = 'attach'; throw new RestartPending(r.detail ?? 'Windows restarts in about a minute to finish WSL. Setup continues by itself after you sign in.'); }
+    if (!r.ok && this.view.envCheck?.blocked.length) {
+      // a resumed run (after the WSL restart) is over: «Check again» starts a new kit instead of following the finished one —
+      // with the rights its own check says it needs (WSL still missing → one approval · as wslInstallKitMode decides at detect)
+      if (this.kitMode === 'attach') this.kitMode = this.view.envCheck.rows.find((row) => row.id === 'WSL')?.status === 'OK' ? 'user' : 'elevate';
+      this.addLog(`[setup] kit blocked from outside the app: ${this.view.envCheck.blocked.join(' ')} — «Check again» runs the kit (${this.kitMode})`);
+      throw new BlockedOutside(r.detail ?? 'Something on this PC stopped the setup kit.');
+    }
     if (!r.ok) throw new Error(r.detail ?? 'The setup kit stopped. See the log for its last lines.');
     this.kitMode = 'user';
     // WIN-NATIVE-FALLBACK: WSL could not run here — Elanous runs on Windows itself (first-run-win-native.ts) and says so.
@@ -1995,6 +2088,20 @@ class ModeSwitchRetry extends Error {}
 
 /** Windows has to restart (WSL): not a failure. The kit's resume task continues after sign-in. */
 export class RestartPending extends Error {}
+
+/** The kit stopped on something only the person (or their IT team) can change — its check names it (`blocked`). Not retried by
+ *  itself; the screen shows what · where · how and «Check again» (the kit step's retry). */
+export class BlockedOutside extends Error {}
+
+/** The kit's check as the page shows it: the same sanitizer as the log for its words (a row is the kit's own text). */
+function shownEnvCheck(check: KitEnvCheck): KitEnvCheck {
+  return {
+    checkedAt: check.checkedAt,
+    rows: check.rows.map((row) => ({ ...row, text: sanitizeLogLine(row.text) })),
+    blocked: [...check.blocked],
+    it: check.it.map(sanitizeLogLine),
+  };
+}
 
 // ── page → shell actions (setup.html sends window.open('elanous-setup://<action>?…')) ─
 

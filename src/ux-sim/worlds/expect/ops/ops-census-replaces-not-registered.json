@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-CENSUS-REPLACES-NOT-REGISTERED": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A replacement declaration leaves the legacy cron incident open while the graph tool stays exempt."
+    }
+  }
+}

@@ -109,7 +109,24 @@ sim_evidence:
 # `eln work cell new` writes «eln sim run <ref> --cell <ID>» as the doneProof; `--cell` only prints the E4 line for that cell.
 # `--brain stub|replay` = the recorded brain cassette (LLM 0 · ELAN-SIM-BRAIN-REPLAY) — `live` is never evidence.
 # A cell whose doneProof is still outside these falls back to its title / done-when command and the run's E4 line says why.
+# EVIDENCE-RUN-TREE-SIM-FORM (12-17 · RTCU-REAL-MACHINE-SPIKE GREEN but E4 missing): the words a sim evidence command may start
+# with. Every head means the same run (`eln sim run|elan …` — the evidence door already starts this tree's bin/elanous.mjs in a
+# fresh universe); `universe` = the word the receipt and the evidence line carry with the HEAD sha it ran at. A missing or
+# malformed list falls back to `eln` only.
 evidence_command:
+  # Full matches. Sim patterns apply after a listed head. Named groups supply canonical argv.
+  patterns:
+    bun_test: 'bun +test +(?<paths>.+)'
+    test_path: '(?:\./)?[A-Za-z0-9_][A-Za-z0-9._/-]*'
+    sim_run: 'sim +run +(?<quote>[''"]?)(?<ref>[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*)\k<quote>(?<tail>(?: +\S+)*)'
+    sim_elan: 'sim +elan +(?<agent>[A-Za-z0-9][A-Za-z0-9_-]*)(?<tail>(?: +\S+)*)'
+    identifier: '[A-Za-z0-9][A-Za-z0-9_-]*'
+    head_word: '[A-Za-z0-9][A-Za-z0-9._/-]*'
+    option_name: '[a-z][a-z0-9-]*'
+  sim_heads:
+    - head: eln
+    - head: bun bin/elanous.mjs
+      universe: tree
   sim_run_options:
     cell: identifier
   sim_elan_options:

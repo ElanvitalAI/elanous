@@ -411,6 +411,39 @@ export function registerResCommands(program: Command): void {
   lease.command('vm-tick').description('reconcile vm leases once (request → active · eviction → retry · expiry/stop → delete the group → 잔재 0) — the guardian trigger runs the same')
     .option('--json').option('--root <dir>')
     .action(async (opts: { json?: boolean; root?: string }) => { await vmTick(await leaseRoot(opts), opts.json); });
+  // WIN-LEASE-SSH-ALIAS (0.4.18 P0): a leased VM answers to a ledger name over ssh — a managed block in <res root>/lease-ssh/config (`ssh -F`),
+  // never ~/.ssh/config. The stop path removes it (잔재 0).
+  lease.command('ssh-alias <leaseId>').description('write (or --remove) a managed ssh alias for an active vm lease — <res root>/lease-ssh/config · ~/.ssh/config untouched')
+    .option('--host <name>', 'the ledger host name the alias answers to').option('--user <account>', 'the login account on the VM')
+    .option('--identity <path>', 'IdentityFile (default: res-vm-providers.yaml providers.<p>.ssh_alias.identity_file)').option('--remove', 'remove the alias')
+    .option('--json').option('--root <dir>')
+    .action(async (id: string, opts: { host?: string; user?: string; identity?: string; remove?: boolean; json?: boolean; root?: string }) => {
+      const vl = await import('../res-graphs/vm-lease.js'); const ls = await import('../kit/win-ps/lease-ssh.js');
+      const root = await leaseRoot(opts); const path = ls.leaseSshPath(root);
+      const fail = async (message: string) => {
+        if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: false, message })}\n`); else console.error(`ssh-alias refused: ${message}`);
+        process.exitCode = 2;
+      };
+      const l = vl.loadVmLeases(root).find((x) => vl.isVmLive(x) && (x.id === id || x.resourceGroup === id || x.resources.vm === id));
+      if (!l) return fail(`no live vm lease ${id}`);
+      try {
+        // ownership check · file change · ledger save · receipt = one `vm-lease` lock (applyVmSshAlias) — a held lock refuses
+        if (opts.remove) {
+          const { lease: done, removed } = vl.applyVmSshAlias(root, l.id, null, new Date(), { expectHost: opts.host });
+          const host = l.sshAlias?.host ?? opts.host;
+          if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: true, lease: done.id, removed, host, path })}\n`); else console.log(`lease ${done.id} ssh alias ${host} ${removed ? 'removed' : 'was not there'} · ${path}`);
+          return;
+        }
+        if (!opts.host || !opts.user) return fail('--host and --user are required');
+        const shape = vl.loadVmPolicy().providers[l.provider];
+        const identityFile = opts.identity ?? (shape && shape.adapter === 'azure-cli' ? shape.sshAlias?.identityFile : undefined);
+        if (!identityFile) return fail(`--identity is required (no ssh_alias.identity_file for provider ${l.provider})`);
+        const { lease: done } = vl.applyVmSshAlias(root, l.id, { host: opts.host, user: opts.user, identityFile }, new Date());
+        const ip = done.resources.ip;
+        if (opts.json) await writeStdoutJson(`${JSON.stringify({ ok: true, lease: done.id, host: opts.host, ip, path })}\n`);
+        else console.log(`lease ${done.id} ssh alias ${opts.host} → ${ip} (${opts.user}) · ssh -F ${path} ${opts.host}`);
+      } catch (e) { return fail(String((e as Error).message ?? e)); }
+    });
   lease.command('retry <idOrName>').description('a vm lease (evicted/failed/stuck stop) or a service lease that used its attempts gets them back → one tick/reconcile')
     .option('--no-apply', 'vm: mark only').option('--json').option('--root <dir>')
     .action(async (id: string, opts: { apply?: boolean; json?: boolean; root?: string }) => {

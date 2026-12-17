@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-LEDGER-WRITE-GAP-FU-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 REVIEW-LEDGER-WRITE-GAP-FU",
+      "reason": "A review save whose lock stays busy through every retry leaves one gap row (new id, refused stage-ledger-gap) and a verdict file marked stageLedgerGap without the caller's older ledgerId; the ledger, legacy-file and carry readers all read the head as not reviewed (fail closed); a lock that frees after the request retries still gets request, assign, start and result rows; a later save heals the gap."
+    }
+  }
+}

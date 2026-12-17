@@ -77,7 +77,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     // First encounter (no door block yet): calls fetchFresh once.
     let freshCalls = 0;
     const initial = resolveFactsWithDoorPrecheck(
-      { cell, viewPrFacts: prFacts, held: undefined, build: 'b1', nowMs: t0, doorHoldMs: holdMs },
+      { cell, viewPrFacts: prFacts, held: undefined, rules: 'r1', nowMs: t0, doorHoldMs: holdMs },
       () => {
         freshCalls += 1;
         return prFacts;
@@ -100,14 +100,14 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
       cell,
       viewPrFacts: prFacts,
       held: activeBlock,
-      build: 'b1',
+      rules: 'r1',
       nowMs: t0 + 300_000,
       doorHoldMs: holdMs,
     });
     expect(pre.skippedFresh).toBe(true);
 
     const heldOut = resolveFactsWithDoorPrecheck(
-      { cell, viewPrFacts: prFacts, held: activeBlock, build: 'b1', nowMs: t0 + 300_000, doorHoldMs: holdMs },
+      { cell, viewPrFacts: prFacts, held: activeBlock, rules: 'r1', nowMs: t0 + 300_000, doorHoldMs: holdMs },
       () => {
         freshCalls += 1;
         return prFacts;
@@ -123,7 +123,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
         cell: { ...cell, status: 'green' },
         viewPrFacts: prFacts,
         held: activeBlock,
-        build: 'b1',
+        rules: 'r1',
         nowMs: t0 + 300_000,
         doorHoldMs: holdMs,
       },
@@ -141,7 +141,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
         cell: { ...cell, evidence: `#${pr} merged\nreceipt attached` },
         viewPrFacts: prFacts,
         held: activeBlock,
-        build: 'b1',
+        rules: 'r1',
         nowMs: t0 + 300_000,
         doorHoldMs: holdMs,
       },
@@ -160,7 +160,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
         cell,
         viewPrFacts: prFacts,
         held: activeBlock,
-        build: 'b1',
+        rules: 'r1',
         nowMs: t0 + holdMs + 1,
         doorHoldMs: holdMs,
       },
@@ -179,11 +179,11 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     const cell: CellIn = { id: 'PARITY', title: 'parity', status: 'yellow', evidence: '#42 merged' };
     const viewPrFacts = new Map([[42, { value: 'view' }]]);
     const fresh = new Map([[42, { value: 'fresh' }]]);
-    const input = { cell, viewPrFacts, held: undefined, build: 'b1', nowMs, doorHoldMs: 60_000 };
+    const input = { cell, viewPrFacts, held: undefined, rules: 'r1', nowMs, doorHoldMs: 60_000 };
     // Independent baseline: the original order fetched first, then computed the door fingerprint.
     const old = (fetch: () => typeof fresh) => {
       const facts = fetch();
-      const doorFp = doorFingerprint({ ...cell, facts: facts.entries(), build: input.build });
+      const doorFp = doorFingerprint({ ...cell, facts: facts.entries(), rules: input.rules });
       return { facts, doorFp, doorHeld: doorHolds(input.held, doorFp, nowMs, input.doorHoldMs) ? input.held : null, freshCalled: true };
     };
     let oldCalls = 0;

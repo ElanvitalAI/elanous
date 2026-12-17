@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/TC-SUPER-ELAN-LIVE": {
+      "expect": "green",
+      "reason": "The live TC tick reports quiet and breached ledgers, diagnoses corruption and prescribes each waiting head once to DSP.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

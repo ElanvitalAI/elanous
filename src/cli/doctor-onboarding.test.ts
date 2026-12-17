@@ -166,7 +166,7 @@ describe('doctor --onboarding rows', () => {
     const exe = 'C:\\Users\\s\\.local\\bin\\claude.exe';
     const off = buildOnboardingReport(winDeps([exe]), policy).tools.find((t) => t.tool === 'claude-code')!;
     expect(off).toMatchObject({ installed: true, onPath: false, status: 'fixable' });
-    expect(off.fix).toContain("SetEnvironmentVariable('Path', 'C:\\Users\\s\\.local\\bin;'");
+    expect(off.fix).toBe('elanous doctor --user-path "C:\\Users\\s\\.local\\bin"');
     const saved = buildOnboardingReport(winDeps([exe], { userPath: 'C:\\Windows;C:\\Users\\s\\.local\\bin\\' }), policy).tools.find((t) => t.tool === 'claude-code')!;
     expect(saved).toMatchObject({ onPath: true, status: 'human' });
   });
@@ -319,7 +319,8 @@ test('missing winget only downgrades rg, leaving broken node and Python visible'
 });
 
 test('Windows external Node skips planning and installation only when usable on PATH', () => {
-  const env = { LOCALAPPDATA: 'D:\\Local', NVM_SYMLINK: 'D:\\nvm' };
+  // where.exe answers from PATH; a hit is only trusted when its folder is an absolute PATH entry (cwd hijack guard).
+  const env = { LOCALAPPDATA: 'D:\\Local', NVM_SYMLINK: 'D:\\nvm', PATH: 'D:\\Local\\Programs\\nodejs;D:\\nvm;C:\\Windows' };
   const system = 'D:\\Local\\Programs\\nodejs\\node.exe';
   const nvm = 'D:\\nvm\\node.exe';
   function check(exe: string, onPath: boolean, version: string | null) {

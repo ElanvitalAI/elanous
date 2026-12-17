@@ -24,7 +24,7 @@ async function recoverAcp(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     signals: {
       codexLevel: reviewPolicy.terraBlockedAt,
       claude: { account: null, home: null, looked: [], unmeasured: false },
-      grokUsable: false,
+      grokUsable: false, weeklyUsableAt: () => false,
       geminiBlocked: liveGeminiBlocked(ctx.universeRoot, 0, () => installed && signedIn),
     },
   }).reviewer;

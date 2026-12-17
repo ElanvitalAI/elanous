@@ -42,7 +42,9 @@ properties:
       properties:
         id: { $ref: '#/$defs/text' }
         claim: { $ref: '#/$defs/text' }
-        security4: { enum: [none, secret, authz, exec-approval, data-loss] }
+        # unknown = not declared (GOAL-CONTRACT-AT-REGISTRATION · a drafted contract · never inferred) — the post-land security scorer
+        # scores it at its `unknown` weight (security-review.yaml) · a pre-land gate it is not (대표 12-07)
+        security4: { enum: [none, secret, authz, exec-approval, data-loss, unknown] }
         proof: { $ref: '#/$defs/proof' }
   edges:
     type: array

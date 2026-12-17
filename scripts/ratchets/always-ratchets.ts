@@ -10,6 +10,7 @@
  *   bun scripts/ratchets/always-ratchets.ts --list      # resolved repo-relative test files
  *   bun scripts/ratchets/always-ratchets.ts --patterns  # raw policy entries
  *   bun scripts/ratchets/always-ratchets.ts --json      # structured policy + resolved files
+ *   bun scripts/ratchets/always-ratchets.ts --per-test-timeout-ms  # bun --timeout for the suite (pregate-light.yaml)
  */
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, posix, resolve } from 'node:path';
@@ -116,6 +117,29 @@ export function loadAlwaysRatchetPatterns(repoRoot: string): string[] {
   return parseAlwaysRatchetsPolicy(text);
 }
 
+export const PREGATE_LIGHT_POLICY_PATH = 'graphs/policies/pregate-light.yaml';
+
+/** PREGATE-LIGHT-RATCHET-PARITY (12-17): the per-test ceiling every runner of this suite passes to bun (`--timeout`) —
+ *  `ratchet.per_test_timeout_sec` of graphs/policies/pregate-light.yaml (the value gate-desk already reads). Without it a
+ *  loaded gate host turns a 7–18 s full-tree ratchet into a bun-default 5 s false RED (12-17 msb1 scene). */
+export function loadRatchetPerTestTimeoutMs(repoRoot: string): number {
+  let text: string;
+  try {
+    text = readFileSync(join(repoRoot, PREGATE_LIGHT_POLICY_PATH), 'utf8');
+  } catch (error) {
+    throw new Error(`ALWAYS_RATCHETS_POLICY_MISSING: ${PREGATE_LIGHT_POLICY_PATH} (${error instanceof Error ? error.message : String(error)})`);
+  }
+  let inRatchet = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = stripInlineComment(raw);
+    if (!line) continue;
+    if (!/^\s/.test(raw)) { inRatchet = line === 'ratchet:'; continue; }
+    const m = inRatchet ? /^per_test_timeout_sec:\s*(\d+)$/.exec(line) : null;
+    if (m && Number(m[1]) >= 1) return Number(m[1]) * 1000;
+  }
+  throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: ${PREGATE_LIGHT_POLICY_PATH} ratchet.per_test_timeout_sec missing`);
+}
+
 function globBaseToRegExp(glob: string): RegExp {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
   return new RegExp(`^${escaped}$`);
@@ -197,6 +221,10 @@ export function runAlwaysRatchetsCli(
 ): number {
   const mode = argv[0] ?? '--list';
   try {
+    if (mode === '--per-test-timeout-ms') {
+      io.log(String(loadRatchetPerTestTimeoutMs(repoRoot)));
+      return 0;
+    }
     const patterns = loadAlwaysRatchetPatterns(repoRoot);
     if (mode === '--patterns') {
       for (const p of patterns) io.log(p);
@@ -211,7 +239,7 @@ export function runAlwaysRatchetsCli(
       io.log(JSON.stringify({ schema: 1, source: ALWAYS_RATCHETS_POLICY_PATH, patterns, tests }, null, 2));
       return 0;
     }
-    io.error(`unknown option: ${mode} (expected --list | --patterns | --json)`);
+    io.error(`unknown option: ${mode} (expected --list | --patterns | --json | --per-test-timeout-ms)`);
     return 2;
   } catch (error) {
     io.error(error instanceof Error ? error.message : String(error));

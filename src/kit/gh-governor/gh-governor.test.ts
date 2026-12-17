@@ -275,7 +275,7 @@ describe('open-PR snapshot', () => {
     };
     const r = readOpenPrSnapshot(T, snapDeps(root, () => now, gh.run, { localRepo: '/tmp/any-repo', git: fakeGit }));
     expect(gh.calls).toEqual(['pr list', 'api graphql']); // the REST paginate never ran
-    expect(gitCalls).toEqual([{ repo: '/tmp/any-repo', args: ['diff', '--name-only', 'origin/main...refs/remotes/origin/pr/2'] }]);
+    expect(gitCalls).toEqual([{ repo: '/tmp/any-repo', args: ['diff', '--name-only', '--no-renames', 'origin/main...refs/remotes/origin/pr/2'] }]);
     expect(r.prs.find(p => p.number === 2)!.files).toEqual([{ path: 'src/a.ts' }, { path: 'src/z.ts' }]); // sorted · deduped
     expect(r.skipped).toBeUndefined(); // contract: the field is present only when non-empty
     // Fallback: no local repo → the old path pages REST for that one PR only.
