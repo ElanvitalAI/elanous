@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WSL-DEV-TRIO": {
+      "expect": "green",
+      "greenSince": "2026-12-16 WSL-DEV-TRIO",
+      "reason": "Run the Ubuntu base tools scripts and WSL doctor against isolated installers, including partial failures and a second install."
+    }
+  }
+}

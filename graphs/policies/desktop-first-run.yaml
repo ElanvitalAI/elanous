@@ -153,3 +153,8 @@ desktop_first_run:
     fail_match: "stopping here|too old for WSL|turned off by a company policy|virtualization is off|needs an administrator|Elanous step failed|^check Elanous FAIL"
     done_match: '^elanous-ready(?:\s|$)'
     resumed_check_match: '^check Elanous OK\b'
+    # Invoke-Check's first line: from here a whole check.json (complete = true) follows — after a stop line the app waits for it
+    # (or the run's end) with no shorter cap than timeout_ms.
+    check_begins_match: '^check begins$'
+    # Legacy setting for older clients. A running task now gets the full timeout_ms even before «check begins».
+    check_wait_ms: 60000

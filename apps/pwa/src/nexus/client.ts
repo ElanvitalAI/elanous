@@ -425,10 +425,10 @@ export type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2CheckRespons
 import type { GraphImportDropResponse, GraphV2ApplyResponse, GraphV2CheckResponse, GraphV2HistoryRow, GraphV2Version } from '../../../../src/nexus/api/graphs-v2-wire';
 /** The freeze door's answers (src/graph-v2/author/weave-freeze-door.ts · FreezeDoorResult). */
 export type WeaveFreezeDoorResponse =
-  | { ok: true; choice: 'strip'; strip: import('../../../../src/graph-v2/author/weave-freeze').FreezeStrip | null; canonHash: string; refused: Array<{ eventId: string; reason: string }> }
+  | { ok: true; choice: 'strip'; strip: import('../../../../src/graph-v2/author/weave-freeze-types').FreezeStrip | null; canonHash: string; refused: Array<{ eventId: string; reason: string }> }
   | { ok: true; choice: 'once' }
   | { ok: true; choice: 'discard'; tombstones: number }
-  | { ok: true; choice: 'freeze'; proposal: import('../../../../src/graph-v2/author/weave-freeze').FreezeProposal }
+  | { ok: true; choice: 'freeze'; proposal: import('../../../../src/graph-v2/author/weave-freeze-types').FreezeProposal }
   | { ok: true; choice: 'apply'; hash: string; seq: number; why: string };
 import { WEAVE_PLAY_ROUTES, type PlayAssumptionsDoc, type PlayRequest, type PlayResponse } from '../../../../src/nexus/api/weave-play-wire';
 

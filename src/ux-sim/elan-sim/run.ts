@@ -13,6 +13,10 @@
 //          graphs/policies/elan-sim.yaml (detector thresholds) / 수복과 인계 = exit 1 names the failed expect rows · exit 2 =
 //          unsupported (kind · brain mode) or infra, never counted as a pass.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { loadLoopViewPolicy, loopViewPolicyPath, loopLiveness } from '../../loop-agent/v3/loop-view.js';
+import { createCoordHomeostasisBody, COORD_HOMEOSTASIS_KIND } from '../../loop-agent/v3/coord-homeostasis-kind.js';
+import { buildAgentDump, loadLoopDumpPolicy, loopDumpPolicyPath } from '../../loop-agent/v3/loop-dump.js';
+import { homeostasisPolicyPath, loadHomeostasisPolicy, observeCycle } from '../../kit/coord-homeostasis/live.js';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +42,7 @@ import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
 import { loadPullPolicy } from '../../kit/work-pull/policy.js';
 import type { ChecklistItem } from '../../release-loop/checklist.js';
 import type { TickNodeRunner } from '../../loop-agent/runtime.js';
+import { liveStageTargets as liveTargets } from '../../kit/elan-organ/stage-jam-live.js';
 
 export const ELAN_SIM_RECEIPT_SCHEMA = 'elan-sim-receipt@1';
 const MIN_MS = 60_000;
@@ -78,6 +83,8 @@ export interface ElanSimRunOptions {
   readonly ticks?: number;
   /** the repo whose graphs/ the agent package is copied from (default: this checkout) */
   readonly repoRoot?: string;
+  /** A/B merge patch applied to the temporary agent.yaml after the scene overlay. */
+  readonly agentPatch?: Record<string, unknown>;
   /** Parent directory for all temporary scene state. */
   readonly universeRoot?: string;
 }
@@ -103,10 +110,10 @@ interface Binder {
   readonly nodeRunners?: Readonly<Record<string, TickNodeRunner>>;
 }
 
-function bindDsp(card: AgentCard, stateRoot: string, facts: Readonly<Record<string, unknown>>, rec: Recorder): Binder {
+function bindDsp(card: AgentCard, stateRoot: string, facts: Readonly<Record<string, unknown>>, rec: Recorder, board?: Cell[]): Binder {
   if (!Array.isArray(facts.hands) || !Array.isArray(facts.cells)) throw new Error('DSP world requires hands and cells arrays');
   const hands = facts.hands as Hand[];
-  const cells = (facts.cells as Cell[]).map(c => ({ ...c }));
+  const cells: (Cell & { owner?: string })[] = board ?? (facts.cells as Cell[]).map(c => ({ ...c }));
   if (hands.some(h => !h || typeof h.seat !== 'string' || !['idle', 'working', 'no-pane'].includes(h.state)) ||
       cells.some(c => !c || typeof c.id !== 'string' || typeof c.title !== 'string' || typeof c.status !== 'string' || !Array.isArray(c.paths))) {
     throw new Error('DSP world has invalid hands or cells');
@@ -273,6 +280,23 @@ function bindOrganObserve(card: AgentCard, address: string, stateRoot: string, _
     },
     fileGoal: (cell: string, title: string) => { ev({ kind: 'acted', row: 'fleet-goal', to: 'DSP', detail: `cell door → ${cell} ${title}`.slice(0, 300) }); return cell; },
     cosCard: (_from: string, body: string) => { ev({ kind: 'card', to: 'COS', detail: body.slice(0, 300) }); return true; },
+    // TC-STAGE-JAM-PRESCRIBE: a wake line to a prescription owner / the runaway line to OP (once per key, like the live appendOnce)
+    notify: (to: string, from: string, body: string, key: string) => {
+      if (notified.has(key)) return false;
+      notified.add(key); ev({ kind: 'mail', to, detail: body.slice(0, 300) }); rec.trace.push({ t: rec.tick, from, to, verb: 'mail', subject: body.slice(0, 80) });
+      return true;
+    },
+  };
+  const notified = new Set<string>();
+  // the stage facts are the scene's measures (a `phase:<name>` key is the phase target in force — the world's ledger, not a hint)
+  // `facts_age_min` = the age of the doctor observation the facts come from (absent = fresh) — a stale world is unmeasured to TC
+  const stageFacts = () => ({ facts: Object.fromEntries(Object.entries(world.measures).filter(([k]) => !k.startsWith('phase:') && k !== 'facts_age_min')),
+    ageMin: typeof world.measures.facts_age_min === 'number' ? world.measures.facts_age_min : null });
+  // TC-SUBCOORD-WATCH: a sub-coordinator's own last tick is world context `subtick:<ADDRESS>` (JSON: ageMin · kpiOk · kpiLine · acted)
+  const subTicks = () => Object.fromEntries(Object.entries(world.context).filter(([k]) => k.startsWith('subtick:')).map(([k, v]) => [k.slice('subtick:'.length), JSON.parse(v) as import('../../kit/elan-organ/subcoord-watch.js').SubTick]));
+  const stageTargets = (now: Date) => {
+    const phase = Object.entries(world.measures).filter(([k, v]) => k.startsWith('phase:') && typeof v === 'number').map(([k, v]) => [k.slice('phase:'.length), v] as const);
+    return phase.length ? Object.fromEntries(phase) : liveTargets(stateRoot, now);
   };
   let kpi: number | null = null;
   return {
@@ -280,9 +304,16 @@ function bindOrganObserve(card: AgentCard, address: string, stateRoot: string, _
       async observe(ctx) {
         const { observeCoordinatorOrgan, prescriptionsPath } = await import('../../kit/elan-organ/coordinator-observe.js');
         const { readRx } = await import('../../kit/elan-ledger/index.js');
-        const before = new Set(readRx(prescriptionsPath(stateRoot, address.toLowerCase())).map(r => r.id));
-        const o = await observeCoordinatorOrgan({ stateRoot, agentId: card.id, now: ctx.now, mail: port });
+        const before = new Map(readRx(prescriptionsPath(stateRoot, address.toLowerCase())).map(r => [r.id, r] as const));
+        const o = await observeCoordinatorOrgan({ stateRoot, agentId: card.id, now: ctx.now, mail: port, stageFacts, stageTargets, subTicks });
         for (const r of readRx(prescriptionsPath(stateRoot, address.toLowerCase()))) {
+          // TC-STAGE-JAM-PRESCRIBE rows: written = acted prescribe →owner · verified / handoff / escalated = the sweep moved it
+          if (r.id.includes(':stage-jam:') || r.id.includes(':subcoord:')) {
+            const was = before.get(r.id);
+            if (!was) ev({ kind: 'acted', row: 'prescribe', to: r.actor, detail: `${r.id} → ${r.actor} via ${r.door} · verify ${r.verify}` });
+            else if (was.status !== r.status || was.actor !== r.actor) ev({ kind: 'acted', row: `rx-${r.status}`, to: r.actor, detail: `${r.id}: ${was.actor}/${was.status} → ${r.actor}/${r.status} · ${r.why ?? ''}`.slice(0, 300) });
+            continue;
+          }
           if (before.has(r.id) || !r.id.includes(':mail#')) continue;
           const from = /^mail #\d+ from ([^:]+):/u.exec(r.symptom)?.[1] ?? '?';
           ev({ kind: 'acted', row: 'prescribe', to: from, detail: `${r.id} → ${r.actor} via ${r.door} (${r.status})` });
@@ -297,7 +328,56 @@ function bindOrganObserve(card: AgentCard, address: string, stateRoot: string, _
   };
 }
 
-const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = { [RIGHTS_TURN_KIND]: bindRightsTurn, 'elan-organ.observe': bindOrganObserve };
+// Each context snapshot is JSONL, one last-tick observation per scheduled coordinator.
+// Only the devices are synthetic. The dump, grading, prescription and next-cycle state are real.
+function bindHomeostasis(card: AgentCard, _address: string, stateRoot: string, _cards: string, repoRoot: string, world: World, rec: Recorder): Binder {
+  const policy = loadHomeostasisPolicy(homeostasisPolicyPath(repoRoot));
+  const { defaultCadenceMin: cadenceMin, staleAfterCadences } = loadLoopViewPolicy(loopViewPolicyPath(repoRoot));
+  const dumpPolicy = loadLoopDumpPolicy(loopDumpPolicyPath(repoRoot));
+  const sent = new Set<string>();
+  const body = createCoordHomeostasisBody({ card, stateRoot }, {
+    async observe(now) {
+      const text = world.context['facts.jsonl'] ?? '';
+      const ids = new Set<string>();
+      const loops = text.split(/\r?\n/u).filter(line => line.trim()).map(line => {
+        const fact = JSON.parse(line);
+        const { id, lastTickAt } = fact ?? {};
+        if (typeof id !== 'string' || !/^[a-z][a-z0-9-]*$/u.test(id) || ids.has(id) ||
+            typeof lastTickAt !== 'string' || !Number.isFinite(Date.parse(lastTickAt))) {
+          throw new Error('facts.jsonl requires a unique coordinator id and lastTickAt timestamp');
+        }
+        ids.add(id);
+        return buildAgentDump({
+          id, name: id, address: id.toUpperCase(), host: '', space: '', l0: card.supervisor, rank: null,
+          level: 'live', levelBy: 'yaml', lastTickAt, cadenceMin, staleAfterMin: cadenceMin * staleAfterCadences, refused: null,
+          liveness: loopLiveness('live', (now.getTime() - Date.parse(lastTickAt)) / MIN_MS, cadenceMin, staleAfterCadences),
+          llm: { voiceModel: null, turnsPerHour: null, voicePerHourMax: null }, judgeTurnsMs: [], rightsProfile: null,
+          triggers: [{ graphId: id, stage: 'live', lastStatus: null, lastAt: lastTickAt, lastWindow: null, schedule: '' }],
+          fires: [], journal: [], cases: [], exec: [], lastTick: null, kpis: [], kpiHistory: [],
+          voiceTurnsMs: [], speak: [], incidents: [], logs: [], unreadable: [],
+          mail: { unread: 0, oldestUnreadAt: null, unreadRows: [], sent: [] },
+        }, now, dumpPolicy, policy.windowMin);
+      });
+      const at = now.toISOString();
+      return observeCycle({ stateRoot, now, policy, ports: {
+        dump: async () => ({ at, dir: null, sinceMin: policy.windowMin, hosts: [], hostErrors: [], loops, seats: [],
+          read: { bytes: Buffer.byteLength(text), full: 1, incremental: 0, ms: 0 } }),
+        liaison: () => ({ owner: null, slaMin: null }), fleet: () => null, overduePromises: () => 0,
+        infra: () => ({ ok: true, at, rows: [] }), retiredHosts: () => new Set(), hasDeputy: () => null,
+        consumed: () => ({ complete: true, rows: [] }), drill: async () => null,
+        post(key, to, message) {
+          if (sent.has(key)) return null;
+          sent.add(key);
+          rec.events.push({ tick: rec.tick, kind: 'mail', to, detail: message.replaceAll(stateRoot, '<state>').slice(0, 300) });
+          return sent.size;
+        },
+      } });
+    },
+  });
+  return { body, worldKpi: () => null };
+}
+
+const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = { [COORD_HOMEOSTASIS_KIND]: bindHomeostasis, [RIGHTS_TURN_KIND]: bindRightsTurn, 'elan-organ.observe': bindOrganObserve };
 export const supportedKinds = (): string[] => Object.keys(BINDERS).sort();
 
 class UnsupportedError extends Error {}
@@ -313,7 +393,7 @@ function deepMerge(base: unknown, patch: unknown): unknown {
   return out;
 }
 
-function seedPackage(scene: ElanSimScene, repoRoot: string, tmp: string): string {
+function seedPackage(scene: ElanSimScene, repoRoot: string, tmp: string, agentPatch?: Record<string, unknown>): string {
   const cards = join(tmp, 'graphs', 'loop-agents');
   const src = join(repoRoot, 'graphs', 'loop-agents', scene.agent);
   if (!existsSync(join(src, 'agent.yaml'))) throw new UnsupportedError(`agent ${scene.agent}: no graphs/loop-agents/${scene.agent}/agent.yaml`);
@@ -321,14 +401,15 @@ function seedPackage(scene: ElanSimScene, repoRoot: string, tmp: string): string
   // lint reads the wake trigger beside the agents (<root>/../triggers)
   const triggers = join(repoRoot, 'graphs', 'triggers');
   if (existsSync(triggers)) cpSync(triggers, join(tmp, 'graphs', 'triggers'), { recursive: true });
-  if (scene.overlay) {
+  if (scene.overlay || agentPatch) {
     const file = join(cards, scene.agent, 'agent.yaml');
     let text = readFileSync(file, 'utf8');
-    for (const r of scene.overlay.replace) {
+    for (const r of scene.overlay?.replace ?? []) {
       if (!text.includes(r.from)) throw new Error(`overlay.replace: «${r.from}» not in ${scene.agent}/agent.yaml`);
       text = text.replace(r.from, r.to);
     }
-    if (scene.overlay.merge) text = stringifyYaml(deepMerge(parseYaml(text), scene.overlay.merge));
+    if (scene.overlay?.merge) text = stringifyYaml(deepMerge(parseYaml(text), scene.overlay.merge));
+    if (agentPatch) text = stringifyYaml(deepMerge(parseYaml(text), agentPatch));
     writeFileSync(file, text);
   }
   return cards;
@@ -336,6 +417,10 @@ function seedPackage(scene: ElanSimScene, repoRoot: string, tmp: string): string
 
 // ── the runner ──────────────────────────────────────────────────────────────────────────────────────────────────
 const inertBody: AgentBody = { observe: () => ({ kpi: null, subjects: [], facts: [] }), plan: () => [], actions: {} };
+/** SUPER-ELAN-GRADE-GATE r1c: how many times a scene's REAL agent body ran (the binder's body · never the inert stand-in) — a refused
+ *  package must leave this at 0 (scenes read the delta). */
+export const elanSimBodyRuns = { n: 0 };
+const counted = (b: AgentBody): AgentBody => ({ ...b, observe: (ctx: Parameters<AgentBody['observe']>[0]) => { elanSimBodyRuns.n += 1; return b.observe(ctx); } });
 
 /** Rows a turn ran, read from the kind's own turn record (rights-turn.json · runRight line «<row> …» = done). */
 function doneRows(home: string, rows: ReadonlySet<string>, seen: number): { rows: { row: string; line: string }[]; count: number } {
@@ -384,6 +469,17 @@ function finish(raw: Omit<ElanSimReceipt, 'digest' | 'totals' | 'schema' | 'know
 
 /** Run one parsed scene. Never throws: infra / unsupported come back as a receipt with that verdict. */
 export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptions = {}): Promise<ElanSimReceipt> {
+  const steps = elanSimSteps(scene, opts);
+  let step = await steps.next();
+  while (!step.done) step = await steps.next();
+  return step.value;
+}
+
+/** Pause after each supervisor tick, retaining the binder, leases, memory and incident ledger. */
+export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions, shared?: {
+  board: Cell[];
+  facts(): Partial<SceneTick>;
+}): AsyncGenerator<{ row: ElanSimTickRow; moves: string[] }, ElanSimReceipt> {
   const repoRoot = opts.repoRoot ?? REPO_ROOT;
   const policy = opts.policy ?? loadElanSimPolicy(join(repoRoot, 'graphs/policies/elan-sim.yaml'));
   const warnings = [...scene.warnings];
@@ -427,7 +523,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
 
   const tmp = mkdtempSync(join(opts.universeRoot ?? tmpdir(), 'elan-sim-'));
   try {
-    const cards = seedPackage(scene, repoRoot, tmp);
+    const cards = seedPackage(scene, repoRoot, tmp, opts.agentPatch);
     const stateRoot = join(tmp, 'state');
     mkdirSync(stateRoot, { recursive: true });
     const lint = lintSupervisor(scene.agent, cards, { overlayPath: false });
@@ -436,6 +532,19 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
     // runtime's parity lint names (card-gen.ts) — never a second definition
     const goalYaml = join(cards, scene.agent, 'goal.yaml');
     if (!existsSync(goalYaml) && lint.compiled) { const g = genGoalYaml(lint.compiled); if (g) writeFileSync(goalYaml, g); }
+    // SUPER-ELAN-GRADE-GATE (TC-S12): a v3 package whose agent.yaml the lint refuses never starts — each tick is one «refused» event
+    // (the same thing the trigger registry sees: no body runs), so a conformity scene can expect the refusal
+    // r1 m1: only the package with no goal.yaml needs this branch — a v2-shell package (goal.yaml present) with a refused agent.yaml
+    // already takes the shell path below (`def.refused` → «refused» per tick ⊕ the agent-yaml-refused incident · no body · scene
+    // DSP-LINT-REFUSED) — one refusal shape per package kind, not two
+    if (!existsSync(goalYaml) && !lint.ok && !lint.compiled) {
+      const errs = (lint.errors ?? []).slice(0, 2).join(' · ').slice(0, 240);
+      const events: ElanSimEvent[] = all.map((_, i) => ({ tick: i + 1, kind: 'refused' as const, detail: `agent.yaml lint REFUSED — ${errs}` }));
+      const tickRows: ElanSimTickRow[] = all.map((t, i) => ({ tick: i + 1, at: new Date(t0 + i * tickMin * MIN_MS).toISOString(), woke: t.wake, kpi: { name: '?', value: null, ok: null },
+        judgement: 'lint refused — no body', actions: [], refused: [events[i]!.detail.slice(0, 160)], events: [events[i]!], resources: { brainCalls: 0, costUsd: 0 } }));
+      const expect = scene.expect.map(e => matchExpect(e, events));
+      return finish({ ...head, kind: null, verdict: expect.every(r => r.pass) ? 'pass' : 'fail', reason: null, lint: { ok: false, errors: lint.errors ?? [] }, ticks: tickRows, expect, alarms: [], warnings }, [tmp], scene);
+    }
     // a graph-only v3 agent (no `card:` block → no v2 shell): the trigger registry runs its body graph, whose entry node kind is the
     // body the binder builds — the sim calls that entry body per tick (the same function kind-runners calls), nothing else
     if (!existsSync(goalYaml) && lint.ok && lint.compiled && kind && BINDERS[kind]) {
@@ -448,10 +557,12 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
       for (let i = 0; i < all.length; i += 1) {
         const t = all[i]!; rec.tick = i + 1;
         for (const m of t.mail ?? []) world.inbox.push({ ...m });
+        Object.assign(world.measures, t.measures);
+        Object.assign(world.context, t.context);
         const now = new Date(t0 + i * tickMin * MIN_MS); const evBefore = rec.events.length;
         let summary = '트리거 안 깸 — 틱 없음'; let value: number | null = null;
         if (t.wake) {
-          try { const o = await binder.body.observe({ now } as Parameters<AgentBody['observe']>[0]); summary = o.summary ?? ''; value = o.kpi; }
+          try { elanSimBodyRuns.n += 1; const o = await binder.body.observe({ now } as Parameters<AgentBody['observe']>[0]); summary = o.summary ?? ''; value = o.kpi; }
           catch (e) { threw = `tick ${rec.tick} threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`; rec.events.push({ tick: rec.tick, kind: 'tick-stop', detail: threw }); }
         }
         const tickEvents = rec.events.slice(evBefore);
@@ -477,7 +588,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
     let binder: Binder | null = null;
     if (!def.refused) {
       const bind = kind ? BINDERS[kind] : undefined;
-      if (kind === 'dsp.observe' && scene.world) binder = bindDsp(def.card, stateRoot, scene.world, rec);
+      if (kind === 'dsp.observe' && scene.world) binder = bindDsp(def.card, stateRoot, scene.world, rec, shared?.board);
       else {
         if (!bind) return finish({ ...head, kind, verdict: 'unsupported', reason: `unsupported-kind ${kind ?? '—'} — M0 바인더: ${supportedKinds().join(', ')}`, lint: lintRow, ticks: [], expect: [], alarms: [], warnings }, [tmp]);
         binder = bind(def.card, address, stateRoot, cards, repoRoot, world, rec, warn);
@@ -505,7 +616,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
     const incidentCount = () => readIncidents(incidents).reduce((m, i) => m.set(i.key, Number(i.meta.count ?? 1)), new Map<string, number>());
 
     for (let i = 0; i < all.length; i += 1) {
-      const t: SceneTick = all[i]!;
+      const t: SceneTick = shared ? { ...all[i]!, ...shared.facts() } : all[i]!;
       rec.tick = i + 1;
       // the world moves: a key the tick names replaces the prior value; the rest carries over
       Object.assign(world.measures, t.measures);
@@ -522,7 +633,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
       let report: TickReport | null = null;
       if (t.wake) {
         try {
-          report = (await supervisorTick(card, binder?.body ?? inertBody, ports, now, cards, undefined, binder?.nodeRunners)).report;
+          report = (await supervisorTick(card, binder ? counted(binder.body) : inertBody, ports, now, cards, undefined, binder?.nodeRunners)).report;
         } catch (e) {
           // an unexpected throw from the tick door is infra, never a behaviour the expect table may pass over
           threw = `tick ${rec.tick} threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
@@ -531,10 +642,17 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
         if (def.refused) rec.events.push({ tick: rec.tick, kind: 'refused', detail: `agent.yaml lint REFUSED — ${def.refused.errors?.slice(0, 2).join(' · ').slice(0, 240) ?? ''}` });
         for (const r of report?.refused ?? []) rec.events.push({ tick: rec.tick, kind: 'refused', detail: r.slice(0, 240) });
         if (openLintRefusals(incidents).has(scene.agent)) rec.events.push({ tick: rec.tick, kind: 'tick-stop', detail: `open incident agent-yaml-refused:${scene.agent} — 감사가 «틱 정지» 로 센다` });
+      } else if (def.refused) {
+        // SUPER-ELAN-GRADE-GATE r1d (OP 12-17): a refused package is refused on EVERY tick (an event only · no body · no tick) — the
+        // refusal stays visible to the guardian / COS readers on a non-woken tick too
+        rec.events.push({ tick: rec.tick, kind: 'refused', detail: `agent.yaml lint REFUSED (not woken) — ${def.refused.errors?.slice(0, 2).join(' · ').slice(0, 240) ?? ''}` });
       }
       for (const [key, n] of incidentCount()) if ((before.get(key) ?? 0) < n) rec.events.push({ tick: rec.tick, kind: 'incident', detail: `${key} (count ${n})` });
       const done = doneRows(home, rowIds, turnsSeen);
       turnsSeen = done.count;
+      if (kind === COORD_HOMEOSTASIS_KIND) {
+        for (const line of report?.acted ?? []) done.rows.push({ row: line.split(':', 1)[0]!, line });
+      }
       for (const a of done.rows) rec.events.push({ tick: rec.tick, kind: 'acted', row: a.row, detail: a.line });
       if (report && report.acted.length && !done.rows.length) for (const a of report.acted) rec.events.push({ tick: rec.tick, kind: 'acted', ...(kind === 'dsp.observe' && a.startsWith('assign:') ? { row: 'assign' } : {}), detail: a });
       const value = report ? report.kpi : t.wake ? null : binder?.worldKpi() ?? null;
@@ -551,6 +669,7 @@ export async function runElanSimScene(scene: ElanSimScene, opts: ElanSimRunOptio
         events: tickEvents,
         resources: { brainCalls: world.brainCalls - callsBefore, costUsd: 0 },
       });
+      if (shared) yield { row: tickRows[i]!, moves: rec.trace.filter(r => r.t === rec.tick && r.verb === 'move').map(r => r.subject) };
     }
     const alarms = detectAll([...rec.trace, ...trace], owner, policy.detectors);
     const events = [...rec.events, ...alarms.map(a => ({ tick: a.t, kind: 'alarm' as const, alarm: a.alarm, detail: a.detail }))];

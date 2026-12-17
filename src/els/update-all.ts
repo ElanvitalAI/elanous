@@ -17,6 +17,11 @@ export interface UpdateAllPolicy {
   readonly buildLag: {
     readonly incidentThresholdMin: number;
   };
+  /** RAIL-UPDATE-ALL-TIMEOUT: one remote host's SSH catch-up budget (policy remote_update_timeout_ms) — below the rail node cap. */
+  readonly remoteUpdateTimeoutMs: number;
+  /** UPDATE-ALL-REMOTE-NO-TURN-WAIT: a remote `--local-only` child's verify window for idle in-place restarts (policy
+   *  remote_local_verify_ms) — busy tabs are never waited for there. Must stay well under remoteUpdateTimeoutMs. */
+  readonly remoteLocalVerifyMs: number;
 }
 
 const DEFAULT_UPDATE_ALL_POLICY_PATH = join(import.meta.dir, '../../graphs/policies/update-all.yaml');
@@ -32,6 +37,8 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
     nonElnRuntimes: ['codex', 'claude', 'grok', 'agy', 'shell'],
     remoteRetry: { maxAttempts: 3, backoffMs: [1000, 2000, 4000] },
     buildLag: { incidentThresholdMin: 60 },
+    remoteUpdateTimeoutMs: 8 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml remote_update_timeout_ms
+    remoteLocalVerifyMs: 2 * 60 * 1000, // not-policy: fallback mirror of update-all.yaml remote_local_verify_ms
   };
   try {
     if (!existsSync(policyPath)) return fallback;
@@ -39,6 +46,8 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       non_eln_runtimes?: unknown;
       remote_retry?: { max_attempts?: unknown; backoff_ms?: unknown };
       build_lag?: { incident_threshold_min?: unknown };
+      remote_update_timeout_ms?: unknown;
+      remote_local_verify_ms?: unknown;
     } | null;
     if (!raw || typeof raw !== 'object') return fallback;
     const nonElnRuntimes = Array.isArray(raw.non_eln_runtimes)
@@ -55,6 +64,8 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       nonElnRuntimes: nonElnRuntimes.length !== 0 ? nonElnRuntimes : fallback.nonElnRuntimes,
       remoteRetry: { maxAttempts, backoffMs: backoffMs.length !== 0 ? backoffMs : fallback.remoteRetry.backoffMs },
       buildLag: { incidentThresholdMin },
+      remoteUpdateTimeoutMs: isPositiveInt(raw.remote_update_timeout_ms) ? raw.remote_update_timeout_ms : fallback.remoteUpdateTimeoutMs,
+      remoteLocalVerifyMs: isPositiveInt(raw.remote_local_verify_ms) ? raw.remote_local_verify_ms : fallback.remoteLocalVerifyMs,
     };
     cachedUpdateAllPolicy = { path: policyPath, value };
     return value;
@@ -145,7 +156,7 @@ export interface UpdateAllDeps {
   readonly prepare?: () => Promise<void>;
   readonly target: () => { desired: string | undefined; installed: string | undefined };
   readonly list: () => Promise<{ panes: readonly UpdatePane[]; hosts: readonly { name: string; reach: string }[];
-    hostsProblem?: string; rejectedHosts?: readonly string[] }>;
+    hostsProblem?: string; rejectedHosts?: readonly string[]; noElsUrlHosts?: readonly string[] }>;
   readonly seats: () => readonly UpdateSeatRow[];
   /** Federation-declared runtime for a seat (e.g. agy · claude · codex · eln · unknown). */
   readonly seatRuntime?: (seat: string) => string | undefined;
@@ -454,7 +465,7 @@ export async function updateRemoteHost(deps: Pick<UpdateAllDeps, 'remoteUpdate' 
   }
   let requested = 0; let requestedKnown = true;
   let retry: RemoteRetryTrace | undefined;
-  const remoteDeadline = deps.now() + 31 * 60 * 1000;
+  const remoteDeadline = deps.now() + policy.remoteUpdateTimeoutMs;
   const remoteSeats = new Set(remotePanes.filter(pane => pane.seat && pane.state !== 'exited').map(pane => pane.seat));
   deps.progress?.(`Remote update requested: ${safe(host.name)} · ${remoteSeats.size} seats awaiting confirmation`);
   const stop = deps.progress ? (deps.every ?? ((callback, ms) => {
@@ -759,6 +770,9 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
   for (const host of listing.hosts) {
     if (!host || typeof host.name !== 'string' || typeof host.reach !== 'string') return { ok: false, rows: [], reason: 'invalid-els-host' };
   }
+  if (!deps.localOnly) for (const name of listing.noElsUrlHosts ?? []) {
+    rows.push({ tab: `${name}:*`, seat: '', result: 'skipped', detail: 'no els url' });
+  }
   if (deps.remoteRows && !deps.localOnly) {
     rows.push(...deps.remoteRows.rows);
     if (deps.remoteRows.requested === undefined) requestedKnown = false; else requested += deps.remoteRows.requested;
@@ -997,7 +1011,9 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     for (const pane of deferredOp.splice(0)) rows.push({ tab: pane.address, seat: 'OP', result: 'waiting', detail: `OP not restarted this wave: ${why}` });
     try { await deps.baton?.skip(why); } catch { /* the skip row is the record */ }
   };
-  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  // UPDATE-ALL-REMOTE-NO-TURN-WAIT: a remote `--local-only` child answers inside its parent's SSH budget — its idle restarts get the
+  // short verify window, never the 30-min orchestrator default (12-17 minim5: the child waited on busy hand tabs past the parent's 480 s).
+  const timeoutMs = deps.timeoutMs ?? (deps.localOnly ? loadUpdateAllPolicy().remoteLocalVerifyMs : DEFAULT_TIMEOUT_MS);
   const patienceAt = deps.now() + Math.min(BATON_PATIENCE_MS, Math.floor(timeoutMs / 3));
   const startOp = async (current: readonly UpdateSeatRow[]): Promise<void> => {
     const baton = deps.baton!;
@@ -1030,6 +1046,17 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     for (const pane of deferredOp.splice(0)) await requestPane(pane);
     if (handed.ok && !pending.has('OP')) { try { await baton.giveBack('OP migration was not started'); } catch { /* lease expires on its own */ } }
   };
+  // UPDATE-ALL-REMOTE-NO-TURN-WAIT: on a remote `--local-only` child a tab in a turn is not waited for — its migration is already
+  // requested (it restarts at its own turn boundary), the row says «waiting» now and the next wave verifies it.
+  if (deps.localOnly) {
+    for (const [seat, wait] of [...pending]) {
+      if (wait.wasIdle) continue;
+      for (const index of wait.rowIndexes)
+        rows[index] = { ...rows[index]!, result: 'waiting', detail: 'turn boundary: migration requested — the next wave verifies', cause: 'turn-boundary-deferred', replaceMode: 'turn-boundary' };
+      pending.delete(seat);
+    }
+    noteWaits();
+  }
   const deadline = deps.now() + timeoutMs;
   // OP alone may run past the deadline (bounded) while its baton or its own restart is unresolved.
   const opDeadline = deadline + Math.min(BATON_EXTRA_MS, Math.floor(timeoutMs * 2 / 3));

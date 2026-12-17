@@ -6,11 +6,12 @@ import { gte, valid } from 'semver';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { parse } from 'yaml';
 import type { AdminRunner, OnboardingDeps, OnboardingToolRow } from '../cli/doctor-onboarding.js';
+import { ensureWinUserPathDir, normalizeWinPathKey, type WinNodeInstallDeps } from './win-node-install.js';
 
 type RustMessages = Record<'no_uac' | 'menu' | 'notice' | 'usage' | 'user_step' | 'admin_step' | 'verify_step' |
   'override' | 'file' | 'conflict' | 'restart' | 'host' | 'checksum' | 'arm' | 'missing' | 'installed' |
   'version' | 'cargo' | 'ok' | 'build' | 'unset' | 'switch_default' | 'minimum' |
-  'linker_ok' | 'linker_needed' | 'need' | 'retry' | 'winget' | 'path', string>;
+  'linker_ok' | 'linker_needed' | 'need' | 'retry' | 'winget' | 'path' | 'restart_cargo', string>;
 
 export function rustPolicy(text?: string) {
   const ledger = () => readFileSync(join(import.meta.dir, '../../graphs/policies/dev-toolchains.yaml'), 'utf8');
@@ -40,9 +41,7 @@ function locale(env: OnboardingDeps['env']) {
 }
 
 const userPath = "[Environment]::GetEnvironmentVariable('Path','User')";
-export function prependUserPath(dirExpression: string, existing = userPath) {
-  return `[Environment]::SetEnvironmentVariable('Path', ${dirExpression} + ${existing}, 'User')`;
-}
+const cargoBin = (env: OnboardingDeps['env'], home: string) => win32.join(env.CARGO_HOME || win32.join(env.USERPROFILE || home, '.cargo'), 'bin');
 
 // The compiler and Windows SDK are recommended components of the workload.
 export const buildTools = 'winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --passive --wait --includeRecommended" --accept-package-agreements --accept-source-agreements';
@@ -90,9 +89,9 @@ function userFix(policy: ReturnType<typeof rustPolicy>, hasRustup: boolean, upda
     ...(update ? [install] : []),
     ...(switchDefault && !update ? [mark('toolchain')] : []),
     ...(switchDefault ? [native, `& $rustup default ${channel}-${target}; if ($LASTEXITCODE) { exit $LASTEXITCODE }`, restore] : []),
+    // WIN-RUST-USER-PATH-EXPAND-SZ — the PATH stage itself runs in addWindowsRust through ensureWinUserPathDir
+    // (raw REG_EXPAND_SZ round-trip · add only · WM_SETTINGCHANGE). This script never writes HKCU\Environment.
     mark('path'),
-    `$rest=(${userPath} -split ';' | Where-Object { $_ -and $_.TrimEnd('\\') -ne $bin }) -join ';'`,
-    prependUserPath("($bin + ';')", '$rest'),
   ];
   return `powershell -NoProfile -NonInteractive -Command "${script.join('; ')}"`;
 }
@@ -123,7 +122,7 @@ function rustShell(env: OnboardingDeps['env'], exists: OnboardingDeps['exists'],
   return profiles.pwsh.executable;
 }
 
-export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = false): OnboardingToolRow & { needsDefaultChoice?: boolean; restartRequired?: boolean; linkerReady?: boolean } {
+export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = false): OnboardingToolRow & { needsDefaultChoice?: boolean; restartRequired?: boolean; linkerReady?: boolean; cargoPath?: string } {
   const env = deps.env;
   const m = policy.messages[locale(env)];
   const base = { tool: 'rust', label: 'Rust', side: 'native' as const, installed: false, onPath: null, path: null, version: null, signedIn: null };
@@ -133,7 +132,7 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
     const res = deps.run(cmd, args);
     return res?.code === 0 ? res.stdout.trim() : '';
   }
-  const bin = win32.join(env.CARGO_HOME || win32.join(env.USERPROFILE || deps.home, '.cargo'), 'bin');
+  const bin = cargoBin(env, deps.home);
   const local = win32.join(bin, 'rustup.exe');
   const rustup = deps.exists(local) ? local : probe('where', '$PATH:rustup.exe').split(/\r?\n/)[0];
   const target = `${policy.channel}-${policy.windows_target}`;
@@ -145,8 +144,9 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
   const ready = compilerOk && !!version && gte(version, policy.min_version) && cargo && deps.exists(rustc);
   const switchDefault = policy.replace_gnu_default === true && !!rustup &&
     /^\S+-windows-gnu(?:\s|$)/.test(probe(rustup, 'default'));
+  // Present anywhere in the (expanded) user PATH counts — the repair only adds, it never reorders existing entries.
   const registered = ready && probe(rustShell(env, deps.exists, policy), '-NoProfile', '-Command',
-    `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${userPath}`).split(';')[0]?.replace(/\\$/, '').toLowerCase() === bin.toLowerCase();
+    `[Console]::OutputEncoding=[Text.Encoding]::UTF8; ${userPath}`).split(';').some(entry => normalizeWinPathKey(entry) === normalizeWinPathKey(bin));
   const first = (name: string) => probe('where.exe', name).split(/\r?\n/)[0] ?? '';
   const paths = [[first('cargo'), cargoExe], [first('rustc'), rustc]] as const;
   const conflict = paths.find(([actual, expected]) => actual && actual.toLowerCase() !== expected.toLowerCase());
@@ -181,7 +181,9 @@ export function rustRow(deps: OnboardingDeps, policy = rustPolicy(), direct = fa
     const human = hint.replace('{host}', current).replaceAll('{target}', target);
     return { ...row, status: 'human', needsDefaultChoice: true, human };
   }
-  if (linker) return { ...row, status: 'ok', ...(direct && !onPath ? { human: m.restart, restartRequired: true } : {}) };
+  // WIN-RUST-PATH-REFRESH-NOTICE — the doctor's own PATH predates the install: say how to reach cargo right now.
+  if (linker) return { ...row, status: 'ok', ...(direct && !onPath ? {
+    human: m.restart_cargo.replace('{cargo}', /\s/.test(cargoExe) ? `& "${cargoExe}"` : cargoExe), restartRequired: true, cargoPath: cargoExe } : {}) };
   const winget = !!probe('where', 'winget');
   return { ...row, status: 'fixable', ...(winget ? { fix: buildTools, admin: true } : {}),
     human: [!direct && !onPath && m.restart, m.installed, !winget && m.winget, m.retry].filter(Boolean).join(' · ') };
@@ -191,6 +193,8 @@ export interface RustHost {
   probe: OnboardingDeps;
   run: (line: string) => { code: number; output: string; stderr?: string; spawnError?: { exe: string; code: string } };
   admin?: AdminRunner;
+  /** HKCU\Environment Path door (default = ensureWinUserPathDir through probe.run). */
+  userPath?: Pick<WinNodeInstallDeps, 'getUserPath' | 'setUserPath' | 'broadcastEnvChange' | 'run' | 'env'>;
 }
 
 // Keep stage boundaries separate from installer stdout, including long rustup logs.
@@ -253,7 +257,7 @@ function userResults(res: ReturnType<RustHost['run']>, line: string, tailLines: 
   return steps;
 }
 
-export function addWindowsRust({ probe, run, admin }: RustHost, progress: (line: string) => void, policy = rustPolicy()) {
+export function addWindowsRust({ probe, run, admin, userPath: pathDeps }: RustHost, progress: (line: string) => void, policy = rustPolicy()) {
   const m = policy.messages[locale(probe.env)];
   const steps: Step[] = [];
   const record = (step: Step) => {
@@ -281,7 +285,14 @@ export function addWindowsRust({ probe, run, admin }: RustHost, progress: (line:
   if (user && row.fix && !row.admin) {
     progress(m.user_step);
     const res = run(row.fix);
-    for (const step of userResults(res, row.fix, policy.stderr_tail_lines, probe)) record(step);
+    const results = userResults(res, row.fix, policy.stderr_tail_lines, probe);
+    const path = results.at(-1);
+    if (path?.id === 'path' && !path.code) {
+      const added = ensureWinUserPathDir(cargoBin(probe.env, probe.home),
+        pathDeps ?? { run: (cmd, args, env) => probe.run(cmd, [...args], env), env: probe.env });
+      if (!added.ok) Object.assign(path, { code: 1, reason: 'path_failed', stderr: safeTail(added.error) });
+    }
+    for (const step of results) record(step);
   }
   progress(m.verify_step);
   let failure: Step | undefined;

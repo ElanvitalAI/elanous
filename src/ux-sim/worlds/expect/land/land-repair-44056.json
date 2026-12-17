@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REPAIR-44056": {
+      "expect": "green",
+      "reason": "The hq captain profile routes every brain door to its catalog provider (smart-merge repair assertions removed: superseded by #46426 · #45993).",
+      "greenSince": "2026-12-10"
+    }
+  }
+}

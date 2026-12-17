@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
 import { decideRestartNeeded, type RestartNeededResult } from './nexus-restart-needed.js';
 import { debug } from '../debug/log.js';
+import { defaultServicePlistPath } from '../hq/transfer.js';
 import { readPwaBuildMarkerCommit, staticExportProblem } from './pwa-build.js';
 import { spawnWindowsPowerShell, userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { loadOnboardingPolicy } from './doctor-onboarding.js';
@@ -122,6 +123,8 @@ export interface SelfUpdateDeps {
   installEdgeRail?: (options: SelfUpdateOptions, deps: SelfUpdateDeps) => Promise<SelfUpdateResult>;
   rollbackEdgeRail?: (deps: Pick<SelfUpdateDeps, 'installRoot'>) => ReturnType<typeof rollbackDevInstall>;
   restartEdgeRail?: () => Promise<boolean>;
+  /** RAIL-BOOT-NO-NEXUS-HOST: does this host run the nexus service the rail boot probe restarts? Injected in tests. */
+  railNexusHosted?: () => boolean;
 }
 
 export interface SelfUpdateResult {
@@ -1847,8 +1850,13 @@ export function canaryRunSucceededInLedger(runId: string, sinceIso: string, dir?
   } catch { return false; }
 }
 
-function railRestartBlocked(deps: SelfUpdateDeps): boolean {
-  return !deps.restartEdgeRail && (deps.allowLiveRestart === false || (deps.allowLiveRestart !== true && liveRestartBlocked()));
+/** PKG-IMPORT-CLOSURE-RELATIVE-FAILOPEN-FU (#46857 post-land review): the ONE «may the edge rail restart the live nexus?» judgement —
+ *  restartEdgeRail and runEdgeRailUpdate's prechecks (before a rollback · before an install) both ask it. They used to differ: the
+ *  precheck read only liveRestartBlocked() (ignoring allowLiveRestart), so `allowLiveRestart: false` passed the precheck, installed and
+ *  switched `current`, and only then had its restart refused — a half-applied rail · and `allowLiveRestart: true` was refused up front
+ *  although the restart itself would run. An injected restartEdgeRail is never blocked here (it is the restart). */
+export function railRestartBlocked(deps: Pick<SelfUpdateDeps, 'restartEdgeRail' | 'allowLiveRestart'>, env: NodeJS.ProcessEnv = process.env): boolean {
+  return !deps.restartEdgeRail && (deps.allowLiveRestart === false || (deps.allowLiveRestart !== true && liveRestartBlocked(env)));
 }
 
 export async function restartEdgeRail(deps: SelfUpdateDeps, checkout: string, timeout?: number): Promise<boolean> {
@@ -1859,6 +1867,29 @@ export async function restartEdgeRail(deps: SelfUpdateDeps, checkout: string, ti
   if (!command) return false;
   const args = os === 'darwin' ? ['kickstart', '-k', `gui/${deps.uid ?? process.getuid?.() ?? userInfo().uid}/com.elanous.nexus`] : ['--user', 'restart', 'elanous-nexus'];
   return (deps.run ?? execute)(command, args, checkout, { timeout }).status === 0;
+}
+
+/**
+ * RAIL-BOOT-NO-NEXUS-HOST: the boot probe restarts and probes com.elanous.nexus. A hand host that never installed
+ * the nexus service (msb1 · minim5 · spot · wsl) has nothing to boot — kickstart fails and every install there
+ * was rolled back (12-16 #46857 → rail rc=1 on every run). Judged by the static service definition (as the
+ * telegram runner is), never by load state: a hosted nexus that crashed or was booted out is still probed.
+ * Unknown platform = hosted (probe runs).
+ */
+export function railNexusHosted(deps: SelfUpdateDeps): boolean {
+  if (deps.railNexusHosted) return deps.railNexusHosted();
+  if (deps.restartEdgeRail) return true;
+  const os = deps.os ?? platform();
+  // the launchd plist path is the one hq/transfer.ts already owns (`$HOME/…/<label>.plist`) — no second host-path literal here
+  if (os === 'darwin') return serviceDefinitionPresent(defaultServicePlistPath('com.elanous.nexus').replace('$HOME', homedir()));
+  if (os === 'linux') return serviceDefinitionPresent(join(homedir(), '.config', 'systemd', 'user', 'elanous-nexus.service'));
+  return true;
+}
+
+/** Only ENOENT reads as «not hosted» · any other error (EACCES …) = cannot tell = hosted (the probe runs · fail-closed). */
+export function serviceDefinitionPresent(path: string, stat: (p: string) => unknown = statSync): boolean {
+  try { stat(path); return true; }
+  catch (e) { return (e as NodeJS.ErrnoException | null)?.code !== 'ENOENT'; }
 }
 
 // The updater runs from the pinned checkout, so recovery never needs to load the failed package.
@@ -1991,7 +2022,7 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
   };
   if (options.dryRun || plan.decision === 'hold' || plan.decision === 'wait-quiet') return emit({ exitCode: 0, installedVersion: null, decision: null, restarted: false, reason: plan.reason });
   if (plan.decision === 'rollback' && (!record.previous || !versionDirName(record.previous))) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: 'no previous version for rollback' });
-  if (plan.decision === 'rollback' && !deps.restartEdgeRail && liveRestartBlocked()) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: 'live restart blocked' });
+  if (plan.decision === 'rollback' && railRestartBlocked(deps)) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: 'live restart blocked' });
   if (plan.decision === 'rollback') {
     const rolled = (deps.rollbackEdgeRail ?? rollbackDevInstall)(deps);
     if (!rolled.ok) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: rolled.reason });
@@ -2004,7 +2035,7 @@ export async function runEdgeRailUpdate(options: SelfUpdateOptions, deps: SelfUp
       && (health.daemonSha.startsWith(rolled.record.commit) || rolled.record.commit.startsWith(health.daemonSha)));
     return emit({ exitCode: confirmed ? 0 : 1, installedVersion: rolled.versionName, decision: null, restarted, current: `versions/${rolled.versionName}`, reason: confirmed ? plan.reason : `${plan.reason}; rollback health not confirmed` });
   }
-  if (!deps.restartEdgeRail && liveRestartBlocked()) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: 'live restart blocked' });
+  if (railRestartBlocked(deps)) return emit({ exitCode: 2, installedVersion: null, decision: null, restarted: false, reason: 'live restart blocked' });
   const installer = deps.installEdgeRail ?? ((next: SelfUpdateOptions, injected: SelfUpdateDeps) => runUpdateForInstallation(next, { cliRoot: injected.cliRoot, checkout: injected }));
   // The existing --from dev installer checks entry existence and restores current even when install.sh fails after relinking.
   const installed = await installer({ from: checkout, dev: true, restart: false }, { ...deps, suppressTriggerRegistration: true, notice: () => {}, out: { log: () => {}, error: () => {} } });
@@ -2269,7 +2300,11 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
             Object.keys(installerEnv).length ? { env: installerEnv } : undefined,
           ),
         });
-        if (rail?.io) {
+        const nexusHosted = rail?.io ? railNexusHosted(deps) : true;
+        if (rail?.io && !nexusHosted) {
+          try { debug.log('self-update', 'rail-boot-skipped', { host: rail.io.host, sha: head.stdout.trim(), reason: 'nexus service not hosted' }); } catch { /* observe only */ }
+        }
+        if (rail?.io && nexusHosted) {
           const failure = await activateRailBuild(installed, head.stdout.trim(), checkout, deps, rail.io);
           if (failure) {
             if (failure.rolledBackTo && failure.health === 'rollback-failed') alertOnce(failure.reason);
@@ -2282,12 +2317,12 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
           exitCode: 0,
           installedVersion: installed.versionName,
           decision: null,
-          restarted: !!rail,
-          ...(rail ? { health: 'ok' as const } : {}),
+          restarted: !!rail && nexusHosted,
+          ...(rail ? { health: nexusHosted ? 'ok' as const : 'unmeasured' as const } : {}),
           current: installed.versionDir,
           channel: 'dev',
           previous: installed.previous || undefined,
-          reason: `dev 설치: current → ${installed.versionName}${installed.pwa.kind === 'carried' ? ` (pwa 이월 ← ${installed.pwa.from})` : ''}${stagedArtifact ? ` (isolated-artifact sha256:${stagedArtifact.sha256.slice(0, 12)}@${stagedArtifact.buildHost})` : ''}`,
+          reason: `dev 설치: current → ${installed.versionName}${rail && !nexusHosted ? ' (rail boot skipped: nexus not hosted)' : ''}${installed.pwa.kind === 'carried' ? ` (pwa 이월 ← ${installed.pwa.from})` : ''}${stagedArtifact ? ` (isolated-artifact sha256:${stagedArtifact.sha256.slice(0, 12)}@${stagedArtifact.buildHost})` : ''}`,
         });
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);

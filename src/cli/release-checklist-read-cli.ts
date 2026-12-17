@@ -16,7 +16,7 @@ import { CliUserError } from './cli-user-error.js';
 import { readRemoteChecklist, requestChecklistClaim } from './release-checklist-remote.js';
 import { writeStdoutJson } from './stdout-json.js';
 import { mayWriteReleaseChecklist } from './release-checklist-write.js';
-import { dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
+import { dispatchEvidenceRun, evidenceCommandParts, evidenceRunPlan, evidenceTestHosts, healthyTestHosts, parseEvidenceRunCommand, registryHostName, runInIsolatedUniverse, type EvidenceDispatchOutcome, type EvidencePackageFs, type EvidencePackagePart, type EvidenceRunReceipt, type EvidenceRunRequest, type RegistryHostEntry, type TestHostHealth } from '../release-loop/checklist-evidence-run.js';
 import { evidencePrRefs, HQ_REPO_DIR } from '../release-loop/green-triage.js';
 import { resolveGateRemoteSettings, withoutGitRepositoryOverrides, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -420,6 +420,8 @@ export interface ChecklistEvidenceRunResult {
   parts?: { cwd?: string; rc: number }[];
   /** Set when the HQ host dispatched the test: the registry test host it ran on, the HQ commit, the output tail and whether the receipt event was read back. */
   dispatch?: { executedOn: string; ledgerHost: string; commit: string; outputTail: string; eventObserved: boolean; skipped: { host: string; reason: string }[] };
+  /** EVIDENCE-RUN-TREE-SIM-FORM: a tree-form sim command's universe word (judging.yaml sim_heads) and the HEAD sha it ran at. */
+  universe?: { name: string; commit: string };
 }
 export interface ChecklistEvidenceRunDeps {
   /** The HQ lease gate for ledger writes; false = this host is not the lease holder. */
@@ -435,8 +437,13 @@ export interface ChecklistEvidenceRunDeps {
   cwd: string;
   /** Nexus host registry entries in registry order ([] when the registry is missing or unreadable). */
   registryHosts: () => readonly RegistryHostEntry[];
+  /** NEXUS-TEST-CANDIDATES-HEALTH-FILTER: world host@1 rows (health · registry · state) — a down candidate is dropped · absent/null = no filter. */
+  hostHealth?: () => readonly TestHostHealth[] | null;
   /** The HQ tree's HEAD commit (40-hex) or null. */
   headSha: () => string | null;
+  /** EVIDENCE-RUN-TREE-SIM-FORM r1: is the tree a «universe tree» run executes in clean (`git status --porcelain` empty)?
+   *  Absent = unknown = not clean (fail closed): a dirty tree's run is not the HEAD it would name. */
+  treeClean?: () => boolean;
   /** Runs the request on a test host (gate-remote runOnRemote) — unreachable/busy/setup failure → try the next host. */
   dispatch: (request: EvidenceRunRequest) => EvidenceDispatchOutcome;
   /** HQ log of the dispatch (not the E4 receipt event). */
@@ -445,8 +452,8 @@ export interface ChecklistEvidenceRunDeps {
   remoteEventObserved: (host: string, receipt: EvidenceRunReceipt) => boolean;
   /** Filesystem view for the package-directory decision (default: node fs). */
   packageFs?: EvidencePackageFs;
-  /** GATE-DESK: the host the desk picked from the guardian's room — tried first, the registry order after it (an unreachable
-   *  preferred host still falls through, as before). Absent = registry order. */
+  /** GATE-DESK: the host the desk picked from the guardian's room — tried first (registered in the nexus host registry or not ·
+   *  evidenceHostOrder), the registry order after it (an unreachable preferred host still falls through). Absent = registry order. */
   preferHost?: string;
   /** GATE-DESK-LAUNCH-ZERO (12-03): can the HQ's running tree run the test here? An installed package (no .git) ships no test
    *  files — on the gcp1 HQ every e4 ran `bun test` in it and «passed» rc 1 in 21 ms. false → dispatch to a registry test host
@@ -472,6 +479,18 @@ export const remoteEvidenceEventObserved = (host: string, receipt: EvidenceRunRe
   return read?.rows.some(bound) ?? false;
 };
 
+function readTestHostHealth(): readonly TestHostHealth[] | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { hostList } = require('../kit/host-source/index.js') as typeof import('../kit/host-source/index.js');
+    return hostList({ all: true }).map((r) => ({ id: r.id, health: r.health, registryHealth: r.registryHealth, state: r.state }));
+  } catch (error) {
+    // r1 should2: an unread ledger filters nothing (fail-open) — say so once on stderr so the run shows it
+    console.error(`[evidence] world host ledger unread — test-host health filter off: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
 function readRegistryHosts(): readonly RegistryHostEntry[] {
   try {
     return Object.entries(readHostLedgerStrict()?.hosts ?? {}).map(([key, record]) => ({ key, host: record.host, ...(record.aliases ? { aliases: record.aliases } : {}) }));
@@ -488,11 +507,41 @@ function gitHeadSha(cwd: string): string | null {
 /** JUDGE-BUTLER-SELF-RUN-FIX (11-29): the commit an evidence run is dispatched at — the running tree's git HEAD, else (the
  *  installed package has no .git, so HEAD was null and every dispatch refused «HEAD 커밋을 읽지 못했다») the installed build's
  *  commit (versions/<dir>/install.json · fed-observe installedBuildSha). A full 40-hex sha only — a test host checks it out. */
+/** EVIDENCE-RUN-TREE-SIM-FORM r1: a git checkout is clean when `git status --porcelain` prints nothing (untracked files count)
+ *  and no tracked file hides its edits from status (`git ls-files -v`: lowercase tag = assume-unchanged · `S` = skip-worktree →
+ *  unknown = not clean · r1b) · an installed (non-git) tree is the build its sha names · any git error = not clean. */
+export function evidenceTreeClean(root: string, deps: { git?: (cwd: string, args: string[]) => string | null; isGit?: (cwd: string) => boolean } = {}): boolean {
+  const isGit = deps.isGit ?? ((cwd: string) => gitHeadSha(cwd) !== null);
+  if (!isGit(root)) return true;
+  const git = deps.git ?? ((cwd: string, args: string[]) => {
+    const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: withoutGitRepositoryOverrides(process.env) });
+    return r.status === 0 ? r.stdout : null;
+  });
+  const porcelain = git(root, ['status', '--porcelain']);
+  if (porcelain === null || porcelain.trim() !== '') return false;
+  const tags = git(root, ['ls-files', '-v']);
+  if (tags === null) return false;
+  return !tags.split('\n').some(line => /^(?:[a-z]|S) /u.test(line));
+}
+
 export function evidenceHeadSha(root: string, deps: { gitHead?: (cwd: string) => string | null; installed?: (root: string) => string | null } = {}): string | null {
   const git = (deps.gitHead ?? gitHeadSha)(root);
   if (git) return git;
   const built = (deps.installed ?? ((r: string) => installedBuildSha(r, { gitSha: () => null })))(root);
   return built && /^[a-f0-9]{40}$/u.test(built) ? built : null;
+}
+
+/** JUDGE-E4-COMMAND-FROM-CONTRACT: does the tree an E4 run actually executes in (the commit evidenceHeadSha names · in the package's
+ *  own git checkout, else the HQ bare repo — the same pair dispatchChecklistEvidenceRemote uses) hold this repo-relative file?
+ *  No commit / unreadable → false (no test command is derived from a file the run would not find). */
+export function evidenceTreeHas(root: string, hqRepo: string = HQ_REPO_DIR): (repoRel: string) => boolean {
+  const commit = evidenceHeadSha(root);
+  const repo = gitHeadSha(root) ? root : hqRepo;
+  return (repoRel: string) => {
+    if (!commit || !/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u.test(repoRel) || repoRel.split('/').includes('..')) return false;
+    const r = spawnSync('git', ['-C', repo, 'cat-file', '-e', `${commit}:${repoRel}`], { encoding: 'utf8' });
+    return r.status === 0;
+  };
 }
 
 /** EVIDENCE-RUN-INSTALLED-COMMIT-MISSING: an installed package tree has no .git, so dispatch pushes & verifies commits
@@ -511,7 +560,9 @@ export function dispatchChecklistEvidenceRemote(
     : outcome;
 }
 
-export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () => boolean): ChecklistEvidenceRunDeps {
+/** `treeRoot` = the tree this run executes in (default: this checkout) — r1c: a scene points the real defaults at a scratch repository. */
+export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () => boolean, opts: { treeRoot?: string } = {}): ChecklistEvidenceRunDeps {
+  const root = opts.treeRoot ?? RUNNING_TREE_ROOT;
   return {
     hqWriteAllowed,
     readItem: (version, id) => listChecklist(version).items.find((row) => row.id === id),
@@ -525,14 +576,16 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
     },
     now: () => new Date(),
     runId: () => randomUUID(),
-    cwd: RUNNING_TREE_ROOT,
+    cwd: root,
     registryHosts: readRegistryHosts,
-    headSha: () => evidenceHeadSha(RUNNING_TREE_ROOT),
-    localTreeRunsTests: () => gitHeadSha(RUNNING_TREE_ROOT) !== null,
+    hostHealth: readTestHostHealth,
+    headSha: () => evidenceHeadSha(root),
+    treeClean: () => evidenceTreeClean(root),
+    localTreeRunsTests: () => gitHeadSha(root) !== null,
     dispatch: (request) => {
       let settings: GateRemoteSettings;
       try { settings = resolveGateRemoteSettings(getUserConfig().gateRemote); } catch { settings = resolveGateRemoteSettings(undefined); }
-      return dispatchChecklistEvidenceRemote(request, RUNNING_TREE_ROOT, settings);
+      return dispatchChecklistEvidenceRemote(request, root, settings);
     },
     logDispatch: (data) => debug.log('release.checklist', CHECKLIST_EVIDENCE_DISPATCH_EVENT, data),
     remoteEventObserved: (host, receipt) => remoteEvidenceEventObserved(host, receipt),
@@ -543,22 +596,49 @@ export function defaultChecklistEvidenceRunDeps(by: string, hqWriteAllowed: () =
  *  else the raw candidate (kept so the refusal is explained). The E4 stage names the same command. */
 export const evidenceRunCommandOf = (item: Parameters<typeof evidenceCommandOf>[0]): string | null => evidenceCommandOf(item) ?? evidenceCommandCandidateOf(item);
 
-/** The receipt binds the command that ran: if the cell's command changed while it ran (doneProof · title · done-when),
- *  the run is not evidence for the new command — nothing is appended. */
-function appendIfSameCommand(version: string, id: string, item: ChecklistItem, command: string, line: string, deps: Pick<ChecklistEvidenceRunDeps, 'readItem' | 'appendEvidence'>): boolean {
+/** CONTRACT-SYNTHETIC-ROW-RUN (12-17 · 0.4.18 board: 78 yellow contract cells carry a `kind: synthetic` `bun test …` row, 0 green ·
+ *  18 refused «missing C<n> synthetic bun test …»): the judge settles such a row only on an E4 line whose command IS the row's
+ *  command (contract-evidence eventPassed), but the run door executed the title/doneProof command alone — the row had no door.
+ *  The row's command for `evidence run --row <id>`: a synthetic proof that names no sim scene (a scene row is proven by its scene),
+ *  checked by the same allow-list as every evidence command. Bad row id · missing contract · row · wrong kind · command ≠ ref → refused with the reason. */
+export function contractRowEvidenceCommand(item: Pick<ChecklistItem, 'contract'>, rowId: string): { command: string } | { refused: string } {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/u.test(rowId)) return { refused: `행 id 는 영숫자·_·- 만 (받은 값: ${JSON.stringify(rowId)})` };
+  const contract = item.contract;
+  if (!contract) return { refused: '칸에 계약(goal-contract@1)이 없다' };
+  const rows = [...contract.core, ...contract.edges, ...(contract.universe ?? [])];
+  const row = rows.find(r => r.id === rowId);
+  if (!row) return { refused: `계약에 ${rowId} 행이 없다 (있는 행: ${rows.map(r => r.id).join(' ')})` };
+  if (row.proof.kind !== 'synthetic') return { refused: `${rowId} 행의 증명은 ${row.proof.kind} 이다 — --row 는 synthetic 행만 (sim 은 장면 실행 · test 는 같은 head 영수)` };
+  if (/^(?:eln|elanous) sim run /u.test(row.proof.ref)) return { refused: `${rowId} 행은 장면 행이다 — 장면 실행(sim run)으로 증명한다: ${row.proof.ref}` };
+  // the settlement key is `synthetic:${ref}` and eventPassed reads `command ?? ref` — a row whose command differs from its ref
+  // would run one thing and settle another key: fail closed, the run and the E4 line name the ref alone
+  if (row.proof.command !== undefined && row.proof.command !== row.proof.ref) return { refused: `${rowId} 행의 command(${row.proof.command}) 가 ref(${row.proof.ref}) 와 다르다 — 실행하는 명령과 정산 키가 갈라져 실행 0` };
+  return { command: row.proof.ref };
+}
+
+/** The receipt binds the command that ran: if the cell's command changed while it ran (doneProof · title · done-when · the
+ *  contract row with --row), the run is not evidence for the new command — nothing is appended. */
+function appendIfSameCommand(version: string, id: string, item: ChecklistItem, command: string, line: string, deps: Pick<ChecklistEvidenceRunDeps, 'readItem' | 'appendEvidence'>, row?: string): boolean {
   const current = deps.readItem(version, id) ?? item;
-  if (evidenceRunCommandOf(current) !== command) return false;
+  const now = row === undefined ? evidenceRunCommandOf(current) : (r => 'command' in r ? r.command : null)(contractRowEvidenceCommand(current, row));
+  if (now !== command) return false;
   deps.appendEvidence(version, current, line);
   return true;
 }
 
-export function runChecklistEvidence(version: string, id: string, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
+export function runChecklistEvidence(version: string, id: string, deps: ChecklistEvidenceRunDeps, opts: { row?: string } = {}): ChecklistEvidenceRunResult {
   if (!deps.hqWriteAllowed())
     throw new EvidenceRunLeaseRefused('evidence run 은 본부(HQ 임대 보유) 호스트에서 실행한다 — 이 호스트는 원장에 쓸 수 없다 · 실행·기록·근거 0',
       '본부 호스트에서 다시 실행한다 — 시험은 본부가 넥서스 호스트 원장의 등록 시험 호스트로 보낸다');
   const item = deps.readItem(version, id);
   if (!item) throw new CliUserError(`없는 칸: ${id}`);
-  const command = evidenceRunCommandOf(item); // match the planner; preserve the original refusal if no candidate is allowed
+  const { row } = opts;
+  let command: string | null;
+  if (row !== undefined) {
+    const picked = contractRowEvidenceCommand(item, row);
+    if ('refused' in picked) throw new CliUserError(`칸 ${id} --row ${row}: ${picked.refused} — 실행·기록·근거 0`, 'release checklist list --json 으로 칸의 contract 행을 확인한다');
+    command = picked.command;
+  } else command = evidenceRunCommandOf(item); // match the planner; preserve the original refusal if no candidate is allowed
   if (!command) throw new CliUserError(`칸 ${id} 제목에 «완료 경계 증거 명령: <명령>» 이 없고 완료 조건도 시험 파일을 적지 않았다 — 실행·기록·근거 0`, 'release checklist list --json 으로 제목·완료 조건을 확인한다');
   const parsed = parseEvidenceRunCommand(command);
   if ('refused' in parsed) throw new CliUserError(`칸 ${id} 증거 명령을 실행하지 않는다 — ${parsed.refused}: ${command}`, '제목의 «완료 경계 증거 명령: bun test <저장소 안 상대 경로…>» 로 고친다');
@@ -573,16 +653,23 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   const cwd = runnable.length === 1 ? plan.packageDir ?? undefined : undefined;
   // JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: a declaration passed over (outside the allow-list) rides on the receipt as one reason
   const resolution = evidenceCommandResolution(item);
-  const fallback = resolution.command === command ? evidenceFallbackNote(resolution) : null;
+  const fallback = row === undefined && resolution.command === command ? evidenceFallbackNote(resolution) : null;
+  // EVIDENCE-RUN-TREE-SIM-FORM: a tree-form command (`bun bin/elanous.mjs sim run …`) records its universe ⊕ the HEAD it ran at.
+  const universe = parsed.universe;
   const local = deps.localHost();
   const registry = deps.registryHosts();
   if ((sameChecklistHost(local, SEAT_HOST) || deps.localTreeRunsTests?.() === false) && isTestRunCommand(command)) {
     // A spanning command dispatches one request per package (the remote entry runs one package per argv).
-    if (runnable.length > 1) return dispatchChecklistEvidenceParts({ version, id, item, command, local, registry, fallback, parts: runnable.map((row) => ({ argv: [...row.part.argv], cwd: row.plan.packageDir ?? undefined })) }, deps);
-    return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd, fallback }, deps);
+    if (runnable.length > 1) return dispatchChecklistEvidenceParts({ version, id, item, command, local, registry, fallback, row, parts: runnable.map((r) => ({ argv: [...r.part.argv], cwd: r.plan.packageDir ?? undefined })) }, deps);
+    return dispatchChecklistEvidence({ version, id, item, command, argv: parsed.argv, local, registry, cwd, fallback, row, universe }, deps);
   }
   // 시험을 거부하지 않는 HQ 호스트: 여기서 돈다. host = 등록 이름(별칭 매핑), 미등록이면 자기 이름.
   const host = registryHostName(local, registry) ?? local;
+  const treeHead = universe !== undefined ? deps.headSha() : null;
+  if (universe !== undefined && !treeHead) throw new CliUserError(`본부 트리의 HEAD 커밋을 읽지 못했다 — universe ${universe} 실행의 HEAD 를 남길 수 없어 실행·기록·근거 0: ${command}`);
+  if (universe !== undefined && !(deps.treeClean?.() ?? false))
+    throw new CliUserError(`본부 트리가 깨끗하지 않다(git status --porcelain 비어 있지 않음) — universe ${universe} @HEAD 영수가 실제 실행 코드를 가리키지 않아 실행·기록·근거 0: ${command}`, '커밋하거나 되돌린 뒤 다시 실행한다');
+  const ranIn = universe !== undefined && treeHead ? { name: universe, commit: treeHead } : undefined;
   const runId = deps.runId();
   const started = deps.now();
   // One execute per package, in first-seen order. A failing part still lets the later parts run, so the receipt names every rc.
@@ -595,26 +682,51 @@ export function runChecklistEvidence(version: string, id: string, deps: Checklis
   const rc = ran.find((row) => row.rc !== 0)?.rc ?? 0;
   const at = started.toISOString();
   const outcome = ran.find((row) => row.error) ?? ran[0]!;
-  deps.log({ runId, cellId: id, version, command, rc, durationMs, layer: 'test', synthetic: true, host, ...(cwd ? { cwd, argv: plan.argv } : {}),
+  deps.log({ runId, cellId: id, version, command, rc, durationMs, layer: 'test', synthetic: true, host, ...(row !== undefined ? { contractRow: row } : {}), ...(cwd ? { cwd, argv: plan.argv } : {}),
+    ...(ranIn ? { universe: ranIn.name, commit: ranIn.commit, treeClean: true } : {}),
     ...(ran.length > 1 ? { parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) } : {}), ...(outcome.error ? { error: outcome.error } : {}) });
   let evidenceLine: string | null = null;
   if (rc === 0) {
-    evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, cwd, fallback });
+    evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, cwd, fallback, ...(ranIn ? { universe: ranIn.name, commit: ranIn.commit } : {}) });
     // 실행 중 다른 손이 근거를 바꿨을 수 있다 — 실행 뒤 다시 읽은 칸에 덧붙인다(스냅샷 일치 쓰기). 명령이 바뀌었으면 영수가 아니다.
-    if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
+    if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps, row)) evidenceLine = null;
   }
   return { runId, cellId: id, version, command, rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}),
-    ...(ran.length > 1 ? { parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) } : {}) };
+    ...(ran.length > 1 ? { parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) } : {}), ...(ranIn ? { universe: ranIn } : {}) };
 }
 
-function dispatchChecklistEvidence(input: { version: string; id: string; item: ChecklistItem; command: string; argv: string[]; local: string; registry: readonly RegistryHostEntry[]; cwd: string | undefined; fallback: string | null }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
-  const { version, id, item, command, argv, local, registry, cwd, fallback } = input;
+/** SPOT-USERNS-JOB-MIRROR-ACCESS-FAIL (12-17 12:2x–13:0x live: 16 of 85 userns e4 jobs failed «등록 시험 호스트 어디에도 닿지 않았다 —
+ *  aws2(push-failed rc=128 …) · minih(busy) · msb1(busy)»): the desk assigns e4 to a capability:userns host from the WORLD host
+ *  registry (a guardian spot), but this door kept the preferred host only when the NEXUS host registry listed it — a spot is not
+ *  there, so the job ran down the nexus list instead (a down host whose mirror push fails, then busy ones). The desk-picked host
+ *  goes first whether or not the nexus registry knows it (a safe host name · never the HQ or a seat host); the registry order
+ *  follows as before (an unreachable preferred host still falls through). Pure. */
+export function evidenceHostOrder(listed: readonly string[], preferHost: string | undefined, registry: readonly RegistryHostEntry[], excluded: readonly string[]): string[] {
+  if (!preferHost || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(preferHost)) return [...listed];
+  const prefer = registryHostName(preferHost, registry) ?? preferHost;
+  const skipped = new Set(excluded.map((name) => registryHostName(name, registry) ?? name));
+  if (skipped.has(prefer)) return [...listed];
+  return [prefer, ...listed.filter((h) => h !== prefer)];
+}
+
+/** NEXUS-TEST-CANDIDATES-HEALTH-FILTER r1: registered candidates that the world ledger reads as down are «no test host reached»
+ *  (the same words the desk classifies as an infra outcome · re-queued elsewhere without an attempt) — not the user error kept for a
+ *  registry that lists no test host at all. */
+function noTestHostError(local: string, command: string, registered: readonly string[]): CliUserError {
+  if (registered.length) return new CliUserError(`등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: ${registered.map((h) => `${h}(world ledger down)`).join(' · ')}`, '세계 호스트 원장(eln host list)에서 시험 호스트 건강을 확인한다');
+  return new CliUserError(`좌석 호스트 ${local} 는 시험을 돌리지 않고, 넥서스 호스트 원장에 등록된 시험 호스트가 없다 — 실행·기록·근거 0: ${command}`, '넥서스 호스트 원장(host-registry.json)에 시험 호스트를 등록한다');
+}
+
+function dispatchChecklistEvidence(input: { version: string; id: string; item: ChecklistItem; command: string; argv: string[]; local: string; registry: readonly RegistryHostEntry[]; cwd: string | undefined; fallback: string | null; row?: string; universe?: string }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
+  const { version, id, item, command, argv, local, registry, cwd, fallback, row, universe } = input;
   const ledgerHost = registryHostName(local, registry) ?? local;
-  const listed = evidenceTestHosts(registry, [local, SEAT_HOST]);
-  const prefer = deps.preferHost ? registryHostName(deps.preferHost, registry) : null;
-  const hosts = prefer && listed.includes(prefer) ? [prefer, ...listed.filter((h) => h !== prefer)] : listed;
-  if (!hosts.length)
-    throw new CliUserError(`좌석 호스트 ${local} 는 시험을 돌리지 않고, 넥서스 호스트 원장에 등록된 시험 호스트가 없다 — 실행·기록·근거 0: ${command}`, '넥서스 호스트 원장(host-registry.json)에 시험 호스트를 등록한다');
+  const health = deps.hostHealth?.() ?? null;
+  const registered = evidenceTestHosts(registry, [local, SEAT_HOST]);
+  const listed = healthyTestHosts(registered, health);
+  // a desk-picked host the world ledger reads as down does not lead (r1 should3) — it is simply not preferred
+  const prefer = deps.preferHost && healthyTestHosts([registryHostName(deps.preferHost, registry) ?? deps.preferHost], health).length ? deps.preferHost : undefined;
+  const hosts = evidenceHostOrder(listed, prefer, registry, [local, SEAT_HOST]);
+  if (!hosts.length) throw noTestHostError(local, command, registered);
   const commit = deps.headSha();
   if (!commit) throw new CliUserError(`본부 트리의 HEAD 커밋을 읽지 못했다 — 같은 커밋으로 보낼 수 없어 실행·기록·근거 0: ${command}`);
   const runId = deps.runId();
@@ -629,29 +741,32 @@ function dispatchChecklistEvidence(input: { version: string; id: string; item: C
     const eventObserved = valid && deps.remoteEventObserved(host, receipt);
     const at = valid ? receipt.at : started.toISOString();
     const durationMs = valid ? receipt.durationMs : deps.now().getTime() - started.getTime();
-    deps.logDispatch({ runId, cellId: id, version, command, rc: outcome.rc, executedOn: host, ledgerHost, commit, layer: 'test', receipt: valid, eventObserved, skipped, ...(cwd ? { cwd } : {}),
+    deps.logDispatch({ runId, cellId: id, version, command, ...(row !== undefined ? { contractRow: row } : {}), rc: outcome.rc, executedOn: host, ledgerHost, commit, layer: 'test', receipt: valid, eventObserved, skipped, ...(cwd ? { cwd } : {}),
+      ...(universe !== undefined ? { universe } : {}),
       ...(valid ? { selfReportedHost: receipt.selfReportedHost, selfReportedRegistryName: registryHostName(receipt.selfReportedHost, registry) } : {}) });
     let evidenceLine: string | null = null;
     if (outcome.rc === 0 && eventObserved) {
-      evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, ledgerHost, commit, cwd, fallback });
-      if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
+      evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, ledgerHost, commit, cwd, fallback, ...(universe !== undefined ? { universe } : {}) });
+      if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps, row)) evidenceLine = null;
     }
     return { runId, cellId: id, version, command, rc: outcome.rc, durationMs, host, layer: 'test', at, evidenceLine, ...(cwd ? { cwd } : {}),
-      dispatch: { executedOn: host, ledgerHost, commit, outputTail: outcome.outputTail, eventObserved, skipped } };
+      dispatch: { executedOn: host, ledgerHost, commit, outputTail: outcome.outputTail, eventObserved, skipped }, ...(universe !== undefined ? { universe: { name: universe, commit } } : {}) };
   }
   throw new CliUserError(`등록 시험 호스트 어디에도 닿지 않았다 — 실행·기록·근거 0: ${skipped.map((row) => `${row.host}(${row.reason})`).join(' · ')}`, '시험 호스트의 ssh·미러(~/mirror/elanous-agent.git)를 확인한다');
 }
 
 /** CHECKLIST-PROOF-AMEND C2: a command spanning packages dispatches one request per package, on one host, and passes only when
  *  every part exits 0 and its receipt names that part's package directory. */
-function dispatchChecklistEvidenceParts(input: { version: string; id: string; item: ChecklistItem; command: string; local: string; registry: readonly RegistryHostEntry[]; fallback: string | null; parts: { argv: string[]; cwd: string | undefined }[] }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
-  const { version, id, item, command, local, registry, fallback, parts } = input;
+function dispatchChecklistEvidenceParts(input: { version: string; id: string; item: ChecklistItem; command: string; local: string; registry: readonly RegistryHostEntry[]; fallback: string | null; row?: string; parts: { argv: string[]; cwd: string | undefined }[] }, deps: ChecklistEvidenceRunDeps): ChecklistEvidenceRunResult {
+  const { version, id, item, command, local, registry, fallback, row, parts } = input;
   const ledgerHost = registryHostName(local, registry) ?? local;
-  const listed = evidenceTestHosts(registry, [local, SEAT_HOST]);
-  const prefer = deps.preferHost ? registryHostName(deps.preferHost, registry) : null;
-  const hosts = prefer && listed.includes(prefer) ? [prefer, ...listed.filter((h) => h !== prefer)] : listed;
-  if (!hosts.length)
-    throw new CliUserError(`좌석 호스트 ${local} 는 시험을 돌리지 않고, 넥서스 호스트 원장에 등록된 시험 호스트가 없다 — 실행·기록·근거 0: ${command}`, '넥서스 호스트 원장(host-registry.json)에 시험 호스트를 등록한다');
+  const health = deps.hostHealth?.() ?? null;
+  const registered = evidenceTestHosts(registry, [local, SEAT_HOST]);
+  const listed = healthyTestHosts(registered, health);
+  // a desk-picked host the world ledger reads as down does not lead (r1 should3) — it is simply not preferred
+  const prefer = deps.preferHost && healthyTestHosts([registryHostName(deps.preferHost, registry) ?? deps.preferHost], health).length ? deps.preferHost : undefined;
+  const hosts = evidenceHostOrder(listed, prefer, registry, [local, SEAT_HOST]);
+  if (!hosts.length) throw noTestHostError(local, command, registered);
   const commit = deps.headSha();
   if (!commit) throw new CliUserError(`본부 트리의 HEAD 커밋을 읽지 못했다 — 같은 커밋으로 보낼 수 없어 실행·기록·근거 0: ${command}`);
   const runId = deps.runId();
@@ -673,11 +788,11 @@ function dispatchChecklistEvidenceParts(input: { version: string; id: string; it
     const eventObserved = ran.every((row) => row.observed);
     const at = started.toISOString();
     const durationMs = deps.now().getTime() - started.getTime();
-    deps.logDispatch({ runId, cellId: id, version, command, rc, executedOn: host, ledgerHost, commit, layer: 'test', receipt: eventObserved, eventObserved, skipped, parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) });
+    deps.logDispatch({ runId, cellId: id, version, command, ...(row !== undefined ? { contractRow: row } : {}), rc, executedOn: host, ledgerHost, commit, layer: 'test', receipt: eventObserved, eventObserved, skipped, parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })) });
     let evidenceLine: string | null = null;
     if (rc === 0 && eventObserved) {
       evidenceLine = checklistEvidenceRunLine({ runId, at, cellId: id, command, host, ledgerHost, commit, fallback });
-      if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps)) evidenceLine = null;
+      if (!appendIfSameCommand(version, id, item, command, evidenceLine, deps, row)) evidenceLine = null;
     }
     return { runId, cellId: id, version, command, rc, durationMs, host, layer: 'test', at, evidenceLine, parts: ran.map((row) => ({ ...(row.cwd ? { cwd: row.cwd } : {}), rc: row.rc })),
       dispatch: { executedOn: host, ledgerHost, commit, outputTail: ran.map((row) => row.tail).filter(Boolean).join('\n'), eventObserved, skipped } };
@@ -764,14 +879,15 @@ export function registerChecklistReadCommands(
     });
   withContext(evidence.command('run <id>').description('칸 제목의 «완료 경계 증거 명령» 을 격리 test 우주에서 1회 실행 → logs.db 영수(checklist.evidence.run) → rc 0 이면 근거 한 줄'))
     .option('--host <name>', 'GATE-DESK: try this registered test host first (the desk picks it from the guardian room)')
-    .action(async (id: string, opts: { host?: string }, cmd: Command) => {
+    .option('--row <id>', 'CONTRACT-SYNTHETIC-ROW-RUN: run the contract row\'s synthetic command (e.g. C3 «bun test …») instead of the title command — the E4 line names that command, so the judge settles the row')
+    .action(async (id: string, opts: { host?: string; row?: string }, cmd: Command) => {
       const { version, json } = readChecklistContext(cmd);
       const base = evidenceRunDeps ?? defaultChecklistEvidenceRunDeps(process.env.ELANOUS_TRACK || 'cli', () => mayWriteReleaseChecklist(cmd));
       const deps = opts.host ? { ...base, preferHost: opts.host } : base;
       // 한 번 도는 CLI 는 logs.db 싱크를 스스로 붙인다(standalone-log-sink 선례) — 영수가 실행 호스트의 logs.db 에 닿아야 E4 가 읽는다.
       if (!evidenceRunDeps) try { await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('release-checklist'); } catch { /* fail-open */ }
       let result: ChecklistEvidenceRunResult;
-      try { result = runChecklistEvidence(version, id, deps); } catch (error) {
+      try { result = runChecklistEvidence(version, id, deps, opts.row !== undefined ? { row: opts.row } : {}); } catch (error) {
         // 임대 거부는 원장 쓰기 거부와 같은 종료 코드(4)로 끝낸다 — 실행·기록·근거 0.
         if (error instanceof EvidenceRunLeaseRefused) { console.error(`${error.message}\n  → ${error.hint}`); process.exitCode = 4; return; }
         throw error;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEAVE-ORGAN-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real runGraph resolves organ calls, enforces load and budget limits, and records dissolution exits and the captain package."
+    }
+  }
+}

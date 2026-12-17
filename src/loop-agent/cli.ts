@@ -1,4 +1,3 @@
-import { budget, tickTimeoutMs, withTickBudget } from '../kit/tick-clock/index.js';
 // `eln loop agent list` · `eln loop agent <id> card|status|tick|voice|memory|knowhow|lesson|level|policy` — the generic doors of
 // every LOOP-AGENT v2 agent (내부 문서 `LOOP-AGENT`). memory/knowhow/lesson also work for the bespoke agents
 // (judge-butler) because they share the home <stateRoot>/loop-agents/<id>/.
@@ -10,6 +9,7 @@ import { applyPolicyChange, CARD_ID_RE, cardsRoot, kpiLine, listCards, loadCard,
 import { AGENT_LEVELS, addLesson, agentHome, decideLesson, fileAgentMemory, grepMemory, recall, type AgentLevel } from './memory.js';
 import { BESPOKE_AGENTS, hasBody, loadBody, VOICE_DOORS } from './registry.js';
 import { livePorts, liveStateRoot, refreshHome } from './live.js';
+import { listedOf } from './tick-cli.js';
 import { levelOf } from './runtime.js';
 import { formatKstStamp } from '../tui/widgets/scenes/loop-agent-view.js';
 
@@ -66,15 +66,6 @@ function voiceDoor(argv: readonly string[], input: import('./channel.js').LoopVo
   return { text: reply.text, evidence: reply.evidence ?? [], actions: reply.actions ?? [] };
 }
 
-/** The listed v3 row of an agent.yaml-only agent (null = a v2 card, no agent.yaml, or a refused one). */
-async function listedOf(id: string, stateRoot: string): Promise<import('./v3/listed.js').ListedAgent | null> {
-  const { lintAgentDir } = await import('./v3/agent-yaml.js');
-  const { listedRow } = await import('./v3/listed.js');
-  const root = (await import('./card.js')).cardsRoot();
-  const r = lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers') });
-  return r.ok && r.compiled ? listedRow(r.compiled, stateRoot) : null;
-}
-
 /** Read-only recall across every agent home (for `eln self recall` and `eln loop agent list --grep`). */
 export function loopAgentRecall(query: string, limit = 8, stateRoot = liveStateRoot(), repoCards: string | null = (() => { try { return (require('./card.js') as typeof import('./card.js')).cardsRoot(); } catch { return null; } })()): Array<{ agent: string; where: string; at: string; text: string; score: number }> {
   const dir = join(stateRoot, 'loop-agents');
@@ -95,12 +86,6 @@ export function loopAgentRecall(query: string, limit = 8, stateRoot = liveStateR
 
 /** `eln loop agent <id> retro` window when the agent.yaml names none (the retro hook's own default cadence). */
 const DEFAULT_RETRO_H = 6; // 출처: 대표 11-27 «회고» 기본 6시간 (LOOP-AGENT-V3-SMART-2 policy retro_every_h 기본값)
-
-/** The plan lines a tick printed (LOOP-AGENT-V3-SMART-2): action ← body action · why · cited memory rows. */
-function planLines(p: import('./v3/smart.js').ShellPlan): string[] {
-  return [...(p.purpose ? [`  목적: ${p.purpose}`] : []), ...p.lines.map(l => `  plan ${l.refused ? '✗ ' : ''}${l.action} ${l.target}${l.from ? ` ← ${l.from}` : ''} — ${l.why.slice(0, 200)}${l.cites.length ? `\n    근거: ${l.cites.join(' | ')}` : ''}`),
-    ...(p.memory.length ? [`  기억(사람): ${p.memory.join(' | ')}`] : [])];
-}
 
 async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts): Promise<void> {
   if (!CARD_ID_RE.test(id)) throw new Error(`bad loop agent id ${id}`);
@@ -137,200 +122,9 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       return;
     }
     case 'tick': {
-      // RUN-DOCTOR-ACT-ZERO: one tick per agent home, including a v3-only agent. The listed door used to return
-      // before the lock, so a second tick ran while the first still held the home (state.json read before write,
-      // the same hand lease taken twice). The skip is the same literal the v2 door prints.
-      // The lock is taken before the timeout policy: a held tick must skip in this process, not wait on the
-      // registry walk that derives the stale bound (RUN-DOCTOR-ACT-ZERO-1).
-      const tickLock = await import('../kit/tick-lock/locked-tick.js');
-      const home = agentHome(stateRoot, id);
-      const probe = new (await import('bun:sqlite')).Database(join(home, 'tick-lock.sqlite'));
-      let busy = false;
-      try { probe.exec('BEGIN IMMEDIATE'); } catch (error) { busy = (error as { code?: string }).code === 'SQLITE_BUSY'; if (!busy) throw error; }
-      finally { probe.close(); }
-      if (busy) {
-        const tick = { skipped: 'tick-running' as const };
-        print(tick, o.json, `${id} tick skipped because a tick is already running.`);
-        return;
-      }
-      const staleSec = (() => {
-        try {
-          const p = (require('../loops/trigger-launch.js') as typeof import('../loops/trigger-launch.js')).loadRunTimeoutPolicy();
-          return p.perGraph[`${id}-agent`] ?? p.perGraph[id] ?? p.defaultSec;
-        } catch { return undefined; }
-      })();
-      const tick = await tickLock.runLockedTick(home, async () => {
-      if (!card) {
-        // JUDGE-BUTLER-V3-LISTED: the shared v3 door — agent.yaml body.entry_node kind → its runner (the bespoke door is an alias)
-        const v3 = await listedOf(id, stateRoot);
-        if (v3) {
-          const { KIND_RUNNERS, KIND_DOORS, runAgentBody } = await import('./v3/kind-runners.js');
-          const run = KIND_RUNNERS[v3.body];
-          if (!run) throw new Error(`${id}: node kind ${v3.body} has no runner on the shared door yet — ${KIND_DOORS[v3.body] ?? 'no door'}`);
-          // JUDGE-SCALE-OUT-WIRE (D6): walk the agent.yaml body (entry ⊕ e.g. the scale-out dispatch node behind it, even when the entry fails)
-          const { lintAgentDir } = await import('./v3/agent-yaml.js');
-          const { cardsRoot } = await import('./card.js');
-          const compiled = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
-          if (!compiled) { const r = await run({ stateRoot, agentId: id }); print(r.summary, o.json, r.text); return { at: new Date().toISOString() }; }
-          const startedMs = Date.now();
-          const listedWall = budget('tick_wall_budget_sec', compiled.policies, { startedMs: now.getTime() });
-          // Consume the resident's queued recovery pick through the same real graph walk as a normal tick.
-          // A queued pick is effective only when the graph writes a fresh organ receipt.
-          const dec = compiled.elan?.contract ? await import('../kit/elan-resident/declared.js') : null;
-          const queued = dec ? (await import('../kit/elan-resident/pulse.js')).takePulseElanPicks(stateRoot, id, startedMs, 60) : [];
-          const walk = () => withTickBudget(listedWall, () => runAgentBody({ agentId: id, stateRoot, body: compiled.body }));
-          const recovery = dec ? await dec.runListedGraphRefresh({ picks: queued, agentId: id,
-            graphOrgans: compiled.elan!.contract!.graphOrgans,
-            home: agentHome(stateRoot, id), nowMs: startedMs,
-            maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, walk }) : null;
-          const walked = recovery ? recovery.walked : await walk();
-          // TC-SUPER-AGENT-TICK: the walk leaves one tick record (goal file) unless a node already wrote it this tick
-          try { (await import('./v3/kind-runners.js')).writeWalkTickFile({ home: agentHome(stateRoot, id), agentId: id, level: v3.level, kpi: compiled.kpis[0], startedMs, now: new Date(), runs: walked.runs, failed: walked.failed }); } catch { /* the tick result still prints · the registry's goal deadline reports a missing file */ }
-          // ELAN-JUDGE-REVIEW (대표 12-06 13:3x): a listed body with agent.yaml `elan:` (judge-butler) is a resident Elan — one organ pass after
-          // the walk (kit/elan-resident/declared runListedElan → runPulseElan: contract file · self-check · brain · missing organs) · fail-open.
-          let elanPass: unknown = null;
-          const elan = compiled.elan;
-          if (elan?.contract && listedWall.hasTime()) {
-            try {
-              const dec = await import('../kit/elan-resident/declared.js');
-              const { liveElanOrganDeps } = await import('../kit/elan-resident/live.js');
-              const { supervisorSeat } = await import('./v3/agent-yaml.js');
-              const existence = [compiled.soul.purpose, ...compiled.soul.serves.map(x => `섬기는 이: ${x}`), `목표: ${compiled.goal}`].filter(Boolean).join('\n');
-              const seat = supervisorSeat(compiled.supervisor, 'OP', {}, compiled.address);
-              const tickNow = new Date();
-              const tickEntry = walked.runs.find(x => x.node === compiled.body.entry);
-              const tickSummary = tickEntry?.summary && typeof tickEntry.summary === 'object'
-                ? tickEntry.summary as { signed?: unknown[]; proposed?: unknown[]; expired?: unknown[]; freed?: unknown[] }
-                : null;
-              const didSignOrHandle = tickEntry?.outcome === 'ok' && !!tickSummary && (
-                (tickSummary.signed?.length ?? 0) + (tickSummary.proposed?.length ?? 0)
-                + (tickSummary.expired?.length ?? 0) + (tickSummary.freed?.length ?? 0) > 0
-              );
-              const actionIds = compiled.actions.map(a => a.id);
-              const actedMap = didSignOrHandle && actionIds.includes('yellow-green-sign')
-                ? { 'yellow-green-sign:self': tickNow.toISOString() }
-                : undefined;
-              elanPass = await withTickBudget(listedWall, () => dec.runListedElan({
-                agentId: id, address: compiled.address, supervisor: seat, stateRoot, home: agentHome(stateRoot, id), now: tickNow,
-                spec: elan, kpis: compiled.kpis, actions: actionIds, ran: walked.runs,
-                ...(actedMap ? { acted: actedMap } : {}),
-                maxAgeMin: compiled.policies.elan_kpi_max_age_min ?? 60, // not-policy: fallback = guardian's elan_kpi_max_age_min
-                deps: liveElanOrganDeps(id, stateRoot, existence, compiled.address),
-                post: (key, to, body) => {
-                  const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
-                  const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
-                  const store = m.openMsgStore(m.defaultMsgStorePath());
-                  try { appendOnce(store, key, () => ({ from: compiled.address, to, kind: 'request', intent: 'request', refs: [`loop:${id}`, key], body })); } finally { store.close(); }
-                },
-              }));
-            } catch (e) { elanPass = { error: e instanceof Error ? e.message : String(e) }; }
-          }
-          const entry = walked.runs.find(x => x.node === compiled.body.entry);
-          const others = walked.runs.filter(x => x !== entry && x.outcome !== 'skip');
-          print({ ...(entry?.summary && typeof entry.summary === 'object' ? entry.summary as object : {}), nodes: walked.runs.map(x => ({ node: x.node, kind: x.kind, outcome: x.outcome, ...(x.error ? { error: x.error } : {}) })),
-            ...Object.fromEntries(others.map(x => [x.node, x.summary ?? { error: x.error }])), ...(elanPass ? { elanOrgans: elanPass } : {}) }, o.json,
-            [entry?.text ?? (entry?.error ? `${id} ${entry.node} error: ${entry.error}` : ''), ...others.map(x => x.text ?? `${x.node} error: ${x.error}`)].filter(Boolean).join('\n'));
-          if (walked.failed) throw walked.failed;
-          return { ...(compiled.policies.tick_wall_budget_sec !== undefined && entry?.summary && typeof entry.summary === 'object' ? entry.summary : {}), at: new Date().toISOString() };
-        }
-      }
-      const c = needCard();
-      const wall = budget('tick_wall_budget_sec', c.policies ?? {}, { startedMs: now.getTime() });
-      const finishMs = (c.policies?.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
-      const mail = wall.slice(Infinity, finishMs);
-      const run = async () => {
-        const ports = livePorts(c, { stateRoot, speak: (await import('./speak.js')).channelSpeaker(c.id) });
-        try {
-          const body = await loadBody(id, { stateRoot, card: c });
-          // LOOP-AGENT v3: graphs/loop-agents/<id>/agent.yaml (when present and clean) is the definition — policies · step graph · L0 by duty.
-          // A refused agent.yaml posts one deduped L0 card. DSP stops before running its body or inbox pass.
-          // JUDGE-SCALE-OUT-WIRE (D6): the body's loop-scale-out.dispatch node runs the live dispatcher (after observe ok AND error)
-          const nodeRunners = {
-          'dsp.supply-watermark': async () => {
-            try {
-              const { liveSupplyWatermark } = await import('../kit/supply-watermark/live.js');
-              console.error(await liveSupplyWatermark(stateRoot));
-              return 'ok' as const;
-            } catch (e) {
-              console.error('supply watermark:', e);
-              return 'error' as const;
-            }
-          },
-          // DSP-CONDUCTOR-QUEUE-PIN-REFILL: the supply line → pinned goals (kit/supply-refill · fail-open: never blocks the tick)
-          'dsp.supply-refill': async () => {
-            try {
-              const { liveSupplyRefill } = await import('../kit/supply-refill/live.js');
-              console.error(await liveSupplyRefill(stateRoot));
-              return 'ok' as const;
-            } catch (e) {
-              console.error('supply refill:', e);
-              return 'error' as const;
-            }
-          },
-            'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
-            // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
-            // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.
-          'risk-report.respond': async (agentId: string) => { const { liveRiskReportRespond } = await import('../kit/risk-phase/live.js'); liveRiskReportRespond(stateRoot, agentId); return 'ok' as const; },
-          };
-          const { cardsRoot: cr } = await import('./card.js');
-          const { supervisorTick } = await import('./v3/supervisor.js');
-          const { def, report: r } = await withTickBudget(wall, () => supervisorTick(c, body, ports, now, cr(), undefined, nodeRunners));
-          if (id === 'dsp' && def.refused) return r;
-          // its own mail (address · loop:<id>) like a tab (LOOP-TAB-PARITY · own-inbox-pass.ts — the same pass every loop agent runs):
-          // bus read (L0 space ⊕ HQ) → delivered → the voice answers ≤ max (12) bundled replies per tick → seen (= ack) → decision / commitment on the
-          // L0's bus → each open ✋ to it gets ONE outcome → the backlog past the 6 h window is folded (undo line) → bus cursor ack
-          // BRD-LOOP-AGENT: an agent that replaces a seat tab (agent.yaml rights_turn.tab · the same address) leaves the mail to that
-          // tab while it is live — one address, one reader; the loop's pass starts when the tab is closed.
-          const tabLive = (await import('./v3/rights-turn-kind.js')).liveReplacedTab(id);
-          if (tabLive) Object.assign(r, { inbox: { skipped: `tab-live:${tabLive}` } });
-          else if (!mail.hasTime()) Object.assign(r, { partial: true, inbox: { skipped: 'no-wall-room' } });
-          else try {
-            const { voiceAgent } = await import('./runtime.js');
-            const { liveOwnInboxPass } = await import('./own-inbox-pass.js');
-            const inbox = await withTickBudget(mail, () => liveOwnInboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
-              voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) }));
-            if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
-          } catch { /* mail is best-effort; the tick already counted */ }
-          if (wall.hasTime()) await withTickBudget(wall, async () => (await import('./speak.js')).flushSpeakers(tickTimeoutMs(5_000))); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit
-          const { coordinatorKpiLine } = await import('./v3/tick-kpi.js');
-          const flowLine = coordinatorKpiLine(id, c.address, stateRoot, now);
-          const tick = flowLine ? { ...r, kpiLine: flowLine, controlKpiLine: r.kpiLine } : r;
-          return tick;
-        } finally { ports.close(); }
-      };
-      // RUN-DOCTOR-ACT-ZERO (12-09 · «acted-0: 27분 동안 행동 0» while the journal shows acts at 10:11·10:14·10:23Z): the
-      // homeostasis inner re-tick (10:26:11.444Z) started a second tick while the 10:23Z tick was still acting — the second read
-      // state.json before the first wrote it (self-check saw no act → false acted-0 → brain turn), and both took the same hand
-      // leases («HAND-T8 lease is held»). One tick per agent home, for every agent (train-manager's single-flight, generalised):
-      // a busy tick is skipped, never doubled · runLockedTick writes last-tick.json itself.
-      // TRAIN-MANAGER-RETRY-WAIT-STALL-1209 (12-09 22:40 KST · train-manager last-tick 12:59Z): a tick past its run timeout held the
-      // lock and every trigger run skipped as `ok` for 40 min. A holder older than this agent's run timeout (trigger-registry
-      // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
-      // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
-      return await run();
-      }, () => new Date(), {
-        ...(staleSec ? { staleSec } : {}),
-        onStale: (h) => {
-          const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
-          const { appendOnce } = require('../msg/append-once.js') as typeof import('../msg/append-once.js');
-          const key = `tick-stale-holder:${id}:${h.pid}:${h.startedAt}`;
-          const store = m.openMsgStore(m.defaultMsgStorePath());
-          try {
-            appendOnce(store, key, () => ({ from: card?.address ?? supervisorOf(id, card), to: 'GUARDIAN', kind: 'request', intent: 'request', refs: [`loop:${id}`, key],
-              body: `[${id}] tick 잠금 주인 pid ${h.pid} 가 ${Math.round(h.ageSec / 60)}분째(실행 한도 ${Math.round((staleSec ?? 0) / 60)}분 초과) 틱을 끝내지 못함 — 그 사이 트리거 실행은 모두 건너뜀. 정확한 pid(시작 ${h.startedAt}) 확인 후 처치` }));
-          } finally { store.close(); }
-        },
-      });
-      if ('skipped' in tick) {
-        print(tick, o.json, `${id} tick skipped because a tick is already running${tick.holder ? ` (pid ${tick.holder.pid} · ${tick.holder.ageSec}s)` : ''}${tick.stale ? ' — stale holder past its run timeout' : ''}.`);
-        if (tick.stale) process.exitCode = 1;
-        return;
-      }
-      if (!('level' in tick)) return;
-      const r = tick;
-      print(tick, o.json, [`${id} ${r.level} · ${tick.kpiLine} · 대상 ${r.subjects} · 행동 ${r.acted.length}/${r.planned}${r.acted.length ? ` (${r.acted.join(', ')})` : ''}${r.failed.length ? ` · 실패 ${r.failed.join(',')}` : ''}${r.breach ? ` · breach ${r.breach}` : ''}${r.escalated ? ' · → L0' : ''}${r.candidates.length ? ` · 교훈 후보 ${r.candidates.join(',')}` : ''}${r.error ? ` · error ${r.error}` : ''}`,
-          ...(r.plan ? planLines(r.plan) : []), ...(r.learned?.promoted.length ? [`  배움(노하우): ${r.learned.promoted.join(', ')}`] : []), ...(r.retro ? [`  ${r.retro}`] : [])].join('\n'));
-      if (r.error) process.exitCode = 1;
+      // ORGAN-TARGET-FROM-PHASE-LEDGER r1d: the command body is runCoordinatorTickCli (src/loop-agent/tick-cli.ts · live ports by
+      // default) — the scene runs the same function on a temp stateRoot with stub outside ports.
+      await (await import('./tick-cli.js')).runCoordinatorTickCli({ id, json: o.json }, { stateRoot, now, loadCard: () => card });
       return;
     }
     case 'voice': {

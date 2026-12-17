@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PREGATE-A244-REMOTE-BASELINE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PREGATE-A244-REMOTE-BASELINE-PROOF.ts }

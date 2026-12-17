@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LOOP-TICK-BUDGET-INCREMENTAL": {
+      "expect": "green",
+      "reason": "Dirty ticks resume after interruption and sustained review backlog reaches COS.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

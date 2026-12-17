@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SIGNUP-SOON-IN-APP": {
+      "expect": "green",
+      "reason": "Closed sign-up stays in setup with English and Korean guidance, account-free continuation and a working return to sign-in.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

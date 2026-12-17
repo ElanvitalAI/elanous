@@ -408,7 +408,9 @@ EOS
       aws) aws ec2 describe-instances --region "$region" --filters "Name=tag:owner,Values=$OWNER" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
              --query 'Reservations[].Instances[].{host:Tags[?Key==`elanous-host`]|[0].Value,instanceId:InstanceId,state:State.Name,type:InstanceType,zone:Placement.AvailabilityZone}' --output json 2>/dev/null \
              | jq -c '{instances:.}' || die 1 "list failed" ;;
-      gcp) gcj compute instances list --filter "labels.owner=$OWNER" --format=json | jq -c '{instances:[.[]|{host:.labels["elanous-host"],instanceId:.name,state:(.status|ascii_downcase),type:(.machineType|split("/")|last),zone:(.zone|split("/")|last)}]}' || die 1 "list failed" ;;
+      gcp) rows=$(gcj compute instances list --filter "labels.owner=$OWNER" --format=json) || die 1 "list failed"
+           [[ -n $rows ]] || die 1 "list failed"
+           jq -ec 'if type != "array" then error("invalid instance list") else {instances:[.[]|{host:.labels["elanous-host"],instanceId:.name,state:(.status|ascii_downcase),type:(.machineType|split("/")|last),zone:(.zone|split("/")|last)}]} end' <<<"$rows" || die 1 "list failed" ;;
     esac ;;
 
   *) die 2 "unknown step $step" ;;

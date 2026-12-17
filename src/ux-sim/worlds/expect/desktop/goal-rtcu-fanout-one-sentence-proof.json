@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-FANOUT-ONE-SENTENCE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RTCU-FANOUT-ONE-SENTENCE",
+      "reason": "One tagged instruction overlaps three device reads and keeps both results when one hand disconnects."
+    }
+  }
+}

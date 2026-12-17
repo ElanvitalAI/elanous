@@ -26,7 +26,7 @@ interface SimHostState {
 }
 
 describe('HQ-MOVE-AS-GRAPH', () => {
-  test('production ports reject unreachable target at A0 and refuse handback without promoting', async () => {
+  test('production ports reject offline targets, preview handback with one probe and refuse apply', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'hq-move-guard-'));
     temps.push(dir);
     const calls: string[] = [];
@@ -40,6 +40,11 @@ describe('HQ-MOVE-AS-GRAPH', () => {
     expect(offline.receipts[0]?.nodeId).toBe('a0-preflight');
     expect(offline.receipts[0]?.measurement).toContain('unreachable');
     reachable = true;
+    calls.length = 0;
+    const preview = await runHqMoveGraph({ to: PRIMARY_HOST, direction: 'handback', dryRun: true, runsRoot: join(dir, 'preview'), ports });
+    expect(preview.ok).toBe(true);
+    expect(preview.receipts[0]?.measurement).toContain('handback preflight to=hq-primary');
+    expect(calls).toEqual(['hq-primary:true']);
     calls.length = 0;
     const handback = await runHqMoveGraph({ to: PRIMARY_HOST, direction: 'handback', apply: true, runsRoot: join(dir, 'handback'), ports });
     expect(handback.ok).toBe(false);

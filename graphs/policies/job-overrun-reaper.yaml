@@ -1,0 +1,46 @@
+# JOB-OVERRUN-REAPER (0.4.18 P1 · accountable GATE-DESK · 대표 12-17 01:5x «특정 호스트 감시가 아닌 제너럴 솔루션» · 선행 #47013 SIM-RUNNER-WALL-CAP).
+# S: 12-16 밤 sim 러너가 msb1·minih 에서 20분+ 폭주 — OP 가 호스트마다 감시를 걸고 정확한 PID 를 손으로 끊었다. #47013 은 sim 장면 한 종류의
+#    벽시계 상한만 고쳤다. 다른 잡(pregate · self gate · test-run · 하니스 자식)은 각자 타이머를 믿거나, 타이머가 없었다.
+# C: 잡마다 «선언된 상한» 은 이미 있다(job-kinds.yaml timeout_min · simkit · gate-remote-supervise) — 그러나 그것을 «밖에서» 재는 감독이 없다.
+#    kit/reap 등록부(res/reaper/registry.jsonl)는 pid ⊕ pgid ⊕ 명령을 호스트마다 남기지만, TTL 이 잡 종류와 무관한 2h 였다.
+# Q: 어느 호스트에서 돌든 «잡 종류의 상한 × 배수» 를 넘긴 잡만, 그 잡이 기록한 프로세스 그룹만 정확히 끊으려면?
+# A: 잡이 시작할 때 등록부에 kind ⊕ job ⊕ (cell) 를 함께 적는다(kit/job-overrun registerJob). 감독 그래프(graphs/triggers/job-overrun-reaper.yaml)가
+#    세계 원장 호스트(topic job-overrun-reaper · 리터럴 0)마다 ps ⊕ 등록부를 읽어 상한 × factor 를 넘긴 그룹을 TERM → 유예 → KILL → 재측정한다.
+# 세 얼굴: 관측 = {stateRoot}/job-overrun/ledger.jsonl (발견·수거 행) ⊕ last-pass.json · 판단 근거 = 이 파일(규칙·범위) ⊕ job-kinds.yaml(상한) ⊕
+#   세계 원장 host 행 meta.capacity.overrun_factor(운영 값 · 수호자가 `eln world host set <h> --cap overrun_factor=<v>` · PR 0) ·
+#   수복과 인계 = 정확한 그룹 수거 ⊕ 같은 종류 반복 = RUN-DOCTOR 판정 행(같은 칸 = BRD · 같은 몸 = GUARDIAN) ⊕ 칸 보류 ⊕ 불통 호스트 슬롯 제외.
+# ⛔ 대량 종료 명령(pkill · killall · 패턴 kill) 0 · 잡이 기록한 pid/pgid 만 · 명령 접두어 ⊕ 나이로 pid 재사용 거부. No shadow mode.
+version: 1
+actor: GATE-DESK                 # 수거 행·사건의 작성자(contract accountable)
+# 호스트 = host-registry.yaml topics.job-overrun-reaper 선택자(세계 원장) — 이 파일에 호스트 이름 없음.
+host_topic: job-overrun-reaper
+overrun:
+  # 상한 × factor 를 넘기면 수거. 운영 값은 호스트 원장 knob overrun_factor(범위 = host-registry.yaml capacity_knobs) · 없으면 이 기본값.
+  factor_default: 1.5
+  term_grace_sec: 10             # TERM 뒤 KILL 까지 — 협조적인 잡이 영수·임시 폴더를 닫을 시간
+  pid_age_tolerance_sec: 60      # 리더 나이 + 이 값 < 등록 나이 = 등록 뒤에 태어난 다른 프로세스(pid 재사용) → 거부
+  cmd_prefix_chars: 40           # 등록 명령과 현재 명령을 이만큼 대조(kit/reap planReap 과 같은 꼴)
+  row_horizon_h: 48              # 이보다 오래된 잡 행은 읽지 않는다 — 가장 긴 상한(harness-child 360분) × knob 최대 3 = 18h 보다 넉넉히
+# 패스 하나(observe → record)가 상태 파일을 쥐는 시간 — 그 안의 두 번째 observe 는 «busy» 로 끝난다(두 실행이 섞이지 않는다 · r1 m5).
+pass:
+  lease_min: 10
+strikes:
+  count: 2                       # 같은 잡 종류가 창 안에서 이만큼 수거되면 RUN-DOCTOR 판정 행
+  window_min: 180
+hold:
+  cell_min: 120                  # 같은 칸 근거 런이 반복 초과 → 데스크가 그 칸 잡을 이만큼 보류(12-16 ATELIER-BYOK-KEYS-EDGES 재현 금지)
+unmeasured:
+  ttl_min: 15                    # 불통 호스트 «측정 불가» 표식 수명 — 다음 패스가 다시 재면 풀린다 · 그동안 데스크 방에서 뺀다
+owners:                          # liaison-map.yaml rnr — RUN-DOCTOR «같은 실패 서명 2회 = 판정 갈래 = 칸 → BRD · 몸 → GUARDIAN»
+  verdict: RUN-DOCTOR
+  cell: BRD
+  body: GUARDIAN
+# job-kinds.yaml 의 모든 kind 는 그 timeout_min 이 상한이다(데스크 잡 · 따로 적지 않는다). 데스크 밖 잡 종류만 여기서 선언한다 —
+# 숫자 대신 «그 잡이 이미 쓰는 정책 값» 을 가리킨다(from) · 정책이 없는 종류만 timeout_min. 여기에도 job-kinds 에도 없는 kind = «상한 미선언» 빨강.
+kinds:
+  sim-runner:                    # src/ux-sim/sim-world/kernel.ts runPackInSandbox — 샌드박스 러너 한 프로세스(팩 하나)
+    from: { file: graphs/policies/simkit.yaml, path: run.pack_kill_ms, unit: ms }
+  self-gate:                     # `eln self gate` (src/self-implement/gate-cli.ts) — 원격 감독의 벽시계 상한과 같다
+    from: { file: src/self-implement/gate-remote-supervise.policy.yaml, path: production.wall_limit_seconds, unit: sec }
+  harness-child:                 # src/harness/harness-queue.ts launch — 하니스 자식 한 런(골 하나 · 구현 ⊕ 리뷰 라운드)
+    timeout_min: 360

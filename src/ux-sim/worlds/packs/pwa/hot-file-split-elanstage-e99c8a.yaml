@@ -1,0 +1,8 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: HOT-FILE-SPLIT-ELANSTAGE-E99C8A
+    module: src/ux-sim/sim-world/pwa/hot-file-split-elanstage-e99c8a.ts
+policy:
+  testFile: ./apps/pwa/src/components/chat/ElanStage.test.tsx
+  testName: a live organ for another project leaves the conversation in place

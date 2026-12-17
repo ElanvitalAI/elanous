@@ -2,7 +2,7 @@
 // lines) page by page, the way the long-polls would. Literal expectations (rule 11).
 // This file: the feed lifecycle (bloom → ask → send-back → fold, and the late lesson). The shared harness is
 // ElanStage.browser-test-support.ts; decision card · tile motions/wires · desktop stage-link live in ElanStage.<feature>.test.tsx.
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, it, test } from 'bun:test';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { ElanStage } from './ElanStage';
@@ -10,6 +10,30 @@ import { daemonOf, fakeDaemon, KD_OPEN, page, statusOf, tiles } from './ElanStag
 
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => { if (tree) await act(async () => { tree!.unmount(); }); tree = undefined; });
+
+it('stage orchestration delegates the feed and visual effects', async () => {
+  const source = await Bun.file(new URL('./ElanStage.tsx', import.meta.url)).text();
+  const dependencies = new Bun.Transpiler({ loader: 'tsx' }).scanImports(source).map(({ path }) => path);
+  expect(dependencies).toContain('./use-elan-stage-feed');
+  expect(dependencies).toContain('./ElanStageEffects');
+});
+
+it('a live organ for another project leaves the conversation in place', async () => {
+  const d = fakeDaemon();
+  await act(async () => {
+    tree = create(
+      <DaemonContext.Provider value={daemonOf(d.client)}>
+        <ElanStage project="unrelated-project"><p data-chat>conversation</p></ElanStage>
+      </DaemonContext.Provider>,
+    );
+  });
+  await d.release(KD_OPEN);
+
+  const root = tree!.root;
+  expect(tiles(root)).toHaveLength(0);
+  expect(root.findAll((node) => node.props['data-chat'] !== undefined)).toHaveLength(1);
+  expect(d.asked).not.toContainEqual(expect.stringContaining('/events'));
+});
 
 test('the chat blooms into five Elan tiles, shows the ask and the send-back, then folds back with the shelf count', async () => {
   const d = fakeDaemon();

@@ -1,0 +1,16 @@
+# BROWSER-AGENT-PLAYTEST-P2 — the exploratory playtest lane's bounds (one reader: src/browser-shared/browser-playtest-policy.ts).
+# The agent drives the Elanous browser over our own app / the local preview only. A run (one driver) stops when it reaches
+# any bound below: the remaining steps are refused and the card says «상한 도달». Fail closed: a missing or malformed value
+# means no playtest at all (never a default).
+playtest:
+  # Where a playtest may go: http(s) origins only (scheme + host + port). A redirect or a click that lands elsewhere stops the
+  # run at that step.
+  allowed_origins:
+    - http://127.0.0.1:5173
+    - http://localhost:5173
+  # Steps one recipe may hold (a card's replay).
+  max_recipe_steps: 8
+  # Browser actions (open · click · type) one run may send in total, across every replay and exploration step.
+  max_actions: 40
+  # Wall-clock budget of one run, from its first action.
+  max_run_ms: 120000

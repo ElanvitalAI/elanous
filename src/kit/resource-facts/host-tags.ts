@@ -186,7 +186,7 @@ export function effectiveTags(declared: readonly string[], roles: readonly strin
 /** Pure: the registry health a host reads as — explicit, else mapped back from its route health. */
 const REG_RANK: Readonly<Record<string, number>> = { ready: 0, onboarding: 1, sanitizing: 1, degraded: 1, down: 2, retired: 3 };
 export function registryHealthOf(explicit: string | null | undefined, routeHealth: HostHealth, schema: HostTagSchema | null): string {
-  const fromRoute = schema?.routeToHealth[routeHealth] ?? (routeHealth === 'healthy' ? 'ready' : routeHealth === 'unknown' ? 'onboarding' : routeHealth === 'unhealthy' ? 'down' : 'degraded');
+  const fromRoute = schema?.routeToHealth[routeHealth] ?? (routeHealth === 'healthy' ? 'ready' : routeHealth === 'unknown' ? 'unmeasured' : routeHealth === 'unhealthy' ? 'down' : 'degraded');
   if (!explicit) return fromRoute;
   // The stronger exclusion wins: a registry «ready» never lifts a policy / ledger route exclusion (reserved · unhealthy).
   if (routeHealth === 'healthy' || routeHealth === 'unknown') return explicit;

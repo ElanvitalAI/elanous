@@ -8,8 +8,8 @@ import { nextRuns } from './next-runs.js';
 import { buildCronLine, parseCronLine } from './schedule-registry.js';
 import { dispatchScheduleManage } from './schedule-manage-tool.js';
 
-type Action = { kind: 'organ'; organ: string; mission: string; project?: string } | { kind: 'prompt'; text: string };
-export interface ScheduleProposal { id: string; title: string; action: Action; rule: string; timezone: string; humanRule: string; nextRuns: string[]; actionSummary: string }
+import type { ScheduleAction as Action, ScheduleProposal } from './chat-schedule-types.js';
+export type { ScheduleProposal } from './chat-schedule-types.js';
 type Policy = { allowed_timezones: string[]; allowed_actions: string[]; max_title_chars: number; max_prompt_chars: number; max_mission_chars: number; next_runs: number; min_hour: number; max_hour: number };
 const policy = (): Policy => parseYaml(readFileSync(resolve(import.meta.dir, '../../graphs/policies/chat-schedule.yaml'), 'utf8')) as Policy;
 const slug = (s: string): boolean => /^[a-z][a-z0-9-]*$/.test(s);

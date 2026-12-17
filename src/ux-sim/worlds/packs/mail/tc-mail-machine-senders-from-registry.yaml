@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY
+    module: src/ux-sim/sim-world/mail/tc-mail-machine-senders-from-registry.ts

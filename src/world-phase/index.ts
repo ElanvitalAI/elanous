@@ -304,7 +304,7 @@ export function evaluatePhaseGuard(input: {
 }
 
 /** WORLD-PHASE-PRODUCER-MISSING: the producer door named in every «no fact» refusal (src/fed-state/fed-ledger-commands.ts). */
-export const WORLD_PHASE_PRODUCER = 'eln fed phase set <phase>';
+export const WORLD_PHASE_PRODUCER = 'eln world-phase set <phase>';
 
 /** WORLD-PHASE-PRODUCER-MISSING (12-15: graph:rail refused 59 of 60 runs since 12-02 with «current world phase does not allow
  *  rail installation» while no `world.phase` fact had ever been written): why a world-host rail install is refused under `snap`

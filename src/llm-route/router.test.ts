@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { DEFAULT_ROUTE_POLICY, loadRoutePolicy, policyFromFacts, resolveUse, readRouterState, writeRouterState } from './route-store.js';
 import { acceptReviewModel, resetResourceFactsCache, resolveFacts } from '../kit/resource-facts/index.js';
 import { classifyFailure, decideRoute, markFail, markOk, pickRoute, reportResult, routeHealthy, type RouterPorts, type RouterState, type UsageRow } from './router.js';
-import { selfReviewArgsFor } from './route-cli.js';
+import { fallbackReviewerModels, placedFallbackReviewer, routeReviewerTag, routedReviewInvalid, selfReviewArgsFor } from './route-cli.js';
+import { agyClaudeHostsScene, engineArgsScene, engineMismatchScene, routedReviewScene } from '../ux-sim/sim-world/review/review-route-engine-args.js';
 import { judgeReviewEnd } from './review-start.js';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -107,7 +108,9 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
     try {
       const { policy } = loadRoutePolicy();
       expect(policy.uses.voice!.order).toEqual(['grok']);
-      expect(policy.uses.review!.order).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'gemini-acp', 'grok']);
+      // REVIEW-ROUTE-HONORS-MIX (대표 12-17): the review subscription routes — agy-claude (#47076) · agy neon — and never a credits route
+      expect(policy.uses.review!.order).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'agy-claude-acp', 'gemini-acp', 'gemini-neon-acp', 'grok']);
+      expect(policy.uses.review!.order.some((id) => policy.routes[id]!.cost !== 'subscription')).toBe(false);
       expect(policy.uses.review!.rules!.grok).toEqual({ afterFailures: { engine: 'terra', class: 'overload', count: 2 }, orWhenAllUnavailable: 'terra', maxUsedPct: 50 });
       expect(policy.uses.review!.forbidEngines).toEqual(['glm']);
       expect(policy.capPct).toBe(90);
@@ -123,6 +126,53 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['claude-acp']!)).toEqual(['--acp', '--acp-backend', 'claude', '--acp-model', 'opus']);
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['gemini-acp']!)).toEqual(['--acp', '--acp-backend', 'agy', '--acp-model', 'gemini-4-hydrogen-high']);
     expect(selfReviewArgsFor(DEFAULT_ROUTE_POLICY.routes['terra-team']!)).toEqual(['--model', 'gpt-6.1-terra']);
+  });
+
+  test('REVIEW-ROUTE-ENGINE-ARGS · agy-claude runs on agy ACP · a verdict from another engine is refused', () => {
+    const s = engineArgsScene();
+    expect(s['agy-claude-acp']).toBe(`--acp --acp-backend agy --acp-model ${DEFAULT_ROUTE_POLICY.routes['agy-claude-acp']!.model}`);
+    expect(s['gemini-neon-acp']).toStartWith('--acp --acp-backend agy ');
+    expect(s.grok).toStartWith('--model ');
+    const m = engineMismatchScene();
+    expect(m.mismatch).toStartWith('responded-model-mismatch');
+    expect(m.unreported).toStartWith('responded-model-unknown');
+    expect(m.same).toBeNull();
+    // the real review loop (only the outside faked) — completion line (대표 07:5x): the reviewer the placement approved answered with its
+    // engine = that reviewer's verdict (fallback mark · no route copy · no route ok) · an unapproved engine or none reported = no verdict
+    const acModel = DEFAULT_ROUTE_POLICY.routes['agy-claude-acp']!.model;
+    const a = routedReviewScene('gemini-approved');
+    expect(a).toMatchObject({ code: 0, routes: [acModel], persisted: [], ok: [] });
+    expect(a.out).toMatchObject({ reviewer: 'gemini-acp', fallback: expect.any(String) });
+    for (const answer of ['grok-approved-other', 'gemini', 'unreported'] as const) {
+      const b = routedReviewScene(answer);
+      expect(b.routes[0]).toBe(acModel);
+      expect(b.routes.length).toBeGreaterThan(1);
+      expect(b.refused).toHaveLength(1);
+      expect(b.persisted).not.toContain('agy-claude-acp');
+      expect(b.ok).not.toContain('agy-claude-acp');
+    }
+    // REVIEW-NO-HARDCODED-REVIEWERS: the saved reviewer = the review.yaml reviewer of the route engine · a when_blocked one tagged
+    const rows = { r1: { engine: 'e1', acpBackend: 'b1', channels: ['acp'] }, r2: { engine: 'e2', channels: ['native'] } };
+    expect(routeReviewerTag('e1', rows, ['r2'])).toEqual({ reviewer: 'r1', fallback: false });
+    expect(routeReviewerTag('e2', rows, ['r2'])).toEqual({ reviewer: 'r2(fallback)', fallback: true });
+    expect(selfReviewArgsFor({ provider: 'b1', accounts: ['default'], engine: 'x', model: 'm', cost: 'subscription' }, rows)).toEqual(['--acp', '--acp-backend', 'b1', '--acp-model', 'm']);
+    expect(selfReviewArgsFor({ provider: 'other', accounts: ['default'], engine: 'x', model: 'm', cost: 'subscription' }, rows)).toEqual(['--model', 'm']);
+    // REVIEW-AGY-CLAUDE-CATALOG-ROUTE: the agy-claude reviewer has candidate hosts (agy signed in) — was 0 on every host
+    expect(agyClaudeHostsScene()).toMatchObject({ eligible: ['worker-a', 'worker-b'], refused: ['worker-c'] });
+    // a placement fallback is the reviewer the placement named (any review.yaml reviewer but this route's own) — never assumed
+    const fb = { reviewer: 'gemini-acp', fallback: 'agy-claude placement: no eligible host' };
+    const ac = DEFAULT_ROUTE_POLICY.routes['agy-claude-acp']!;
+    expect(placedFallbackReviewer(ac, fb)).toBe('gemini-acp');
+    expect(placedFallbackReviewer(ac, { ...fb, reviewer: 'agy-claude' })).toBeNull();
+    expect(placedFallbackReviewer(ac, { ...fb, reviewer: 'not-a-reviewer' })).toBeNull();
+    expect(placedFallbackReviewer(ac, { reviewer: 'gemini-acp' })).toBeNull();
+    const geminiModels = fallbackReviewerModels('gemini-acp', DEFAULT_ROUTE_POLICY.routes);
+    expect(geminiModels).toContain(DEFAULT_ROUTE_POLICY.routes['gemini-neon-acp']!.model);
+    expect(routedReviewInvalid(ac, { ...fb, respondedModel: DEFAULT_ROUTE_POLICY.routes['gemini-neon-acp']!.model }, geminiModels)).toBeNull();
+    expect(routedReviewInvalid(ac, { ...fb, respondedModel: DEFAULT_ROUTE_POLICY.routes['grok']!.model }, geminiModels)).not.toBeNull();
+    expect(routedReviewInvalid(ac, { ...fb }, geminiModels)).toStartWith('responded-model-unknown');
+    // a route no reviewer row names: an ACP-only provider of the live review.yaml (a row with that acp_backend · no native) runs over ACP
+    expect(selfReviewArgsFor({ provider: 'agy', accounts: ['default'], engine: 'agy-x', model: 'claude-opus-5-5', cost: 'subscription' })).toEqual(['--acp', '--acp-backend', 'agy', '--acp-model', 'claude-opus-5-5']);
   });
 
   test('land side: a review satisfies the policy by its answered model, never GLM', () => {
@@ -141,7 +191,7 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
     const mail: string[] = [];
     const d = decideRoute(ports(today({ 'codex:default': 'error' }), mail), 'review', { ref: '39824@abcdefabcdef' });
     expect([d.route, d.via, mail.length]).toEqual(['grok', 'policy', 0]);
-    expect(d.skipped.map(s => s.route)).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'gemini-acp']);
+    expect(d.skipped.map(s => s.route)).toEqual(['terra-third', 'terra-team', 'terra-default', 'claude-acp', 'agy-claude-acp', 'gemini-acp', 'gemini-neon-acp']);
   });
 
   test('same-millisecond success then failure: the failure (written last) wins', () => {

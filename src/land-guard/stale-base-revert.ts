@@ -80,13 +80,17 @@ export function deletedRanges(unifiedZero: string): Array<[number, number]> {
 
 interface Entry { line: number; key: string; value: unknown; label: string }
 
-/** Keep path segments distinct (a literal dotted key is common in locale tables). */
-function entries(body: string, yaml: boolean): Entry[] {
+/** Keep path segments distinct (a literal dotted key is common in locale tables).
+ *  STALE-BASE-REVERT-SPLIT-FAILOPEN-FU: null = the keys cannot be told apart (YAML parse error · alias `*x` · anchor `&x` ·
+ *  merge key · a non-scalar key) — the split exemption never rests on a guess. Text lines compare as written (indentation
+ *  kept · no trim): a line re-indented in a shard is not the main line. */
+function entries(body: string, yaml: boolean): Entry[] | null {
   if (yaml) {
     const counter = new LineCounter();
     const doc = parseDocument(body, { lineCounter: counter });
     const out: Entry[] = [];
     function visit(node: unknown, path: string[]): boolean {
+      if ((node as { anchor?: string } | null)?.anchor) return false;
       if (isSeq(node)) return node.items.every((item, index) => visit(item, [...path, String(index)]));
       if (isScalar(node) && node.range) {
         out.push({ line: counter.linePos(node.range[0]).line, key: JSON.stringify(path),
@@ -95,62 +99,121 @@ function entries(body: string, yaml: boolean): Entry[] {
       }
       if (!isMap(node)) return false;
       for (const { key, value } of node.items) {
-        if (!isScalar(key) || !key.range) return false;
+        if (!isScalar(key) || !key.range || key.anchor || key.value === '<<') return false;
         const parts = [...path, String(key.value)];
         if (!visit(value, parts)) return false;
       }
       return true;
     }
-    if (!doc.errors.length && visit(doc.contents, [])) return out;
-    return [];
+    if (doc.errors.length) return null;
+    if (doc.contents === null) return [];
+    return visit(doc.contents, []) ? out : null;
   }
   return body.split('\n').flatMap((text, i) => text.trim()
-    ? [{ line: i + 1, key: text.trim(), value: text.trim(), label: text.trim() }] : []);
+    ? [{ line: i + 1, key: text, value: text, label: text.trim() }] : []);
 }
+
+/** `carried` = the ONE result-wide view every split verdict reads (lost · rollback · dropped): key → values held by the new
+ *  destinations ⊕ the source file itself when the PR keeps it (#47534 r1d/r1e/r1f — two views let a check miss the kept file). */
+type SplitLookup = { source: Entry[]; yaml: boolean; multi: boolean; carried: Map<string, Set<unknown>> } | { undeterminable: string };
 
 /** Git may label the largest shard a rename. Leave ordinary renames out of the legacy wipe check. */
 function splitLookup(repo: string, main: string, tree: string) {
   const changes = git(repo, ['diff', '--name-status', '-z', '--diff-filter=AMDR', main, tree]).split('\0');
   const added: string[] = [];
   const sources = new Map<string, string>();
+  /** git's own rename pairs: a renamed file is compared 1:1 with its target, never read as a split (#47534 r1bf). */
+  const renamedTo = new Map<string, string>();
   for (let i = 0; i < changes.length && changes[i];) {
     const kind = changes[i++]![0]!;
     const path = changes[i++]!;
     if (kind === 'A') added.push(path);
     else sources.set(path, kind);
-    if (kind === 'R') added.push(changes[i++]!);
+    if (kind === 'R') { const to = changes[i++]!; added.push(to); renamedTo.set(path, to); }
   }
-  const cache = new Map<string, Entry[]>();
+  const cache = new Map<string, Entry[] | null>();
   const isYaml = (f: string) => /\.ya?ml$/i.test(f);
-  function lookup(file: string, deleted: Set<number>) {
+  /** `exempting` = the file would otherwise be skipped (the PR deleted or renamed it): then a split must prove itself —
+   *  one carrying destination is enough to be a split, every deleted key must be carried, and keys that cannot be read refuse. */
+  function lookup(file: string, deleted: Set<number>, exempting: boolean): SplitLookup | undefined {
     const yaml = isYaml(file);
+    const target = renamedTo.get(file);
     const files = added.filter(f => yaml ? isYaml(f) : extname(f) === extname(file));
-    if (files.length < 2) return;
-    const source = entries(git(repo, ['show', main + ':' + file]), yaml).filter(e => deleted.has(e.line));
+    // An exempting file redistributed into even ONE new file (a partial split · a rename that lost keys) must prove coverage.
+    if (files.length < (exempting ? 1 : 2)) return;
+    const parsed = entries(git(repo, ['show', main + ':' + file]), yaml);
+    if (parsed === null) return exempting ? { undeterminable: `${file} on main: keys cannot be read (YAML alias/anchor or parse error)` } : undefined;
+    const source = parsed.filter(e => deleted.has(e.line));
     if (!source.length) return;
     const keys = new Set(source.map(e => e.key));
+    const tails = new Set(source.map(e => e.label.split('.').at(-1)!).filter(t => /\w/.test(t)));
     const union = new Map<string, Set<unknown>>();
     let destinations = 0;
+    /** keys carried by each destination — a rename is a real split only when OTHER files carry keys its target lacks */
+    const carried = new Map<string, Set<string>>();
     const folder = file.slice(0, file.length - extname(file).length) + '/';
     // Prefer an explicit shard directory so an unrelated new file cannot mask a missing key.
     const siblings = files.filter(f => f.startsWith(folder));
     for (const f of siblings.length >= 2 ? siblings : files) {
-      const rows = cache.get(f) ?? entries(git(repo, ['show', tree + ':' + f]), yaml);
+      const text = git(repo, ['show', tree + ':' + f]);
+      const rows = cache.has(f) ? cache.get(f)! : entries(text, yaml);
       cache.set(f, rows);
+      if (rows === null) {
+        // An unreadable shard of this split (its directory, or naming a deleted key) leaves the coverage unknown.
+        if (exempting && (f.startsWith(folder) || [...tails].some(t => text.includes(t)))) return { undeterminable: `${f}: keys cannot be read (YAML alias/anchor or parse error)` };
+        continue;
+      }
       if (!f.startsWith(folder) && !rows.some(e => keys.has(e.key) && (yaml || /\w/.test(e.key)))) continue;
       destinations++;
+      carried.set(f, new Set(rows.map(e => e.key).filter(k => keys.has(k))));
       for (const e of rows) {
         const values = union.get(e.key) ?? new Set();
         values.add(e.value);
         union.set(e.key, values);
       }
     }
-    if (destinations < 2) return;
-    // Repeated boilerplate in several unrelated files is not a split.
-    if (siblings.length < 2 && source.filter(e => union.has(e.key)).length < 2) return;
-    return { source, union };
+    if (destinations < (exempting ? 1 : 2)) return;
+    // Repeated boilerplate in unrelated files is not a split — except for an exempting file: one carried key already makes it one.
+    if (!exempting && siblings.length < 2 && source.filter(e => union.has(e.key)).length < 2) return;
+    // #47534 r1bf: git labels a rename (and, in a split, its largest shard). A rename is a multi-destination split only when
+    // another new file carries a deleted key its target does not — an unrelated test that repeats a line is no shard.
+    const targetKeys = target !== undefined ? carried.get(target) ?? new Set<string>() : null;
+    const multi = targetKeys === null
+      ? destinations >= 2
+      : [...carried].some(([f, ks]) => f !== target && [...ks].some(k => !targetKeys.has(k)));
+    // #47534 r1d: the source file the PR keeps (same path still in the result) carries its own keys — a key still there with a
+    // new value is an edit, never a drop. Unreadable / absent = no kept keys (fail closed: the drop check stays).
+    const keptText = spawnSync('git', ['-C', repo, 'show', `${tree}:${file}`], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    // `carried` = the new destinations ⊕ the kept source — what the result holds; the drop AND the rollback checks read it (r1e).
+    const carriedAll = new Map([...union].map(([k, v]) => [k, new Set(v)] as const));
+    for (const e of keptText.status === 0 ? entries(keptText.stdout, yaml) ?? [] : []) {
+      const values = carriedAll.get(e.key) ?? new Set();
+      values.add(e.value);
+      carriedAll.set(e.key, values);
+    }
+    return { source, yaml, multi, carried: carriedAll };
   }
   return { sources, lookup };
+}
+
+/** Is `commit` already in `base` (the branch saw it)? Unknown (git failure) = false — the refusal path stays (fail closed). */
+function isAncestor(repo: string, commit: string, base: string): boolean {
+  return spawnSync('git', ['-C', repo, 'merge-base', '--is-ancestor', commit, base], { encoding: 'utf8' }).status === 0;
+}
+
+/** The entries `commit` replaced in `file` (first-parent preimage minus its own version) that the split's union carries again —
+ *  their labels, or null when either version cannot be read (the caller keeps every missing line · fail closed). */
+function rolledBack(repo: string, commit: string, file: string, union: Map<string, Set<unknown>>): string[] | null {
+  const yaml = /\.ya?ml$/i.test(file);
+  const read = (rev: string): string | null => {
+    const r = spawnSync('git', ['-C', repo, 'show', `${rev}:${file}`], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout : '';
+  };
+  const before = entries(read(`${commit}^1`) ?? '', yaml);
+  const after = entries(read(commit) ?? '', yaml);
+  if (before === null || after === null) return null;
+  const kept = new Set(after.map(e => `${e.key}\0${String(e.value)}`));
+  return before.filter(e => !kept.has(`${e.key}\0${String(e.value)}`) && union.get(e.key)?.has(e.value)).map(e => e.label);
 }
 
 export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: string, opts: { windowHours?: number; minLines?: number; minCommitLines?: number; nowSec?: number; declared?: DeclaredRemovals; movedRatio?: number } = {}): StaleRevertResult {
@@ -176,8 +239,14 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
     if (ranges.length === 0) continue;
     const deleted = new Set<number>();
     for (const [s0, n] of ranges) for (let i = 0; i < n; i += 1) deleted.add(s0 + i);
-    const split = lookup(file, deleted);
-    if (!split && (kind === 'R' || ownDeleted.has(file))) continue;
+    const exempting = kind === 'R' || ownDeleted.has(file);
+    const found = lookup(file, deleted, exempting);
+    if (found && 'undeterminable' in found) {
+      splitHits.push({ file, commit: '', subject: `split not judged — ${found.undeterminable}`, lines: deleted.size, missing: [found.undeterminable] });
+      continue;
+    }
+    const split = found;
+    if (!split && exempting) continue;
     // Blame the whole file on main: a commit is «wiped» when every line it still owns in main is gone from the result.
     const porcelain = git(repo, ['blame', '--line-porcelain', main, '--', file]);
     const owned = new Map<string, { total: number; gone: number; time?: number; subject?: string; text: string[] }>();
@@ -206,11 +275,29 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
       else if (line.startsWith('summary ')) row.subject = line.slice(8);
     }
     for (const [commit, row] of owned) {
-      if (ownCommits.has(commit) || row.time === undefined || now - row.time > windowSec) continue;
+      if (ownCommits.has(commit)) continue;
+      // An exempting split must carry EVERY deleted key, however old its owner — the window only bounds the stale-copy check.
+      // Only a real multi-destination split of a deleted file proves coverage beyond the window (#47534 r1bf: a rename · one target).
+      const strict = !!split && exempting && split.multi;
+      if (!strict && (row.time === undefined || now - row.time > windowSec)) continue;
       if (split) {
         const removed = split.source.filter(e => owners.get(e.line) === commit);
         if (!removed.length) continue;
-        const missing = removed.filter(e => !split.union.get(e.key)?.has(e.value)).map(e => e.label);
+        const lost = removed.filter(e => !split.carried.get(e.key)?.has(e.value));
+        let missing = lost.map(e => e.label);
+        // STALE-BASE-REVERT-SPLIT-FALSE-POSITIVE (OP 12-17 · #47518 · #47428): a file the PR keeps, renames, or moves to ONE target (no multi-destination split) whose owner the
+        // branch already saw (owner ⊂ merge-base · main never changed those lines after the branch point) — a line the result
+        // lacks is the PR's own edit, not a stale copy. Only a value put BACK to what this commit replaced is a revert there.
+        if (!strict && missing.length && isAncestor(repo, commit, mergeBase)) {
+          const back = rolledBack(repo, commit, file, split.carried);
+          // OP 12-18 (#47534 r1cf · one rule): a YAML key PATH that was in the merge-base (owner ⊂ merge-base) and that no
+          // destination carries at all is DROPPED — refused whatever share of the file it is, rename or not (git mv dropping
+          // 3/15 keys). Only an EDIT (the key still carried — by a destination or by the kept source file itself — its value
+          // changed by the PR) is the PR's own work. Text lines
+          // carry no key, so there an edited line and a dropped one look alike: only a line put back (rollback) refuses.
+          const dropped = split.yaml ? lost.filter(e => !split.carried.has(e.key)).map(e => e.label) : [];
+          missing = back === null ? missing : [...new Set([...back, ...dropped])];
+        }
         const hit = { file, commit, subject: row.subject ?? '', lines: removed.length };
         if (missing.length) splitHits.push({ ...hit, lines: missing.length, missing });
         else moved.push(hit);
@@ -233,17 +320,39 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   let hits = candidates;
   if (candidates.length) {
     const ratio = opts.movedRatio ?? movedRatioFromPolicy();
-    const added = new Map<string, number>();
-    for (const line of git(repo, ['diff', '-U0', '--no-color', '--no-renames', mergeBase, head]).split('\n')) {
-      if (!line.startsWith('+') || line.startsWith('+++ ')) continue;
-      const t = line.slice(1).trim();
-      if (t) added.set(t, (added.get(t) ?? 0) + 1);
+    // MOVE-FOLD-OTHER-FILE (대표 OP 12-17 · #47461 FU): a line matched only after folding this['x'] → this.x counts as moved
+    // only when the PR added it to ANOTHER file than the hit's — a split carries the body into a new module, while a stale
+    // revert puts the old spelling back in the same file (in a string, template, regex or comment as much as in code).
+    // In the hit's own file only an exact (trimmed) match counts. No tokenizer: same-file folding gets no credit at all.
+    type Added = { file: string; used: boolean };
+    const exact = new Map<string, Added[]>();
+    const folded = new Map<string, Added[]>();
+    let file = '';
+    // core.quotepath=off: paths come back as written (non-ASCII too); only control characters, quotes and backslashes are
+    // C-quoted, and diffTargetPath undoes that. A path it cannot read is '' — and '' never earns folding credit.
+    for (const line of git(repo, ['-c', 'core.quotepath=off', 'diff', '-U0', '--no-color', '--no-renames', mergeBase, head]).split('\n')) {
+      if (line.startsWith('+++ ')) { file = diffTargetPath(line.slice(4)); continue; }
+      if (!line.startsWith('+')) continue;
+      const raw = line.slice(1).trim();
+      if (!raw) continue;
+      const row: Added = { file, used: false };
+      for (const [index, key] of [[exact, raw], [folded, moveKey(raw)]] as const) {
+        const list = index.get(key);
+        if (list) list.push(row); else index.set(key, [row]);
+      }
     }
+    const take = (list: Added[] | undefined, allowed: (row: Added) => boolean): boolean => {
+      const row = list?.find((r) => !r.used && allowed(r));
+      if (row) row.used = true;
+      return row !== undefined;
+    };
     hits = candidates.filter((h) => {
-      const text = (goneText.get(`${h.file}\0${h.commit}`) ?? []).map((x) => x.trim()).filter(Boolean);
+      const text = (goneText.get(`${h.file}\0${h.commit}`) ?? []).map((line) => line.trim()).filter(Boolean);
       if (!text.length) return true;
       let found = 0;
-      for (const t of text) { const n = added.get(t) ?? 0; if (n > 0) { added.set(t, n - 1); found += 1; } }
+      for (const t of text) {
+        if (take(exact.get(t), () => true) || take(folded.get(moveKey(t)), (row) => foldTargetOk(row.file, h.file))) found += 1;
+      }
       if (found / text.length >= ratio) { moved.push(h); return false; }
       return true;
     });
@@ -264,6 +373,49 @@ export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: st
   return { ok: false, mergeBase, hits, card, ...(moved.length ? { moved } : {}) };
 }
 
+/**
+ * STALE-BASE-REVERT-MOVE-FALSE-POSITIVE (12-17 #47428 refused for a pure move): a method body moved out of a class into
+ * `function f(this: C, …)` must read private members as `this['x']` and loses one indent level. The move check compares
+ * trimmed text with that one spelling folded (`this['x']` / `this["x"]` → `this.x`). A folded match only counts for lines the PR
+ * added to another file than the hit's (see MOVE-FOLD-OTHER-FILE above); the same file needs an exact match. Only ADDED lines are matched, so a stale copy (which adds nothing back) still refuses — fail closed is unchanged.
+ */
+export function moveKey(line: string): string {
+  // `obj.this['x']` is a property named this, not the receiver: skip a `this` after a word character, `$` or a single `.`;
+  // a spread `...this['x']` is the receiver and folds (#47482 r1b); `1..this['x']` is a numeric literal's property (#47482 r1c).
+  // Known limit: regex-level judging — any wrong call must only refuse (fail closed), never credit a move.
+  return line.trim().replace(/(?<![\w$])(?<!(?:^|[^.])\.)(?<!\d\.\.)this\[(['"])([A-Za-z_$][\w$]*)\1\]/g, 'this.$2');
+}
+
+/** Tests, fixtures, samples and scene packs are not where a split carries a module body (#47482 r1 ③ · OP 12-17). */
+const NOT_A_MOVE_TARGET = [/\.test\.[^/]+$/, /(^|\/)fixture[^/]*\//i, /(^|\/)sample\//i, /(^|\/)src\/ux-sim\/worlds\/packs\//];
+
+/** A folded match earns move credit only in another, readable, real-module file than the hit's. */
+export function foldTargetOk(target: string, hitFile: string): boolean {
+  return target !== '' && target !== hitFile && !NOT_A_MOVE_TARGET.some((re) => re.test(target));
+}
+
+/** `+++ ` header target → repo path. `b/x` as written; `"b/…"` C-unquoted (\\ \" \t \n \r and \ooo octal bytes as UTF-8);
+ *  /dev/null, another prefix or anything malformed → '' (no folding credit — fail closed). */
+export function diffTargetPath(target: string): string {
+  if (target.startsWith('b/')) return target.slice(2);
+  if (!target.startsWith('"b/') || !target.endsWith('"') || target.length < 4) return '';
+  const body = target.slice(3, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i]!;
+    if (c === '"') return '';
+    if (c !== '\\') { for (const b of Buffer.from(c, 'utf8')) bytes.push(b); continue; }
+    const next = body[i + 1];
+    const simple: Record<string, number> = { '\\': 0x5c, '"': 0x22, t: 0x09, n: 0x0a, r: 0x0d, a: 0x07, b: 0x08, f: 0x0c, v: 0x0b };
+    if (next !== undefined && next in simple) { bytes.push(simple[next]!); i += 1; continue; }
+    const oct = body.slice(i + 1, i + 4);
+    if (!/^[0-3][0-7]{2}$/.test(oct)) return '';
+    bytes.push(parseInt(oct, 8)); i += 3;
+  }
+  const decoded = Buffer.from(bytes).toString('utf8');
+  return decoded.includes('\uFFFD') ? '' : decoded;
+}
+
 /** kit/smart-merge/policy.yaml deletion_lines.moved_ratio — share of a hit's deleted lines the PR re-adds that makes it a move. */
 function movedRatioFromPolicy(): number {
   try {
@@ -272,10 +424,13 @@ function movedRatioFromPolicy(): number {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { parse } = require('yaml') as typeof import('yaml');
     const y = parse(readFileSync(new URL('../kit/smart-merge/policy.yaml', import.meta.url), 'utf8')) as { deletion_lines?: { moved_ratio?: unknown } };
-    const v = y?.deletion_lines?.moved_ratio;
-    // missing / malformed → nothing counts as a move (fail closed: the refusal stays)
-    return typeof v === 'number' && v > 0 && v <= 1 ? v : Number.POSITIVE_INFINITY;
-  } catch { return Number.POSITIVE_INFINITY; }
+    return movedRatioOf(y?.deletion_lines?.moved_ratio);
+  } catch { return movedRatioOf(undefined); }
+}
+
+/** The policy value as a ratio: missing / malformed → nothing counts as a move (fail closed: the refusal stays). */
+export function movedRatioOf(v: unknown): number {
+  return typeof v === 'number' && v > 0 && v <= 1 ? v : Number.POSITIVE_INFINITY;
 }
 
 if (import.meta.main) {

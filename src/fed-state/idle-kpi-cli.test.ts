@@ -43,6 +43,9 @@ test('CLI human output preserves other KPI lines and names stalled holders', asy
     const text = String(log.mock.calls.at(-1)?.[0]);
     expect(text).toContain('idle-with-work hands: 1 (HAND-A)');
     expect(text).toContain('stalled holders: 1 (HAND-B)');
+    expect(text).toContain('Policy changes passing the simulation gate (7d): 미측정');
+    expect(text).toContain('Incidents caught in advance by simulation (7d): 미측정');
+    expect(text).toContain('Expectation-table pass rate: 미측정');
     expect(text).not.toContain('HAND-NO-PANE');
     expect(text).toContain('\n');
   } finally { log.mockRestore(); }

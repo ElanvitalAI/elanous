@@ -1,5 +1,5 @@
 // DR-FAILOVER-ARG — SimKit 엣지 장면 매트릭스(무인 비상 이전 · ARG 감독) · 정책 리더 · 실전 명령 어댑터.
-// 장면 정본 = src/ux-sim/sim-world/ops/dr-failover-arg.ts (pack ops/dr-failover-arg). 재부팅 장면만 자식 프로세스(SIGKILL)로 돈다.
+// 장면 정본 = src/ux-sim/sim-world/ops/dr-failover-arg.ts (pack ops/dr-failover-arg-cases). 재부팅 장면만 자식 프로세스(SIGKILL)로 돈다.
 // DRF_TABLE=1 이면 결과 표(장면 · 생존 · ARG 행동 · GREEN/RED)를 찍는다 — HQ-MOVE.md §11 표의 원천.
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -66,7 +66,7 @@ describe('DR-FAILOVER-ARG scenes — survive ⊕ the supervisor really triaged a
   }, 120_000);
 
   test('the pack registers every in-process scene (the SIGKILL scene runs as a child process here)', () => {
-    const pack = parse(readFileSync(join(import.meta.dir, '../ux-sim/worlds/packs/ops/dr-failover-arg.yaml'), 'utf8')) as { scenarios: { id: string }[] };
+    const pack = parse(readFileSync(join(import.meta.dir, '../ux-sim/worlds/packs/ops/dr-failover-arg-cases.yaml'), 'utf8')) as { scenarios: { id: string }[] };
     expect(pack.scenarios.map((x) => x.id).sort()).toEqual(DR_FAILOVER_SCENES.filter((x) => !x.rebootAt).map((x) => x.id).sort());
     const expectRows = Object.keys((JSON.parse(readFileSync(join(import.meta.dir, '../ux-sim/worlds/expect/ops/dr-failover-arg.json'), 'utf8')) as { entries: Record<string, unknown> }).entries);
     expect(expectRows.sort()).toEqual(pack.scenarios.map((x) => `ops/${x.id}`).sort());

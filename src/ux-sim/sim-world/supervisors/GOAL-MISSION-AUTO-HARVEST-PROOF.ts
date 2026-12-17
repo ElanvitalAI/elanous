@@ -93,7 +93,7 @@ function lateLandedScene(root: string, policy: ReturnType<typeof loadFleetConduc
   return landedPrOf(liveMainSubjects(hq, policy, scan) ?? [], 'SIM-MAH-LATE');
 }
 
-export async function harvestScene(root: string) {
+export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?: boolean } = {}) {
   const before = getElanousConfigDirOverride(); const beforeSource = getElanousConfigDirOverrideSource();
   const track = process.env.ELANOUS_TRACK;
   setElanousConfigDir(root);
@@ -130,7 +130,10 @@ export async function harvestScene(root: string) {
     const ports = {
       hosts: (purpose: string) => (purpose === 'pregate' ? ['gate-hot', 'gate-cool'] : ['worker-a', 'worker-b']),
       pregateFacts: (h: string) => (h === 'gate-hot' ? { cpus: 8, load1: 40, ramFreeMb: 512 } : { cpus: 16, load1: 1, ramFreeMb: 64000 }),
-      readMission: (_h: string, _b: string, id?: string) => END[id ?? ''] ?? { status: 'done' as const, summary: `mission ${id?.slice(0, 8)} done · committed`, agent: 'codex',
+      readMission: (_h: string, _b: string, id?: string) => options.zeroTurnWithoutAuth && id === MID[RELAUNCH]
+        ? { status: 'failed' as const, summary: 'worker exited before responding', agent: 'codex',
+            tried: [{ body: 'codex', class: 'failed', why: 'worker exited before responding', code: 1, items: 0, output: false }] }
+        : END[id ?? ''] ?? { status: 'done' as const, summary: `mission ${id?.slice(0, 8)} done · committed`, agent: 'codex',
         tried: [{ body: 'codex', class: 'completed', why: 'completed', code: 0, items: 9, output: true }] },
       relaunchMission: (_h: string, _c: string, id: string, agent: string) => {
         const cell = Object.keys(MID).find(c => MID[c] === id)!;
@@ -190,6 +193,7 @@ export async function harvestScene(root: string) {
     await nodePass(deps(t1 + 60_000, 'sim-mah-2'));
     const laneAfterFirstPass = readFileSync(queue, 'utf8').split('\n').filter(Boolean);
     const stackAfterFirstPass = readLedger({ dir }).pregates[String(PR[STACK])]?.state ?? null;
+    const eventsAfterFirstPass = readFileSync(join(dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(x => JSON.parse(x));
     renameSync(`${queue}.lock.away`, `${queue}.lock`);
     parentState = 'MERGED';   // FU ②: the parent landed
     await nodePass(deps(t1 + 2 * 60_000, 'sim-mah-3'));
@@ -211,6 +215,8 @@ export async function harvestScene(root: string) {
     const events = (existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf8') : '').split('\n').filter(Boolean).map(x => JSON.parse(x) as { kind?: string; cell?: string; why?: string });
     const evidence = listChecklist(V).items.find(x => x.id === SHIP)?.evidence ?? '';
     return {
+      eventsAfterFirstPass,
+      events,
       observed: {
         registered,
         shipped: shipped.map(s => `${s.cell} · ${s.draft ? 'draft' : 'ready'} · ${s.repo} · ${s.title}`).sort(),

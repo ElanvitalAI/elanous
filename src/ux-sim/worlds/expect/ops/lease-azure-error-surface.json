@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEASE-AZURE-ERROR-SURFACE": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The lease and receipts preserve QuotaExceeded, limit 3 and required 4. Policy retries D2s_v5 on Spot."
+    }
+  }
+}

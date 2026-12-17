@@ -10,7 +10,7 @@ import { REVIEW_HOST_CAPS_POLICY_FILE } from '../kit/review-host-caps/index.js';
 import { REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, RELAY_REVIEW_REFUSAL, explicitReviewerOf, relayFailureCode, type PlacedReviewBrain, type ReviewBrainRequest } from './review-brain-placement.js';
 import { authorFamilies, decideReviewer, loadReviewMixPolicy, REVIEWERS, reviewerModel, weightOf, type ReviewMixPolicy, type Reviewer, type StickyReview } from '../kit/review-mix/index.js';
 import { OVERLOAD_RE } from '../kit/review-loop/index.js';
-import { grokPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, liveStickyReview, reconcileStickyReassignment, recordStickyReassignment, type GrokQuotaIo, type ReassignmentRemote, type ReassignmentState } from '../kit/review-mix/live.js';
+import { liveGrokQuotaIo, weeklyPlacementBlock, livePrHeadRetrySpent, liveReviewFailureBlocks, liveStickyReview, reconcileStickyReassignment, recordStickyReassignment, type GrokQuotaIo, type ReassignmentRemote, type ReassignmentState } from '../kit/review-mix/live.js';
 import { projectLegacyReviewResult, projectReviewLedger } from '../kit/stage-ledger/review.js';
 import type { StageRow } from '../kit/stage-ledger/index.js';
 import { redactSecretText } from '../debug/log.js';
@@ -31,8 +31,6 @@ export function placementUnavailableResult(pr: number | undefined, failureReason
 }
 
 export interface ReviewPlacementPolicy {
-  /** claude-acp local slots on the HQ (kept for older readers — `localSlots['claude-acp']` is the same number). */
-  readonly acpLocalSlots?: number;
   /** REVIEW-TERRA-LOCAL-SLOT: per reviewer, the bounded local lane on the HQ (review_cap 0) — a reviewer whose only usable
    *  account lives on the HQ (12-09: codex team · third re-logged on mshq only, every review host holds the spent default). */
   readonly localSlots?: Readonly<Partial<Record<Reviewer, number>>>;
@@ -87,9 +85,8 @@ export function parseReviewPlacementPolicy(doc: unknown): ReviewPlacementPolicy 
     if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) throw new Error(`review-host-caps: acp_local_slots.${reviewer} must be a nonnegative integer`);
     localSlots[reviewer as Reviewer] = n;
   }
-  const slots = localSlots['claude-acp'] ?? 0;
   return {
-    acpLocalSlots: slots, localSlots,
+    localSlots,
     remoteEntry: str(p.remote_entry, 'remote_entry'), remoteConfigDir: str(p.remote_config_dir, 'remote_config_dir'), remoteCwd: `$HOME/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}`, // the host's HQ bare repo (the `eln hq seat` layout)
     sshConnectTimeoutSec: num(p.ssh_connect_timeout_sec, 'ssh_connect_timeout_sec', 1), hostsTriedMax: num(p.hosts_tried_max, 'hosts_tried_max', 1),
     waitPollSec: num(p.wait_poll_sec, 'wait_poll_sec', 1), waitMaxMin: num(p.wait_max_min, 'wait_max_min', 0),
@@ -563,7 +560,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     const localBrain = brainOn(i.localHost);
     // REVIEW-TERRA-LOCAL-SLOT: the bounded HQ lane is per reviewer (review-host-caps.yaml placement.acp_local_slots) — claude-acp
     // since #43687 · terra since 12-09 (the codex accounts with room were signed in on the HQ only).
-    const localSlots = reviewer ? i.policy.localSlots?.[reviewer] ?? (reviewer === 'claude-acp' ? i.policy.acpLocalSlots ?? 0 : 0) : 0;
+    const localSlots = reviewer ? i.policy.localSlots?.[reviewer] ?? 0 : 0; // REVIEW-NO-HARDCODED-REVIEWERS B4: per reviewer only (the claude-acp alias field is gone)
     const acpException = facts.localCap === 0 && localSlots > 0 && d.isHq?.();
     if (acpException && localBrain && i.runLocal) {
       const release = d.claimLocalAcp?.(localSlots, reviewer);
@@ -696,13 +693,14 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       reassignmentWhy ??= why;
     }
     if (decision) placementFailures.push(`${reviewer}: ${why}`);
-    if (reviewer === 'claude-acp') {
+    // REVIEW-NO-HARDCODED-REVIEWERS B4: the per-host login story belongs to a pooled reviewer (review.yaml account_pool) — not a name.
+    if (reviewer && reviewerAccountPool(reviewer)) {
       const host = placed.kind === 'remote' ? placed.hosts[0] : i.localHost;
       // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ②: a reviewer out on its failure streak was reported «not signed-in» (12-12 07:15 —
       //   read as a login fault). Blocked → the block's own line · no account on the host → «not signed-in» (the door saw no login).
-      fallback = refusals.length ? `claude-acp remote dispatch refused: ${refusals.join(', ')}`
-        : blockedWhy ? `claude-acp blocked: ${blockedWhy}`
-        : accountOn(host) ? `no claude-acp slot on ${host}` : `claude-acp not signed-in on ${host}`;
+      fallback = refusals.length ? `${reviewer} remote dispatch refused: ${refusals.join(', ')}`
+        : blockedWhy ? `${reviewer} blocked: ${blockedWhy}`
+        : accountOn(host) ? `no ${reviewer} slot on ${host}` : `${reviewer} not signed-in on ${host}`;
       const next = nextReviewer();
       if (next) {
         if (await waitBusy(next)) continue;
@@ -760,8 +758,14 @@ export function placedReviewsByHost(psText?: string): Map<string, number> {
   return out;
 }
 
+/** REVIEW-NO-HARDCODED-REVIEWERS B4 — the account pool of a reviewer (review.yaml reviewers.<r>.account_pool) · unreadable/none = undefined. */
+function reviewerAccountPool(reviewer: Reviewer): string | undefined {
+  try { return loadReviewMixPolicy().reviewers[reviewer].accountPool; } catch { return undefined; }
+}
+
 /** Hold the first free slot for the lifetime of the existing ACP review. Kernel locks also release on process exit. */
-export function claimLocalReviewAcpSlot(stateRoot: string, slots: number, reviewer: Reviewer = 'claude-acp'): (() => void) | null {
+export function claimLocalReviewAcpSlot(stateRoot: string, slots: number, reviewer?: Reviewer): (() => void) | null {
+  if (!reviewer) return null; // B4: no reviewer = no lane (the old 'claude-acp' default is gone — a lane is always named)
   const { join } = require('node:path') as typeof import('node:path');
   const { tryAdvisoryFileLock } = require('../storage/advisory-file-lock.js') as typeof import('../storage/advisory-file-lock.js');
   for (let slot = 0; slot < slots; slot++) {
@@ -817,7 +821,8 @@ function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: R
 
 /** Live ports (ssh · tar · POOL-CAPS ⊕ resource facts · this host's world name). */
 /** `o.grokQuota` — a scene replaces only the grok quota store (REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED); the review cap still comes from the policy. */
-export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: GrokQuotaIo } = {}): PlacementRunDeps & { localHost: string } {
+export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: GrokQuotaIo;
+  /** the review policy whose rows decide the blocks (scenes inject · absent = the shipped one) */ readonly mixPolicy?: ReviewMixPolicy } = {}): PlacementRunDeps & { localHost: string } {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
   const { mkdirSync, readdirSync } = require('node:fs') as typeof import('node:fs');
@@ -843,13 +848,16 @@ export function livePlacementDeps(stateRoot: string, o: { readonly grokQuota?: G
         const ch = require('../kit/claude-hands/index.js') as typeof import('../kit/claude-hands/index.js');
         return ch.reviewAccounts(ch.loadClaudeHandsPolicy());
       } catch { return [] as string[]; } })(); // unreadable policy → empty pool (no claude-acp placement · never an unrestricted default)
-      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, reviewer === 'grok', reviewer === 'claude-acp' ? claudePool : undefined);
+      // REVIEW-NO-HARDCODED-REVIEWERS B4: a measured window is required for a weekly-capped reviewer (its blocked rule) · a pooled reviewer
+      //   thinks only with its pool's review accounts — both read from the reviewer's policy rows.
+      return (host, reviewer) => door.forHostRoute(host, mix.reviewers[reviewer].engine, rows, mix.blockRules[reviewer]?.weeklyCapPercent !== undefined,
+        mix.reviewers[reviewer].accountPool === 'claude' ? claudePool : undefined);
     },
     relayFor: () => liveRelayFor(policy),
     // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED: a placed review decides with no signals (the door resolves accounts per host) — grok's review
     // cap (review.yaml blocked.grok.weekly_cap_percent · 대표 11-11 70 %) is checked here, so a weighted grok slot never runs over it.
     reviewerBlocked: reviewer => liveReviewFailureBlocks(stateRoot)[reviewer]
-      ?? (reviewer === 'grok' ? grokPlacementBlock(undefined, o.grokQuota) : null),
+      ?? weeklyPlacementBlock(reviewer, (o.mixPolicy ?? loadReviewMixPolicy()).blockRules[reviewer], o.grokQuota ?? liveGrokQuotaIo(stateRoot)), // the row's own cap ⊕ its provider's usage (B2 · #47147 r1d)
     sticky: {
       policy: () => loadReviewMixPolicy(),
       read: (pr, mix, now) => liveStickyReview(stateRoot, pr, mix, now),

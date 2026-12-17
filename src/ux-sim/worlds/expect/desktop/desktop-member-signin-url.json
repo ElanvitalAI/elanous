@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MEMBER-SIGNIN-URL": {
+      "expect": "green",
+      "reason": "Shipped member page, API rejection, session handoff, new handle, cancellation and foreign cookie.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LAUNCHD-TIMEOUT-KILL
+    module: src/ux-sim/sim-world/ops/launchd-timeout-kill.ts

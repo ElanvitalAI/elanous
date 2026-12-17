@@ -195,7 +195,7 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
  * Dedupe by (PR, head): a head that already had a job never gets a second one (a failed pregate → needs-finisher card).
  */
 export interface FinishCand { pr: PrInfo; kind: FinishKind; need?: 'receipt' | 'baseline'; rawMissing?: boolean; avoidHost?: string; parentHeads?: readonly string[]; speculative?: boolean; red?: { dir: string; failed: ReadonlyArray<{ name: string; exit: number }> } }
-export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps, apply: boolean): FinishOutcome[] {
+export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps, apply: boolean, canStart?: () => boolean): FinishOutcome[] {
   if (!cands.length) return [];
   const concurrency = readFinisherConcurrency(d.stateRoot);
   // LAND-FINISHER-RESOLVE-SPLIT (OP 12-15 02:3x · batches 01:59 · 02:14 KST): detached pregates and LLM merge capsules used to share
@@ -209,6 +209,7 @@ export function runFinisher(book: FinishBook, cands: FinishCand[], d: FinishDeps
   let autofixes = 0;
   const at = d.now().toISOString();
   for (const { pr, kind, need, rawMissing, avoidHost, parentHeads, speculative, red } of cands) {
+    if (canStart && !canStart()) break;
     const key = rawMissing && kind === 'pregate' ? `${jobKey(pr.number, pr.head, kind)}:raw-recovery` : jobKey(pr.number, pr.head, kind);
     // Old book rows: a refresh used to live under `pr@head` too — only a refresh/rebuild row there counts as a refresh.
     const legacy = (kind === 'refresh' || kind === 'rebuild') ? book.jobs[jobKey(pr.number, pr.head)] : undefined;

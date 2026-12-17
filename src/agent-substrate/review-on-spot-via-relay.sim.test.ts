@@ -28,7 +28,7 @@ const HQ = 'mshq';
 const PERM = 'minim5';
 const mixPolicy = () => ({ ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 1, 'gemini-acp': 0 } });
 const decisionFor = (pr: number) => decideReviewer({ pr, policy: mixPolicy(), signals: {
-  codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false,
+  codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false, weeklyUsableAt: () => false,
 } });
 const placement = () => ({ ...loadReviewPlacementPolicy(), localSlots: {} });
 

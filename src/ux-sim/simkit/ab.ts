@@ -17,6 +17,7 @@ import { canonicalJson } from '../sim-world/recorder.js';
 import type { SimWorldEngineOption } from '../sim-world/types.js';
 import { loadSimKitPolicy, type SimKitPolicy } from './policy.js';
 import type { SimKitReceipt } from './receipt.js';
+import type { SimKitAbVerdict } from './ab-verdict.js';
 
 export const SIMKIT_AB_GRAPH = resolve(import.meta.dir, '../../../graphs/sim/simkit-ab.yaml');
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -62,7 +63,7 @@ export interface SimKitAbReceipt {
   readonly b: SimKitAbSide;
   readonly axes: SimKitAbAxes | null;
   readonly decision: { readonly choice: string | null; readonly rationale: string; readonly matchedRule: string | null; readonly inputHash: string } | null;
-  readonly verdict: 'b-better' | 'a-better' | 'tie' | 'b-regressed' | 'error';
+  readonly verdict: SimKitAbVerdict;
   readonly graphStatus: string;
   readonly digest: string;
   readonly wallMs: number;

@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import {
-  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, repairNote, repairPushBack, repairTargetOf, type RepairPushOps,
+  endAfterRepair, fillRepairRuntimeArgv, loadRepairTargetPolicy, parseRepairTargetPolicy, repairNote, repairPushBack, repairPushStage, repairTargetOf, type RepairPushOps,
 } from './capsule-repair-target.js';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from './fleet.js';
@@ -260,4 +260,48 @@ test('#46595 r1 core ②: no repair of this run and the owner moved the PR head 
   expect([r.pushed, r.reached, r.line]).toEqual([null, false, `repair: ${T.branch} moved aaaaaaaaaaaa → cccccccccccc by a push this capsule did not make — not this repair`]);
   const e = endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568');
   expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=none ')]).toEqual(['blocked', true]);
+});
+
+test('TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ①: a gate-failed run pushes its committed repair to the PR branch (policy push_on_terminal) · tests=red', () => {
+  const policy = loadRepairTargetPolicy(POLICY_PATH);
+  expect(policy.pushOnTerminal).toEqual(['gate-failed']);
+  expect(repairPushStage(end('blocked', 'terminal gate-failed (failed)'), policy)).toBe('gate-failed');
+  expect(repairPushStage(end('done', 'terminal worktree-completed (done)'), policy)).toBe('done');
+  for (const reason of ['terminal aborted (failed)', 'goal timeout: wallclock-cap: 90 min', 'stopped']) expect(repairPushStage(end('blocked', reason), policy)).toBeNull();
+  expect(repairPushStage(end('blocked', 'terminal gate-failed (failed)'), { pushOnTerminal: [] })).toBeNull(); // the old rule
+  const g = fakeGit({ remote: HEAD0, heads: { '/wt.worktrees/self-1': HEAD1 } });
+  const r = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1'], remote: 'origin', repo: '/repo', push: repairPushStage(end('blocked', 'terminal gate-failed (failed)'), policy) !== null, ops: g.ops });
+  expect([r.reached, r.stranded, g.calls.filter((c) => c.includes(' push '))]).toEqual([true, null, [`/wt.worktrees/self-1: push -q origin ${HEAD1}:refs/heads/${T.branch}`]]);
+  const e = endAfterRepair(end('blocked', 'terminal gate-failed (failed)'), T, r, 'LAND-REPAIR-40568');
+  expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=40568 head=bbbbbbbbbbbb tests=red ')]).toEqual(['done', true]);
+  expect(parseRepairTargetPolicy({ runtime: 'r', remote: 'o', note: 'n', commit_message: 'm', push_on_terminal: ['Bad Stage'] }).errors[0]).toContain('push_on_terminal');
+});
+
+test('#47545 r1 edge: only the graph engine\'s own failed terminal pushes — a stop or a reason merely naming it never does', () => {
+  const policy = loadRepairTargetPolicy(POLICY_PATH);
+  expect(repairPushStage({ state: 'blocked', reason: 'terminal gate-failed (failed)' }, policy)).toBe('gate-failed');
+  for (const reason of ['stopped: terminal gate-failed (failed)', 'terminal gate-failed (failed) · extra', 'graph run printed no terminal (exit 1) after terminal gate-failed (failed)', 'terminal gate-failed (done)'])
+    expect(repairPushStage({ state: 'blocked', reason }, policy)).toBeNull();
+  expect(repairPushStage({ state: 'failed' as never, reason: 'terminal gate-failed (failed)' }, policy)).toBeNull();
+});
+
+test('#47545: the push carries the auto-repair mark — one empty commit (trailer ⊕ Repair-Of) on top of the repair, then pushed', () => {
+  const calls: string[] = []; let marked = false; let remote = HEAD0;
+  const ops: RepairPushOps = {
+    git(cwd, args) {
+      calls.push(`${cwd}: ${args.join(' ')}`);
+      if (args[0] === 'rev-parse') return `${cwd === '/wt' ? HEAD0 : marked ? HEAD2 : HEAD1}\n`;
+      if (args.includes('commit')) { marked = true; return ''; }
+      if (args[0] === 'merge-base') return '';
+      if (args[0] === 'push') { remote = args[3]!.split(':')[0]!; return ''; }
+      if (args[0] === 'ls-remote') return `${remote}\trefs/heads/${T.branch}\n`;
+      return '';
+    },
+  };
+  const r = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1'], remote: 'origin', repo: '/repo', push: true, ops, mark: { trailer: 'Land-Repair', value: 'rro', subject: 'repair #40568: mark' } });
+  expect(calls.find((c) => c.includes(' commit '))).toBe(`/wt.worktrees/self-1: -c user.name=elanous-capsule -c user.email=capsule@elanous.invalid commit -q --no-verify --allow-empty -m repair #40568: mark\n\nLand-Repair: rro\nRepair-Of: ${HEAD0}`);
+  expect([r.pushed, r.reached]).toEqual([HEAD2, true]);
+  // the mark policy unreadable → the driver asks no push and names why
+  const quiet = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1'], remote: 'origin', repo: '/repo', push: false, ops: fakeGit({ remote: HEAD0, heads: { '/wt.worktrees/self-1': HEAD1 } }).ops, noPushWhy: 'mark unreadable — not pushed (fail closed)' });
+  expect(quiet.line).toEndWith('· mark unreadable — not pushed (fail closed)');
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-AB-POLICY": {
+      "expect": "green",
+      "reason": "BRD loses three checks without the breach fallback. Identical policies tie.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

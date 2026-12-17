@@ -63,6 +63,7 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   // Unknown classes are worker-only until explicitly declared HQ-essential.
   if (f.hq && !liveHqLoadPolicy()?.essential.includes(purpose)) return no('HQ is reserved for essential workloads');
   if (f.state && f.state !== 'active') return no(`registry state ${f.state}`);
+  if (f.registryHealth === 'unmeasured' || (!f.registryHealth && f.health === 'unknown')) return no('registry health unmeasured');
   if (purpose === 'tsc' && f.registryHealth && f.registryHealth !== 'ready') return no(`registry health ${f.registryHealth}`);
   // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: GUARDIAN's per-purpose knob in the host's registry row (eligible.<purpose>) decides
   // admission over the role/tag — 0 = never, 1 = admitted without the role · health · state · HQ · paid approval still apply.
@@ -111,7 +112,7 @@ export function hostsByTag(selector: string, opts: { facts?: ResourceFacts; sche
   const schema = opts.schema !== undefined ? opts.schema : tryHostTagSchema();
   // A paid VM nobody approved is never used — the same rule every purpose route keeps (eligibility).
   const all = [...facts.hosts, ...(opts.includeRetired ? facts.retiredHosts ?? [] : [])].filter(h => !h.paid || h.paidApproved);
-  return selectFrom(all.map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready' })), selector, schema).map(h => h.host);
+  return selectFrom(all.map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'unmeasured' })), selector, schema).map(h => h.host);
 }
 
 /** Roles that make a host a worker (a place a mirror lease, a rail catch-up or a gate run may target). */

@@ -50,7 +50,8 @@ test('shadow run at cut time records would-run cut and starts nothing', async ()
   const [out] = await cli(['run', '0.3.36', '--rehearsal-at', '2026-11-25T13:00:00Z', '--cut-at', '2026-11-25T19:00:00Z', '--publish-at', '2026-11-25T21:00:00Z', '--at', '2026-11-25T19:00:00Z', '--json']);
   expect(out!.mode).toBe('shadow');
   const kinds = (out!.events as Array<{ kind: string; step?: string }>).filter(e => e.kind === 'would-run').map(e => e.step);
-  expect(kinds).toEqual(['notes', 'roster', 'schedule', 'cut']);
+  // #46315 moved notes after cut (needs: ['cut']) — at cut time it is not due yet
+  expect(kinds).toEqual(['roster', 'schedule', 'cut']);
 });
 
 test('RELEASE-GRAPH-PREGATEHOST-FALLBACK passes in the release SimKit world', async () => {

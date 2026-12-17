@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-ONBOARD-CATCHUP-PROGRESS": {
+      "expect": "green",
+      "reason": "Each spot onboarding step writes a start and an end row (rc · wall ms · stderr tail); a hung step is a start without an end.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

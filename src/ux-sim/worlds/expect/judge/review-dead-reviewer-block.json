@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-DEAD-REVIEWER-BLOCK": {
+      "expect": "green",
+      "reason": "Five missing verdicts across five PRs redirect Claude's next review to Gemini, report login once and expire after 60 minutes.",
+      "greenSince": "REVIEW-DEAD-REVIEWER-BLOCK"
+    }
+  }
+}

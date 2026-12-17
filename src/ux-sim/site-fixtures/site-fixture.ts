@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -142,4 +142,71 @@ export function loadSiteFixture(dir: string) {
 export function handleSiteFixtureEvent(event: { type: string; dir: string }) {
   if (event.type !== 'sim.fixture.site-saved') return { status: 'ignored' as const, reason: 'unsupported event', input: event, next: 'Send sim.fixture.site-saved.' };
   return loadSiteFixture(event.dir);
+}
+
+/** Turn a local webclone mirror or project screenshot into a deliberately inert SimKit site. */
+export function siteFixtureFromClone(sourcePath: string, outDir: string) {
+  const input = resolve(sourcePath), output = resolve(outDir);
+  const policy = loadSimKitPolicy().siteFixture;
+  const reject = (reason: string) => ({ status: 'rejected' as const, reason, input, output, policy });
+  if (!existsSync(input)) return reject('source does not exist');
+  if (lstatSync(input).isSymbolicLink()) return reject('symbolic link source is unsupported');
+  if (existsSync(output)) return reject('output already exists');
+  // Classify the input before touching the output side: an unsupported source is rejected
+  // without creating (or failing to create) a staging directory.
+  const isCapture = statSync(input).isFile() && /\.(png|jpe?g|webp)$/iu.test(input);
+  const isMirror = !isCapture && statSync(input).isDirectory() && existsSync(join(input, 'MIRROR.json'));
+  if (!isCapture && !isMirror) return reject('source must be a webclone mirror or project capture image');
+  let stage: string;
+  try { stage = mkdtempSync(join(dirname(output), '.simkit-site-')); }
+  catch (error) { return reject(error instanceof Error ? error.message : String(error)); }
+  try {
+    if (isCapture) {
+      const image = `capture${input.slice(input.lastIndexOf('.')).toLowerCase()}`;
+      if (statSync(input).size > policy.maxBytes) return reject('capture exceeds policy max_bytes');
+      copyFileSync(input, join(stage, image));
+      writeFileSync(join(stage, 'index.html'), `<!doctype html><html><body><img alt="Project capture" src="${image}"></body></html>`);
+    } else {
+      const manifest = JSON.parse(readFileSync(join(input, 'MIRROR.json'), 'utf8')) as {
+        source?: string;
+        items?: { url?: string; kind: string; localPath: string; status: number }[];
+      };
+      if (!Array.isArray(manifest.items)) return reject('invalid webclone manifest');
+      const source = manifest.source ? new URL(manifest.source) : null;
+      const page = manifest.items.find(item => item.kind === 'page' && item.status === 200 && (
+        source ? item.url === source.origin + source.pathname : item.localPath === 'index.html'
+      ));
+      if (!page) return reject('webclone mirror needs a successful entry page');
+      const mirrorRoot = realpathSync(input);
+      function mirrorFile(localPath: string): string | null {
+        const file = resolve(mirrorRoot, localPath);
+        if (!file.startsWith(mirrorRoot + sep) || relative(mirrorRoot, file).split(sep).join('/') !== localPath) return null;
+        return existsSync(file) && lstatSync(file).isFile() && realpathSync(file) === file ? file : null;
+      }
+      const pageFile = mirrorFile(page.localPath);
+      if (!pageFile || statSync(pageFile).size > policy.maxBytes) return reject('invalid or oversized mirror page');
+      const sourceHtml = readFileSync(pageFile, 'utf8');
+      const dom = new JSDOM(sourceHtml);
+      const title = dom.window.document.title || dom.window.document.querySelector('h1')?.textContent || 'Site fixture';
+      const description = dom.window.document.querySelector('h1')?.textContent || title;
+      dom.window.close();
+      const escape = (value: string) => value.replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;');
+      const images: string[] = [];
+      let total = 0;
+      for (const item of manifest.items) {
+        if (item.kind !== 'image' || item.status !== 200) continue;
+        const file = mirrorFile(item.localPath);
+        if (!file) return reject('invalid mirror image path');
+        total += statSync(file).size;
+        if (total > policy.maxBytes) return reject('mirror images exceed policy max_bytes');
+        const dest = join(stage, item.localPath);
+        mkdirSync(dirname(dest), { recursive: true });
+        copyFileSync(file, dest);
+        images.push(item.localPath);
+      }
+      writeFileSync(join(stage, 'index.html'), `<!doctype html><html><head><title>${escape(title)}</title></head><body><h1>${escape(description)}</h1>${images.map(path => `<img alt="" src="${escape(path)}">`).join('')}</body></html>`);
+    }
+    return saveSiteFixture(stage, output);
+  } catch (error) { return reject(error instanceof Error ? error.message : String(error)); }
+  finally { rmSync(stage, { recursive: true, force: true }); }
 }

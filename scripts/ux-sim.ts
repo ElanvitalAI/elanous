@@ -6,6 +6,7 @@
 // 사용:
 //   bun scripts/ux-sim.ts                          # 전 국면을 한 번에
 //   bun scripts/ux-sim.ts streaming --queue 2      # 한 국면 · 큐 2건
+//   bun scripts/ux-sim.ts sim <world/scene>      # 등록된 SimKit 장면
 //   bun scripts/ux-sim.ts --list                   # 국면 목록
 //   bun scripts/ux-sim.ts --esc 3                  # ⭐ 자식 3개가 도는 상태에서 ESC 시나리오
 //   bun scripts/ux-sim.ts --computer-use capture-stalls # 브라우저 없이 캡처 매달림 관측
@@ -32,6 +33,18 @@ const PHASES: TurnPhase[] = [
 ];
 
 const argv = process.argv.slice(2);
+
+// Run sharded scenes through the same SimKit entry as `eln sim run`.
+if (argv[0] === 'sim') {
+  const [ref, extra] = argv.slice(1);
+  if (!ref || extra !== undefined) {
+    console.error('usage: bun scripts/ux-sim.ts sim <world/scene>');
+    process.exit(2);
+  }
+  const { runSimKitCli } = await import('../src/cli/simkit-cli.js');
+  await runSimKitCli(ref, { json: true });
+  process.exit(Number(process.exitCode ?? 0));
+}
 
 if (argv[0] === 'release-world') {
   if (argv.length !== 1) { console.error('usage: bun scripts/ux-sim.ts release-world'); process.exit(2); }

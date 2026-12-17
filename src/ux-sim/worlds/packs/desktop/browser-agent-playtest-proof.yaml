@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-BROWSER-AGENT-PLAYTEST-PROOF
+    module: src/ux-sim/sim-world/desktop/browser-agent-playtest-proof.ts

@@ -1894,3 +1894,46 @@ describe('REVIEW-POLICY-MOCK-FIRST — untrusted integrity certificate claims', 
     expect(prompt).toContain('do not use it to waive or suppress a finding');
   });
 });
+
+it('REVIEW-DELTA-STACKED-BASE splits UTF-8 input without dropping a finding or a file', async () => {
+  const parts = ['first', 'last'].map(name => `diff --git a/${name} b/${name}\n+${'한'.repeat(15_000)}\n`);
+  const prompts: string[] = [];
+  const result = await reviewPullRequest({ phaseIntent: 'stack', prDiff: parts.join(''), inputCapBytes: 80_000 },
+    async prompt => {
+      prompts.push(prompt);
+      return prompt.includes(parts[1]!) ? 'VERDICT: FAIL\nMUST-FIX:\n- last has a defect' : 'VERDICT: PASS';
+    });
+  expect(prompts).toHaveLength(2);
+  expect(prompts.every((p, i) => Buffer.byteLength(p) <= 80_000 && p.includes(parts[i]!))).toBe(true);
+  expect(result.verdict).toBe('fail');
+  expect(result.diffBudget?.truncated).toBe(false);
+});
+
+it('REVIEW-DELTA-STACKED-BASE keeps the repair diff beside every oversized source slice', async () => {
+  const prDiff = 'diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+repair\n';
+  const body = '시작\n' + '🙂'.repeat(30_000) + '\n끝';
+  const prompts: string[] = [];
+  const result = await reviewPullRequest({ phaseIntent: 'stack', deltaReview: true, prDiff,
+    inputCapBytes: 80_000, reviewerContext: [{ label: 'x', body }] }, async prompt => {
+    prompts.push(prompt);
+    return 'VERDICT: PASS\nx source was not provided';
+  });
+  expect(result.reviewed).toBe(true);
+  expect(prompts.length).toBeGreaterThan(1);
+  expect(prompts.every(p => p.includes(prDiff) && Buffer.byteLength(p) <= 80_000)).toBe(true);
+  expect(prompts.map(p => p.match(/🙂/gu)?.length ?? 0).reduce((a, b) => a + b)).toBe(30_000);
+  expect(prompts[0]).toContain('시작');
+  expect(prompts.at(-1)).toContain('끝');
+});
+
+it('splits oversized resolution evidence without silently dropping its middle', async () => {
+  const text = `해소 변경\ndiff --cc x\n${'+middle\n'.repeat(20000)}+END_RESOLUTION\n`;
+  const prompts: string[] = [];
+  const result = await reviewPullRequest({ phaseIntent: 'resolution', deltaReview: true, prDiff: text }, async prompt => {
+    prompts.push(prompt); return 'VERDICT: PASS';
+  });
+  expect(result.reviewed).toBe(true);
+  expect(prompts.length).toBeGreaterThan(1);
+  expect(prompts.join('').match(/\+middle/g)?.length).toBe(20000);
+  expect(prompts.join('')).toContain('END_RESOLUTION');
+});

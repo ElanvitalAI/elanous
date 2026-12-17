@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TICK-FINISHER-BUDGET": {
+      "expect": "green",
+      "reason": "Three live-mode ticks share the finisher budget and drain off-list reads within the land cadence.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

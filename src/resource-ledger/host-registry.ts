@@ -129,6 +129,22 @@ export function readRetiredPlacementHosts(stateRoot: string, now: Date): Readonl
   return retired;
 }
 
+/** Pure: the registryReason of the newest world-actor row that changed — or explicitly set — this host's registry health (host:<h> or
+ *  vm:<h>) — not the newest row's reason (a tag / proposal row carries the old health with its own reason). null = no health change seen. */
+export function healthReasonOf(events: readonly { event: string }[], host: string): string | null {
+  let prev: unknown; let reason: string | null = null;
+  for (const e of events) {
+    if (e.event !== 'world-actor') continue;
+    const a = (e as unknown as { actor?: { id?: string; meta?: Record<string, unknown> } }).actor;
+    if (!a || (a.id !== `host:${host}` && a.id !== `vm:${host}`) || !a.meta || !('registryHealth' in a.meta)) continue;
+    const h = a.meta.registryHealth;
+    // a write that moved health, or one that named the health explicitly (an operator's maintenance hold on a host already down)
+    if (h !== prev || a.meta.registryHealthSet === true) reason = typeof a.meta.registryReason === 'string' ? a.meta.registryReason : null;
+    prev = h;
+  }
+  return reason;
+}
+
 const sameRow = (a: HostRow | null, b: HostRow): boolean => !!a && a.registered === b.registered && a.state === b.state && a.health === b.health
   && JSON.stringify([...a.tags].sort()) === JSON.stringify([...b.tags].sort()) && JSON.stringify(a.guardian) === JSON.stringify(b.guardian);
 
@@ -166,7 +182,9 @@ function routePurposes(): readonly string[] {
 }
 
 /** Pure: plan one write against the current row — the whole CRUD contract (authority · validation · idempotency · audit). */
-export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string): HostWritePlan {
+/** `healthReason` = the reason of the write that last set the current health (healthReasonOf) — a write that names the health with a
+ *  different reason is applied even when the row is otherwise unchanged (HOST-HEALTH-REASON-OPERATOR-HOLD r1). */
+export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string, healthReason: string | null = null): HostWritePlan {
   const by = norm(w.by);
   const change: Record<string, unknown> = {};
   for (const k of ['addTags', 'removeTags', 'kind', ...GUARDIAN_FIELDS] as const) if (w[k] !== undefined) change[k] = w[k];
@@ -197,10 +215,15 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   const guardian: Record<string, unknown> = { ...(current?.guardian ?? {}) };
   for (const k of GUARDIAN_FIELDS) if (k !== 'health' && w[k] !== undefined) guardian[k] = k === 'capacity' ? mergeCapacity(guardian.capacity, w.capacity!) : w[k];
   const after: HostRow = { host: w.host, kind, registered: true, tags: [...tags].sort(), state, health, guardian };
-  if (sameRow(current, after)) return { result: 'noop', why: `${w.host} already ${w.op === 'tag' || w.op === 'set' ? 'has that' : state} — nothing written`, events: [], before: current, after };
+  // HOST-HEALTH-REASON-OPERATOR-HOLD r1: `set --health down --reason 'maintenance …'` on a host already down for a transport reason
+  // changes no row field but changes WHY it is down — dropping it as a noop left the transport reason and the probes lifted the hold.
+  const reasonMoves = w.health !== undefined && health === current?.health && w.reason.trim() !== (healthReason ?? '').trim();
+  if (sameRow(current, after) && !reasonMoves) return { result: 'noop', why: `${w.host} already ${w.op === 'tag' || w.op === 'set' ? 'has that' : state} — nothing written`, events: [], before: current, after };
 
   const meta: Record<string, unknown> = { tags: after.tags, registryState: state, registryOp: w.op, registryReason: w.reason.trim(), registryBy: by, ...guardian };
   if (health !== null) meta.registryHealth = health;
+  // HOST-HEALTH-REASON-OPERATOR-HOLD: this write named the health itself (even unchanged) — its reason is the health reason
+  if (w.health !== undefined) meta.registryHealthSet = true;
   const actor: WorldActorFields = {
     id: hostActorId(kind, w.host), kind, mode: 'owner', host: w.host, meta,
     ...(current?.registered ? {} : { registered: true, owner: 'GUARDIAN', purpose: `${kind === 'vm' ? 'cloud VM' : 'machine'} ${w.host}`, heartbeatSource: 'host-registry' }),
@@ -252,7 +275,7 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string)
     const write = serviceProvider && w.op === 'add' && current?.registered && current.state !== 'active'
       ? { ...w, op: 'restore' as const }
       : w;
-    plan = planHostWrite(current, write, schema, now.toISOString());
+    plan = planHostWrite(current, write, schema, now.toISOString(), write.health !== undefined ? healthReasonOf(events, w.host) : null);
     // GUARDIAN-OP-ANSWER-NOT-APPLIED: a non-applied row equal to one written within proposals.dedupe_min appends nothing
     // (12-11: one standing refusal re-appended ~680×/day and buried the proposals GUARDIAN must answer).
     const ev = plan.events[0];

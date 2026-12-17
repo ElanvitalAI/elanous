@@ -1,4 +1,5 @@
 import { budget, tickHasTime, tickRead, tickTimeoutMs, withTickBudget, TickBudgetExpired } from '../../kit/tick-clock/index.js';
+import { postedMsgRef } from '../posted-ref.js';
 // run-doctor (런 닥터 · L0 TC) — LOOP-AGENT v2 body. Stage 2 of the run lifecycle (detect → diagnose → autopsy).
 //
 // 세 얼굴:
@@ -1189,7 +1190,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const id = deps.handStall.post(stallCardKey(s, to), to, body);
         const r = { ok: id !== false, line: id === false ? `${s.seat} → ${to} 기한 카드 우편 실패` : `${s.seat} → ${to} 기한 카드${id === null ? '(이미 보냄)' : ` #${id}`}` };
         const rec = stallDone(ctx, s, 'deadline-card', r, { owner: to });
-        return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(rec.ok ? { undo: '없음 — 카드 한 장(멱등 키)' } : {}) };
+        return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? postedMsgRef(id) : target, ...(rec.ok ? { undo: '없음 — 카드 한 장(멱등 키)' } : {}) };
       },
     },
     // ── RUN-DOCTOR-FULL-ELAN rungs (each reuses an existing door · one ledger row · one mark per wait) ──
@@ -1223,7 +1224,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         }
         const id = deps.handStall.post(`elan-provider-switch:${s.seat}:${s.sinceMs}`, 'GUARDIAN', `[RUN-DOCTOR · 두뇌 전환 제안] ${s.seat} 공급자 오류 ${r0.providerSeen ?? '?'}회 연속(${r0.screenClass ?? '?'}) — 이어가기로 안 풀림. 이 손의 두뇌를 다른 구독 경로로(/model · llm mix) · 유료 전환은 대표 결정 · 손 주소 ${s.address}`);
         const r = { ok: id !== false, line: id === false ? `${s.seat} → GUARDIAN 전환 제안 실패` : `${s.seat} → GUARDIAN 두뇌 전환 제안${id === null ? '(이미 보냄)' : ` #${id}`}` };
-        return { ...elanDone(ctx, s, 'provider-repair:switch', r, 'GUARDIAN'), ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, undo: '없음 — 제안 한 장' };
+        return { ...elanDone(ctx, s, 'provider-repair:switch', r, 'GUARDIAN'), ref: typeof id === 'number' || typeof id === 'string' ? postedMsgRef(id) : target, undo: '없음 — 제안 한 장' };
       },
     },
     'release-lease': {
@@ -1271,7 +1272,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         const id = deps.handStall.post(`${stallCardKey(s, policy.escalateTo)}:escalate`, policy.escalateTo, `[RUN-DOCTOR · 멈춘 손 기한 넘김] ${s.seat} ${policy.labels[s.kind]} ${s.minutes}분 · 주인 ${s.owner ?? '?'} 이 기한 안에 풀지 않음 — ${s.why} · 손 주소 ${s.address}`);
         const r = { ok: id !== false, line: id === false ? `${s.seat} → ${policy.escalateTo} 올림 실패` : `${s.seat} → ${policy.escalateTo} 올림${id === null ? '(이미 보냄)' : ` #${id}`}` };
         const rec = stallDone(ctx, s, 'escalate-stall', r, { owner: policy.escalateTo });
-        return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, ...(rec.ok ? { undo: '없음 — 카드 한 장' } : {}) };
+        return { ...rec, ref: typeof id === 'number' || typeof id === 'string' ? postedMsgRef(id) : target, ...(rec.ok ? { undo: '없음 — 카드 한 장' } : {}) };
       },
     },
     'retry-loop': {
@@ -1306,7 +1307,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         if (id === false) return { ok: false, line: `${target}: ${to} 카드 우편 실패 — 다음 틱에 다시` };
         moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'escalated', { by: env.card.address, why: `escalated to ${to}${typeof id === 'number' || typeof id === 'string' ? ` #${id}` : ''} — ${c && attemptsOf(c) ? `ladder exhausted (${attemptsOf(c)} normalize)` : 'out of policy or SLA'}${f.tail ? '' : ' · no-reason'}` }, ctx.now);
         const noReason = f.tail ? '' : ' · no-reason(관측 결함: 노드가 실패 이유를 남기지 않음)';
-        return { ok: true, line: `${f.graphId} 예외 → ${to} 카드${id === null ? '(이미 보냄)' : ` #${id}`}${noReason}`, ref: id === null ? `loop:${f.graphId}` : `msg:${id}`, undo: '없음 — 알림 한 장(창당 멱등 키)' };
+        return { ok: true, line: `${f.graphId} 예외 → ${to} 카드${id === null ? '(이미 보냄)' : ` #${id}`}${noReason}`, ref: id === null ? `loop:${f.graphId}` : postedMsgRef(id), undo: '없음 — 알림 한 장(창당 멱등 키)' };
       },
     },
     'overlap-notice': {
@@ -1316,7 +1317,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         if (!a || !deps.hot) return { ok: false, line: `${target}: 방금 관측에서 겹침이 아니다` };
         const id = a.seat ? deps.hot.post(a.seat, a.line) : null;
         deps.hot.append(alertRow(a, ctx.now));
-        return { ok: true, line: `${a.cell} → ${a.seat ?? '(손 모름 · 기록만)'}: ${a.line}`, ref: typeof id === 'number' || typeof id === 'string' ? `msg:${id}` : target, undo: '없음 — 알림 한 줄(기록의 alert 행으로 1회)' };
+        return { ok: true, line: `${a.cell} → ${a.seat ?? '(손 모름 · 기록만)'}: ${a.line}`, ref: typeof id === 'number' || typeof id === 'string' ? postedMsgRef(id) : target, undo: '없음 — 알림 한 줄(기록의 alert 행으로 1회)' };
       },
     },
     diagnose: {

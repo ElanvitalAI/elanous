@@ -1,3 +1,6 @@
+import { preexistingOnly } from '../../land-graph/receipt-rules.js';
+import { redVerdict } from '../../land-graph/red-receipt.js';
+
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -243,4 +246,22 @@ describe('kit/receipt (RECEIPT-KIT-ONE)', () => {
       'commitment/pregate-receipt-dir.ts',
     ]);
   });
+});
+
+test('A244 unmeasured main is infra even when head passed', () => {
+  const dir = makeTempDir('baseline-infra-');
+  const failure = 'FOCUSED_BASELINE_UNMEASURED_baseline-checkout_RED';
+  writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
+    head: 'a'.repeat(40), status: 'ERROR', failure,
+    steps: [{ name: 'focused', exit: 0 }, { name: 'baseline-checkout', exit: 1 }],
+  }));
+  expect(readPregateReceipt(dir)).toBeNull();
+  const receipt = readPregateReceipt(dir, { red: true });
+  expect(receipt?.red?.failure).toBe(failure);
+  expect(redVerdict(receipt!)?.kind).toBe('infra-only');
+});
+
+test('A244 cannot excuse more failures than main measured', () => {
+  const baseline = { mine: 1, onMain: 0, newFailures: [] };
+  expect(preexistingOnly(baseline)).toBe(false);
 });

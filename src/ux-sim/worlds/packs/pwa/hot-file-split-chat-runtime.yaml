@@ -1,0 +1,14 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: HOT-FILE-SPLIT-CHAT-RUNTIME-4CA156
+    module: src/ux-sim/sim-world/pwa/hot-file-split-chat-runtime.ts
+proof:
+  baselineLines: 2222
+  runtime: apps/pwa/src/lib/chat-runtime.ts
+  modules:
+    - chat-meta-commands
+    - chat-hud-store
+  command: ':session'
+  ordinaryInput: 'continue this conversation'
+  sessionId: 'split-scene'

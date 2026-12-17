@@ -15,7 +15,7 @@ import { hostsFor } from '../kit/resource-facts/route.js';
  *     (`release graph mark`) and the DAG continues from it. Before running a step in live, detection runs first — a
  *     publish REL already did is never re-run.
  *   - Modes: `shadow` records «would run <cmd> at <time>» and executes nothing; `live` executes — only when the config
- *     says `release.graph.mode = live` AND `release.graph.version = <this version>` (the per-version owner approval).
+ *     says `release.graph.mode = live` AND `release.graph.version = <this version>` for admission. A published run retains its tail under its immediate successor.
  *   - Stall guard (live): no step status change for 15 min while unfinished → wake REL + card to OP (once per stall).
  *
  * State: <stateRoot>/release-graph/<version>/{state.json, ledger.jsonl, logs/}. One tick = `tickRelease`.
@@ -25,6 +25,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileS
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { gte } from 'semver';
 import { parse as parseYaml } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -161,8 +162,11 @@ function readTail(path: string, bytes: number): string {
 }
 
 export interface RunState {
+  /** Only this already-published run can finish under the approval it handed off. */
+  publishedSuccessor?: string;
   /** A live fallback card has been posted for this run. */
   pregateFallbackCarded?: boolean;
+  prepareHqCarded?: boolean;
   rolloverAtCutDone?: boolean;
   /** Deterministic cut event id recorded when cut rollover ran (prevents duplicate rollover on re-injection). */
   cutRolloverEventId?: string;
@@ -244,6 +248,32 @@ export interface PlanOptions {
  *  `railHosts` is no longer read: the rail step targets the active HQ (resource facts) plus release.graph.railHosts (#43408).
  *  The line stays byte-identical to main so the host-literal ratchet sees no new literal. */
 export const RELEASE_TAIL_DEFAULTS = { pagesHost: 'minim5', railHosts: 'local mbp msb1 minim5' } as const;
+// Preserve historical run layouts before the first stable Windows feed.
+const { windows_first_stable } = parseYaml(readFileSync(new URL('../../graphs/policies/desktop-update-feed.yaml', import.meta.url), 'utf8'));
+const desktopPlan = parseYaml(readFileSync(new URL('../../graphs/policies/release-desktop-steps.yaml', import.meta.url), 'utf8')) as {
+  command: string;
+  steps: { id: string; needs: string; minutes: number }[];
+};
+
+export function lintDesktopSteps(steps: StepDef[]) {
+  let previous = 'verify';
+  for (const id of ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish']) {
+    const matches = steps.filter(step => step.id === id);
+    const step = matches[0];
+    if (matches.length !== 1 || !step?.quick || !step.cmd || !step.needs.includes(previous))
+      throw new Error(`release graph requires quick ${previous} → ${id}`);
+    previous = id;
+  }
+}
+
+export function desktopReleaseWarning(state: RunState): string | undefined {
+  const failed = desktopPlan.steps.find(({ id }) => {
+    const step = state.steps[id];
+    return step && (step.status === 'skipped' || step.status === 'failed' || (step.exit != null && step.exit !== 0));
+  });
+  if (failed) return `⚠ Windows 서명 설치본 및 피드 게시 미확인 · ${failed.id} · ${state.version}`;
+}
+
 /** The rail ledger (graphs/policies/stage-ledger/rail.yaml) refuses an actorless install — the release graph rails as REL. */
 export const RELEASE_RAIL_ACTOR = 'REL';
 /** Where the golden commands run: the repo checkout (worktree parent) and the instance root (`--config-dir`). */
@@ -314,8 +344,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
       cmd: `cd ${W} && bun scripts/release-loop/version-node.ts gate-image-prebuild --version ${v} --cut $(cat ${SHA}) --json` }),
     // RELEASE-HEAVY-STEPS-REMOTE (0.4.10 · 12-10): the whole prepare runs on the first world-ledger gate host whose mirror holds
     // the cut (scripts/release-loop/prepare-remote.ts · it needs release/<v> pushed) and comes back as the prepared dir; the critpath
-    // dry-run after it sees «already prepared». Every host failing = rc 1 → hard stop ⊕ OP card — never the HQ (0.4.10: the HQ's
-    // PWA build could not offload and OP re-ran prepare by hand at load ~100).
+    // dry-run after it sees «already prepared». Remote infrastructure exhaustion triggers local recovery and an OP alarm.
     s({ id: 'prepare', phase: 'L-4', label: 'prepare on a ledger gate host (export · PWA · bundle · e2e) → critpath --dry-run (checksum · A158)', needs: ['cut', 'notes', 'cut-push'], host: 'none', hard: true, expectMin: 3,
       cmd: `cd ${W} && bun scripts/release-loop/prepare-remote.ts --version ${v} --cut $(cat ${SHA}) --out ${D} && ${tree} release critpath --version ${v} --cut-commit $(cat ${SHA}) --notes-file ${N} --dry-run` }),
     s({ id: 'rehearsal', phase: 'L-4', label: 'rehearsal: the same dry-run (publish · npm dry-run) — partial is a warning', needs: ['prepare'], host: 'mshq', expectMin: 1,
@@ -339,6 +368,10 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     // post-publish verify distinguishes not-yet-landed public notes from a failed docs deployment.
     s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish', 'docs'], expectMin: 1,
       cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
+    ...(gte(v, windows_first_stable) ? desktopPlan.steps : []).map(({ id, needs, minutes }) => s({
+      id, phase: 'L-7', label: id, needs: [needs], expectMin: minutes,
+      cmd: `cd ${W} && ${desktopPlan.command} ${q(id)} ${q(v)} ${D} ${SHA}`,
+    })),
     // RELEASE-DOCS-ZERO-CHANGE (0.4.10): nothing in this table ever put the public notes on main, so `docs` deployed origin/main with
     // no page for the version — «gh-pages 에서 바뀌는 파일 0» · rc 0 (0.4.7–0.4.10 never got a notes page). notes-land opens the
     // release-docs/<v> PR with the shipped public notes (idempotent: already on main = done) and waits for main; docs then fails
@@ -374,7 +407,9 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
 export function stepsFor(state: Pick<RunState, 'version' | 'clock' | 'notesFile' | 'prepDir' | 'quick'>, opts?: PlanOptions): StepDef[] {
   if ((state as Partial<RunState>).kind === 'rehearsal') return rehearsalSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
   const all = releaseSteps(state.version, state.clock, { notesFile: state.notesFile, prepDir: state.prepDir }, opts);
-  return state.quick ? all.filter(s => s.quick) : all;
+  const steps = state.quick ? all.filter(s => s.quick) : all;
+  if (gte(state.version, windows_first_stable)) lintDesktopSteps(steps);
+  return steps;
 }
 
 /** The rehearsal = this subset of the release DAG, nothing after the dry-runs (no release push · publish · tag · rail · update-all). */
@@ -476,7 +511,8 @@ export type HandCut = { kind: 'adopt'; sha: string; worktree: string; ref: strin
 export interface ExecDeps {
   now(): Date;
   stateRoot: string;
-  mode(version: string): Mode;
+  mode(version: string, state?: RunState): Mode;
+  graphConfigPath?: string;
   probes: ConditionProbes;
   /** Did REL (or anyone) already do this step? Steward shadow `actual` + direct read-only probes. */
   detect(version: string, step: StepDef, state: RunState): Promise<Detected | null>;
@@ -891,7 +927,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   const now = deps.now(); const nowMs = now.getTime(); const at = now.toISOString();
   const state = loadRun(deps.stateRoot, version);
   if (!state) throw new Error(`release graph: no run for ${version}`);
-  const mode = deps.mode(state.version);
+  const mode = deps.mode(state.version, state);
   const steps = stepsFor(state, deps.planOptions);
   const byId = new Map(steps.map(s => [s.id, s]));
   // A manual skip or mark can satisfy a step while leaving its own prerequisites open.
@@ -997,6 +1033,10 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
   for (const step of steps) {
     const st = state.steps[step.id]!;
     if (st.status !== 'running') continue;
+    if (step.id === 'prepare' && !state.prepareHqCarded) {
+      const alarm = readTail(join(logs, 'prepare.log'), heal.network.tailBytes).match(/^PREPARE_HQ_ALARM (.+)$/mu);
+      if (alarm && card(step.id, 'prepare-hq', `[release graph alarm · ${version}] ${alarm[1]}`)) state.prepareHqCarded = true;
+    }
     const rcPath = join(logs, `${step.id}.rc`);
     const rc = existsSync(rcPath) ? Number(readFileSync(rcPath, 'utf8').trim()) : null;
     if (rc === null && st.pid && deps.alive(st.pid)) {
@@ -1107,8 +1147,16 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       progress(); log({ kind: 'board-flip-unwired', step: step.id }); continue;
     }
     try {
-      const r = deps.flipBoard(version, { by: `release-graph:${version}`, cause: `published ${version} (${pub.by ?? 'graph'})`, now });
+      const evidence = { by: `release-graph:${version}`, cause: `published ${version} (${pub.by ?? 'graph'})`, now };
+      const r = deps.flipBoard(version, evidence);
       if (r.kind !== 'refused') {
+        if (mode === 'live' && deps.graphConfigPath && !pub.by?.endsWith('(resume)')) {
+          const { setGraphVersion } = await import('./release-graph-knob.js');
+          // Persist the publish receipt before switching config so a crash can resume this tail.
+          state.publishedSuccessor = r.current;
+          saveRun(deps.stateRoot, state);
+          setGraphVersion({ ...evidence, stateRoot: deps.stateRoot, path: deps.graphConfigPath, published: version, version: r.current });
+        }
         const rosterRoot = deps.planOptions?.instanceRoot ?? deps.stateRoot;
         const activated = activateRoster(rosterRoot, r.current);
         let board: readonly string[] = [];
@@ -1124,7 +1172,7 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
     } catch (e) {
       st.startedAt ??= at; st.warnings = [...(st.warnings ?? []).slice(-4), `flip failed: ${String(e).slice(0, 200)}`];
       log({ kind: 'board-flip-failed', step: step.id, error: String(e) });
-      if (!st.lateCarded) { st.lateCarded = true; card(step.id, 'board-flip-failed', `[release graph · ${version}] current board flip failed (${String(e).slice(0, 160)}) — retrying every tick; readers still see the previous board. Check: eln release current · hand: eln release current set <next> --by OP --cause <why>`); }
+      if (!st.lateCarded) { st.lateCarded = true; card(step.id, 'board-flip-failed', `[release graph · ${version}] board flip or next approval failed (${String(e).slice(0, 160)}) — retrying every tick; check eln release current and release.graph.version`); }
     }
   }
 
@@ -1147,6 +1195,16 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       if (state.hardStop) { if (!step.always || state.hardStop.noncritical) continue; }
       else {
         if (!ancestorsSatisfied(step)) continue;
+        // A waived exit can unblock the rest of the release, never a signed feed.
+        const desktop = desktopPlan.steps.find(node => node.id === step.id);
+        if (desktop && mode === 'live') {
+          const prior = state.steps[desktop.needs]!;
+          if (prior.status === 'skipped' || (prior.exit != null && prior.exit !== 0)) {
+            st.status = 'skipped'; st.by = 'graph'; st.endedAt = at;
+            log({ kind: 'desktop-blocked', step: step.id, prerequisite: desktop.needs });
+            progress(); changed = true; continue;
+          }
+        }
         const earliest = earliestStart(step, state.clock);
         if (earliest !== null && nowMs < earliest) continue;
       }
@@ -1324,10 +1382,13 @@ export function compareTable(state: RunState, opts?: PlanOptions): CompareRow[] 
 
 // ───────────────────────────── defaults ─────────────────────────────
 
-/** `release.graph.mode` = live only together with `release.graph.version` = this version; anything else is shadow. */
-export function configuredMode(version: string, raw: unknown): Mode {
+/** Admission requires the exact version. A recorded handoff keeps only the published run live under its successor. */
+export function configuredMode(version: string, raw: unknown, state?: RunState): Mode {
   const g = (raw as { release?: { graph?: { mode?: unknown; version?: unknown } } } | null)?.release?.graph;
-  return g?.mode === 'live' && g.version === version ? 'live' : 'shadow';
+  if (g?.mode !== 'live') return 'shadow';
+  if (g.version === version) return 'live';
+  return state?.version === version && !state.done && state.kind !== 'rehearsal' && state.steps.publish?.status === 'done'
+    && state.publishedSuccessor && state.publishedSuccessor === g.version ? 'live' : 'shadow';
 }
 
 const STEWARD_TO_STEP: Record<string, string> = {

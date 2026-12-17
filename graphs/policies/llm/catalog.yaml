@@ -138,6 +138,9 @@ models:
     thinking: true
     routes:
       - { name: agy-claude-sonnet, provider: agy, channel: acp, billing: subscription, model_id: claude-sonnet-5-5-high }
+      # REVIEW-AGY-CLAUDE-CATALOG-ROUTE (0.4.18 P0 · 12-17): the review mix's agy-claude reviewer runs this route (resource-facts route
+      # agy-claude-acp · review.yaml reviewers.agy-claude.engine) — without it the placement door found no candidate on any host.
+      - { name: agy-claude-acp, provider: agy, channel: acp, billing: subscription, model_id: claude-sonnet-5-5-high }
       - { name: claude-sonnet, provider: anthropic, channel: api, billing: credit }
       - { name: bedrock-sonnet, provider: bedrock, channel: api, billing: credit, model_id: global.anthropic.claude-sonnet-5-5 }
     notes: '정책 경로 밖 · high 후보(LLM-BRAIN-TIERS §3 등급 밖·보류)'
@@ -327,5 +330,9 @@ defaults:
   chain.or-glm: or-glm
   # HQ-ACP-RELAY 백엔드 경로(graphs/policies/llm/mix.yaml hq_relay.backends.*.route · src/llm/brain-relay/policy.ts).
   relay.agy: agy-claude-sonnet
+  # REVIEW-AGY-CLAUDE (대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다»): the review mix's agy-claude reviewer (resource-facts route agy-claude-acp).
+  review.agy-claude: agy-claude-acp
   # LAUNCH-ON-LIVE-SUPPLY 두뇌 사다리 경로(graphs/policies/supply-contracts.yaml shapes.*.brain.ladder · src/kit/brain-supply).
   supply.agy-apex: agy-claude-opus
+  # CAPTAIN-PROFILE-BRAIN-DOOR — the hq captain's agy Claude step (graphs/policies/elan-captain.yaml profiles.hq.captain).
+  captain.agy-apex: agy-claude-opus

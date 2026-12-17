@@ -19,7 +19,7 @@ const pack = (): LlmPackRaw => readLlmPackRaw(PACK).raw!;
 function rng(seed: number): () => number { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 2 ** 32; }; }
 const NOW = Date.parse('2026-12-01T09:00:00+09:00'); // before the codex reset (12-02 16:00 KST)
 const CLAUDE_OK = { account: 'third', home: '/h/.claude-third', looked: [], unmeasured: false } as const;
-const signals = (over: Partial<ReviewSignals> = {}): ReviewSignals => ({ codexLevel: 'L3', claude: CLAUDE_OK, grokUsable: false, geminiBlocked: null, ...over });
+const signals = (over: Partial<ReviewSignals> = {}): ReviewSignals => ({ codexLevel: 'L3', claude: CLAUDE_OK, grokUsable: false, weeklyUsableAt: () => false, geminiBlocked: null, ...over });
 
 /** The seeded world: codex window use (≥ the floor = full) · the agy gemini 5h use · a hard / medium cell · 40 PR numbers. */
 function world(seed: number) {

@@ -98,7 +98,9 @@ async function firstRun(s: ReturnType<typeof scene>) {
   writeFileSync(command, '');
   const until = '2099-01-01T00:00:00.000Z';
   const token = 'egs_' + 'T'.repeat(40);
-  const relayFetch = async (url: string | URL | Request) => String(url).endsWith('/v1/grant/redeem')
+  const relayFetch = async (url: string | URL | Request) => String(url).endsWith('/v1/grant/preview')
+    ? Response.json({ offer: { from: 'Class credit', jobs: ['llm-key'], until } })
+    : String(url).endsWith('/v1/grant/redeem')
     ? Response.json({
       seat: 'seat_llm', grant: 'g_llm', token, badge: { from: 'Class credit', jobs: ['llm-key'], left: '$2.00', until },
       benefit: { kind: 'provider-credential', name: 'Class credit', until },

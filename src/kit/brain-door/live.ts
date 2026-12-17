@@ -10,7 +10,7 @@
 // report() folds its fact into the view at once, so the very next ask on this process already routes around it.
 import { hostname } from 'node:os';
 import { debug } from '../../debug/log.js';
-import { brainFor, classifyBrainError, holdOf, type BrainAsk, type BrainCandidate, type BrainChoice, type DoorFacts, type Tried } from './door.js';
+import { brainFor, classifyBrainError, holdOf, holdsOf, type BrainAsk, type BrainCandidate, type BrainChoice, type DoorFacts, type Tried } from './door.js';
 import { foldBrainFacts, tailBrainFacts, type BrainBook, type BrainFact, type TailState } from './ledger.js';
 import { loadBrainDoorPolicy, signinOfUsage, type BrainDoorPolicy, type HoldClass, type PaceOrderState } from './policy.js';
 
@@ -179,6 +179,13 @@ export class BrainDoor {
     else this.tail = { path: this.io.ledgerPath, offset: 0, ino: -1, book: foldBrainFacts([fact]) };
     log(r.result.ok ? 'ok' : 'fail', { host, id: r.candidate.id, provider: r.candidate.provider, class: out.class, resetAt: out.resetAt, consumer: r.consumer });
     return out;
+  }
+
+  /** Every live hold of (provider, account) on this host now, newest first, with its class. Memory only. */
+  holdsNow(host: string, provider: string, account: string): { cls: string; reason: string }[] {
+    const { policy } = this.policy();
+    if (!policy) return [];
+    return holdsOf(this.ensure(policy).book, policy, host, provider, account, this.io.now());
   }
 
   /** Is (provider, account) held on this host now — the reason, or null. Memory only. */

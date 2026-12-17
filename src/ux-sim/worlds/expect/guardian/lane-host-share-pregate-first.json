@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LANE-HOST-SHARE-PREGATE-FIRST": {
+      "expect": "green",
+      "reason": "Pregate gets shared slots first and overloaded hosts signal the guardian.",
+      "greenSince": "2026-12-17 LANE-HOST-SHARE-PREGATE-FIRST"
+    }
+  }
+}

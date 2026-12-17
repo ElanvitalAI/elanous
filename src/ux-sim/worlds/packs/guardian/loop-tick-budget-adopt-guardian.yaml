@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: LOOP-TICK-BUDGET-ADOPT-GUARDIAN
+    module: src/ux-sim/sim-world/guardian/loop-tick-budget-adopt-guardian.ts

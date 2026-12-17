@@ -203,6 +203,8 @@ export interface CompiledAgent {
   readonly elan?: ElanResidentSpec | null;
   /** ELAN-V2: `v2:` autonomy contract memory hook (`kit:elan-memory.after-outcome`) · absent = legacy non-v2 agent. */
   readonly v2?: ElanV2Spec | null;
+  /** SUPER-ELAN-GRADE-GATE (B1): 'super' only when declared and the gate passed (a refused file never compiles) · else 'observer'. */
+  readonly grade?: 'super' | 'observer';
 }
 export interface AgentMemoryConfig {
   readonly subscribeRoles: readonly string[];
@@ -315,6 +317,8 @@ const AGENT_TOP_KEYS: ReadonlySet<string> = new Set([
   'memory', 'rights', 'absorbs', 'canary', 'doors', 'mail_queue', 'memory_steward', 'obligations', 'phase', 'rights_turn', 'threads',
   // read outside this linter: `contract` (eln federation lint · src/kit/pipeline · #42063) · `receptors` (world guide via nexus · #42092)
   'contract', 'receptors',
+  // SUPER-ELAN-GRADE-GATE (B1): `grade: super` = the gate in kit/elan-grade (refused when the v2 contract is missing)
+  'grade',
   // Review tick bounds are read by review-loop-kind, outside the fallback card and its phase policies.
   'review_tick_actions',
   // DSP-TO-ELAN: `elan` (resident Elan organs · src/kit/elan-resident — parsed below)
@@ -352,6 +356,18 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
   parseAgentAllow(j.allow, errors);
   const v2Parsed = parseElanV2Spec(j.v2);
   if (v2Parsed.errors.length) errors.push(...v2Parsed.errors);
+  // SUPER-ELAN-GRADE-GATE (B1): a declared super grade must pass G1–G7 — else the file is refused (never a super Elan by label)
+  if (j.grade !== undefined && j.grade !== 'super' && j.grade !== 'observer') errors.push('grade must be super or observer');
+  {
+    const { superGradeGaps, superPowersUsed } = require('../../kit/elan-grade/index.js') as typeof import('../../kit/elan-grade/index.js');
+    if (j.grade === 'super') {
+      const gaps = superGradeGaps(j);
+      if (gaps.length) errors.push(`grade super refused: ${gaps.join(' · ')} missing (kit/elan-grade · B1)`);
+    } else {
+      const used = superPowersUsed(j);
+      if (used.length) errors.push(`authority super needs grade: super — ${used.join(' · ')} used without it (kit/elan-grade · B1)`);
+    }
+  }
 
   // ── identity ──
   const ident = isObj(j.identity) ? j.identity : {};
@@ -739,7 +755,16 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     if (a.cost === undefined) errors.push(`${at}.cost is required ($policies.<name>)`);
     const fallback = str(a.fallback);
     if (card && !card.actions.includes(aid)) errors.push(`${at}: ${aid} is not a card right (card.actions) — the shell cannot run it`);
-    actions.push({ id: aid, channel, target, serves, cost: cost?.n ?? 0, isDefault: a.default === true, ...(fallback ? { fallback } : {}) });
+    const node = str(a.node);
+    if (node && !nodes.some(x => x.node_id === node)) errors.push(`${at}.node names ${node} — not a body node`);
+    else if (node) {
+      const { PICK_AWARE_KINDS } = require('./pick-aware.js') as typeof import('./pick-aware.js');
+      const kind = nodes.find(x => x.node_id === node)!.kind;
+      if (!PICK_AWARE_KINDS.includes(kind)) errors.push(`${at}.node ${node} is kind ${kind} — its runner does not take brain picks (pick-aware: ${PICK_AWARE_KINDS.join(' · ')})`);
+    }
+    // one node = one action: a node reports one `acted`, so two actions on it could not be told apart (ELAN-BRAIN-RESULT-WIRING r1)
+    if (node && actions.some(x => x.node === node)) errors.push(`${at}.node ${node} already runs ${actions.find(x => x.node === node)!.id} — one action per node`);
+    actions.push({ id: aid, channel, target, serves, cost: cost?.n ?? 0, isDefault: a.default === true, ...(fallback ? { fallback } : {}), ...(node ? { node } : {}) });
   });
   // LOOP-AGENT-V3-SMART-2: `fallback:` = what the plan runs instead once a lesson / knowhow line says this action keeps failing
   for (const a of actions) if (a.fallback !== undefined) {
@@ -997,6 +1022,7 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
     ...(memoryConfig ? { memory: memoryConfig } : {}),
     ...(elan ? { elan } : {}),
     ...(v2Parsed.spec ? { v2: v2Parsed.spec } : {}),
+    grade: j.grade === 'super' ? 'super' as const : 'observer' as const,
   } : null;
   return { ok: ok && !!compiled, id: id || null, errors, warnings, compiled, ...(rightsProfile ? { rightsProfile } : {}) };
 }

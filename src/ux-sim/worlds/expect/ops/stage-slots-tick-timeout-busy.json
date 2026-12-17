@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STAGE-SLOTS-TICK-TIMEOUT-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A stale snapshot bounds pregate (lastGoodCap · floor · start), desk busy is desk-busy not host-overload, and one tick parses stage-signals once."
+    }
+  }
+}

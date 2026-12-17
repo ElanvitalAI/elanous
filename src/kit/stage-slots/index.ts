@@ -906,6 +906,25 @@ export const authorSlotsFrom = (snapshot: unknown, now: number, maxAgeMin: numbe
   return s?.stages?.author?.wired === true ? stageSlotsFrom(snapshot, 'author', now, maxAgeMin) : null;
 };
 export const testSlotsFrom = (snapshot: unknown, now: number, maxAgeMin: number) => stageSlotsFrom(snapshot, 'test', now, maxAgeMin);
+/** STAGE-SLOTS-TICK-TIMEOUT-BUSY (12-15 18:2x: snapshot 20 min old → `liveTestSlots` null → the desk's pregate laneCap null = unlimited):
+ *  a consumer read that never answers «no cap». Fresh → the guardian's cap. Stale (older than maxAgeMin · or dated in the future) →
+ *  the last cap a fresh signal judged (`lastGoodCap`) or the stage floor, why «snapshot stale N min». No snapshot at all (a fresh
+ *  install) → the stage policy start, bounded to floor…ceiling. Only a stage the snapshot cannot name stays null (caller's config). */
+export function stageSlotsOrBound(snapshot: unknown, stage: 'test' | 'impl' | 'release', now: number, maxAgeMin: number,
+  bound: { readonly floor: number; readonly start: number; readonly ceiling: number }): { cap: number; hostOrder: string[]; why: string } {
+  const fresh = stageSlotsFrom(snapshot, stage, now, maxAgeMin);
+  if (fresh) return fresh;
+  const s = snapshot as Partial<StageSlotsSnapshot> | null;
+  const at = typeof s?.at === 'string' ? Date.parse(s.at) : NaN;
+  const st = s?.stages?.[stage] as Partial<StageSlotsSnapshotStage> | undefined;
+  if (!Number.isFinite(at) || !st) return { cap: Math.min(bound.ceiling, Math.max(bound.floor, bound.start)), hostOrder: [], why: 'no snapshot yet · stage policy start' };
+  const ageMin = Math.max(0, Math.round((now - at) / MIN));
+  const good = typeof st.lastGoodCap === 'number' && Number.isFinite(st.lastGoodCap) && st.lastGoodCap >= 0 ? Math.floor(st.lastGoodCap) : null;
+  const hostOrder = Array.isArray(st.hostOrder) ? st.hostOrder.filter((h): h is string => typeof h === 'string' && /^[\w.-]{1,64}$/u.test(h)) : [];
+  return good === null
+    ? { cap: bound.floor, hostOrder, why: `snapshot stale ${ageMin} min · floor ${bound.floor}` }
+    : { cap: Math.min(bound.ceiling, Math.max(bound.floor, good)), hostOrder, why: `snapshot stale ${ageMin} min · lastGoodCap ${good}` };
+}
 export const implSlotsFrom = (snapshot: unknown, now: number, maxAgeMin: number) => stageSlotsFrom(snapshot, 'impl', now, maxAgeMin);
 export const releaseSlotsFrom = (snapshot: unknown, now: number, maxAgeMin: number) => stageSlotsFrom(snapshot, 'release', now, maxAgeMin);
 

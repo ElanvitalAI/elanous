@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRD-SUPPLY-PULL-HONEST-KPI": {
+      "expect": "green",
+      "reason": "Real BRD ticks respect the flow KPI, shortfall, pull cap and priority policy.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

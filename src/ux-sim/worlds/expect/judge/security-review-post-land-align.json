@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SECURITY-REVIEW-POST-LAND-ALIGN": {
+      "expect": "green",
+      "reason": "Both KST windows process qualifying landed heads once, with no security holds or off-window requests.",
+      "greenSince": "0.4.10 SECURITY-REVIEW-POST-LAND-ALIGN"
+    }
+  }
+}

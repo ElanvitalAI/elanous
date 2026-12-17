@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-WEAVE-PLAY-NODE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 RTCU-WEAVE-PLAY-NODE",
+      "reason": "playWeave replays a recorded dry-run brain through the computer-use adapter: PlayResult outputs carry the plan lines and frame thumbnails, costUsd 0, freefall_act 0, ledger mode dry-run; pending, partial, target_app swap, live refusal and tampered recording hold."
+    }
+  }
+}

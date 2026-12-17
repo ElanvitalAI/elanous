@@ -55,7 +55,7 @@ export interface WorldPolicy {
   readonly krDocs?: KrDocsPolicy;
   readonly daemon: { readonly callTimeoutMs: number; readonly listTimeoutMs: number };
   readonly context: { readonly selectionMaxChars: number; readonly pageMaxChars: number; readonly inputMaxChars: number; readonly docsFolder: string };
-  readonly consent: { readonly grantsFile: string; readonly cardTtlMs: number };
+  readonly consent: { readonly grantsFile: string; readonly cardTtlMs: number; readonly watchPollMs: number; readonly watchRetryMaxMs: number };
   readonly receipts: {
     readonly dir: string; readonly ledger: string; readonly cards: string; readonly shotsDir: string; readonly graphsDir: string;
     readonly inputChars: number; readonly resultChars: number; readonly runIdleMs: number;
@@ -76,6 +76,16 @@ function sec(raw: unknown, key: string): Record<string, unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) fail(`missing section «${key}»`);
   return v as Record<string, unknown>;
 }
+/** consent: card TTL and the waiting-card watch (≥ 1 ms poll · retry max ≥ poll — never a busy loop). */
+function consentPolicy(consent: Record<string, unknown>): WorldPolicy['consent'] {
+  const watchPollMs = num(consent, 'watch_poll_ms', 'consent');
+  const watchRetryMaxMs = num(consent, 'watch_retry_max_ms', 'consent');
+  if (watchRetryMaxMs < watchPollMs) fail('consent.watch_retry_max_ms must be ≥ consent.watch_poll_ms');
+  // A timer delay above 2^31-1 ms is turned into 1 ms by the runtime — a busy loop, not a long wait.
+  if (watchRetryMaxMs > 2 ** 31 - 1) fail('consent.watch_retry_max_ms must be ≤ 2147483647 (a timer delay)');
+  return { grantsFile: str(consent, 'grants_file', 'consent'), cardTtlMs: num(consent, 'card_ttl_ms', 'consent'), watchPollMs, watchRetryMaxMs };
+}
+
 function num(s: Record<string, unknown>, key: string, where: string, min = 1): number {
   const v = s[key];
   if (typeof v !== 'number' || !Number.isFinite(v) || v < min) fail(`${where}.${key} must be a number ≥ ${min}`);
@@ -197,7 +207,7 @@ export function parseWorldPolicy(raw: unknown = policyPack): WorldPolicy {
       inputMaxChars: num(context, 'input_max_chars', 'context'),
       docsFolder: str(context, 'docs_folder', 'context'),
     },
-    consent: { grantsFile: str(consent, 'grants_file', 'consent'), cardTtlMs: num(consent, 'card_ttl_ms', 'consent') },
+    consent: consentPolicy(consent),
     ...(playbooks && { playbooks: {
       dir: str(playbooks, 'dir', 'playbooks'),
       graph: str(playbooks, 'graph', 'playbooks'),

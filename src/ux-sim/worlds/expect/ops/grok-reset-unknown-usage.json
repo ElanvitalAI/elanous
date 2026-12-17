@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GROK-RESET-UNKNOWN-USAGE": {
+      "expect": "green",
+      "greenSince": "GROK-RESET-UNKNOWN-USAGE",
+      "reason": "The live review entry allows Grok fallback only during the first refresh interval after a confirmed weekly reset while usage is unknown."
+    }
+  }
+}

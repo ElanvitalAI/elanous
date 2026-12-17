@@ -1,0 +1,29 @@
+# 수호자 지렛대 문 (GUARDIAN-ACT-BODY · 0.4.18 P0 · 대표 12-17 20:4x «수호자 왜 응답 안 하죠? 근본 결함 아닌가»).
+# S: 12-17 OP 오더 4통이 ref 없이 와서 목소리가 «실행한다» 고만 답했다 — 수호자에게 그 오더를 받을 행동 문이 없었다.
+# C: 우편 → 문 매핑(kit/mail-act-door · refs 구조화 필드)과 행동 문 계약(coordinator-authority.yaml organs.guardian)은 있다.
+# A: 우편 ref `lever:<id>[:<arg>]` → `eln guardian lever <id>` 한 단계(조율자 행동권 · 원장) → 영수 답. `ref_namespace: 'lever:'` =
+#    이 접두어의 ref 가 어느 의도에도 안 맞으면 목소리로 넘기지 않고 «행동 문 없음 + 있는 지렛대» 를 결정적으로 답한다(집행 0).
+# 세 얼굴: 관측 = 답장 ⊕ <state>/elan/organs/guardian/acts.jsonl ⊕ undo 스냅샷 / 판단 근거 = 이 파일 ⊕ guardian-levers.yaml /
+#   수복과 인계 = 거절·실패는 답장에 사유 · undo 스냅샷으로 되돌림.
+door:
+  id: guardian-levers
+  owner: GUARDIAN
+  sla_min: 5
+  ref_namespace: 'lever:'
+  intents:
+    harness-pod-pool-resize:
+      ref: 'lever:harness-pod-pool-resize'
+      describe: "하니스 Pod 풀 — observe 만(측정 ⊕ 제안 한 줄 · 쓰기 없음 · 쓰기는 GUARDIAN-POD-POOL-GATE-WIRE)"
+      run:
+        - { label: Pod 풀 제안, argv: [eln, guardian, pod-pool-plan] }
+    rail-downgrade-guard:
+      ref: 'lever:rail-downgrade-guard'
+      describe: "레일 옛 판 대상 거부(rail run) 뒤 main 최신 재당김(rail.now) — pin 없음"
+      run:
+        - { label: 레일, argv: [eln, guardian, lever, rail-downgrade-guard, --from, '{from}', --msg, '{id}', --reason, '{reason}'] }
+    review-bin-supply:
+      ref: 'lever:review-bin-supply:'   # lever:review-bin-supply:<reviewer>
+      arg: reviewer
+      describe: "리뷰 호스트에 ACP 바이너리 없는 리뷰어를 혼합에서 cool_min 동안 제외(마지막 리뷰어는 안 뺌)"
+      run:
+        - { label: 리뷰 혼합, argv: [eln, guardian, lever, review-bin-supply, --arg, '{arg}', --from, '{from}', --msg, '{id}', --reason, '{reason}'] }

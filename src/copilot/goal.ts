@@ -18,7 +18,7 @@ export const COPILOT_GOAL_POLICY_PATH = resolve(import.meta.dir, '../../graphs/p
 export interface CopilotBodyPolicy { readonly via: CopilotVia; readonly supply: string | null; readonly bin: string | null; readonly fit: Readonly<Record<string, number>> }
 
 export interface CopilotPolicy {
-  readonly clarify: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly maxQuestions: number; readonly worldMaxFiles: number; readonly worldHeadBytes: number; readonly minChecks: number };
+  readonly clarify: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly maxQuestions: number; readonly worldMaxFiles: number; readonly worldHeadBytes: number; readonly minChecks: number; readonly lookupEndings?: readonly string[]; readonly lookupWorkVerbs?: readonly string[]; readonly lookupAdnominalExceptions?: readonly string[] };
   readonly plan: { readonly maxParts: number; readonly maxReplans: number; readonly kinds: readonly string[] };
   readonly bodies: Readonly<Record<CopilotBodyId, CopilotBodyPolicy>>;
   readonly modes: Readonly<Record<string, readonly CopilotBodyId[]>>;
@@ -51,6 +51,11 @@ const strs = (v: unknown, where: string): string[] => {
   return v as string[];
 };
 
+/** FIRST-LINE-LOOKUP-NO-GOAL-CARD — used when the policy omits the key (a missing key must not turn every «…만들어서 보여줘»
+ *  into a lookup). graphs/policies/copilot-goal.yaml carries the same lists. */
+export const DEFAULT_LOOKUP_WORK_VERBS: readonly string[] = ['만들', '만든', '작성', '생성', '정리', '준비', '그려', '그린', '써', '쓴', '써서', '써 ', '분석', '요약', '번역', '편집', '수정', '고쳐', '고친', '구현', '짜', '짠', '짜서'];
+export const DEFAULT_LOOKUP_TIME_NOUNS: readonly string[] = ['후', '후에', '뒤', '뒤에', '다음', '다음에', '이후', '이후에', '직후', '뒤로'];
+
 export function parseCopilotPolicy(text: string): CopilotPolicy {
   const doc = parseYaml(text) as unknown;
   if (!isObj(doc) || doc.version !== 1) throw new Error('copilot-goal policy: version 1 required');
@@ -75,7 +80,9 @@ export function parseCopilotPolicy(text: string): CopilotPolicy {
   }
   return {
     clarify: { llmRole: str(c, 'llm_role', 'clarify'), maxTokens: num(c, 'max_tokens', 'clarify'), timeoutMs: num(c, 'timeout_ms', 'clarify'), maxQuestions: num(c, 'max_questions', 'clarify'),
-      worldMaxFiles: num(c, 'world_max_files', 'clarify'), worldHeadBytes: num(c, 'world_head_bytes', 'clarify'), minChecks: num(c, 'min_checks', 'clarify') },
+      worldMaxFiles: num(c, 'world_max_files', 'clarify'), worldHeadBytes: num(c, 'world_head_bytes', 'clarify'), minChecks: num(c, 'min_checks', 'clarify'), lookupEndings: c.lookup_endings === undefined ? [] : strs(c.lookup_endings, 'clarify.lookup_endings').filter(Boolean),
+      lookupWorkVerbs: c.lookup_work_verbs === undefined ? DEFAULT_LOOKUP_WORK_VERBS : strs(c.lookup_work_verbs, 'clarify.lookup_work_verbs').filter(Boolean),
+      lookupAdnominalExceptions: c.lookup_adnominal_exceptions === undefined ? DEFAULT_LOOKUP_TIME_NOUNS : strs(c.lookup_adnominal_exceptions, 'clarify.lookup_adnominal_exceptions').filter(Boolean) },
     plan: { maxParts: num(p, 'max_parts', 'plan'), maxReplans: num(p, 'max_replans', 'plan'), kinds: strs(p.kinds, 'plan.kinds') },
     bodies,
     modes,

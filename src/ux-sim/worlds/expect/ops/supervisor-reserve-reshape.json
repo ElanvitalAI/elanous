@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SUPERVISOR-RESERVE-RESHAPE": {
+      "expect": "green",
+      "reason": "Both December 11 windows run at least 90% of supervisor ticks with no desk or conductor deferrals and no empty ordinary floor. The old pack empties it in both.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

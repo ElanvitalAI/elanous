@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BRD-ACT-DOORS, module: src/ux-sim/sim-world/supervisors/BRD-ACT-DOORS.ts }

@@ -131,7 +131,7 @@ test('placement entry placeSelfReview: a named grok runs at 69 % · moves to the
   }
 });
 
-test('a fresh weekly reset with unreadable usage still permits the Grok fallback', () => {
+test('a confirmed weekly reset admits Grok fallback until the first refresh', () => {
   pinPhase('subscription');
   const now = Date.now();
   const reset = new Date(now).toISOString();

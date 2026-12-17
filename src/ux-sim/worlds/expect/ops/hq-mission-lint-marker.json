@@ -1,6 +1,0 @@
-{
-  "schema": 1,
-  "entries": {
-    "ops/HQ-MISSION-LINT-MARKER": { "expect": "green", "reason": "HQ seat-state requires a contract outside source. User project metadata alone leaves plain missions available.", "greenSince": "2026-12-16" }
-  }
-}

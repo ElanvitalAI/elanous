@@ -9,7 +9,7 @@
  *   board [<v>]              interactive Release Board (TUI) · --replay <scenario> = test universe
  *   tick                     one tick over every run (the trigger-registry graph graphs/release-rocket/release-rocket.yaml calls this)
  *
- * Mode is never a flag: live only when config `release.graph.mode` = live AND `release.graph.version` = <v>; else shadow.
+ * Live admission requires mode=live and a matching version. A published run can finish under its recorded successor.
  */
 import type { Command } from 'commander';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +18,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
-import { userConfigPath } from '../user-config.js';
+import { releaseGraphConfigPath } from '../release-loop/release-graph-knob.js';
 import { defaultConditionProbes } from '../loops/trigger-conditions.js';
 import { readSchedule } from '../release-loop/feature-store.js';
 import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
@@ -27,15 +27,15 @@ import { nextReleaseAfter } from '../release-loop/release-next.js';
 import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
-  compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, hasWouldRunSteps, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
-  releaseHome, releaseRunnableSince, releaseSteps, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
+  desktopReleaseWarning, compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, hasWouldRunSteps, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
+  releaseHome, releaseRunnableSince, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
 } from '../release-loop/release-graph-exec.js';
 import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
 import { liveReleaseSlots, readStageSignals, recordStageSignal, stageSignalsPath } from '../kit/stage-slots/live.js';
 import { readStage } from '../kit/stage-ledger/index.js';
 
 function readConfig(): Record<string, unknown> | null {
-  const path = getElanousConfigDirOverride() ? join(effectiveInstanceRoot(), 'config.json') : userConfigPath();
+  const path = releaseGraphConfigPath();
   try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : null; } catch { return null; }
 }
 
@@ -61,12 +61,12 @@ function seatState(): string { return process.env.ELANOUS_SEAT_STATE ?? join(hom
 /** Partition active run entries into live (checked against `state.version`, so `<v>-rehearsal` inherits its release version's live mode) vs shadow. */
 export function splitLiveReleaseRuns(
   entries: ReadonlyArray<{ version: string; state: RunState }>,
-  modeOf: (version: string) => 'live' | 'shadow',
+  modeOf: (version: string, state: RunState) => 'live' | 'shadow',
 ): { liveEntries: Array<{ version: string; state: RunState }>; shadowVersions: string[] } {
   const liveEntries: Array<{ version: string; state: RunState }> = [];
   const shadowVersions: string[] = [];
   for (const entry of entries) {
-    if (modeOf(entry.state.version) === 'live') liveEntries.push(entry);
+    if (modeOf(entry.state.version, entry.state) === 'live') liveEntries.push(entry);
     else shadowVersions.push(entry.version);
   }
   return { liveEntries, shadowVersions };
@@ -164,7 +164,8 @@ export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {})
   return {
     now: () => new Date(),
     stateRoot,
-    mode: (v) => configuredMode(v, readConfig()),
+    mode: (v, state) => configuredMode(v, readConfig(), state),
+    graphConfigPath: releaseGraphConfigPath(),
     probes: defaultConditionProbes(),
     detect: defaultDetect({ seatState: seatState(), repo }),
     start: defaultStart(repo),
@@ -245,9 +246,9 @@ export function archiveRehearsal(stateRoot: string, version: string): string | n
 function virtualClock(d: ExecDeps, version: string, at?: string): ExecDeps {
   if (!at) return d;
   if (Number.isNaN(Date.parse(at))) throw new Error(`--at must be an ISO time: ${at}`);
-  if (d.mode(version.replace(/-rehearsal$/, '')) === 'live') throw new Error('--at is shadow-only; this version is configured live');
+  if (d.mode(version.replace(/-rehearsal$/, ''), loadRun(d.stateRoot, version) ?? undefined) === 'live') throw new Error('--at is shadow-only; this version is configured live');
   const fixed = new Date(at);
-  return { ...d, now: () => fixed, probes: { ...d.probes, now: () => fixed } };
+  return { ...d, mode: () => 'shadow', now: () => fixed, probes: { ...d.probes, now: () => fixed } };
 }
 
 function out(value: unknown, json?: boolean, human?: () => void): void {
@@ -266,6 +267,8 @@ function printTable(version: string, stateRoot: string, opts?: PlanOptions): voi
   const state = loadRun(stateRoot, version);
   if (!state) { console.log(`no run for ${version}`); return; }
   const kst = (iso: string | null) => iso ? new Date(Date.parse(iso) + 9 * 3600_000).toISOString().slice(5, 16).replace('T', ' ') : '—';
+  const warning = desktopReleaseWarning(state);
+  if (warning) console.log(warning);
   console.log(`release graph ${version} · ${state.quick ? 'quick' : 'full'} · ${state.profile ?? 'quick-surgery'} · run by ${state.createdBy ?? 'hand'} · ${state.hardStop ? `HARD STOP: ${state.hardStop.reason}` : state.done ? 'finished' : 'open'}`);
   console.log('phase | step | status | graph would-run/start (KST) | REL actual (KST) | Δmin | by | warnings');
   for (const r of compareTable(state, opts)) console.log(`${r.phase} | ${r.step} | ${r.status} | ${kst(r.graphAt)} | ${kst(r.relActual)} | ${r.deltaMin ?? '—'} | ${r.by ?? '—'} | ${r.warnings}`);
@@ -304,7 +307,7 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
         }
         const files = existing ?? { notesFile: join(releaseHome(version), `notes-${version}-final.md`), prepDir: join(releaseHome(version), 'critpath-prepared') };
         const planOpts = { ...exec(root()).planOptions, ...(cadence ? { cadence } : {}) };
-        const steps = existing ? stepsFor(existing, planOpts) : releaseSteps(version, clock, files, planOpts).filter(s => o.full || s.quick);
+        const steps = stepsFor(existing ?? { ...files, version, clock, quick: !o.full }, planOpts);
         const cp = criticalPath(steps);
         const value = { version, quick: !o.full, ...(cadence ? { clock } : {}), steps: steps.map(s => ({ id: s.id, phase: s.phase, needs: s.needs, host: s.host, hard: s.hard, always: !!s.always, expectMin: s.expectMin, clock: s.clock ?? null, cmd: s.cmd, checks: s.checks.map(c => c.id) })), criticalPath: cp };
         out(value, o.json, () => {
@@ -365,7 +368,8 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
           await new Promise(r => setTimeout(r, 30_000)); // Source: tick grain for a foreground watch; steps run detached.
           summary = await tickRelease(version, d);
         }
-        out({ ok: !summary.hardStop, ...summary }, o.json, () => printTable(version, stateRoot, d.planOptions));
+        const warning = desktopReleaseWarning(loadRun(stateRoot, version)!);
+        out({ warning, ok: !summary.hardStop && !warning, ...summary }, o.json, () => printTable(version, stateRoot, d.planOptions));
       } catch (e) { fail(e, o.json); }
     });
 
@@ -420,7 +424,7 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
         const s = loadRun(root(), version);
         if (!s) throw new Error(`no run for ${version}`);
         const planOpts = exec(root()).planOptions;
-        out({ version, runId: version, createdBy: s.createdBy ?? null, kind: s.kind ?? 'release', instance: Number(/#(\d+)$/.exec(version)?.[1] ?? 0) || (s.kind === 'rehearsal' ? 'latest' : null), mode: configuredMode(s.version, readConfig()), hardStop: s.hardStop ?? null, done: !!s.done, rows: compareTable(s, planOpts), runDir: runDir(root(), version) }, o.json, () => printTable(version, root(), planOpts));
+        out({ warning: desktopReleaseWarning(s), version, runId: version, createdBy: s.createdBy ?? null, kind: s.kind ?? 'release', instance: Number(/#(\d+)$/.exec(version)?.[1] ?? 0) || (s.kind === 'rehearsal' ? 'latest' : null), mode: configuredMode(s.version, readConfig(), s), hardStop: s.hardStop ?? null, done: !!s.done, rows: compareTable(s, planOpts), runDir: runDir(root(), version) }, o.json, () => printTable(version, root(), planOpts));
       } catch (e) { fail(e, o.json); }
     });
 
@@ -469,13 +473,13 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
           const vd = virtualClock(d, v, o.at);
           // A finished run keeps ticking until publish + 4h so REL's later hand steps still land in the comparison table.
           if (!s) continue;
-          const promotesShadow = vd.mode(s.version) === 'live' && hasWouldRunSteps(s);
+          const promotesShadow = vd.mode(s.version, s) === 'live' && hasWouldRunSteps(s);
           if (s.done && !promotesShadow && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000) continue;
           activeEntries.push({ version: v, state: s });
         }
         const liveMode = !o.at && config?.mode === 'live';
         const { liveEntries, shadowVersions } = liveMode
-          ? splitLiveReleaseRuns(activeEntries, (v) => d.mode(v))
+          ? splitLiveReleaseRuns(activeEntries, (v, state) => d.mode(v, state))
           : { liveEntries: [], shadowVersions: [] as string[] };
         const releaseSlots = !o.at ? liveReleaseSlots({ now: nowMs, stateRoot }) : null;
         const part = liveMode

@@ -1,5 +1,10 @@
-import { describe, expect, test } from 'bun:test';
-import { coreContract, loadGoalSizePolicy, parseGoalSizePolicy, planCoreEdgeSplit, targetFiles } from './core-edge-split.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runSimKit } from '../../ux-sim/simkit/run.js';
+
+import { afterEach, describe, expect, test } from 'bun:test';
+import { coreContract, loadGoalSizePolicy, parseGoalSizePolicy, planCoreEdgeSplit, reviewSplitRules, targetFiles } from './core-edge-split.js';
 import type { GoalContract } from '../goal-contract/index.js';
 
 const proof = { kind: 'sim' as const, ref: 'fleet/X', status: 'new' as const };
@@ -65,3 +70,38 @@ describe('FLEET-GOAL-SPLIT-CORE-EDGE', () => {
     expect(() => parseGoalSizePolicy('schema: 2\ncore_edge_split: {}\n')).toThrow('schema must be 1');
   });
 });
+
+test('review split uses new-side hunk offsets and the cell contract when no C id was quoted', () => {
+  const c = contract(1, ['extra coverage']);
+  const body = '## CONTRACT\n```yaml\n' + JSON.stringify({ ...c, core: [{ ...c.core[0], claim: 'preserve Windows CP949 output' }] }) + '\n```';
+  const decide = reviewSplitRules('diff --git a/x.ts b/x.ts\n@@ -11,2 +11,2 @@\n-old\n+new\n context\n@@ -16 +16 @@\n-before\n+after', () => 'x.ts', body);
+  expect(decide('The scene never exercises Windows CP949 output')?.rule).toBe('missing-core-proof');
+  expect(decide('The scene never exercises optional retries')).toBeUndefined();
+  expect(decide('x.ts:12 wrong result')?.kind).toBe('edge');
+  expect(decide('x.ts:11 wrong result')?.kind).toBe('core');
+  expect(decide('x.ts:16 wrong result')?.kind).toBe('core');
+  expect(decide('other.ts:16 wrong result')?.kind).toBe('edge');
+});
+
+const splitDirs: string[] = [];
+afterEach(() => {
+  for (const dir of splitDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+test('SimKit land/GOAL-REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE-PROOF is green on 3 seeds', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'review-split-'));
+  splitDirs.push(parent);
+  const result = await runSimKit({
+    ref: 'land/GOAL-REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE-PROOF',
+    seeds: [1, 2, 3],
+    isolate: 'inline',
+    isolationDeps: { lockParent: parent, portFree: async () => true },
+    parent,
+    publish: () => null,
+    sourceHead: null,
+  });
+  expect(result.receipt.why).toEqual([]);
+  expect(result.receipt.verdict).toBe('green');
+  expect(result.receipt.scenes).toEqual(['GOAL-REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE-PROOF']);
+  expect(result.receipt.totals).toMatchObject({ runs: 3, pass: 3, failures: 0 });
+}, 120_000);

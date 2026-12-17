@@ -83,6 +83,8 @@ function hasReauthorFuRecommendation(classification: ReauthorClassification): bo
 }
 
 export interface ReviewResult extends ReviewProof {
+  /** Preserve the source line per pass before folding or normalizing the verdict. */
+  verdictSources?: Array<{ line: string; texts: string[] }>;
   /** UTF-8 bytes of the largest rendered turn (the transport limit is per turn). */
   inputBytes?: number;
   droppedParts?: string[];
@@ -238,6 +240,8 @@ export interface ReviewerContextBudget {
 }
 
 export interface ReviewInput {
+  /** Delta rounds may split within a file. Full single-file reviews retain lane escalation. */
+  deltaReview?: boolean;
   inputCapBytes?: number;
   prDiff: string;
   phaseIntent: string;
@@ -1028,12 +1032,16 @@ export function parseReviewResult(text: string, round?: number): ReviewResult {
     if (l.startsWith('- ')) {
       let f = l.slice(2).trim();
       const label = section === 'must' || section === 'should' || section === 'unverified'
-        ? /^\[(core|edge)(?: scene=([\w.-]+))?\]\s+(.+)$/.exec(f) : null;
+        ? /^\[(core|edge)(?: scene=([\w.-]+(?:\/[\w.-]+)*))?\]\s+(.+)$/.exec(f) : null;
       if (label) {
         f = label[3]!;
         const prior = labels.get(f);
         const cls = prior?.class === 'core' || label[1] === 'core' ? 'core' : 'edge';
-        labels.set(f, { text: f, class: cls, ...(label[2] ? { scene: label[2] } : {}) });
+        // JUDGE-LANDED-HEAD-REVIEW-CARRY (b): a reviewer names a scene as «world/SCENE» (`desktop/WIN-DIR-FSYNC-REST`) — before this the
+        // `/` failed the label, the tag stayed in the finding text and the scene was lost (12-17: #46915 #46656 #46673 #46441). The
+        // scene is kept as its bare id: the judge's scene index (simSceneIndex) and the sim summaries key a scene by its bare id.
+        const scene = label[2]?.split('/').pop();
+        labels.set(f, { text: f, class: cls, ...(scene ? { scene } : {}) });
       }
       if (!f) continue;
       if (section === 'requirementCheck') { continue; }
@@ -1259,7 +1267,8 @@ function reviewedResultFromRaw(
   }
   if (VERDICT_LINE.test(raw)) {
     const parsed = parseReviewResult(raw, round);
-    const result = { ...parsed, reviewed: true };
+    const line = raw.split(/\r?\n/).find(l => VERDICT_LINE.test(l));
+    const result = { ...parsed, reviewed: true, ...(line ? { verdictSources: [{ line, texts: [...parsed.mustFix, ...parsed.shouldFix] }] } : {}) };
     const invalid = invalidReauthorFindingsByResult.get(parsed);
     if (invalid) invalidReauthorFindingsByResult.set(result, invalid);
     const allMustFix = allMustFixByResult.get(parsed);
@@ -1332,6 +1341,25 @@ function failureReasonText(error: unknown): string {
   return safeLogText(String(error), 400);
 }
 
+// Keep file boundaries where possible. For one oversized file prefer a nearby line
+// boundary, then a Unicode scalar boundary (generated files can be one long line).
+function bisectReviewDiff(diff: string): string[] {
+  const middle = Math.floor(diff.length / 2);
+  const files = splitDiffByFile(diff);
+  let cut = 0;
+  let offset = 0;
+  for (const file of files.slice(0, -1)) {
+    offset += file.length;
+    if (!cut || Math.abs(offset - middle) < Math.abs(cut - middle)) cut = offset;
+  }
+  if (!cut) {
+    const line = diff.lastIndexOf('\n', middle) + 1;
+    cut = line > middle / 2 && line < diff.length ? line : middle;
+    if (/[\uDC00-\uDFFF]/.test(diff.charAt(cut))) cut--;
+  }
+  return cut > 0 ? [diff.slice(0, cut), diff.slice(cut)] : [diff];
+}
+
 /** ★ 자율 PR 리뷰 — PR diff 를 critic(llmReview 주입 seam)에 실어 verdict 산출. llmReview 미주입/예외 시
  *  fail-soft: verdict='pass'·reviewed=false(리뷰 실패가 미션/호출측을 막지 않음). */
 export async function reviewPullRequest(
@@ -1339,6 +1367,14 @@ export async function reviewPullRequest(
   /** ⭐ `P4b` — 두 번째 인자로 이미지를 «같이» 받는다. 안 받는 리뷰어(API 백엔드)는 그냥 무시한다. */
   llmReview?: (prompt: string, images?: readonly ReviewImage[]) => Promise<string>,
 ): Promise<ReviewResult> {
+  const result = await reviewWithPlan(input, llmReview);
+  // Source lines belong in the saved split audit, not in public review JSON.
+  if (result.verdictSources) Object.defineProperty(result, 'verdictSources', { enumerable: false });
+  return result;
+}
+
+async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof reviewPullRequest>[1],
+  splitPasses?: string[]): Promise<ReviewResult> {
   if (!llmReview) {
     const result = { verdict: 'pass' as const, mustFix: [], shouldFix: [], reviewed: false };
     observeReauthorClassification(input, result);
@@ -1350,15 +1386,53 @@ export async function reviewPullRequest(
     const diffBudget = budgetedDiff(input.prDiff, input.inputCapBytes === undefined ? undefined : input.prDiff.length);
     // Existing caller: self-review-cli.ts runSelfReviewCliCommand → deps.reviewPullRequest(reviewInput, llmReview).
     const plan = planReviewChunks(input.prDiff);
-    const chunked = plan.passes.length > 1 && (input.inputCapBytes === undefined
+    // Delta and resolution evidence must never silently lose an oversized hunk.
+    if (input.deltaReview && (!plan.coversAll || plan.coveredChars !== input.prDiff.length) && !splitPasses) {
+      const pending = [input.prDiff];
+      const lossless: string[] = [];
+      while (pending.length) {
+        const part = pending.shift()!;
+        if (part.length <= reviewDiffCharLimit()) { lossless.push(part); continue; }
+        const pieces = bisectReviewDiff(part);
+        if (pieces.length < 2) throw new Error('review-diff-unsplittable');
+        pending.unshift(...pieces);
+      }
+      Object.assign(plan, { passes: lossless, coversAll: true, coveredChars: input.prDiff.length,
+        omittedFiles: 0, oversizedFiles: 0, droppedByCap: 0 });
+    }
+    if (splitPasses) {
+      // Every pass is a contiguous slice. Never claim coverage for a partial plan.
+      if (splitPasses.join('') !== input.prDiff) throw new Error('incomplete review split');
+      Object.assign(plan, { passes: splitPasses, coversAll: true, coveredChars: input.prDiff.length,
+        omittedFiles: 0, oversizedFiles: 0, droppedByCap: 0 });
+    }
+    const chunked = !!splitPasses || plan.passes.length > 1 && (input.inputCapBytes === undefined
       || (plan.coversAll && plan.coveredChars === input.prDiff.length));
     const contextItems = input.reviewerContext ?? [];
-    const preflight = async (inputBytes: number): Promise<ReviewResult | undefined> => {
+    const preflight = async (inputBytes: number, turns: { passDiff: string; passPrompt: string }[]): Promise<ReviewResult | undefined> => {
       if (input.inputCapBytes === undefined || inputBytes <= input.inputCapBytes) return;
       const retained = contextItems.filter(item => !item.optionalContextPack);
       if (retained.length !== contextItems.length) {
         const retry = await reviewPullRequest({ ...input, reviewerContext: retained }, llmReview);
         return { ...retry, droppedParts: ['context-pack'] };
+      }
+      const cap = input.inputCapBytes;
+      const passes = turns.flatMap(({ passDiff, passPrompt }) => {
+        if (Buffer.byteLength(passPrompt) <= cap) return [passDiff];
+        if (splitDiffByFile(passDiff).length > 1) return bisectReviewDiff(passDiff);
+        if (!input.deltaReview || contextItems.some(item => !item.image && contextMatchesDiffPath(item.label, singlePaths)
+          && passPrompt.includes(`### ${item.label}\n`) && Buffer.byteLength(item.body) > Buffer.byteLength(passDiff))) return [passDiff];
+        return bisectReviewDiff(passDiff);
+      });
+      // A tiny repair can carry a whole, much larger source. Enter the turn
+      // planner even for a single diff so it can divide that source instead.
+      const splitSource = input.deltaReview && !splitPasses && !chunked && passes.length === 1;
+      if ((splitSource || passes.length > turns.length) && passes.length <= reviewMaxPasses()) {
+        const reason = `input too large · ${inputBytes} bytes > ${cap} · split review`;
+        try { debug.log('review.diff-plan', 'input-byte-split', { reason, passes: passes.length }); }
+        catch { /* Observation must not prevent review. */ }
+        return reviewWithPlan({ ...input, evidenceNote: [input.evidenceNote, reason].filter(Boolean).join('\n') },
+          llmReview, passes);
       }
       return { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [], inputBytes, droppedParts: [],
         inputTooLarge: true, failureReason: `input too large · ${inputBytes} bytes > ${input.inputCapBytes}` };
@@ -1466,7 +1540,7 @@ export async function reviewPullRequest(
         });
       } catch { /* Observation must not prevent the review. */ }
       const passResults: ReviewResult[] = [];
-      const turns = plan.passes.map((passDiff, index) => {
+      const groups = plan.passes.map((passDiff, index) => {
         const passBudget: DiffBudgetResult = {
           text: passDiff,
           truncated: false,
@@ -1489,22 +1563,51 @@ export async function reviewPullRequest(
           ].filter(Boolean).join('\n'),
         };
         const passPrompt = buildReviewPrompt(passInput, passBudget, '', passContext[index]?.budget);
-        return { passPrompt, passDiff, passInput };
+        const original = { passPrompt, passDiff, passInput };
+        const cap = input.inputCapBytes;
+        if (!input.deltaReview || cap === undefined || Buffer.byteLength(passPrompt) <= cap
+          || splitDiffByFile(passDiff).length > 1 || contextItems.some(item => item.optionalContextPack)) return [original];
+        const items = passInput.reviewerContext ?? [];
+        const source = items.find(item => !item.image && contextMatchesDiffPath(item.label, passPaths[index]!)
+          && Buffer.byteLength(item.body) > Buffer.byteLength(passDiff));
+        if (!source) return [original];
+        // Keep the entire repair alongside each contiguous source slice. Rebuild
+        // the prompt so the byte check also covers the slice notice and headers.
+        let slices = [source.body];
+        while (slices.length <= reviewMaxPasses()) {
+          const parts = slices.map((body, part) => {
+            const context = items.map(item => item === source ? { ...item, body } : item);
+            const note = `input too large · split review · ${source.label} source ${part + 1}/${slices.length}; judge only visible evidence`;
+            const piece = { ...passInput, reviewerContext: context, evidenceNote: [note, passInput.evidenceNote].join('\n') };
+            return { passDiff, passInput: piece,
+              passPrompt: buildReviewPrompt(piece, passBudget, '', budgetContextWithDiffFiles(context, singlePaths).budget) };
+          });
+          const next = slices.flatMap((body, part) => Buffer.byteLength(parts[part]!.passPrompt) > cap
+            ? bisectReviewDiff(body) : [body]);
+          if (next.length === slices.length) return parts;
+          slices = next;
+        }
+        return [original];
       });
+      const turns = groups.flat();
       const inputBytes = Math.max(...turns.map(turn => Buffer.byteLength(turn.passPrompt)));
-      const refusal = await preflight(inputBytes);
+      if (turns.length > reviewMaxPasses()) return { reviewed: false, verdict: 'fail', mustFix: [], shouldFix: [],
+        inputBytes, inputTooLarge: true, failureReason: 'input too large · split review exceeds pass limit' };
+      const refusal = await preflight(inputBytes, groups.map(group => group.reduce((a, b) =>
+        Buffer.byteLength(a.passPrompt) >= Buffer.byteLength(b.passPrompt) ? a : b)));
       if (refusal) return refusal;
-      for (const [index, { passPrompt, passDiff, passInput }] of turns.entries()) {
+      for (const [index, { passPrompt, passDiff }] of turns.entries()) {
         const passImages = reviewImages.length > 0 && index === 0 ? reviewImages : undefined;
         const passRaw = await llmReview(passPrompt, passImages);
         logReviewPromptSize(passPrompt, passRaw, { pass: index + 1, chunked: true }, input.reviewContext?.runId);
-        const passResult = reviewedResultFromRaw(passRaw, input.reviewContext?.runId, input.reviewContext?.round, { index, of: plan.passes.length }, fullyDeliveredDiffPaths(input.prDiff, passDiff), [...singlePaths], fullyDeliveredSourcePaths(passDiff, passPrompt, passInput.reviewerContext ?? [], [...singlePaths]));
+        const passResult = reviewedResultFromRaw(passRaw, input.reviewContext?.runId, input.reviewContext?.round, { index, of: turns.length }, fullyDeliveredDiffPaths(input.prDiff, passDiff), [...singlePaths], fullyDeliveredSourcePaths(passDiff, passPrompt, contextItems, [...singlePaths]));
         passResults.push(passResult);
       }
       const folded = foldReviewResults(passResults);
       observeReauthorClassification(input, folded);
       return {
         ...folded,
+        verdictSources: passResults.flatMap(r => r.verdictSources ?? []),
         ...(input.inputCapBytes !== undefined ? { inputBytes, droppedParts: [] } : {}),
         ...(typeof input.referencedFilesAlreadyOpened === 'number' ? {
           referencedFilesOpened: input.referencedFilesAlreadyOpened > 0,
@@ -1532,7 +1635,7 @@ export async function reviewPullRequest(
     }
     const prompt = buildReviewPrompt(input, diffBudget, referencedContext.text, singleContextBudget);
     const inputBytes = Buffer.byteLength(prompt);
-    const refusal = await preflight(inputBytes);
+    const refusal = await preflight(inputBytes, [{ passDiff: input.prDiff, passPrompt: prompt }]);
     if (refusal) return refusal;
     const raw = await llmReview(prompt, reviewImages.length > 0 ? reviewImages : undefined);
     logReviewPromptSize(prompt, raw, { pass: 1, chunked: false }, input.reviewContext?.runId);

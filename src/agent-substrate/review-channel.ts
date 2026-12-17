@@ -34,9 +34,9 @@ export function isReadOnlyReviewTool(kind: string | undefined, title: string): b
   return /\b(read|grep|glob|search|find|list|fetch|view|cat|ls|head|tail)\b/i.test(title);
 }
 
-/** The subscription provider a native review is pinned to. */
-export type NativeReviewProvider = 'openai-codex' | 'grok';
-export const NATIVE_REVIEW_PROVIDER: Readonly<Record<'terra' | 'grok', NativeReviewProvider>> = { terra: 'openai-codex', grok: 'grok' };
+/** The subscription provider a native review is pinned to — review.yaml `reviewers.<r>.native_provider` (REVIEW-NO-HARDCODED-REVIEWERS:
+ *  the reviewer → provider table lives in the policy, kit/review-mix NATIVE_SUBSCRIPTION_PROVIDERS bounds it). */
+export type NativeReviewProvider = string;
 
 export const NATIVE_REVIEW_NO_SUBSCRIPTION = 'native-review-no-subscription:';
 

@@ -54,3 +54,4 @@ exit_codes:
   patch_hash_mismatch: 84
   patch_apply_failed: 85
   prod_root_refused: 86
+  credential_mirror_failed: 87

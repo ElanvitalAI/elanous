@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { appendRx, appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow, sweepRxFile, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { healthReasonOf } from '../../resource-ledger/host-registry.js';
 import {
   HOST_OBSERVATION_SIGNALS, type HostObservationSignal, type WorldHostCognitionEvent, type WorldHostObservationEvent, type WorldLedgerEvent,
 } from '../../resource-ledger/world-ledger-events.js';
@@ -296,6 +297,16 @@ export function hostObservation(o: { host: string; signal: HostObservationSignal
     ...(o.rc !== undefined && o.rc !== null ? { rc: o.rc } : {}), ...(o.detail ? { detail: o.detail.slice(0, 300) } : {}) };
 }
 
+/** The guardian lease probe's rows (one per probed host · no second ssh): a tailnet-offline probe is a tailnet observation, every
+ *  other a probe observation carrying the ssh rc. HOST-PROBE-RC-NOT-TRANSPORT (12-17 elangram): a Windows host answers ssh but the
+ *  POSIX script fails rc 1 — without the rc that counted as a transport failure and reset ssh ⊕ tailnet recovery forever; with it,
+ *  policy transport_rc (128 · 255) decides — rc 1 / 0 is «answered, probe not runnable», not «unreachable». */
+export function leaseProbeObservations(probes: readonly { host: string; reachable: boolean; rc?: number | null; why?: string }[], at: string): WorldHostObservationEvent[] {
+  return probes.map(p => p.why === 'tailnet offline'
+    ? hostObservation({ host: p.host, signal: 'tailnet', ok: false, source: 'guardian:lease-probe', by: 'GUARDIAN', at, detail: p.why })
+    : hostObservation({ host: p.host, signal: 'probe', ok: p.reachable, source: 'guardian:lease-probe', by: 'GUARDIAN', at, ...(p.rc !== undefined ? { rc: p.rc } : {}), ...(p.why ? { detail: p.why } : {}) }));
+}
+
 /** Append observations to the lease ledger (validated · one lock). Never throws — an observer is never broken by its report. */
 export function recordHostObservations(rows: readonly WorldHostObservationEvent[], path?: string): boolean {
   if (!rows.length) return true;
@@ -411,7 +422,7 @@ export function hostHealthTick(d: HostHealthTickDeps): HostHealthTickReport {
     const p = d.rx.policy; const failedHosts = new Set(failed.map(f => f.host));
     d.rx.append(j.transitions.map(t => {
       const r = rxRow({ id: `host-health:${t.host}:${t.to}:${d.now.toISOString()}`, elan: 'GUARDIAN', kpi: 'host_health', symptom: t.reason.slice(0, 1000), actor: 'GUARDIAN',
-        door: 'world.host.set', due: new Date(d.now.getTime() + p.rx.handoffDueMin * 60_000).toISOString(), verify: `registry health of ${t.host} reads ${t.to}` }, d.now, p);
+        door: 'world.host.set', due: new Date(d.now.getTime() + p.rx.handoffDueMin * 60_000).toISOString(), verify: `probe:host-health:${t.host}=${t.to}` }, d.now, p, { actReceipt: true });
       return failedHosts.has(t.host) ? { ...r, why: 'the write did not read back — the next pulse retries, then the chain' } : { ...r, status: 'verified' as const, why: 'the registry row reads it back' };
     }));
   }
@@ -420,9 +431,11 @@ export function hostHealthTick(d: HostHealthTickDeps): HostHealthTickReport {
     // one repair Rx per down host ⊕ class per KST-agnostic UTC day (appendOnce dedupes) — the Rx chain hands it on when unverified
     const p = d.rx.policy; const day = d.now.toISOString().slice(0, 10);
     const repairs = downAging.filter(a => a.class && a.owner && a.action).map(a => rxRow({
-      id: `host-repair:${a.host}:${a.class}:${day}`, elan: 'GUARDIAN', kpi: 'host_health', actor: a.owner!, door: 'world.host.health-tick',
+      // RX-VERIFY-MACHINE-PROBE (#47085): the writer is the host-liveness organ (its owner is often GUARDIAN — a self row is refused) and
+      // the verify is the registry read probe — a prose verify threw on every classified down host (#47067 ⊕ #47085 crossing)
+      id: `host-repair:${a.host}:${a.class}:${day}`, elan: 'HOST-LIVENESS', kpi: 'host_health', actor: a.owner!, door: 'world.host.health-tick',
       symptom: `${a.host} down${a.downMin !== null ? ` ${a.downMin}m` : ''} · class ${a.class}${a.alt ? ` · ${a.alt}` : ''} — ${a.action}`.slice(0, 1000),
-      due: new Date(d.now.getTime() + p.rx.handoffDueMin * 60_000).toISOString(), verify: `registry health of ${a.host} reads ${d.policy.readyHealth}` }, d.now, p));
+      due: new Date(d.now.getTime() + p.rx.handoffDueMin * 60_000).toISOString(), verify: `probe:host-health:${a.host}=${d.policy.readyHealth}` }, d.now, p));
     if (repairs.length) (d.rx.appendOnce ?? d.rx.append)(repairs);
   }
   return { at: d.now.toISOString(), probed, applied, failed, held: j.held, commonFailure: j.commonFailure, downAging };
@@ -459,6 +472,21 @@ export function hostDownAging(rows: readonly HostHealthRow[], events: readonly {
   }).sort((a, b) => (b.downMin ?? Infinity) - (a.downMin ?? Infinity) || a.host.localeCompare(b.host));
 }
 
+/** HOST-RX-VERIFY-CLOSE: the `host-health` machine probe (RX-VERIFY-MACHINE-PROBE) over a registry health read · other kinds → null
+ *  (unmeasured · the due clock moves them) · an unknown host → null. Pure over `healthOf`. */
+export function hostHealthProbe(healthOf: (host: string) => string | null): (p: { kind: string; arg: string }) => boolean | null {
+  return p => {
+    if (p.kind !== 'host-health') return null;
+    const i = p.arg.lastIndexOf('=');
+    if (i <= 0) return null;
+    const h = healthOf(p.arg.slice(0, i));
+    return h === null ? null : h === p.arg.slice(i + 1);
+  };
+}
+
+/** Pure: the reason of the write that moved (or named) a host's health — lives with its writer (host-registry · planHostWrite reads it). */
+export { healthReasonOf };
+
 /** The live tick: candidates = active registry hosts (resource facts) · health/reason from the world ledger · write = writeHost. */
 export function liveHostHealthTick(now = new Date(), opts: {
   ledgerPath?: string; policyPath?: string; stateRoot?: string;
@@ -479,20 +507,28 @@ export function liveHostHealthTick(now = new Date(), opts: {
     rxPolicy = loadElanLedgerPolicy();
     const stateRoot = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
     rxFile = rxPath(stateRoot, 'guardian', {}, rxPolicy);
-    sweepRxFile(rxFile, now, () => null, rxPolicy);
+    // HOST-RX-VERIFY-CLOSE: the sweep reads `probe:host-health:<host>=<health>` off the registry — a host back to ready closes its
+    // repair Rx (verified) instead of climbing the chain as unmeasured
+    sweepRxFile(rxFile, now, () => null, rxPolicy, hostHealthProbe(host => {
+      const row = hr.hostRowOf(wr.foldWorld(rl.readResourceLedger(path), now).actors, host);
+      return row ? row.health ?? policy.readyHealth : null;
+    }));
   } catch { rxFile = null; /* the cognition rows still carry the transition */ }
   let seen: readonly { event: string }[] = [];
   const rowOf = (host: string) => { const actors = wr.foldWorld(rl.readResourceLedger(path), new Date()).actors; return hr.hostRowOf(actors, host); };
   const report = hostHealthTick({
     now, policy,
     rows: () => {
-      const actors = wr.foldWorld(rl.readResourceLedger(path), now).actors;
+      const events = rl.readResourceLedger(path);
+      const actors = wr.foldWorld(events, now).actors;
       // GUARDIAN-OP-ANSWER-NOT-APPLIED: only registry rows are judged — a code-default seed host that was never registered cannot be
       // written (refused «not in the registry»), and judging it re-appended the same refusal every tick (12-11 ~680×/day).
       return rf.resourceFacts(opts.ledgerPath ? { ledgerPath: opts.ledgerPath } : {}).hosts.filter(f => (f.state ?? 'active') === 'active' && hr.hostRowOf(actors, f.host)?.registered === true).map(f => {
         const row = hr.hostRowOf(actors, f.host);
-        const reason = row ? actors.find(a => a.id === `host:${f.host}` || a.id === `vm:${f.host}`)?.meta.registryReason : null;
-        return { host: f.host, health: row?.health ?? null, reason: typeof reason === 'string' ? reason : null, hq: f.hq };
+        // the reason of the write that MOVED health — a later tag / proposal row overwrites meta.registryReason but not the health
+        // (12-17 elangram: an OP tag proposal at 09:52 replaced the transport reason → «down for another reason» held it forever)
+        const reason = row ? healthReasonOf(events, f.host) : null;
+        return { host: f.host, health: row?.health ?? null, reason, hq: f.hq };
       });
     },
     events: () => (seen = rl.readResourceLedger(path)),

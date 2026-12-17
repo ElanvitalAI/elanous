@@ -52,9 +52,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await run({
           universeRoot: ctx.universeRoot, family: 'default', vars: { elan }, now: T0,
           read: () => 24,
-          triage: [{ id, elan, kpi: 'lands_per_hour', symptom: 'tick', actor: elan,
+          triage: [{ id, elan, kpi: 'lands_per_hour', symptom: 'tick', actor: 'role:OPS/tick',
             door: 'tick', due: DUE, verify: 'lands_per_hour >= 22', succession: [], treg: 'none' }],
-          outcomes: [{ rx: id, by: elan, outcome: 'done' }],
+          outcomes: [{ rx: id, by: 'role:OPS/tick', outcome: 'done' }],
         });
         const ledger = join(ctx.universeRoot, 'elan', elan.toLowerCase(), 'rx.jsonl');
         return readRx(ledger).map(row => [row.id, row.status]);

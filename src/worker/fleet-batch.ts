@@ -99,6 +99,10 @@ export interface BatchGoal {
    *  child rides exactly this brain. */
   readonly brainEnv?: Readonly<Record<string, string>>;
   readonly brainReceipt?: string;
+  /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: this goal's own wallclock (minutes) — batchGoalTimeout. */
+  readonly timeoutMin?: number;
+  /** ③: hosts this goal avoids while another has room (batchAvoidHosts ⊕ avoidRoom). */
+  readonly avoidHosts?: readonly string[];
 }
 
 /** The kinds a batch goal may name — read from the policies, never from a list here (see loadBatchBodyKinds). */
@@ -393,6 +397,11 @@ export function planFleetBatch(input: Pick<RunFleetBatchInput, 'goals' | 'kind' 
   };
 }
 
+// A local placement can mean waiting for CPU. Do not start scouts or claim sub-cells during that wait.
+export async function decomposeIfReady<T>(plan: BatchPlan, walk: () => Promise<T>): Promise<T | null> {
+  return plan.kind === 'child-harness' && plan.placement.mode === 'local' && plan.slots.slots > 0 ? walk() : null;
+}
+
 export function batchSummaryLine(plan: BatchPlan, envelopes: readonly BatchEnvelope[], maxConcurrent: number, left: number, idleRssBytes: number | null = null, costTableMeasured = false): string {
   const started = envelopes.filter((e) => e.workerId !== null);
   const prs = new Set(envelopes.flatMap((e) => e.state === 'done' && e.outputPr ? [e.outputPr] : []));
@@ -449,8 +458,12 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
   const fleet = plan.placement.mode === 'placed' && remote && !leasedDispatch ? remote(plan.placement.host) : input.fleet;
   const gateSlots = input.accountGate ? accountGateSlots(input.accountGate) : Infinity;
   const gateLine = (live: number): string => `account ${input.accountGate!.payer} paced (${live}/${gateSlots} live · factor ${input.accountGate!.factor})`;
-  const slots = Math.min(gateSlots, leasedDispatch ? Math.min(1, input.llmSlots ?? 1) : plan.placement.mode === 'placed'
-    ? Math.min(plan.placement.slots ?? input.byHost?.[plan.placement.host]?.idle ?? 0, input.llmSlots ?? Infinity)
+  // A fallback may have fewer free slots than the host that sized the lane pool.
+  const targets = placed ? batchTargets(input).map(([host, { idle }]) => ({
+    host, idle, active: new Set<ReturnType<BatchRemoteDispatch['run']>>(),
+  })) : [];
+  const slots = Math.min(gateSlots, plan.placement.mode === 'placed'
+    ? Math.min(targets[0]?.idle ?? 0, plan.slots.llmSlots ?? Infinity)
     : plan.slots.slots);
   if (plan.placement.mode === 'placed' && slots < 1) return notRun('refused', gateSlots < 1 ? gateLine(0) : `no remote slot on ${plan.placement.host}`);
   const slotLine = (s: BatchSlots): string => `limited by ${s.limitedBy} (ram ${s.ramSlots} · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'})`;
@@ -467,7 +480,6 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     && input.policy.goalTimeoutMin >= input.policy.dominantPhaseCutMin;
   let running = 0;
   let maxConcurrent = 0;
-  const targets = placed ? batchTargets(input) : [];
   const unavailable = new Set<string>();
 
   const runRemote = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
@@ -476,23 +488,34 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
     const notes: string[] = [];
     const finish = (state: EnvelopeState, detail: string): BatchEnvelope =>
       ({ ...base(id), state, summary: [...notes, detail].join(' · ') });
-    for (const [host] of targets) {
+    for (const { host, idle, active } of targets) {
       if (input.signal?.aborted) break;
-      if (unavailable.has(host)) continue;
+      if (idle < 1 || unavailable.has(host)) continue;
       if (!await remote.ready(host, input.signal).catch(() => false)) {
         unavailable.add(host);
         notes.push(`${host} unreachable or unavailable`);
         continue;
       }
       if (input.signal?.aborted) break;
-      maxConcurrent = Math.max(maxConcurrent, 1);
+      while (active.size >= idle && !unavailable.has(host) && !input.signal?.aborted) await Promise.race(active);
+      if (input.signal?.aborted) break;
+      if (unavailable.has(host)) continue;
+      if (input.wallclockDeadlineAtMs !== undefined && now() >= input.wallclockDeadlineAtMs - finalizeReserveMs) {
+        return finish('timeout', 'wallclock-cap before remote launch');
+      }
       let claimLost = false;
       const renew = cellReq && input.cellDoor?.renew ? () => {
         try { claimLost = !input.cellDoor!.renew!(cellReq); } catch { claimLost = true; }
         return !claimLost;
       } : undefined;
-      const answer = await remote.run(host, { ...byId.get(id)!, id }, input.signal, renew)
+      running += 1;
+      maxConcurrent = Math.max(maxConcurrent, running);
+      const attempt = remote.run(host, { ...byId.get(id)!, id }, input.signal, renew)
         .catch((error: unknown) => ({ state: 'lost' as const, detail: errText(error) }));
+      active.add(attempt);
+      const answer = await attempt;
+      active.delete(attempt);
+      running -= 1;
       if (answer.state === 'finished') return {
         ...answer.envelope, id, goal: byId.get(id)!.goal, lane: laneOf.get(id)!,
         summary: [...notes, `${host}: ${answer.envelope.summary}`].join(' · '),

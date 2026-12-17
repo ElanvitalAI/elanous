@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/SIMKIT-SITE-FIXTURES-FROM-CLONE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A local mirror and project capture become network-zero sites, while unsupported input remains rejected."
+    }
+  }
+}

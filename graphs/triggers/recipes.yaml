@@ -339,6 +339,12 @@ admin-agent-tick:
 fed-auditor-agent-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent fed-auditor tick --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
   timeout_ms: 300000 # one tick: the light incremental dump (target < 5 s) ⊕ ≤ 3 drills (one agent dump each ⊕ one logs query) ⊕ rows ⊕ ≤ 6 cards ⊕ 1 digest.
+# TRIGGER-STEWARD-MULTILANE — the trigger steward elan (graphs/loop-agents/trigger-steward · kind trigger-steward.observe): one 30-min lane cycle
+trigger-steward-agent-tick:
+  # AUD 사건 12-17(TRIGGER-STEWARD-MULTILANE 3차): 02:07~03:07Z 틱 exception 의 이유가 /dev/null 로 버려졌다 — memory-steward-agent-tick 꼴로
+  # 틱 출력·에러를 상태 루트 로그에 남긴다($HOME/.elanous = 틱 CLI 기본 상태 루트 베이스). outcome echo 는 그대로 그래프 러너 stdout.
+  command: 'mkdir -p "$HOME/.elanous/loop-agents/trigger-steward" && bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" loop agent trigger-steward tick --json >>"$HOME/.elanous/loop-agents/trigger-steward/tick.log" 2>&1 && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 120000 # one lane cycle: registry read ⊕ drift tail ⊕ rows (measured 0.6 s on HQ 12-17)
 memory-steward-agent-tick:
   # MEMORY-STEWARD-NEVER-RAN(오류 삼킴 수리): 틱의 자체 출력·에러를 /dev/null 대신 상태 루트의 로그에 남긴다 —
   # $HOME = 틱 CLI의 기본 상태 루트 베이스(~/.elanous)와 같은 사용자 홈. outcome echo 는 여전히 그래프 러너의 stdout 으로 간다.
@@ -399,7 +405,7 @@ els-update-all-enumerate:
   timeout_ms: 60000 # target identity + one federation listing (remote hosts ≤ 10 s each).
 els-update-all-remote:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" remote'
-  timeout_ms: 2100000 # registered hosts in parallel — each SSH catch-up ⊕ its local update-all (≤ 31 min remote deadline).
+  timeout_ms: 1500000 # registered hosts in parallel — each host's SSH budget is remote_update_timeout_ms (8 min); the node dies at 25 min so migrate and report still run.
 els-update-all-migrate:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/els/update-all-graph-node.ts" migrate'
   timeout_ms: 600000 # one 4 min turn-boundary slice + OP baton extension (≤ 2/3 slice); the rest is carried to the next tick.
@@ -634,3 +640,7 @@ host-schedule-run:
   command: 'bun "$ELANOUS_RUNTIME_ROOT/src/loops/host-schedule-run.ts"'
   dry_run_command: 'bun "$ELANOUS_RUNTIME_ROOT/src/loops/host-schedule-run.ts" --dry-run'
   timeout_ms: 7500000 # Outer cap. Each trigger sets its own command timeout, followed by a 5 s termination grace.
+# JOB-OVERRUN-REAPER (graphs/triggers/job-overrun-reaper.yaml · owner GATE-DESK · LLM 0 · one operation per node).
+job-overrun-node:
+  command: 'ELANOUS_ACTOR=GATE-DESK bun "$ELANOUS_GRAPH_DIR/../../src/kit/job-overrun/node.ts"'
+  timeout_ms: 300000 # observe: one ps ⊕ registry read per ledger host (ssh ≤ 20 s each) · reap: per overrun group TERM ⊕ grace(10 s) ⊕ KILL

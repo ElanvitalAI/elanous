@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 REVIEW-SPLIT-KEEPS-CORRECTNESS-CORE",
+      "reason": "Saved reviews retain changed-line defects and core proof gaps and account for each demoted must."
+    }
+  }
+}

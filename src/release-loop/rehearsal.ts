@@ -10,6 +10,7 @@ import { releaseLedgerRoot } from '../instance/resolve.js';
 import { isValidGateHost } from '../self-implement/gate-remote.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
 import { latestPublishedPreviousVersion, releaseLoopConfig, releaseRehearsalConfig, releaseRehearsalRemoteHost } from '../../scripts/release-loop/unattended-release.js';
+import { loadIncidentPolicy, raise as raiseIncident, readIncidents } from '../kit/incident/index.js';
 import { LEAK_MARKERS, loadExportConfig, selectExportFiles } from '../../scripts/public-export.js';
 import { LIGHT_RC_DEFAULT_SHARDS, LIGHT_RC_UNKNOWN_HOST, runLightRc, type LightRcDeps, type LightRcResult } from './light-rc.js';
 import { planRehearsalShards, type RehearsalShardPlan, type RehearsalShardPlanDeps } from './rehearsal-shard-plan.js';
@@ -122,6 +123,8 @@ export interface RehearsalOptions {
   recoveryRun?: string;
   shards?: number;
   remote?: string;
+  /** Test seam: a step the door must not run (stamped no-checkout, counted late). Production never sets this. */
+  forceNoCheckout?: StepId;
 }
 
 export interface RehearsalDeps {
@@ -146,9 +149,86 @@ export interface RehearsalDeps {
   leakCheck?: (checkout: string) => { status: number | null; detail?: string };
   realpathProbe?: typeof runRealpathProbe;
   resumeGate?: (runId: string, checkout: string) => Promise<{ files: number; durationMs: number; poolOverwriteApplied: boolean; ok: boolean }>;
+  /** Where the door keeps the checkout it owns. Default: <ledgerRoot>/release/rehearsal-checkout. */
+  checkoutRoot?: string;
+  /** Source repo the owned checkout is cloned from. Default: this process's git toplevel. */
+  repoSource?: string;
 }
 
-export type RehearsalTickResult = RehearsalPlan & { applied?: boolean; stamps?: RehearsalStamp[]; notificationFailures?: number };
+export type RehearsalTickResult = RehearsalPlan & {
+  applied?: boolean;
+  stamps?: RehearsalStamp[];
+  notificationFailures?: number;
+  /** Checkout the door created or refreshed for this tick (absent when no step ran). */
+  checkout?: string;
+  /** Steps that ended no-checkout or skipped — each one is a late milestone, not met. */
+  lateMilestones?: number;
+  /** The one incident raised when a due step could not run (absent when every due step ran). */
+  incident?: { key: string; owner: string; reason: string; outcome: 'opened' | 'merged' | 'refused' };
+};
+
+/** A step that never ran (no checkout) or was skipped is late — it is not a met milestone. */
+const REHEARSAL_LATE_STEPS = new Set<StepId>(['rc-7h', 'hard-5h', 'rc-150m']);
+
+/** rc-7h, hard-5h and rc-150m that ended no-checkout or skipped. Each one is late, not met. */
+export function rehearsalLateMilestones(stamps: readonly Pick<RehearsalStamp, 'step' | 'outcome'>[]): number {
+  return stamps.filter(stamp => REHEARSAL_LATE_STEPS.has(stamp.step) && (stamp.outcome === 'no-checkout' || stamp.outcome === 'superseded')).length;
+}
+
+const REHEARSAL_INCIDENT_OWNER = 'RELEASE-ROCKET';
+
+function rehearsalCheckoutDir(root: string, deps: RehearsalDeps): string {
+  return deps.checkoutRoot ?? join(root, 'release', 'rehearsal-checkout');
+}
+
+/** The repo this process is running from — the source the owned checkout is cloned from. */
+function rehearsalRepoSource(deps: RehearsalDeps): string {
+  if (deps.repoSource?.trim()) return deps.repoSource.trim();
+  const top = defaultGit(['rev-parse', '--show-toplevel'], process.cwd());
+  if (top.rc !== 0 || !top.stdout.trim()) throw new Error(`rehearsal door has no git source: ${oneLine(top.stderr || top.stdout || 'rev-parse failed')}`);
+  return top.stdout.trim();
+}
+
+/**
+ * The checkout the rehearsal door owns. Created (shared clone) when missing, then reset to the cut base
+ * (`origin/main` after fetch) so a later step never inherits a stale tree. Only the owned checkout may be force-cleaned.
+ */
+function openOwnedCheckout(root: string, deps: RehearsalDeps, git: NonNullable<RehearsalDeps['git']>): string {
+  const dir = rehearsalCheckoutDir(root, deps);
+  const source = rehearsalRepoSource(deps);
+  if (!existsSync(join(dir, '.git'))) {
+    mkdirSync(dirname(dir), { recursive: true });
+    const cloned = git(['clone', '--quiet', '--shared', '--no-checkout', source, dir], dirname(dir));
+    if (cloned.rc !== 0) throw new Error(`rehearsal door could not create its checkout: ${oneLine(cloned.stderr || cloned.stdout || 'git clone failed')}`);
+  }
+  gitResult(git, ['fetch', '-q', 'origin', 'main'], dir);
+  gitResult(git, ['checkout', '-q', '--detach', '--force', 'origin/main'], dir);
+  gitResult(git, ['clean', '-qfd'], dir);
+  return dir;
+}
+
+/** One incident for a due step that could not run — reason and owner, never a silent skip. */
+function raiseRehearsalIncident(root: string, version: string, step: StepId, reason: string, now: Date): { key: string; owner: string; reason: string; outcome: 'opened' | 'merged' | 'refused' } {
+  const key = `rehearsal:${version}:${step}`;
+  const loaded = loadIncidentPolicy();
+  if (!loaded.policy) return { key, owner: REHEARSAL_INCIDENT_OWNER, reason, outcome: 'refused' };
+  const io = { stateRoot: root, policy: loaded.policy, notify: () => false as const };
+  const result = raiseIncident(io, {
+    key, owner: REHEARSAL_INCIDENT_OWNER, by: 'RELEASE-ROCKET', severity: 'P1',
+    detail: `rehearsal ${version} ${step} could not run: ${reason}`,
+    refs: [`release:${version}`, `rehearsal-step:${step}`],
+  }, now);
+  return { key, owner: result.incident?.owner ?? REHEARSAL_INCIDENT_OWNER, reason, outcome: result.outcome === 'opened' || result.outcome === 'merged' ? result.outcome : 'refused' };
+}
+
+/** Open incidents whose key is a rehearsal step that could not run. */
+export function openRehearsalIncidents(root: string): Array<{ key: string; owner: string; detail: string }> {
+  const loaded = loadIncidentPolicy();
+  if (!loaded.policy) return [];
+  return readIncidents({ stateRoot: root, policy: loaded.policy })
+    .filter(row => row.state !== 'resolved' && row.key.startsWith('rehearsal:'))
+    .map(row => ({ key: row.key, owner: row.owner, detail: row.meta.detail }));
+}
 
 function stampPath(root: string, version: string, step: StepId): string {
   if (!/^\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?$/.test(version)) throw new Error(`invalid release version: ${version}`);
@@ -430,7 +510,7 @@ function oneLine(text: string): string { return text.replace(/\s+/g, ' ').trim()
 
 function outcomeLine(stamp: RehearsalStamp): string {
   const head = `${stamp.outcome === 'regression' || stamp.outcome === 'error' || stamp.outcome === 'interrupted' ? '⛔' : '🧪'} 리허설 ${stamp.version} ${stamp.step} · ${stamp.outcome}`;
-  if (stamp.outcome === 'no-checkout') return `${head} · ELANOUS_REHEARSAL_GIT_CWD=<깨끗한 체크아웃> 설정 필요`;
+  if (stamp.outcome === 'no-checkout') return `${head} · the rehearsal door could not open its own checkout`;
   if (stamp.outcome === 'checkout-dirty') return `${head} · 체크아웃 변경을 보존했다`;
   if (!stamp.result) return `${head}${stamp.summary ? ` · ${stamp.summary}` : ''}`;
   const result = stamp.result;
@@ -603,7 +683,7 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
       if (pending?.endedAt && !pending.notifiedAt && !await deliverStamp(path, notify, clock)) notificationFailures++;
     }
   }
-  if (plan.status !== 'due') return { ...plan, ...(written.length ? { stamps: written, applied: true } : {}), notificationFailures };
+  if (plan.status !== 'due') return { ...plan, ...(written.length ? { stamps: written, applied: true, lateMilestones: rehearsalLateMilestones(written) } : {}), notificationFailures };
   const claim = (step: StepId, execute = true): { path: string; stamp: RehearsalStamp } | null => {
     const path = stampPath(root, plan.version, step);
     mkdirSync(dirname(path), { recursive: true });
@@ -672,17 +752,31 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
           written.push(stamp);
           debug.log('release.rehearsal', 'cloud-vm-postponed', { version: plan.version, step: plan.run, host, reason });
           try { await notify(stamp.summary); } catch { notificationFailures++; }
-          return { ...plan, applied: true, stamps: written, notificationFailures };
+          return { ...plan, applied: true, stamps: written, notificationFailures, lateMilestones: rehearsalLateMilestones(written) };
         };
-        const checkout = opts.checkout?.trim() || process.env.ELANOUS_REHEARSAL_GIT_CWD?.trim();
-        if (!checkout) stamp.outcome = 'no-checkout';
+        const git = deps.git ?? defaultGit;
+        let checkout = '';
+        if (opts.forceNoCheckout === plan.run) {
+          stamp.outcome = 'no-checkout';
+          stamp.summary = `rehearsal ${plan.version} ${plan.run} forced no-checkout — counted late, not met`;
+        } else {
+          try { checkout = opts.checkout?.trim() || openOwnedCheckout(root, deps, git); }
+          catch (error) {
+            const reason = oneLine(error instanceof Error ? error.message : String(error));
+            const missingCheckout = /could not create its checkout|has no git source/u.test(reason);
+            stamp.outcome = missingCheckout ? 'no-checkout' : 'error';
+            stamp.summary = reason;
+          }
+        }
+        if (!checkout) { /* no-checkout is a late milestone; the incident is raised once below */ }
         else {
-          const git = deps.git ?? defaultGit;
           const status = gitResult(git, ['status', '--porcelain'], checkout);
           if (status) stamp.outcome = 'checkout-dirty';
           else {
-            gitResult(git, ['fetch', '-q', 'origin', 'main'], checkout);
-            gitResult(git, ['checkout', '-q', '--detach', 'origin/main'], checkout);
+            if (opts.checkout?.trim()) {
+              gitResult(git, ['fetch', '-q', 'origin', 'main'], checkout);
+              gitResult(git, ['checkout', '-q', '--detach', 'origin/main'], checkout);
+            }
             stamp.sha = gitResult(git, ['rev-parse', 'HEAD'], checkout);
             if (!stamp.sha) throw new Error('git rev-parse HEAD returned no sha');
             const leak = (deps.leakCheck ?? runRehearsalLeakCheck)(checkout);
@@ -868,5 +962,13 @@ export async function runRehearsalTick(opts: RehearsalOptions = {}, deps: Rehear
       await finish(path, stamp);
     }
   }
-  return { ...plan, applied: true, stamps: written, notificationFailures };
+  const lateMilestones = rehearsalLateMilestones(written);
+  const blocked = written.find(stamp => stamp.outcome === 'no-checkout' || stamp.outcome === 'checkout-dirty' || stamp.outcome === 'error');
+  const incident = blocked
+    ? raiseRehearsalIncident(root, blocked.version, blocked.step, blocked.summary?.trim() || `${blocked.step} ended ${blocked.outcome}`, now)
+    : undefined;
+  const openedCheckout = written.find(stamp => stamp.outcome !== 'superseded' && stamp.outcome !== 'no-checkout')?.sha
+    ? (opts.checkout?.trim() || rehearsalCheckoutDir(root, deps))
+    : opts.checkout?.trim() || (existsSync(join(rehearsalCheckoutDir(root, deps), '.git')) ? rehearsalCheckoutDir(root, deps) : undefined);
+  return { ...plan, applied: true, stamps: written, notificationFailures, lateMilestones, ...(openedCheckout ? { checkout: openedCheckout } : {}), ...(incident ? { incident } : {}) };
 }

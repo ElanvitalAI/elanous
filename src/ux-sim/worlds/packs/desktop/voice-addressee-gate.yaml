@@ -1,0 +1,4 @@
+schema: 1
+world: desktop
+scenarios:
+  - { id: GOAL-VOICE-ADDRESSEE-GATE-PROOF, module: src/ux-sim/sim-world/desktop/voice-addressee-gate.ts }

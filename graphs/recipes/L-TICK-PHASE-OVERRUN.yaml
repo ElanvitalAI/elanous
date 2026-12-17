@@ -14,7 +14,7 @@ check:
   - "eln loop trigger fires train-manager"
 device:
   state: present
-  name: "cell-link sweep 예산 ⊕ PR 마다 커서 저장 ⊕ judge-butler 맥락 1회 (#45069) · reconcile 는 틱의 열린 목록으로 답함 (#45044) · feature-overlap git 예산이 20분 안 (#45042)"
+  name: "cell-link sweep 예산 ⊕ PR 마다 커서 저장 ⊕ judge-butler 맥락 1회 (#45069) · reconcile 는 틱의 열린 목록으로 답함 (#45044 · src/land-graph/land-graph.ts) · feature-overlap git 예산이 20분 안 (#45042 · src/kit/feature-overlap/policy.yaml)"
   evidence: "src/land-graph/main-cell-link.ts"
 manual:
   - "last-tick.json phases 로 어느 단계가 시간을 먹는지 잰다 — 항목 수 × 회당 초가 상한을 넘으면 그 단계에 예산·커서를 준다"

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE
+    module: src/ux-sim/sim-world/judge/review-same-head-scoped-no-overwrite.ts

@@ -10,6 +10,7 @@ import { loadOnboardDone, onboardCheckCommand, onboardKindOf, withOnboardCheck, 
 import { parseWorldRowsPolicy, reflexLadder, reflexStrikes, demotedActions, runDoor, worldRows, type Choice, type OutcomeRow } from '../res-organs/world-rows.js';
 import { appendAct, judgeActs, readActs } from '../res-organs/world-rows-live.js';
 import { calm, POLICY as SCENE_POLICY } from '../res-organs/world-scenes.js';
+import { eligibility, resolveFacts, ROUTE_PURPOSES } from '../resource-facts/index.js';
 import { HOST_DOCTOR_CHECKS } from '../../fleet/host-doctor.js';
 import { loadHandSpawnPolicy, preflight, type ModelPlan, type ProbeFacts } from '../hand-spawn/index.js';
 
@@ -44,6 +45,15 @@ test('a broken section is an error, never a silent default', () => {
 });
 
 // ── S2: a relay spot is a hand — no codex is not a failure ────────────────────────────────────────────────────────────────
+test('S2 · a ledger host without a health measurement stays out of every lane', () => {
+  const actor = { id: 'host:spot-s2', kind: 'host', host: 'spot-s2', declaredState: 'live', state: 'live', reason: null,
+    meta: { roles: ['test', 'gate', 'hand', 'review', 'burst'] } };
+  const facts = resolveFacts({ actors: [actor], policy: null });
+  const host = facts.hosts.find(h => h.host === 'spot-s2')!;
+  expect(host.registryHealth).toBe('unmeasured');
+  expect(ROUTE_PURPOSES.filter(p => eligibility(host, p).ok)).toEqual([]);
+});
+
 test('S2 · the world spot-onboard door asks nothing the definition never asks (no mirror push · gh · codex account)', () => {
   const p = worldPolicy();
   const door = p.doors['spot-onboard']!;

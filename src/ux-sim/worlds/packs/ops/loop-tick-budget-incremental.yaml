@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LOOP-TICK-BUDGET-INCREMENTAL
+    module: src/ux-sim/sim-world/ops/loop-tick-budget-incremental.ts

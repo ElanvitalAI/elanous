@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIDECAR-RAIL-RESPAWN": {
+      "expect": "green",
+      "reason": "One outer pass drains all three 0.4.8 sidecars, preserves the in-flight guardian lease and restores 0.4.10 with zero drift.",
+      "greenSince": "SIDECAR-RAIL-RESPAWN"
+    }
+  }
+}

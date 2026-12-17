@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOST-PROBE-WINDOWS-PATH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real probeHost (main · #47288/#47313/#47331) over a fake ssh: a Windows host whose POSIX probe fails rc 1 with cmd.exe text is measured by the PowerShell 5.1 second call and judged healthy; rc 1 / remote-words 255 observations are not transport failures under the shipped host-liveness policy (fail streak 0); an ssh-own refusal stays one call and a transport failure. Real Windows ssh is measured by the 0.4.18 roster lane, not here."
+    }
+  }
+}

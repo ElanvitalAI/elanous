@@ -391,7 +391,8 @@ export const spotWorkerScenarios: readonly SimWorldScenario[] = [
       await w.walk('guardian-spot-workers');
       const last = w.fleet().workers.at(-1)!;
       const held = (ts: string) => w.events().filter(e => e.ts === ts && e.kind === 'offer-skip' && String(e.why).startsWith('mass preemption')).map(e => e.id);
-      const expectedHeld = ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b', 'gcp-spot-c2d-16-b', 'gcp-spot-c2d-16-c'];
+      // SPOT-PREEMPT-HOLD-PER-PROVIDER (12-17): the AWS reclaim wave holds the AWS region only — GCP offers are judged on their own
+      const expectedHeld = ['aws-spot-r8g-2xl-c', 'aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b'];
       return verdict(
         eq('two ready before', first, ['spot-aws-sim-1', 'spot-aws-sim-2']),
         eq('facts written', facts, [true, true]),

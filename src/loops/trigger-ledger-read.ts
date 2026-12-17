@@ -60,3 +60,12 @@ export function memoSkipCounts(db: Database, since: string): Map<string, number>
     WHERE ${recent} GROUP BY graph_id`).all(since);
   return new Map(rows.map(row => [row.graph_id, row.n]));
 }
+
+/** TRIGGER-STEWARD-MULTILANE 2차: launches that overlap [since, now) — a SELECT only (the observation path never creates or migrates the
+ *  launch table · absent table = null = unmeasured). */
+export function launchesSince(db: Database, since: string): { graphId: string; startedAt: string; endedAt: string | null }[] | null {
+  try {
+    const rows = db.query('SELECT graph_id, started_at, ended_at FROM graph_trigger_launches WHERE ended_at IS NULL OR ended_at >= ?').all(since) as Record<string, unknown>[];
+    return rows.map(r => ({ graphId: String(r.graph_id), startedAt: String(r.started_at), endedAt: (r.ended_at as string | null) ?? null }));
+  } catch { return null; }
+}

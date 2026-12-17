@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-SUB-COORD-CONSUME": {
+      "expect": "green",
+      "greenSince": "TC-SUB-COORD-CONSUME",
+      "reason": "Child organ escalations (up = TC) reach the TC body as rows and goals; plain child events and non-child escalations stay their lanes; nothing is lost."
+    }
+  }
+}

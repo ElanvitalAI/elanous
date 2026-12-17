@@ -18,12 +18,13 @@ import { accountPace, adaptiveReviewMix, parseAdaptive, reviewSupplyFrom, type A
 // REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED (0.4.13 P0 · 대표 11-30 «Terra 50 : Claude ACP 50 · 한쪽 한도면 다른 쪽 · 둘 다 막히면 grok»): when
 // Claude ACP and agy are both out for hours, grok is terra's regular pair — a weighted reviewer (PR-number slot · sticky), not only the
 // last fallback. Its weight is optional in the YAML (absent = 0 · the old files and fingerprints are unchanged).
-export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp' | 'grok';
+// REVIEW-AGY-CLAUDE (대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다 허용»): agy-claude = the agy login's CLAUDE quota group over agy acp.
+export type MixReviewer = 'terra' | 'claude-acp' | 'gemini-acp' | 'agy-claude' | 'grok';
 export type Reviewer = MixReviewer;
-export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp', 'grok'];
+export const MIX_REVIEWERS: readonly MixReviewer[] = ['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok'];
 export const REVIEWERS: readonly Reviewer[] = MIX_REVIEWERS;
 /** The mix weights: terra · claude-acp · gemini-acp always written · grok optional (absent = 0). */
-export type MixWeights = Readonly<Record<Exclude<MixReviewer, 'grok'>, number>> & { readonly grok?: number };
+export type MixWeights = Readonly<Record<Exclude<MixReviewer, 'grok' | 'agy-claude'>, number>> & { readonly grok?: number; readonly 'agy-claude'?: number };
 /** One reviewer's weight (an absent grok weight = 0). */
 export const weightOf = (mix: MixWeights, r: MixReviewer): number => mix[r] ?? 0;
 /** REVIEW-NATIVE-ACP-CHANNELS (대표 12-03 18:0x «리뷰는 native, ACP 두 채널로 다 공급»): how one reviewer's subscription is reached.
@@ -32,7 +33,9 @@ export type ReviewChannel = 'native' | 'acp';
 export const REVIEW_CHANNELS: readonly ReviewChannel[] = ['native', 'acp'];
 /** Reviewers with a sanctioned native subscription path. Claude: a Claude subscription is used only through Claude Code (ACP
  *  adapter) — there is no sanctioned subscription API to call natively. agy: the Antigravity CLI is the only sanctioned client. */
-export const NATIVE_SANCTIONED: ReadonlySet<Reviewer> = new Set<Reviewer>(['terra', 'grok']);
+/** REVIEW-NO-HARDCODED-REVIEWERS: the subscription providers a native review channel may be pinned to (review.yaml
+ *  `reviewers.<r>.native_provider`) — provider adapters (review-channel assertNativeReviewSubscription), never reviewer names. */
+export const NATIVE_SUBSCRIPTION_PROVIDERS: readonly string[] = ['openai-codex', 'grok'];
 export interface ReviewChannelPolicy {
   /** native-first / acp-first = that channel, then the other one of the same subscription · split = by PR number (sticky). */
   readonly order: 'native-first' | 'acp-first' | 'split';
@@ -47,7 +50,25 @@ export interface ReviewMixPolicy {
   readonly stickyReassign?: { readonly prFailureRuns: number; readonly pendingExpiryMin: number; readonly prFailureCooldownMin: number };
   /** How each reviewer runs: its model = the resource-facts LLM route of `engine`; with `acpBackend` it runs over ACP
    *  (`--acp --acp-backend <id> --acp-model <model>` — an explicit model so the responder reports it). */
-  readonly reviewers: Readonly<Record<Reviewer, { readonly engine: string; readonly acpBackend?: string; readonly channels: readonly ReviewChannel[] }>>;
+  readonly reviewers: Readonly<Record<Reviewer, { readonly engine: string; readonly acpBackend?: string; readonly nativeProvider?: string;
+    /** #47141 r1 should ②: this ACP-only row is its backend's default (the `--acp --acp-backend <b>` model pin) — not the row order. */
+    readonly backendDefault?: boolean;
+    /** REVIEW-NO-HARDCODED-REVIEWERS B4: this reviewer's input byte budget per rendered turn (absent = the policy's `input_cap_bytes`). */
+    readonly inputCapBytes?: number;
+    /** #47149 r1 m1: model ids this reviewer claims beyond its catalog routes (case-insensitive regex · review.yaml model_pattern). */
+    readonly modelPattern?: RegExp;
+    /** REVIEW-NO-HARDCODED-REVIEWERS B2: the account pool this reviewer's login comes from (`claude` = the Claude pool pick) · absent = none. */
+    readonly accountPool?: string;
+    /** the env var its account rides on (CLAUDE_CONFIG_DIR = the pool home · ELANOUS_CODEX_ACCOUNT = the pace-picked account) · absent = none. */
+    readonly accountEnv?: string;
+    readonly channels: readonly ReviewChannel[] }>>;
+  /** REVIEW-NO-HARDCODED-REVIEWERS B2: each reviewer's own block rules (review.yaml `blocked.<reviewer>`) — the signal a rule reads is
+   *  a provider fact (codex level · agy usage block · grok weekly usage) · which reviewer it blocks is the policy row, never a name. */
+  readonly blockRules: Readonly<Partial<Record<Reviewer, ReviewerBlockRule>>>;
+  /** the when_blocked reviewers a placed review brain keeps (review.yaml `placement_when_blocked` · absent = all of when_blocked). */
+  readonly placementWhenBlocked?: readonly Reviewer[];
+  /** REVIEW-NO-HARDCODED-REVIEWERS B4: the default review input byte budget per rendered turn (review.yaml `input_cap_bytes`). */
+  readonly inputCapBytes: number;
   /** REVIEW-NATIVE-ACP-CHANNELS — which channel a two-channel reviewer tries first (absent in the YAML = native-first). */
   readonly channel: ReviewChannelPolicy;
   readonly terraBlockedAt: CodexLevel;
@@ -73,6 +94,18 @@ export interface ReviewMixPolicy {
   /** REVIEW-SUPPLY-ADAPTIVE (대표 12-17): review.yaml `adaptive` — the split is recomputed from each subscription's headroom ÷ hours to
    *  reset on every reading (kit/review-mix/supply adaptiveReviewMix); `mix` is then the allowed set ⊕ base multiplier · absent = fixed. */
   readonly adaptive?: AdaptiveConfig;
+}
+
+/** REVIEW-NO-HARDCODED-REVIEWERS B2 — one reviewer's block rules (review.yaml `blocked.<reviewer>`). */
+export interface ReviewerBlockRule {
+  /** codex level at or above this blocks it (the codex pace fact). */
+  readonly codexLevelAtOrAbove?: CodexLevel;
+  /** an agy usage-limit / login failure blocks it this long when no reset time is stated (the agy block fact). */
+  readonly usageLimitBlockMin?: number;
+  /** its provider's weekly usage at/over this percent (or unmeasured) blocks it — the usage of `weeklyUsageProvider`. */
+  readonly weeklyCapPercent?: number;
+  /** #47147 r1d: the provider whose weekly usage the cap reads — review.yaml blocked.<r>.weekly_usage · else the row's native_provider ?? acp_backend. */
+  readonly weeklyUsageProvider?: string;
 }
 
 /** JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 07:1x): «구현 손과 다른 모델이 판정» — review-mix.yaml `independence`. */
@@ -104,7 +137,8 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
     return typeof n === 'number' && Number.isInteger(n) && n >= 0 ? n : bad(`review_mix.${k}`);
   };
   const grokW = w('grok');
-  const mix: MixWeights = { terra: w('terra'), 'claude-acp': w('claude-acp'), 'gemini-acp': w('gemini-acp'), ...(grokW > 0 ? { grok: grokW } : {}) };
+  const agyClaudeW = w('agy-claude');
+  const mix: MixWeights = { terra: w('terra'), 'claude-acp': w('claude-acp'), 'gemini-acp': w('gemini-acp'), ...(agyClaudeW > 0 ? { 'agy-claude': agyClaudeW } : {}), ...(grokW > 0 ? { grok: grokW } : {}) };
   if (MIX_REVIEWERS.every((r) => weightOf(mix, r) <= 0)) bad('review_mix (all zero)');
   if (v.sticky !== 'pr') bad('sticky');
   const stickyReassign = v.sticky_reassign === undefined ? undefined : (() => {
@@ -120,29 +154,70 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
       prFailureCooldownMin: duration('pr_failure_cooldown_min') };
   })();
   const rv = isObj(v.reviewers) ? v.reviewers : bad('reviewers');
-  const reviewers = {} as Record<Reviewer, { engine: string; acpBackend?: string; channels: readonly ReviewChannel[] }>;
+  const reviewers = {} as Record<Reviewer, { -readonly [K in keyof ReviewMixPolicy['reviewers'][Reviewer]]: ReviewMixPolicy['reviewers'][Reviewer][K] }>;
   for (const r of REVIEWERS) {
     const row = isObj(rv[r]) ? rv[r] as Obj : bad(`reviewers.${r}`);
     const engine = typeof row.engine === 'string' && row.engine.trim() ? row.engine.trim() : bad(`reviewers.${r}.engine`);
     const acpBackend = row.acp_backend === undefined ? undefined : typeof row.acp_backend === 'string' && row.acp_backend.trim() ? row.acp_backend.trim() : bad(`reviewers.${r}.acp_backend`);
     if (forbidden(engine) || (acpBackend && forbidden(acpBackend))) bad(`reviewers.${r} (forbidden engine)`);
+    const nativeProvider = row.native_provider === undefined ? undefined
+      : typeof row.native_provider === 'string' && NATIVE_SUBSCRIPTION_PROVIDERS.includes(row.native_provider.trim()) ? row.native_provider.trim()
+        : bad(`reviewers.${r}.native_provider (${NATIVE_SUBSCRIPTION_PROVIDERS.join(' | ')})`);
     // Channels: written order is kept (it is not the try order — `channel.order` is). Absent = the one channel the row implies.
     const channels = row.channels === undefined
-      ? [(r === 'claude-acp' || r === 'gemini-acp') ? 'acp' : 'native'] as ReviewChannel[]
+      ? [nativeProvider ? 'native' : 'acp'] as ReviewChannel[]
       : Array.isArray(row.channels) && row.channels.length > 0 && row.channels.every((c) => (REVIEW_CHANNELS as readonly unknown[]).includes(c))
         && new Set(row.channels).size === row.channels.length ? row.channels as ReviewChannel[] : bad(`reviewers.${r}.channels`);
     if (channels.includes('acp') && !acpBackend) bad(`reviewers.${r}.channels (acp needs acp_backend)`);
-    if (channels.includes('native') && !NATIVE_SANCTIONED.has(r)) bad(`reviewers.${r}.channels (no sanctioned native path for ${r} — ACP only)`);
-    reviewers[r] = { engine, ...(acpBackend ? { acpBackend } : {}), channels };
+    if (channels.includes('native') && !nativeProvider) bad(`reviewers.${r}.channels (no native_provider for ${r} — ACP only)`);
+    const backendDefault = row.backend_default === undefined ? undefined : row.backend_default === true ? true : bad(`reviewers.${r}.backend_default`);
+    const opt = (key: string): string | undefined => row[key] === undefined ? undefined
+      : typeof row[key] === 'string' && /^[A-Za-z][\w-]*$/u.test(row[key] as string) ? row[key] as string : bad(`reviewers.${r}.${key}`);
+    const accountPool = opt('account_pool'); const accountEnv = opt('account_env');
+    const inputCapBytes = row.input_cap_bytes === undefined ? undefined
+      : typeof row.input_cap_bytes === 'number' && Number.isSafeInteger(row.input_cap_bytes) && row.input_cap_bytes > 0 ? row.input_cap_bytes : bad(`reviewers.${r}.input_cap_bytes`);
+    const modelPattern = row.model_pattern === undefined ? undefined : (() => {
+      if (typeof row.model_pattern !== 'string' || !row.model_pattern.trim()) return bad(`reviewers.${r}.model_pattern`);
+      try { return new RegExp(row.model_pattern, 'iu'); } catch { return bad(`reviewers.${r}.model_pattern (not a regex)`); }
+    })();
+    reviewers[r] = { engine, ...(acpBackend ? { acpBackend } : {}), ...(nativeProvider ? { nativeProvider } : {}), ...(backendDefault ? { backendDefault } : {}),
+      ...(accountPool ? { accountPool } : {}), ...(accountEnv ? { accountEnv } : {}), ...(inputCapBytes ? { inputCapBytes } : {}), ...(modelPattern ? { modelPattern } : {}), channels };
   }
   for (const k of Object.keys(rv)) if (!(k in reviewers)) bad(`reviewers.${k} (unknown reviewer)`);
+  for (const b of new Set(Object.values(reviewers).flatMap((x) => (x.backendDefault && x.acpBackend ? [x.acpBackend] : [])))) {
+    if (Object.values(reviewers).filter((x) => x.backendDefault && x.acpBackend === b).length > 1) bad(`reviewers.*.backend_default (two defaults for ${b})`);
+  }
   const blocked = isObj(v.blocked) ? v.blocked : bad('blocked');
-  const tb = isObj(blocked.terra) ? blocked.terra : bad('blocked.terra');
-  const lvl = tb.codex_level_at_or_above;
-  if (!(LEVELS as readonly unknown[]).includes(lvl)) bad('blocked.terra.codex_level_at_or_above');
-  const gb = isObj(blocked['gemini-acp']) ? blocked['gemini-acp'] as Obj : bad('blocked.gemini-acp');
-  const gmin = gb.usage_limit_block_min;
-  if (typeof gmin !== 'number' || !Number.isFinite(gmin) || gmin <= 0) bad('blocked.gemini-acp.usage_limit_block_min');
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: `blocked.<reviewer>` rows are read for every reviewer the same way (no reviewer named here).
+  const blockRules: Partial<Record<Reviewer, ReviewerBlockRule>> = {};
+  for (const r of REVIEWERS) {
+    if (blocked[r] === undefined) continue;
+    const b = isObj(blocked[r]) ? blocked[r] as Obj : bad(`blocked.${r}`);
+    const rule: { -readonly [K in keyof ReviewerBlockRule]: ReviewerBlockRule[K] } = {};
+    if (b.codex_level_at_or_above !== undefined) {
+      if (!(LEVELS as readonly unknown[]).includes(b.codex_level_at_or_above)) bad(`blocked.${r}.codex_level_at_or_above`);
+      rule.codexLevelAtOrAbove = b.codex_level_at_or_above as CodexLevel;
+    }
+    if (b.usage_limit_block_min !== undefined) {
+      const n = b.usage_limit_block_min;
+      if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) bad(`blocked.${r}.usage_limit_block_min`);
+      rule.usageLimitBlockMin = n as number;
+    }
+    if (b.weekly_cap_percent !== undefined) {
+      const n = b.weekly_cap_percent;
+      if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 100) bad(`blocked.${r}.weekly_cap_percent`);
+      rule.weeklyCapPercent = n as number;
+      const wu = b.weekly_usage;
+      if (wu !== undefined && (typeof wu !== 'string' || !wu.trim())) bad(`blocked.${r}.weekly_usage`);
+      const provider = (wu as string | undefined)?.trim() ?? reviewers[r]?.nativeProvider ?? reviewers[r]?.acpBackend;
+      if (provider) rule.weeklyUsageProvider = provider;
+    }
+    blockRules[r] = rule;
+  }
+  // The provider-fact thresholds the live readers take (one rule each in the shipped policy · the reviewer carrying it is the row's).
+  const ruleOf = <K extends keyof ReviewerBlockRule>(k: K): ReviewerBlockRule[K] => Object.values(blockRules).map((x) => x?.[k]).find((x) => x !== undefined);
+  const lvl = ruleOf('codexLevelAtOrAbove') ?? bad('blocked.<reviewer>.codex_level_at_or_above (none)');
+  const gmin = ruleOf('usageLimitBlockMin') ?? bad('blocked.<reviewer>.usage_limit_block_min (none)');
   const cp = isObj(v.claude_pool) ? v.claude_pool : bad('claude_pool');
   if (cp.order !== 'reset-nearest') bad('claude_pool.order');
   const age = cp.probe_max_age_min;
@@ -165,12 +240,7 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   };
   const nonReviewerReasons = readReasons('non_reviewer_reasons');
   const nonReviewerReasonsAfterHeal = readReasons('non_reviewer_reasons_after_heal');
-  const grokCapPercent = blocked.grok === undefined ? undefined : (() => {
-    const g = isObj(blocked.grok) ? blocked.grok as Obj : bad('blocked.grok');
-    const n = g.weekly_cap_percent;
-    if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 100) bad('blocked.grok.weekly_cap_percent');
-    return n as number;
-  })();
+  const grokCapPercent = Object.values(blockRules).find(rule => rule?.weeklyUsageProvider === 'grok')?.weeklyCapPercent;
   const prHeadRetryMax = blocked.pr_head_retry_max === undefined ? undefined : (() => {
     const n = blocked.pr_head_retry_max;
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) bad('blocked.pr_head_retry_max');
@@ -178,8 +248,12 @@ export function parseReviewMixPolicy(doc: unknown): ReviewMixPolicy {
   })();
   const wb = v.when_blocked;
   if (!Array.isArray(wb) || !wb.every((r) => typeof r === 'string' && (REVIEWERS as readonly string[]).includes(r)) || new Set(wb).size !== wb.length) bad('when_blocked');
+  const pwb = v.placement_when_blocked;
+  if (pwb !== undefined && (!Array.isArray(pwb) || !pwb.every((r) => typeof r === 'string' && (REVIEWERS as readonly string[]).includes(r)) || new Set(pwb).size !== pwb.length)) bad('placement_when_blocked');
   return {
-    mix, sticky: 'pr', reviewers, terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
+    mix, sticky: 'pr', reviewers, blockRules,
+    inputCapBytes: typeof v.input_cap_bytes === 'number' && Number.isSafeInteger(v.input_cap_bytes) && v.input_cap_bytes > 0 ? v.input_cap_bytes : bad('input_cap_bytes'), terraBlockedAt: lvl as CodexLevel, geminiUsageBlockMin: gmin as number,
+    ...(pwb !== undefined ? { placementWhenBlocked: pwb as Reviewer[] } : {}),
     claudePool: { order: 'reset-nearest', probeMaxAgeMin: age as number, probeModel: (cp.probe_model as string).trim() },
     whenBlocked: wb as Reviewer[], forbid, ...(independence ? { independence } : {}), ...(failureStreak ? { failureStreak } : {}),
     ...(nonReviewerReasons ? { nonReviewerReasons } : {}), ...(prHeadRetryMax !== undefined ? { prHeadRetryMax } : {}),
@@ -378,26 +452,63 @@ export interface ReviewSignals {
   readonly claude: ClaudePick;
   /** grok weekly usage under its cap (llm-accounts.yaml grok.weekly_cap_percent). unknown = not usable (fail closed, CEO 11-11). */
   readonly grokUsable: boolean;
+  /** #47147 r1 m1/r1b: provider weekly usage judged at a given cap percent — each weekly-capped reviewer row is judged at its own
+   *  weekly_cap_percent (every producer gives it: the live reading · the allocation snapshot · an injected fact). No fallback. */
+  readonly weeklyUsableAt: (capPercent: number, provider: string) => boolean;
   /** gemini-acp (agy acp): null = usable · else why not (no agy login · a usage-limit block until its reset). */
   readonly geminiBlocked: string | null;
   /** LAND-CAPACITY-AUTOSCALE ⑤: reviewers out on a failure streak (reviewFailureStreaks) — absent = none. */
   readonly failing?: Readonly<Partial<Record<Reviewer, string>>>;
 }
 
+/** #47149 r1 m1: the model ids a reviewer claims beyond the catalog (review.yaml model_pattern) · unreadable/none = undefined. */
+export function liveReviewerPattern(r: Reviewer): RegExp | undefined {
+  try { return loadReviewMixPolicy().reviewers[r].modelPattern; } catch { return undefined; }
+}
+
+/** The catalog model ids of a reviewer's engine (kit/resource-facts routes · the shipped policy) — unreadable = none. */
+export function liveReviewerModels(r: Reviewer): readonly string[] {
+  try {
+    const engine = loadReviewMixPolicy().reviewers[r].engine;
+    const routes = (require('../resource-facts/index.js') as typeof import('../resource-facts/index.js')).resourceFacts().llm.routes;
+    return [...new Set(Object.values(routes).filter((x) => x.engine === engine).map((x) => x.model))];
+  } catch { return []; }
+}
+
+type SupplyCause = 'login' | 'quota' | 'placement';
+
+function supplyCause(reason = ''): SupplyCause | undefined {
+  if (/\b(?:quota|usage-limit|rate-limit)\b/iu.test(reason)) return 'quota';
+  if (/\b(?:placement-none|idle-timeout|no-batch)\b/iu.test(reason)) return 'placement';
+  if (/\b(?:no-verdict-line|login|not signed in)\b/iu.test(reason)) return 'login';
+}
+
 /** LAND-CAPACITY-AUTOSCALE ⑤ (12-02 실측: gemini-acp 1 done of 22 results since 04:00 — «failed=failed», neither a quota nor a login
  *  error, so it stayed half of the mix while the review stage waited 18 on 8 slots): per reviewer, its last `runs` results (the review
  *  stage ledger, oldest → newest) all failed and none was an overload → out until `blockMin` after the last. Then one run probes it
  *  again: a fourth failure keeps the streak and blocks it once more. Only the mix's own reviewer names count. */
-export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean; readonly refused?: boolean; readonly reason?: string }>,
-  streak: { readonly runs: number; readonly blockMin: number } | undefined, now: number): Partial<Record<Reviewer, string>> {
+export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer: string; readonly at: number; readonly failed: boolean; readonly overload: boolean; readonly refused?: boolean; readonly reason?: string; readonly pr?: number; readonly prSideMissing?: boolean }>,
+  streak: { readonly runs: number; readonly blockMin: number } | undefined, now: number,
+  /** REVIEW-NO-HARDCODED-REVIEWERS B2: the model ids a reviewer's ledger rows may carry (an explicit `--model` run records the model, not
+   *  the reviewer) — default = the resource-facts routes of its engine (catalog), never a name pattern. */
+  modelsOf: (r: Reviewer) => readonly string[] = liveReviewerModels,
+  onSupplyBlock?: (reviewer: Reviewer, cause: SupplyCause, last: number) => void): Partial<Record<Reviewer, string>> {
   const out: Partial<Record<Reviewer, string>> = {};
   if (!streak) return out;
   for (const r of REVIEWERS) {
     // REVIEW-REFUSAL-NOT-REVIEWER: a refused PR (delta-base-invalid · waiver-needed) says nothing about the reviewer — neither a
     // failure nor a success; it never enters the streak (12-06 16:2x: terra ⊕ claude-acp out 60 min on refusals alone).
-    const mine = results.filter((x) => (x.reviewer === r || (r === 'terra' && x.reviewer.startsWith('gpt-') && x.reviewer.endsWith('-terra'))) && x.refused !== true).sort((a, b) => a.at - b.at).slice(-streak.runs);
+    const models = modelsOf(r);
+    const claims = liveReviewerPattern(r);
+    const eligible = results.filter((x) => (x.reviewer === r || models.includes(x.reviewer) || claims?.test(x.reviewer) === true) && x.refused !== true).sort((a, b) => a.at - b.at);
+    // Repeats on a single diff remain PR-side. Only a silent streak spanning PRs promotes
+    // missing verdicts to supply evidence; isolated misses never inflate a generic failure streak.
+    const recent = eligible.slice(-streak.runs);
+    const silent = recent.every(x => supplyCause(x.reason)) && new Set(recent.map(x => x.pr)).size > 1;
+    const mine = silent ? recent : eligible.filter(x => !x.prSideMissing).slice(-streak.runs);
     const latest = mine.at(-1);
-    if (r === 'claude-acp' && latest?.failed && /^(?:failed: )?reviewer-bin-missing\b/u.test(latest.reason ?? '')
+    // a missing reviewer binary is a host fact of any ACP reviewer (before: claude-acp only) — out at once, no streak needed
+    if (latest?.failed && /^(?:failed: )?reviewer-bin-missing\b/u.test(latest.reason ?? '')
       && now < latest.at + streak.blockMin * 60_000) {
       out[r] = 'reviewer-bin-missing';
       continue;
@@ -407,7 +518,10 @@ export function reviewFailureStreaks(results: ReadonlyArray<{ readonly reviewer:
     // REVIEW-DELTA-FAIL-BLAMES-REVIEWER ②: the block names itself — «failure-streak blocked until HH:MM · last reasons …» — so a
     // placement that skips this reviewer never reads as «not signed-in» (12-12 07:15: people took a streak for a login fault).
     const until = last + streak.blockMin * 60_000;
-    if (now < until) out[r] = `failure-streak blocked until ${new Date(until).toISOString().slice(11, 16)}Z · last reasons: ${streakReasons(mine)} · ${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;
+    if (now >= until) continue;
+    const cause = mine.every(x => supplyCause(x.reason)) ? supplyCause(latest?.reason) : undefined;
+    if (cause) onSupplyBlock?.(r, cause, last);
+    out[r] = `failure-streak blocked until ${new Date(until).toISOString().slice(11, 16)}Z${cause ? ` · cause: ${cause}` : ''} · last reasons: ${streakReasons(mine)} · ${streak.runs} failed runs in a row (last ${new Date(last).toISOString()}) — out ${streak.blockMin} min`;
   }
   return out;
 }
@@ -446,27 +560,36 @@ export interface ReviewDecision {
   readonly line: string;
   /** REVIEW-SUPPLY-ADAPTIVE: the split's decision basis (per reviewer headroom · pace · percent · account · why) — absent = fixed mix. */
   readonly supply?: readonly ReviewerSupplyRow[];
+  /** REVIEW-AGY-CLAUDE: why an optional reviewer left out of the output (weight 0) cannot run — diagnostics only, never in `line`. */
+  readonly diagnostics?: Readonly<Partial<Record<Reviewer, string>>>;
   /** JUD-KINGDOM-LOOP-TAKEOVER: the author families the decision honoured (absent = independence not asked). */
   readonly authorFamilies?: readonly string[];
 }
 
 export function reviewerFingerprint(d: { reviewer: Reviewer | null; primary: MixReviewer; pr: number; slot: number; total: number; claudeAccount: string | null; authorFamilies?: readonly string[] | null }, policy: ReviewMixPolicy): string {
   // grok is written only when weighted (the fingerprints of the three-reviewer mixes stay byte-identical).
-  const mix = MIX_REVIEWERS.filter((r) => r !== 'grok' || weightOf(policy.mix, r) > 0).map((r) => `${r}:${weightOf(policy.mix, r)}`).join('/');
+  const mix = MIX_REVIEWERS.filter((r) => (r !== 'grok' && r !== 'agy-claude') || weightOf(policy.mix, r) > 0).map((r) => `${r}:${weightOf(policy.mix, r)}`).join('/');
   const author = d.authorFamilies === undefined || d.authorFamilies === null || !policy.independence ? '' : ` · author=${d.authorFamilies.length ? d.authorFamilies.join('+') : 'unknown'}`;
   return `reviewer=${d.reviewer ?? 'none'} · primary=${d.primary} · mix=${mix} · slot=${d.slot}/${d.total} · pr=${d.pr}${d.reviewer === 'claude-acp' && d.claudeAccount ? ` · account=${d.claudeAccount}` : ''}${author}`;
 }
 
 const LEVEL_RANK: Readonly<Record<CodexLevel, number>> = { L0: 0, L1: 1, L2: 2, L3: 3 };
 
+export const weeklyProviderSuffix = (reviewer: string, provider?: string): string =>
+  reviewer === provider ? '' : ` (provider ${provider || 'unknown'})`;
+
 /** Why each reviewer cannot run now by its own signal (codex level · Claude pool · agy · grok cap · failure streak) — the ONE reading
  *  shared by the decision and the adaptive supply (a blocked reviewer takes 0 of the split). */
-export function signalBlocks(policy: Pick<ReviewMixPolicy, 'terraBlockedAt'>, signals: ReviewSignals | null): Partial<Record<Reviewer, string>> {
+export function signalBlocks(policy: Pick<ReviewMixPolicy, 'blockRules' | 'reviewers'>, signals: ReviewSignals | null): Partial<Record<Reviewer, string>> {
   const why: Partial<Record<Reviewer, string>> = {};
-  if (signals?.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[policy.terraBlockedAt]) why.terra = `codex ${signals.codexLevel} ≥ ${policy.terraBlockedAt}`;
-  if (signals && !signals.claude.account) why['claude-acp'] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
-  if (signals?.geminiBlocked) why['gemini-acp'] = signals.geminiBlocked;
-  if (signals && !signals.grokUsable) why.grok = 'grok usage at/over cap or unmeasured';
+  if (signals) for (const r of REVIEWERS) {
+    // REVIEW-NO-HARDCODED-REVIEWERS B2: each reviewer's own rules / account pool (its policy row) read the provider facts — no names.
+    const rule = policy.blockRules[r];
+    if (rule?.weeklyCapPercent !== undefined && !signals.weeklyUsableAt(rule.weeklyCapPercent, rule.weeklyUsageProvider ?? '')) why[r] = `${r} usage at/over cap or unmeasured${weeklyProviderSuffix(r, rule.weeklyUsageProvider)}`;
+    else if (rule?.codexLevelAtOrAbove && signals.codexLevel && LEVEL_RANK[signals.codexLevel] >= LEVEL_RANK[rule.codexLevelAtOrAbove]) why[r] = `codex ${signals.codexLevel} ≥ ${rule.codexLevelAtOrAbove}`;
+    else if (policy.reviewers[r].accountPool === 'claude' && !signals.claude.account) why[r] = `no Claude account (${signals.claude.looked.map((l) => `${l.account}: ${l.verdict}`).join(' · ') || 'empty pool'})`;
+    else if (rule?.usageLimitBlockMin !== undefined && signals.geminiBlocked) why[r] = signals.geminiBlocked;
+  }
   for (const r of REVIEWERS) if (!why[r] && signals?.failing?.[r]) why[r] = signals.failing[r];
   return why;
 }
@@ -514,8 +637,13 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
   const fallback: Reviewer[] = policy.whenBlocked.filter((r) => !why[r] && !order.includes(r));
   // The blocked map: every reviewer out by its own signal, a weight-0 reviewer that is not a fallback, grok when not a fallback.
   const blocked: Partial<Record<Reviewer, string>> = {};
+  const diagnostics: Partial<Record<Reviewer, string>> = {};
   for (const r of REVIEWERS) {
     if (order.includes(r)) continue;
+    // REVIEW-AGY-CLAUDE (#47076 r1/r1b m1 · OP 결정 12-17): an optional reviewer at weight 0 is left out of the output in EVERY mode
+    // (fixed or adaptive) — the old line and fingerprint stay byte-identical; its block/skip reason goes to `diagnostics` (and the
+    // adaptive basis row in review-mix/supply.jsonl), never a new blocked line.
+    if (r === 'agy-claude' && weightOf(policy.mix, r) <= 0) { diagnostics[r] = why[r] ?? 'weight 0'; continue; }
     if (why[r]) blocked[r] = why[r];
     else if (policy.whenBlocked.includes(r)) continue;
     else if (r === 'grok') blocked.grok = 'no fallback in policy';
@@ -523,19 +651,87 @@ export function decideReviewer(input: { pr: number; policy: ReviewMixPolicy; sig
   }
   const reviewer = order[0] ?? null;
   const claudeAccount = signals?.claude.account ?? null;
-  const env: Record<string, string> = order.includes('claude-acp') && signals?.claude.home && signals.claude.home !== input.defaultHome ? { CLAUDE_CONFIG_DIR: signals.claude.home } : {};
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: a pooled reviewer in the order carries its pool home on its account env (non-default home only).
+  const env: Record<string, string> = {};
+  for (const r of order) {
+    const row = policy.reviewers[r];
+    if (row.accountPool === 'claude' && row.accountEnv && signals?.claude.home && signals.claude.home !== input.defaultHome) env[row.accountEnv] = signals.claude.home;
+  }
   const base = { pr, primary, reviewer, slot, total, claudeAccount, mix: policy.mix, ...(input.authorFamilies !== undefined ? { authorFamilies: [...input.authorFamilies] } : {}) };
   const fingerprint = reviewerFingerprint(base, policy);
   const skips = Object.entries(blocked).map(([r, why]) => `${r} blocked: ${why}`);
   const reassigned = pin && reviewer && reviewer !== pin
     ? ` · reviewer-reassigned: ${pin}→${reviewer} · ${weightOf(policy.mix, pin) === 0 ? 'weight 0' : why[pin]}` : '';
   const line = `[review-mix] #${pr} slot ${slot}/${total} → primary ${primary} → ${reviewer ?? 'none (waiver path)'}${reviewer === 'claude-acp' ? ` (account ${claudeAccount}${signals?.claude.unmeasured ? ', unmeasured' : ''})` : ''}${skips.length ? ` · ${skips.join(' · ')}` : ''}${reassigned}`;
-  return { ...base, order, fallback, blocked, env, fingerprint, line };
+  return { ...base, order, fallback, blocked, env, fingerprint, line, ...(Object.keys(diagnostics).length ? { diagnostics } : {}) };
 }
 
 
 /** The model a reviewer runs: the first resource-facts LLM route of its engine (kit/resource-facts — the one place model ids live;
  *  for an ACP reviewer it is the `--acp-model` tier). An unknown engine or a forbidden model throws. */
+/** REVIEW-NO-HARDCODED-REVIEWERS — the ONE lane of a reviewer on one channel, read from its review.yaml row (no reviewer name in code):
+ *  `acp` = its `acp_backend` with the reviewer's model as the ACP tier · `native` = the API model pinned to its `native_provider`.
+ *  No channel given = the reviewer's first written channel. A channel the row does not declare throws. */
+export type ReviewerLane =
+  | { readonly acp: true; readonly acpBackend: string; readonly acpModel: string; readonly model: undefined; readonly nativeSubscriptionProvider?: undefined }
+  | { readonly acp: false; readonly acpBackend: undefined; readonly acpModel?: undefined; readonly model: string; readonly nativeSubscriptionProvider: string };
+export function reviewerLane(reviewer: Reviewer, policy: ReviewMixPolicy, channel?: ReviewChannel,
+  routes?: Readonly<Record<string, { engine: string; model: string }>>): ReviewerLane {
+  const row = policy.reviewers[reviewer];
+  const ch = channel ?? row.channels[0];
+  if (!ch || !row.channels.includes(ch)) throw new Error(`review-mix: ${reviewer} has no ${channel} channel`);
+  const model = reviewerModel(reviewer, policy, routes);
+  if (ch === 'acp') {
+    if (!row.acpBackend) throw new Error(`review-mix: ${reviewer} has no acp_backend for its ACP channel`);
+    return { acp: true, acpBackend: row.acpBackend, acpModel: model, model: undefined };
+  }
+  if (!row.nativeProvider) throw new Error(`review-mix: ${reviewer} has no native_provider for its native channel`);
+  return { acp: false, acpBackend: undefined, model, nativeSubscriptionProvider: row.nativeProvider };
+}
+
+/** REVIEW-NO-HARDCODED-REVIEWERS B4 — the input byte budget of a review turn: the reviewer row's own (a mix lane), else the row whose
+ *  engine's catalog model is `model` (an explicit `--model`), else the policy default. */
+export function reviewInputCapBytes(policy: ReviewMixPolicy, reviewer: string | undefined, model = '',
+  modelsOf: (r: Reviewer) => readonly string[] = liveReviewerModels): number {
+  const rows = policy.reviewers as Readonly<Record<string, { readonly inputCapBytes?: number }>>;
+  if (reviewer && Object.hasOwn(rows, reviewer)) return rows[reviewer]!.inputCapBytes ?? policy.inputCapBytes;
+  if (!reviewer && model) {
+    const hit = (Object.keys(policy.reviewers) as Reviewer[]).find((r) => policy.reviewers[r].inputCapBytes !== undefined
+      && (model === r || model === policy.reviewers[r].engine || modelsOf(r).includes(model) || policy.reviewers[r].modelPattern?.test(model) === true));
+    if (hit) return policy.reviewers[hit].inputCapBytes!;
+  }
+  return policy.inputCapBytes;
+}
+
+/** #47141 r1 m1 — a lane-loop attempt: `reviewerLane`, but with no channel named a native lane carries no subscription pin (the old
+ *  attempt meaning: the native pin rode only an explicit `native` channel). */
+export function reviewerAttemptLane(reviewer: Reviewer, policy: ReviewMixPolicy, channel?: ReviewChannel,
+  routes?: Readonly<Record<string, { engine: string; model: string }>>): ReviewerLane | Omit<Extract<ReviewerLane, { acp: false }>, 'nativeSubscriptionProvider'> {
+  const l = reviewerLane(reviewer, policy, channel, routes);
+  if (channel !== undefined || l.acp) return l;
+  const { nativeSubscriptionProvider: _pin, ...unpinned } = l;
+  return unpinned;
+}
+
+/** A reviewer row that runs over ACP only (an acp_backend and no native channel) — the one reading route-cli and the lanes share. */
+export function isAcpOnlyReviewerRow(row: { readonly acpBackend?: string; readonly channels: readonly string[] }): boolean {
+  return !!row.acpBackend && !row.channels.includes('native');
+}
+
+/** REVIEW-NO-HARDCODED-REVIEWERS: the reviewer whose row names `engine` (its `engine` · else the reviewer key) · none = null — the one
+ *  engine → reviewer reading (route-cli · placement fallback). */
+export function reviewerOfEngine(engine: string, reviewers: Readonly<Record<string, { readonly engine: string }>> | null): string | null {
+  const rows = Object.entries(reviewers ?? {});
+  return (rows.find(([, r]) => r.engine === engine) ?? rows.find(([k]) => k === engine))?.[0] ?? null;
+}
+
+/** ACP-REVIEW-DEFAULT-MODEL-PIN, name-free: the ACP-only reviewer (no native channel) of `backend` marked `backend_default` — else the
+ *  only ACP-only reviewer of that backend · none or several unmarked = undefined (never the row order). */
+export function acpOnlyReviewerOfBackend(backend: string, policy: Pick<ReviewMixPolicy, 'reviewers'>): Reviewer | undefined {
+  const rows = (Object.keys(policy.reviewers) as Reviewer[]).filter((r) => isAcpOnlyReviewerRow(policy.reviewers[r]) && policy.reviewers[r].acpBackend === backend);
+  return rows.find((r) => policy.reviewers[r].backendDefault) ?? (rows.length === 1 ? rows[0] : undefined);
+}
+
 export function reviewerModel(reviewer: Reviewer, policy: ReviewMixPolicy, routes?: Readonly<Record<string, { engine: string; model: string }>>): string {
   const engine = policy.reviewers[reviewer].engine;
   const table = routes ?? (require('../resource-facts/index.js') as typeof import('../resource-facts/index.js')).resourceFacts().llm.routes;

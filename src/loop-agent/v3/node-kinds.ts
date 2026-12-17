@@ -25,7 +25,7 @@ export const EXECUTOR_TAG = `${EXECUTOR.name}@${EXECUTOR.major}.${EXECUTOR.minor
 /** Kits installed with this executor (src/kit/<name>). bus-post = CONTEXT-BUS-FEDERATION ③; receipt/host-pick/reap/mail-route/trigger-lock/secret-lease = KIT-AS-NODE-KIND. */
 export const INSTALLED_KITS: readonly string[] = [
   'kpi', 'bus-post', 'fleet-audit', 'loop-scale-out',
-  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'chaos-drill', 'cos-capacity', 'elan-memory',
+  'receipt', 'host-pick', 'reap', 'mail-route', 'trigger-lock', 'secret-lease', 'phase-guard', 'brain-supply', 'git-ref-hygiene', 'bottleneck-doctor', 'chaos-drill', 'cos-capacity', 'elan-memory', 'land-enqueue',
 ];
 
 export type NodeKindStatus = 'ready' | 'hook';
@@ -123,6 +123,9 @@ export const NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     optionalPolicies: [
       'collect_budget_sec', 'collect_hard_budget_sec', 'collect_carry_max_min',
       'tick_wall_budget_sec', 'tick_tail_reserve_sec', 'tick_sign_min_sec', 'elan_kpi_max_age_min',
+      // MAIN-BASELINE-SMART-TEST-TICK-REFS: the judge tick reads these through its early/phase budget (kind-runners judgeButlerTickWith ·
+      // judge-butler/body.ts pv) — declared so the lint sees the reads (smart.test «never referenced» was main baseline RED)
+      'refusal_cache_max_age_min', 'door_hold_min', 'tick_finish_reserve_sec', 'tick_other_reserve_sec', 'tick_prelude_budget_sec', 'tick_report_reserve_sec', 'tick_wake_reserve_sec', 'tick_inbox_budget_sec', 'tick_inbox_fold_max', 'tick_inbox_reply_max', 'tick_inbox_db_busy_ms', 'tick_progress_interval_sec', 'tick_watchdog_grace_sec', 'tick_watchdog_write_reserve_sec', 'tick_collect_stage_min_sec', 'tick_setup_min_sec', 'tick_body_min_sec', 'tick_inbox_min_sec', 'tick_recovery_sign_max_sec',
     ],
     // sign-green (judgeCell ⊕ criterion kit · never security-4 / JUD verdict / a HOLD naming the cell) · its undo = JUD's veto
     // (set back → lesson · no re-sign on the same evidence) · run-evidence / run-sim write only test-universe receipts

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/JEV-SITE-TASK-TIER-ROUTER":{"expect":"green","greenSince":"2026-12-15 JEV-SITE-TASK-TIER-ROUTER","reason":"auto route uses Jev on ambiguous member chat and falls back safely"}}}

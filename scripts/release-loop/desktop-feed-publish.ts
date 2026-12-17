@@ -340,8 +340,10 @@ interface Context {
 }
 
 export async function runDesktopFeedGraphNode({
-  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret,
-}: { env?: NodeJS.ProcessEnv; runSecret?: Parameters<typeof readWindowsFeedSecrets>[1]; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode } = {}): Promise<number> {
+  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret, feedPolicy = loadFeedPolicy,
+}: { env?: NodeJS.ProcessEnv; runSecret?: Parameters<typeof readWindowsFeedSecrets>[1]; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode;
+  /** The feed policy reader (default graphs/policies/desktop-update-feed.yaml) — scenes narrow the standing approvals. */
+  feedPolicy?: () => FeedPolicy } = {}): Promise<number> {
   let node = '';
   try {
     const location = env.ELANOUS_GRAPH_CONTEXT;
@@ -357,7 +359,7 @@ export async function runDesktopFeedGraphNode({
 
     const app = context.input?.app ?? 'elanous';
     if (app !== 'atelier' && app !== 'elanous') throw new FeedFailure('invalid-input', 'Unknown desktop product');
-    const policy = windowsPolicy(loadFeedPolicy(), app);
+    const policy = windowsPolicy(feedPolicy(), app);
     if (node === 'verify-cdn') {
       const expected = context.outputs.upload?.expected as ExpectedFeed | undefined;
       if (!expected) throw new FeedFailure('upload-receipt-missing', 'CDN verification requires an upload receipt');

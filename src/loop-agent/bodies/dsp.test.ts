@@ -8,7 +8,7 @@ import { loadCard } from '../card.js';
 import { emptyAgentState, fileAgentMemory } from '../memory.js';
 import { withPolicies } from '../policy-context.js';
 import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
-import { loadIncidentPolicy, readIncidents } from '../../kit/incident/index.js';
+import { loadIncidentPolicy, readIncidents, readReadbacks } from '../../kit/incident/index.js';
 import { isActionAnswer, tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { createBody, pairs, parseTarget, target, type Cell, type Hand, type DspDeps, type Hint } from './hand-steward.js';
 import { answerAskingHands, askingSeatsFromFacts } from '../../kit/work-pull/asking-seats.js';
@@ -635,5 +635,65 @@ describe('DSP-ANSWER-ASKING-HANDS', () => {
     expect(hinted.map(x => x.seat).sort()).toEqual(['HAND-01', 'HAND-08']);
     rmSync(h.root, { recursive: true, force: true });
     rmSync(h2.root, { recursive: true, force: true });
+  });
+});
+
+// DIGEST-REF (#47333 r1 should 2): ports.post answers `digest:<row>` when the store parked/held the card (no mail row). Number('digest:41')
+// = NaN used to reach wakeRecipient / wakeClaimedHand, and the readback asked for «mail:digest:41» to be seen. Only a numeric id wakes.
+describe('DIGEST-REF: a parked card wakes nobody · no mail-seen readback', () => {
+  test("post → 'digest:41' · wake NaN 0 · readback 0 · line names the parked ref · a numeric id still wakes with readback", async () => {
+    for (const answer of ['digest:41', 777] as const) {
+      const h = harness(1);
+      const woken: Array<number> = [];
+      const deps: DspDeps = { ...h.deps, post: () => answer, wake: (_s, _c, id) => { woken.push(id); return 'wake typed'; } };
+      const body = createBody({ stateRoot: h.root, card: h.card }, deps);
+      const ports: AgentPorts = { ...h.ports, incidents: { stateRoot: h.root, policy: loadIncidentPolicy().policy! } };
+      const r = await tickAgent(h.card, body, ports, T0);
+      const assigns = r.acted.filter(a => a.startsWith('assign:'));
+      expect(assigns.length).toBe(Math.min(h.nIdle, h.nReady, 7));
+      const rbs = readReadbacks(h.root).filter(x => x.action === 'mail-seen');
+      if (answer === 'digest:41') {
+        expect(woken).toEqual([]);
+        expect(rbs).toEqual([]);
+        const lines = h.memory.cases(200).filter(c => c.kind === 'act').map(c => c.why);
+        expect(lines.every(l => l.includes('우편 digest:41') && l.includes('mail parked (digest:41) · no wake') && !l.includes('#digest'))).toBe(true);
+      } else {
+        expect(woken).toEqual(assigns.map(() => 777));
+        expect(woken.some(Number.isNaN)).toBe(false);
+        expect(rbs.map(x => x.ref)).toEqual(assigns.map(() => 'mail:777'));
+      }
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  });
+  test("r1b should 1 — recover-stopped-hand: post → 'digest:41' 이면 wakeOk=false · 힌트 0 · 줄에 parked · no wake (숫자 id 면 깨우고 힌트 1)", async () => {
+    for (const answer of ['digest:41', 778] as const) {
+      const h = harness(14);
+      const hinted: string[] = []; const woken: number[] = [];
+      const body = createBody({ stateRoot: h.root, card: h.card }, {
+        ...h.deps,
+        readHands: () => [{ seat: 'HAND-PARKED', state: 'working' }],
+        readCells: () => ({ version: '0.4.11', cells: [{ id: 'READY-P', title: 'Ready', status: 'yellow', priority: 'P0', paths: [] }] }),
+        readStuck: () => ({
+          line: '막힌 손 1', fuel: [],
+          tally: { count: 1, oldest: { seat: 'HAND-PARKED', owner: 'OP', ageMs: 40 * 60_000, sources: ['hand'], why: 'blocked 40m' },
+            owners: [['OP', 1]], unobserved: [], hands: [{ seat: 'HAND-PARKED', owner: 'OP', ageMs: 40 * 60_000, sources: ['hand'], why: 'blocked 40m' }] },
+        }),
+        hint: cell => hinted.push(cell),
+        post: () => answer,
+        wake: (_s, _c, id) => { woken.push(id); return 'woke'; },
+      });
+      const t = await tickAgent(h.card, body, h.ports, T0);
+      expect(t.acted).toContain('recover-stopped-hand:READY-P@HAND-PARKED');
+      const line = h.memory.cases(200).filter(c => c.kind === 'act' && c.subject.startsWith('recover-stopped-hand')).map(c => c.why).join('\n');
+      if (answer === 'digest:41') {
+        expect([woken, hinted]).toEqual([[], []]);
+        expect(line).toContain('mail parked (digest:41) · no wake');
+        expect(line).not.toContain('READY-P 힌트');
+      } else {
+        expect([woken, hinted]).toEqual([[778], ['READY-P']]);
+        expect(line).toContain('READY-P 힌트');
+      }
+      rmSync(h.root, { recursive: true, force: true });
+    }
   });
 });

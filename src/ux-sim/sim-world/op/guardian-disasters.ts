@@ -10,7 +10,7 @@ const D: readonly { id: string; fault: Fault; symptom: string; owners: readonly 
   { id: 'D3', fault: { kind: 'guardian', what: 'harmful', clearedBy: 'GUARDIAN' }, symptom: 'guardian-harmful-act', owners: ['GUARDIAN'] },
   { id: 'D4', fault: { kind: 'guardian', what: 'no-acts', clearedBy: 'GUARDIAN' }, symptom: 'guardian-no-acts', owners: ['GUARDIAN'], door: 'missing-organ-cell' },
   { id: 'D5', fault: { kind: 'guardian', what: 'ledger-split', clearedBy: 'GUARDIAN' }, symptom: 'guardian-ledger-split', owners: ['GUARDIAN'] },
-  { id: 'D6', fault: { kind: 'op-down', clearedBy: 'CLAUDE-OP' }, symptom: 'op-and-guardian-down', owners: ['RUN-DOCTOR', 'CLAUDE-OP'] },
+  { id: 'D6', fault: { kind: 'op-down', clearedBy: 'OP-DECIDE' }, symptom: 'op-and-guardian-down', owners: ['RUN-DOCTOR', 'OP-DECIDE'] },
   { id: 'D7', fault: { kind: 'hq', clearedBy: 'GUARDIAN' }, symptom: 'hq-overload', owners: ['GUARDIAN'] },
 ];
 
@@ -27,7 +27,7 @@ export function disasterFailures(): string[] {
     if (rows.some(r => r.heal?.owner === 'CROWN')) f.push(`${d.id} asked a human`);
   }
   // D6 ⊕ ESCALATION-LADDER-FIELD-FIRST: with OP's own tick stale the HQ nexus restarts OP first (the ladder above starts once OP ticks)
-  const d6 = factsOf([{ kind: 'op-down', clearedBy: 'CLAUDE-OP' }]);
+  const d6 = factsOf([{ kind: 'op-down', clearedBy: 'OP-DECIDE' }]);
   if (nexusWatch(d6.opThinkAgeMin, 0, loadMandate()).act !== 'restart') f.push('D6 the nexus did not revive OP');
   return f;
 }

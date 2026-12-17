@@ -1,0 +1,17 @@
+# TC-STAGE-JAM 엣지 (f) — 12-17 실측 재생: test-run 함대 0(유휴 오인 회수 ⊕ 선점 보류 전역) · 판정 정체 · test-run 줄 30 대기 실행 0
+# → 기술 원인 = 자원(A9) → GUARDIAN 처방(판정 집사가 아니다) · 함대 복구(실행 ≥ 1)로 verified.
+schema: elan-sim-scene@1
+id: TC-E6-TESTRUN-FLEET-ZERO
+title: test-run 함대 0 → GUARDIAN 기술 원인 처방 · 실행 복구로 검증
+agent: tc-super-agent
+assumptions: { seed: 106, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 15
+ticks:
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 900, lands_per_hour: 9, land_queue_depth: 5, test_run_queued: 30, test_run_running: 0 }
+  - measures: { test_run_queued: 22, test_run_running: 8, judge_queue_median_wait: 700 }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: GUARDIAN, count: 1 }
+  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, none: true }
+  # 함대가 돌아와도 줄이 700분이면 원인이 옮겨 간다(자원 → 판정 공급) — 새 원인 = 새 머리 = 판정 집사 처방 1
+  - { tick: 2, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 2, kind: acted, row: rx-verified, to: GUARDIAN, count: 1 }

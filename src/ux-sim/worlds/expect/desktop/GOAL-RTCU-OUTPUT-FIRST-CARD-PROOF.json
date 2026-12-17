@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-OUTPUT-FIRST-CARD-PROOF": {
+      "expect": "green",
+      "reason": "Five spoken instructions (3 done · 1 failed · 1 needs-human) through the dry-run computer-use adapter end as five result cards; focus unchanged; tool lines and gateway key hidden; a crash or a focus steal is still one failed card.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

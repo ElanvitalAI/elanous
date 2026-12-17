@@ -19,10 +19,22 @@ function windowsPowerShellEnv(file, parent = process.env) {
 const { win32, resolve } = require('node:path');
 const { spawnSync } = require('node:child_process');
 let policy;
+// WIN-POLICY-PATH-BAKED — `bun build` (the desktop main bundle) embeds this YAML at the require below but bakes `__dirname`
+// as the build host's folder. The packaged app runs under Electron's Node (no `Bun`), so a file read from `__dirname` opened
+// e.g. C:\\wsign\\src-0417\\graphs\\… on the person's PC → ENOENT → first-run detect stopped at «Checking this computer…»
+// (12-17 Azure Win11 x64 · signed 0.4.17). A bundle always uses the policy it embedded — even when the baked folder exists on
+// the machine running it. Unbundled = Node itself loaded this file: its module cache holds this very module record under
+// `__filename` (a bundle's wrapper module is never in Node's cache — its baked `__filename` names a file Node did not load).
+// Only plain, unbundled Node (repository · npm package postinstall) reads the file beside it.
+function unbundledNode() {
+  if (typeof Bun !== 'undefined' || typeof module !== 'object' || module === null) return false;
+  const cached = typeof require === 'function' && require.cache ? require.cache[__filename] : undefined;
+  return cached !== undefined && cached.exports === module.exports;
+}
 function getPolicy() {
-  // Bun embeds YAML. Plain Node (npm postinstall) reads the same policy.
-  return policy ??= typeof Bun !== 'undefined' ? require('../../graphs/policies/shell-profiles.yaml')
-    : require('yaml').parse(require('node:fs').readFileSync(resolve(__dirname, '../../graphs/policies/shell-profiles.yaml'), 'utf8'));
+  return policy ??= unbundledNode()
+    ? require('yaml').parse(require('node:fs').readFileSync(resolve(__dirname, '../../graphs/policies/shell-profiles.yaml'), 'utf8'))
+    : require('../../graphs/policies/shell-profiles.yaml');
 }
 
 function legacyPowerShell(parent = process.env) {

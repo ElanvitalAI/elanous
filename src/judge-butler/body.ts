@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { notSignedFingerprint } from '../kit/requirement-judge/binding-fingerprint.js';
 import { assessContractScenes, contractEvidence, contractSecurityClear, contractUnregisteredScenes } from '../kit/requirement-judge/contract-evidence.js';
 import { settledFromContract, settlementGaps } from '../kit/goal-contract/index.js';
-import { appendRefusalCache, changedParts, emptyRefusalCacheStats, readRefusalCache, refusalDecision, refusalKey, refusalRank, scenesByPr, type RefusalCacheRow, type RefusalCacheStats, type RefusalDecision, type RefusalKey } from '../kit/judge-refusal-cache/index.js';
+import { appendRefusalCache, baselineFingerprint, changedParts, emptyRefusalCacheStats, readRefusalCache, refusalDecision, refusalKey, refusalRank, scenesByPr, type RefusalCacheRow, type RefusalCacheStats, type RefusalDecision, type RefusalKey } from '../kit/judge-refusal-cache/index.js';
 // 판정 집사 (judge-butler) — body (L1 · LLM 0). First instance of the loop-agent v2 skeleton (내부 문서 `LOOP-AGENT`):
 //   observe → goal (judge vs done-when / KPI) → act → verify → evidence → report  ⊕ escalate ⊕ voice (judgment only).
 //
@@ -25,7 +25,7 @@ import { appendRefusalCache, changedParts, emptyRefusalCacheStats, readRefusalCa
 import type { BoardJudgmentInput, CriterionDecomposition, SplitJudgment } from '../kit/requirement-judge/index.js';
 import { assessCriterionForSign, loadJudgingSignPolicy } from '../kit/requirement-judge/sign-decision.js';
 import { requiredSimRuns } from '../kit/requirement-judge/sim-link.js';
-import { assessSimEvidence, currentSimE4Receipts, loadSimEvidencePolicy, type MainRedScene, type SceneSourceAt, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
+import { assessSimEvidence, currentSimE4Receipts, loadSimEvidencePolicy, mainBaselineHead, type MainRedScene, type SceneSourceAt, type SimCarry, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import { selfRunKey } from '../kit/requirement-judge/sim-run.js';
 import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
@@ -601,12 +601,19 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const refusalMaxAgeMs = pv('refusal_cache_max_age_min', 0) * 60_000; // not-policy: unit conversion
   const rcStats = refusalMaxAgeMs > 0 ? emptyRefusalCacheStats(refusalMaxAgeMs / 60_000) : null; // not-policy: unit conversion
   const refusals: Map<string, RefusalCacheRow> = rcStats ? readRefusalCache(mem.root) : new Map();
-  let sceneIndex: ReadonlyMap<number, readonly string[]> | null = null;
-  const scenesOf = (pr: number): readonly string[] => {
-    if (!sceneIndex) { let ids: string[] = []; try { ids = (ports.simSummaries?.() ?? []).map(x => x.runId); } catch { ids = []; } sceneIndex = scenesByPr(ids); }
-    return sceneIndex.get(pr) ?? [];
+  let sceneIndex: ReadonlyMap<number, readonly string[]> | undefined;
+  let mainBaseline: string | undefined;
+  const refusalKeyOf = (c: CellIn): RefusalKey => {
+    if (!sceneIndex) {
+      let ids: string[] = [];
+      try { ids = (ports.simSummaries?.() ?? []).map(x => x.runId); } catch { /* no summaries */ }
+      const policy = loadSimEvidencePolicy();
+      mainBaseline = baselineFingerprint(ids.filter(id => mainBaselineHead(id, policy)));
+      sceneIndex = scenesByPr(ids);
+    }
+    return refusalKey({ cell: c, prs: evidencePrRefs(c.evidence ?? ''), facts: view.prFacts,
+      scenes: pr => sceneIndex?.get(pr) ?? [], mainBaseline, rules: RULES_VERSION });
   };
-  const refusalKeyOf = (c: CellIn): RefusalKey => refusalKey({ cell: c, prs: evidencePrRefs(c.evidence ?? ''), facts: view.prFacts, scenes: scenesOf, build: view.build });
   const decided = new Map<string, RefusalDecision>();
   if (rcStats && !opts.signOnly) {
     const viewCells = new Map(view.cells.map(c => [c.id, c] as const));
@@ -615,13 +622,22 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       const c = viewCells.get(a.cell);
       if (!c) continue;
       const key = refusalKeyOf(c); const row = refusals.get(a.cell);
-      const d = refusalDecision(row, key.key, now.getTime(), refusalMaxAgeMs);
+      // Even two consecutive carries cannot establish that receipts are unchanged.
+      const stale = evidencePrRefs(c.evidence ?? '').some(pr => view.prFacts.get(pr)?.carried);
+      const d = row && stale ? 'changed' : refusalDecision(row, key.key, now.getTime(), refusalMaxAgeMs);
       decided.set(a.cell, d);
       if (d === 'changed' && row) {
         rcStats.changed++;
         for (const part of changedParts(row.parts, key.parts)) rcStats.changedBy[part] = (rcStats.changedBy[part] ?? 0) + 1;
-        if (state.door?.[a.cell]) { const { [a.cell]: _opened, ...rest } = state.door; state.door = rest; }
-      } else if (d === 'aged') rcStats.aged++;
+        // JUDGE-DOOR-BLOCK-REPEAT: a carried fact read («changed» with the same key) is no new input — the door stays and trySign
+        // compares its fingerprint on the fresh read; only a key that moved opens the door here.
+        if (row.key !== key.key && state.door?.[a.cell]) { const { [a.cell]: _opened, ...rest } = state.door; state.door = rest; }
+      } else if (d === 'aged') {
+        // JUDGE-DOOR-BLOCK-REPEAT: the aged re-judgment is the ONE ceiling for a fix outside the tracked inputs (a PR comment
+        // receipt · a fetched head) — it opens the door too, so door_hold_min never outlives it.
+        rcStats.aged++;
+        if (state.door?.[a.cell]) { const { [a.cell]: _aged, ...rest } = state.door; state.door = rest; }
+      }
       else if (d === 'fresh') rcStats.fresh++;
     }
   }
@@ -638,7 +654,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const rememberRefusal = (cellId: string, cell: CellIn | null | undefined, why: string): void => {
     if (!rcStats || !cell || cell.status !== 'yellow') return;
     const key = refusalKeyOf(cell); const row = refusals.get(cellId);
-    if (row && row.key === key.key && row.why === why && now.getTime() - Date.parse(row.at) < refusalMaxAgeMs) return;
+    if (row && row.why === why && refusalDecision(row, key.key, now.getTime(), refusalMaxAgeMs) === 'carry') return;
     const next: RefusalCacheRow = { cell: cellId, key: key.key, parts: key.parts, why, at: now.toISOString() };
     if (appendRefusalCache(mem.root, next)) { refusals.set(cellId, next); rcStats.written++; }
   };
@@ -819,7 +835,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   // SUPERVISORS-EXECUTE-NOT-PROPOSE: the butler's own evidence runs this tick (E4 ⊕ named scenes) share one cap (agent.yaml policies)
   let selfRuns = plan.e4.candidates;
   const runsCap = pv('e4_runs_per_tick', E4_RUNS_PER_TICK); const retryMs = pv('e4_retry_min', E4_RETRY_MS / 60_000) * 60_000;
-  const doorHoldMs = ports.doorHoldMs ?? retryMs;
+  // JUDGE-DOOR-BLOCK-REPEAT: the door holds an unchanged refusal for its own window (agent.yaml door_hold_min) — no longer the
+  // self-run retry window (60 min re-judged every unchanged cell 6× per 6 h) · absent = the retry window (bodies outside v3).
+  const doorHoldMs = ports.doorHoldMs ?? pv('door_hold_min', retryMs / 60_000) * 60_000; // not-policy: unit conversion
   if (state.door) state.door = pruneDoor(state.door, new Set(view.cells.filter(c => c.status === 'yellow').map(c => c.id)), now.getTime(), doorHoldMs);
   /** The sim / E4 receipt the criterion asks for (the kit) — disk summaries ⊕ `extra` (PR comment summaries) · main baselines. */
   const assessSim = (cellId: string, cell: CellIn, prs: Parameters<typeof assessSimEvidence>[0]['prs'], extra: readonly SimSummaryIn[] = []): ReturnType<typeof assessSimEvidence> => {
@@ -918,7 +936,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
             cell: fresh,
             viewPrFacts: view.prFacts,
             held: state.door?.[cellId],
-            build: view.build ?? null,
+            rules: RULES_VERSION,
             nowMs: now.getTime(),
             doorHoldMs,
           },
@@ -988,7 +1006,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
     }
     // JUDGE-SIM-RECEIPT (대표 15:2x): the sim world / E4 receipt the criterion asks for, on this cell's own PRs (the kit's boundPrs)
     const mine = boundPrs(cellId, [...facts.values()].filter(f => f.merged).map(f => f.pr), pr => facts.get(pr)?.binding ?? null, GREEN_RULES.prBinding).bound;
-    const simPrs = mine.map(pr => ({ pr, head: facts.get(pr)!.landedHead, scenes: facts.get(pr)!.scenes ?? [], diffScenes: facts.get(pr)!.diffScenes ?? [], ...(facts.get(pr)!.diffReadFailed ? { diffReadFailed: true } : {}), simTests: facts.get(pr)!.simTests ?? [] }));
+    const simPrs = mine.map(pr => ({ pr, head: facts.get(pr)!.landedHead, scenes: facts.get(pr)!.scenes ?? [], diffScenes: facts.get(pr)!.diffScenes ?? [], ...(facts.get(pr)!.diffReadFailed ? { diffReadFailed: true } : {}), simTests: facts.get(pr)!.simTests ?? [], files: facts.get(pr)!.files }));
     let sim = assessSim(cellId, fresh, simPrs);
     // JUDGE-MAIN-RED-NOT-BLOCKING ③: the PR's own comments / body may carry the sim world summary of its head — read before running
     if (sim.need === 'missing' && ports.prSimSummaries) {
@@ -1065,7 +1083,14 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           const hit = boundFacts.filter(lacks).map(f => `#${f.pr}@${(f.landedHead ?? '?').slice(0, 12)}`);
           return hit.length ? ` on ${hit.join(' · ')}` : boundFacts.length ? '' : ' (no bound merged PR)';
         };
-        const on = slot === 'review_core' ? heads(f => f.reviewCoreClear !== true) : slot === 'security' ? heads(f => !contractSecurityClear([f])) : '';
+        // JUDGE-LANDED-HEAD-REVIEW-CARRY (c): say why each head lacks the clear review — no review carried to the landed head · or
+        // fixed core findings whose scene is registered nowhere («장면 부재» → scene supply / a fresh landed-head review, never a silent wait)
+        const reviewWhy = boundFacts.filter(f => f.reviewCoreClear !== true).flatMap(f => [
+          ...(f.reviewSceneAbsent?.length ? [`#${f.pr} 장면 부재 ${f.reviewSceneAbsent.slice(0, 3).join(' · ')} → 장면 공급 또는 착지 head 새 리뷰`] : []),
+          ...(f.reviewCarryWhy ? [`#${f.pr} ${f.reviewCarryWhy}`] : []),
+          ...(f.reviewCarriedFrom ? [`#${f.pr} 리뷰 승계 ${f.reviewCarriedFrom.slice(0, 12)}`] : []),
+        ]);
+        const on = slot === 'review_core' ? `${heads(f => f.reviewCoreClear !== true)}${reviewWhy.length ? ` (${reviewWhy.slice(0, 3).join(' / ')})` : ''}` : slot === 'security' ? heads(f => !contractSecurityClear([f])) : '';
         if (gaps.length) why = `${decision.why} — missing ${gaps.slice(0, 4).join(' · ')}${gaps.length > 4 ? ` 외 ${gaps.length - 4}` : ''}${on}`;
       }
       // a criterion judgment may differ on the same inputs (judge model · policy): no door, but carried until an input moves or it ages
@@ -1224,7 +1249,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
                 cell: current,
                 viewPrFacts: view.prFacts,
                 held: state.door?.[a.cell],
-                build: view.build ?? null,
+                rules: RULES_VERSION,
                 nowMs: now.getTime(),
                 doorHoldMs,
               },

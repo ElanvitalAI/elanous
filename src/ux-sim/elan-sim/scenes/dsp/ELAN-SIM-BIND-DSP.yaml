@@ -1,0 +1,15 @@
+schema: elan-sim-scene@1
+id: ELAN-SIM-BIND-DSP
+title: DSP assigns the last ready cell, refills once that tick, then reclaims untaken work
+agent: dsp
+start: "2026-12-12T00:00:00Z"
+tick_min: 10
+world:
+  hands: [{ seat: HAND-0, state: idle }]
+  cells: [{ id: READY-0, title: Ready, status: yellow, priority: P1, paths: [] }]
+ticks: [{}, {}, {}]
+expect:
+  - { tick: 1, kind: acted, row: assign, count: 1 }
+  - { tick: 1, kind: acted, row: supply-refill, count: 1 }
+  - { tick: 2, kind: acted, row: claim-for, count: 1 }
+  - { tick: 3, kind: acted, row: unclaim, count: 1 }

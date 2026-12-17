@@ -14,7 +14,7 @@ check:
   - "eln logs --grep host-census --since 1h"
 device:
   state: present
-  name: "수호자 T-killer orphan-sim-child 표적 ⊕ 호스트별 bun census 경보 (GUARDIAN-ORPHAN-SWEEP #45097) · 장면 자식 = 러너 프로세스 그룹 ⊕ detached lint (#45100) · 사이드카 자기 종료 ⊕ remote-hand holder TTL (#45091)"
+  name: "수호자 T-killer orphan-sim-child 표적 ⊕ 호스트별 bun census 경보 (GUARDIAN-ORPHAN-SWEEP #45097) · 장면 자식 = 러너 프로세스 그룹 ⊕ detached lint (#45100 · src/ux-sim/sim-world/scene-children.ts) · 사이드카 자기 종료 ⊕ remote-hand holder TTL (#45091 · src/kit/homeostasis/scene-respawn-sidecar.ts)"
   evidence: "src/kit/immune/t-killer.ts"
 manual:
   - "호스트 load 가 코어 수를 넘으면 bun/node 수를 센다 — ppid 1 ⊕ /tmp/simkit · worktree 경로 ⊕ 60분 초과면 정확 PID 로 TERM→KILL (이름 매칭 일괄 종료 금지)"

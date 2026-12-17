@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-SPOT-TAILNET-JOIN": {
+      "expect": "green",
+      "greenSince": "2026-12-17 GUARDIAN-SPOT-TAILNET-JOIN",
+      "reason": "A retire on host: removes the spot from hosts even when a stale vm: sibling says active\u00b7ready; spot-* count equals live instances (68 dead -> 0) and FED-AUDITOR reach probes only those live hosts"
+    }
+  }
+}

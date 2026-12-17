@@ -21,7 +21,7 @@ const START = Date.parse('2026-12-11T15:00:00.000Z');
 const ONE_MIN = 60_000;
 const OK_SIGNALS: ReviewSignals = {
   codexLevel: 'L0',
-  grokUsable: true,
+  grokUsable: true, weeklyUsableAt: () => true,
   geminiBlocked: null,
   claude: { account: 'default', home: '/tmp/claude-default', looked: [], unmeasured: false },
 };

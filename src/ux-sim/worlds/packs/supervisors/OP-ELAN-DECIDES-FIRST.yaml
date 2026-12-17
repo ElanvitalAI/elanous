@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OP-ELAN-DECIDES-FIRST, module: src/ux-sim/sim-world/supervisors/OP-ELAN-DECIDES-FIRST.ts }

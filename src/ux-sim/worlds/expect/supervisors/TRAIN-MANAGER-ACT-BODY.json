@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-MANAGER-ACT-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-17 TRAIN-MANAGER-ACT-BODY",
+      "reason": "TRAIN-MANAGER with lands/h under the target in force pulls its own runtime lane pin through the shared self-breach door: on the 12-17 replay (lands 14/h · one PR took the land slot 3× on one head · two PRs parked «decide budget spent» 3×) the waiting PRs go ahead of the slot hog on each shared file, the undo file holds the pins before, the pull is verified 20 min later; a held · draft · base≠main · security-labelled PR is in no pin and the repair lane (next lever while the pin settles) never wakes one; a churn-refused car goes first on its file; a live pin is never re-pinned and a full pin room fails over to the next lever; with nothing to order and nothing to repair one Rx row climbs to TC with both reasons."
+    }
+  }
+}

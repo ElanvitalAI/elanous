@@ -1,0 +1,10 @@
+# Only ELS metadata reads are available before RTCU-NATIVE-SCREEN-LEDGER.
+# Use the same remote list deadline as the federation (els-remote-ls.yaml).
+list_path: /els/ls
+tabs:
+  - 열린 탭 수를 알려줘
+  - 열린 탭이 몇 개야
+  - count open tabs
+panes:
+  - 패널 수를 알려줘
+  - count panes

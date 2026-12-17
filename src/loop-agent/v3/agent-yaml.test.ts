@@ -59,9 +59,11 @@ test('policy values: literal · fact (read now) · fact default when absent (war
 
 test('an agent authority profile is compiled independently of its execution safeguards', () => {
   const dir = soulDir();
-  expect(lintAgentYaml(minimal('authority: super'), dir)).toMatchObject({
-    ok: true, compiled: { authorityProfile: 'super', authority: null },
+  expect(lintAgentYaml(minimal('authority: coordinator'), dir)).toMatchObject({
+    ok: true, compiled: { authorityProfile: 'coordinator', authority: null },
   });
+  // SUPER-ELAN-GRADE-GATE (B1 · OP 12-17): the super label needs the declared and passed grade — a bare `authority: super` is refused
+  expect(lintAgentYaml(minimal('authority: super'), dir).errors.some(e => e.startsWith('authority super needs grade: super'))).toBe(true);
   expect(lintAgentYaml(minimal('authority: owner'), dir).errors).toContain('authority must be coordinator, super, supervisor or hand');
 });
 

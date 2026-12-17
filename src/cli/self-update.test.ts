@@ -3,7 +3,7 @@ import { resolve, join, dirname } from 'node:path';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, rmdirSync, renameSync, unlinkSync, utimesSync, readFileSync, lstatSync, readlinkSync, symlinkSync, existsSync, copyFileSync, chmodSync, readdirSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir, platform } from 'node:os';
-import { argvReferencesVersion, assessRailSafe, childPath, createInstallDirSymlink, createWindowsStopProbe, defaultInstallRoot, defaultPruneVersions, installDevBuild, loadWinUpdateFileLockPolicy, normalizeInstallLinkTarget, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, relinkInstallCurrent, rollbackDevInstall, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
+import { argvReferencesVersion, assessRailSafe, childPath, createInstallDirSymlink, createWindowsStopProbe, defaultInstallRoot, defaultPruneVersions, installDevBuild, loadWinUpdateFileLockPolicy, normalizeInstallLinkTarget, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, relinkInstallCurrent, rollbackDevInstall, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, serviceDefinitionPresent, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
 import { cleanupWindowsOldUpdateFiles } from '../instance/cli-bin.js';
 import type { RestartNeededResult } from './nexus-restart-needed.js';
 
@@ -1992,6 +1992,53 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       expect(result.health).toBe('rollback-failed');
       expect(cards).toHaveLength(1);
       expect(cards[0]).toContain('both failed');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // RAIL-BOOT-NO-NEXUS-HOST (12-17): a hand host without the nexus service definition keeps the new install — no restart, no
+  // probe, no rollback — and says so (restarted false · health unmeasured). A hosted one still runs the probe and its rollback.
+  test('rail dev restart on a host without the nexus service keeps the new install and reports the skipped boot honestly', async () => {
+    const root = devRoot();
+    const owners: string[] = [];
+    let restarts = 0;
+    try {
+      const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+        ...devDeps(root), suppressTriggerRegistration: true, kickDocsIndex() {}, notice() {},
+        railNexusHosted: () => false,
+        restartEdgeRail: async () => { restarts++; return false; },
+        railProbe: { now: () => 0, sleep: async () => {}, endpoint: () => undefined, request: async () => { throw new Error('must not probe'); } },
+        railSeams: { stateRoot: root, host: 'hand-a', incident: row => owners.push(row.owner) },
+      });
+      expect(result).toMatchObject({ exitCode: 0, restarted: false, health: 'unmeasured' });
+      expect(result.reason).toContain('rail boot skipped: nexus not hosted');
+      expect(readLinkTarget(join(root, 'current'))).toBe(`versions/0.2.16-dev.0-${sha12}`);
+      expect(restarts).toBe(0);
+      expect(owners).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('nexus service definition: only ENOENT is «not hosted» — any other stat error keeps the probe (fail-closed)', () => {
+    const err = (code: string) => () => { throw Object.assign(new Error(code), { code }); };
+    expect(serviceDefinitionPresent('/x/com.elanous.nexus.plist', () => ({}))).toBe(true);
+    expect(serviceDefinitionPresent('/x/com.elanous.nexus.plist', err('ENOENT'))).toBe(false);
+    expect(serviceDefinitionPresent('/x/com.elanous.nexus.plist', err('EACCES'))).toBe(true);
+  });
+
+  test('rail dev restart on a host whose nexus definition exists still probes and rolls back a dead daemon', async () => {
+    const root = devRoot();
+    const owners: string[] = [];
+    let restarts = 0;
+    try {
+      const result = await runSelfUpdate({ dev: true, restart: true, from: checkout, skipPwaBuild: true }, {
+        ...devDeps(root), alert() {},
+        railNexusHosted: () => true,
+        restartEdgeRail: async () => { restarts++; return false; },
+        railProbe: { now: () => 0, sleep: async () => {}, endpoint: () => undefined, request: async () => { throw new Error('dead'); } },
+        railSeams: { stateRoot: root, host: 'hq-a', incident: row => owners.push(row.owner) },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(restarts).toBe(2);
+      expect(owners).toEqual(['GUARDIAN']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

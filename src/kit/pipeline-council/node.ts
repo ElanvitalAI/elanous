@@ -169,7 +169,7 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       writeState(root, state);
       if (opened) {
         append(join(home, 'rx.jsonl'), { ...rxRow({ id: opened.id, elan: ADDRESS, kpi: opened.signal, symptom: `${opened.stage}:${opened.signal}`, actor: opened.owner,
-          door: opened.action, due: opened.due, verify: `council:${opened.signal} not red`, succession: policy.ladder.slice(1) }, new Date(g.at), loadElanLedgerPolicy()), stage: opened.stage });
+          door: opened.action, due: opened.due, verify: `probe:council-not-red:${opened.signal}`, succession: policy.ladder.slice(1) }, new Date(g.at), loadElanLedgerPolicy()), stage: opened.stage });
         io.post(root, `council:rx:${opened.id}`, opened.owner,
           `[COS 파이프라인 회의 · 처방] 맨 앞 빨강 단계 = ${front.label} (${opened.signal})\n원인: ${opened.signal} 값 ${JSON.stringify(g.verdicts.find(v => v.id === opened.signal)?.values ?? [])}\n행동: ${opened.action}\n기한: ${opened.due} (다음 회의가 다시 잰다 · 안 줄면 ${policy.ladder.slice(1).join(' → ')})`, 'request');
       }

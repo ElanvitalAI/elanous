@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-CODE-BRAIN-PROVIDER
+    module: src/ux-sim/sim-world/desktop/desktop-code-brain-provider.ts

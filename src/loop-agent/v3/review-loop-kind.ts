@@ -285,7 +285,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const unread = budget.ready.filter(w => needsAuthor(w) && memo.families(w, plannedAt) === null);
     const deferredWaits = budget.deferred.filter(w => !badResult.includes(w));
     const eligible = budget.ready.filter(w => !unread.includes(w) && !badResult.includes(w));
-    if (budget.backPressure && preStart.hasTime()) {
+    // Backlog is known only after the observation slice expires. Keep the notification inside the full tick.
+    if (budget.backPressure && wall.hasTime()) {
       try { deps.post(`${env.card.id}:back-pressure:${new Date().toISOString().slice(0, 13)}`, 'COS', budget.backPressure, 'info'); } catch { /* the facts line still says it */ }
     }
     const planWaits = queueUnreadable || (!p0First && !trainFirst) ? eligible : prioritizeWaits(eligible, {
@@ -906,6 +907,18 @@ export interface ReviewLoopLiveIo {
   ) => { pid?: number; unref: () => void };
 }
 
+/** GUARDIAN-ALLOC-PUBLISH-LIVE (#47081 r1 m1): the child env of one review run, from its decision — terra gets ONLY the pace-picked
+ *  codex account (ELANOUS_CODEX_ACCOUNT) · claude-acp gets its Claude home without that variable (an empty value masks a parent's
+ *  pin) ⊕ ELANOUS_REVIEW_TERRA_ALLOWED · any other reviewer: nothing. */
+export function reviewerChildEnv(reviewer: string, decision: { readonly env: Readonly<Record<string, string>>; readonly blocked: Readonly<Partial<Record<string, string>>> }): Record<string, string> {
+  if (reviewer === 'terra') return decision.env.ELANOUS_CODEX_ACCOUNT ? { ELANOUS_CODEX_ACCOUNT: decision.env.ELANOUS_CODEX_ACCOUNT } : {};
+  if (reviewer === 'claude-acp') {
+    const { ELANOUS_CODEX_ACCOUNT: _codex, ...rest } = decision.env;
+    return { ...rest, ELANOUS_CODEX_ACCOUNT: '', ELANOUS_REVIEW_TERRA_ALLOWED: decision.blocked.terra ? '0' : '1' };
+  }
+  return {};
+}
+
 export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): ReviewLoopDeps {
   const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
   const { homedir } = require('node:os') as typeof import('node:os');
@@ -981,8 +994,18 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
     },
     decide(pr, authorFamilies) {
       // RES-LLM-ALLOC-UNDER-GUARDIAN: read Guardian's allocation ledger first (0 autonomous selection).
-      const alloc = readLlmAllocationLedger(env.stateRoot, { consumer: 'REVIEW-LOOP', recordAudit: true });
-      if (alloc.ok) return decideReviewFromAllocation(alloc.snapshot, pr);
+      // GUARDIAN-ALLOC-PUBLISH-LIVE: a fresh snapshot = the Guardian's split, decided by the one live decision (independence ·
+      // sticky · failure streaks kept) · older than review.yaml adaptive.snapshot_max_age_min = stale → computed live (same function).
+      const { liveReviewDecision } = require('../../kit/review-mix/live.js') as typeof import('../../kit/review-mix/live.js');
+      const { loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
+      const maxAgeMin = (() => { try { return loadReviewMixPolicy().adaptive?.snapshotMaxAgeMin; } catch { return undefined; } })();
+      const alloc = readLlmAllocationLedger(env.stateRoot, { consumer: 'REVIEW-LOOP', recordAudit: true, ...(maxAgeMin !== undefined ? { maxAgeMin } : {}) });
+      if (alloc.ok && maxAgeMin === undefined) return decideReviewFromAllocation(alloc.snapshot, pr);
+      if (alloc.ok) {
+        const rr = alloc.snapshot.reviewRouting;
+        return liveReviewDecision(pr, { stateRoot: env.stateRoot, ...(authorFamilies !== undefined ? { authorFamilies } : {}),
+          allocation: { mix: rr.mix, ...(rr.supply ? { supply: rr.supply } : {}), claudeAccount: rr.activeClaudeAccount, claudeHome: rr.activeClaudeHome } });
+      }
       if (!alloc.missing) {
         return {
           pr,
@@ -990,7 +1013,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           reviewer: null,
           order: [],
           fallback: [],
-          blocked: { terra: alloc.error, 'claude-acp': alloc.error, 'gemini-acp': alloc.error, grok: alloc.error },
+          blocked: { terra: alloc.error, 'claude-acp': alloc.error, 'gemini-acp': alloc.error, 'agy-claude': alloc.error, grok: alloc.error },
           claudeAccount: null,
           env: {},
           slot: 0,
@@ -999,7 +1022,6 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           line: `[llm-alloc] #${pr} fail-closed: ${alloc.error}`,
         };
       }
-      const { liveReviewDecision } = require('../../kit/review-mix/live.js') as typeof import('../../kit/review-mix/live.js');
       return liveReviewDecision(pr, { stateRoot: env.stateRoot, ...(authorFamilies !== undefined ? { authorFamilies } : {}) });
     },
     judgeRequests() {
@@ -1152,9 +1174,11 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         const policy = loadReviewMixPolicy();
         args = selfReviewArgsFor({ engine: policy.reviewers[reviewer].engine, model: reviewerModel(reviewer, policy) } as Parameters<typeof selfReviewArgsFor>[0]);
         if (opts?.full) args = [...args, '--full'];
-        if (reviewer === 'claude-acp') {
-          const decision = this.decide(pr, opts?.authorFamilies);
-          extraEnv = { ...decision.env, ELANOUS_REVIEW_TERRA_ALLOWED: decision.blocked.terra ? '0' : '1' };
+        if (reviewer === 'claude-acp' || reviewer === 'terra') extraEnv = reviewerChildEnv(reviewer, this.decide(pr, opts?.authorFamilies));
+        // SMART-RECEIPT-GAPS-REVIEW: name the adder of --full (fullNext = the last run of this head was refused before any model call).
+        if (opts?.full) {
+          const { REVIEW_FULL_BY_ENV, fullByValue } = require('../../kit/review-loop/full-request.js') as typeof import('../../kit/review-loop/full-request.js');
+          extraEnv = { ...extraEnv, [REVIEW_FULL_BY_ENV]: fullByValue('review-loop:fullNext', 'last run of this head refused before a model call (delta-base-invalid / delta-diff-unavailable)') };
         }
         // JUD-KINGDOM-LOOP-TAKEOVER: a security-only judgment carries the judge-standards instruction (security4.review_request.context)
         if (opts?.scope === 'security-4') {

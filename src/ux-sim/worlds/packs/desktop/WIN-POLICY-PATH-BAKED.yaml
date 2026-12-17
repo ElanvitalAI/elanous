@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-POLICY-PATH-BAKED
+    module: src/ux-sim/sim-world/desktop/win-policy-path-baked.ts

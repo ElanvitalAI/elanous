@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-RECEIPT-HEAD-FETCH": {
+      "expect": "green",
+      "greenSince": "2026-12-17 JUDGE-RECEIPT-HEAD-FETCH",
+      "reason": "A bundle cell citing several PRs has each named scene judged at the cited PR whose own change carries its module: receipts bound to a head without the scene are set aside (no «unreadable» refusal), the run request goes to the homing head, passing runs there meet the scene, and an unfetchable head is infra (measured nothing), never the cell's refusal."
+    }
+  }
+}

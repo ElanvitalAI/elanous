@@ -19,13 +19,14 @@ import studio from '../../../../graphs/policies/studio-mcp.yaml';
 import { elanousPolicy, runViaElanous } from '../../../../apps/desktop/src/atelier-canvas/canvas-elanous.js';
 import { createCanvas } from '../../../../apps/desktop/src/atelier-canvas/canvas-model.js';
 import { canvasToWeave } from '../../../../apps/desktop/src/atelier-canvas/canvas-weave.js';
-import type { SimWorldScenario } from '../types.js';
+import { simkitPorts } from '../../simkit/isolation.js';
+import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 const foreign = 'fixture.render@1';
-export function canvasFixture(withProvider = false) {
+export function canvasFixture(withProvider = false, root = tmpdir()) {
   const previous = getElanousConfigDirOverride();
   const source = getElanousConfigDirOverrideSource();
-  const dir = mkdtempSync(join(tmpdir(), 'canvas-door-'));
+  const dir = mkdtempSync(join(root, 'canvas-door-'));
   setElanousConfigDir(dir);
   resetUserConfig();
   const bearerToken = crypto.randomUUID();
@@ -71,7 +72,7 @@ export function canvasFixture(withProvider = false) {
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const glb = Buffer.from('glTF\u0002\0\0\0\x30\0\0\0\u001c\0\0\0JSON{"asset":{"version":"2.0"}} ');
 
-export async function exerciseDoor(withProvider: boolean, check: (name: string, actual: unknown, expected: unknown) => void) {
+export async function exerciseDoor(withProvider: boolean, check: (name: string, actual: unknown, expected: unknown) => void, ctx?: Pick<SimWorldScenarioContext, 'universeRoot' | 'seed'>) {
   const saved = canvasToWeave(createCanvas(), { id: 'nurion', purpose: 'fixture' });
   if (!('yaml' in saved)) throw Error('fixture');
   const graph = parse(saved.yaml);
@@ -83,7 +84,7 @@ export async function exerciseDoor(withProvider: boolean, check: (name: string, 
   let hold = false;
   const release = Promise.withResolvers<void>();
   const relay = Bun.serve({
-    hostname: grant.relay.bind, port: 0,
+    hostname: grant.relay.bind, port: ctx ? simkitPorts()[ctx.seed - 1] : 0,
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname.endsWith('/images')) {
@@ -99,11 +100,11 @@ export async function exerciseDoor(withProvider: boolean, check: (name: string, 
       return Response.error();
     },
   });
-  const f = canvasFixture(withProvider);
+  const f = canvasFixture(withProvider, ctx?.universeRoot);
   try {
     const seats = seatsFile(f.dir);
     mkdirSync(dirname(seats), { recursive: true });
-    writeFileSync(seats, JSON.stringify({ seats: [{ relay: relay.url.origin, token: 'fixture', llm: true, jobs: [studio.seat_jobs[0].id] }] }));
+    writeFileSync(seats, JSON.stringify({ seats: [{ grant: 'grant_0123456789ab', relay: relay.url.origin, token: 'fixture', llm: true, jobs: [studio.seat_jobs[0].id] }] }));
     check('absent', await runViaElanous(args, { locate: async () => null }), { fallback: { fromCard: 'image', reason: 'absent' } });
     check('operator', (await f.send(policy.route, 'POST', yaml, false)).status, 403);
     check('refusal', await runViaElanous(args, { ...f, policy, readCredential: () => undefined }),
@@ -158,7 +159,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await exerciseDoor(true, (name, actual, expected) => {
       ctx.recorder.event('desktop.check', { name, actual, expected });
       if (JSON.stringify(actual) !== JSON.stringify(expected)) failures.push(name + '=' + JSON.stringify(actual));
-    });
+    }, ctx);
     return failures.length ? { ok: false, diff: failures.join(', ') } : { ok: true };
   },
 }];

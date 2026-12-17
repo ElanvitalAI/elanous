@@ -413,7 +413,11 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
       const doors = o.acts === false ? [] : dk.agentDoors(id);
       const argvDoor = doors.length ? async (m: Message) => {
         const match = dk.matchDoor(doors, { refs: m.refs ?? [] });
-        if (!match) return null;
+        if (!match) {
+          // GUARDIAN-ACT-BODY: a ref in a door's namespace with no lever → «no act door» answered here, never the voice's «실행한다»
+          const miss = dk.unmappedRef(doors, { refs: m.refs ?? [] });
+          return miss ? { reply: miss.reply, refs: [`msg:${m.id}`, `door:${miss.door.id}:unmapped`] } : null;
+        }
         const ports = (require('../kit/mail-act-door/live.js') as typeof import('../kit/mail-act-door/live.js')).liveDoorPorts({ agent: id, address: a.address, stateRoot: o.stateRoot, store, msgId: m.id });
         if (!ports) return null;
         const r = await dk.runDoor(match, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [] }, ports);
@@ -427,7 +431,14 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         const r = pm.fanoutDoor(store, a.address, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [], deadlineAt: m.deadlineAt ?? null }, pm.liveKnownAddresses(), pmPolicy, o.now);
         return r ? { reply: r.reply, refs: r.refs, ...(r.retry ? { retry: true } : {}) } : null;
       } : undefined;
-      const door = fanout || argvDoor ? async (m: Message) => {
+      const door = o.acts !== false ? async (m: Message) => {
+        if (a.address === 'BRD' && m.refs?.some(ref => ref === 'needs-contract' || ref.startsWith('contract-undo:'))) {
+          const intake = require('../kit/contract-intake/index.js') as typeof import('../kit/contract-intake/index.js');
+          // An unreadable right or ledger leaves the prescription pending, never with the voice.
+          const retry = { retry: true, reply: '', refs: [] };
+          try { return intake.contractMail(id, a.address, o.stateRoot, o.now, m) ?? retry; }
+          catch { return retry; }
+        }
         const spread = fanout ? fanout(m) : null;
         if (spread) return spread;
         return argvDoor ? await argvDoor(m) : null;

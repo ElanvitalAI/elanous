@@ -1,0 +1,15 @@
+# TC-STAGE-JAM 엣지 (e) — TC 두뇌(apex 사슬) 전부 거절 · 판정 정체 → 사다리 1단(결정적 표 tc-stage-jam.yaml)이 그대로 처방 1.
+schema: elan-sim-scene@1
+id: TC-E5-STAGE-BRAIN-DOWN
+title: 두뇌 오프라인에도 결정적 단계 처방 1
+agent: tc-super-agent
+assumptions: { seed: 105, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 900, lands_per_hour: 9, land_queue_depth: 5 }
+    brain: null
+  - measures: { judge_queue_median_wait: 920 }
+    brain: null
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 2, kind: acted, row: prescribe, none: true }

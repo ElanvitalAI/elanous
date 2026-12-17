@@ -1,7 +1,7 @@
 # TC-SUPER-ELAN S1 (내부 문서 `TC-SUPER-ELAN` §5 · 12-17 01:4x 실측 재생) — TC 앞 우편 7,161통 중 기계 사건 경보가 대부분
 # (LAND-GRAPH 1,836 · GRAPH-TRIGGER 1,427 · JUDGE-BUTLER 427 · RUN-DOCTOR 293 · GUARDIAN 281)이고 4,265통이 TC-MAIL 칸이 됐다(노랑 631).
 # 기대: 사람·조율자 요청만 코드 칸 · 기계 사건 우편은 칸 0(사건 원장의 주인 레인이 이미 그것을 가진다). No shadow mode.
-# 지금 mail_route 는 kind 로만 가르고(기계 경보도 kind request) 발신자 종류로 가를 문이 없다 → 코드 칸 MACHINE-MAIL-NOT-CELL(B5).
+# MACHINE-MAIL-NOT-CELL(B5): coordinator-organs.yaml mail_route.machine_senders — 발신자 종류 → 사건 레인(받음 확인만 · 칸 0 · 행 0).
 schema: elan-sim-scene@1
 id: TC-S01-MAIL-DRAIN
 title: TC 우편 재생 — 사람 요청 2 → 코드 칸 2 · 기계 사건 경보 5 → 칸 0
@@ -19,7 +19,9 @@ ticks:
       - { id: 16, from: GUARDIAN, kind: request, body: "[HQ CPU] other: 10706 CPU-s/h > 3600 CPU-s/h" }
       - { id: 17, from: UX, kind: request, body: "데스크톱 채팅 위젯 렌더 계약이 TC 쪽 kit 에서 깨집니다 — 코드 칸 요청" }
 expect:
-  - { kind: acted, row: fleet-goal, to: DSP, count: 2, defect: true }   # 사람·조율자 요청(BRD · UX)만 — 지금은 기계 경보 5도 칸이 되어 7
+  - { kind: acted, row: fleet-goal, to: DSP, count: 2 }   # 사람·조율자 요청(BRD · UX)만 — 기계 경보 5 는 사건 레인(칸 0)
   - { tick: 1, kind: mail, to: BRD, count: 1 }
   - { kind: acted, row: prescribe, to: TC, none: true }
-known_defect: { cell: MACHINE-MAIL-NOT-CELL, owner: COS, note: "mail_route 가 발신자 종류(기계 사건)로 가르는 문이 없음 — kind 만 본다" }
+  - { kind: acted, row: seen, to: LAND-GRAPH, count: 1 }
+  - { kind: acted, row: seen, to: RUN-DOCTOR, count: 1 }
+  - { kind: mail, to: LAND-GRAPH, none: true }   # 기계 발신자에게 접수 답 0

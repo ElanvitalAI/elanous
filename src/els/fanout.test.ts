@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { driveQueue, fillSlots, gatherRows, loadRecord, observe, parseDuration, parseOver, planFanout, saveRecord, shellQuote, stripScreenHeader, substitute, waitAll,
+import { Command } from 'commander';
+import { registerFanoutCommands } from './fanout-cli.js';
+import { driveQueue, fillSlots, gatherRows, loadRecord, observe, parseDuration, parseOver, planFanout, runDeviceFanout, saveRecord, shellQuote, stripScreenHeader, substitute, waitAll,
   type FanoutRecord, type LaunchFn, type ListedPane } from './fanout.js';
 
 const plan = (items: string[], max?: number): FanoutRecord => planFanout({ runId: 'fan-t-1', ws: 'fan-demo', template: 'echo {item} #{i}', cwd: '/w', items, now: 1000, ...(max ? { max } : {}) });
@@ -97,4 +99,25 @@ test('run records persist on disk: a fresh load (another shell, after reattach) 
     expect(again.items[0]).toEqual({ ...record.items[0]!, done: { code: null, endedAt: 9, tail: [] } });
     expect(loadRecord(root, '../etc')).toBeUndefined();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('device fanout refuses shell and screen actions before any hand runs', async () => {
+  let calls = 0;
+  await expect(runDeviceFanout(tmpdir(), 'role:els', '화면을 클릭해 $(id)', {
+    localNames: [], read: async () => { calls++; return {}; },
+  })).rejects.toThrow('RTCU-NATIVE-SCREEN-LEDGER');
+  expect(calls).toBe(0);
+});
+
+test('els fanout --tag handles a sentence without a workspace or shell fallback', async () => {
+  const cli = new Command().exitOverride();
+  const answers: unknown[] = [];
+  registerFanoutCommands(cli, { stateRoot: tmpdir, emit: r => answers.push(r),
+    childStateEnv: () => ({}), close: async () => { throw Error('unexpected close'); } });
+  await cli.parseAsync(['fanout', '--tag', 'role:els', '화면을 클릭해'], { from: 'user' });
+  expect(answers).toEqual([{ exitCode: 2, message: expect.stringContaining('RTCU-NATIVE-SCREEN-LEDGER') }]);
+});
+
+test('device selector refuses a literal host even in a tag disjunction', async () => {
+  await expect(runDeviceFanout(tmpdir(), 'role:els|host:other', 'count panes')).rejects.toThrow('world ledger tags');
 });

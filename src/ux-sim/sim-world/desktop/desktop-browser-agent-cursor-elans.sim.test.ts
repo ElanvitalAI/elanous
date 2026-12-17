@@ -14,5 +14,5 @@ for (const scenario of simWorldScenarios) {
     } finally {
       rmSync(universeRoot, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // the card-watch scenes wait out a real poll interval
 }

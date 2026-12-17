@@ -55,6 +55,14 @@ kinds:
     inputs: [action]
     outputs: [KPI snapshot, missing, cards]
     example: '{ node_id: verify, kind: "kit:cos-capacity", recipe: none, max_visits: 1, input: { action: verify } }'
+  - kind: kit:land-enqueue
+    source: kit
+    group: code
+    when: 'put one PR on the land train queue with the train''s own verdict (boarding envelope · intake history · drop book) — the OP emergency door'
+    avoid: 'a seat script judging the review with its own rules · writing the queue file outside its flock'
+    inputs: [action (facts · enqueue · verify · autopsy), pr, head, facts, by]
+    outputs: [blocked, why, head, receipt, line, refusal row]
+    example: '{ node_id: facts, kind: "kit:land-enqueue", recipe: none, max_visits: 1, input: { action: facts, pr: "$input.pr" } }'
   - kind: kit:brain-supply
     source: kit
     group: code

@@ -46,7 +46,7 @@ export interface RemoteUniversePolicy {
   readonly ledgerMaxLines: number;
   /** CHILD-HARNESS-BATCH-REMOTE-SPAWN-6 — a placed worker batch's receipt over ssh: inline limit · artifact cap · sweep · summary tail. */
   readonly batchResult: { readonly inlineMaxMb: number; readonly artifactMaxMb: number; readonly artifactKeepH: number; readonly summaryTailChars: number; readonly artifactDir: string };
-  readonly exit: { readonly fetchFailed: number; readonly patchHashMismatch: number; readonly patchApplyFailed: number; readonly prodRootRefused: number };
+  readonly exit: { readonly fetchFailed: number; readonly patchHashMismatch: number; readonly patchApplyFailed: number; readonly prodRootRefused: number; readonly credentialMirrorFailed: number };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -77,7 +77,7 @@ export function parseRemoteUniversePolicy(doc: unknown, layout?: HostLayout): Re
     },
     exit: {
       fetchFailed: pos(x.fetch_failed, 'exit_codes.fetch_failed'), patchHashMismatch: pos(x.patch_hash_mismatch, 'exit_codes.patch_hash_mismatch'),
-      patchApplyFailed: pos(x.patch_apply_failed, 'exit_codes.patch_apply_failed'), prodRootRefused: pos(x.prod_root_refused, 'exit_codes.prod_root_refused'),
+      patchApplyFailed: pos(x.patch_apply_failed, 'exit_codes.patch_apply_failed'), prodRootRefused: pos(x.prod_root_refused, 'exit_codes.prod_root_refused'), credentialMirrorFailed: pos(x.credential_mirror_failed, 'exit_codes.credential_mirror_failed'),
     },
   };
 }
@@ -323,7 +323,7 @@ export function remoteUniverseScript(i: LauncherInput): string {
     ...(s.kind === 'sim' ? ['export ELANOUS_SIM_UNIVERSE=1'] : []),
     'cd "$TREE" || exit 1',
     ...(i.child === 'agent' || i.argv[0] === 'eln' || i.argv[0] === 'elanous'
-      ? ['bun "$TREE/bin/elanous.mjs" --config-dir "$STATE" config sync-test --state-dir "$STATE" >/dev/null 2>&1 || { say "config-sync-failed"; exit 1; }']
+      ? [`bun "$TREE/bin/elanous.mjs" --config-dir "$STATE" config sync-test --state-dir "$STATE" >/dev/null 2>&1 && say "credential-mirror synced state=$STATE" || { say "credential-mirror failed state=$STATE — refusing: the child must not boot on credentials from another universe or an empty config"; exit ${p.exit.credentialMirrorFailed}; }`]
       : []),
     `MIRROR=${homePath(`~/.elanous/${CODEX_OWNER_MIRROR_RELATIVE_PATH}`)}`,
     'MIRROR_STATUS=missing; if [ -f "$MIRROR" ] && [ -r "$MIRROR" ] && [ ! -L "$MIRROR" ]; then MIRROR_STATUS=available; fi',

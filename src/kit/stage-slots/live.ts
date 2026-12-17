@@ -9,7 +9,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
-import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, testSlotsFrom, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
+import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsOrBound, stageSlotsTick, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const stageSlotsPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'stage-slots.yaml');
@@ -41,12 +41,41 @@ export function withGuardianHeadroom(policy: StageSlotsPolicy, headroom: () => n
 
 const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
 
-/** The signal rows (one JSON object per line · unreadable lines skipped). */
-export function readStageSignals(path = stageSignalsPath()): unknown[] {
+// STAGE-SLOTS-TICK-TIMEOUT-BUSY (12-15: the tick ran past its 240 s node budget on a loaded HQ — the 6.8 MB stage-signals ledger was
+// parsed 3–4× per tick (the allocator's rows · every recordStageSignal's trim · the measure) and the registry ⊕ resource ledger once per
+// lane): inside `withTickReads` each ledger is read once and its read count is reported with the tick. Outside it nothing is cached.
+interface TickReads { readonly signals: Map<string, unknown[]>; readonly once: Map<string, unknown>; readonly reads: Record<string, number> }
+let tickReads: TickReads | null = null;
+export function withTickReads<T>(fn: () => T): { value: T; reads: Record<string, number> } {
+  const outer = tickReads;
+  const mine: TickReads = outer ?? { signals: new Map(), once: new Map(), reads: {} };
+  tickReads = mine;
+  try { return { value: fn(), reads: { ...mine.reads } }; } finally { tickReads = outer; }
+}
+/** The value of one ledger read, computed once per tick (a plain call outside `withTickReads`). */
+function readOnce<T>(key: string, fn: () => T): T {
+  const t = tickReads;
+  if (!t) return fn();
+  if (t.once.has(key)) return t.once.get(key) as T;
+  const v = fn();
+  t.once.set(key, v); t.reads[key] = (t.reads[key] ?? 0) + 1;
+  return v;
+}
+
+const parseSignalFile = (path: string): unknown[] => {
   if (!existsSync(path)) return [];
   const out: unknown[] = [];
   for (const line of readFileSync(path, 'utf8').split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* torn line */ } }
   return out;
+};
+
+/** The signal rows (one JSON object per line · unreadable lines skipped). */
+export function readStageSignals(path = stageSignalsPath()): unknown[] {
+  const t = tickReads;
+  if (!t) return parseSignalFile(path);
+  let rows = t.signals.get(path);
+  if (!rows) { rows = parseSignalFile(path); t.signals.set(path, rows); t.reads['stage-signals'] = (t.reads['stage-signals'] ?? 0) + 1; }
+  return rows.slice();
 }
 
 /** A consumer's signal row (fail-open: false = not written). Keeps the newest signals_keep_rows rows. */
@@ -54,8 +83,22 @@ export function recordStageSignal(row: Record<string, unknown>, opts: { path?: s
   const path = opts.path ?? stageSignalsPath();
   try {
     mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, `${JSON.stringify(row)}\n`);
     const keep = opts.keepRows ?? liveStageSlotsPolicy().signalsKeepRows;
+    const t = tickReads;
+    if (t) {
+      // inside a tick the parsed rows are the ledger — the trim needs no second read of the file
+      readStageSignals(path);
+      const rows = t.signals.get(path)!;
+      appendFileSync(path, `${JSON.stringify(row)}\n`);
+      rows.push(JSON.parse(JSON.stringify(row)) as unknown);
+      if (rows.length > keep) {
+        const kept = rows.slice(-keep);
+        writeFileSync(`${path}.tmp`, `${kept.map((r) => JSON.stringify(r)).join('\n')}\n`); renameSync(`${path}.tmp`, path);
+        t.signals.set(path, kept);
+      }
+      return true;
+    }
+    appendFileSync(path, `${JSON.stringify(row)}\n`);
     const lines = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim());
     if (lines.length > keep) { writeFileSync(`${path}.tmp`, `${lines.slice(-keep).join('\n')}\n`); renameSync(`${path}.tmp`, path); }
     return true;
@@ -79,12 +122,12 @@ export function activeHostSlots<E>(events: readonly E[], records: (events: reado
  *  guardian's measured load (a load older than `loadMaxAgeMin` is unmeasured — the lane then gives that host one slot). */
 export function liveLaneHosts(purpose: string, now = Date.now(), loadMaxAgeMin = 15): LaneHost[] {
   if (!isRoutePurpose(purpose)) throw new Error(`stage-slots policy: remote_lane.route_purpose ${purpose} is not a route purpose`);
-  const facts = resourceFacts();
+  const facts = readOnce('resource-facts', () => resourceFacts());
   let capOf = (_h: string): number | null => null;
   let activeOf = (_h: string): number => 0;
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-    const events = r.readResourceLedgerShared(r.resourceLedgerPath());
+    const events = readOnce('resource-ledger', () => r.readResourceLedgerShared(r.resourceLedgerPath()));
     const active = activeHostSlots(events, r.slotLeaseRecords);
     capOf = (h) => r.latestSlotCapacityPolicy(events, 'host', h)?.capacity ?? null;
     activeOf = (h) => active.get(h) ?? 0;
@@ -307,7 +350,7 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
   if (policy.stages.review) {
     const lastReview = stageSignals(rows, 'review').at(-1);
     const since = lastReview?.at ?? now.getTime() - policy.stages.review.signalMaxAgeMin * 60_000;
-    const a = measureReviewActivity(since, { ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}), nowMs: now.getTime() });
+    const a = readOnce(`review-activity:${since}`, () => measureReviewActivity(since, { ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}), nowMs: now.getTime() }));
     const landRow = [...rows].reverse().find((r) => (r as Record<string, unknown>)?.stage === 'land') as Record<string, unknown> | undefined;
     const waiting = typeof a.waiting === 'number' ? a.waiting : (typeof landRow?.reviewWaiting === 'number' ? landRow.reviewWaiting : 0);
     const prevCap = (readJson(stageSlotsSnapshotPath(opts.stateRoot)) as { stages?: { review?: { cap?: unknown } } } | null)?.stages?.review?.cap;
@@ -454,12 +497,14 @@ export function liveLandSlots(opts: { now?: number; stateRoot?: string } = {}): 
   } catch { return null; }
 }
 
-/** Test stage (pregate) consumer read: cap & host order when fresh · null when stale/absent. */
-export function liveTestSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof testSlotsFrom> {
+/** Test stage (pregate) consumer read: the cap & host order when fresh · lastGoodCap / floor / policy start when stale or absent (never unlimited) · null = test stage unwired. */
+export function liveTestSlots(opts: { now?: number; stateRoot?: string } = {}): ReturnType<typeof stageSlotsOrBound> | null {
   try {
     const policy = liveStageSlotsPolicy();
-    if (!policy.stages.test) return null;
-    return withGuardianClamp('test', testSlotsFrom(readJson(stageSlotsSnapshotPath(opts.stateRoot)), opts.now ?? Date.now(), policy.snapshotMaxAgeMin), opts);
+    const t = policy.stages.test;
+    if (!t) return null;
+    // STAGE-SLOTS-TICK-TIMEOUT-BUSY: a stale / absent snapshot bounds the stage (lastGoodCap · floor · policy start) — never null = unlimited.
+    return withGuardianClamp('test', stageSlotsOrBound(readJson(stageSlotsSnapshotPath(opts.stateRoot)), 'test', opts.now ?? Date.now(), policy.snapshotMaxAgeMin, t), opts);
   } catch { return null; }
 }
 

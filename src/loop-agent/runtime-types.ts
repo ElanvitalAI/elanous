@@ -93,6 +93,10 @@ export interface AgentPorts {
   /** DSP-TO-ELAN: the resident Elan organs' ports (kit/elan-resident · brain LLM · receipts) — with agent.yaml `elan:` the tick
    *  wraps the body in self-check ⊕ brain. Absent (sims · tests) = the body runs as a plain v3 body. */
   elanOrgans?(existence: string): import('../kit/elan-resident/index.js').ElanOrganDeps;
+  /** ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the coordinator's flow KPI against its target in force (tick-kpi coordinatorKpi). A missed
+   *  flow KPI (ok false) is a breach for the incident ladder even when the body's control KPI held — the same tick keeps the
+   *  breach open and cards the L0. ok null (unmeasured) changes nothing. Absent = the control KPI alone. */
+  flowKpi?(): { readonly ok: boolean | null; readonly line: string } | undefined;
 }
 
 /** DSP-ACT-HOT-PATH — the act step by section (seconds, one decimal · last-tick budget.actSteps): closedLoop (readbacks ⊕

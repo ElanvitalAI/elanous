@@ -39,6 +39,11 @@ consent:
   grants_file: browser-world/consent.json
   # A card nobody answers expires after this long (the step is then declined, never run).
   card_ttl_ms: 86400000
+  # VIEW-BROWSER-AGENT-TAB A3 — a window showing a waiting card's stop marker watches the card file and also re-reads it
+  # this often: an answer from another process (CLI · companion · phone) may raise no event there, and expiry never does.
+  # A failed file watch is retried with doubling backoff up to the max.
+  watch_poll_ms: 1000
+  watch_retry_max_ms: 30000
 
 # Step receipts (ELANOUS-BROWSER-STEP-RECEIPTS): one JSON line per browser action or verb, under <config dir>/<dir>/.
 receipts:

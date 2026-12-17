@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GRANT-MESHY-GLB-KEEP": {
+      "expect": "green",
+      "reason": "The settled GLB survives provider expiry for its seat only, with hash and size in the ledger and removal after 30 days.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

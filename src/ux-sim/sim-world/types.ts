@@ -23,6 +23,9 @@ export type SimWorldEngineOption = SimWorldEngine | 'both';
 export interface SimWorldPackRow {
   readonly id: string;
   readonly module: string;
+  /** E4-SCENE-DESKTOP-DEPS: repo-relative workspace packages whose own deps the scene loads (e.g. apps/desktop) — a remote
+   *  isolated run (e4-evidence · sim-scene) installs exactly these. Absent = root deps only. */
+  readonly packages?: readonly string[];
 }
 export interface SimWorldPack {
   readonly schema: 1;

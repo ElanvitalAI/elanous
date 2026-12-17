@@ -20,6 +20,8 @@ import { debug } from '../../debug/log.js';
 import type { GraphWizardDeps } from '../../graph-wizard/generate.js';
 import { applyCanvasEdit, graphV2VersionHash, type ApplyHistoryOptions, type CanvasApplyResult } from './apply-history.js';
 import { authorGraph, type AuthorInput, type AuthorResult } from './author.js';
+import type { AlternativeSetView, CostEstimate, DraftAlternative } from './alternatives-types.js';
+export type { AlternativeSetView, AlternativeView, CostEstimate, DraftAlternative } from './alternatives-types.js';
 
 const POLICY_PATH = join(import.meta.dir, '..', '..', '..', 'graphs', 'policies', 'canvas-alternatives.yaml');
 const LABELS = 'ABCDEFGHIJ';
@@ -40,14 +42,6 @@ export function loadAlternativesPolicy(path = POLICY_PATH): AlternativesPolicy {
   return policy;
 }
 
-export interface CostEstimate {
-  /** Upper bound of node visits (Σ max_visits · a unit call counts its budget.inner_steps). */
-  readonly steps: number;
-  /** Upper bound of brain (model) calls of this graph's own nodes — the same sum over `brain_types`. */
-  readonly brainCalls: number;
-  /** Unit calls (`call:`) whose inner brain calls are not resolved here — the card says «unknown» instead of 0. */
-  readonly unitCalls: number;
-}
 
 /** Upper-bound cost of a v2 draft, read from the draft itself (no price table, no model id). null = not a v2 graph. */
 export function estimateGraphCost(yaml: string, policy: AlternativesPolicy): CostEstimate | null {
@@ -150,7 +144,7 @@ export function pickAlternative(set: AlternativeSet, label: string, edit: { read
 }
 
 /** In-memory alternatives: only the selected payload crosses the persistence boundary. */
-export interface DraftAlternative<T> {
-  readonly label: string;
-  readonly design: T;
-}
+
+
+/** PWA-TYPE-IMPORT-LEAK: the browser's AlternativeSetView must stay a structural view of AlternativeSet (tsc pins the fit here). */
+export const asAlternativeSetView = (set: AlternativeSet): AlternativeSetView => set;

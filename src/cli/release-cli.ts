@@ -1441,8 +1441,9 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--ref <path...>', '근거 문서 — 저장소 상대 경로[#절] (반복 가능)')
     .option('--body <text>', '내용 — 무엇·왜(제목 한 줄 밖의 본문)').option('--done <criterion>', '완료 판정식 — 무엇이 관측되면 끝인가').option('--source <quote>', '출처 — 요청 원문 또는 원 우편 id')
     .option('--contract <file>', 'Read a goal-contract@1 YAML file')
+    .option('--security4 <class>', 'GOAL-CONTRACT-AT-REGISTRATION: --contract 없이 칸 문이 초안을 쓸 때의 security4 선언 — none|secret|authz|exec-approval|data-loss (추론하지 않는다 · 없으면 unknown = 착지 뒤 사후 보안 점수기 입력)')
     .option('--proof-universe <universe>', '완료 증명 우주(합성 E4) — test|ops-synthetic|sim · live 는 principles-lint 예외 줄이 있어야 한다').option('--proof-command <command>', '완료 증명 명령 — 그 우주에서 완료를 재는 한 줄')
-    .action(async (id: string, title: string, opts: { body?: string; done?: string; source?: string; contract?: string; proofUniverse?: string; proofCommand?: string; ref?: string[]; owner?: string; kind?: string; priority?: string; deadlineVersion?: string; predecessor?: string[]; ceoMinutes?: string; ceoDate?: string; accelerator?: boolean; reserve?: boolean; allowDuplicateId?: boolean; strict?: boolean }, cmd: Command) => {
+    .action(async (id: string, title: string, opts: { body?: string; done?: string; source?: string; contract?: string; security4?: string; proofUniverse?: string; proofCommand?: string; ref?: string[]; owner?: string; kind?: string; priority?: string; deadlineVersion?: string; predecessor?: string[]; ceoMinutes?: string; ceoDate?: string; accelerator?: boolean; reserve?: boolean; allowDuplicateId?: boolean; strict?: boolean }, cmd: Command) => {
     const { version, json } = context(cmd);
     if (!mayWrite(cmd)) return;
     const { normalizeEvidenceCommandLines } = await import('../task-agent/evidence-command-normalize.js');
@@ -1452,7 +1453,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     for (const warning of normalized.warnings) console.error(`⚠ ${warning}`);
     const dispatchKind = opts.kind && !['screen', 'postpub'].includes(opts.kind) ? opts.kind as ChecklistDispatchKind : undefined;
     warnChecklistTargetPaths({ title, refs: opts.ref, dispatchKind }, opts.strict);
-    const data = addItem(version, { origin: { by: 'hand', via: 'cli' }, id, title, ...(opts.ref !== undefined ? { refs: opts.ref } : {}), ...(opts.owner !== undefined ? { owner: opts.owner } : {}), ...(opts.kind !== undefined && !dispatchKind ? { kind: opts.kind as ChecklistKind } : {}), ...(dispatchKind ? { dispatchKind } : {}), ...(opts.priority !== undefined ? { priority: opts.priority as PlacementPriority } : {}), ...(opts.deadlineVersion !== undefined ? { deadlineVersion: opts.deadlineVersion } : {}), ...(opts.predecessor !== undefined ? { predecessors: opts.predecessor } : {}), ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}), ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}), ...(opts.accelerator ? { accelerator: true } : {}), ...(opts.reserve ? { reserve: true } : {}), ...(opts.body !== undefined ? { body: opts.body } : {}), ...(opts.done !== undefined ? { doneCriterion: opts.done } : {}), ...checklistContractOpt(opts), ...(doneProofOpt(opts) ? { doneProof: doneProofOpt(opts)! } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}) }, { allowDuplicateId: opts.allowDuplicateId });
+    const data = addItem(version, { origin: { by: 'hand', via: 'cli' }, id, title, ...(opts.ref !== undefined ? { refs: opts.ref } : {}), ...(opts.owner !== undefined ? { owner: opts.owner } : {}), ...(opts.kind !== undefined && !dispatchKind ? { kind: opts.kind as ChecklistKind } : {}), ...(dispatchKind ? { dispatchKind } : {}), ...(opts.priority !== undefined ? { priority: opts.priority as PlacementPriority } : {}), ...(opts.deadlineVersion !== undefined ? { deadlineVersion: opts.deadlineVersion } : {}), ...(opts.predecessor !== undefined ? { predecessors: opts.predecessor } : {}), ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}), ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}), ...(opts.accelerator ? { accelerator: true } : {}), ...(opts.reserve ? { reserve: true } : {}), ...(opts.body !== undefined ? { body: opts.body } : {}), ...(opts.done !== undefined ? { doneCriterion: opts.done } : {}), ...checklistContractOpt(opts), ...(doneProofOpt(opts) ? { doneProof: doneProofOpt(opts)! } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}), ...(opts.security4 !== undefined ? { security4: security4Opt(opts.security4) } : {}) }, { allowDuplicateId: opts.allowDuplicateId });
     if (json) console.log(JSON.stringify(data)); else console.log(`✅ ${id} 추가`);
   });
   withContext(checklist.command('add-bulk').description('칸 여럿을 파일(JSONL 또는 마크다운 표)에서 한 트랜잭션으로 추가 · 모든 행을 먼저 검사하고 하나라도 틀리면 아무것도 안 쓴다'))
@@ -1599,6 +1600,57 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       : undefined);
     if (json) console.log(JSON.stringify(listChecklist(version))); else console.log(`✅ ${id} 제목 수정`);
   });
+  // GOAL-CONTRACT-AT-REGISTRATION: the board's yellow contractless code cells → a draft contract (--apply writes it through the
+  // checklist's own set door) or needs-contract with its reason · the BRD queue file is rewritten every run (src/kit/contract-intake)
+  withContext(checklist.command('contract-intake').description('계약 없는 노랑 code 칸 → 계약 초안(--apply 로 붙임) 또는 needs-contract(사유) · BRD 대기열 파일 갱신 · --undo 로 그 쓰기만 되돌림'))
+    .option('--cell <id...>', '이 칸만').option('--security4 <class>', '초안의 security4 선언(추론 없음) — none|secret|authz|exec-approval|data-loss · 없으면 unknown(착지 뒤 사후 보안 점수기가 점수)')
+    .option('--apply', '초안을 칸에 붙인다(set 문 · 칸 문 검사를 그대로 통과 · undo 행 먼저)').option('--max <n>', '한 번에 붙이는 최대 칸 수', '30')
+    .option('--undo', '--cell 의 intake 쓰기를 undo 행대로 되돌린다(그 뒤 계약이 바뀐 칸은 건드리지 않음)')
+    .option('--e4-command', '계약 있는 노랑 칸 중 E4 명령이 풀리지 않는 칸 → 계약 증명 행(등록 장면·있는 시험 파일)에서 명령 도출해 doneProof 로(장면 미등록이면 그대로)')
+    .action(async (opts: { cell?: string[]; security4?: string; apply?: boolean; max: string; undo?: boolean; e4Command?: boolean }, cmd: Command) => {
+      const { version, json } = context(cmd);
+      const max = Number(opts.max);
+      if (!Number.isSafeInteger(max) || max < 0) throw new CliUserError('--max 는 0 이상의 정수');
+      if (opts.e4Command) {
+        // JUDGE-E4-COMMAND-FROM-CONTRACT: the judge butler reads doneProof only — the derivation is this door's (src/kit/contract-intake/e4-command)
+        if (opts.security4 !== undefined) throw new CliUserError('--e4-command 는 --security4 와 같이 쓰지 않는다');
+        if (opts.undo && (!opts.cell?.length || opts.apply)) throw new CliUserError('--undo 는 --cell <id...> 와 함께 (--apply 와 같이 쓰지 않는다)');
+        if ((opts.apply || opts.undo) && !mayWrite(cmd)) return;
+        const { runE4Command, formatE4Command } = await import('../kit/contract-intake/e4-command.js');
+        // test files are checked in the tree the E4 run executes (its commit · package checkout or HQ bare repo), not the install
+        const { evidenceTreeHas } = await import('./release-checklist-read-cli.js');
+        const exists = evidenceTreeHas(resolve(import.meta.dir, '../..'));
+        const out = runE4Command({
+          version, items: listChecklist(version).items, stateRoot: effectiveInstanceRoot(), actor: actor(), now: new Date(),
+          ...(opts.cell?.length ? { cells: opts.cell } : {}), apply: !!opts.apply, undo: !!opts.undo, max,
+          exists,
+          read: id => listChecklist(version).items.find(i => i.id === id),
+          set: (id, patch) => { setItems(version, [id], { ...patch, reason: opts.undo ? 'e4-command undo' : 'e4-command from contract' } as Parameters<typeof setItems>[2], actor()); },
+        });
+        if (json) console.log(JSON.stringify(out)); else console.log(formatE4Command(out));
+        if (out.exitCode) process.exitCode = out.exitCode;
+        return;
+      }
+      // a declaration other than unknown names its cells — never one declared class over the whole board
+      if (opts.apply && opts.security4 !== undefined && opts.security4 !== 'unknown' && !opts.cell?.length) throw new CliUserError('--security4 <class>(unknown 외) 는 --cell <id...> 와 함께', 'security4 는 칸마다 선언한다 — 판 전체에 하나를 붙이지 않는다');
+      if (opts.undo && (!opts.cell?.length || opts.apply)) throw new CliUserError('--undo 는 --cell <id...> 와 함께 (--apply 와 같이 쓰지 않는다)');
+      const security4 = opts.security4 === undefined ? undefined : security4Opt(opts.security4);
+      if ((opts.apply || opts.undo) && !mayWrite(cmd)) return;
+      const { runContractIntake, formatContractIntake } = await import('../kit/contract-intake/draft.js');
+      const { loadCellDoorPolicy } = await import('../kit/cell-door/index.js');
+      const out = runContractIntake({
+        version, items: listChecklist(version).items, policy: loadCellDoorPolicy(), stateRoot: effectiveInstanceRoot(), actor: actor(), now: new Date(),
+        ...(opts.cell?.length ? { cells: opts.cell } : {}), ...(security4 ? { security4 } : {}), apply: !!opts.apply, undo: !!opts.undo, max,
+        read: id => listChecklist(version).items.find(i => i.id === id),
+        set: (id, patch) => {
+          // the undo write carries no origin (it restores the cell as it was — the door judges it as the stored cell, not a new done-when)
+          setItems(version, [id], { ...(opts.undo ? {} : { origin: { by: 'hand' as const, via: 'contract-intake' } }), ...patch, reason: opts.undo ? 'contract-intake undo' : 'contract-intake draft' } as Parameters<typeof setItems>[2], actor());
+        },
+      });
+      if (json) console.log(JSON.stringify(out)); else console.log(formatContractIntake(out));
+      // a refused write is a failure in either output form
+      if (out.exitCode) process.exitCode = out.exitCode;
+    });
   withContext(checklist.command('skip-note <id> <reason>').description('디스패처 건너뜀 사유를 칸 근거에 중복 없이 기록'))
     .requiredOption('--expected-title <title>', '검사한 칸 제목; 바뀐 제목이면 기록하지 않는다')
     .requiredOption('--by <actor>', '실제 기록 주체(디스패처 자리)')
@@ -2131,7 +2183,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
   release.command('rehearsal').description('판 일정에서 컷 전 가벼운 RC 두 단계').command('tick')
     .description('15분 틱: 다음 판 컷 −7h · −150m RC 계획(기본 보기만)')
     .option('--apply', '도장 선점 후 해당 단계 실행')
-    .option('--checkout <dir>', '깨끗한 git 체크아웃(기본 ELANOUS_REHEARSAL_GIT_CWD)')
+    .option('--checkout <dir>', 'Use a clean checkout for rehearsal (defaults to a dedicated checkout)')
     .option('--shards <n>', '시험 분할 수')
     .option('--remote <host>', '게이트 호스트')
     .option('--pod-pool <spec>', 'aws1 예행 전용 단일 Pod 멤버(기본 release.loop.gatePodPool)')
@@ -2227,6 +2279,13 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
         return result;
       }, (result) => result.status !== 'already-running');
     });
+}
+
+/** GOAL-CONTRACT-AT-REGISTRATION: a security4 declaration (the goal-contract@1 enum · never inferred). */
+function security4Opt(value: string): 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss' | 'unknown' {
+  const v = value.trim();
+  if (v === 'none' || v === 'secret' || v === 'authz' || v === 'exec-approval' || v === 'data-loss' || v === 'unknown') return v;
+  throw new CliUserError(`잘못된 security4: ${value}`, 'none|secret|authz|exec-approval|data-loss|unknown');
 }
 
 function checklistContractOpt(opts: { contract?: string }): { contract?: ReturnType<typeof requireChecklistContract> } {

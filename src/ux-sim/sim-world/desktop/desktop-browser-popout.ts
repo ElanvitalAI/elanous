@@ -82,7 +82,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const f = policy.spaces.framePx;
       check('agent keeps driving in the popped-out window', {
         agentPageInPopout: agentPage.parent === w.contentView, frame: w.contentView.background,
-        inset: agentPage.bounds?.x === f && agentPage.bounds?.y === policy.pane.toolbarHeightPx + policy.chrome.tabStripHeightPx + f,
+        // Under the toolbar: the tab strip and, while the agent has a tab, the agent-tab thumbnail row — then the frame.
+        inset: agentPage.bounds?.x === f && agentPage.bounds?.y === policy.pane.toolbarHeightPx + policy.chrome.tabStripHeightPx + policy.spaces.thumbnailHeightPx + f,
         banner: String(lastToolbarState(r, 'banner')).startsWith('Agent driving'), snapshot: snap.snapshot, open: state.open, poppedOut: state.poppedOut,
         sameTabLoads: agentPage.webContents.loads,
       }, {

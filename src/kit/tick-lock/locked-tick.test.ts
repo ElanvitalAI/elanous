@@ -65,12 +65,16 @@ describe('runLockedTick — one tick per agent home', () => {
   });
 
   test('the loop-agent tick door locks every agent, not only train-manager', () => {
-    const src = readFileSync(resolve(import.meta.dir, '../../loop-agent/cli.ts'), 'utf8');
+    const src = readFileSync(resolve(import.meta.dir, '../../loop-agent/tick-cli.ts'), 'utf8'); // ORGAN-TARGET r1d: the tick door body (cli.ts wraps it)
     // RUN-DOCTOR-ACT-ZERO-1 (#45016) moved the lock in front of the timeout-policy walk: one runLockedTick over the agent home for
     // the listed (v3) and the v2 door alike — the literal pinned the pre-#45016 one-liner and failed on main since
     expect(src).toContain("const home = agentHome(stateRoot, id);");
     expect(src).toContain('const tick = await tickLock.runLockedTick(home, async () => {');
-    expect(src).toContain('if (tick.stale) process.exitCode = 1;');
+    expect(src).toContain('if (tick.stale) p.setExitCode(1);');
+    // TRAIN-MANAGER-RETRY-WAIT-STALL-1209: a busy probe must not return before runLockedTick. That return exited 0
+    // with no holder and no GUARDIAN card, so a lock past the run timeout looked like a successful skip.
+    expect(src).not.toContain("probe.exec('BEGIN IMMEDIATE')");
+    expect(src).not.toContain('tick skipped because a tick is already running.`);\n    return');
     expect(src).not.toContain("id === 'train-manager'\n        ? await");
     expect(existsSync(resolve(import.meta.dir, 'locked-tick.ts'))).toBe(true);
   });

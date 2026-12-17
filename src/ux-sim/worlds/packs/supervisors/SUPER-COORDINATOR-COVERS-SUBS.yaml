@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SUPER-COORDINATOR-COVERS-SUBS, module: src/ux-sim/sim-world/supervisors/SUPER-COORDINATOR-COVERS-SUBS.ts }

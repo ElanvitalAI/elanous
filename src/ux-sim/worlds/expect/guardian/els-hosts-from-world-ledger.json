@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ELS-HOSTS-FROM-WORLD-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real els listing derives the ledger, excludes retirement and bounds parallel remote reads."
+    }
+  }
+}

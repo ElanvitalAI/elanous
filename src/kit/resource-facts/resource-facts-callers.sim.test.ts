@@ -26,7 +26,10 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'resource-facts-callers-'));
   process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
   process.env.RESOURCE_FACTS_POLICY = join(dir, 'policy.json');
-  resetResourceFactsCache();
+  // Start with measured workers. The fallback census alone cannot admit work.
+  for (const host of ['minim5', 'msb1', 'mbp']) {
+    write(host, { meta: { health: 'healthy', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb } });
+  }
 });
 afterEach(() => {
   if (saved.ledger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = saved.ledger;
@@ -67,7 +70,7 @@ test('seed ① msb1 unhealthy in the registry → every migrated caller drops it
   expect(none(seen('msb1')).sort()).toEqual(Object.keys(CALLERS).sort());
   write('msb1', { meta: { health: 'unhealthy', healthNote: 'load 135/32' } });
   expect(none(seen('msb1'))).toEqual([]);
-  write('msb1', { meta: { health: 'healthy' } });
+  write('msb1', { meta: { health: 'healthy', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb } });
   expect(none(seen('msb1')).sort()).toEqual(Object.keys(CALLERS).sort());
 });
 

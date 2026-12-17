@@ -2,12 +2,14 @@
 // Live wiring only (the step logic is src/els/update-all-graph.ts): the graph context (run id · input) from the runner, the
 // wave ledger in the instance state root, the rail ledger door (open/close one request row per run), the live engine ports
 // from the CLI module, the incident ledger. Prints one {"outcome": …} JSON line for the runner's edge map.
+import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { closeRequest, openRequest, terminalOf } from '../kit/stage-ledger/rail.js';
 import { liveActor, liveRailIo } from '../kit/stage-ledger/rail-live.js';
 import { liveUpdateAllIncidentDoor } from './update-all-incident.js';
-import { runUpdateAllStep, UPDATE_ALL_STEPS, type RailPort, type UpdateAllGraphInput, type UpdateAllStep } from './update-all-graph.js';
+import { fileWaitingSinceIo } from './remote-waiting-since.js';
+import { runUpdateAllStep, worldHostClasses, UPDATE_ALL_STEPS, type RailPort, type UpdateAllGraphInput, type UpdateAllStep } from './update-all-graph.js';
 import { fileWaveIo } from './update-all-wave.js';
 import { readSeatUpdateHold } from './seat-update-hold.js';
 import { requestEls } from './client.js';
@@ -55,6 +57,12 @@ async function main(): Promise<void> {
     }),
     incidents: liveUpdateAllIncidentDoor(stateRoot),
     hold: () => readSeatUpdateHold(stateRoot),
+    waitingSince: fileWaitingSinceIo(stateRoot),
+    // RAIL-UPDATE-ALL-PARTIAL-HOSTS ②: the same world eligibility the rail install uses (kit/stage-ledger worldRailEligible)
+    // facts.hosts = the world's ACTIVE hosts (retired/removed are elsewhere) — eligible by the rail's rule, else deferred
+    // r1b m2: facts that own no host row (no ledger · no policy → only source:'default' hosts) are «unreadable» → null = no filter,
+    // never an empty map that would ghost every remote host
+    worldHosts: () => worldHostClasses(resourceFacts()),
     log: line => process.stderr.write(`els update-all: ${line}\n`),
     baton: {
       status: async () => {

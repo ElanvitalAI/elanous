@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: KNOB-LEDGER
+    module: src/ux-sim/sim-world/ops/knob-ledger.ts

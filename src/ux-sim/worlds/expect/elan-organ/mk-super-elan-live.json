@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/MK-SUPER-ELAN-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "MK writes a quiet or breached observation, diagnoses corrupt input and prescribes each oldest wait once to DSP."
+    }
+  }
+}

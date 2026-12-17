@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-DELTA-FROM-R2": {
+      "expect": "green",
+      "greenSince": "2026-12-17 REVIEW-DELTA-FROM-R2",
+      "reason": "Replay #45073 and verify a repeated saved must stays OPEN once while marked and unmarked new safety findings survive."
+    }
+  }
+}

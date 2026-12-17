@@ -194,7 +194,8 @@ export function summarizeV2Diff(diff: V2Diff): string {
 
 // ─── version hash ⊕ validation hook ───────────────────────────────────────────────────────────────────────────────
 
-export interface ApplyIssue { readonly check: string; readonly path: string; readonly message: string }
+import type { ApplyIssue } from './weave-freeze-types.js';
+export type { ApplyIssue } from './weave-freeze-types.js';
 
 export interface ApplyCheckContext {
   readonly graphId: string;
@@ -367,6 +368,47 @@ export type CanvasApplyResult =
   | { readonly ok: false; readonly error: 'checks_failed'; readonly issues: readonly ApplyIssue[] }
   | { readonly ok: false; readonly error: 'stale_base' | 'graph_id_mismatch' | 'store_failed' | 'policy_invalid'; readonly detail: string };
 
+function refusalReason(result: Extract<CanvasApplyResult, { ok: false }>): string {
+  const checks = result.error === 'checks_failed' ? [...new Set(result.issues.map(issue => issue.check))].sort() : [];
+  return checks.length ? `${result.error}: ${checks.join(', ')}` : result.error;
+}
+
+export interface WeaveApplyAttempt {
+  readonly result: CanvasApplyResult;
+  readonly firstChatDraft: boolean;
+  readonly manuallyEdited: boolean;
+}
+
+/** One reporting window (normally a week) of distinct apply attempts. No-op saves have no decision.
+ * First drafts are measured against first-draft attempts, unedited saves against committed applications. */
+export function weaveApplyKpis(history: readonly WeaveApplyAttempt[]) {
+  let first = 0, firstApplied = 0, applied = 0, unedited = 0;
+  const refusals = new Map<string, number>();
+  const suggestions: { reason: string; field: string }[] = [];
+  for (const { result, firstChatDraft, manuallyEdited } of history) {
+    if (result.ok && !result.changed) continue;
+    if (firstChatDraft) first++;
+    if (result.ok) {
+      applied++;
+      if (firstChatDraft) firstApplied++;
+      if (!manuallyEdited) unedited++;
+    } else {
+      const reason = refusalReason(result);
+      const count = (refusals.get(reason) ?? 0) + 1;
+      refusals.set(reason, count);
+      if (count === 3) suggestions.push({
+        reason,
+        field: reason === 'graph_id_mismatch' ? 'Target graph ID' : `Authoring constraints for ${reason}`,
+      });
+    }
+  }
+  return {
+    firstDraftApplyRate: first ? firstApplied / first : null,
+    uneditedApplyRate: applied ? unedited / applied : null,
+    suggestions,
+  };
+}
+
 /** SPACE-AS-CANVAS-SCOPE: the space lock beside the publication store is part of every apply — a member edit that
  *  loosens a locked HITL or allow list is refused here (and again by publish). No lock = no issue. */
 function spaceLockIssues(nextYaml: string, graphId: string, opts: ApplyHistoryOptions, policy: GraphPublishPolicy): ApplyIssue[] {
@@ -395,8 +437,7 @@ export function applyCanvasEdit(edit: CanvasEdit, opts: ApplyHistoryOptions & { 
       debug.log('canvas.apply', 'unchanged', { graph, from_hash: result.hash, to_hash: result.hash, by: edit.by }, { registeredSinks: true });
     }
   } else {
-    const checks = result.error === 'checks_failed' ? [...new Set(result.issues.map(issue => issue.check))].sort() : [];
-    const reason = checks.length ? `${result.error}: ${checks.join(', ')}` : result.error;
+    const reason = refusalReason(result);
     debug.log('canvas.apply', 'failed', { graph, by: edit.by, reason }, { registeredSinks: true });
   }
   return result;

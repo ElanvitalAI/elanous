@@ -1,59 +1,62 @@
 /**
  * Chat turn runtime — ACP `session/prompt` by default, SSE `/v1/prompt/stream`
- * when ACP is unavailable, plus local meta-command dispatch.
+ * when ACP is unavailable. Public chat commands and HUD APIs are re-exported here.
  */
 
 import type { ConductorTurnMeta } from './conductor-view';
 import { terminalSnapshot } from './terminal-activity';
 import { cardTextFromToolOutput } from './elanous-card';
 import { citationBlocksFromToolOutput } from './elanous-citation';
-import { parseDeployResult, type DeployResult } from './chat-deploy';
-import { contextSources, type ContextSource } from '../components/chat/context-sources';
+import { parseDeployResult } from './chat-deploy';
+import { contextSources } from '../components/chat/context-sources';
 import type {
   AcpConnection,
   AcpFrame,
   DaemonClient,
   PromptUserContentBlock,
 } from './daemon-client';
-import {
-  applyFeedbackEnvelope,
-  applyHudSegmentEnvelope,
-  type HudSegmentPayload,
-} from './feedback-block-accumulator';
-import type { FeedbackEnvelopeWire } from './feedback-envelope';
+import { applyFeedbackEnvelope } from './feedback-block-accumulator';
+import { maybeDispatchHudEnvelope } from './chat-hud-store';
+import type { ChatRuntimeContext } from './chat-meta-commands';
+import type { ChatBlock, ChatMessage, McpAppPayload } from './chat-message-types';
 import { parseElanousFeedbackEnvelope } from './elanous-feedback-envelope';
-import { chatProjectId, forkSession } from './daemon-session';
-import { forkConversation, userTurns } from './chat-fork';
-import { SessionsStoreApi } from './sessions-store-api';
+import { chatProjectId } from './daemon-session';
 import { debugLog } from './debug';
-import { fetchBudgetStatus, type BudgetStatusBody } from './budget-status';
-import { remainingLines, statusText, type UsageBody } from './chat-status';
-import { fetchDaemonModelTier, type DaemonHttpConfig } from './model-tier-sync';
-import { isLlmTierProvider, lookupLlmTierSpec } from './model-tier-spec';
-import { handleModelCommand, parseModelCommand } from './chat-model-commands';
-import { handleSessionCommand, parseSessionCommand } from './chat-session-commands';
-import { handleChatPersona, selectedChatPersona } from './chat-persona';
+import { selectedChatPersona } from './chat-persona';
 import { addSourceUsage, hasSourceUsage, mergeSourceUsage, readSourceUsage, type SourceUsage } from './source-usage';
-import { randomId } from './random-id';
+
+import { isMcpAppHtmlMime } from '../../../../src/tool-runtime/mcp-app-mime';
+import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/media';
+
+import { creativeWidgetId } from '../../../../src/creative/widget-contract';
+import { appCardFromToolOutput } from '../../../../src/maturity/desktop-apps';
+import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, isAuthorWeaveTool } from './rich-widgets';
+import { mcpResultHtmls } from './html-artifact';
+import { foundValuesFromOutput } from './found-values';
+import { mcpResultWorkbooks } from './workbook';
+import { browserFactsFromOutput, browserVerb, type BrowserFacts } from './browser-activity';
+
+export { mcpResultImages, mcpAppResourceUriOf };
+export {
+  __resetHudStateForTest,
+  dispatchHudSegmentEnvelope,
+  getHudSegmentsSnapshot,
+  subscribeHudSegments,
+} from './chat-hud-store';
+export {
+  dispatchMeta,
+  formatBudgetLine,
+  formatHistoryLines,
+  isMetaCommand,
+  META_COMMANDS,
+  META_HANDLERS,
+} from './chat-meta-commands';
+export type { ChatRuntimeContext, MetaResult } from './chat-meta-commands';
+export type { ChatBlock, ChatMessage, ChatRole, McpAppPayload } from './chat-message-types';
 
 function chatPersonaId(sessionId: string): string | undefined {
   return typeof localStorage === 'undefined' ? undefined : selectedChatPersona(sessionId, localStorage);
 }
-import { harnessAskText } from './chat-harness-ask';
-import { submitGraph } from './intake-front-door-api';
-import { runSkillExec } from './skill-exec-client';
-import { isMcpAppHtmlMime } from '../../../../src/tool-runtime/mcp-app-mime';
-import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/media';
-
-export { mcpResultImages, mcpAppResourceUriOf };
-import { creativeWidgetId } from '../../../../src/creative/widget-contract';
-import { appCardFromToolOutput, type AppCard } from '../../../../src/maturity/desktop-apps';
-import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, isAuthorWeaveTool, type InlineDecision } from './rich-widgets';
-import { mcpResultHtmls } from './html-artifact';
-import type { ScheduleProposal } from '../../../../src/domains/chat-schedule';
-import { foundValuesFromOutput, type FoundValues } from './found-values';
-import { mcpResultWorkbooks } from './workbook';
-import { browserFactsFromOutput, browserVerb, type BrowserFacts } from './browser-activity';
 
 /** DESKTOP-SIMPLE-MODE — the largest browser capture (base64 chars ≈ 450 KB PNG) the transcript keeps for the widget;
  *  a bigger one keeps only its page facts. */
@@ -62,120 +65,12 @@ const BROWSER_CAPTURE_MAX_CHARS = 600_000;
 const browserFactsOf = (toolName: string, rawOutput: unknown): BrowserFacts | null =>
   browserVerb(toolName) ? browserFactsFromOutput(rawOutput, BROWSER_CAPTURE_MAX_CHARS) : null;
 
-// PLAN-chat-hud-multi-surface-port-2026-05-13 §4 M1 — process-wide HUD
-// state lives OUTSIDE the per-turn `ChatBlock[]` because HUD is shared
-// across every chat session/tab in the PWA (multi-tab observers all see
-// the same `↯ variant · ctx 87% · ● 2 agents` strip). Subscribers are
-// fanned out per applied envelope; renderer (M4 `<ChatHud>`) snapshots
-// inside its callback. Keep the store keyed by segment `key` so a flood
-// of updates on one segment doesn't bloat memory.
-const hudSegments: Map<string, HudSegmentPayload> = new Map();
-const hudSubscribers: Set<() => void> = new Set();
-
-// useSyncExternalStore requires getSnapshot to be referentially stable
-// across calls when the underlying store hasn't changed — otherwise
-// React detects "store changed" on every render and re-enters, hitting
-// React error #185 (Maximum update depth) which the error boundary
-// surfaces as #418 (hydration mismatch). Cache the sorted array and
-// invalidate inside the mutation path (notifyHudSubscribers).
-let hudSnapshotCache: HudSegmentPayload[] = [];
-let hudSnapshotDirty = false;
-
-/** Snapshot priority-sorted HUD segments. Callers MUST treat the array
- *  as immutable; identity is stable until the next mutation. */
-export function getHudSegmentsSnapshot(): HudSegmentPayload[] {
-  if (hudSnapshotDirty) {
-    hudSnapshotCache = Array.from(hudSegments.values()).sort(
-      (a, b) => (a.priority ?? 50) - (b.priority ?? 50),
-    );
-    hudSnapshotDirty = false;
-  }
-  return hudSnapshotCache;
-}
-
-/** Subscribe to HUD-state changes. Returns unsubscribe. Callback fires
- *  once per applied envelope — duplicates / malformed envelopes silent. */
-export function subscribeHudSegments(callback: () => void): () => void {
-  hudSubscribers.add(callback);
-  return () => {
-    hudSubscribers.delete(callback);
-  };
-}
-
-/** Test-only — reset HUD state + subscribers between cases. Not exported
- *  via the index barrel; importing modules grab it directly when needed. */
-export function __resetHudStateForTest(): void {
-  hudSegments.clear();
-  hudSubscribers.clear();
-  hudSnapshotCache = [];
-  hudSnapshotDirty = false;
-}
-
-function notifyHudSubscribers(): void {
-  hudSnapshotDirty = true;
-  for (const cb of hudSubscribers) {
-    try {
-      cb();
-    } catch (err) {
-      // A buggy subscriber must not poison the wire path. Surface to
-      // debug log; subscriber's own error handler should catch.
-      debugLog('chat-runtime.hud.subscriber-error', err);
-    }
-  }
-}
-
-/** Returns true if the envelope was a HUD segment (and was consumed —
- *  caller must NOT then also pass it through applyFeedbackEnvelope).
- *  Process-wide: NOT gated by turn lifecycle (multi-tab observer that
- *  has `dropCurrentTurn=true` should still receive HUD updates). */
-function maybeDispatchHudEnvelope(env: FeedbackEnvelopeWire): boolean {
-  if (env.kind !== 'hud.segment') return false;
-  const result = applyHudSegmentEnvelope(hudSegments, env);
-  if (result === 'applied') notifyHudSubscribers();
-  return true;
-}
-
-/** Public dispatcher for HUD envelopes arriving OUTSIDE the chat-runtime
- *  onFeedback path — e.g. ChatLayout's long-lived `/v1/events?topics=
- *  hud.segment` SSE subscriber synthesizes envelopes via
- *  `consumeHudSegmentSse` (daemon-client.ts M4) and hands them off
- *  here. Internally identical to the onFeedback short-circuit so a
- *  single store + subscriber set serve both paths. */
-export function dispatchHudSegmentEnvelope(env: FeedbackEnvelopeWire): void {
-  maybeDispatchHudEnvelope(env);
-}
-
-export type ChatRole = 'user' | 'assistant' | 'system' | 'meta';
-
 /** An interrupted turn has no final answer for the minimal chat surface. */
 export function isIncompleteChatStopReason(reason: string | undefined): boolean {
   return reason !== undefined
     && !['end_turn', 'stop_sequence', 'completed', 'refusal'].includes(reason);
 }
 
-/** Phase B-2 / B-3 (PWA chat streaming · 2026-05-06) — multimodal
- *  block primitives.
- *
- *  - `text` (B-1/B-2) — streaming-friendly cumulative text. The
- *    accumulator updates one text block in place from each text-delta.
- *  - `image` (B-2) — inline media surfaced from a tool_result whose
- *    convention matched `{mediaType, dataB64}` (B-2.5 daemon emit).
- *  - `tool_use` (B-3) — agent tool-loop status pill. Pushed when the
- *    SSE `tool-call` event arrives; mutated in place when the matching
- *    `tool-result` event lands so the pill flips running → done/error.
- *    Carries `args` for the expand/collapse details panel + `summary`
- *    for the collapsed 1-line state. */
-export interface McpAppPayload {
-  html: string;
-  connectDomains?: string[];
-  resourceDomains?: string[];
-}
-
-/**
- * Accept only an HTML resource that belongs to the already-known MCP App URI.
- * Malformed or unrelated tool content remains text/fallback output instead of
- * becoming executable frame input.
- */
 /** ⛔⭐⭐ FeedbackEnvelope 이 `agent_thought_chunk` 「위에」 실려 올 때의 «머리 줄».
  *
  *  📏 형식의 canonical 은 `src/acp/elanous-extensions.ts` 의 `formatElanousFeedbackEnvelope` 이다:
@@ -296,6 +191,11 @@ export function pushDeployResult(blocks: ChatBlock[], toolId: string, toolName: 
   return true;
 }
 
+/**
+ * Accept only an HTML resource that belongs to the already-known MCP App URI.
+ * Malformed or unrelated tool content remains text/fallback output instead of
+ * becoming executable frame input.
+ */
 export function parseMcpAppPayload(rawOutput: unknown, screenUrl: string): McpAppPayload | undefined {
   if (!rawOutput || typeof rawOutput !== 'object' || Array.isArray(rawOutput)) return undefined;
   const record = rawOutput as Record<string, unknown>;
@@ -344,603 +244,6 @@ export function parseMcpAppPayload(rawOutput: unknown, screenUrl: string): McpAp
     ...(validConnectDomains ? { connectDomains: validConnectDomains } : {}),
     ...(validResourceDomains ? { resourceDomains: validResourceDomains } : {}),
   };
-}
-
-export type ChatBlock =
-  | { kind: 'organ_run'; receipt: import('../../../../src/feedback/envelope').OrganRunReceipt; result?: Record<string, unknown>; seq: number }
-  | { kind: 'harness_ask'; acceptanceId: string }
-  | { kind: 'deploy_result'; toolId: string; result: DeployResult }
-  | { kind: 'text'; text: string }
-  | { kind: 'image'; src: string; mediaType: string; alt?: string }
-  /** DESKTOP-CHAT-RICH-WIDGETS — a CSV/TSV table a tool returned (the file the turn wrote) · rendered as a sheet. */
-  | { kind: 'creative_widget'; id: string }
-  /** DESKTOP-APPS-FIND-RUN PR3 — an app the `app_card` tool showed: a card with Run (AppCardWidget). */
-  | { kind: 'app_card'; app: AppCard }
-  | { kind: 'schedule'; proposal: ScheduleProposal }
-  | { kind: 'schedule_error'; reason: string }
-  /** CANVAS-CHAT-TO-CANVAS — a Weave draft the chat drew (`author_weave`) · WeaveDraftCard (small canvas · five checks · open in Weave). */
-  | { kind: 'weave_draft'; draft: import('../../../../src/graph-v2/author/chat-weave').WeaveDraftCard }
-  | { kind: 'weave_draft_error'; reason: string }
-  | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
-  /** DESKTOP-CHAT-RICH-WIDGETS round 2 — values a tool read off a page (its structured `values`) · crop + chips + source.
-   *  The browser's own steps are left to the in-chat browser card, which uses the same pieces. */
-  | { kind: 'found_values'; toolId: string; found: FoundValues }
-  /** DESKTOP-CHAT-RICH-WIDGETS round 2 — an .xlsx/.xls workbook a tool returned (base64) · a sheet with a tab picker. */
-  | { kind: 'workbook'; name: string; data: string }
-  | { kind: 'decision'; card: InlineDecision }
-  | { kind: 'pdf'; href: string; pages?: number }
-  /** DESKTOP-HTML-ARTIFACT-WIDGET — an HTML report a tool named (text/html) · rendered as HtmlArtifactCard. */
-  | { kind: 'html'; href: string; title?: string }
-  /** DEMO-1121-WEBCHAT-CITATION (0.3.30 · 대표 11-19 용평 데모 핵심) — 근거 인용 블록.
-   *  계약 정본 = ChatCitation.sim.test.tsx (red-first · 시험이 재료보다 우선):
-   *  quote(원문 구절) · sourceLabel(출처명 · 콘텐츠 데이터) · url(웹 근거 링크) ·
-   *  locator(원문 위치 · 예: 'paragraph 3'). 렌더는 ChatMessage.tsx 의
-   *  CitationBlockView — 컨테이너 data-elanous-citation · 영문 UI 라벨 'Source:'. */
-  | { kind: 'terminal_run'; toolId: string; terminal: NonNullable<ReturnType<typeof terminalSnapshot>> }
-  | { kind: 'citation'; quote: string; sourceLabel: string; url?: string; locator?: string }
-  | {
-      kind: 'tool_use';
-      id: string;
-      name: string;
-      status: 'running' | 'done' | 'error';
-      readonly startedAt?: number;
-      readonly endedAt?: number;
-      args?: Record<string, unknown>;
-      summary?: string;
-      sources?: ContextSource[];
-      /** DESKTOP-SIMPLE-MODE — page facts of a desktop_browser_* step (the chat's browser widget reads them). */
-      browser?: BrowserFacts;
-    }
-  | {
-      kind: 'mcp_app';
-      toolId: string;
-      toolName: string;
-      screenUrl: string;
-      /** ⭐ 이 화면을 만든 툴 호출의 원 결과. 규범상 호스트가 «초기 상태»로 위젯에 밀어야 한다
-       *  (`ui/notifications/tool-result`). 이 값이 블록에 없으면 밀 것이 없다. */
-      toolResult?: unknown;
-      html?: string;
-      connectDomains?: string[];
-      resourceDomains?: string[];
-      fallbackText?: string;
-    }
-  // M3 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) — Feedback
-  // Envelope-derived blocks. Merge key is the envelope `blockId`
-  // (stable across phases) so start/delta/end mutate one entry rather
-  // than appending duplicates.
-  | {
-      kind: 'agent_thinking';
-      blockId: string;
-      msg: string;
-      /** true when the last envelope was phase='end'. Renderer flips
-       *  pulse → ✓ checkmark. */
-      done: boolean;
-      metrics?: { elapsedMs: number; tokenCount: number };
-      asciiFallback?: readonly string[];
-    }
-  | {
-      kind: 'agent_status';
-      blockId: string;
-      agentId: string;
-      status: 'running' | 'queued' | 'error' | 'done';
-      lastEvent?: string;
-    }
-  | {
-      kind: 'agent_plan';
-      blockId: string;
-      ref: string;
-      steps: Array<{
-        text: string;
-        status: 'pending' | 'in-progress' | 'done' | 'skipped';
-      }>;
-      activeIndex?: number;
-    }
-  // M4 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) — tool.diff
-  // and tool.search-hit. Same blockId merge: an Edit/Write tool dispatch
-  // pushes one envelope per diff (phase=end), and a Grep/OmniSearch
-  // stream phase=delta envelopes with the cumulative hit list. PWA
-  // surfaces both as collapsible blocks; M5 wires the actual emit
-  // callers on the daemon side.
-  | {
-      kind: 'tool_diff';
-      blockId: string;
-      filePath: string;
-      language?: string;
-      hunks: Array<{
-        oldStart: number;
-        oldLines: number;
-        newStart: number;
-        newLines: number;
-        lines: Array<{ kind: 'add' | 'del' | 'ctx'; text: string }>;
-      }>;
-      parentToolCallId?: string;
-    }
-  | {
-      kind: 'tool_search_hits';
-      blockId: string;
-      query: string;
-      hits: Array<{
-        filePath: string;
-        line: number;
-        column?: number;
-        snippet: string;
-        contextBefore?: string[];
-        contextAfter?: string[];
-      }>;
-      /** Cumulative hit count — may exceed `hits.length` when the
-       *  server stops streaming raw hits past a cap (truncation). */
-      accumCount: number;
-      /** Server-side truncation (hit cap reached). */
-      truncated?: boolean;
-      parentToolCallId?: string;
-    }
-  // M5 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) — tool
-  // runtime progress streams (bash stdout/stderr, HTTP body chunks,
-  // large file reads). Lines accumulate across phase=delta envelopes
-  // so the user sees the running tail. phase=end flips `done` and
-  // records the final exitCode.
-  | {
-      kind: 'tool_progress';
-      blockId: string;
-      parentToolCallId?: string;
-      stream: 'stdout' | 'stderr' | 'http' | 'generic';
-      lines: string[];
-      bytesSoFar?: number;
-      exitCode?: number;
-      done: boolean;
-    }
-  // M6 PR 1 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) —
-  // session-level debug.log mirror block, populated by the
-  // `debug.line` envelopes the daemon emits when the PWA opted in via
-  // `/chat?debug-tap=on`. One block per session (shared blockId
-  // `<sid>:debug:session`); `<DebugTapDrawer>` (M6 PR 2) reads the
-  // ring out-of-band so the drawer can live at chat-shell level. Ring
-  // cap matches the daemon-side bridge (200 entries · drop oldest).
-  | {
-      kind: 'debug_session';
-      blockId: string;
-      lines: Array<{
-        seq: number;
-        category: string;
-        event: string;
-        data?: unknown;
-        loggedAt: number;
-      }>;
-    }
-  // Opportunistic followup §6.2 #6 (2026-05-13) — `perf.tick`
-  // rolling metric stream. One block per session (`<sid>:perf:
-  // session`), populated by the daemon's per-turn PerfTicker.
-  // Samples cap at 60 (1 minute @ 1Hz) — older samples drop oldest.
-  // Renderer `<PerfTickSparkline>` reads the sample list and draws
-  // one SVG line per distinct metric name.
-  | {
-      kind: 'perf_session';
-      blockId: string;
-      samples: Array<{
-        seq: number;
-        metric: string;
-        value: number;
-        unit?: string;
-        emittedAt: number;
-      }>;
-    };
-
-export interface ChatMessage {
-  id: string;
-  role: ChatRole;
-  /** Plain-text rendering — kept as the legacy default for user/meta
-   *  messages and for assistant messages that contain only text. When
-   *  `blocks` is present + non-empty, ChatMessageView renders the
-   *  blocks union and ignores `text`. */
-  text: string;
-  /** This assistant placeholder is still receiving chunks. */
-  streaming?: boolean;
-  /** Partial text from a stopped or failed turn must stay folded. */
-  incomplete?: boolean;
-  /** End of interim prose before the last tool call. */
-  finalTextStart?: number;
-  /** CUSTOMER-A-WORKED-FOR (예행 3 D13) — when the user's turn started (the final message's `timestamp` is its END, so a 39 s
-   *  turn whose one tool ran 1 s read «Worked for 1s»). «Worked for» counts from here. */
-  turnStartedAt?: number;
-  /** Multimodal block list (Phase B-2). Absent on legacy messages.
-   *  Used by `runChatTurnStreaming` to attach image content emitted
-   *  via the SSE `image-block` event. */
-  blocks?: ChatBlock[];
-  timestamp: number;
-  /** ⭐ 이 메시지가 «어느 터미널과의» 대화인가 (웹터미널 Chat Dock 전용 · 다른 서피스는 안 채운다).
-   *  ⛔ 없으면 배지를 안 그린다 — 채팅 페이지 등 터미널이 없는 화면의 렌더는 그대로다.
-   *  📏 왜 필요한가(대표 2026-08-17): 탭을 바꾸면 부제만 바뀌고 «대화는 그대로 남아»,
-   *     18:00:39 의 `btop` 문답이 실제로는 `preview-1` 과의 것인데 화면에는
-   *     `self_8f9da868` 과 나눈 것처럼 보였다. 대화 자체가 상대를 말해야 한다. */
-  terminalId?: string;
-  // optional metadata for assistant turns (provider · model · stopReason · tokens · mirror origin)
-  meta?: { provider?: string; model?: string; stopReason?: string; mirrored?: 'repl'; systemLevel?: 'note' | 'error' };
-  /** Counts from this turn's existing research tool results. */
-  sourceUsage?: SourceUsage;
-}
-
-export interface MetaResult {
-  text: string; // rendered as a `meta` message
-  newSessionId?: string; // if :fork or :session changes id
-  harnessAsk?: { acceptanceId: string };
-}
-
-export interface ChatRuntimeContext {
-  client: DaemonClient;
-  sessionId: string;
-  provider: string;
-  setSessionId: (id: string) => void;
-  /** Daemon HTTP settings for `:budget`. Injected when the caller has them
-   *  outside this context (tests, or a surface that does not hold DaemonConfig). */
-  daemon?: DaemonHttpConfig;
-  /** Current screen message buffer. `:history` summarizes this; it does not
-   *  query the server. */
-  messages?: readonly ChatMessage[];
-}
-
-const HISTORY_DEFAULT_N = 10;
-const HISTORY_PREVIEW_CHARS = 80;
-const EMPTY_HISTORY_TEXT = '아직 대화가 없습니다';
-const BUDGET_UNREAD_TEXT = '예산 상태를 읽지 못했습니다';
-const USAGE_UNREAD_TEXT = '남은 양을 읽지 못했습니다';
-interface PendingWish {
-  id: string;
-  baseUrl: string;
-  sessionId: string;
-  text: string;
-  ref: string;
-}
-
-const WISH_PENDING_PREFIX = 'elanous:wish:pending:';
-
-// 출처: #39459 JUD-B HOLD #124078 — :wish 가 저장하는 id 는 secure 원점의 UUID 와
-// insecure(http 랜) 원점의 generateSessionId 폴백 `s-<ts36>-<hex16>`(OP #123699 ·
-// daemon-session.ts fallbackRandomHex64) 두 형식이다. pending/retry 도 같은
-// 집합을 수용한다 — 소유권(baseUrl/sessionId/ref) 검사는 그대로다.
-const WISH_PENDING_ID_RE = /^(?:[0-9a-f-]{36}|s-[0-9a-z]{1,16}-[0-9a-z]{1,16})$/i;
-
-function pendingWish(id: string): PendingWish | undefined {
-  if (!WISH_PENDING_ID_RE.test(id)) return undefined;
-  const raw = localStorage.getItem(`${WISH_PENDING_PREFIX}${id}`);
-  if (!raw) return undefined;
-  const value: unknown = JSON.parse(raw);
-  if (!value || typeof value !== 'object') return undefined;
-  const wish = value as Record<string, unknown>;
-  if (wish.id !== id || typeof wish.baseUrl !== 'string' || typeof wish.sessionId !== 'string'
-    || typeof wish.text !== 'string' || typeof wish.ref !== 'string'
-    || !wish.ref.startsWith(`${wish.sessionId}:`) || !wish.ref.endsWith(`:${id}`)) return undefined;
-  return { id, baseUrl: wish.baseUrl, sessionId: wish.sessionId, text: wish.text, ref: wish.ref };
-}
-
-function pendingWishes(baseUrl: string, sessionId: string): PendingWish[] {
-  const wishes: PendingWish[] = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key?.startsWith(WISH_PENDING_PREFIX)) continue;
-    try {
-      const wish = pendingWish(key.slice(WISH_PENDING_PREFIX.length));
-      if (wish?.baseUrl === baseUrl && wish.sessionId === sessionId) wishes.push(wish);
-    } catch { /* A corrupt entry does not hide other pending wishes. */ }
-  }
-  return wishes;
-}
-
-async function fetchChatStatusJson(cfg: DaemonHttpConfig | undefined, path: string): Promise<unknown | null> {
-  if (!cfg?.baseUrl) return null;
-  try {
-    const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}${path}`, {
-      headers: cfg.token ? { authorization: `Bearer ${cfg.token}` } : {},
-    });
-    return res.ok ? await res.json() : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readUsage(cfg: DaemonHttpConfig | undefined): Promise<UsageBody | undefined> {
-  const body = await fetchChatStatusJson(cfg, '/v1/usage');
-  if (!body || typeof body !== 'object' || !('ok' in body) || body.ok !== true
-    || !('rows' in body) || !Array.isArray(body.rows)) return undefined;
-  return body as UsageBody;
-}
-
-async function readCurrentModel(cfg: DaemonHttpConfig | undefined, provider: string): Promise<{ provider: string; model?: string }> {
-  const [selection, tier] = await Promise.all([
-    fetchChatStatusJson(cfg, '/v1/setup/llm-providers'),
-    cfg?.baseUrl ? fetchDaemonModelTier(cfg) : null,
-  ]);
-  const active = selection && typeof selection === 'object' && 'activeProvider' in selection
-    && typeof selection.activeProvider === 'string' && selection.activeProvider
-    ? selection.activeProvider : provider;
-  return { provider: active,
-    ...(selection && isLlmTierProvider(active) && tier?.llm
-      ? { model: lookupLlmTierSpec(active, tier.llm).model } : {}) };
-}
-
-export function formatBudgetLine(body: BudgetStatusBody): string {
-  const usd = Number.isFinite(body.monthSoFarUsd) ? body.monthSoFarUsd : 0;
-  return `budget ${body.monthYYYYMM}: $${usd.toFixed(2)} · 알림 ${body.notifyAtPct}%`;
-}
-
-export function formatHistoryLines(
-  messages: readonly ChatMessage[],
-  n = HISTORY_DEFAULT_N,
-): string {
-  if (messages.length === 0) return EMPTY_HISTORY_TEXT;
-  const recent = messages.slice(Math.max(0, messages.length - n));
-  return recent
-    .map((message) => `${message.role}: ${message.text.slice(0, HISTORY_PREVIEW_CHARS)}`)
-    .join('\n');
-}
-
-export const META_COMMANDS: readonly { name: string; description: string }[] = [
-  { name: 'help', description: '이 도움말 보기' },
-  { name: 'session', description: '현재 대화 ID 보기' },
-  { name: 'remaining', description: '계정별 남은 양과 초기화 시각 보기' },
-  { name: 'status', description: '현재 대화·모델·데몬 판·남은 양 보기' },
-  { name: 'fork', description: '현재 대화를 복사해 새 대화로 분기' },
-  { name: 'new', description: '빈 새 대화 열기 (이전 대화는 그대로)' },
-  { name: 'rewind', description: 'N개 사용자 턴 이전으로 분기 (/rewind N)' },
-  { name: 'undo', description: '마지막 사용자 턴 이전으로 분기' },
-  { name: 'budget', description: '이번 달 지출과 알림 기준 보기' },
-  { name: 'history', description: '최근 N개 로컬 대화 요약 (기본 10개, 역할: 앞 80자)' },
-  { name: 'clear', description: '로컬 대화 기록 지우기' },
-  { name: 'sessions', description: '최근 대화 목록 보기 (/sessions [N])' },
-  { name: 'resume', description: '대화 이어가기 (/resume <id 앞자리>)' },
-  { name: 'persona', description: '이 대화의 페르소나 보기·고르기·빼기 (/persona [이름|-])' },
-  { name: 'model', description: '모델 티어 보기·바꾸기 (/model <티어|별칭>)' },
-  { name: 'reasoning', description: '추론 단계 보기·설정 안내 (/reasoning <low|medium|high>)' },
-  { name: 'provider', description: '프로바이더 보기·바꾸기 (/provider next|use <이름>)' },
-  { name: 'wish', description: '소원을 카드로 남기기 (:wish <소원 한 줄> · :wish --pending · :wish --retry <작업 ID>)' },
-  { name: 'run-skill', description: '이름을 댄 스킬 하나 바로 실행 (/run-skill <이름> <할 일>)' },
-];
-
-const LOCAL_META_NAMES = ['help', 'session', 'fork', 'budget', 'history', 'clear', 'wish'] as const;
-const HELP_TEXT = [
-  '메타 명령(:이름 또는 /이름) (Meta commands):',
-  ...META_COMMANDS.map(({ name, description }) => `  ${(LOCAL_META_NAMES as readonly string[]).includes(name) ? ':' : '/'}${name.padEnd(16)}${description}`),
-].join('\n');
-
-// TUI src/chat/index.ts SLASH_COMMANDS names + aliases (not imported into the PWA bundle).
-// Recheck: bun test apps/pwa/src/lib/chat-runtime.meta.test.ts -t 'keeps the local TUI-name snapshot'
-const TUI_SLASH_NAMES = new Set([
-  'help', '?', 'resume', 'clear', 'cls', 'status', 'st', 'now', 'wish',
-  'remaining', 'setup', 'quit', 'q', 'exit', 'run-skill', 'rs', 'run',
-  'ad', 'design', 'design-check', 'decide', 'dec',
-  'local', 'll', 'session', 'sess', 'persona', 'fork', 'new', 'rewind',
-  'resume-turn', 'context', 'ctx', 'paste', 'sync', 's', 'plugin',
-  'plugins', 'widget', 'widgets', 'log', 'loops', 'board', 'memory', 'mem', 'export',
-  'delta', 'diffs', 'theme', 'debug', 'api-allow', 'api',
-  'prompt', 'prompts', 'history', 'hist', 'inputs', 'research', 'rsh',
-  'harness', 'plan', 'chat', 'dashboard', 'dash', 'telegram', 'tg',
-  'tablet', 'surface', 'term', 'terminal', 'side', 'claude', 'codex', 'gemini',
-  'acp', 'conv', 'handoff', 'agent-room', 'showroom', 'sr', 'reply',
-  'capture', 'inject', 'relay', 'lane', 'control', 'default', 'qc',
-  'directive',
-]);
-const PWA_MODEL_ALIASES: Readonly<Record<string, string>> = {
-  m: 'model', r: 'reasoning', think: 'reasoning', p: 'provider',
-  rs: 'run-skill', run: 'run-skill',
-};
-const UNSUPPORTED_TUI_SLASH_NAMES = new Set([...TUI_SLASH_NAMES].filter((name) =>
-  name !== 'harness' && !Object.hasOwn(PWA_MODEL_ALIASES, name) && !META_COMMANDS.some((command) => command.name === name),
-));
-const LEGACY_META_SLASH_NAMES = LOCAL_META_NAMES.filter((name) => name !== 'wish').map((name) => `/${name}`).join(' ');
-
-async function forkFromCommand(
-  command: 'fork' | 'rewind' | 'undo',
-  args: string[],
-  ctx: ChatRuntimeContext,
-): Promise<MetaResult> {
-  const turns = userTurns(ctx.messages ?? []);
-  const fail = (outcome: string, text: string): MetaResult => {
-    debugLog('webterm.chat.fork', { command, outcome, sessionId: ctx.sessionId });
-    return { text };
-  };
-  if (command === 'fork' && args.length > 0) return fail('invalid', '쓰는 법: /fork');
-  if (command === 'undo' && args.length > 0) return fail('invalid', '쓰는 법: /undo');
-  if (command === 'rewind' && (args.length !== 1 || !/^[1-9]\d*$/.test(args[0]!))) {
-    return fail('invalid', '쓰는 법: /rewind N (양의 정수)');
-  }
-  const count = command === 'undo' ? 1 : command === 'rewind' ? Number(args[0]) : 0;
-  if (command !== 'fork' && (!Number.isSafeInteger(count) || count > turns)) {
-    return fail('out-of-range', `되돌릴 사용자 턴이 부족합니다 (${turns}개)`);
-  }
-  const result = await forkConversation(
-    new SessionsStoreApi(ctx.client),
-    ctx.sessionId,
-    command === 'fork' ? {} : { beforeUser: turns - count + 1 },
-  );
-  if (result.kind === 'error') return fail('error', `대화 분기 실패 — ${result.error}`);
-  if (result.kind === 'empty' && command !== 'fork') {
-    return fail('empty', '저장된 대화가 없어 되돌릴 수 없습니다');
-  }
-  const id = result.kind === 'forked' ? result.id : forkSession();
-  debugLog('webterm.chat.fork', {
-    command, outcome: result.kind === 'empty' ? 'empty' : 'forked',
-    sessionId: ctx.sessionId, newSessionId: id,
-    ...(command === 'fork' ? {} : { beforeUser: turns - count + 1 }),
-  });
-  return {
-    text: command === 'fork' ? `forked → new session ${id}` : `${count}개 사용자 턴 이전으로 분기했습니다 → ${id}`,
-    newSessionId: id,
-  };
-}
-
-async function submitHarnessAsk(text: string, ctx: ChatRuntimeContext): Promise<MetaResult> {
-  if (!text) return { text: '무엇을 맡길까요? /harness <한 줄>' };
-  try {
-    const { acceptanceId } = await submitGraph(ctx.client, text);
-    return { text: `하니스 접수 · ${acceptanceId.slice(0, 8)}`, harnessAsk: { acceptanceId } };
-  } catch (error) {
-    const firstLine = (error instanceof Error ? error.message : String(error)).split(/\r?\n/, 1)[0]!.slice(0, 200);
-    return { text: `하니스 접수 실패 — ${firstLine}` };
-  }
-}
-
-export const META_HANDLERS: Record<
-  string,
-  (args: string[], ctx: ChatRuntimeContext) => Promise<MetaResult>
-> = {
-  ':help': async () => ({ text: HELP_TEXT }),
-  ':session': async (_args, ctx) => ({ text: `session = ${ctx.sessionId}` }),
-  ':remaining': async (_args, ctx) => {
-    const usage = await readUsage(ctx.daemon);
-    const lines = usage ? remainingLines(usage) : [];
-    const ok = usage !== undefined;
-    debugLog('webterm.chat.status', { cmd: 'remaining', rows: lines.length, ok });
-    return { text: ok ? (lines.length ? lines.join('\n') : '등록된 계정이 없습니다') : USAGE_UNREAD_TEXT };
-  },
-  ':status': async (_args, ctx) => {
-    const [health, usage, selected] = await Promise.all([
-      fetchChatStatusJson(ctx.daemon, '/v1/health'), readUsage(ctx.daemon), readCurrentModel(ctx.daemon, ctx.provider),
-    ]);
-    const version = health && typeof health === 'object' && 'nexusVersion' in health
-      && typeof health.nexusVersion === 'string' ? health.nexusVersion : undefined;
-    const lines = usage ? remainingLines(usage) : [];
-    debugLog('webterm.chat.status', { cmd: 'status', rows: lines.length, ok: !!version || usage !== undefined });
-    return { text: statusText({ sessionId: ctx.sessionId, ...selected,
-      ...(version ? { version } : {}), ...(usage ? { usage } : {}) }) };
-  },
-  ':fork': async () => {
-    const id = forkSession();
-    return { text: `forked → new session ${id}`, newSessionId: id };
-  },
-  ':new': async () => {
-    const id = forkSession();
-    return { text: '', newSessionId: id };
-  },
-  ':rewind': async (args, ctx) => forkFromCommand('rewind', args, ctx),
-  ':undo': async (args, ctx) => forkFromCommand('undo', args, ctx),
-  ':budget': async (_args, ctx) => {
-    const cfg = ctx.daemon;
-    if (!cfg?.baseUrl) return { text: BUDGET_UNREAD_TEXT };
-    const body = await fetchBudgetStatus(cfg);
-    if (!body) return { text: BUDGET_UNREAD_TEXT };
-    return { text: formatBudgetLine(body) };
-  },
-  ':history': async (args, ctx) => {
-    const requested = Number(args[0]);
-    const n = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : HISTORY_DEFAULT_N;
-    return { text: formatHistoryLines(ctx.messages ?? [], n) };
-  },
-  ':clear': async () => ({ text: '__CLEAR__' }), // sentinel; UI clears its buffer
-  ':sessions': async (args, ctx) => handleSessionCommand(parseSessionCommand('sessions', args), ctx),
-  ':resume': async (args, ctx) => handleSessionCommand(parseSessionCommand('resume', args), ctx),
-  ':persona': async (args, ctx) => ({ text: await handleChatPersona(args, ctx.sessionId, ctx.client, localStorage) }),
-  ':model': async (args, ctx) => ({ text: await handleModelCommand(parseModelCommand('model', args), ctx) }),
-  ':reasoning': async (args, ctx) => ({ text: await handleModelCommand(parseModelCommand('reasoning', args), ctx) }),
-  ':provider': async (args, ctx) => ({ text: await handleModelCommand(parseModelCommand('provider', args), ctx) }),
-  ':wish': async (args, ctx) => {
-    const text = args.join(' ').trim();
-    if (!text) return { text: ':wish <소원 한 줄>' };
-    const cfg = ctx.daemon;
-    if (!cfg?.baseUrl) return { text: '소원 카드 저장 실패 — 데몬 연결이 없습니다' };
-    const baseUrl = cfg.baseUrl.replace(/\/$/, '');
-    let wish: PendingWish;
-    try {
-      if (text === '--pending') {
-        const pending = pendingWishes(baseUrl, ctx.sessionId);
-        return { text: pending.length
-          ? pending.map(({ id, text: pendingText }) => `${id} — ${pendingText}`).join('\n')
-          : '재시도할 소원이 없습니다' };
-      }
-      if (text.startsWith('--retry ')) {
-        const id = text.slice('--retry '.length).trim();
-        const saved = pendingWish(id);
-        if (!saved || saved.baseUrl !== baseUrl || saved.sessionId !== ctx.sessionId) {
-          return { text: '소원 카드 저장 실패 — 재시도할 작업을 찾을 수 없습니다' };
-        }
-        wish = saved;
-      } else {
-        // 출처: #39459 — crypto.randomUUID 는 secure context 전용; http 랜 원점 폴백(randomId).
-        const id = randomId();
-        wish = { id, baseUrl, sessionId: ctx.sessionId, text,
-          ref: `${ctx.sessionId}:${Date.now()}:${id}` };
-        // Persist before sending: a committed request can lose its response or be interrupted by reload.
-        localStorage.setItem(`${WISH_PENDING_PREFIX}${id}`, JSON.stringify(wish));
-      }
-    } catch (error) {
-      return { text: `소원 카드 저장 실패 — 작업 보존 불가: ${error instanceof Error ? error.message : String(error)}` };
-    }
-    try {
-      const res = await fetch(`${baseUrl}/v1/task-cards/wish`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}) },
-        body: JSON.stringify({ text: wish.text, ref: wish.ref, sessionId: wish.sessionId }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const card: unknown = await res.json();
-      if (!card || typeof card !== 'object' || !('title' in card) || typeof card.title !== 'string') throw new Error('잘못된 응답');
-      localStorage.removeItem(`${WISH_PENDING_PREFIX}${wish.id}`);
-      return { text: `소원 카드로 남겼습니다 — ${card.title}` };
-    } catch (error) {
-      return { text: `소원 카드 저장 실패 — ${error instanceof Error ? error.message : String(error)} · 재시도: :wish --retry ${wish.id}` };
-    }
-  },
-  ':run-skill': async (args, ctx) => {
-    if (args.length < 2) return { text: '쓰는 법: /run-skill <이름> <할 일>' };
-    const skill = args[0]!;
-    const task = args.slice(1).join(' ');
-    const result = await runSkillExec(ctx.daemon, skill, task);
-    debugLog('webterm.chat.run-skill', { skill, kind: result.kind });
-    if (result.kind === 'rejected') return { text: `이 스킬은 바로 실행할 수 없습니다 — 대화로 «${skill} 으로 …» 라고 부탁해 보세요` };
-    if (result.kind === 'failed') return { text: `스킬 실행을 확인하지 못했습니다(${result.error})` };
-    const output = result.output.length > 8000 ? `${result.output.slice(0, 8000)}… (잘림)` : result.output;
-    return { text: result.ok ? output : `스킬이 실패했습니다\n${output}` };
-  },
-};
-
-// The existing command catalog is also the legacy help snapshot; keep its enumeration stable.
-Object.defineProperty(META_HANDLERS, ':harness', {
-  value: async (args: string[], ctx: ChatRuntimeContext) => submitHarnessAsk(args.join(' '), ctx),
-});
-
-export function isMetaCommand(line: string): boolean {
-  const trimmed = line.trimStart();
-  if (trimmed.startsWith(':')) return true;
-  if (!trimmed.startsWith('/') || trimmed.length < 2 || /\s/.test(trimmed[1]!)) return false;
-  const [entered] = trimmed.split(/\s+/);
-  return !entered.slice(1).includes('/');
-}
-
-export async function dispatchMeta(
-  line: string,
-  ctx: ChatRuntimeContext,
-): Promise<MetaResult | null> {
-  const trimmed = line.trim();
-  const harnessText = harnessAskText(line);
-  if (harnessText !== null && !trimmed.startsWith('/')) return submitHarnessAsk(harnessText, ctx);
-  if (!trimmed.startsWith(':') && !trimmed.startsWith('/')) return null;
-  const [entered, ...args] = trimmed.split(/\s+/);
-  if (entered.startsWith('/') && !isMetaCommand(line)) return null;
-  if (entered === '/harness' && harnessText === null) return { text: '무엇을 맡길까요? /harness <한 줄>' };
-  const slash = entered.startsWith('/');
-  const cmd = slash ? `:${entered.slice(1)}` : entered;
-  const alias = slash && Object.hasOwn(PWA_MODEL_ALIASES, entered.slice(1))
-    ? PWA_MODEL_ALIASES[entered.slice(1)] : entered.slice(1);
-  const key = `:${alias}`;
-  // Keep legacy unknown-colon behavior for unrecognized provider subcommands;
-  // slash commands use the new parser's available-values response.
-  const unknownColonProviderAction = !slash && key === ':provider'
-    && args.length > 0 && args[0] !== 'next' && args[0] !== 'use';
-  const handler = slash && key === ':fork'
-    ? (forkArgs: string[], forkCtx: ChatRuntimeContext) => forkFromCommand('fork', forkArgs, forkCtx)
-    : !unknownColonProviderAction && Object.hasOwn(META_HANDLERS, key)
-      ? META_HANDLERS[key] : undefined;
-  if (!handler) {
-    if (slash) {
-      const supportedInTui = UNSUPPORTED_TUI_SLASH_NAMES.has(entered.slice(1));
-      debugLog('webterm.chat.meta-command', { cmd, outcome: supportedInTui ? 'unsupported-tui' : 'unknown' });
-      return { text: supportedInTui
-        ? `${entered} 은 PWA 채팅에서 아직 안 됩니다 — 지금 되는 명령: ${LEGACY_META_SLASH_NAMES}`
-        : `모르는 명령입니다: ${entered} — /help 로 목록 보기` };
-    }
-    debugLog('webterm.chat.meta-command', { cmd, outcome: 'unknown' });
-    return { text: `unknown meta command: ${entered}` };
-  }
-  debugLog('webterm.chat.meta-command', { cmd, outcome: 'ok' });
-  return handler(args, ctx);
 }
 
 export interface RunTurnResult {

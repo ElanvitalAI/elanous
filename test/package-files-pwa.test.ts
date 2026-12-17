@@ -21,6 +21,10 @@ test('the npm package includes the PWA package and build entry points', () => {
   expect(packed.has('apps/pwa/next.config.ts')).toBe(true);
   expect(packed.has('apps/pwa/src/app/page.tsx')).toBe(true);
   expect(packed.has('apps/desktop/src/booth-studio/concept-3up.ts')).toBe(true);
+  // The installed sim CLI dynamically loads desktop scenes, including their runtime assets.
+  expect(packed.has('apps/desktop/src/atelier-app/app-shell.ts')).toBe(true);
+  expect(packed.has('apps/desktop/src/atelier-app/first-run.html')).toBe(true);
+  expect(packed.has('apps/desktop/src/booth-studio/fixtures/golden-v1/01-reception-counter.jpg')).toBe(true);
   expect(packed.has('apps/pwa/src/components/inside/InsidePage.browser-test-support.ts')).toBe(false);
   expect(packed.has('apps/pwa/src/lib/testing/restore-module-mocks.ts')).toBe(false);
   expect(packed.has('apps/pwa/src/test-devices/graph-design-replay.ts')).toBe(true);

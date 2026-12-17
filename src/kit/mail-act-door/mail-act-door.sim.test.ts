@@ -61,7 +61,7 @@ describe('GUARDIAN-CAPACITY-DOOR · the declaration', () => {
     expect(d.slaMin).toBe(5);
     expect(d.intents.map(i => i.id)).toEqual(['mesh-status', 'status', 'gate', 'need', 'release', 'onboard']);
     expect(d.intents.map(i => [i.id, i.maxUnits, i.ttlH])).toEqual([['mesh-status', null, null], ['status', null, null], ['gate', 4, 4], ['need', 1, 4], ['release', null, null], ['onboard', null, null]]);
-    expect(agentDoors('guardian', REPO).map(x => x.id)).toEqual(['resource']);
+    expect(agentDoors('guardian', REPO).map(x => x.id)).toEqual(['resource', 'guardian-levers']); // GUARDIAN-ACT-BODY: the lever door rides after it
     expect(readResBudget()).toEqual({ monthlyCapKrw: 3000000, usdKrw: 1400 });
   });
 

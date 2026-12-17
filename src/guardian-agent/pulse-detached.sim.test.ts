@@ -48,6 +48,27 @@ describe('GUARDIAN-V4 ④ pulse wiring — child mode and detached body mode', (
     expect(r.subResult?.kpi.ok).toBe(false);
   });
 
+  test('detached dispatch stops at the pulse deadline and leaves unavailable jobs due', () => {
+    const h = harness();
+    const asked: string[] = [];
+    let clock = 0;
+    const r = runResidentPulse(h.deps(new Date(), {
+      clock: () => clock,
+      subLaunch: () => ({
+        dir: join(h.root, 'subs'), budgetMs: 5_000, retryMax: 1, // 출처: #42214 GUARDIAN-V4 detached child fixture below
+        argvFor: id => {
+          asked.push(id);
+          clock = 240_000; // guardian agent.yaml pulse_budget_sec
+          return null;
+        },
+      }),
+    }));
+    expect(asked).toEqual(['pulse']);
+    expect(r.deferred?.slice(0, 3)).toEqual(['pulse', 'lease', 'fuel']);
+    expect(r.jobs?.filter(job => job.status === 'running')).toEqual([]);
+    expect(h.deps(new Date()).memory.readState().sent['spawn:pulse']).toBeUndefined();
+  });
+
   test('detached: the pulse launches the due subs without waiting · next pulse harvests them · the failing one is retried then one incident to the L0 · the others stay healthy', async () => {
     const h = harness();
     const dir = join(h.root, 'subs');

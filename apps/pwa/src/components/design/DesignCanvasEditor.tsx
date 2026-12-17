@@ -17,7 +17,8 @@ import {
   applyLayerStyleEdit,
   createLatestWinsSaver,
   findDesignLayer,
-  layerDisplayText,
+  layerLayout,
+  layerPaint,
   layerStyleFieldText,
   parseLayerStyleInput,
   resolveLayerVisual,
@@ -38,7 +39,7 @@ import {
   type SplitModeStorage,
 } from '../../../../../src/design/browser-split';
 
-import type { DesignApplyClient } from '../../lib/design/design-boards-client';
+import { exportDesignFrame, type DesignApplyClient } from '../../lib/design/design-boards-client';
 import { DesignApplyCard } from './DesignApplyCard';
 import {
   designBrowserTarget, designBrowserTargets, designLayerForBrowserPick, readDesignBrowserLayout,
@@ -136,6 +137,8 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   // null = follow the selected layer (HEX mode when its fill is a stored HEX override); true/false = the person ticked it.
   const [hexChoice, setHexChoice] = useState<boolean | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('clean');
+  const [exporting, setExporting] = useState(false);
+  const [exportNote, setExportNote] = useState('');
   const inputs = useRef<Partial<Record<LayerStyleProp, HTMLInputElement | null>>>({});
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
@@ -356,7 +359,24 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
             저장
           </button>
           <span data-el="design.canvas.save-status" role="status" className="text-xs text-muted-foreground">{SAVE_LABEL[saveState]}</span>
+          {applyClient && (
+            <button
+              type="button"
+              data-el="design.canvas.export"
+              disabled={exporting || (saveState !== 'clean' && saveState !== 'saved')}
+              onClick={async () => {
+                setExporting(true); setExportNote('');
+                const result = await exportDesignFrame(applyClient, board.id, frame.id);
+                setExportNote(result.ok ? `Exported ${result.files.join(' · ')}` : `Export failed — ${result.reason}`);
+                setExporting(false);
+              }}
+              className="h-8 rounded-md border px-3 text-sm disabled:opacity-50"
+            >
+              Export (PNG·SVG·HTML)
+            </button>
+          )}
         </div>
+        {exportNote && <p data-el="design.canvas.export-status" role="status" className="break-all text-xs text-muted-foreground">{exportNote}</p>}
         {applyClient && layer && dataEl && canApply && (
           <DesignApplyCard
             key={JSON.stringify([board.id, frame.id, layer.id, mapping?.source])}
@@ -443,7 +463,7 @@ export function FramePreview({ board, frame, selectedId = null, onSelect, maxWid
         data-el="design.canvas.frame"
         data-frame-id={frame.id}
         style={{ width: frame.width, height: frame.height, transform: `scale(${scale})`, transformOrigin: 'top left' }}
-        className="overflow-hidden rounded-xl border border-border bg-white text-neutral-900 shadow-sm"
+        className="overflow-hidden bg-white text-neutral-900 shadow-sm ring-1 ring-border"
       >
         {frame.layers.map((l) => <PreviewLayer key={l.id} board={board} layer={l} selectedId={selectedId} onSelect={onSelect} />)}
       </div>
@@ -455,19 +475,31 @@ function PreviewLayer({ board, layer, selectedId, onSelect }: {
   board: DesignBoard; layer: DesignLayer; selectedId: string | null; onSelect?: (id: string) => void;
 }) {
   const selected = layer.id === selectedId;
+  // Same paint as the frame export (layerPaint): foreground colour and single-line body text, so preview = export.
+  const paint = layerPaint(board, layer);
   let body: ReactNode = null;
   if (layer.children?.length) {
     body = layer.children.map((c) => <PreviewLayer key={c.id} board={board} layer={c} selectedId={selectedId} onSelect={onSelect} />);
-  } else if (layer.kind === 'text' || layer.kind === 'button' || layer.kind === 'component') {
-    body = layerDisplayText(layer);
+  } else if (paint.text !== null) {
+    body = paint.text;
   }
-  const base = layer.kind === 'container' ? 'flex flex-col gap-3 p-4' : layer.kind === 'button' ? 'flex items-center justify-center p-3 font-medium' : layer.kind === 'input' ? 'h-12 rounded-md border border-neutral-300' : 'p-1';
+  // Box layout (column · gap · padding · fixed height · clip) comes from layerLayout — the same contract the frame export draws.
+  const box = layerLayout(layer);
+  const base = layer.kind === 'button' ? 'flex items-center justify-center font-medium' : layer.kind === 'input' ? 'rounded-md border border-neutral-300' : '';
+  const boxCss: CSSProperties = {
+    boxSizing: 'border-box', fontFamily: paint.fontFamily, fontWeight: paint.fontWeight,
+    fontSize: paint.fontSize, lineHeight: `${paint.lineHeight}px`,
+    padding: `${box.padding[0]}px ${box.padding[1]}px`,
+    ...(box.column ? { display: 'flex', flexDirection: 'column', alignItems: 'stretch', justifyContent: 'flex-start', gap: box.gap } : {}),
+    ...(box.height !== null ? { height: box.height } : {}),
+    ...(box.clip ? { whiteSpace: 'nowrap', overflow: 'hidden' } : {}),
+  };
   return (
     <div
       data-el="design.canvas.preview-layer"
       data-layer-id={layer.id}
       onClick={onSelect ? (e) => { e.stopPropagation(); onSelect(layer.id); } : undefined}
-      style={layerCss(board, layer)}
+      style={{ ...layerCss(board, layer), ...boxCss, color: paint.color }}
       className={`${base} ${selected ? 'outline outline-2 outline-offset-2 outline-sky-500' : ''}`}
     >
       {body}

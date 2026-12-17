@@ -1,0 +1,61 @@
+# 연방 건강 공동 원장 — FED-HEALTH-JOINT-LEDGER (0.4.13 P0 · 주인 OP · 대표 12-13 08:2x «OP 와 수호자가 연방 전체 헬스를 책임져야 ·
+# 둘 사이에 오가는 공문·리포트를 Claude OP 도 알게 됐어야»). Read by src/kit/fed-health-ledger/index.ts.
+#
+# S: 12-12~13 24h COS 접수(cos/intake.jsonl) 329 행 중 INCIDENT 328 — absent:outcome-kpi-breach-unacted 22 · elan-contradiction 32 ·
+#    elan-contract-defect 5 · blocked-hands:OP 10 가 «답 0 · 결정 올림 0 · 닫음 6» 요약 한 줄로 접혔다. 같은 24h 수호자 → OP 우편 ~161 통은
+#    전부 COS 함으로 돌았다(door-tier important 35 · routine 93 · urgent 16) — OP 0 · Claude OP 0.
+# C: «KPI 위반 무행동»·«조율자 계약 위반» 은 감지됐지만 COS 문이 일상 우편처럼 접었고, 수호자 공문은 남는 곳이 COS 함뿐이었다.
+# Q: 연방 건강을 OP·수호자가 함께 책임지려면 어디에 무엇을 남기나?
+# A: 원장 하나(<state>/elan/organs/fed-health-sweep/joint.jsonl · 수호자 캡틴 fed-health-sweep 기관 재사용) — 건강 꼴(classes)은
+#    ① 사건 문이 observe 행을 쓰고 ② OP 우편은 COS 문이 접지 못한다(cos-door.yaml health_exempt → 이 표) ③ 수호자 스윕이 처방 없는
+#    observe 에 prescribe 행(주인·행동·기한) ④ 수호자↔OP 공문 = `eln fed health post` 한 문 ⑤ Claude OP = `eln fed health tail` ·
+#    텔레그램 = P0 만 · fold_min 접기. 스키마 = seat-state/OP/fed-health/SCHEMA.md (FED-HEALTH-HOURLY-HEAL 과 공유). No shadow mode.
+version: 1
+ledger: elan/organs/fed-health-sweep/joint.jsonl       # stateRoot 상대
+kinds: [observe, diagnose, prescribe, verify, escalate, report, request]
+# 같은 id 행은 이 창 안에서 다시 쓰지 않는다(재감지 멱등)
+dedupe_min: 120
+# 이 종류의 행은 to 자리에 우편 한 줄도 남긴다(COS 가 접지 못함 · ref fed-health:<class>) — 나머지(observe·diagnose·verify·report)는
+# 원장만(OP·Claude OP 는 `eln fed health tail`). prescribe = 수호자 처방이 주인에게 닿는 줄 · to 가 from 과 같으면 우편 없음.
+mail_kinds: [prescribe, escalate, request]
+# 수호자 처방: observe 뒤 처방 없이 이 분이 지나면 다음 스윕이 처방한다(0 = 다음 스윕 즉시)
+prescribe_after_min: 0
+prescribe_lookback_h: 24
+telegram:
+  severities: [P0]
+  kinds: [observe, escalate, request]
+  fold_min: 30                 # 이 창 안의 P0 는 한 장으로 접힌다(대표 «30분 접기»)
+  sent_ids_max: 20000           # 보낸 P0 행 id 기억 수(미발송 P0 는 시간으로 버리지 않으므로 «보냄» 집합이 유일한 제외 · 리뷰 r2)
+  top: 3
+classes:
+  # match = 사건 키(또는 subject)의 접두어 · 대소문자 구분
+  - id: kpi-unacted
+    match: ['absent:outcome-kpi-breach-unacted', 'kpi-drop', 'op.bottleneck']
+    severity: P0
+    owner: GUARDIAN
+    action: "KPI 위반 중 무행동 — 손 풀 plan.why·blocked 를 읽고 스케일을 막은 것을 푼다(수호자 자원 손잡이) · 못 풀면 escalate"
+    due_min: 30
+  - id: coordinator-contract
+    match: ['elan-contradiction:', 'elan-contract-defect:', 'blocked-hands:']
+    severity: P1
+    owner: RUN-DOCTOR
+    action: "조율자 계약 위반 — 해당 조율자 틱·계약 KPI 를 재고 멈춘 손·루프를 되살린다 · 같은 꼴 3회면 구조 칸"
+    due_min: 60
+  - id: resource-saturation
+    match: ['host-overload', 'slot-pressure', 'hq-cpu', 'guardian-ladder-exhausted', 'resource-saturation']
+    severity: P1
+    owner: GUARDIAN
+    action: "자원 포화 — 수호자 사다리(스팟 예열·부하 분산·유휴 축소)로 낮춘다"
+    due_min: 30
+  - id: release-mismatch
+    match: ['release-mismatch', 'board-mismatch', 'pan-mismatch']
+    severity: P1
+    owner: BRD
+    action: "판 불일치 — 보드·체크리스트·발행 원장을 맞춘다"
+    due_min: 60
+  - id: diagnosis-misjudge
+    match: ['diagnosis-misjudge', 'doctor-misjudge', 'bottleneck-unmeasured']
+    severity: P1
+    owner: RUN-DOCTOR
+    action: "진단 오판 — 진단 근거(측정 누락·낡은 사실)를 고치고 다시 잰다"
+    due_min: 60

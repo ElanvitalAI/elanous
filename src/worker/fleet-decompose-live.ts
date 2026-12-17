@@ -4,26 +4,25 @@
 //   brain       src/loop-agent/role-llm.ts roleLlm(plan.llm_role) — the Elanous brain layer (usage rows · spend gate · fallback)
 //   (board · card · block go to the HQ lease holder over ssh when this host's ledger CLI is fenced)
 //   board       `eln release checklist add <SUB> … --predecessor <depends_on> --source parent:<PARENT>`
-//   sub-cell    `eln fleet batch --goals-file <one goal with parent> --json` — the same door, the same capsules; the nested batch's
-//               own decompose walk sees `parent` and launches as is
+//   sub-cell    make the registered cell eligible for conductor routing and follow its ledger through harvest
 //   card        `eln decisions raise` (a 대표 decision card with the cell's open questions)
 //   block       `eln release checklist set <PARENT> --disposition block` ⊕ `skip-note` (the autopsy, appended — never overwrites evidence)
 // The eln argv is the batch's own (workdir contract eln.argv) so a tree universe never calls the installed eln.
-import { contractFromGoal } from '../kit/goal-contract/index.js';
+import { effectiveStateRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
 import { loadCellDoorPolicy, planSplitProofs } from '../kit/cell-door/index.js';
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, normalize } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, normalize } from 'node:path';
 import type { DecomposeCard, FleetDecomposePorts } from './fleet-decompose-graph.js';
 import {
-  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subCellVerdict, subcellContractFor, subcellGoalText,
-  type DecomposeGoal, type DecomposePlan, type FleetDecomposePolicy, type GoalOutcomeRow, type SubCell,
+  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subcellContractFor, subcellGoalText,
+  type DecomposeGoal, type FleetDecomposePolicy, type GoalOutcomeRow, type SubCell,
 } from './fleet-decompose.js';
 
 const graphs = new Map<string, import('../kit/tsc-radius/graph.js').ImportGraph>();
 
-/** A stopped batch (SIGINT → abort) stops its nested sub-cell batches the same way (SIGINT: their capsules are stopped and cleaned). */
 function run(argv: readonly string[], cwd: string, timeoutMs = 0, signal?: AbortSignal, stdin?: string): Promise<{ ok: boolean; out: string }> {
   return new Promise((resolve) => {
     const child = execFile(argv[0]!, argv.slice(1), { cwd, maxBuffer: 64 << 20, killSignal: 'SIGINT', ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}), ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
@@ -97,32 +96,42 @@ export interface LiveDecomposeOptions {
   readonly repo: string;
   /** argv prefix for «eln …» (the batch's workdir contract eln.argv). */
   readonly eln: readonly string[];
-  /** Extra args for the nested sub-cell batch (e.g. --repo). */
-  readonly batchArgs?: readonly string[];
-  /** The batch's stop signal — nested sub-cell batches get SIGINT. */
   readonly signal?: AbortSignal;
   /** Optional ledger-process boundary for isolated simulations. */
   readonly ledger?: (args: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
-  /** Optional `eln fleet batch` process boundary for isolated simulations (argv after `eln` · default = the contract's eln). */
-  readonly batch?: (args: readonly string[]) => Promise<{ ok: boolean; out: string }>;
-  /** Optional host-slot boundary (the guardian's host-claims ledger) for isolated simulations. */
-  readonly hostClaim?: Parameters<typeof waitHostClaim>[3];
+  /** Read the conductor on the same HQ that owns the board. */
+  readonly conductorRow?: (id: string) => Promise<Pick<GoalRow, 'route' | 'status' | 'pr' | 'why' | 'summary'> | undefined>;
+}
+
+async function ledgerHolder(): Promise<string | null> {
+  const { hqFenceDecision } = await import('../hq/hq.js');
+  const d = hqFenceDecision('ledger-cli');
+  return !d.run && d.reason !== 'no-lease' && d.holder ? d.holder : null;
 }
 
 export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<FleetDecomposePorts> {
   const { policy, repo } = o;
   const g = await repoImportGraph(repo, policy.size.rootPrefixes);
   const { reverseLayers } = await import('../kit/tsc-radius/graph.js');
-  const eln = (args: readonly string[], timeoutMs = 0) => run([...o.eln, ...args], repo, timeoutMs, o.signal);
+  const conductorRow: NonNullable<LiveDecomposeOptions['conductorRow']> = o.conductorRow ?? (async id => {
+    const holder = await ledgerHolder();
+    const path = 'loop-agents/fleet-conductor/ledger.json';
+    if (!holder) {
+      const file = join(effectiveStateRoot(), path);
+      return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).goals?.[id] : undefined;
+    }
+    // Select on HQ so a poll never transfers the fleet's goals or credentials.
+    const { shellQuote } = await import('../kit/fleet-conductor/index.js');
+    const query = 'const g=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).goals?.[process.argv[2]]; console.log(JSON.stringify(g ? {route:g.route,status:g.status,pr:g.pr,why:g.why} : null))';
+    const cmd = `node -e ${shellQuote(query)} "$HOME"/${shellQuote(join(basename(prodInstanceRoot()), path))} ${shellQuote(id)}`;
+    const r = await run(['ssh', '-o', 'BatchMode=yes', holder, cmd], repo, policy.fanOut.noSlotWaitSec * 1000, o.signal);
+    if (!r.ok) throw new Error('HQ conductor ledger unavailable');
+    return JSON.parse(r.out) ?? undefined;
+  });
   // board · decision writes belong to the HQ (a worker host's ledger CLI is fenced, exit 4): when this host may not write, the same
   // command runs on the lease holder over ssh with its installed eln (12-04 live: 6/6 «원장 쓰기는 지금 본부로 보내라» on gcp4).
   const ledger = o.ledger ?? (async (args: readonly string[], stdin?: string): Promise<{ ok: boolean; out: string }> => {
-    let holder: string | null = null;
-    try {
-      const { hqFenceDecision } = await import('../hq/hq.js');
-      const d = hqFenceDecision('ledger-cli');
-      holder = !d.run && d.reason !== 'no-lease' && d.holder ? d.holder : null;
-    } catch { holder = null; }
+    const holder = await ledgerHolder();
     if (!holder) return run([...o.eln, ...args], repo, 0, o.signal, stdin);
     const q = (a: string): string => `'${a.replaceAll("'", `'\\''`)}'`;
     return run(['ssh', '-o', 'BatchMode=yes', holder, ['eln', ...args].map(q).join(' ')], repo, 0, o.signal, stdin);
@@ -155,50 +164,43 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       if (!llm) throw new Error(`no brain for role ${policy.plan.llmRole} (user-config roles)`);
       return (await llm.complete(system, user)).text;
     },
-    register: async (sub: SubCell, parent: DecomposeGoal) => {
+    register: async (sub: SubCell, parent: DecomposeGoal, plan) => {
       const contract = subcellContractFor(parent, sub);
       if (!contract) return { ok: false, detail: 'Sub-cell is missing its parent contract selection (or, for a parent without a contract, a usable «eln sim new <world>/<SCENE>» line)' };
       let proofFiles: string[];
       try { proofFiles = planSplitProofs(contract, repo, loadCellDoorPolicy()).files; }
       catch (error) { return { ok: false, detail: error instanceof Error ? error.message : String(error) }; }
+      const files = [...new Set([...sub.files, ...proofFiles])];
+      const text = subcellGoalText(parent, sub, plan).split(/^## CONTRACT\s*$/m)[0]!.trimEnd();
+      const body = `Split files: ${JSON.stringify(files)}\n${text}\nInclude the scaffolded proof files in the PR: ${proofFiles.join(', ') || '(none)'}.`;
       const r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
         '--source', `parent:${parent.cellId ?? parent.id} (FLEET-GOAL-AUTO-DECOMPOSE)`,
-        '--body', `sub-cell of ${parent.cellId ?? parent.id} · files ${[...new Set([...sub.files, ...proofFiles])].join(', ')} · sim: ${sub.sim}`,
+        '--body', body,
         ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract));
       // a rerun finds its row already on the board — that row is registered
       return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '' };
     },
-    runSubCell: async (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => {
-      const dir = mkdtempSync(join(tmpdir(), 'decompose-sub-'));
-      try {
-        const file = join(dir, 'goals.json');
-        const contract = subcellContractFor(parent, sub);
-        if (!contract) return { ok: false, pr: null, summary: 'sub-cell contract missing — replan the split' };
-        const proofFiles = planSplitProofs(contract, repo, loadCellDoorPolicy()).files;
-        const files = [...new Set([...sub.files, ...proofFiles])];
-        const goal = `${subcellGoalText(parent, sub, plan)}\n\nThe cell door scaffolds these proof files in your checkout; the implementing PR must include them: ${proofFiles.join(', ') || '(none)'}.`;
-        writeFileSync(file, JSON.stringify([{ contract, id: `${sub.id}#${attempt}`, goal, files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
-        const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000; // not-policy: minutes → ms
-        let r: { ok: boolean; out: string };
-        let env: { state?: string; summary?: string } | undefined;
-        // HOST-CLAIM-DOOR (12-06 msb1 load 124 · 16 sub-cell batches at once): the guardian grants this host's slot first — every
-        // parent and lane in every process share one count (graphs/policies/host-claims.yaml kinds.decompose-sub) · refused = wait
-        // and ask again inside the same bounded wait; never granted = this try is «no slot», not a failure of the cell
-        const claim = await waitHostClaim(until, o.signal, policy.fanOut.noSlotWaitSec * 1000, o.hostClaim); // not-policy: s → ms
-        if (!claim.granted) return { ok: false, pr: null, summary: `no slot on this host: ${claim.why}` };
-        try {
-        for (;;) {
-          const batchArgv = ['fleet', 'batch', '--goals-file', file, '--json', ...(o.batchArgs ?? [])];
-          r = o.batch ? await o.batch(batchArgv) : await eln(batchArgv);
-          try { env = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as { envelopes?: { state?: string; summary?: string }[] }).envelopes?.[0]; } catch { env = undefined; }
-          // no free slot is capacity, not a try: wait and ask again (bounded)
-          if (env?.state !== 'refused' || !/^no slot on /.test(env.summary ?? '') || Date.now() > until || o.signal?.aborted) break;
-          await new Promise<void>((res) => setTimeout(res, policy.fanOut.noSlotWaitSec * 1000)); // not-policy: s → ms
+    runSubCell: async (sub) => {
+      const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000;
+      let requested = false;
+      let last = 'awaiting conductor route';
+      while (!o.signal?.aborted && Date.now() <= until) {
+        const row = await conductorRow(sub.id);
+        if (row) {
+          // Join even a previously placed attempt. Only the conductor may retry placement.
+          requested = true;
+          last = `${row.status}: ${row.summary || row.why}`;
+          if (row.route !== 'goal' || ['failed', 'card', 'carded'].includes(row.status)) return { ok: false, pr: null, summary: last };
+          if (row.status === 'done') return { ok: !!row.pr, pr: row.pr || null, summary: last };
+        } else if (!requested) {
+          // Only the current dependency wave is ready. The conductor's read/route nodes deduplicate under its lock.
+          const r = await ledger(['release', 'checklist', 'set', sub.id, '--priority', 'P1']);
+          if (!r.ok) return { ok: false, pr: null, summary: r.out };
+          requested = true;
         }
-        const summary = env?.summary ?? r.out.slice(-600);
-        return { ...subCellVerdict(env?.state, summary, sub.id), summary };
-        } finally { claim.release(); }
-      } finally { rmSync(dir, { recursive: true, force: true }); }
+        await delay(policy.fanOut.noSlotWaitSec * 1000, undefined, { signal: o.signal }).catch(() => {});
+      }
+      return { ok: false, pr: null, summary: `Conductor wait ${o.signal?.aborted ? 'stopped' : 'expired'} for ${sub.id}: ${last}` };
     },
     verifyParent: async () => ({ verdict: 'unverified', detail: 'the parent done-when is judged after the sub-cell PRs land (draft PRs are not on main)' }),
     raiseCard: async (card: DecomposeCard) => {

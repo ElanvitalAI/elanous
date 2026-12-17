@@ -180,6 +180,19 @@ function emptyCwd(): string {
   return dir;
 }
 
+// The owner of each opening step drops its worker on rejection, even if the peer never replies.
+export async function openingStep<T>(signal: AbortSignal | undefined, step: () => Promise<T>): Promise<T> {
+  if (!signal) return step();
+  signal.throwIfAborted();
+  let abort!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try { return await Promise.race([step(), stopped]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
 function withDeadline<T>(step: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([step, new Promise<never>((_, reject) => {
@@ -270,7 +283,7 @@ export class AcpLlmPool {
       // A dead idle worker is replaced, not reused.
       const dead = this.workers.find((w) => !w.busy && !w.agent?.alive);
       if (dead) this.drop(dead, 'dead');
-      if (this.workers.length < this.policy.maxWorkers) return this.take(await this.spawn(), false);
+      if (this.workers.length < this.policy.maxWorkers) return this.take(await this.spawn(signal), false);
       await new Promise<void>((resolve, reject) => {
         const entry = { wake: resolve, ...(signal ? { signal } : {}) };
         this.waiters.push(entry);
@@ -303,7 +316,7 @@ export class AcpLlmPool {
     return this.warming;
   }
 
-  private async spawn(): Promise<Worker> {
+  private async spawn(signal?: AbortSignal): Promise<Worker> {
     if (this.disposed) throw new AcpLlmError({ kind: 'aborted', backend: this.profile.id, message: 'The ACP pool is shutting down.' });
     livePools.add(this);
     installExitReap();
@@ -312,8 +325,8 @@ export class AcpLlmPool {
     const worker: Worker = { n, agent: undefined as unknown as PoolAgent, busy: true, calls: 0, lastUsedAt: this.now(), live: [] };
     this.workers.push(worker);
     let spec: Awaited<ReturnType<AcpLlmPool['profile']['spec']>>;
-    try { spec = await this.profile.spec(); }
-    catch (error) { this.drop(worker, 'spec-failed'); throw classifyAcpLlmError(this.profile, error, 'handshake'); }
+    try { spec = await openingStep(signal, () => this.profile.spec()); }
+    catch (error) { this.drop(worker, 'spec-failed'); this.wakeOne(); throw classifyAcpLlmError(this.profile, error, 'handshake'); }
     const opts: AcpAgentOpts = {
       backendId: spec.id,
       backendSpec: spec,
@@ -336,9 +349,10 @@ export class AcpLlmPool {
     worker.agent = this.deps.createAgent ? this.deps.createAgent(opts) : new AcpAgent(opts);
     const startedAt = this.now();
     try {
-      await withDeadline(worker.agent.start(), this.policy.startProbeMs, 'ACP handshake');
+      await withDeadline(openingStep(signal, () => worker.agent.start()), this.policy.startProbeMs, 'ACP handshake');
     } catch (error) {
       this.drop(worker, 'start-failed');
+      this.wakeOne();
       throw classifyAcpLlmError(this.profile, error, 'handshake', { timeoutMs: this.policy.startProbeMs });
     }
     // The client's view of initialize wins over the raw frame: a v1 peer is seen through the v2 shim

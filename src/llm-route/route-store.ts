@@ -19,15 +19,20 @@ const family = (fam: string, r: { engine: string; model: string }) => r.engine.t
  *  N overloads on the primary engine or every primary route unavailable, under its own used-% limit); cap = accountCap. */
 export function policyFromFacts(f: Pick<ResourceFacts, 'llm' | 'review' | 'caps'>): RoutePolicy {
   const ids = Object.keys(f.llm.routes);
-  const allowed = ids.filter(id => !f.review.forbidden.some(x => family(x, f.llm.routes[id]!)));
+  // REVIEW-ROUTE-HONORS-MIX (OP 12-17 · 대표 «유료 크레딧 넘김 금지 · 리뷰 = 구독»): only subscription routes review — the `also: gemini` family
+  // (#41112) matched the OpenRouter credits route gemini-openrouter (#41273), so with every subscription out a review paid credits.
+  const notForbidden = ids.filter(id => !f.review.forbidden.some(x => family(x, f.llm.routes[id]!)));
+  const allowed = notForbidden.filter(id => f.llm.routes[id]!.cost === 'subscription');
   const of = (fam: string) => allowed.filter(id => family(fam, f.llm.routes[id]!));
   const primary = of(f.review.primary);
   const also = f.review.also.flatMap(of).filter(id => !primary.includes(id));
   const fallback = f.review.fallback ? of(f.review.fallback).filter(id => !primary.includes(id) && !also.includes(id)) : [];
   const primaryEngine = primary[0] ? f.llm.routes[primary[0]]!.engine : f.review.primary;
+  // REVIEW-ROUTE-HONORS-MIX: superseded for mix members by 대표 12-17 02:4x «grok 도 리뷰에 참여 가능» — the router skips this rule for an
+  // engine the review mix chose (router.ts pickRoute `prefer`); it still binds a route reached only as a fallback.
   const rule: UseRule = { afterFailures: { engine: primaryEngine, class: 'overload', count: f.review.fallbackAfterFailures },
     ...(f.review.fallbackWhenPrimaryUnavailable ? { orWhenAllUnavailable: primaryEngine } : {}), maxUsedPct: f.review.fallbackMaxUsedPercent };
-  const forbidEngines = [...new Set(ids.filter(id => !allowed.includes(id)).map(id => f.llm.routes[id]!.engine))];
+  const forbidEngines = [...new Set(ids.filter(id => !notForbidden.includes(id)).map(id => f.llm.routes[id]!.engine))]; // forbidden families only (a credits route is just not in the order)
   return {
     version: 1, capPct: Math.round(f.caps.accountCap * 100), alarmTo: f.llm.alarmTo, routes: f.llm.routes,
     uses: { ...f.llm.uses, review: { order: [...primary, ...also, ...fallback], forbidEngines, whenAllDown: 'wait', rules: Object.fromEntries(fallback.map(id => [id, rule])) } },

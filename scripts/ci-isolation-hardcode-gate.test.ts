@@ -272,6 +272,9 @@ describe('ci-isolation-hardcode-gate — two-line homedir alias (2026-09-24 · T
   });
 });
 
+// FULL-TREE-RATCHET-TIMEOUTS: the full-tree scan is 1.5 s alone and 12.6 s inside the pregate rules stage on a loaded host (#47147 pregate
+// RED · msb1 12-17 08:56 · «timed out after 5000ms») — the bun default 5 s bound measured the host's load, not the ratchet.
+const WHOLE_TREE_SCAN_TIMEOUT_MS = 60_000; // 출처: #47147 pregate 실측 12.6 s(msb1 부하) · 로컬 1.5 s · 넉넉한 상한(시험이 재는 것은 래칫 결과 · 속도 아님)
 describe('ci-isolation-hardcode-gate on the real tree (pr land full-tree mode)', () => {
   // 🩸 2026-11-18: main 이 전체 트리 모드에서 빨강이었다(8 파일 · 15줄 · src/oauth/codex*·src/secret/*-lease·els-cli·release-*-known-issue*).
   //   pr land 는 args=[] 로 전체 트리를 재므로 그 빨강이 모든 착지를 막았다. 착지 경로와 같은 인자로 이 트리를 잰다.
@@ -280,7 +283,7 @@ describe('ci-isolation-hardcode-gate on the real tree (pr land full-tree mode)',
     const code = runIsolationHardcodeGate({ args: [], cwd: join(import.meta.dir, '..'), log: () => {}, error: (m) => errors.push(m) });
     expect(errors).toEqual([]);
     expect(code).toBe(0);
-  });
+  }, WHOLE_TREE_SCAN_TIMEOUT_MS);
 });
 
 describe('TEST-ISOLATION-HOLES (12-03) — forms the one-line rule missed', () => {

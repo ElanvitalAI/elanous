@@ -1,10 +1,11 @@
 // `eln fed record|kpi|show|backfill` — the one CLI over the fed-state ledger.
+import { harvestKpiLine } from './harvest-kpi.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Fact, isFactType, readFacts, recordFact } from './ledger.js';
 import { countIdleHands, landedLastHour, LAND_SOURCE, readKpiHandTable, type KpiHand } from '../fed-observe/kpi-definitions.js';
-import { fedKpi, formatFedKpi, showFed, type FedKpi } from './kpi.js';
+import { fedKpi, formatFedKpi, withSimulationKpi, showFed, type FedKpi } from './kpi.js';
 
 export function runFedRecordCli(type: string, opts: { seat?: string; cell?: string; state?: string; from?: string; to?: string; kind?: string; ref?: string; workReady?: boolean; at?: string; source?: string }): number {
   if (!isFactType(type)) { console.error(`fed record: unknown type ${type}`); return 2; }
@@ -48,6 +49,7 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   } else {
     k = fedKpi({ window, now, gitLands: false });
   }
+  k = withSimulationKpi(k);
   const landed = landedLastHour(now);
   const { observeIdleKpi } = await import('./idle-kpi-live.js');
   const [idle, hands] = await Promise.all([
@@ -78,7 +80,9 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const { savedSupplyWatermark } = await import('../kit/supply-watermark/kpi.js');
   const { effectiveInstanceRoot } = await import('../instance/resolve.js');
   const supplyWatermark = savedSupplyWatermark(effectiveInstanceRoot());
-  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), noPaneLine, stalledLine, supplyWatermark, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  const { readTriggerHealthKpi, formatTriggerHealthKpi } = await import('../ops/overview-owner.js');
+  const triggerHealth = readTriggerHealthKpi(effectiveInstanceRoot(), now);
+  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, triggerHealth, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, formatTriggerHealthKpi(triggerHealth), ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
   return 0;
 }
 

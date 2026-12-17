@@ -97,7 +97,7 @@ export async function intentTokenScene(dir: string): Promise<{ observed: Record<
 
   // ── C3 · the requester's door reads the same-head receipt before it asks ──
   const door = fresh();
-  const ask = (params: Record<string, string>, find = finder(green())) => receiptAnswersAsk(door, kinds, { kind: 'pregate-light', by: 'COS', params: { pr: String(PR), head: HEAD, ...params } }, find);
+  const ask = (params: Record<string, string>, find = finder(green())) => receiptAnswersAsk(door, kinds, { kind: 'pregate-light', by: 'COS', params: { pr: String(PR), head: HEAD, ...params } }, find, REASK_AT);
   expectEq('C3 first ask (no job yet): normal submit', ask({}) === null, true);
   submit(door, kinds, { kind: 'pregate-light', by: 'land-graph-rehome', params: { pr: String(PR), head: HEAD, regate: 'host-gone' } }, FIRST_AT);
   expectEq('C3 open job: normal submit (reused)', ask({}) === null, true);

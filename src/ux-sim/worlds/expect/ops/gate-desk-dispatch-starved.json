@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-DISPATCH-STARVED": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "reflex_lane.start_rate_exempt: gate-desk starts every tick with zero start_rate delay; the key-absent pack still starves it; a think ordinary trigger and a full reflex lane stay bounded."
+    }
+  }
+}

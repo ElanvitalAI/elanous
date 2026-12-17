@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DSP-ASSIGN-THREAD-STALL": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "DSP-ASSIGN-THREAD-STALL (C1 \u00b7 C2 \u00b7 E1 \u00b7 U1): a tick whose observe spent the tick budget still runs the first assign (progress floor, assign.done \u2265 1) and defers only later pairs; assign lag is pairing lag min(oldest ready wait, oldest idle eligible hand wait) and stays 0 across 6 ticks with 0 idle hands, with no thread-over:assign and no loop-thread-backlog:dsp:assign incident."
+    }
+  }
+}

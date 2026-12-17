@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-SIM-SCENE-COS-REVERT-CONFOUNDER": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "COS defers a confounded drop once, reverts a clean drop once and rejects malformed policy."
+    }
+  }
+}

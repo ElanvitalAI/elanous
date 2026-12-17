@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-P0-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Title and label P0s go first under budget pressure in both modes. Inline replay reuses 312 unchanged decisions."
+    }
+  }
+}

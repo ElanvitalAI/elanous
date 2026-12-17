@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-TRAIN-MANAGER-NO-RX": {
+      "expect": "green",
+      "reason": "Five ranked refusal classes and five repeated refusals require a TRAIN-MANAGER prescription. Missing rows fail. Local lane repair without refusals allows zero.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

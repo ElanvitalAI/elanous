@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const MAP = 'docs/conductor/CONDUCTOR.md';
@@ -87,10 +87,11 @@ export async function openConductorMapRefreshPr(sourcePr: number, cwd: string, r
     const review = JSON.parse(reviewOutput) as { verdict?: string; mustFix?: unknown[]; headCommit?: string };
     if (!['pass', 'warn'].includes(review.verdict ?? '') || !Array.isArray(review.mustFix) || review.mustFix.length !== 0 || review.headCommit?.toLowerCase() !== head)
       throw new Error(`generated-map PR review is not enqueueable: verdict=${review.verdict} mustFix=${review.mustFix?.length ?? 'missing'} head=${review.headCommit ?? 'missing'}`);
-    const enqueueScript = join(homedir(), 'elanous-hq', 'seat-state', 'OP', 'tools', 'land-enqueue.sh');
-    const enqueue = requireOk(runner(enqueueScript, [prNumber, worktree, '--expected-head', head], cwd), 'enqueue generated-map PR');
-    if (!enqueue.split(/\r?\n/).some((line) => line.startsWith(`OK #${prNumber} head=${head.slice(0, 12)} headFull=${head}`)))
-      throw new Error(`land-enqueue did not confirm generated-map PR #${prNumber} head`);
+    // OP-EMERGENCY-ENQUEUE-GRAPH: the train's own verdict through the OP enqueue graph (land-enqueue.sh retired — its own review rules).
+    const enqueue = requireOk(runner('bun', ['bin/elanous.mjs', 'graph', 'run', 'graphs/land/op-emergency-enqueue.yaml', '--input',
+      JSON.stringify({ pr: Number(prNumber), head, by: 'OP' })], cwd), 'enqueue generated-map PR');
+    if (!/: done \(/.test(enqueue))
+      throw new Error(`op-emergency-enqueue did not queue generated-map PR #${prNumber} head`);
     return url;
   } finally {
     if (worktreeAdded) runner('git', ['worktree', 'remove', '--force', worktree], cwd);

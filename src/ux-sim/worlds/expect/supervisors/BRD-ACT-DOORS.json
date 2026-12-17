@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-ACT-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-17 BRD-ACT-DOORS",
+      "reason": "One prescription registers one eligible contract. Security, coordinates, duplicate, read-back failure, cap and receipt-specific undo are supervised."
+    }
+  }
+}

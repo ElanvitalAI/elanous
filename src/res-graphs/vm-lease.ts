@@ -18,6 +18,7 @@ import { randomInt } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { receipt, withLeaseLock } from './burst.js';
+import { leaseSshPath, removeLeaseSshAlias, restoreLeaseSsh, snapshotLeaseSsh, writeLeaseSshAlias } from '../kit/win-ps/lease-ssh.js';
 
 const REPO = resolve(import.meta.dir, '../..');
 export const VM_POLICY_PATH = join(REPO, 'graphs', 'policies', 'res-vm-providers.yaml');
@@ -32,6 +33,8 @@ export interface AzureShape {
   sizes: Record<string, Record<OsFamily, Rate>>; images: Partial<Record<VmOs, string>>; licenses: Partial<Record<VmOs, string>>; securityType: string; osDiskGb: number;
   spot: { default: boolean; evictionPolicy: 'Delete' | 'Deallocate'; maxPrice: number; quotaFallbackSizes: Record<string, string> };
   admin: { user: string; passwordLength: number }; adminPorts: Record<OsFamily, number[]>; adminSources: string[]; addRequesterEgressIp: boolean;
+  /** WIN-LEASE-SSH-ALIAS: the default IdentityFile of a managed ssh alias (absent = `--identity` is required) */
+  sshAlias?: { identityFile: string };
 }
 export interface CapacityShape { adapter: 'capacity'; os: VmOs[] }
 export interface VmPolicy {
@@ -98,6 +101,7 @@ export function parseVmPolicy(raw: unknown): VmPolicy {
       spot: { default: p.spot?.default !== false, evictionPolicy: ev, maxPrice: num(p.spot?.max_price ?? -1, 'spot.max_price', -1, 50), quotaFallbackSizes },
       admin: { user: s2(p.admin?.user, `providers.${name}.admin.user`, E), passwordLength: num(p.admin?.password_length, 'admin.password_length', 16, 72) }, // 출처: Azure admin password 12..72 · we ask ≥ 16
       adminPorts: { linux: ports('linux'), windows: ports('windows') }, adminSources: sources, addRequesterEgressIp: p.add_requester_egress_ip === true,
+      ...(p.ssh_alias === undefined ? {} : { sshAlias: { identityFile: s2(p.ssh_alias?.identity_file, `providers.${name}.ssh_alias.identity_file`, E) } }),
     };
   }
   if (!Object.keys(providers).length) throw E('providers required');
@@ -127,6 +131,8 @@ export interface VmLease {
   /** the first billable resource (the VM) was asked for — spend counts from here even when the row never reached active */
   billingFrom?: string; hours?: number; costUsd?: number;
   resources: VmResources; quotaFallbacks?: Array<{ from: string; to: string; reason: string }>; step?: string; attempts: number; evictions: number; failReason?: string; adopted?: boolean; cardRaisedAt?: string;
+  /** WIN-LEASE-SSH-ALIAS: the managed ssh alias written for this VM — the stop path removes it (잔재 0) */
+  sshAlias?: { host: string; user: string };
 }
 export const vmLeasesPath = (root: string) => join(root, 'vm-leases.json');
 const lockPath = (root: string) => join(root, 'vm-reconcile.lock');
@@ -251,6 +257,46 @@ export function retryVm(root: string, idOrGroup: string, now: Date): VmLease | n
   });
 }
 
+/** WIN-LEASE-SSH-ALIAS: why `l` may not take the alias `host` (null = it may) — only an active, not-stopping row with a vm and an ip,
+ *  and a host no other live lease holds. */
+export function vmSshAliasRefusal(rows: readonly VmLease[], l: VmLease, host: string): string | null {
+  if (l.state !== 'active' || l.stopRequestedAt || !l.resources.vm || !l.resources.ip)
+    return `vm lease ${l.id} is ${l.stopRequestedAt ? 'stopping' : l.state}${l.resources.ip ? '' : ' without an ip'} — an alias needs an active VM with an ip`;
+  const other = rows.find((r) => r.id !== l.id && isVmLive(r) && r.sshAlias?.host === host);
+  return other ? `ssh alias ${host} is held by vm lease ${other.id}` : null;
+}
+
+export interface VmSshAliasWrite { host: string; user: string; identityFile: string }
+/** WIN-LEASE-SSH-ALIAS: write (alias) or remove (null) the managed ssh alias of one vm lease — ownership check, file change and ledger save
+ *  run inside ONE `vm-lease` lock (the tick's stop cleanup takes the same lock · order reconcile → vm-lease). A rename removes the old
+ *  block first and records the new alias only when both file steps worked; any failure (file or ledger save) puts the file back as it
+ *  was, so ledger and file always agree. The receipt is written only after the ledger save. */
+export function applyVmSshAlias(root: string, idOrGroup: string, alias: VmSshAliasWrite | null, now: Date,
+  opt: { expectHost?: string; saveRows?: (root: string, rows: readonly VmLease[]) => void } = {}): { lease: VmLease; removed: boolean } {
+  return withLeaseLock(root, 'vm-lease', () => {
+    const rows = loadVmLeases(root);
+    const l = find(rows, idOrGroup);
+    if (!l) throw new Error(`no live vm lease ${idOrGroup}`);
+    const old = l.sshAlias;
+    if (alias) { const why = vmSshAliasRefusal(rows, l, alias.host); if (why) throw new Error(why); }
+    else {
+      if (!old) throw new Error(`vm lease ${l.id} has no ssh alias on its row`);
+      if (opt.expectHost && opt.expectHost !== old.host) throw new Error(`vm lease ${l.id} holds ssh alias ${old.host}, not ${opt.expectHost}`);
+    }
+    const path = leaseSshPath(root);
+    const snap = snapshotLeaseSsh(path);
+    let removed = false;
+    try {
+      if (old && (!alias || old.host !== alias.host)) removed = removeLeaseSshAlias(old.host, path);
+      if (alias) { writeLeaseSshAlias({ host: alias.host, ip: l.resources.ip!, user: alias.user, identityFile: alias.identityFile }, path); l.sshAlias = { host: alias.host, user: alias.user }; }
+      else delete l.sshAlias;
+      (opt.saveRows ?? saveVmLeases)(root, rows);
+    } catch (e) { restoreLeaseSsh(snap, path); throw e; }
+    receipt(root, { kind: 'vm', event: alias ? 'ssh-alias' : 'ssh-alias-removed', id: l.id, host: alias?.host ?? old?.host ?? null }, now);
+    return { lease: { ...l, resources: { ...l.resources } }, removed };
+  });
+}
+
 export interface VmAdopt {
   provider?: string; subscription?: string; resourceGroup?: string; vm?: string; os?: string; size?: string; startedAt?: string; endsAt?: string; reason?: string; requester: string;
 }
@@ -349,9 +395,14 @@ export function tickVmLeases(root: string, deps: VmTickDeps): VmTickRow[] | null
       if (!isVmLive(snap)) continue;
       const from = snap.state;
       const l: VmLease = JSON.parse(JSON.stringify(snap));
+      let aliasGone = false;
       const save = () => mutate(root, (rows) => {
         const i = rows.findIndex((r) => r.id === l.id); if (i < 0) return;
         if (rows[i]!.stopRequestedAt && !l.stopRequestedAt) { l.stopRequestedAt = rows[i]!.stopRequestedAt; l.stopReason = rows[i]!.stopReason; }
+        // re-read under the lock: the alias belongs to `ssh-alias` (written or cleared while this tick ran) — never the tick's snapshot.
+        // Only the stop path (aliasGone) clears it, after it removed the block itself.
+        const disk = rows[i]!.sshAlias;
+        if (aliasGone || !disk) delete l.sshAlias; else l.sshAlias = { ...disk };
         rows[i] = { ...l, resources: { ...l.resources } };
       });
       let t: VmTarget;
@@ -376,6 +427,13 @@ export function tickVmLeases(root: string, deps: VmTickDeps): VmTickRow[] | null
             continue;
           }
           if (l.adminSecret) deps.secrets.delete(l.adminSecret);
+          // the alias cleanup runs in the same `vm-lease` lock as `ssh-alias` (re-read → remove the block → save this row) — a failed removal
+          // throws: nothing is saved and the row stays stopping with its alias for the next tick
+          mutate(root, (rows) => {
+            const row = rows.find((r) => r.id === l.id);
+            if (row?.sshAlias) { removeLeaseSshAlias(row.sshAlias.host, leaseSshPath(root)); delete row.sshAlias; }
+          });
+          aliasGone = true; delete l.sshAlias;
           const end = now();
           l.hours = Math.round(hoursBetween(l.billingFrom ?? l.startedAt, end) * 100) / 100; // 출처: 0.01 h
           l.costUsd = Math.round(l.hours * l.ratePerHourUsd * 100) / 100; // 출처: cents

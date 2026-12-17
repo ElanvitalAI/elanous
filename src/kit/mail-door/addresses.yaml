@@ -54,3 +54,7 @@ addresses:
   # graphs/loop-agents/land-steward/RETIRED.yaml). LAND-STEWARD is its old address — old mail, scripts and ledgers that still post there
   # reach TRAIN-MANAGER. The land body's state home stays loop-agents/land-steward (goal file · KPI rollups).
   LAND-STEWARD: { forward: TRAIN-MANAGER, guide: "LAND-STEWARD 는 옛 주소다 — 착지 집사는 기차 매니저 안으로 흡수됐다 · 착지 주인은 TRAIN-MANAGER(--to TRAIN-MANAGER · loop:train-manager · eln land steward status)" }
+  # LAND-GRAPH-MAILBOX-DEAD-LETTER-1 — the land line's machine voice LAND-GRAPH (land-graph.yaml loop.voice · BOT_SEAT_RE) is a
+  # loop-only mailbox, not a seat: mail addressed to it resolves to the land owner TRAIN-MANAGER with LAND-GRAPH recorded as the
+  # original recipient (forwarded-from ref). Unknown addresses stay unknown — the book only routes declared rows.
+  LAND-GRAPH: { forward: TRAIN-MANAGER, guide: "LAND-GRAPH is a loop mailbox. Contact TRAIN-MANAGER (--to TRAIN-MANAGER · loop:train-manager · eln land graph status)" }

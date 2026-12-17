@@ -33,6 +33,7 @@
 //          stored before the policy (needsAck=1) is closed by `close-notice` (the per-id ack `done` · at most
 //          notice_close_max per seat a run · journaled with the prior ack state · undo = `reopen-notice` puts it back).
 import { readFileSync } from 'node:fs';
+import { cardLabel, postedMsgRef } from '../posted-ref.js';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { loadDispatchPolicy } from '../../kit/dispatch/index.js';
@@ -334,7 +335,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
           return { ok: false, deferred: true, line: `#${m.id}: ${to} 재경로 우편 기록을 확인할 수 없다` };
         }
         ctx.state.acted[key] = ctx.now.toISOString();
-        return { ok: true, line: `#${m.id}: ${m.to} → ${to} 재경로`, ref: `msg:${id}` };
+        return { ok: true, line: `#${m.id}: ${m.to} → ${to} 재경로`, ref: postedMsgRef(id) };
       },
     },
     bounce: {
@@ -362,8 +363,8 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
           try { id = deps.post(bounceNoticeKey(to, rcpt, ctx.now), rcpt, body, 'info'); }
           catch (e) { lines.push(`${rcpt} 알림 실패 — ${e instanceof Error ? e.message : String(e)}`); continue; }
           for (const m of g) ctx.state.acted[bounceKey(m.id)] = at;
-          lines.push(`${rcpt} 에 ${forward ? '넘김' : '되돌림'} ${g.length}통${id === null ? '(오늘 이미 알림)' : ` #${id}`}`);
-          refs.push(id === null ? `msg:${g[0]!.id}` : `msg:${id}`);
+          lines.push(`${rcpt} 에 ${forward ? '넘김' : '되돌림'} ${g.length}통${id === null ? '(오늘 이미 알림)' : ` ${cardLabel(id)}`}`);
+          refs.push(id === null ? `msg:${g[0]!.id}` : postedMsgRef(id));
         }
         const ok = refs.length > 0;
         return { ok, line: `${to}(읽는 몸 없음) — ${lines.join(' · ')}`, ...(refs[0] ? { ref: refs[0] } : {}), ...(ok ? { undo: '없음 — 하루 한 줄 알림(멱등 키 silence-bounce:<주소>:<받는 이>:<날>) · 원본은 원장에 남음' } : {}) };

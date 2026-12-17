@@ -1,0 +1,47 @@
+# SUPER-COORDINATOR-COVERS-SUBS (0.4.18 P0 · 대표 12-18 02:1x «수호자는 RES 를 써도 되지만 끝까지 책임 · RES 가 안 되면 스스로. 이것은
+# TC 도 마찬가지 — 서브 조율자를 데리고 있는 슈퍼 조율자는 서브 조율자 일까지 커버할 책임이 있게 하라»).
+# S: 12-17 실측 — TRAIN-MANAGER 자기 위반 escalated 9회(tc:self-breach:* 행 actor TC)를 TC 몸이 아무도 읽지 않아 «TC missed» → COS 로
+#    넘어가 끝났다 · GATE-DESK 틱 정지 Rx 는 RUN-DOCTOR relaunch 가 «re-fire refused» 로 실패 → succession [COS, OP] 이 슈퍼(TC)를
+#    건너뛰어 COS 에서 멈췄다 · 수호자는 RES 위임(host-heal) 뒤 기한을 넘겨도 스스로 집행하는 문이 없었다.
+# C: 서브가 «못 한다» 고 올린 일이 슈퍼에게 오지 않거나, 와도 슈퍼에게 행동 문이 없었다 — 위임은 있는데 끝까지 닫는 주인이 없다.
+# Q: 슈퍼가 서브의 막힘을 받아 기한 뒤 직접 집행하고, 못 하면 «할 수 없는 것» 을 적어 위로 올리게 하려면?
+# A: 이 표 — 규칙만. 슈퍼→서브 관계는 graphs/policies/liaison-map.yaml `up:` 정본에서 파생한다(여기 사본 금지). 읽는 곳 =
+#    src/kit/elan-organ/super-cover.ts (공용 틱 문 subRxAtDoor 의 셋째 훅 · fail-open). 숫자는 여기서 바꾼다 — TS 가 아니다.
+# 세 얼굴: 관측 = <state>/elan/self-breach/<SUPER>.jsonl (cover-open · cover-pulled · cover-failed · cover-skipped · cover-card ·
+#   cover-closed) ⊕ undo/ / 판단 근거 = 서브의 자기 위반 원장(escalated) ⊕ loop-liveness 정지 판정(subcoord-watch judgeSub 재사용) ⊕
+#   슈퍼가 진 Rx 행 ⊕ 위임 몸(RES)의 기한 넘긴 Rx 행 / 수복과 인계 = 서브 지렛대를 슈퍼 권한으로 당김 → 서브 루프 재기동(레지스트리) →
+#   위임 몸의 직접 지렛대 → «슈퍼가 할 수 없는 것» 일급 카드(card_to).
+schema: super-cover@1
+# 케이스가 열린 뒤 서브(또는 위임 몸)에게 주는 자기 해결 기한(분) — 지나도 미해결이면 슈퍼가 직접 집행한다 · 한 번 당긴 뒤 다음
+# 지렛대까지 기다리는 시간(검증 창)도 이 값이다. 관측 정의: TC 틱 두 번(wake.max_wait_min 10) — Rx handoff_due_min 30 안에 집행이 시작된다.
+cover_after_min: 20
+# 한 슈퍼 틱에 새로 집행하는 케이스 수(나머지는 다음 틱 · 잃지 않음 — 케이스는 원장 행으로 남는다)
+per_tick_max: 3
+# 케이스 종류별 지렛대 순서(마지막은 언제나 card):
+#   breach    = 서브가 자기 위반 지렛대를 다 쓰고 escalated 했다 → 서브의 지렛대(self-breach-levers ⊕ rx-levers)를 슈퍼 권한으로
+#               (서브가 이 시간 거절당한 지렛대 · 상한 찬 지렛대는 건너뜀 · 흐름 KPI 미측정 = 행동 0)
+#   stalled   = 서브 루프 틱 정지(loop-liveness · 사건형은 미응답 입력) → 레지스트리 재기동(retired · 이미 대기 = 거절 사유 기록)
+#   delegated = 위임 몸(RES)에게 낸 Rx 가 기한을 넘겼다 → 위임표의 direct 지렛대(슈퍼 자신의 행동 문)
+order:
+  breach: [sub-levers, card]
+  stalled: [relaunch, card]
+  delegated: [direct, card]
+supers:
+  TC:
+    kinds: [breach, stalled]
+  GUARDIAN:
+    kinds: [breach, stalled, delegated]
+    # 비행위자 몸 위임표 — RES 는 자리가 아니다(src/kit/mail-door/addresses.yaml · 자원 도구·그래프). 수호자가 actor=RES 로 낸 Rx 행이
+    # 기한을 넘기면 수호자가 direct 지렛대(coordinator-authority organs.guardian · owner GUARDIAN)를 직접 당긴다.
+    # family = 그 Rx 원장 family(elan-ledger.yaml paths.rx · rxPath) · authority = coordinator-authority organs.<authority> · direct 의 몸 = super-cover.ts DIRECT_LEVER_BODIES(HOST-SELF-HEAL-ACT 손이 등록 · 몸 없음 = 건너뜀 → 카드)
+    delegated:
+      RES: { family: guardian, authority: guardian, direct: [host-tailnet-reup, host-route-away] }
+  OP:
+    # 재귀: 슈퍼(TC · GUARDIAN …) 자신이 멈추면 OP 층이 같은 규칙으로 덮는다. OP 는 루프 몸이 없다 → COS 틱이 대행(runner) ·
+    # 지렛대는 재기동 ⊕ 카드뿐(OP 층은 서브의 KPI 지렛대를 당기지 않는다 — 그건 각 슈퍼의 몫)
+    kinds: [stalled]
+    runner: COS
+    # 카드 받는 곳: 기본 = liaison up(슈퍼의 위) · OP 의 위는 CROWN 이므로 OP 로(대표 직행 금지). OP-ELAN-DECIDES-FIRST(대표 12-18 02:2x):
+    # OP 로 가는 카드(이 줄 ⊕ TC·GUARDIAN 의 up)는 우편이 아니라 OP 엘란의 결정 inbox(kit/op-decide · liveCoverPorts.card) — OP 가
+    # 비크리티컬은 즉시 집행하고 크리티컬만 Director 카드로 올린다 · OP 가 닫으면 carded 행에 outcome resolved
+    card_to: OP

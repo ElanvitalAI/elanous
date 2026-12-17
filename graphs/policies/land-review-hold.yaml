@@ -58,6 +58,30 @@ require_review:
     id: crown-1215-1150-absence
     granted_at: '2026-12-15T11:50:00+09:00'
     expires_at: '2026-12-30T00:00:00+09:00'
+  # GATE-CODE-REVIEW-IN-ABSENCE (0.4.18 P0 · OP 12-17 · #47446): the delegation's scope «security-4 · fail-closed · held» is no path
+  # scope — 48h to 12-17 09:20Z 256 of 530 landings had no review, the landing gate's own code among them. A gate defect changes
+  # every other PR's landing verdict, so a PR touching one of these paths (regex · repo-relative) needs a clearing review even inside
+  # the window above (review-required → the review loop). The window itself is unchanged (대표 decision). Missing = the live load fails closed.
+  # #47474 r1: matched case-insensitively on a normalised path (backslash → slash · leading «./» dropped) · an empty file list (files
+  # unreadable) needs the review · a rename lists its old path too (local diff --no-renames).
+  # TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (#47545 · OP 12-17 decision): the absence delegation does not cover a head the review-reject
+  # auto repair pushed onto its PR's own branch — its child gate may have been red (worker-fleet.yaml repair_target.push_on_terminal).
+  # The capsule's last commit before that push carries the git trailer `<trailer>: <value>` (capsule-repair-target.ts · the same row
+  # read there); on a PR with a FAIL on another head such a head needs a NEW clearing review even inside the window · a head whose
+  # commit cannot be read here needs it too (fail closed). Missing = the live load fails closed.
+  # #47545 r1c: own_clear_only — such a head (any window) admits only on a clear / waiver of ITS OWN; an earlier head's clear or waiver
+  # never carries to it (the empty mark commit keeps the PR-own diff, so an earlier PASS would otherwise stand for it). A FAIL still carries.
+  absence_excludes_repair_push: { trailer: Land-Repair, value: rro, own_clear_only: true }
+  gate_code_paths:
+    - '^src/land-guard/'
+    - '^src/land-graph/'
+    - '^src/kit/review-loop/'
+    - '^src/agent-substrate/(self-review-cli|review-[^/]*)\.ts$'
+    - '^src/kit/receipt-identity/'
+    - '^src/kit/receipt/'
+    - '^src/judge-butler/done-when\.ts$'
+    - '^graphs/land/'
+    - '^graphs/policies/(land-[^/]*|review-[^/]*|security4-paths|security-review)\.yaml$'
   # DOCS-ONLY-EXEMPT (대표 12-12 07:3x «문서만 바꾼 PR 은 리뷰 예외»): after the expiry above, a PR whose EVERY changed file is under one of
   # `prefixes` AND ends with one of `suffixes` still lands without a review (review not required). One file elsewhere (policy · code ·
   # graphs · scripts · src · apps) or a non-doc under docs/ — e.g. a goal contract docs/goals/*.yaml — needs the review. A security-4
@@ -157,6 +181,13 @@ identity:
   #          their state across a main merge; a real own-diff change gets a new round / card as before.
   round_key: own-diff
   disposition_key: own-diff
+  # SMART-RECEIPT-GAPS-STACK (0.4.18 P0 · 대표 12-16 «병합만 바뀐 head 는 승계» · 12-17 감사 #47331 · #47340 · 스택 #47294→#47330→#47344):
+  # a stacked PR's own diff carries its base PR's change until the base lands; then it merges main (smart-merge stack rebuild =
+  # a merge commit [old head, main]) and its own diff shrinks — patch-id and own lines change though not one PR byte moved, so
+  # pregate · review · waivers started over. true = a MERGE-ONLY new head (old head is its ancestor · no new non-merge commit) whose
+  # every file of the old ∪ new own diff has the same blob at both heads is the same change (via own-content). An evil merge, a
+  # conflict resolution, a rebase or any unreadable read = not same (fail closed). Main's other files stay each receipt's overlap rule.
+  own_content_equal: true
   # Which receipts carry to a head of equal identity. FAIL carries symmetrically with PASS (a main merge never clears a FAIL).
   # Classified reviews carry under the same switches, with their original proof and settlement.
   carry:

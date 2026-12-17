@@ -1,0 +1,175 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fakePrl } from '../ux-sim/sim-world/desktop/win-scenario-prlctl-transport.js';
+import { guest, prlRun, prlTarget, prlUnstick, vmProbe, withSnapshot } from './win-scenario-prlctl-transport.js';
+
+const t = { host: 'local', vm: 'test-vm', snapshot: '{snap-1}' };
+const tmp = () => mkdtempSync(join(tmpdir(), 'prl-'));
+
+test('target is explicit and validated — no ledger fallback', () => {
+  expect(() => prlTarget({ prlHost: 'h', prlVm: 'v' })).toThrow();
+  expect(() => prlTarget({ prlHost: 'h;rm', prlVm: 'v', prlSnapshot: 's' })).toThrow();
+  expect(() => prlTarget({ prlHost: 'h', prlVm: "v'x", prlSnapshot: 's' })).toThrow();
+  expect(prlTarget({ prlHost: 'h', prlVm: 'Windows 11', prlSnapshot: '{ab-12}' })).toEqual({ host: 'h', vm: 'Windows 11', snapshot: '{ab-12}' });
+});
+
+test('guest put/get round-trips bytes in small ASCII chunks', () => {
+  const f = fakePrl();
+  f.run(['resume', 'x'], 1);
+  const g = guest(f.run, 'x', 1000, '00000000-0000-4000-8000-000000000001');
+  const bytes = Buffer.from('한글 ✓ '.repeat(400));
+  g.put('a.bin', bytes, 100);
+  expect(g.get('a.bin').equals(bytes)).toBe(true);
+  expect(f.calls.every(c => c.join(' ').length < 1500)).toBe(true);
+  expect(f.calls.filter(c => c[0] === 'exec').every(c => c[2] === '--current-user')).toBe(true);
+});
+
+test('probe passes, writes evidence and restores to suspended', async () => {
+  const dir = tmp(); const f = fakePrl();
+  try {
+    const r = await vmProbe(t, dir, f.run);
+    expect(r.result).toBe('pass');
+    expect('value' in r && r.value?.build).toBe(26300);
+    expect(r.restore).toMatchObject({ ok: true, state: 'suspended', switched: true });
+    expect(f.calls.filter(c => c[0] === 'snapshot-switch').length).toBe(2);
+    expect(f.calls[0]).toEqual(['snapshot-switch', 'test-vm', '--id', '{snap-1}']);
+    expect(readFileSync(join(dir, 'probe.png'), 'utf8')).toBe('png');
+    expect(JSON.parse(readFileSync(join(dir, 'probe-run.json'), 'utf8')).result).toBe('pass');
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+for (const fail of ['script', 'timeout'] as const)
+  test(`probe ${fail} still restores the snapshot and says fail`, async () => {
+    const dir = tmp(); const f = fakePrl({ fail });
+    try {
+      const r = await vmProbe(t, dir, f.run);
+      expect(r.result).toBe('fail');
+      expect('error' in r && r.error).toContain(fail === 'timeout' ? 'timeout' : 'guest script');
+      expect(r.restore.ok).toBe(true);
+      expect(f.state()).toBe('suspended');
+      expect(f.calls.at(-2)?.[0]).toBe('snapshot-switch');
+    } finally { rmSync(dir, { recursive: true }); }
+  });
+
+test('snapshot switch failure refuses to run anything in the guest', async () => {
+  const f = fakePrl({ fail: 'switch' });
+  let ran = false;
+  const r = await withSnapshot(t, f.run, async () => { ran = true; });
+  expect(ran).toBe(false);
+  expect(r).toMatchObject({ error: 'snapshot-switch', restore: { ok: false } });
+  expect(f.calls.some(c => c[0] === 'exec' || c[0] === 'resume')).toBe(false);
+});
+
+test('a snapshot that lands running is suspended before ok', async () => {
+  const f = fakePrl({ resumeTo: 'running' });
+  const run: typeof f.run = (a, ms) => { const r = f.run(a, ms); if (a[0] === 'snapshot-switch' && f.calls.length > 2) f.run(['resume', 'x'], ms); return r; };
+  const r = await withSnapshot(t, run, async () => 1);
+  expect(r.restore).toMatchObject({ ok: true, state: 'suspended' });
+  expect(f.calls.some(c => c[0] === 'suspend')).toBe(true);
+});
+
+test('sim scene: UIA scenario over the VM transport writes a receipt and restores', async () => {
+  const { simWorldScenarios } = await import('../ux-sim/sim-world/desktop/win-scenario-prlctl-transport.js');
+  const root = tmp();
+  try {
+    const events: unknown[] = [];
+    const r = await simWorldScenarios[0].run({ universeRoot: root, recorder: { event: (k: string, v: unknown) => events.push([k, v]) } } as never);
+    expect(r).toEqual({ ok: true });
+    expect(events.length).toBe(4);
+  } finally { rmSync(root, { recursive: true }); }
+});
+
+test('guest that answers late is polled until ready, then gives up honestly', async () => {
+  const f = fakePrl();
+  f.run(['resume', 'x'], 1);
+  let n = 0;
+  const late: typeof f.run = (a, ms) => a[0] === 'exec' && a.at(-1) === 'exit 0' && n++ < 2 ? { status: 1, stdout: '' } : f.run(a, ms);
+  await guest(late, 'x', 1000).ready(1000, 1);
+  expect(n).toBe(3);
+  const never: typeof f.run = (a, ms) => a[0] === 'exec' ? { status: 1, stdout: '' } : f.run(a, ms);
+  await expect(guest(never, 'x', 1000).ready(5, 1)).rejects.toThrow('guest not ready');
+});
+
+test('both prlctl branches read large stdout (base64 frames over 1 MiB) and quote VM names with spaces', () => {
+  const seen: { cmd: string; args: string[]; maxBuffer?: number }[] = [];
+  const big = 'A'.repeat(3 << 20);
+  const spawn = ((cmd: string, args: string[], opt: { maxBuffer?: number }) => {
+    seen.push({ cmd, args, maxBuffer: opt.maxBuffer });
+    return (opt.maxBuffer ?? 1 << 20) < big.length ? { status: null, stdout: '', error: Object.assign(Error('ENOBUFS'), { code: 'ENOBUFS' }) }
+      : { status: 0, stdout: big };
+  }) as never;
+  for (const host of ['local', 'mac-a']) {
+    const r = prlRun(host, spawn)(['exec', 'Windows 11', '--current-user', 'powershell', '-Command', "Get-Item 'x'"], 1000);
+    expect(r).toEqual({ status: 0, stdout: big });
+  }
+  expect(seen[0]).toMatchObject({ cmd: 'prlctl', args: ['exec', 'Windows 11', '--current-user', 'powershell', '-Command', "Get-Item 'x'"] });
+  expect(seen[1].cmd).toBe('ssh');
+  expect(seen[1].args.at(-1)).toBe("'prlctl' 'exec' 'Windows 11' '--current-user' 'powershell' '-Command' 'Get-Item '\\''x'\\'''");
+});
+
+test('names cannot be read as options; scripts must be plain .ps1 names', () => {
+  expect(() => prlTarget({ prlHost: 'h', prlVm: '--help', prlSnapshot: 's' })).toThrow();
+  expect(() => prlTarget({ prlHost: '-oProxy', prlVm: 'v', prlSnapshot: 's' })).toThrow();
+  expect(() => prlTarget({ prlHost: 'h', prlVm: 'v', prlSnapshot: '-x' })).toThrow();
+  const f = fakePrl();
+  expect(() => guest(f.run, 'x', 1000).script("a'; Remove-Item x; '.ps1")).toThrow('guest name');
+  expect(() => guest(f.run, 'x', 1000).script('a.exe')).toThrow('guest name');
+});
+
+test('status failure reads as unknown, so restore is never ok', async () => {
+  const f = fakePrl();
+  const run: typeof f.run = (a, ms) => a[0] === 'status' ? { status: 1, stdout: '' } : f.run(a, ms);
+  const r = await withSnapshot(t, run, async () => 1);
+  expect(r.restore).toMatchObject({ ok: false, state: 'unknown' });
+});
+
+test('a failed status whose error text ends in «suspended» is still unknown (exit code first)', async () => {
+  const f = fakePrl();
+  const run: typeof f.run = (a, ms) => a[0] === 'status' ? { status: 255, stdout: 'Failed to get VM config: VM is suspended' } : f.run(a, ms);
+  const r = await withSnapshot(t, run, async () => 1);
+  expect(r.restore).toMatchObject({ ok: false, state: 'unknown' });
+});
+
+test('probe without a screen frame is fail, not pass', async () => {
+  const dir = tmp(); const f = fakePrl();
+  const run: typeof f.run = (a, ms) => {
+    const r = f.run(a, ms);
+    // The guest answers probe.json with frame=false: rewrite the base64 JSON chunk the fake returns.
+    if (a[0] === 'exec' && /probe\.json/.test(a.join(' ')) && r.stdout) {
+      try {
+        const facts = JSON.parse(Buffer.from(r.stdout.trim(), 'base64').toString('utf8'));
+        facts.frame = false;
+        return { ...r, stdout: Buffer.from(JSON.stringify(facts)).toString('base64') };
+      } catch { return r; }
+    }
+    return r;
+  };
+  try {
+    const r = await vmProbe(t, dir, run);
+    expect(r.restore.ok).toBe(true);
+    expect(r.result).toBe('fail');
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
+// PRL-STUCK-RECOVER: a VM stuck «restoring» is unstuck by its exact prl_vm_app PID (never by name) and switched again.
+test('stuck VM: exact-PID unstick then switch again · several candidates = no kill', async () => {
+  const f = fakePrl();
+  let stuck = true; const kills: string[] = [];
+  const run: typeof f.run = (a, ms) => {
+    if (a[0] === 'snapshot-switch' && stuck) return { status: 1, stdout: '' };
+    if (a[0] === 'status' && stuck) return { status: 0, stdout: 'VM test-vm exist restoring' };
+    return f.run(a, ms);
+  };
+  const r = await withSnapshot(t, run, async () => 1, vm => { kills.push(vm); stuck = false; return { killed: 4242, why: 'kill -9 4242' }; });
+  expect(kills).toEqual(['test-vm', ]);
+  expect(r.restore).toMatchObject({ ok: true, state: 'suspended', unstuck: 'kill -9 4242' });
+  const spawn = ((cmd: string, args: string[]) => {
+    const line = args.join(' ');
+    if (cmd === 'ssh' && line.includes("'list'")) return { status: 0, stdout: 'ID: {ec434df1-0000-4000-8000-000000000001}\nName: test-vm\nHome: /vms/test-vm.pvm/\n', stderr: '' };
+    if (line.endsWith('ps -axo pid=,command=')) return { status: 0, stdout: ' 77 /A/prl_vm_app --openvm /vms/test-vm.pvm\n 78 /A/prl_vm_app --openvm /vms/test-vm.pvm/x\n', stderr: '' };
+    return { status: 0, stdout: '', stderr: '' };
+  }) as unknown as typeof import('node:child_process').spawnSync;
+  expect(prlUnstick('h', spawn)('test-vm')).toMatchObject({ killed: null, why: '2 prl_vm_app candidates for ec434df1-0000-4000-8000-000000000001' });
+});

@@ -455,7 +455,8 @@ describe('scripts/install.ps1 — real lock-safe replacement & transactional rol
     assertOldVersionRunnable(fx);
   }, 60_000);
 
-  test.skipIf(!powershell)('path-user-env failure rolls back profile PATH, bun.exe, shims, and current junction while keeping old version runnable', () => {
+  // The user-PATH step is Windows-registry only: on non-Windows pwsh, [Microsoft.Win32.Registry] is PlatformNotSupported.
+  test.skipIf(!powershell || process.platform !== 'win32')('path-user-env failure rolls back profile PATH, bun.exe, shims, and current junction while keeping old version runnable', () => {
     const fx = createLockFixture();
     const tarball = createTarball(fx.home, { version: '0.4.18', includeEntrypoint: true });
 
@@ -473,6 +474,43 @@ describe('scripts/install.ps1 — real lock-safe replacement & transactional rol
     expect(existsSync(join(fx.prefix, 'update-aside-cleanup.json'))).toBe(false);
     assertOldVersionRunnable(fx);
   }, 60_000);
+
+  // WIN-ONBOARD-USER-PATH-EXPAND-SZ r1 must① — the user-PATH rollback runs only on a failure AFTER the user-PATH write:
+  // `cleanup-manifest` (path-profile and path-user-env both fire before it). Real HKCU, so Windows only, restored in finally.
+  for (const kind of ['String', 'ExpandString'] as const) {
+    test.skipIf(!powershell || process.platform !== 'win32')(`cleanup-manifest failure restores an existing empty ${kind} user Path (value and kind)`, () => {
+      const ps = (script: string, env: NodeJS.ProcessEnv = process.env) =>
+        spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', env });
+      // Lossless snapshot of the REAL user Path: kind + base64(UTF-8 raw) — no trim, trailing spaces and empty values survive.
+      const read = () => {
+        const r = ps("$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); if ($null -eq $k) { 'none|'; exit 0 }; $v=$k.GetValue('Path',$null,'DoNotExpandEnvironmentNames'); if ($null -eq $v) { 'none|' } else { $k.GetValueKind('Path').ToString() + '|' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$v)) }");
+        if (r.status !== 0 || !/^(?:none|String|ExpandString)\|[A-Za-z0-9+/=]*\r?\n?$/.test(r.stdout)) throw new Error(`cannot snapshot HKCU Path: ${r.status} ${r.stdout} ${r.stderr}`);
+        const [snapKind, b64 = ''] = r.stdout.replace(/\r?\n$/, '').split('|');
+        return { kind: snapKind!, raw: Buffer.from(b64, 'base64').toString('utf8') };
+      };
+      const before = read();
+      try {
+        expect(ps(`[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment').SetValue('Path', '', '${kind}')`).status).toBe(0);
+        const fx = createLockFixture();
+        const tarball = createTarball(fx.home, { version: '0.4.18', includeEntrypoint: true });
+        const res = runInstaller(fx, tarball, { failStep: 'cleanup-manifest', modifyPath: true, allowUserPathStep: true });
+        expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(1);
+        expect(stripBenignPowerShellWarnings(res.stderr)).toContain('injected cleanup-manifest failure');
+        expect(read()).toEqual({ kind, raw: '' });
+      } finally {
+        // Restore exactly (raw via base64 so an empty or space-ended value survives the env hop), then prove it.
+        const restore = before.kind === 'none'
+          ? "[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment').DeleteValue('Path', $false)"
+          : `$b=$env:ELN_T_B64; $v=if ($b) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)) } else { '' }; [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment').SetValue('Path', $v, '${before.kind}')`;
+        const restored = ps(restore, { ...process.env, ELN_T_B64: Buffer.from(before.raw, 'utf8').toString('base64') });
+        const after = read();
+        if (restored.status !== 0 || after.kind !== before.kind || after.raw !== before.raw) {
+          // eslint-disable-next-line no-unsafe-finally
+          throw new Error(`HKCU Path NOT restored — before ${JSON.stringify(before)} · after ${JSON.stringify(after)} · rc ${restored.status} ${restored.stderr}`);
+        }
+      }
+    }, 60_000);
+  }
 
   test.skipIf(!powershell)('cleanup-manifest failure rolls back prefix install.json, bun.exe, shims, and current junction while keeping old version runnable', () => {
     const fx = createLockFixture();
@@ -516,7 +554,7 @@ describe('scripts/install.ps1 — transaction commit ordering contract', () => {
   test('marks transaction committed only after profile PATH, user PATH, install.json, and cleanup manifest succeed', () => {
     const source = readFileSync(installerSourcePath, 'utf8');
     const profilePathIdx = source.indexOf('Add-Content -LiteralPath $profilePath');
-    const userPathIdx = source.indexOf("[Environment]::SetEnvironmentVariable('Path', (@($binDirectory) + $userEntries)");
+    const userPathIdx = source.indexOf('Set-ElanousUserPathValue @{ Exists = $true; Raw = $nextUserPath; Kind = $userPath.Kind }');
     const installJsonIdx = source.indexOf("Join-Path $Prefix 'install.json'");
     const manifestIdx = source.indexOf('Write-AsideCleanupManifest $Prefix $asideToClean');
     const commitIdx = source.indexOf('$script:installTxCommitted = $true');

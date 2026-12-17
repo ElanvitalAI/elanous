@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/INQUIRY-SEND-DRAFT": {
+      "expect": "green",
+      "greenSince": "2026-12-18 INQUIRY-SEND-DRAFT",
+      "reason": "Approval saves the exact reply in one Gmail draft. Rework and replay make no mail requests."
+    }
+  }
+}

@@ -3771,6 +3771,9 @@ export function finalizeProviderModelCompatibility(decision: ProviderDecision): 
   // SIM-FAKE-LLM-REGISTRY — `test-fake-llm` 은 시험·시뮬 우주에서만 아는 공급자다(외부 endpoint 가 없어 짝 검사가 필요 없다).
   //   생산 우주에서는 아래 isKnownProviderName 이 그대로 «unknown provider» 로 거부한다.
   if (isTestUniverseFakeProviderName(configuredProvider)) return decision;
+  // LLM-PROVIDER-ACP-CLAUDE-CONFIG — a Claude model id infers `anthropic` (the paid API). The configured subscription
+  // route stays put: selecting acp:claude never silently becomes anthropic, auto, or grok.
+  if (configuredProvider === 'acp:claude') return decision;
   if (!isKnownProviderName(configuredProvider)) {
     throw new Error(`Cannot establish provider-model compatibility: unknown provider "${configuredProvider}" for model "${decision.model}"`);
   }
@@ -3891,6 +3894,12 @@ export function decideProviderForConfig(
 
   const subscriptionRoute = model && resolveSubscriptionProviderRoute(provider, model);
   if (subscriptionRoute) return subscriptionRoute;
+  // LLM-PROVIDER-ACP-CLAUDE-CONFIG — a Claude model id infers the paid `anthropic` API. The configured subscription
+  // route is the caller's contract, so the model rides along instead of leaving acp:claude.
+  if (provider === 'acp:claude') {
+    const selectedModel = (model && isModelCompatible(provider, model) ? model : undefined) || userConfig.llm.model || defaultModelForProvider(provider);
+    return { provider, model: selectedModel, auth: authKindForProvider('acp:claude', selectedModel) };
+  }
   const modelProvider = model && inferProviderFromModel(model);
   if (modelProvider && !isModelCompatible(provider, model)) {
     const selected = getProvider(model);
@@ -3943,12 +3952,13 @@ export function decideProviderForConfig(
     case 'timelyrouter':
       return { provider, model: selectedModel, auth: apiKey || getTimelyRouterApiKey(baseUrl) ? 'apikey' : 'none' };
     case 'bedrock': return { provider, model: selectedModel, auth: authKindForProvider('bedrock', selectedModel) };
+    // acp:claude returns above, before this switch (LLM-PROVIDER-ACP-CLAUDE-CONFIG).
   }
   throw new Error(`unknown provider: ${provider as string}`);
 }
 
 function isKnownProviderName(provider: string): provider is ConcreteProviderName {
-  return provider === 'grok' || provider === 'openai' || provider === 'openai-codex' || provider === 'anthropic' || provider === 'gemini' || provider === 'local' || provider === 'openrouter' || provider === 'opengateway' || provider === 'timelyrouter' || provider === 'bedrock' || provider === 'hq-proxy';
+  return provider === 'grok' || provider === 'openai' || provider === 'openai-codex' || provider === 'anthropic' || provider === 'gemini' || provider === 'local' || provider === 'openrouter' || provider === 'opengateway' || provider === 'timelyrouter' || provider === 'bedrock' || provider === 'hq-proxy' || provider === 'acp:claude';
 }
 
 function authKindForProvider(provider: string, model: string, apiKey?: string): ProviderDecisionAuth {
@@ -3994,6 +4004,7 @@ function defaultModelForProvider(provider: ConcreteProviderName): string {
     case 'opengateway': return OPENGATEWAY_MODEL;
     case 'timelyrouter': return process.env.TIMELYROUTER_MODEL?.trim() || '(configure-model)';
     case 'bedrock': return BedrockProvider.defaultModel;
+    case 'acp:claude': return acpLlmProviderForModel('claude:')?.defaultModel ?? 'claude:';
   }
   throw new Error(`unknown provider: ${provider as string}`);
 }
@@ -13788,6 +13799,12 @@ export function getProviderForConfig(
         throw new Error('Local LLM unavailable: set `llm.baseUrl` via `elanous setup` or LOCAL_LLM_URL env');
       }
       return makeLocalProvider(llm);
+    }
+    // LLM-PROVIDER-ACP-CLAUDE-CONFIG — the configured provider itself is the route (no model ref required).
+    case 'acp:claude': {
+      const route = acpLlmProviderForModel(decision.model.startsWith('claude:') ? decision.model : 'claude:');
+      if (!route) throw new Error('unknown provider: acp:claude');
+      return route;
     }
   }
   // E1 (2026-05-17) — TS2366 closure: explicit unreachable fallback.

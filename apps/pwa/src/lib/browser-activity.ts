@@ -26,9 +26,11 @@ export interface BrowserFacts {
   handoff?: string;
   /** The result said the tab is no longer the person's turn (the person pressed Done · the agent took it back). */
   handedBack?: true;
+  /** VIEW-BROWSER-AGENT-TAB A4 — the browser session actor the step ran in (the widget follows its events by seq). */
+  session?: string;
 }
 
-export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string }
+export interface BrowserWidgetStep { id: string; text: string; status: ToolBlock['status']; url?: string; session?: string }
 
 export interface BrowserWidgetData {
   title: string | null;
@@ -50,6 +52,8 @@ export interface BrowserWidgetData {
   elapsedMs: number | null;
   /** First browser step's start (the card counts the time on from it while the turn runs). */
   startedAt: number | null;
+  /** VIEW-BROWSER-AGENT-TAB A4 — the latest browser session actor of the turn (null = the result named none). */
+  session: string | null;
 }
 
 const BROWSER_TOOL = /desktop_browser_([a-z_]+)/;
@@ -105,6 +109,8 @@ export function browserFactsFromOutput(rawOutput: unknown, maxCaptureChars: numb
   const title = text(body.title);
   if (url) facts.url = url;
   if (title) facts.title = title;
+  const session = text(body.actorSession);
+  if (session && /^browser-[\w-]{1,80}$/.test(session)) facts.session = session;
   const b64 = text(body.dataB64);
   if (b64 && b64.length <= maxCaptureChars) facts.capture = `data:image/png;base64,${b64}`;
   const h = record(body.handoff);
@@ -123,6 +129,7 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
   let title: string | null = null;
   let capture: string | null = null;
   let handoff: string | null = null;
+  let session: string | null = null;
   const sources: string[] = [];
   const steps: BrowserWidgetStep[] = [];
   for (const t of tools) {
@@ -135,10 +142,11 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
     if (stepUrl && t.status === 'done' && !sources.includes(stepUrl)) sources.push(stepUrl);
     if (f?.title) title = f.title;
     if (f?.capture) capture = f.capture;
+    if (f?.session) session = f.session;
     // The person's turn lasts until a result says it is over (a step that says nothing about it keeps it).
     if (f?.handoff) handoff = f.handoff;
     else if (f?.handedBack) handoff = null;
-    steps.push({ id: t.id, text: browserStepWords(t.name, t.args), status: t.status, ...(stepUrl ? { url: stepUrl } : {}) });
+    steps.push({ id: t.id, text: browserStepWords(t.name, t.args), status: t.status, ...(stepUrl ? { url: stepUrl } : {}), ...(f?.session ? { session: f.session } : {}) });
   }
   const running = streaming ? tools.filter((t) => t.status === 'running').at(-1) : undefined;
   const starts = tools.map((t) => t.startedAt).filter((v): v is number => typeof v === 'number');
@@ -148,7 +156,7 @@ export function browserWidget(blocks: readonly ChatBlock[], streaming: boolean, 
     title, url, capture, crop: null, chips: [], sources, steps,
     live: !!running,
     step: running ? browserStepWords(running.name, running.args) : steps.at(-1)?.text ?? null,
-    handoff, elapsedMs, startedAt: starts.length ? Math.min(...starts) : null,
+    handoff, elapsedMs, startedAt: starts.length ? Math.min(...starts) : null, session,
   };
 }
 

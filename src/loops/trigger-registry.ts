@@ -34,7 +34,7 @@ import { nextLoopWindow, previousLoopFire, triggerTickSchedule } from './schedul
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
 import { detectorOwner } from '../kit/supervisor-index/owners.js';
 import { evaluatePredicate, parsePredicate, parseWhen, type ConditionProbes, type Predicate } from './trigger-conditions.js';
-import { graphDigest, parseMemoPolicy, readMemoStreak, warnMemo } from './trigger-memo.js';
+import { graphDigest, parseMemoPolicy, readMemoStreak, warnMemo, ensureTriggerHealth, loadTriggerHealthPolicy, notifyTriggerHealth, readTriggerExceptionStreak, syncTriggerHealth, TRIGGER_HEALTH_DOMAIN } from './trigger-memo.js';
 import { clipWhy, NO_REASON, parseFailureWhyMax } from '../graph-runner/failure-reason.js';
 import type { OutcomeProbe } from './outcome-alarms.js';
 import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
@@ -368,6 +368,7 @@ export function openTriggerRegistry(stateRoot: string, packageRoot = PACKAGE_ROO
     alarm_card TEXT,
     alarm_at TEXT
   )`);
+  ensureTriggerHealth(db);
   ensureLaunchTable(db); // TRIGGER-TICK-NONBLOCKING: the launch ledger lives beside the fires
   try {
     migrateTriggerFiles(db, packageRoot);
@@ -463,7 +464,11 @@ export function shippedTriggerFiles(root: string, registeredPaths: ReadonlySet<s
       }
       try {
         const { doc } = readDefinitionYaml(path);
-        return doc.hasIn(['loop', 'trigger']) || (doc.errors.length && registeredPaths.has(path)) ? [relative(root, path)] : [];
+        // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB (12-17): an events-only `loop.trigger` (autopsy-subscriber · train-manager [manual] …) is an
+        // event-door subscriber (`eln graph event`), not a cron/condition registry row — selecting it made every rail re-register
+        // refuse 29 such graphs («needs exactly one of cron | condition») and exit 1. A registered file is always re-read (its drift shows).
+        const schedulable = doc.hasIn(['loop', 'trigger', 'cron']) || doc.hasIn(['loop', 'trigger', 'condition']);
+        return schedulable || registeredPaths.has(path) || (doc.errors.length && registeredPaths.has(path)) ? [relative(root, path)] : [];
       } catch {
         return [relative(root, path)];
       }
@@ -1239,6 +1244,11 @@ async function collectLaunch(db: Database, row: TriggerRow, window: string, atte
   await fail(db, row, window, attempt, `graph run ${status}${error ? `: ${error}` : ''}`, deps, events);
 }
 
+function isGuardianHostSchedule(row: TriggerRow): boolean {
+  return row.supervisor === 'guardian' && row.goal.kind === 'file-mtime'
+    && row.goal.path === `{stateRoot}/loops/host-schedule/${row.graphId}.stamp`;
+}
+
 async function fail(db: Database, row: TriggerRow, window: string, attempt: number, why: string, deps: TriggerTickDeps, events: TickEvent[],
   options: { final?: boolean } = {}): Promise<void> {
   const now = deps.now();
@@ -1265,17 +1275,19 @@ async function fail(db: Database, row: TriggerRow, window: string, attempt: numb
     debug.log('loops.trigger-registry', 'retry-write-error', { graphId: row.graphId, window, attempt, why: msg }, { level: 'warn' });
     return;
   }
+  const streak = readTriggerExceptionStreak(db, row.graphId);
   const body = `[graph-trigger exception] ${row.graphId} window ${window} (${row.stage}) failed ${attempt}/${row.maxAttempts} attempts: ${why}. `
+    + `Consecutive exceptions: ${streak.count}, first recorded: ${streak.firstAt ?? 'unknown'}. `
     + `Goal: ${row.goal.kind} ${row.goal.path}. Re-run: eln loop trigger retry ${row.graphId} --window ${window}`
     + (row.supervisor ? `. Owner supervisor: loop:${row.supervisor}` : '');
   // COS-LOOP-V4 PR-3 (op-inbound-budget.yaml GRAPH-TRIGGER per_day 0 · exceptions loop-exception): a loop owned by OP (the default
   // trigger owner) sends its exception to the routing table's owner (TC — technical first response), never OP's box. Other owners as before.
   // Deployed host schedules declare guardian as supervisor and OP as owner.
   // Send their exception to the supervisor who maintains the host schedules.
-  const hostSchedule = row.supervisor === 'guardian' && row.goal.kind === 'file-mtime'
-    && row.goal.path === `{stateRoot}/loops/host-schedule/${row.graphId}.stamp`;
-  let cardTo = hostSchedule ? 'GUARDIAN' : row.owner;
-  if (!hostSchedule) {
+  const hostSchedule = isGuardianHostSchedule(row);
+  const mappedOwner = loadTriggerHealthPolicy().owners[row.graphId];
+  let cardTo = mappedOwner ?? (hostSchedule ? 'GUARDIAN' : row.owner);
+  if (!mappedOwner && !hostSchedule) {
     try {
       const b = await import('../kit/mail-door/op-inbound-budget.js');
       if (!b.opMailAllowed('GRAPH-TRIGGER', row.owner)) cardTo = b.exceptionOwner('GRAPH-TRIGGER', row.owner).to;
@@ -1924,6 +1936,13 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     for (const row of rows) results.push(...await Promise.allSettled([stepRow(row)]));
   } else results = await Promise.allSettled(rows.map(stepRow));
   const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  const healthPolicy = loadTriggerHealthPolicy();
+  // R&R C of 트리거 건강 (TRIGGER-OWNER = each trigger's owner) — the liaison map is the one source of who is consulted.
+  const healthConsulted = (await import('../kit/liaison/index.js')).loadLiaisonMap()?.rnr.domains.get(TRIGGER_HEALTH_DOMAIN)?.C ?? null;
+  for (const row of allowed) {
+    syncTriggerHealth(db, row.graphId, isGuardianHostSchedule(row) ? 'GUARDIAN' : row.owner, deps.now(), healthPolicy);
+    await notifyTriggerHealth(db, row.graphId, deps.now(), healthPolicy, deps.postCard, healthConsulted);
+  }
   // OUTCOME-DONE-ALARMS: after the fire/goal bookkeeping, measure what each probed loop actually produced.
   if (!rejected) {
     for (const row of listTriggers(db)) {

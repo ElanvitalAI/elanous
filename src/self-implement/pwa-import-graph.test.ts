@@ -198,14 +198,36 @@ test('deleted imported src files remain reachable so a removal triggers validati
   expect(graph.has('src/other/z.ts')).toBe(false);
 });
 
+/** Does a source text import a runtime builtin (`node:` or `bun:` — bun:sqlite · bun:ffi …) — `from` · bare `import` · `import()` · `require()`? */
+const importsNodeBuiltin = (text: string): boolean => /(?:\bfrom\s+|\bimport\s*\(?\s*|\brequire\(\s*)['"](?:node|bun):/u.test(text);
+
+test('importsNodeBuiltin catches every import form (r1 m2)', () => {
+  for (const form of ["import { a } from 'node:fs';", "export { a } from \"node:fs\";", "import 'node:fs';", "const m = await import('node:fs');", "const fs = require('node:fs');", "import type { X } from 'node:fs';", "import { Database } from 'bun:sqlite';", "const ffi = await import('bun:ffi');"]) {
+    expect(importsNodeBuiltin(form)).toBe(true);
+  }
+  for (const clean of ["import { a } from './fs';", "const s = 'node: is a word';", "// see node:fs docs"]) expect(importsNodeBuiltin(clean)).toBe(false);
+});
+
+// PWA-TYPE-IMPORT-LEAK (0.4.18 P1 · OP 12-17 05:4x): the PWA type program reaches browser-safe src only. The old «≤ 300 files» ceiling
+// is gone (대표 12-04 «단순 상한 래칫 금지 · 측정은 정보 줄») — the size is reported in the failure message; the assertions are structural:
+// no test-only root · no orchestration runtime (graph runner · loops · loop agents · budget) · none of the runner modules whose types
+// the PWA reads through their browser-safe *-types leaves.
 test('real PWA sources resolve root imports from this checkout', () => {
   const cwd = resolve(import.meta.dir, '../..');
   const files = pwaReachableSrcFiles(cwd);
+  const info = `PWA type program reaches ${files.size} src files`;
   expect(files.has('src/tool-runtime/mcp-wire-name.ts')).toBe(true);
   // Test-only roots no longer participate in the PWA TypeScript build.
-  expect(files.has('src/agent-mission/driver.ts')).toBe(false);
-  expect(files.has('src/budget/unified-usage.ts')).toBe(false);
-  expect(files.size).toBeLessThanOrEqual(300);
+  expect([...files].filter((f) => f === 'src/agent-mission/driver.ts'), info).toEqual([]);
+  // r1 m1: the named budget module stays out whatever it imports (kept from main · not folded into the runtime filter)
+  expect(files.has('src/budget/unified-usage.ts'), info).toBe(false);
+  // an orchestration module that touches the node runtime (a pure helper there — a verdict table · a YAML draft — is browser-safe)
+  const runtime = [...files].filter((f) => /^src\/(?:graph-runner|loops|loop-agent|budget)\//u.test(f)
+    && importsNodeBuiltin(readFileSync(join(cwd, f), 'utf8')));
+  expect(runtime, info).toEqual([]);
+  const runners = ['src/graph-v2/author/weave-freeze.ts', 'src/graph-v2/author/alternatives.ts', 'src/graph-v2/author/chat-weave.ts',
+    'src/domains/chat-schedule.ts', 'src/els/mission-workbench.ts', 'src/ux-sim/simkit/ab.ts'].filter((f) => files.has(f));
+  expect(runners, info).toEqual([]);
 });
 
 test('dynamic imports and index resolution stay within repository src', () => {

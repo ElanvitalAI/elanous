@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/RTCU-CAPABILITY-ADAPTER": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "A single dry-run capability persists a verified plan and forced confirmations in the graph ledger."
+    }
+  }
+}

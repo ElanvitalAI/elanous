@@ -25,6 +25,7 @@
 //   수복과 인계 = start-rehearsal (undo: archive the rehearsal run) · start-cut-run (undo: knob back to `from` · archive the run)
 //                · wake-after-cut (one pass · the wake door dedupes per seat) · propose-waiver (mail only) · late cut/publish → OP
 import type { AgentCard } from '../card.js';
+import { cardLabel, postedMsgRef } from '../posted-ref.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, Observation, PlannedAction, Subject } from '../runtime.js';
 import { livePost } from '../live.js';
@@ -238,7 +239,7 @@ export function createBody(env: BodyEnv, deps: ReleaseRocketDeps = liveDeps(env.
           const ids = nc.map(c => c.id);
           const id = deps.post(`release-waiver:${target}:${ids.slice().sort().join(',').slice(0, 300)}`, ctx.card.supervisor,
             `[${ctx.card.name} · 면제 제안] ${target} 발행 ${last.clock?.publishAt ?? '?'} 전 — 크리티컬 아닌 노랑 ${ids.length}: ${ids.slice(0, 12).join(', ')}${ids.length > 12 ? ` +${ids.length - 12}` : ''} · 크리티컬 ${(last.yellow ?? []).length - ids.length} 는 제외 · 결정은 OP: ELANOUS_TRACK=OP eln release checklist set <id> --disposition known-issue`);
-          return { ok: id !== null, line: id !== null ? `면제 제안 우편 #${id} (${ids.length} 칸)` : '면제 제안 이미 보냄(같은 칸 묶음)', ...(id !== null ? { ref: `msg:${id}` } : {}), undo: '제안만 — 기록된 면제 없음(OP 가 무시하면 끝)' };
+          return { ok: id !== null, line: id !== null ? `면제 제안 우편 ${cardLabel(id)} (${ids.length} 칸)` : '면제 제안 이미 보냄(같은 칸 묶음)', ...(id !== null ? { ref: postedMsgRef(id) } : {}), undo: '제안만 — 기록된 면제 없음(OP 가 무시하면 끝)' };
         },
       },
     },

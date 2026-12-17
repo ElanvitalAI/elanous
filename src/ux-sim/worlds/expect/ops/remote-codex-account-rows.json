@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REMOTE-CODEX-ACCOUNT-ROWS": {
+      "expect": "green",
+      "reason": "Host-wide Codex sign-in follows the newest live lease and falls back to default. Explicit account rows stay pinned.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

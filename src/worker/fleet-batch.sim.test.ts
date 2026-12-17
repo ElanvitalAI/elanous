@@ -1,6 +1,10 @@
 // CHILD-HARNESS-PARALLEL-BATCH — sim scene through the REAL fleet door (createWorkerFleet ⊕ the registry) with a simulated
 // child-harness driver whose capsules are in-memory worktrees. Scene: 5 goals, 2 write the same file, a 16 GiB host.
 // Expect: at most 3 capsules at once · the two hot goals run one after another in input order · 5 envelopes · 0 residue.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import { expect, test } from 'bun:test';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
 import { createWorkerFleet, type FleetDriver } from './fleet.js';
@@ -66,4 +70,17 @@ test('sim: 5 goals · 2 share a file · 16 GiB → 3 at once · hot lane in orde
   expect(r.worktreesLeft).toBe(0);
   expect(fleet.kpi({ landings: 0 })).toMatchObject({ capsulesEnded: 5, worktreesLeft: 0 });
   expect(r.summary).toBe('batch child-harness · goals 5 · slots 3 (ram) · lanes 4 (serial 1) · max concurrent 3 · done 5 · GB·h/PR unmeasured · idle RSS 0.0 MiB · worktrees left 0 · local one-laptop · cost table unmeasured');
+});
+
+test('fleet/FLEET-BATCH-REMOTE-CONCURRENCY', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-batch-remote-concurrency-'));
+  try {
+    const only = 'FLEET-BATCH-REMOTE-CONCURRENCY';
+    const result = await runSimWorlds({
+      worldId: 'fleet', seed: 1, engine: 'both', only, stateRoot: universeRoot,
+      runId: only, expectBaseFile: null, isolate: 'inline',
+    });
+    expect(result.scenarios.map(row => [row.engine, row.scenario, row.verdict, row.observedReason]))
+      .toEqual([['legacy', only, 'pass', null], ['graph', only, 'pass', null]]);
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });

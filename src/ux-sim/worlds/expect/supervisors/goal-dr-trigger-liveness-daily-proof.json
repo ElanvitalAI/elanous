@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "supervisors/GOAL-DR-TRIGGER-LIVENESS-DAILY-PROOF": { "expect": "green", "greenSince": "2026-12-16", "reason": "Nine DR trigger links and failure paths measured in an isolated fake control host." } } }

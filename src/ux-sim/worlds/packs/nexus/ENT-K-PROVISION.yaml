@@ -1,0 +1,10 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: ENT-K-PROVISION
+    module: src/ux-sim/sim-world/nexus/ENT-K-PROVISION.ts
+fixture:
+  orgDisplayName: 예시기획
+  document: ENTERPRISE-SPACE.md
+  incomplete: "# 운영 기록\n- 기업 공간: 예시기획\n"
+  unrelated: "unrelated input"

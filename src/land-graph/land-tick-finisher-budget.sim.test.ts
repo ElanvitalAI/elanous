@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runFinisherTicks } from '../ux-sim/sim-world/land/land-tick-finisher-budget.js';
 import { runSmartMergeBacklog } from '../ux-sim/sim-world/supervisors/smart-merge-push-no-regate.js';
 import { tickLand, type LandDeps, type PrInfo } from './land-graph.js';
 
@@ -15,6 +16,27 @@ const sha = (n: number) => `b${String(n).padStart(39, '0')}`;
 const pr = (n: number, state: PrInfo['state'] = 'OPEN'): PrInfo => ({ number: n, head: sha(n), base: 'main', draft: true, state, title: `#${n}`, author: 'HAND-1', files: [] });
 
 describe('LAND-TICK-FINISHER-BUDGET', () => {
+  test('earlier work spends the same budget, then the cursor reaches a merge missed by the open snapshot', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'land-fin-budget-'));
+    try {
+      const ticks = await runFinisherTicks(root);
+      expect(ticks[0]!.phases).toMatchObject({
+        retargetMs: 0, retargetCalls: 0, earlyIntegrateMs: 30_000, earlyIntegrateCalls: 1,
+        finisherPassMs: 0, finisherPassCalls: 1, repairCellMs: 30_000, repairCellCalls: 1,
+        reconcileMs: 160_000, reconcileCalls: 1, reconcileReads: 8, signalMs: 20_000, signalCalls: 1,
+        finisherMs: 240_000,
+      });
+      expect(ticks[0]!.reads).toEqual([70240, 70241, 70242, 70243, 70244, 70245, 70246, 70247]);
+      expect(ticks[0]!.done).toEqual([]);
+      expect(ticks[1]!.reads).toEqual([70248, 70249, 70250, 70251, 70252, 70253, 70254, 70001]);
+      expect(ticks[1]!.done).toEqual(['LAND-REPAIR-70001']);
+      expect(ticks[1]!.phases).toMatchObject({ signalCalls: 2, signalMs: 100, finisherMs: 160_100 });
+      expect(ticks[2]!.reads).toEqual([]);
+      expect(ticks[1]!.at - ticks[0]!.at).toBeLessThanOrEqual(1_200_000);
+      expect(ticks[2]!.at - ticks[1]!.at).toBeLessThanOrEqual(1_200_000);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('the repair-cell reconcile answers listed PRs from the tick\'s own open list — prNow only for the rest', async () => {
     const root = mkdtempSync(join(tmpdir(), 'land-fin-budget-'));
     try {

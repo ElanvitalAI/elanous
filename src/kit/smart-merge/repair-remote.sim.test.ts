@@ -1,47 +1,48 @@
-// SMART-MERGE-REMOTE ① scenes (대표 «무거운 일은 모두 수출» · OP 12-10 08:2x KST: HQ load 47–52 — 6 `land repair one` children each ran
-// `git worktree add` ⊕ `reset --hard` ⊕ merge in /tmp/git-smart-<pr>-*/wt on mshq at once). Shipped policy.yaml · the real
-// placement and the real `inParallel` the repair run uses. No shadow mode.
-//   ① 6 repairs · 3 capable room hosts → HQ git 0 · 6 at once on the hosts (2 each)
-//   ② no capable host (old eln on every host) → the HQ rule: `parallel` at once, never more
-//   ③ the ssh argv runs `land repair one … --here` in the host's checkout under the lane seat (quoted)
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { inParallel, parseRepairPolicy, remoteRepairArgv, repairPlacement } from './repair-lane.js';
+import { inParallel, loadRepairPolicy, remoteRepairArgv, repairPlacement } from './repair-lane.js';
 
-const POLICY = parseRepairPolicy(readFileSync(join(import.meta.dir, 'policy.yaml'), 'utf8'))!;
-const HOSTS = ['msb1', 'minim5', 'spot-aws-1'];
+const remote = { dir: 'repo', seat: 'OP', capacity: () => 1 };
+const target = { pr: 1, branch: 'topic', head: 'a'.repeat(40) };
+const ok = { status: 0, stdout: JSON.stringify({ ...target, result: 'up-to-date', why: 'current' }) };
 
-async function tick(capable: readonly string[], n: number) {
-  const place = repairPlacement(POLICY, capable);
-  const where: string[] = []; let live = 0; let peak = 0;
-  await inParallel(Array.from({ length: n }, (_, i) => i), place.parallel, async (i) => {
-    live++; peak = Math.max(peak, live);
-    where.push(place.host(i) ?? 'hq');
-    await new Promise((r) => setTimeout(r, 5));
-    live--;
-  });
-  return { place, where, peak };
-}
-
-describe('SMART-MERGE-REMOTE (shipped policy)', () => {
-  test('the shipped policy runs repairs remote · 6 at once there · 2 on the HQ', () => {
-    expect([POLICY.mergeOn, POLICY.parallelRemote, POLICY.parallel]).toEqual(['remote', 6, 2]);
+describe('remote repair dispatch', () => {
+  test('shipped policy defers without room and never starts a local repair', async () => {
+    expect(loadRepairPolicy()?.mergeOn).toBe('remote');
+    let calls = 0;
+    const pool = repairPlacement([], { ...remote, run: async () => { calls++; return ok; } });
+    expect([pool.parallel, (await pool.repair(target)).result, calls]).toEqual([0, 'transient', 0]);
   });
 
-  test('① 6 repairs · 3 capable hosts → HQ git 0 · 6 at once · 2 per host', async () => {
-    const r = await tick(HOSTS, 6);
-    console.log(`[repair-remote ①] where ${r.place.where} · peak ${r.peak} · hq ${r.where.filter((w) => w === 'hq').length} · ${HOSTS.map((h) => `${h} ${r.where.filter((w) => w === h).length}`).join(' · ')}`);
-    expect(r.place.where).toBe('remote');
-    expect(r.where.filter((w) => w === 'hq')).toEqual([]);
-    expect(r.peak).toBe(6);
-    expect(HOSTS.map((h) => r.where.filter((w) => w === h).length)).toEqual([2, 2, 2]);
+  test('unequal room, duplicate hosts and out-of-order completion', async () => {
+    const active = new Map<string, number>();
+    const peak = new Map<string, number>();
+    const pool = repairPlacement(['a', 'b', 'b'], { ...remote, capacity: h => h === 'a' ? 1 : 2, run: async argv => {
+      const h = argv[5]!;
+      const n = (active.get(h) ?? 0) + 1;
+      active.set(h, n);
+      peak.set(h, Math.max(peak.get(h) ?? 0, n));
+      await Bun.sleep(h === 'a' ? 10 : 1);
+      active.set(h, active.get(h)! - 1);
+      return ok;
+    } });
+    const rows = await inParallel(Array(12).fill(target), pool.parallel, t => pool.repair(t));
+    expect([pool.parallel, peak.get('a'), peak.get('b'), rows.filter(r => r.result === 'up-to-date').length]).toEqual([3, 1, 2, 12]);
   });
 
-  test('② no capable host → the HQ rule (parallel at once)', async () => {
-    const r = await tick([], 6);
-    expect([r.place.where, r.peak, r.where.every((w) => w === 'hq')]).toEqual(['hq', 2, true]);
-    expect(repairPlacement({ ...POLICY, mergeOn: 'hq' }, HOSTS).where).toBe('hq');
+  test('all hosts lost releases waiting jobs with transient outcomes', async () => {
+    const pool = repairPlacement(['a', 'b'], { ...remote, run: async () => { throw new Error('lost'); } });
+    const rows = await Promise.all([pool.repair(target), pool.repair(target), pool.repair(target)]);
+    expect(rows.map(r => r.result)).toEqual(['transient', 'transient', 'transient']);
+  });
+
+  test('reject receipts for another PR or another head before redecision', async () => {
+    for (const mismatch of [{ pr: 2 }, { head: 'b'.repeat(40) }]) {
+      const pool = repairPlacement(['a'], { ...remote, run: async () => ({
+        status: 0, stdout: JSON.stringify({ ...target, result: 'repaired', why: 'ok', newHead: 'c'.repeat(40), receipt: { kept: true }, ...mismatch }),
+      }) });
+      const row = await pool.repair(target);
+      expect([row.pr, row.head, row.result, row.newHead, row.receipt]).toEqual([1, 'a'.repeat(40), 'transient', undefined, undefined]);
+    }
   });
 
   test('③ ssh argv: the host checkout · the lane seat · `--here` · quoted', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SPOT-RECLAIM-TIME-EVENT": {
+      "expect": "green",
+      "greenSince": "0.4.10 SPOT-WATCH-RECLAIM-TIME-3",
+      "reason": "SPOT-WATCH-RECLAIM-TIME-3: synthetic reclaim events observed at 16:30 drive real watch, guard, decide, and launch handlers cleanly in a temporary-config universe without suppressing the 16:48 spot offer."
+    }
+  }
+}

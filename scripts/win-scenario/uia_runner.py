@@ -1,4 +1,5 @@
 """Run inside the test user's interactive Windows venv. No desktop switching."""
+import ntpath
 import ctypes
 import hashlib
 import json
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import winreg
 
 if sys.platform != "win32" or sys.prefix == sys.base_prefix:
     raise SystemExit("Windows test venv required")
@@ -22,6 +24,7 @@ config = json.loads((ROOT / "scenario.json").read_text(encoding="utf-8"))
 poll = config["poll_ms"] / 1000
 desktop = Desktop(backend="uia")
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.GetForegroundWindow.restype = ctypes.c_void_p
 user32.OpenInputDesktop.restype = ctypes.c_void_p
 user32.CloseDesktop.argtypes = [ctypes.c_void_p]
 user32.GetUserObjectInformationW.argtypes = [
@@ -69,22 +72,20 @@ def safe_text(text):
 
 
 def identity(window):
-    pid = window.process_id()
     try:
+        pid = window.process_id()
         process = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         try:
             created = win32process.GetProcessTimes(process)["CreationTime"].timestamp()
         finally:
             process.Close()
-    except win32api.error:
-        created = None  # Protected or exited. Never infer freshness from a PID alone.
+    except Exception:
+        return None, None  # Protected or exited. Never infer freshness from a PID alone.
     return pid, created
 
 
 def fresh(window, state):
     previous = state["snapshot"].get(window.handle)
-    if previous is None:
-        return True
     current = identity(window)
     return current != previous and current[1] is not None and current[1] > state["started_at"]
 
@@ -111,6 +112,96 @@ def locate(target, state=None, row=None):
     return win, controls[0] if len(controls) == 1 else None
 
 
+UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+
+
+def uninstall_entry(pattern):
+    """(found, DisplayVersion) of the first Uninstall entry whose key name or DisplayName matches.
+    HKCU and HKLM, each in the 64- and 32-bit registry views (x64 emulation on ARM64 included)."""
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                root = winreg.OpenKey(hive, UNINSTALL, 0, winreg.KEY_READ | view)
+            except OSError:
+                continue
+            with root:
+                index = 0
+                while True:
+                    try:
+                        name = winreg.EnumKey(root, index)
+                    except OSError:
+                        break
+                    index += 1
+                    try:
+                        with winreg.OpenKey(root, name, 0, winreg.KEY_READ | view) as key:
+                            values = {}
+                            for value in ("DisplayName", "DisplayVersion"):
+                                try:
+                                    values[value] = winreg.QueryValueEx(key, value)[0]
+                                except OSError:
+                                    pass
+                    except OSError:
+                        continue
+                    shown = values.get("DisplayName")
+                    if pattern.search(name) or isinstance(shown, str) and pattern.search(shown):
+                        version = values.get("DisplayVersion")
+                        return True, version if isinstance(version, str) else None
+    return False, None
+
+
+def version3(text):
+    parts = re.findall(r"\d+", text or "")
+    return ".".join(parts[:3]) if len(parts) >= 3 else None
+
+
+def installer_version(installer):
+    # electron-builder stamps the app version into the NSIS installer's FileVersion.
+    try:
+        info = win32api.GetFileVersionInfo(installer, "\\")
+    except Exception:
+        return None
+    ms, ls = info["FileVersionMS"], info["FileVersionLS"]
+    return "%d.%d.%d" % (ms >> 16, ms & 0xFFFF, ls >> 16)
+
+
+def mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def installer_running(installer, folder):
+    """True while a process with the installer's image name, outside the install folder, is alive
+    (NSIS hands off to a child copy; the installed app may share the name, so its folder is excluded)."""
+    base = ntpath.basename(installer).lower()
+    inside = ntpath.normcase(ntpath.normpath(folder)) + "\\"
+    for pid in win32process.EnumProcesses():
+        try:
+            handle = win32api.OpenProcess(0x0410, False, pid)  # QUERY_INFORMATION | VM_READ
+            try:
+                image = win32process.GetModuleFileNameEx(handle, 0)
+            finally:
+                handle.Close()
+        except Exception:
+            continue
+        path = ntpath.normcase(ntpath.normpath(image))
+        if ntpath.basename(path) == base and not path.startswith(inside):
+            return True
+    return False
+
+
+def install_probe(spec, folder, exe, before, expected, began_at):
+    found, version = uninstall_entry(re.compile(spec["uninstall_display_re"]))
+    stamp = mtime(exe)
+    # Fresh = this run wrote it: the expected version newly registered, or the installed exe rewritten after launch.
+    # A trace left by an earlier install (same version already registered, older exe) never counts.
+    fresh = (expected is not None and version3(version) == expected and before["version"] != expected) or \
+        (stamp is not None and stamp > began_at and stamp != before["mtime"])
+    return {"dir": os.path.isdir(folder), "key": found, "version": version, "fresh": bool(fresh),
+            "busy": installer_running(config["installer"], folder)}
+
+
 def password(control):
     return bool(control.element_info.element.CurrentIsPassword)
 
@@ -129,20 +220,61 @@ def execute(step, row, state, deadline):
     if action == "launch":
         installer = config["installer"]
         # Verify the exact staged executable before starting it. Never use RunAs.
-        subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command",
+        # Windows PowerShell 5.1 (always present) - pwsh 7 is not on a stock PC (WIN-SCENARIO-RUNNER-PS51).
+        ps51 = ntpath.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}  # a pwsh 7 parent's modules break 5.1
+        subprocess.run([ps51, "-NoProfile", "-NonInteractive", "-Command",
                         "if ((Get-AuthenticodeSignature -LiteralPath $env:UIA_INSTALLER).Status -ne 'Valid') { exit 1 }"],
-                       env=dict(os.environ, UIA_INSTALLER=installer), check=True,
+                       env=dict(env, UIA_INSTALLER=installer), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         guard()
         target = step["window"]
         if desktop.windows(title_re=target["title_re"], visible_only=True):
             return False  # stale first-run window
+        # WIN-INSTALL-PROBE-WAIT: a GUI installer returns at once from a shell launch (os.startfile ·
+        # PowerShell `& exe` leaves a stale $LASTEXITCODE). Wait for the installer process itself.
+        spec = config["install"]
+        folder = os.path.expandvars(spec["dir"])
+        exe = ntpath.join(folder, spec["exe"])
+        expected = installer_version(installer)
+        # Snapshot before launch: an earlier install's folder, key or exe must not pass for this one.
+        found, version = uninstall_entry(re.compile(spec["uninstall_display_re"]))
+        before = {"version": version3(version) if found else None, "mtime": mtime(exe)}
+        began, began_at = time.monotonic(), time.time()
         try:
-            os.startfile(installer)
+            proc = subprocess.Popen([installer, *spec["args"]])
         except OSError as exc:
-            if exc.winerror in (740, 1223):  # elevation required or cancelled
+            if getattr(exc, "winerror", None) in (740, 1223):  # elevation required or cancelled
                 raise PermissionError("uac") from exc
             raise
+        state["proc"] = proc
+        def record(rc, probe, reason=None):
+            row["install"] = dict(rc=rc, dir=probe["dir"], key=probe["key"], fresh=probe["fresh"],
+                                  busy=probe["busy"], ms=round((time.monotonic() - began) * 1000))
+            if reason:
+                row["reason"] = reason
+        try:
+            rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            record(None, dict(dir=False, key=False, fresh=False, busy=True), "install-rc")
+            return False
+        state.pop("proc", None)
+        if rc != 0:
+            record(rc, install_probe(spec, folder, exe, before, expected, began_at), "install-rc")
+            return False
+        # The parent may exit before its child copy finishes: poll until done or the step deadline.
+        while True:
+            probe = install_probe(spec, folder, exe, before, expected, began_at)
+            missing = [k for k, ok in (("dir", probe["dir"]), ("key", probe["key"]), ("stale", probe["fresh"]),
+                                       ("busy", not probe["busy"])) if not ok]
+            if not missing:
+                record(rc, probe)
+                break
+            if time.monotonic() >= deadline:
+                record(rc, probe, "install-" + missing[0])
+                return False
+            time.sleep(poll)
     if action == "run_cli":
         cli = os.path.expandvars(config["cli"])
         proc = subprocess.Popen([cli, "doctor", "--fix"], stdout=subprocess.PIPE,
@@ -200,9 +332,238 @@ def execute(step, row, state, deadline):
     return True
 
 
+capture = config.get("capture")
+timeline = {"complete": False, "steps": []}
+origin = time.monotonic()
+
+
+def masks(windows):
+    pattern = re.compile(capture["mask_name_re"])
+    found = []
+    for window in windows:
+        for ctrl in [window, *window.descendants()]:
+            if not ctrl.is_visible():
+                continue
+            if password(ctrl):
+                kind = "password"
+            elif pattern.search(ctrl.element_info.name):
+                kind = "policy"
+            else:
+                continue
+            rect = ctrl.rectangle()
+            box = [rect.left, rect.top, rect.right, rect.bottom]
+            if rect.right <= rect.left or rect.bottom <= rect.top:
+                raise ValueError("mask bounds")
+            found.append({"kind": kind, "rect": box})
+    return found
+
+
+def save_masked(image, regions, offset, path):
+    guard()
+    for region in regions:
+        x, y = offset
+        left, top, right, bottom = region["rect"]
+        image.paste("black", (left-x, top-y, right-x, bottom-y))
+    image.save(path, "PNG")
+
+
+def screen_frame(screen, path):
+    from PIL import ImageGrab
+    guard()
+    regions = masks(screen.windows(visible_only=True))
+    image = ImageGrab.grab()
+    guard()
+    regions += masks(screen.windows(visible_only=True))
+    save_masked(image, regions, (0, 0), path)
+    return regions
+
+
+class Recording:
+    def __init__(self):
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.thread = None
+        self.count = 0
+        self.cancelled = False
+        self.owner = None
+
+    def begin(self, entry):
+        if not capture:
+            return
+        with self.lock:
+            self.owner = entry
+        if self.thread is None and "reason" not in timeline:
+            self.thread = threading.Thread(target=self.record, daemon=True)
+            try:
+                self.thread.start()
+            except RuntimeError:
+                self.thread = None
+                timeline["reason"] = "recording-unavailable"
+
+    def record(self):
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+            try:
+                screen = Desktop(backend="uia")
+                folder = ROOT / "frames"
+                folder.mkdir(exist_ok=True)
+                tick = 0
+                while True:
+                    # A frame belongs to the step active at capture start, even
+                    # when its write crosses a boundary. Empty ranges are null.
+                    with self.lock:
+                        owner = self.owner
+                    pending = folder / "frame.tmp"
+                    regions = screen_frame(screen, pending)
+                    with self.lock:
+                        if self.cancelled:
+                            pending.unlink(missing_ok=True)
+                            return
+                        pending.replace(folder / f"{self.count+1:05d}.png")
+                        self.count += 1
+                        if owner["frames"] is None:
+                            owner["frames"] = [self.count, self.count]
+                        owner["frames"][1] = self.count
+                        for region in regions:
+                            if region not in owner["masks"]:
+                                owner["masks"].append(region)
+                    # Skip missed slots instead of bursting to catch up.
+                    tick = max(tick + 1, int((time.monotonic()-origin)*capture["fps"]) + 1)
+                    due = origin + tick / capture["fps"]
+                    if self.stop.wait(max(0, due - time.monotonic())):
+                        break
+            finally:
+                pythoncom.CoUninitialize()
+        except Exception as exc:
+            # A secure desktop ends capture, but already masked frames remain safe.
+            if isinstance(exc, PermissionError) and str(exc) == "uac":
+                return
+            with self.lock:
+                if not self.cancelled:
+                    timeline["reason"] = "recording-unavailable"
+
+    def close(self):
+        self.stop.set()
+        if self.thread:
+            self.thread.join(timeout=capture["stop_timeout_sec"])
+            with self.lock:
+                if self.thread.is_alive():
+                    self.cancelled = True
+                    timeline["reason"] = "recording-truncated"
+
+    def finish(self, entry, row, shot_masks, final):
+        if not capture:
+            return
+        with self.lock:
+            for region in shot_masks:
+                if region not in entry["masks"]:
+                    entry["masks"].append(region)
+            entry.update(end_ms=entry["start_ms"] + row["ms"], result=row["result"])
+            if "reason" in row:
+                entry["reason"] = row["reason"]
+            timeline["steps"].append(entry)
+        if not final:
+            return
+        if timeline.get("reason") == "recording-unavailable":
+            for prior in timeline["steps"]:
+                prior["frames"] = None
+        timeline["complete"] = (timeline.get("reason") != "recording-truncated"
+                                and len(timeline["steps"]) == len(config["steps"])
+                                and all(s["result"] in ("pass", "skip") for s in timeline["steps"]))
+        pending = ROOT / "timeline.tmp"
+        pending.write_text(json.dumps(timeline), encoding="utf-8")
+        pending.replace(ROOT / "timeline.json")
+
+
+recording = Recording()
+
+
+def snapshot(window, screen, frame):
+    guard()
+    regions = []
+    if capture:
+        rect = window.rectangle()
+        regions = masks(screen.windows(visible_only=True))
+        image = window.capture_as_image()
+        regions += masks(screen.windows(visible_only=True))
+        after = window.rectangle()
+        if ((after.left, after.top) != (rect.left, rect.top)
+                or image.size != (rect.right-rect.left, rect.bottom-rect.top)):
+            raise ValueError("window scale")
+        save_masked(image, regions, (rect.left, rect.top), frame)
+    else:
+        window.capture_as_image().save(frame, "PNG")
+    return hashlib.sha256(frame.read_bytes()).hexdigest(), regions
+
+
+def failure_snapshot(window, final):
+    # The original UIA apartment may be blocked. Reacquire the same HWND
+    # in a fresh apartment and bound this best-effort operation too.
+    result = []
+    frame = pending = final.with_suffix(".failure")
+
+    def take():
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+            try:
+                guard()
+                screen = Desktop(backend="uia")
+                if window is not None:
+                    target, = [w for w in screen.windows(visible_only=True) if w.handle == window.handle]
+                    result.append((*snapshot(target, screen, frame), "window"))
+                    return
+                handle = user32.GetForegroundWindow()
+                if handle:
+                    try:
+                        target, = [w for w in screen.windows(visible_only=True) if w.handle == handle]
+                        result.append((*snapshot(target, screen, frame), "foreground"))
+                        return
+                    except PermissionError:
+                        raise
+                    except Exception:
+                        # Foreground may have disappeared or changed bounds.
+                        pass
+                regions = screen_frame(screen, frame)
+                result.append((hashlib.sha256(frame.read_bytes()).hexdigest(), regions, "screen"))
+            finally:
+                pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+    worker = threading.Thread(target=take, daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=capture["stop_timeout_sec"])
+    except RuntimeError:
+        return None
+    if result and not worker.is_alive():
+        pending.replace(final)
+        return result[0]
+    # A late writer may still finish into the pending name; it never
+    # becomes the step frame and the run exits right after.
+    pending.unlink(missing_ok=True)
+    return None
+
+
 def run(step, state):
     started = time.monotonic()
     row = {"id": step["id"]}
+    entry = dict(id=step["id"], caption="win_scenario.caption." + step["id"],
+                 start_ms=round((started-origin)*1000), frames=None, masks=[])
+    last = step is config["steps"][-1]
+    frame = ROOT / (step["id"] + ".png")
+    shot_masks = []
+    if "skip" in step:
+        row.update(result="skip", reason=step["skip"], ms=0)
+        if step.get("new_only") is False:
+            row["new_only"] = False
+        if last:
+            recording.close()
+        recording.finish(entry, row, [], last)
+        publish(row)
+        return True
     finished = threading.Event()
     lock = threading.RLock()
 
@@ -219,7 +580,27 @@ def run(step, state):
                 row.clear()
                 row.update(id=step["id"], reason="uac")
             row.update(result=result, ms=round((time.monotonic() - started) * 1000))
-            publish(row)
+            if step.get("new_only") is False:
+                row["new_only"] = False
+                if result == "pass" and step.get("expect", {}).get("exists"):
+                    row.update(result="fail", reason="opt-out-window")
+            final = last or row["result"] != "pass"
+            evidence = row.copy()
+            if final:
+                recording.close()
+            regions = shot_masks
+            if (capture and evidence["result"] in ("fail", "timeout")
+                    and evidence.get("reason") != "stale-window"):
+                shot = failure_snapshot(state.get("window"), frame)
+                if shot:
+                    evidence["sha256"], regions, entry["snapshot_source"] = shot
+                else:
+                    # UIA is frozen: masks come only from UIA, so a masked
+                    # final frame is impossible. Store no image, only metadata.
+                    entry.update(snapshot_source="none", snapshot_reason="uia-frozen",
+                                 snapshot_ms=round((time.monotonic()-origin)*1000))
+            recording.finish(entry, evidence, regions, final)
+            publish(evidence)
 
     def watch():
         # Bound blocked UIA/COM calls and notice secure desktop during child waits.
@@ -244,6 +625,7 @@ def run(step, state):
 
     threading.Thread(target=watch, daemon=True).start()
     try:
+        recording.begin(entry)
         result = "pass" if execute(step, row, state, started + step["timeout_sec"]) else "fail"
     except PermissionError as exc:
         result = "needs-human" if str(exc) == "uac" else "fail"
@@ -251,11 +633,16 @@ def run(step, state):
         result = "fail"
     if result == "needs-human" or secure():
         result = "needs-human"
-    elif row.get("reason") != "stale-window":
+    elif (not finished.is_set() and row.get("reason") != "stale-window"
+          and (result == "pass" or not capture)):
         try:
-            frame = ROOT / (step["id"] + ".png")
-            state["window"].capture_as_image().save(frame, "PNG")
-            row["sha256"] = hashlib.sha256(frame.read_bytes()).hexdigest()
+            # A late UIA return must never overwrite watchdog evidence.
+            pending = frame.with_suffix(".pending")
+            digest, regions = snapshot(state["window"], desktop, pending)
+            with lock:
+                if not finished.is_set():
+                    pending.replace(frame)
+                    row["sha256"], shot_masks = digest, regions
         except Exception:
             result = "fail"
     finish("needs-human" if secure() else result)

@@ -54,12 +54,12 @@ export function revivalFailures(): string[] {
   // a guardian body that will not come back: the revival chain first (agent tick → the trigger's own registry pass), then the run
   // doctor (stuck run · lock · host/brain swap), then the Director — never a mail as the first act, never a human
   const u = revive(['GUARDIAN'], false, ['GUARDIAN'], 4);
-  if (u.log.join(' | ') !== 'revive:GUARDIAN | revive:GUARDIAN | order:elans-down:RUN-DOCTOR | order:elans-down:CLAUDE-OP') f.push(`unrevivable ${u.log.join(' | ')}`);
+  if (u.log.join(' | ') !== 'revive:GUARDIAN | revive:GUARDIAN | order:elans-down:RUN-DOCTOR | order:elans-down:OP-DECIDE') f.push(`unrevivable ${u.log.join(' | ')}`);
   if (u.rows[1]?.heal?.argv.join(' ') !== 'loop trigger tick --only guardian') f.push(`unrevivable 2nd door ${u.rows[1]?.heal?.argv.join(' ')}`);
   for (const r of [w, u]) if (r.rows.some(x => x.heal?.owner === 'CROWN')) f.push('a human was asked');
   // the nexus itself gives up only after its attempts: OP never comes back → fallback to the Director
   const m = loadMandate();
-  if (nexusWatch(120, m.revival.nexus_attempts, m).to !== 'CLAUDE-OP') f.push('nexus fallback');
+  if (nexusWatch(120, m.revival.nexus_attempts, m).to !== 'OP') f.push('nexus fallback');
   return f;
 }
 

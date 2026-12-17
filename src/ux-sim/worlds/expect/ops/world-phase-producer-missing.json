@@ -4,7 +4,7 @@
     "ops/WORLD-PHASE-PRODUCER-MISSING": {
       "expect": "green",
       "greenSince": "2026-12-15 WORLD-PHASE-PRODUCER-MISSING",
-      "reason": "The real world-host rail door refuses with the missing world.phase fact and the producer door named, installs once `eln fed phase set --default` writes dev-normal, and refuses a gate-window phase by name."
+      "reason": "Rail install reports missing or broken world.phase facts with rc 78 and the producer in stderr. eln world-phase set dev-normal yields an install ok row. Both release windows close rail by name and the policy default reopens it."
     },
     "ops/WORLD-PHASE-RELEASE-EVENTS": {
       "expect": "green",

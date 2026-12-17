@@ -197,7 +197,8 @@ export function registerFleetCommands(program: Command): void {
         process.exitCode = 1;
         return;
       }
-      const policy = batch.loadFleetBatchPolicy();
+      // TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: goals that carry their own wallclock run under it (the HQ and the worker both read it)
+      const policy = (await import('../worker/fleet-batch-capacity.js')).batchGoalTimeout(batch.loadFleetBatchPolicy(), goals);
       const host = batch.liveBatchHost();
       const { liveFleetIdentity, batchCensus } = await import('../worker/fleet-hq.js');
       // FLEET-BATCH-REMOTE-PLACEMENT r2: a batch HQ dispatched here (signal ⊕ HQ run id) runs local even when this worker cannot
@@ -223,7 +224,9 @@ export function registerFleetCommands(program: Command): void {
       const remoteMod = await import('../worker/fleet-batch-remote.js');
       const prAccess = remoteMod.batchNeedsPrAccess(goals);
       const prefer = remoteMod.batchPreferHost(goals);
-      const remoteRoom = measureRemote ? remoteMod.batchRemoteRoom(host.hostname, policy, { admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}) }) : undefined;
+      const avoid = remoteMod.batchAvoidHosts(goals);
+      const readRoom = () => remoteMod.batchRemoteRoom(host.hostname, policy, { admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}), ...(avoid.length ? { avoid } : {}) });
+      const remoteRoom = measureRemote ? readRoom() : undefined;
       const byHost = remoteRoom || placedWorker ? {}
         : await batchCensus(identity, async () => (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost);
       const eligibleRemoteHosts = contract.universe === 'prod' && opts.kind === 'child-harness' && Object.keys(byHost).length > 0
@@ -286,17 +289,18 @@ export function registerFleetCommands(program: Command): void {
           // FLEET-INDIVISIBLE-SKIP-DECOMPOSE — `--no-decompose` or a goal's «indivisible: true» launches it as one capsule, no walk
           const asOne = goals.filter((g) => opts.decompose === false || g.indivisible === true);
           const toWalk = goals.filter((g) => !asOne.includes(g));
-          const placement = batch.planFleetBatch(common).placement;
-          const split = toWalk.length > 0 && placement.mode === 'local' && opts.kind === 'child-harness'
-            ? await (async () => {
+          const planBeforeSplit = batch.planFleetBatch(common);
+          const { placement } = planBeforeSplit;
+          const split = toWalk.length > 0
+            ? await batch.decomposeIfReady(planBeforeSplit, async () => {
               const { decomposeBatchGoals } = await import('../worker/fleet-decompose-batch.js');
               const { runGoalDecompose } = await import('../worker/fleet-decompose-graph.js');
               const { liveFleetDecomposePorts } = await import('../worker/fleet-decompose-live.js');
-              const ports = await liveFleetDecomposePorts({ policy: decPolicy, repo, eln: contract.eln.argv, batchArgs: ['--repo', repo], signal: abort.signal });
+              const ports = await liveFleetDecomposePorts({ policy: decPolicy, repo, eln: contract.eln.argv, signal: abort.signal });
               // a non-code goal (or one refused for its kinds) is launched as is — its work graph is its plan, never a code split
               const asIs = (g: import('../worker/fleet-batch.js').BatchGoal): boolean => { const b = batch.resolveBatchGoalBody(g, bodyKinds); return !b.ok || !b.code; };
               return decomposeBatchGoals(toWalk, (g, onRouted) => runGoalDecompose(g, ports, { onRouted }), asIs);
-            })()
+            })
             : null;
           const launchGoals = split ? [...asOne, ...await split.launch] : goals;
           let remote: import('../worker/fleet-batch.js').BatchRemoteDispatch | undefined;
@@ -337,7 +341,8 @@ export function registerFleetCommands(program: Command): void {
         const s = result.plan.slots;
         console.log(`slots ${s.slots} (limited by ${s.limitedBy}) · ram ${s.ramSlots} (${Math.round(s.usableRamMb)} MiB ÷ ${s.perCapsuleMb}) · cpu ${s.cpuSlots} · llm ${s.llmSlots ?? '—'}`);
         for (const l of result.plan.lanes) console.log(`  ${l.serial ? 'serial' : 'single'} ${l.lane}: ${l.goals.join(' → ')}`);
-        for (const e of result.envelopes) console.log(`  [${e.state}] ${e.id} ${e.workerId ?? '-'} · ${e.summary.split('\n')[0]}${e.left.length ? ` · left ${e.left.join(' · ')}` : ''}`);
+        const { fleetBatchEnvelopeLines } = await import('../worker/fleet-batch-cli-summary.js');
+        for (const line of fleetBatchEnvelopeLines(result.envelopes, measureRemote ? readRoom : undefined)) console.log(line);
         for (const r of remoteRuns) console.log(`[remote-batch-run] ${r.runId} ${r.originHost} → ${r.executionHost}`);
         console.log(result.summary);
       }
@@ -401,14 +406,14 @@ export function registerFleetCommands(program: Command): void {
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; contract?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -424,6 +429,8 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
         ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}),
         ...(typeof o.preferHost === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(o.preferHost) ? { preferHost: o.preferHost } : {}),
+        ...(typeof o.timeoutMin === 'number' && Number.isInteger(o.timeoutMin) && o.timeoutMin > 0 ? { timeoutMin: o.timeoutMin } : {}),
+        ...(Array.isArray(o.avoidHosts) ? ((hs) => (hs.length ? { avoidHosts: hs } : {}))(o.avoidHosts.filter((h): h is string => typeof h === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h))) : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
         ...(o.indivisible === true ? { indivisible: true } : {}),
         ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(brain ? { brain } : {}),

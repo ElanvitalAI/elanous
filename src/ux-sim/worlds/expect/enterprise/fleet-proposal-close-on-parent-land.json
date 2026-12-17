@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/FLEET-PROPOSAL-CLOSE-ON-PARENT-LAND": {
+      "expect": "green",
+      "greenSince": "2026-12-15",
+      "reason": "C1, E1 and U1 cover same-tick and prior landings, merge SHA comments, unmerged parents and main-based proposals."
+    }
+  }
+}

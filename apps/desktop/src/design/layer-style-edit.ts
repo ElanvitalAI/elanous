@@ -12,6 +12,11 @@ export {
   resolveLayerVisual,
   layerStyleFieldText,
   layerDisplayText,
+  type LayerPaint,
+  layerPaint,
+  type LayerLayout,
+  layerLayout,
+  DESIGN_PREVIEW_TEXT_COLOR,
   type LatestWinsSaver,
   createLatestWinsSaver,
 } from '../../../../src/design/layer-style-edit.js';

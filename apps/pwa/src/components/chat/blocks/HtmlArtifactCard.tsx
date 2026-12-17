@@ -89,6 +89,13 @@ function applyFrameInlineStyle(frame: HTMLIFrameElement, style: CSSProperties | 
   frame.style.maxHeight = typeof style?.maxHeight === 'string' ? style.maxHeight : '';
 }
 
+// Chromium preserves the sandboxed browsing context only when both hosts stay connected.
+function moveLiveFrame(host: HTMLElement, frame: HTMLIFrameElement): boolean {
+  if (!frame.isConnected || !host.isConnected || !('moveBefore' in host) || typeof host.moveBefore !== 'function') return false;
+  host.moveBefore(frame, null);
+  return true;
+}
+
 export function HtmlArtifactCard({ href, title, read, canFrame, preferSnapshotOnCors }: HtmlArtifactCardProps) {
   const desktop = useIsDesktopApp();
   const sideOpen = useSideBrowserOpen();
@@ -109,6 +116,7 @@ export function HtmlArtifactCard({ href, title, read, canFrame, preferSnapshotOn
   // Persistent single iframe DOM node + offscreen parking container when moving between card/panel/full/browser.
   const frameElRef = useRef<HTMLIFrameElement | null>(null);
   const parkedHostRef = useRef<HTMLDivElement | null>(null);
+  const cardSlotRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useRef<HTMLDivElement | null>(null);
   const lastFrameModeRef = useRef<string>('');
   const savedScrollRef = useRef<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -247,8 +255,9 @@ export function HtmlArtifactCard({ href, title, read, canFrame, preferSnapshotOn
     };
     frame.addEventListener('error', onFrameError);
 
-    if (slotRef.current && frame.parentNode !== slotRef.current) {
-      slotRef.current.appendChild(frame);
+    const slot = where === 'card' ? cardSlotRef.current : slotRef.current;
+    if (slot && frame.parentNode !== slot && !moveLiveFrame(slot, frame)) {
+      slot.appendChild(frame);
       if (savedScrollRef.current.top || savedScrollRef.current.left) {
         frame.scrollTop = savedScrollRef.current.top;
         frame.scrollLeft = savedScrollRef.current.left;
@@ -291,7 +300,12 @@ export function HtmlArtifactCard({ href, title, read, canFrame, preferSnapshotOn
   };
 
   const moveWhere = (next: Where) => {
-    captureScroll();
+    // Return before React removes the panel portal. A detached iframe has already lost its document.
+    const frame = frameElRef.current;
+    const card = cardSlotRef.current;
+    if (!(where === 'panel' && next === 'card' && frame && card && moveLiveFrame(card, frame))) {
+      captureScroll();
+    }
     setWhere(next);
   };
 
@@ -336,10 +350,10 @@ export function HtmlArtifactCard({ href, title, read, canFrame, preferSnapshotOn
         <div data-elanous-html-loading="" className="flex items-center justify-center bg-muted/30 text-muted-foreground" style={{ height: `${POLICY.maxViewportPct / 2}vh` }}>Loading the report…</div>
       )}
       {lifted && drawn && <div key="report-placeholder" aria-hidden data-elanous-html-placeholder="" style={inlineStyle} className="bg-muted/20" />}
-      {where === 'card' && render && usesIframe && (
+      {(where === 'card' || where === 'panel') && render && usesIframe && (
         ssrOnly
           ? <SsrFallbackFrame render={render} name={name} className={CARD_FRAME_CLASS} style={inlineStyle} />
-          : <div key="slot-card" data-elanous-html-layer="card" data-elanous-html-slot="card" ref={slotRef} className="w-full" />
+          : <div key="slot-card" data-elanous-html-layer="card" data-elanous-html-slot="card" hidden={where !== 'card'} ref={cardSlotRef} className="w-full" />
       )}
       {where === 'card' && render?.kind === 'snapshot' && (
         <div data-elanous-html-snapshot="" className="w-full overflow-auto" style={inlineStyle}>

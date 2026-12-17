@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-CENSUS-REPLACES-NOT-REGISTERED
+    module: src/ux-sim/sim-world/ops/ops-census-replaces-not-registered.ts

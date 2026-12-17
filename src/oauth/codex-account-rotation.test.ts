@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { decideCodexRotation } from './codex-account-rotation.js';
 import { decideFallback } from './fallback-chain.js';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { recordCreditBalances } from '../budget/codex-credit-pace.js';
 import { writeAvailabilityState, writeQuotaSignal } from '../budget/codex-reset-credit-state.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
@@ -291,5 +291,64 @@ describe('CREDIT-SPEND-ORDER — 크레딧 진입은 머물든 옮기든 💳 �
         expect(t.events.filter((e) => e === 'credit-spend-alert-skipped')).toHaveLength(1); // 둘째 호출 = already-alerted-today
       } finally { t.cleanup(); }
     });
+  }
+});
+
+// CODEX-OWNER-MIRROR-EXPIRED-REMOTE (12-08 S1): mbp·msb1 — codex third 계정 미러 만료/없음 +
+// 기본 계정 97% 소진 → 폴백 실패 → 구현 캡슐 40초 pod-died. 이 시험은 회전이 «미러 항목의
+// 만료»를 감지해 unhealthy 로 표시하는지(= 회전이 죽은 third 로 넘어가지 않는지)를 고정한다.
+test('CODEX-OWNER-MIRROR-EXPIRED-REMOTE — 만료된 owner-mirror third 계정은 회전 후보에서 unhealthy 로 빠진다', () => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-mirror-expired-'));
+  const previousState = process.env.ELANOUS_STATE_DIR;
+  const previousSource = process.env.ELANOUS_STATE_DIR_SOURCE;
+  const mirrorEnv = ['CODEX_HOME', 'ELANOUS_REMOTE_CODEX_ACCESS_ONLY', 'ELANOUS_REMOTE_CODEX_MIRROR_PATH'] as const;
+  const previousMirror = mirrorEnv.map(key => [key, process.env[key]] as const);
+  _setCodexAccountOutboundSenderForTesting(() => true);
+  try {
+    process.env.ELANOUS_STATE_DIR = root;
+    delete process.env.ELANOUS_STATE_DIR_SOURCE;
+    setElanousConfigDir(root);
+    const storePath = join(root, 'auth.json');
+    const homes: Record<string, string> = {};
+    for (const name of ['third', 'team']) {
+      homes[name] = join(root, name); mkdirSync(homes[name]!, { recursive: true });
+    }
+    // ⛔ third 는 정본 스토어에 두지 않는다 — 미러가 들여온 계정(#126554 후보 우주)이어야
+    // buildRotationCandidates 가 미러 행(storePath === mirrorPath)을 그대로 심는다.
+    saveTokens('openai-codex:team', { accessToken: 'tok-team', refreshToken: 'ref-team', expiresAt: null }, { mirrorCodex: false, codexHome: homes.team }, storePath);
+    // 기본 계정 = third 홈, 97% 소진(미달 — 핀 해제 없이 회전이 일어나는 소진 국면).
+    saveTokens('openai-codex', { accessToken: 'tok-default', refreshToken: 'ref-default', expiresAt: null }, { mirrorCodex: false, codexHome: homes.third }, storePath);
+    writeQuotaSignal(undefined, 97, homes.third, undefined, { balance: 0, hasCredits: false });
+    writeQuotaSignal(undefined, 10, homes.team, undefined, { balance: 0, hasCredits: false });
+    // owner mirror 스토어: third 의 접근 사본이 «만료» 상태(expiresAt 과거) — readCodexOwnerAccessMirror 가 throw(reason=expiry).
+    const mirrorPath = join(root, 'remote-parent-credentials', 'cli-mirror', 'auth.json');
+    delete process.env.CODEX_HOME;
+    process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
+    process.env.ELANOUS_REMOTE_CODEX_MIRROR_PATH = mirrorPath;
+    mkdirSync(dirname(mirrorPath), { recursive: true });
+    // 액세스 전용 미러(리프레시 없음): camelCase refreshToken 와 스네이크 refresh_token 이 모두
+    // 빈 문자열이어야 readCodexOwnerAccessMirror 의 reason 사다리가 refresh-missing/refresh-not-empty
+    // 를 넘어 expiry 까지 내려간다(12-08 S1 실계측 reason=expiry).
+    saveTokens('openai-codex:third', { accessToken: 'mirror-tok', refreshToken: '', expiresAt: Date.now() - 60_000 }, { mirrorCodex: true, codexHome: homes.third, authMode: 'chatgpt' }, mirrorPath);
+    const mirrorRaw = JSON.parse(readFileSync(mirrorPath, 'utf8')) as { providers: Record<string, { tokens: { refresh_token?: string } }> };
+    mirrorRaw.providers['openai-codex:third']!.tokens.refresh_token = '';
+    writeFileSync(mirrorPath, JSON.stringify(mirrorRaw));
+    const env = { ELANOUS_CODEX_ACCOUNT: '', CODEX_HOME: homes.third } as NodeJS.ProcessEnv;
+    const inspection = inspectCodexRotation(env, { storePath });
+    const mirrorThird = inspection.candidates.find((c) => c.storeKey === 'openai-codex:third');
+    expect(mirrorThird?.mirrorRejected).toBe('expiry');
+    expect(mirrorThird?.unhealthy).toBe(true);
+    // 97% 국면(credit-pace 없음·크레딧 0) — 죽은 third 미러로 회전하지 않는다: 해결이 team 이거나 머물더라도 third 미러 아님.
+    const resolved = resolveCodexAccountForRun(env, { storePath });
+    expect(resolved.name).not.toBe('third');
+  } finally {
+    _setCodexAccountOutboundSenderForTesting(null);
+    for (const [key, value] of previousMirror) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    resetElanousConfigDir();
+    if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousState;
+    if (previousSource === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = previousSource;
+    rmSync(root, { recursive: true, force: true });
   }
 });

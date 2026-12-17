@@ -57,6 +57,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         queueDrop: k => readDrops().get(k) ?? null,
         reviewHold: p => reviewAdmission({ pr: p.number, head: p.head, title: p.title, labels: [], files: p.files, landHold: null,
           pregateSecurity: null, reviews, waivers: [], now: NOW.getTime(),
+          // #47545: the fix heads here are the author's own pushes (no auto-repair mark) — the absence window keeps covering them
+          repairPush: () => false,
           carries: () => (sameDiff ? { same: true, via: 'patch-id', patchId: 'sim-own-diff' } : { same: false }) as IdentityMatch }, policy),
         ...extra });
       const decision = async (extra: Partial<LandDeps> = {}): Promise<Decision & { pr: number }> => {

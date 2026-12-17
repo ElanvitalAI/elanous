@@ -49,8 +49,96 @@ export function decideGreenIntake(r: Receipt, pr: GreenPr, line: QueueLine | und
   if (pr.roundCap) return 'round-cap';
   const previous = line?.note.match(/(?:^|\s)head(?:=|\s+)([a-f0-9]{12,40})\b/i)?.[1]?.slice(0, 12).toLowerCase();
   if (previous === pr.head.slice(0, 12) || previous === r.head.slice(0, 12)) return 'in-queue';
-  if (r.at <= (times.admitted ?? -1) || (r.head === times.departedHead && r.at <= (times.departed ?? -1))) return;
-  return (times.repeats ?? 0) >= cap ? 'repeat-cap' : 'admit';
+  const blocked = intakeHistoryBlock(r, times, cap);
+  if (blocked === 'admitted' || blocked === 'predates-departure') return;
+  return blocked ?? 'admit';
+}
+
+/**
+ * LAND-TRAIN-DIAG-SHARED-JUDGE: the intake's history verdict on one receipt — ONE function the sweep (decideGreenIntake) and the
+ * diagnosis doors (`eln land train plan` · `resolve --diagnose`) both call, so a diagnosis never says «car» for a PR the intake
+ * refuses (12-17 02:5x: plan showed culprit / repeat-cap PRs #46038 #41893 … as boardable).
+ * `admitted` = this receipt already boarded once · `predates-departure` = the head left the train (culprit · park) after this
+ * receipt was written — a new pregate GREEN is the way back · `repeat-cap` = the re-admission cap is reached.
+ */
+export function intakeHistoryBlock(r: { head: string; at: number }, times: History, cap: number): 'admitted' | 'predates-departure' | 'repeat-cap' | undefined {
+  if (r.at <= (times.admitted ?? -1)) return 'admitted';
+  if (r.head === times.departedHead && r.at <= (times.departed ?? -1)) return 'predates-departure';
+  return (times.repeats ?? 0) >= cap ? 'repeat-cap' : undefined;
+}
+
+/** The ledger rows the intake replays (substring prefilter before JSON.parse). */
+const intakeRow = (line: string) => line.includes('train.green-') || line.includes('train.stale-divert') || line.includes('train.parked')
+  || line.includes('train.human') || line.includes('train.round-cap-verdict');
+
+/** One ledger row folded into a PR's intake history (shared by the serve's replay and the diagnosis doors). */
+function foldIntakeRow(h: History, row: Record<string, unknown>): void {
+  // Two-phase admission: the intent (repeat counted) is appended before the queue rename, the commit after it.
+  if (row.event === 'train.green-intake-intent' && typeof row.receiptAt === 'number' && typeof row.repeats === 'number'
+    && typeof row.receipt === 'string' && typeof row.head === 'string') {
+    h.reserved = { receipt: row.receipt, head: row.head, at: row.receiptAt, repeats: row.repeats,
+      prior: typeof row.prior === 'number' ? row.prior : row.repeats };
+    h.repeats = Math.max(h.repeats ?? 0, row.repeats);
+  }
+  if (row.event === 'train.green-intake' && typeof row.receiptAt === 'number') {
+    h.admitted = row.receiptAt;
+    if (typeof row.repeats === 'number') h.repeats = row.repeats;
+    if (h.reserved?.receipt === row.receipt) delete h.reserved;
+  }
+  const departed = row.event === 'train.green-departure' ? row.departed :
+    (row.event === 'train.stale-divert' || row.event === 'train.parked') && typeof row.at === 'string' ? Date.parse(row.at) : undefined;
+  if (typeof departed === 'number' && Number.isFinite(departed) && departed >= (h.departed ?? -1)) {
+    h.departed = departed;
+    if (typeof row.head === 'string') h.departedHead = row.head;
+  }
+  if (row.event === 'train.human' && row.why === 'repeat-cap') {
+    h.card = true;
+    h.cardPending = row.cardPending === true;
+  }
+  if (row.event === 'train.round-cap-verdict' && typeof row.head === 'string') h.prescribedHead = row.head;
+  if (row.event === 'train.green-intake-card-failed') h.cardPending = true;
+  if (row.event === 'train.green-intake-card-sent') h.cardPending = false;
+}
+
+/**
+ * LAND-TRAIN-DIAG-SHARED-JUDGE: why the intake would refuse each of these cars — the same replay (foldIntakeRow) and verdict
+ * (intakeHistoryBlock) the serve's sweep runs, plus the last `train.culprit` row on the car's head (named first: it is the cause of
+ * the departure). `receiptAt` = the car's GREEN receipt mtime · undefined = unreadable (only the culprit / repeat-cap read).
+ * Absent from the map = the intake history does not block the car.
+ */
+export function intakeBlockers(log: string, cap: number, cars: readonly { pr: number; head: string; receiptAt?: number }[]): Map<number, string> {
+  const want = new Set(cars.map(c => c.pr));
+  const history = new Map<number, History>();
+  const culprit = new Map<number, { head: string; at: number; why: string }>();
+  for (const line of log.split('\n')) {
+    const isCulprit = line.includes('"train.culprit"');
+    if (!isCulprit && !intakeRow(line)) continue;
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (typeof row.pr !== 'number' || !want.has(row.pr)) continue;
+    if (isCulprit && row.event === 'train.culprit' && typeof row.head === 'string' && typeof row.at === 'string') {
+      culprit.set(row.pr, { head: row.head, at: Date.parse(row.at), why: typeof row.why === 'string' ? row.why : 'culprit' });
+      continue;
+    }
+    if (!history.has(row.pr)) history.set(row.pr, {});
+    foldIntakeRow(history.get(row.pr)!, row);
+  }
+  const out = new Map<number, string>();
+  const same = (a: string, b: string) => a.slice(0, 12).toLowerCase() === b.slice(0, 12).toLowerCase();
+  for (const car of cars) {
+    const c = culprit.get(car.pr);
+    const h = history.get(car.pr) ?? {};
+    if (c && same(c.head, car.head) && (car.receiptAt === undefined || car.receiptAt <= c.at)) {
+      out.set(car.pr, `culprit @${car.head.slice(0, 12)}: ${c.why} — a new head or a new pregate GREEN is the way back`);
+      continue;
+    }
+    const verdict = car.receiptAt === undefined
+      ? ((h.repeats ?? 0) >= cap ? 'repeat-cap' : undefined)
+      : intakeHistoryBlock({ head: h.departedHead && same(h.departedHead, car.head) ? h.departedHead : car.head, at: car.receiptAt }, h, cap);
+    if (verdict === 'predates-departure') out.set(car.pr, `receipt predates departure @${car.head.slice(0, 12)} (${new Date(h.departed!).toISOString()}) — run pregate for a new GREEN receipt`);
+    else if (verdict === 'repeat-cap') out.set(car.pr, `repeat-cap: ${h.repeats} GREEN re-admissions ≥ cap ${cap}${h.card ? ' (human card sent)' : ''}`);
+  }
+  return out;
 }
 
 type GreenIntakeDeps = Pick<ServeDeps, 'ledger' | 'card' | 'loopOwner'> & {
@@ -195,6 +283,9 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   /** TRAIN-HONOR-LAND-HOLD: pr → PR head (12) whose «held» skip is already in the ledger — one row per PR@head (not per sweep · not per
    *  receipt · not again after a restart: replayed from the ledger below) */
   const heldLogged = new Map<number, string>();
+  /** LAND-TRAIN-DRAFT-NO-SPIN: pr → PR head (12) whose «draft» skip is already in the ledger — one row per PR@head, replayed from the
+   *  ledger after a restart (12-17 02:5x: 117 «draft» rows / 8 PRs in 1 h, the same drafts re-read and re-logged every sweep). */
+  const draftLogged = new Map<number, string>();
   /** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE C2: pr → receipt head (12) whose «dropped» skip is already in the ledger this process. */
   const droppedLogged = new Map<number, string>();
   const reviewFailLogged = new Map<number, string>();
@@ -208,40 +299,15 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
   try { log = readFileSync(d.ledgerFile, 'utf8'); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
   for (const line of log.split('\n')) {
-    if (!line.includes('train.green-') && !line.includes('train.stale-divert') && !line.includes('train.parked') && !line.includes('train.human')
-      && !line.includes('train.round-cap-verdict')) continue;
+    if (!intakeRow(line)) continue;
     let row: Record<string, unknown>;
     try { row = JSON.parse(line); } catch { continue; }
     if (typeof row.pr !== 'number') continue;
     if (row.event === 'train.green-intake-skip' && row.why === 'held' && typeof row.head === 'string') heldLogged.set(row.pr, row.head);
+    if (row.event === 'train.green-intake-skip' && row.why === 'draft' && typeof row.head === 'string') draftLogged.set(row.pr, row.head);
     if (row.event === 'train.green-intake') heldLogged.delete(row.pr);
-    const h = state(row.pr);
     if (row.event === 'train.green-departure-action' && typeof row.departed === 'number') departureActions.add(`${row.pr}:${row.departed}`);
-    // Two-phase admission: the intent (repeat counted) is appended before the queue rename, the commit after it.
-    if (row.event === 'train.green-intake-intent' && typeof row.receiptAt === 'number' && typeof row.repeats === 'number'
-      && typeof row.receipt === 'string' && typeof row.head === 'string') {
-      h.reserved = { receipt: row.receipt, head: row.head, at: row.receiptAt, repeats: row.repeats,
-        prior: typeof row.prior === 'number' ? row.prior : row.repeats };
-      h.repeats = Math.max(h.repeats ?? 0, row.repeats);
-    }
-    if (row.event === 'train.green-intake' && typeof row.receiptAt === 'number') {
-      h.admitted = row.receiptAt;
-      if (typeof row.repeats === 'number') h.repeats = row.repeats;
-      if (h.reserved?.receipt === row.receipt) delete h.reserved;
-    }
-    const departed = row.event === 'train.green-departure' ? row.departed :
-      (row.event === 'train.stale-divert' || row.event === 'train.parked') && typeof row.at === 'string' ? Date.parse(row.at) : undefined;
-    if (typeof departed === 'number' && Number.isFinite(departed) && departed >= (h.departed ?? -1)) {
-      h.departed = departed;
-      if (typeof row.head === 'string') h.departedHead = row.head;
-    }
-    if (row.event === 'train.human' && row.why === 'repeat-cap') {
-      h.card = true;
-      h.cardPending = row.cardPending === true;
-    }
-    if (row.event === 'train.round-cap-verdict' && typeof row.head === 'string') h.prescribedHead = row.head;
-    if (row.event === 'train.green-intake-card-failed') h.cardPending = true;
-    if (row.event === 'train.green-intake-card-sent') h.cardPending = false;
+    foldIntakeRow(state(row.pr), row);
   }
   // Recovery: an intent whose queue rename landed (the line carries its receipt) is committed now. One whose rename did
   // not land stays reserved — its repeat stays counted and the next sweep re-drives that receipt without counting it again.
@@ -291,9 +357,20 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     const handled = new Set<number>();
     if (!candidates.length) return handled;
     const facts = await d.facts([...new Set(candidates.map(r => r.pr))]);
+    // LAND-TRAIN-DRAFT-NO-SPIN: a draft is not a candidate — left out here, before any identity · commit-time · queue-lock work, with
+    // one skip row per PR@head. Its receipt stays unseen, so the first sweep after «ready» (draft → false in the facts) judges it.
     const pending = candidates.filter(r => {
       const pr = facts.get(r.pr);
-      return r.at >= since || (pr?.state === 'OPEN' && !pr.draft && pr.head === r.head);
+      if (pr?.state === 'OPEN' && pr.draft) {
+        const prHead = pr.head.slice(0, 12);
+        if (r.at >= since && draftLogged.get(r.pr) !== prHead) {
+          draftLogged.set(r.pr, prHead);
+          d.ledger({ event: 'train.green-intake-skip', pr: r.pr, why: 'draft', head: prHead, receipt: r.receipt });
+        }
+        return false;
+      }
+      if (pr?.state === 'OPEN') draftLogged.delete(r.pr);
+      return r.at >= since || (pr?.state === 'OPEN' && pr.head === r.head);
     });
     const eligible = new Set(pending.map(r => r.receipt));
     const judged = new Set<string>();

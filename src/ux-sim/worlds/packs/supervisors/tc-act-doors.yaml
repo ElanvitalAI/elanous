@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-ACT-DOORS, module: src/ux-sim/sim-world/supervisors/tc-act-doors.ts }

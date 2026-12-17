@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LLM-PROVIDER-ACP-CLAUDE-CONFIG": {
+      "expect": "green",
+      "greenSince": "2026-12-17 LLM-PROVIDER-ACP-CLAUDE-CONFIG",
+      "reason": "llm.provider acp:claude is kept, routes to the ACP Claude provider (never auto or grok), an unknown provider stays auto, and the December 8 decision card renders."
+    }
+  }
+}

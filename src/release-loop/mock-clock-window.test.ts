@@ -1,6 +1,7 @@
 // N02/N07: exercise the production release scheduler against an isolated ledger and injected clock/faults.
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { resourceFacts } from '../kit/resource-facts/index.js';
 import { rejudgeTick } from '../steward/rejudge-tick.js';
 import { collectOverview, readSchedulerExecutionRows, type CollectDeps, type SchedulerExecutionObservation } from '../ops/overview-collect.js';
 import { bindingResource } from '../ops/overview.js';
@@ -24,7 +25,10 @@ function replay() {
   const rcCalls: Array<{ version: string; selection: { shards?: number; remote?: string } }> = [];
   const notices: string[] = [];
   const clock = { at: new Date(cut - 24 * 60 * 60_000) };
+  const facts = resourceFacts();
   const deps: RehearsalDeps = {
+    resourceFacts: { ...facts, hosts: facts.hosts.map(host =>
+      host.host === 'aws1' ? { ...host, paid: true, paidApproved: true } : host) },
     now: () => clock.at, schedules: () => [schedule], hardIntervalHours: 12,
     cloudVmAdapter: { start: async () => {}, stop: async () => {}, status: async () => ({ host: 'aws1', state: 'running' }) },
     shardPlan: () => ({ shards: 4, testFiles: 12, gatePlanShards: 4, resources: { cpus: 16, freeBytes: 12e9, totalBytes: 24e9 }, unmeasured: null }),
@@ -172,12 +176,12 @@ test('N02: unreadable steward stamp is not mistaken for a successful run; repair
   // EISDIR is a deterministic read fault even under root, unlike chmod-based permission tests.
   mkdirSync(stampPath);
   let runs = 0;
-  const events: Array<{ event: string; decision: string }> = [];
+  const events: Array<{ event: string; decision: unknown }> = [];
   const deps = {
     now: () => new Date('2026-10-10T01:00:00Z'), config: () => ({ rejudgeEveryMinutes: 60 }),
     stampPath, pendingPath, load: () => 0,
     run: async () => { runs++; return { code: 0, stdout: '[]\n', stderr: '', timedOut: false }; },
-    log: (event: string, data: { decision: string }) => { events.push({ event, decision: data.decision }); },
+    log: (event: string, data: Record<string, unknown>) => { events.push({ event, decision: data.decision }); },
   };
   const failed = await rejudgeTick(deps);
   expect(failed.decision).toBe('failed');

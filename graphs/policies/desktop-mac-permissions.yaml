@@ -1,0 +1,45 @@
+settings:
+  screen: x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture
+  accessibility: x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility
+  microphone: x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone
+messages:
+  ko:
+    title: '화면 지휘'
+    trial: '시험판 · 권한 재요청'
+    review: '권한 확인'
+    close: '닫기'
+    privacy: '화면과 음성은 외부로 전송하지 않습니다.'
+    reset: '업데이트 후 권한이 초기화되었습니다.'
+    guide: '거부한 권한은 앱에서 다시 요청할 수 없습니다. 시스템 설정에서 직접 허용하고 macOS가 요청하면 앱을 다시 여세요.'
+    open: '설정 열기'
+    denied: '거부됨'
+    requested-ungranted: '요청함 · 미허용 (미결정인지 거부인지 확인할 수 없습니다)'
+    granted: '허용됨'
+    restricted: '제한됨'
+    unknown: '확인 불가'
+    not-determined: '미결정'
+    screen: ['화면 녹화', '화면에서 지시한 대상을 찾습니다.']
+    accessibility: ['손쉬운 사용', '창과 컨트롤의 위치와 포커스를 확인합니다.']
+    microphone: ['마이크', '말로 내리는 지시를 듣습니다.']
+    ask: 권한 요청
+    failed: 권한을 요청할 수 없습니다. 시스템 설정에서 허용해 주세요.
+  en:
+    title: 'Screen commands'
+    trial: 'Test build · Permissions may need renewal'
+    review: 'Review permissions'
+    close: 'Close'
+    privacy: 'Screen and audio data stay on this device.'
+    reset: 'Permissions were reset after an update.'
+    guide: 'The app cannot ask again after a denial. Allow access in System Settings and reopen the app if macOS asks.'
+    open: 'Open Settings'
+    denied: 'Denied'
+    requested-ungranted: 'Requested · Not allowed yet. macOS does not distinguish a pending request from a denial.'
+    granted: 'Allowed'
+    restricted: 'Restricted'
+    unknown: 'Unavailable'
+    not-determined: 'Undecided'
+    screen: ['Screen recording', 'Find what you refer to on screen.']
+    accessibility: ['Accessibility', 'Identify windows, controls and keyboard focus.']
+    microphone: ['Microphone', 'Hear spoken instructions.']
+    ask: Request access
+    failed: Permission request failed. Allow access in System Settings.

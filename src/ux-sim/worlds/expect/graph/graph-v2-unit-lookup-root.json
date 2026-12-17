@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-V2-UNIT-LOOKUP-ROOT": {
+      "expect": "green",
+      "greenSince": "GRAPH-V2-UNIT-LOOKUP-ROOT",
+      "reason": "The daemon imports the packaged quote unit despite a nested cwd collision and lowers within 2x of the empty directory."
+    }
+  }
+}

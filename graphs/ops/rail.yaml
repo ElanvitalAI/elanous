@@ -71,7 +71,9 @@ nodes:
     max_visits: 3
     # RAIL-HOSTS-FROM-WORLD-FACTS-1: resolve and validate the current fleet before pinning.
     # The rail door holds the lock across installation and restores the previous pin on failure.
-    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000 }
+    # RAIL-REGULAR-DOWNGRADE: rc 3 = «old target refused» (main behind the installed build · rail run) — a normal refusal, not a
+    # failure: partial → done-mark (no incident · no retry) · the next regular rail fetches main's newest
+    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000, partial_rc: [3] }
   # RAIL-PARK-LEDGER-ADDITIVE: rail-park@1 only for adapters declared in graphs/policies/rail-park.yaml — one ledger row per
   # host/service (park=enabled · undeclared = park=unsupported). Always ok: the legacy rail below goes on unchanged (#44109 hold).
   - { node_id: park-ledger, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: rail-park, policy: '{runtime}/graphs/policies/rail-park.yaml' } }
@@ -88,7 +90,8 @@ nodes:
   - node_id: trigger-register
     kind: agent
     recipe: 'cmd:ops-step'
-    max_visits: 2
+    # RAIL-TRIGGER-REGISTER-AUTOPSY-SUB r1f: one visit per run — a second visit could find its own earlier `done` summary
+    max_visits: 1
     input: { run: 'ELANOUS_TRACK=OP eln loop trigger register --update', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   - node_id: els-restart
     kind: agent
@@ -174,7 +177,8 @@ nodes:
         echo "els-refresh summary · restarted=$restarted skipped=$skipped failed=$failed"
         [ "$failed" -eq 0 ]
       timeout_ms: 60000
-  - { node_id: done-mark, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: done } }
+  # RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: rail.done carries the register pass counts (registered · rejected · rejectedSince) — M>0 stays visible.
+  - { node_id: done-mark, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: done, attach: { trigger_register: { path: '{stateRoot}/loops/trigger-register-last.json', run_scoped: true } } } }
   - { node_id: unlock-ok, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-release, name: rail } }
   - { node_id: incident, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: incident, key: rail-failed, owner: RELEASE-ROCKET, severity: P1, detail: 'rail graph failed' } }
   - { node_id: unlock-fail, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: lock-release, name: rail } }
@@ -186,7 +190,7 @@ edges:
   - { from: fetch, on: outcome, map: { ok: install, fail: incident, error: incident, denied: incident } }
   # RAIL-REGISTER-FIX (12-03): register right after the install — it needs only the new local install, never update-all. With it
   # behind update-all a failed update-all (operator-seat-required) or ledger rc left every new trigger unregistered (12-02~03: 15).
-  - { from: install, on: outcome, map: { ok: park-ledger, fail: incident, error: incident, denied: incident } }
+  - { from: install, on: outcome, map: { ok: park-ledger, partial: done-mark, fail: incident, error: incident, denied: incident } }
   - { from: park-ledger, on: outcome, map: { ok: trigger-register, fail: trigger-register, error: trigger-register, denied: trigger-register } }
   # the old template went on after a failed re-register (TRIGGER_RC was only logged) — kept: the rail goes on, the ledger row says it.
   - { from: trigger-register, on: outcome, map: { ok: ledger-rc, fail: ledger-rc, error: ledger-rc, denied: ledger-rc } }

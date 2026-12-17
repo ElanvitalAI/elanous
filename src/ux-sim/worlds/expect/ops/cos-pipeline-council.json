@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COS-PIPELINE-COUNCIL": {
+      "expect": "green",
+      "greenSince": "2026-12-17 COS-PIPELINE-COUNCIL",
+      "reason": "Six graph replays route one prescription each. Hourly follow-ups escalate a persistent claim shortage to COS and OP, then verify recovery."
+    }
+  }
+}

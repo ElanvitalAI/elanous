@@ -1,0 +1,41 @@
+# TC-RX-SUB-READER (내부 문서 `TC-SUPER-ELAN` §4.9 · 대표 12-17 «TC 는 서브 조율자를 거느리므로 설계가 잘되어야») — the lever table:
+# which lever a sub-coordinator pulls, on its own tick, for a TC prescription row addressed to it — and which authority lets it.
+# Rules only (no running values): caps come from the authority decision (coordinator-authority.yaml per_hour_max), counts from the
+# ledgers. Read by src/kit/elan-organ/rx-sub-hook.ts at the start of the sub's tick (shared v3 door · src/loop-agent/cli.ts).
+#   row family  = the row id `<organ>:<family>:…` (only the families listed here are this hook's — other rows stay with their readers)
+#   cause       = stage-jam `<organ>:stage-jam:<stage>:<cause>@…` → <cause> · subcoord `<organ>:subcoord:<kind>:<SUB>@…` → subcoord-<kind>
+#   lever       = an id the sub's body registers (src/kit/elan-organ/rx-levers-live.ts) — not registered = handed up, never ignored
+#   authority   = coordinator-authority.yaml organs.<organ>.decisions.<id> whose owner is this sub (absent / another owner = handed up)
+# Outcome: lever pulled → the row is closed «done» (the TC sweep verifies it on its KPI · a miss climbs owner → COS → OP) · no lever ·
+# no authority · lever failed → the row is handed to its succession (COS → OP) in the same tick with the reason. A torn ledger = one
+# incident line, act 0.
+schema: rx-levers@1
+organ: tc
+families: [stage-jam, subcoord]
+levers:
+  # TC-RX-LEVERS (slice 2): the cause → lever table for every TC row family. subcoord rows (tc-stage-jam.yaml subcoords):
+  #   subcoord-stalled  → the reviver (subcoords.revive_by = RUN-DOCTOR) relaunches the silent loop (registry re-fire)
+  #   subcoord-idle     → the sub's own stage lever (breached with nothing acted = pull the door its stage row would)
+  #   subcoord-off-phase → no lever by design: a code defect (the sub judges a copied target) — the defect cell TC-SUBTARGET-PHASE-<SUB>
+  #                        carries the fix · the row goes to COS with that reason (the sub cannot re-target its own code)
+  # `none: <reason>` = no lever by design (handed up at once with the declared reason · never silently ignored).
+  JUDGE-BUTLER:
+    judge-queue-jam: { lever: judge-evidence-rerequest, authority: judge-rerequest }
+    subcoord-idle: { lever: judge-evidence-rerequest, authority: judge-rerequest }
+    subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
+  TRAIN-MANAGER:
+    land-queue-jam: { lever: land-repair-lane, authority: land-repair }
+    subcoord-idle: { lever: land-repair-lane, authority: land-repair }
+    subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
+  REVIEW-LOOP:
+    review-held: { lever: reviewer-swap, authority: reviewer-swap }
+    subcoord-idle: { lever: reviewer-swap, authority: reviewer-swap }
+    subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
+  RUN-DOCTOR:
+    subcoord-stalled: { lever: relaunch, authority: relaunch }
+    hands-stalled: { none: 'the stage count names no seat — this body''s hand-stall ladder owns stalled hands (graphs/policies/hand-stall.yaml)' }
+  # GATE-DESK: no decision of its own in coordinator-authority.yaml yet (dispatch · room request = the guardian's act) — its rows go up
+  # with that reason until the authority is decided (coordinator-authority first, then the lever)
+  GATE-DESK:
+    pregate-queue: { none: 'no GATE-DESK decision in coordinator-authority.yaml yet (dispatch · room request) — authority first' }
+    subcoord-idle: { none: 'no GATE-DESK decision in coordinator-authority.yaml yet (dispatch · room request) — authority first' }

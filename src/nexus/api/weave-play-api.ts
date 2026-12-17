@@ -14,6 +14,7 @@ import { pinActiveGraph } from '../../graph-v2/author/apply-history.js';
 import { runEdgeScenarios } from '../../graph-v2/play/edges.js';
 import { playWeave, readPlay } from '../../graph-v2/play/play.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/policy.js';
+import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
 import { loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { emptyAssumptions, mergeAssumptions, parseAssumptions, pickSet, stringifyAssumptions, validateAssumptions } from '../../ux-sim/simkit/assumptions.js';
@@ -55,6 +56,12 @@ export function readStoredRecipes(graphId: string, deps: WeavePlayApiDeps = {}):
     if (file && existsSync(file)) return readFileSync(file, 'utf8');
   }
   return undefined;
+}
+
+/** RTCU-WEAVE-PLAY-NODE — recorded screen brains for the graph's `computer-use.run@1` nodes: `<store>/play/<id>.screen.json`. */
+export function readStoredScreenRecordings(graphId: string, deps: WeavePlayApiDeps = {}): ScreenRecording[] | undefined {
+  const file = join(dirname(assumptionsPath(graphId, deps)), `${graphId}.screen.json`);
+  return existsSync(file) ? parseScreenRecordings(readFileSync(file, 'utf8')) : undefined;
 }
 
 async function body(req: Request): Promise<Record<string, unknown> | Response> {
@@ -129,7 +136,11 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     try { stored = readStoredAssumptions(id, { ...deps, root }); }
     catch (error) { return jsonResponse({ ok: false, error: 'stored-assumptions-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
     const recipes = readStoredRecipes(id, { ...deps, root });
+    let screenRecordings: ScreenRecording[] | undefined;
+    try { screenRecordings = readStoredScreenRecordings(id, { ...deps, root }); }
+    catch (error) { return jsonResponse({ ok: false, error: 'screen-recordings-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
     const out = await playWeave({ yaml, root, policy, by: 'canvas', ...(recipes !== undefined ? { recipes } : {}),
+      ...(screenRecordings ? { screenRecordings } : {}),
       ...(ask.universe !== undefined ? { universe: ask.universe } : {}),
       ...(ask.chaosCards !== undefined ? { chaosCards: ask.chaosCards } : {}),
       ...(ask.set !== undefined ? { set: ask.set } : {}),

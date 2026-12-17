@@ -15,7 +15,7 @@ const H = 'a'.repeat(40);
 const base: RefusalKeyInput = {
   cell: { id: 'C-1', status: 'yellow', evidence: '#100 merged', doneCriterion: 'scene passes', contract: { core: [] } },
   prs: [100], facts: new Map([[100, { pr: 100, merged: true, landedHead: H, reviewCoreClear: false }]]),
-  scenes: () => [], build: 'b1',
+  scenes: () => [], rules: 'r1',
 };
 
 describe('refusalKey — one input class per part', () => {
@@ -32,7 +32,7 @@ describe('refusalKey — one input class per part', () => {
     expect(changedParts(k.parts, scene.parts)).toEqual(['scene']);
     const contract = refusalKey({ ...base, cell: { ...base.cell, contract: { core: [{ id: 'C1' }] } } });
     expect(changedParts(k.parts, contract.parts)).toEqual(['contract']);
-    expect(changedParts(k.parts, refusalKey({ ...base, build: 'b2' }).parts)).toEqual(['contract']);
+    expect(changedParts(k.parts, refusalKey({ ...base, rules: 'r2' }).parts)).toEqual(['contract']);
     expect(refusalKey({ ...base, cell: { ...base.cell, id: 'C-2' } }).key).not.toBe(k.key);
   });
   test('scene ids are order-free and bound by «<pr>-<head12>» only', () => {

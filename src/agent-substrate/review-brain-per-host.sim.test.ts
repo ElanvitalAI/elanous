@@ -49,7 +49,7 @@ test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to 
       const rows = door.status();
       return (host, reviewer) => door.forHostRoute(host, policy.reviewers[reviewer].engine, rows);
     },
-    claimLocalAcp: slots => claimLocalReviewAcpSlot(dir, slots),
+    claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(dir, slots, reviewer),
     ssh: (host, command) => {
       if (!command.includes(' self review ')) return { rc: 0 };
       const raw = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
@@ -69,7 +69,7 @@ test('12-07 11:1x: Claude stays on signed-in HQ, then the same PR falls back to 
   };
   const run = (pr: number) => {
     const decision = decideReviewer({ pr, policy, signals: {
-      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false,
+      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false, weeklyUsableAt: () => false,
     } });
     const arg = String(pr);
     return placeSelfReview({ localHost: 'mshq', reviewArgv: [arg, '--json'], prArgs: [arg], env: {}, policy: placement,
@@ -137,7 +137,7 @@ test('a failed placed review re-places the next eligible lane on the same head',
   const policy = { ...loadReviewMixPolicy(), mix: { terra: 1, 'claude-acp': 1, 'gemini-acp': 1 } }; // 출처: #43690 · three candidates exercise a blocked intermediate lane.
   const decision = {
     ...decideReviewer({ pr: Number(pr), policy, signals: {
-      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false,
+      codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] }, geminiBlocked: null, grokUsable: false, weeklyUsableAt: () => false,
     } }),
     primary: 'claude-acp', reviewer: 'claude-acp', order: ['claude-acp', 'gemini-acp', 'terra'],
   } as const;

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-AUTO-CAPTURE-DOCS-VIDEO
+    module: src/ux-sim/sim-world/desktop/rtcu-auto-capture-docs-video.ts

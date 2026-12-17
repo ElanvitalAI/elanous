@@ -105,10 +105,8 @@ host_layout:
     hq: hq/<id>
     tmp: tmp/<owner>
     quarantine: _quarantine/<id>
-  # Home top-level names that are NOT Elanous work litter: tool / runtime dot dirs (the instance root ~/.elanous among them) and the
-  # federation root a seat host carries. scripts/ratchets/host-path-literals.ts allows `join(homedir(), '<name>', …)` for these and
-  # for `root` — any other new home top-level literal is red. 12-11 host maint: without this list every new
-  # `join(homedir(), '.elanous', …)` (216 existing lines) was red, which invites a bypass instead of hostPath.
+  # The literal ratchet permits root and tool_dotdirs. Existing federation paths remain
+  # in the baseline, but federation_roots does not authorize new literals.
   tool_dotdirs: [.elanous, .claude, .codex, .grok, .gemini, .local, .cache, .config, .bun, .npm, .nvm, .pyenv, .ssh, .aws, .docker, .orbstack]
   federation_roots: [elanous-hq]
   # Sub-trees that still live at their pre-layout place until HOST-LAYOUT-MIGRATE moves them in a maintenance window (one host at a

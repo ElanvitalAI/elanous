@@ -2,7 +2,7 @@
 // «이 런에서 생긴 변경 N» · rows (purple dashed = appended during the run) · [이번만](default) · [굳히기] · [버리기].
 // After [굳히기] the strip shows the proposal's checks; [적용] is enabled only for a person and only when every check
 // passes — a supervisor or an Elan sees the proposal but never the button (대표 §9-2 recommendation).
-import type { FreezeProposal, FreezeStrip } from '../../../../../src/graph-v2/author/weave-freeze';
+import type { FreezeProposal, FreezeStrip } from '../../../../../src/graph-v2/author/weave-freeze-types';
 
 export interface FreezeRow { readonly eventId: string; readonly text: string; readonly why: string; readonly discardedBefore: boolean }
 export interface FreezeStripView {

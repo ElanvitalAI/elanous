@@ -77,6 +77,8 @@ describe('collectUnifiedUsage — 계정 행 × 크레딧 축 × 구독 축', ()
     expect(report.accountCounts.codex).toBe(2);
     expect(codex.every((r) => r.accountCount === 2 && r.soleAccount === false)).toBe(true);
     expect(codex.map((r) => r.accountName)).toEqual(['default', 'team']);
+    expect(codex[0]!.quotaObservations).toEqual([{ account: 'default', pool: null, window: 'weekly', status: 'ok',
+      remainingPercent: 20, resetsAtMs: 1_786_163_948_000 }]);
     expect(codex[0]!.credits.status).toBe('ok');
     expect(codex[0]!.subscription.status).toBe('available');
     expect(codex[1]!.subscription.status).toBe('available');

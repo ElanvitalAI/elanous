@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OWNER-LIVENESS-GATE, module: src/ux-sim/sim-world/supervisors/owner-liveness-gate.ts }

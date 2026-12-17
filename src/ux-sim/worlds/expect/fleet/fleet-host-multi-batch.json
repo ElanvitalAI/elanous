@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-HOST-MULTI-BATCH": {
+      "expect": "green",
+      "reason": "Five distinct msb1 placements in one tick, two goals waiting, no launches at the load limit or on hold. Harvest restores room before placement.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

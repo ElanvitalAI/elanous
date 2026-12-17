@@ -8,7 +8,7 @@
 # tick` (node kind judge-butler.tick · src/loop-agent/v3/kind-runners.ts · `eln loop butler tick` is its alias) · `eln loop agent
 # list|status` read the KPIs below from last-tick.json (kpis[].from) · the trigger owner is the L0 (JUD) so its loop shows in JUD's space.
 apiVersion: elanous/loop-agent@3
-authority: super
+authority: coordinator   # SUPER-ELAN-GRADE-GATE (B1 · OP 12-17): super = the gated grade (kit/elan-grade) — this file has no v2 contract yet
 manifest:
   name: judge-butler
   version: 1.0.0
@@ -16,7 +16,7 @@ manifest:
   requires:
     executor: loop-agent@3.1
     kits: [kpi]
-    node_kinds: [judge-butler.tick, yellow-hold.observe, yellow-green.judge, gate, reflect, plan, learn-knowhow, loop-scale-out.ready, loop-scale-out.dispatch, risk-report.respond]
+    node_kinds: [judge-butler.tick, elan-organ.observe, yellow-hold.observe, yellow-green.judge, gate, reflect, plan, learn-knowhow, loop-scale-out.ready, loop-scale-out.dispatch, risk-report.respond]
     facts: []
   provides:
     agent: judge-butler
@@ -32,9 +32,9 @@ identity:
 rights: { profile: coordinator, also: [graphs/policies/judge-standards.yaml#rights] }
 supervisor:
   duty: escalation-parent           # FEDERATION-YAML-1201 (대표 12-01 «JUD 탭 0»): L0 = OP — was «veto» → the JUD tab (closed 12-01)
-# LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the butler's loop row and view tab live in SUP (the guardian's
+# LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the butler's loop row and view tab live in TC (12-17 TC-SPACE-SUBCOORDS · was SUP · the guardian's
 # form) instead of the L0 seat's JUD space.
-space: SUP
+space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): this agent is a stage A of the ONE pipeline contract — A · hand-off ledgers · SLA · KPI · capacity
 # knob · exception ladder live there (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`) · eln federation lint checks both sides.
 contract: { file: graphs/contracts/pipeline.yaml, stage: judge }
@@ -65,7 +65,13 @@ policies:
   # unchanged inputs (PR heads · receipts · scene summaries · contract · build) is carried with its reason, no judgment; a carried
   # refusal older than this is judged again after the cells whose inputs moved (a fix outside the tracked inputs is still seen).
   # 0 = off (every candidate judged every tick). Ledger: <home>/refusal-cache.jsonl (src/kit/judge-refusal-cache).
-  refusal_cache_max_age_min: 120
+  refusal_cache_max_age_min: 180     # JUDGE-DOOR-BLOCK-REPEAT: 120 → 180 = door_hold_min (one ceiling · ≤ 2 re-judgments / 6 h)
+  # JUDGE-DOOR-BLOCK-REPEAT (0.4.18 P0 · 12-17 6h: 605 door blocks on 77 cells · one cell 14×): how long a door block holds a
+  # cell whose judgment inputs (src/kit/judge-door doorFingerprint) stand still — no re-judgment, no new case. Was the self-run
+  # retry window (e4_retry_min 60 → 6 re-judgments / 6 h). A changed input opens the door at once; this is only the ceiling for
+  # a fix outside the tracked inputs — kept equal to refusal_cache_max_age_min (an aged refusal opens the door). Done criterion:
+  # door-block per cell per 6 h ≤ 2.
+  door_hold_min: 180
   # JUDGE-TICK-BUDGET (대표 12-01 19:2x): the tick ends inside this wall clock (the recipe kills it at 600 s) — own runs start only with
   # self_run_floor_sec left, each capped at the room left · the retry mark is written before the run (a killed tick never loops)
   tick_budget_sec: 240
@@ -125,6 +131,7 @@ policies:
   scale_retry_backoff_min: 10
   scale_park_min: 240
   # ELAN-JUDGE-REVIEW (대표 12-06 13:3x «판정국 캡슐은 엘란이긴 한 거죠?»): the resident Elan organs (elan: below · kit/elan-resident/declared)
+  delegate_stale_after_min: 30 # stale review-loop heartbeat with pending work permits a registry refire
   self_check_after_min: 30          # «breach, nothing acted» this long = a self-check breach (> two scale dispatch cycles)
   brain_per_hour_max: 2             # judge turns per hour — breach only (the body's rules sign; the brain names what is missing)
   brain_timeout_sec: 90
@@ -159,13 +166,14 @@ elan:
   brain: { model: brain-high, per_hour_max: $policies.brain_per_hour_max, timeout_sec: $policies.brain_timeout_sec, picks_max: $policies.brain_picks_max }
   contract:
     organs:
-      greens_per_hour: [yellow-hold-observer, yellow-green-judge, yellow-green-sign, capsule-scale]
+      greens_per_hour: [yellow-hold-observer, yellow-green-judge, yellow-green-sign, capsule-scale, review-loop-recovery]
       judge_queue_median_wait: [yellow-hold-observer, yellow-green-judge, yellow-green-sign, capsule-scale]
       judge_capsule_success_ratio: [capsule-scale]
     graph_organs:
       yellow-hold-observer: { graph: judge-butler, file: organs/yellow-hold-observer.json }
       capsule-scale: { graph: judge-butler, file: organs/capsule-scale.json }
       yellow-green-judge: { graph: judge-butler, file: organs/yellow-green-judge.json }
+      review-loop-recovery: { graph: judge-butler, file: organs/review-loop-recovery.json }
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 scale: scale.yaml
@@ -242,6 +250,10 @@ body:
   nodes:
     - { node_id: tick, kind: judge-butler.tick, max_visits: 1 }
     - { node_id: yellow-green-judge, kind: yellow-green.judge, max_visits: 1 }   # ELAN-GAP-JUDGE-BUTLER-C8B2: record green-sign / unowned HOLD organ & brain table choices
+    - node_id: review-loop-recovery
+      kind: elan-organ.observe
+      target_selection: { recovery: { agent: review-loop, kpi: review_waiting, stale_policy: delegate_stale_after_min } }
+      max_visits: 1
     - { node_id: yellow-hold-observe, kind: yellow-hold.observe, optional: true }
     - { node_id: reflect, kind: reflect, optional: true }        # did the HOLD owner act on my last proposals?
     - { node_id: plan, kind: plan, optional: true }              # mail the owner · go to the L0 at once · fold into the digest
@@ -255,7 +267,8 @@ body:
     - { node_id: failed, kind: gate }
   edges:
     - { from: tick, on: outcome, map: { ok: yellow-green-judge, fail: yellow-green-judge, error: yellow-green-judge } }
-    - { from: yellow-green-judge, on: outcome, map: { ok: scale-ready, fail: scale-ready, error: scale-ready } }
+    - { from: yellow-green-judge, on: outcome, map: { ok: review-loop-recovery, fail: review-loop-recovery, error: review-loop-recovery } }
+    - { from: review-loop-recovery, on: outcome, map: { ok: scale-ready, error: scale-ready } }
     - { from: scale-ready, on: outcome, map: { ok: scale, wait: risk-respond, error: failed } }
     - { from: scale, on: outcome, map: { ok: risk-respond, fail: failed, error: failed } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
@@ -273,8 +286,9 @@ actions:                            # for one HOLD-narrowing proposal (security-
   - { id: request-review, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: return-rework, channel: mail, target: receiver, serves: [], cost: $policies.cost_rights_voice }
   - { id: dispose, channel: self, target: self, serves: [], cost: $policies.cost_rights_voice }
-  - { id: yellow-green-sign, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
+  - { id: yellow-green-sign, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice, node: tick }   # ELAN-BRAIN-RESULT-WIRING: the tick node signs
   - { id: yellow-green-judge, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait], cost: $policies.cost_rights_voice }
+  - { id: review-loop-recovery, channel: self, target: self, serves: [greens_per_hour], cost: $policies.cost_rights_voice, node: review-loop-recovery }   # the recovery node refires the delegate
   - { id: yellow-hold-observer, channel: self, target: self, serves: [greens_per_hour, judge_queue_median_wait, frozen_hands], cost: $policies.cost_rights_voice }
 execution_authority: execution-authority.yaml
 voice:

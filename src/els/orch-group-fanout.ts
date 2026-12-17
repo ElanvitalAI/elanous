@@ -381,3 +381,35 @@ export async function runGroupFanout<R = GroupFanoutReducedDefault>(
     reduced,
   };
 }
+
+// Read-only device inquiries have no seat mailbox. Keep raw replies and the
+// instruction out of persistent envelopes and reduce only allowlisted fields.
+export interface DeviceHand {
+  readonly host: string;
+  readonly os: string;
+  readonly route: 'local' | 'tailnet' | 'vm';
+  readonly unavailable?: boolean;
+}
+
+type DeviceReceipt = DeviceHand & { count?: number; reason?: 'unreachable' | 'timeout' | 'invalid-response' | 'unavailable' };
+
+export async function collectDeviceCard(hands: readonly DeviceHand[], metric: 'tabs' | 'panes', timeoutMs: number,
+  read: (hand: DeviceHand) => Promise<number | undefined>) {
+  const receipts = await Promise.all(hands.map(async (hand): Promise<DeviceReceipt> => {
+    if (hand.unavailable) return { ...hand, reason: 'unavailable' };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const deadline = new Promise<DeviceReceipt>(resolve => {
+        timer = setTimeout(() => resolve({ ...hand, reason: 'timeout' }), timeoutMs);
+      });
+      const result = read(hand).then((count): DeviceReceipt =>
+        count === undefined ? { ...hand, reason: 'invalid-response' } : { ...hand, count });
+      return await Promise.race([result, deadline]);
+    } catch {
+      return { ...hand, reason: 'unreachable' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }));
+  return { kind: 'device-receipts', metric, receipts };
+}

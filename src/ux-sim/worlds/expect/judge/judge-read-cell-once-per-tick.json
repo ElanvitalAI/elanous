@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-READ-CELL-ONCE-PER-TICK": {
+      "expect": "green",
+      "reason": "700 queued cells share one checklist index and stale refusals are reconsidered.",
+      "greenSince": "JUDGE-READ-CELL-ONCE-PER-TICK"
+    }
+  }
+}

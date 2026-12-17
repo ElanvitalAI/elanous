@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent, type AgentPorts, type VoiceLlm } from '../../../loop-agent/runtime.js';
-import { createRightsTurnBody, rightsTurnSpecOf, type RightsTurnDeps, type RightsTurnSpec } from '../../../loop-agent/v3/rights-turn-kind.js';
+import { createRightsTurnBody, flowPolicyCard, rightsTurnSpecOf, type RightsTurnDeps, type RightsTurnSpec } from '../../../loop-agent/v3/rights-turn-kind.js';
 import { loadRights } from '../../../kit/agent-rights/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -23,7 +23,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: 
 
 async function run1(ctx: SimWorldScenarioContext, name: string, spec: RightsTurnSpec, claims: number, stock: number) {
   const root = join(ctx.universeRoot, name); mkdirSync(root, { recursive: true });
-  const card = loadCard('brd');
+  const card = flowPolicyCard(loadCard('brd'));
   const calls: string[] = []; const log: Array<{ system: string; user: string }> = [];
   const answers = [NO_ACTION, NO_ACTION];
   const llm: VoiceLlm = { async complete(system, user) { log.push({ system, user }); return { text: answers.shift() ?? NO_ACTION, model: 'fake/sim' }; } };

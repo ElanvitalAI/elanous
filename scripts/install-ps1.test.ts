@@ -127,7 +127,9 @@ describe('scripts/install.ps1', () => {
     expect(source).toContain("$markerEnd = '# <<< elanous installer PATH <<<'");
     expect(source).toContain('Add-Content -LiteralPath $profilePath');
     expect(source).toContain('if (-not $NoModifyPath)');
-    expect(source).toContain("[Environment]::SetEnvironmentVariable('Path'");
+    // WIN-ONBOARD-USER-PATH-EXPAND-SZ — user PATH only through the script's raw ⊕ kind door, never the .NET User setter.
+    expect(source).toContain('Set-ElanousUserPathValue @{ Exists = $true; Raw = $nextUserPath; Kind = $userPath.Kind }');
+    expect(source).not.toContain("SetEnvironmentVariable('Path'");
     expect(source).toContain('ELANOUS_INSTALL_PREFIX');
     expect(source).toContain('Push-Location $repoRoot');
     expect(source).toContain(".Replace(\"'\", \"''\")");
@@ -761,3 +763,40 @@ describe('scripts/install.ps1', () => {
 });
 
 // Runtime caller/wiring: Bun executes scripts/install-ps1.test.ts; run() invokes scripts/install.ps1 through spawnSync(shell, ['-File', installer, ...args]).
+
+// WIN-ONBOARD-USER-PATH-EXPAND-SZ r1 must① — PowerShell does not run on the macOS gate, so the restore contract is pinned on
+// the door's text (Windows real-machine row R2 runs it): no value → removed · existing EMPTY REG_SZ/REG_EXPAND_SZ → empty, same kind.
+describe('scripts/install.ps1 — user PATH door restore contract', () => {
+  const source = readFileSync(installer, 'utf8');
+  const fn = (name: string) => {
+    const start = source.indexOf(`function ${name}`);
+    expect(start).toBeGreaterThan(-1);
+    return source.slice(start, source.indexOf('\n}\n', start) + 2);
+  };
+  test('read keeps «no value» ($null) apart from an existing empty value (\'\') and records its kind', () => {
+    const get = fn('Get-ElanousUserPathValue');
+    expect(get).toContain("$raw = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')");
+    expect(get).toMatch(/if \(\$null -eq \$raw\) \{[\s\S]*?return @\{ Exists = \$false[\s\S]*?\n    \}\n    if \(\$raw -isnot \[string\]\)/);
+    expect(get).toContain("return @{ Exists = $true; Raw = $raw; Kind = $key.GetValueKind('Path').ToString() }");
+    expect(get).not.toMatch(/IsNullOrEmpty\(\$raw\)|-not \$raw|if \(\$raw\)/);
+  });
+  for (const kind of ['String', 'ExpandString'] as const) {
+    test(`rollback restores an existing empty ${kind} value as empty ${kind}; only a missing value is deleted`, () => {
+      const set = fn('Set-ElanousUserPathValue');
+      expect(set).toContain('function Set-ElanousUserPathValue($Value, [switch] $Restore)');
+      // the empty-write refusal applies to installs only, never to -Restore
+      expect(set).toContain("if (-not $Restore -and [string]::IsNullOrEmpty($Value.Raw)) { throw 'refusing to write an empty user PATH' }");
+      expect(set).toContain("$kind = if ($Value.Kind -eq 'String') { [Microsoft.Win32.RegistryValueKind]::String } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }");
+      expect(set).toMatch(/if \(\$Value\.Exists\) \{[\s\S]*\$key\.SetValue\('Path', \$Value\.Raw, \$kind\)[\s\S]*\} else \{\s*\$key\.DeleteValue\('Path', \$false\)/);
+      expect(set).toContain("CreateSubKey('Environment')");
+      // Kind is the one Get-ElanousUserPathValue read: String → RegistryValueKind.String, else ExpandString.
+      expect(set).toContain(kind === 'String' ? '[Microsoft.Win32.RegistryValueKind]::String }' : 'else { [Microsoft.Win32.RegistryValueKind]::ExpandString }');
+    });
+  }
+  test('rollback uses -Restore with the value read before the install; the install write never does', () => {
+    expect(source).toContain('try { Set-ElanousUserPathValue $script:previousUserPath -Restore } catch');
+    expect(source).toContain('$script:previousUserPath = $userPath');
+    expect(source).toContain('Set-ElanousUserPathValue @{ Exists = $true; Raw = $nextUserPath; Kind = $userPath.Kind }');
+    expect(source.match(/Set-ElanousUserPathValue [^\n]*-Restore/g)).toHaveLength(1);
+  });
+});

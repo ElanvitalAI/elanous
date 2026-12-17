@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WORLD-REFLEX-DEMOTE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real Guardian pulse holds the failed reflex and records quarantine, retirement and one incident."
+    }
+  }
+}

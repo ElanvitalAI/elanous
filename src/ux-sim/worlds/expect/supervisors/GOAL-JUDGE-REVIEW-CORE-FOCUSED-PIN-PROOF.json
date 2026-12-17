@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-REVIEW-CORE-FOCUSED-PIN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 JUDGE-REVIEW-CORE-FOCUSED-PIN",
+      "reason": "Each fixed core needs a matching pass on the reviewed head. Missing, failed, reused or unrelated evidence and security findings hold."
+    }
+  }
+}

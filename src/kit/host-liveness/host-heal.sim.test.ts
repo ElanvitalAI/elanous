@@ -6,13 +6,13 @@
 //   S4 back to normal: two ok ticks → ready · nothing left in the down list
 import { describe, expect, test } from 'bun:test';
 import {
-  classifyProbeFailure, failureClassOf, hostDownAging, hostHealthTick, hostObservation, loadHostObservationPolicy, selfProbe,
+  classifyProbeFailure, failureClassOf, hostDownAging, hostHealthProbe, hostHealthTick, hostObservation, loadHostObservationPolicy, selfProbe,
   type HostHealthRow,
 } from './observations.js';
 import { directLanIpOf, parseTailnetPeers, tailnetPeerOf } from '../resource-facts/availability.js';
 import { detectDrift } from '../../resource-ledger/host-registry.js';
 import { loadHostTagSchema } from '../resource-facts/host-tags.js';
-import { loadElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { loadElanLedgerPolicy, rxRow, sweepRx, type RxRow } from '../elan-ledger/index.js';
 import type { HostFact } from '../resource-facts/types.js';
 import type { WorldHostObservationEvent } from '../../resource-ledger/world-ledger-events.js';
 
@@ -72,7 +72,8 @@ describe('GUARDIAN-HOST-HEAL', () => {
     expect(t.downAging).toEqual([expect.objectContaining({ host: 'm5', class: 'tailnet-tcp-blocked', alt: `lan-ok(${LAN})`, owner: 'GUARDIAN', red: false, downMin: 0 })]);
     const repair = rx.filter(r => r.id.startsWith('host-repair:'));
     expect(repair).toHaveLength(1);
-    expect(repair[0]!).toMatchObject({ actor: 'GUARDIAN', door: 'world.host.health-tick', status: 'open', verify: 'registry health of m5 reads ready' });
+    // the classified down-host tick writes its repair Rx without throwing (machine probe verify · writer ≠ owner)
+    expect(repair[0]!).toMatchObject({ elan: 'HOST-LIVENESS', actor: 'GUARDIAN', door: 'world.host.health-tick', status: 'open', verify: 'probe:host-health:m5=ready' });
     expect(repair[0]!.symptom).toContain('tailnet route');
     tick(later(5)); tick(later(10));
     expect(rx.filter(r => r.id.startsWith('host-repair:'))).toHaveLength(1); // the same class the same day = one Rx, not a flood
@@ -125,5 +126,19 @@ describe('GUARDIAN-HOST-HEAL', () => {
     const t = tick(later(4));
     expect(t.applied.map(a => `${a.host}→${a.to}`)).toEqual(['m5→ready']);
     expect(t.downAging).toEqual([]);
+  });
+
+  test('HOST-RX-VERIFY-CLOSE: the repair Rx closes on the recovery tick (registry reads ready) · still down = stays open · unknown host = unmeasured', () => {
+    const p = loadElanLedgerPolicy();
+    const at = new Date('2026-12-17T05:00:00.000Z');
+    const row = rxRow({ id: 'host-repair:m5:tailnet-tcp-blocked:2026-12-17', elan: 'HOST-LIVENESS', kpi: 'host_health', actor: 'GUARDIAN', door: 'world.host.health-tick',
+      symptom: 's', due: '2026-12-17T05:30:00.000Z', verify: 'probe:host-health:m5=ready' }, at, p);
+    const health: Record<string, string> = { m5: 'down' };
+    const probe = hostHealthProbe(h => health[h] ?? null);
+    expect(sweepRx([row], new Date('2026-12-17T05:10:00.000Z'), () => null, p, probe)).toEqual([]);   // still down → open
+    health.m5 = 'ready';
+    expect(sweepRx([row], new Date('2026-12-17T05:20:00.000Z'), () => null, p, probe).map(x => x.to)).toEqual(['verified']);   // recovery tick → closed
+    expect(probe({ kind: 'host-health', arg: 'nope=ready' })).toBeNull();
+    expect(probe({ kind: 'door-ran', arg: 'x' })).toBeNull();
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REPAIR-LANE-REMOTE-WORKTREE": {
+      "expect": "green",
+      "reason": "Remote repairs lease host slots and retry lost hosts with the original HEAD.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

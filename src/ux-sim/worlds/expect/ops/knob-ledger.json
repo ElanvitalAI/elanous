@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KNOB-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Every change records its KPI target and deadline. Two failed checks freeze the knob and send both changes to OP. A missing v2 block is reported and the worker continues."
+    }
+  }
+}

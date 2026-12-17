@@ -28,6 +28,7 @@ import { replayLlmCassette } from '../../ux-sim/sim-llm-record.js';
 import { stubFor } from '../../ux-sim/simkit/assumptions.js';
 import type { PlayAssumptionSet, PlayOutput, PlayStub } from '../../nexus/api/weave-play-wire.js';
 import type { WeavePlayPolicy } from './policy.js';
+import { SCREEN_ACTION_CONTRACT, screenActionProvider, type ScreenRecording } from './screen-recording.js';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -69,6 +70,8 @@ export interface SimWorld {
   readonly deps: NonNullable<GraphRunOptions['deps']>;
   /** The Play tells the world which top-level node is running (cmd recipes inside units answer as that node). */
   enterNode(nodeId: string): void;
+  /** RTCU-WEAVE-PLAY-NODE — `freefall_act` calls that reached a recorded screen brain (input injection · must be 0). */
+  screenInputs(): number;
 }
 
 export interface SimWorldInput {
@@ -79,6 +82,8 @@ export interface SimWorldInput {
   readonly contracts: readonly string[];
   /** llm: replay — the recorded cassette (absent or missing file → every LLM-shaped call is a deterministic stub). */
   readonly cassettePath?: string;
+  /** RTCU-WEAVE-PLAY-NODE — recorded brains for `computer-use.run@1` nodes (absent = every such node is «녹화 없음»). */
+  readonly screenRecordings?: readonly ScreenRecording[];
 }
 
 /** Pure in-process handlers that may run as is in sim (no I/O): the policy decider. Everything else is stubbed. */
@@ -209,11 +214,21 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
 
   let registry: GraphCapabilityRegistry = emptyGraphCapabilityRegistry();
   const contracts = [...new Set([...policy.sim.boundaryContracts, ...input.contracts])].sort();
+  // A screen-action node with no stub in the set replays its recorded brain through the real adapter (plan preview only).
+  const screen = screenActionProvider(input.screenRecordings ?? []);
+  const screenAnswer = async (c: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
+    if (stubFor(set, c.nodeId, SCREEN_ACTION_CONTRACT) || set.failFirst?.[c.nodeId] !== undefined || set.failFirst?.[SCREEN_ACTION_CONTRACT] !== undefined)
+      return answer('capability', c, SCREEN_ACTION_CONTRACT, 'ok');
+    const ran = await screen.invoke(c);
+    outputs.push(...ran.outputs);
+    push({ kind: 'capability', key: SCREEN_ACTION_CONTRACT, nodeId: c.nodeId, graphId: c.graphId, runId: c.runId, answer: ran.answer, ok: ran.result.ok });
+    return ran.result;
+  };
   for (const contract of contracts) {
     registry = registerGraphCapabilityContract(registry, { id: contract as GraphContractId, input: { type: 'object' }, output: {} });
     registry = registerGraphCapabilityProviderDeclaration(registry, {
       id: `sim-${contract.replace(/[.@]/g, '-')}`, provides: [contract as GraphContractId], tier: 'free',
-      invoke: async (c: InProcessHandlerContext) => answer('capability', c, contract, 'ok'),
+      invoke: async (c: InProcessHandlerContext) => contract === SCREEN_ACTION_CONTRACT ? screenAnswer(c) : answer('capability', c, contract, 'ok'),
     });
   }
 
@@ -288,6 +303,6 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   };
   const resolveGraphSecret = async (): Promise<string | undefined> => undefined;
 
-  return { clock, calls, outputs, llm, stubbedHandlers, enterNode: (nodeId) => { currentNode = nodeId; },
+  return { clock, calls, outputs, llm, stubbedHandlers, enterNode: (nodeId) => { currentNode = nodeId; }, screenInputs: screen.inputs,
     deps: { capabilityProviders: registry, inProcessHandlers, runBash, callLLM, resolveGraphSecret } };
 }

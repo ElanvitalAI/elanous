@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-DRAIN-REFUSAL-MEMORY": {
+      "expect": "green",
+      "greenSince": "2026-12-17 TC-MAIL-DRAIN-REFUSAL-MEMORY",
+      "reason": "The shipped TC mail-drain act door remembers a refused cell for the hour (no retry · no child spawn), the act row carries the door's own refusal line, a door that refused its hourly cap stops for the hour, and the next hour tries again."
+    }
+  }
+}

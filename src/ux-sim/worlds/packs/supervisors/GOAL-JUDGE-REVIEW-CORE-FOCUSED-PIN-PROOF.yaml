@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-JUDGE-REVIEW-CORE-FOCUSED-PIN-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-JUDGE-REVIEW-CORE-FOCUSED-PIN-PROOF.ts

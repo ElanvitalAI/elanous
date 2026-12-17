@@ -32,7 +32,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         tuis: [{ seat: 'TC', pid: 9000, kind: 'eln', stalled: true, working: false, idleMin: 30 }],
         symptom: 'hq-overload',
         orders: [
-          ['OP', 'worktree 정리 — OP 자리 .claude/wt 164개 · 착지·닫힌 가지부터 제거(eln git worktree remove) · 승격 아님 · HQ load/cpu 2.8 · causes worktrees@OP=164 · tests-gates=3 · file-watch=2.2'],
           ['GATE-DESK', '본부 시험·게이트 3코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님 · HQ load/cpu 2.8 · causes worktrees@OP=164 · tests-gates=3 · file-watch=2.2'],
           ['RUN-DOCTOR', '파일 감시 데몬 2.2코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님 · HQ load/cpu 2.8 · causes worktrees@OP=164 · tests-gates=3 · file-watch=2.2'],
         ],
@@ -43,7 +42,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         tuis: [{ seat: 'TC', pid: 9000, kind: 'eln', stalled: true, working: false, idleMin: 30 }],
         symptom: 'hq-overload',
         orders: [
-          ['OP', 'worktree 정리 — OP 자리 .claude/wt 164개 · 착지·닫힌 가지부터 제거(eln git worktree remove) · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2'],
           ['GATE-DESK', '본부 시험·게이트 3코어 — 원장 원격 호스트로 offload(eln offload run --remote · eln self gate --changed) · 본부 로컬 검사 0 · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2'],
           ['RUN-DOCTOR', '손 TUI 2.2코어 — 멈춤 증거 세션만 정리: TC(9000 stalled) (정확한 PID · 턴 끝난 뒤 /exit) · 일하는 세션 제외 · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · tests-gates=3 · hand-tuis@TC(9000 stalled)=2.2'],
         ],
@@ -53,7 +51,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         procs: [{ pcpu: 180, cmd: 'fswatch' }, { pcpu: 40, cmd: 'chokidar' }],
         health: 'rebooting', expired: true, symptom: 'hq-overload',
         orders: [
-          ['OP', 'worktree 정리 — OP 자리 .claude/wt 164개 · 착지·닫힌 가지부터 제거(eln git worktree remove) · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · file-watch=2.2'],
           ['RUN-DOCTOR', '파일 감시 데몬 2.2코어 — 감시 범위 축소·중복 감시 정지(정확한 PID) · 승격 아님 · HQ load/cpu 2.7 · causes worktrees@OP=164 · file-watch=2.2'],
         ],
       },
@@ -110,6 +107,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ]);
       if (JSON.stringify(sent) !== JSON.stringify(expected)) {
         return { ok: false, diff: `${sample.id}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(sent)}` };
+      }
+      // OP-ELAN-DECIDES-FIRST: the worktree cause is OP's own lever (the seat sweep · kit/op-decide) — on the row, never a mail
+      const wt = row.heal.orders?.find(o => o.cause === 'worktrees');
+      if (sample.symptom === 'hq-overload' && (!wt?.decide || wt.subject !== 'OP' || sent.some(a => a.includes('OP-DECIDE')))) {
+        return { ok: false, diff: `${sample.id}: worktree cause not decided by OP ${JSON.stringify(wt)}` };
       }
       const verified = verifyTick(root, mandate, nowMs, mandate.order_due_min);
       if (verified.outcome !== 'ok') return { ok: false, diff: `${sample.id}: ${JSON.stringify(verified)}` };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-FED-SUPERVISOR-LADDER": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A persistent KPI breach sends one OP decision at 60 minutes. Further deadlines advance one rung at a time, and recovery resets the ladder."
+    }
+  }
+}

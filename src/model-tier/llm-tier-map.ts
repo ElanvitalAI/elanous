@@ -481,7 +481,9 @@ const OPENROUTER_EXPLICIT_MODELS: Readonly<Record<string, LlmTierSpec>> = {
 /** Subset of LLMProviderName that has a tier ladder defined here.
  *  'auto' resolves at runtime to one of the concrete providers, so
  *  the tier resolver expands it via the user's active provider rotation. */
-export type LlmTierProvider = Exclude<LLMProviderName, 'auto'>;
+// `acp:claude` is a subscription route (LLM-PROVIDER-ACP-CLAUDE-CONFIG), not an HTTP ladder — its tiers live on the
+// ACP model ref (`claude:sonnet` …). Keeping it out of this map stops the shipping-provider contract from demanding an env key.
+export type LlmTierProvider = Exclude<LLMProviderName, 'auto' | 'acp:claude'>;
 
 export const LLM_TIER_MAP_BY_PROVIDER: Readonly<Record<LlmTierProvider, TierMap>> = {
   anthropic: ANTHROPIC,
@@ -548,7 +550,8 @@ export function lookupLlmTierSpec(
   provider: LLMProviderName,
   tier: ModelTier,
 ): LlmTierSpec {
-  if (provider === 'auto') {
+  if (provider === 'auto' || provider === 'acp:claude') {
+    // acp:claude has no HTTP ladder (its model is a claude: ref). Same fallback as auto — never a Codex id.
     return ANTHROPIC.balanced;
   }
   const map = LLM_TIER_MAP_BY_PROVIDER[provider];

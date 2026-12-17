@@ -267,8 +267,9 @@ export function registerLandTrainCommand(land: Command, statusIo: {
     });
   // TRAIN-SERVE-LOOP-STARVE: the serve's resolve, in its own process (one JSON line `{"cars":[…],"skipped":[…]}` · the same ledger
   // effects as the inline resolve: train.receipt-regate · train.receipt-carried rows ⊕ the receipt desk rehome)
-  train.command('resolve').argument('<prs...>').option('--json').description('resolve these queue PRs into train cars (the serve child · read-only but for the regate/carry rows)')
-    .action(async (args: string[]) => {
+  train.command('resolve').argument('<prs...>').option('--json').option('--diagnose', 'also name the cars the intake refuses (culprit · receipt predates departure · repeat-cap) in `blocked`')
+    .description('resolve these queue PRs into train cars (the serve child · read-only but for the regate/carry rows)')
+    .action(async (args: string[], o: { diagnose?: boolean }) => {
       try {
         const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
         const live = await import('../land-graph/train/live.js');
@@ -277,7 +278,9 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const ports = live.livePorts(policy, paths);
         const landDeps = (await import('./land-graph-cli.js')).defaultLandDeps();
         const res = await live.resolveCars(prsOf(args), paths, landDeps, undefined, undefined, { ledger: (e) => ports.ledger(e), rehome: landDeps.rehome });
-        process.stdout.write(`${JSON.stringify(res)}\n`);
+        // LAND-TRAIN-DIAG-SHARED-JUDGE: the serve child never passes --diagnose (its line shape is unchanged)
+        const blocked = o.diagnose ? [...live.diagnoseIntakeBlocks(res.cars, paths, policy.intake.greenReadmitCap)].map(([pr, why]) => ({ pr, why })) : undefined;
+        process.stdout.write(`${JSON.stringify(blocked ? { ...res, blocked } : res)}\n`);
       } catch (e) { console.error(`land train resolve: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   train.command('run').argument('<prs...>').option('--json').description('run the land train over these PRs (live lands)')

@@ -1,14 +1,14 @@
 // KIT ops-work · census — «인지될 때마다» 장치 (대표 12-01 12:5x «하나씩 인지될 때마다 바꾸고» · 세계 원장 원칙 «미등록 실행 = 이상»).
 //
 // S: 운영 스크립트 239개 중 무엇이 지금 도는지는 crontab · launchd · 프로세스 표를 사람이 grep 해야 알았다.
-// C: 원장(트리거 레지스트리 ⊕ 그래프 머리 ops.replaces)에 없는 스크립트가 돌아도 아무 사건이 없었다 — 이전이 «한 번에 다» 가 아니면 잊힌다.
+// C: 원장에 없는 스크립트가 돌아도 아무 사건이 없었다 — 이전이 «한 번에 다» 가 아니면 잊힌다.
 // Q: 원장 밖 실행을 보는 즉시 주인에게 «이것을 원장에 올려라» 가 가게 하려면?
 // A: 한 틱 = 세 출처(crontab 줄 · launchd ProgramArguments · ps 명령 줄)에서 seat-state/*/tools 스크립트 경로를 뽑고 →
-//    원장에 있는 경로(모든 ops 머리의 replaces ⊕ 허용 목록)를 빼고 → 남은 경로마다 사건 `unregistered-ops-script:<path>`(주인 GUARDIAN ·
+//    원장에 있는 경로(그래프 노드가 호출하는 도구와 그 하위 도구 ⊕ 허용 목록)를 빼고 → 남은 경로마다 사건 `unregistered-ops-script:<path>`(주인 GUARDIAN ·
 //    구독 OP · 연락 지도) 를 연다. 사건 본문 = 출처 ⊕ 제안 주인(ops-work.yaml census.owners) ⊕ 1단계 처방(host-schedule-run 레시피로
 //    감싸 등록 → 즉시 원장 편입) ⊕ 2단계(그래프로 다듬기). 한 틱 상한(max_per_tick) — 나머지는 다음 틱.
 //
-// 세 얼굴: 관측 = 사건 원장(kit/incident) ⊕ 그래프 런 출력(발견 전부) / 판단 근거 = ops-work.yaml census ⊕ 그래프 머리 replaces /
+// 세 얼굴: 관측 = 사건 원장(kit/incident) ⊕ 그래프 런 출력(발견 전부) / 판단 근거 = ops-work.yaml census ⊕ 그래프 노드 입력 /
 //   수복과 인계 = 수호자 사건 → 제안 주인 카드 → 등록되면 다음 틱에 사건이 해소된다(resolve).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -37,14 +37,15 @@ export function proposedOwner(path: string, policy: OpsWorkPolicy): string {
   return policy.census.owners.find(o => o.match.test(name))?.owner ?? policy.census.ownerDefault;
 }
 
-/** Paths the ledger knows: every header's replaces ⊕ the tools its graph nodes call (`uses`) ⊕ the policy allow list ⊕ — through
+/** Paths the ledger knows: tools graph nodes call (`uses`) ⊕ the policy allow list ⊕ — through
  *  `read` — every seat-state tool those scripts call in turn (static closure: a sibling file name or a full seat-state path on a
  *  non-comment line). A registered graph's helpers are not «unregistered» (review #41316 MF2 · rail-now.sh · grok-mirror-once.sh ·
  *  land-name-diff-check.py · enqueue-*-preflight.sh → enqueue-*-remote.sh · isolation-merge-check.sh). `read` null = no closure. */
 export function registeredPaths(entries: readonly OpsWorkEntry[], policy: OpsWorkPolicy, vars: { seatState: string; home: string },
   read: ((path: string) => string | null) | null = liveRead): Set<string> {
   const ex = (p: string) => normalizeScriptPath(p.replaceAll('{seatState}', vars.seatState), vars.home);
-  const known = new Set([...entries.flatMap(e => [...e.header.replaces, ...(e.uses ?? [])].map(ex)), ...policy.census.allow.map(ex)]);
+  // As in guardian adoption, replaces identifies legacy paths to watch. Only actual uses seed the graph helper closure.
+  const known = new Set([...entries.flatMap(e => e.uses.map(ex)), ...policy.census.allow.map(ex)]);
   if (!read) return known;
   const queue = [...known];
   for (let guard = 0; queue.length && guard < 500; guard++) {

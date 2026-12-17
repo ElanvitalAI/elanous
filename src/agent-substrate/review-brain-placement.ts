@@ -67,7 +67,10 @@ export function relayReviewChoice(i: {
 export function placedReviewBrain(env: NodeJS.ProcessEnv): PlacedReviewBrain | undefined {
   if (!env[REVIEW_BRAIN_ENV]) return undefined;
   const value = JSON.parse(env[REVIEW_BRAIN_ENV]) as PlacedReviewBrain;
-  if (!['terra', 'claude-acp', 'gemini-acp', 'grok'].includes(value.reviewer) || !/^[\w.-]+$/u.test(value.account)) {
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: a placed reviewer is any reviewer of the policy (before: a name list without agy-claude —
+  //   every agy-claude brain placed on a remote body threw here).
+  const known = (() => { try { return Object.hasOwn(loadReviewMixPolicy().reviewers, value.reviewer); } catch { return false; } })();
+  if (!known || !/^[\w.-]+$/u.test(value.account)) {
     throw new Error('invalid placed review brain');
   }
   if (value.relay !== undefined && (typeof value.relay !== 'object' || value.relay === null
@@ -112,7 +115,9 @@ export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boo
   if (!pack.raw) throw new Error(`llm policy pack: ${pack.errors.join(' · ')}`);
   // The execution hosts' facts determine whether Codex can run, even when the caller is in the Codex-out phase.
   const mix = parseReviewMixPolicy(composeReviewMix(pack.raw, 'subscription'));
-  const fixed = { ...mix, whenBlocked: mix.whenBlocked.filter(reviewer => reviewer === 'grok') };
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: the fallback a placed brain keeps = review.yaml placement_when_blocked (absent = when_blocked as is).
+  const keep = mix.placementWhenBlocked;
+  const fixed = keep ? { ...mix, whenBlocked: mix.whenBlocked.filter(reviewer => keep.includes(reviewer)) } : mix;
   const policy = adapt ? adapt(fixed) : fixed;
   // REVIEW-SUPPLY-ADAPTIVE: no reviewer has room (every share 0) → refuse (reviewer-mix-none · the review waits), never a sentinel primary.
   if (adapt && Object.values(policy.mix).every((w) => !w) && !opts.acpBackend && !opts.model) return { refusal: 'reviewer-mix-none: no reviewer has supply room (adaptive split all 0)' };
@@ -136,13 +141,15 @@ export async function withPlacedBrainAccount<T>(brain: PlacedReviewBrain | undef
   // The default home is the CLI's own (no CLAUDE_CONFIG_DIR): naming it explicitly makes the CLI look for a different login (macOS
   // keychain entry per config dir) — 12-09 every claude-acp review on mshq ended «Authentication required» in 8 s → 3 in a row → out.
   // The placed account is a direct login — never the teamclaude proxy pool (resolveTeamclaudeReviewRoute reads this pin).
-  if (brain.reviewer === 'claude-acp' && !brain.relay) {
-    patch.CLAUDE_CONFIG_DIR = brain.account === 'default' ? undefined : accountHome(brain.account, loadClaudeHandsPolicy());
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: the account rides the reviewer row's account env — a pooled account (the Claude pool) as its home ⊕
+  //   the pin · a paced account (codex) as its name with no stale home. A row with no account env gets no patch.
+  const row = brain.relay ? undefined : (() => { try { return loadReviewMixPolicy().reviewers[brain.reviewer]; } catch { return undefined; } })();
+  if (row?.accountEnv && row.accountPool === 'claude') {
+    patch[row.accountEnv] = brain.account === 'default' ? undefined : accountHome(brain.account, loadClaudeHandsPolicy());
     patch[CLAUDE_ACCOUNT_PIN_ENV] = brain.account;
-  }
-  if (brain.reviewer === 'terra' && !brain.relay) {
-    patch.ELANOUS_CODEX_ACCOUNT = brain.account;
-    patch.ELANOUS_CODEX_ACCOUNT_HOME = undefined;
+  } else if (row?.accountEnv) {
+    patch[row.accountEnv] = brain.account;
+    patch[`${row.accountEnv}_HOME`] = undefined;
   }
   const saved = Object.keys(patch).map(key => [key, process.env[key]] as const);
   const apply = (key: string, value: string | undefined) => { if (value === undefined) delete process.env[key]; else process.env[key] = value; };

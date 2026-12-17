@@ -318,7 +318,7 @@ export function auditLanding(i: AuditInput): AuditRow {
     receivers[addr] = !rc ? 'unobserved' : age === null || age > rc.fresh_min ? 'down' : rc.consumes_prescriptions === false ? 'no-consume' : 'up';
     return receivers[addr]!;
   };
-  for (const addr of Object.keys(p.receivers)) state(addr);
+  for (const addr of new Set([...Object.keys(p.receivers), ...Object.keys(i.observed ?? {})])) state(addr);
 
   // Verify the previous audit's first class · did its owner consume the prescription? (a row on a prescribed PR since)
   const last = i.prev.length ? i.prev[i.prev.length - 1]! : null;

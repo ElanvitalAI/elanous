@@ -20,7 +20,9 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, u
 import { dirname, join } from 'node:path';
 import { acceptReviewRecord } from '../resource-facts/index.js';
 import { portableByLayout } from '../host-paths/index.js';
-import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, requestId, stageLedgerPath, type StageOutcome, type StagePolicyBase, type StageRow } from './index.js';
+import { appendAuditLine, auditRow } from '../audit-ledger/index.js';
+import { assertNotTestWritingOps } from '../../instance/test-write-guard.js';
+import { appendStage, loadStagePolicy, parseStagePolicy, pathOf, requestId, stageLedgerPath, STAGE_SCHEMA, type StageOutcome, type StagePolicyBase, type StageRow } from './index.js';
 
 export const REVIEW_STAGE = 'review';
 
@@ -39,6 +41,8 @@ export interface ReviewStagePolicy extends StagePolicyBase {
   readonly slot: {
     readonly requiredPaths: readonly string[];
     readonly staleMin: number;
+    /** REVIEW-RESULT-LEDGER-WRITE-GAP: retries a saving writer gives a busy review lock before it names the gap (absent = 0). */
+    readonly busyRetries?: number;
   };
   readonly projections: {
     readonly reviewResultsDir: string;
@@ -72,6 +76,10 @@ export function parseReviewStagePolicy(doc: unknown): { policy: ReviewStagePolic
     ? slotRaw.stale_min : null;
   if (!requiredPaths || !requiredPaths.length) errors.push('slot.required_paths: non-empty list of path ids');
   if (staleMin === null) errors.push('slot.stale_min: finite number > 0');
+  const busyRetries = slotRaw?.busy_retries;
+  if (busyRetries !== undefined && !(typeof busyRetries === 'number' && Number.isInteger(busyRetries) && busyRetries >= 0)) {
+    errors.push('slot.busy_retries: integer >= 0');
+  }
 
   const projRaw = isObj(d.projections) ? d.projections : null;
   const reviewResultsDir = projRaw && typeof projRaw.review_results_dir === 'string' && projRaw.review_results_dir.trim()
@@ -92,7 +100,7 @@ export function parseReviewStagePolicy(doc: unknown): { policy: ReviewStagePolic
       title: typeof d.title === 'string' && d.title.trim() ? d.title.trim() : REVIEW_STAGE,
       subscribers,
       states,
-      slot: { requiredPaths: requiredPaths!, staleMin: staleMin! },
+      slot: { requiredPaths: requiredPaths!, staleMin: staleMin!, ...(typeof busyRetries === 'number' ? { busyRetries } : {}) },
       projections: { reviewResultsDir: reviewResultsDir!, prPrefix: prPrefix!, triagePrefix: triagePrefix! },
     },
   };
@@ -162,7 +170,16 @@ export interface ReviewLedgerStore {
   read(): ReviewLedgerReadResult;
   append(row: StageRow): { readonly ok: boolean; readonly error?: string };
   withLock<T>(fn: () => T, onBusy: () => T): T;
+  /** REVIEW-LEDGER-WRITE-GAP-FU ② (#47530 r1 · r1b must 2): the ONE write allowed without the lock — a single O_APPEND write of one
+   *  line (≤ REVIEW_GAP_LINE_MAX_BYTES) to the gap file (reviewGapLedgerPath · never rotated), so it never races the lock holder's
+   *  size rotation of review.jsonl (rename/rm). `read()` merges it back. */
+  appendLockFree?(row: StageRow): { readonly ok: boolean; readonly error?: string };
 }
+
+/** REVIEW-LEDGER-WRITE-GAP-FU ②: the lock-free gap line cap — one write() of at most this many bytes to an O_APPEND regular file
+ *  lands whole at the end (4096 = Linux PIPE_BUF, the conservative bound used here). A longer row is shrunk by the writer (gap text
+ *  cut) or refused — never split. */
+export const REVIEW_GAP_LINE_MAX_BYTES = 4096; // not-policy: OS atomic-append bound (Linux PIPE_BUF) for one lock-free write — a wire size, not a knob
 
 function validateReviewRow(row: StageRow): string | null {
   if (row.phase === 'result' && isObj(row.meta) && row.meta.reviewed === false) {
@@ -173,33 +190,66 @@ function validateReviewRow(row: StageRow): string | null {
 }
 
 /** Real filesystem store backed by `<stateRoot>/stage-ledger/review.jsonl`. Read errors are surfaced explicitly. */
+/** REVIEW-LEDGER-WRITE-GAP-FU ② (#47530 r1b): the gap rows' own file beside the review ledger — written without the review lock,
+ *  never rotated (the ledger's size rotation renames review.jsonl under the lock; a lock-free line there could land in the rotated
+ *  inode or vanish from the live file). Readers merge it into the ledger by time. Gap rows are rare (one per save that met a busy
+ *  lock through every retry · 12-14~12-17: 110 in 3 days ≈ 60 KB), so an unrotated file stays small. */
+export function reviewGapLedgerPath(stateRoot: string): string {
+  return join(dirname(stageLedgerPath(stateRoot, REVIEW_STAGE)), `${REVIEW_STAGE}-gap.jsonl`);
+}
+
+function readReviewRows(path: string, label: string): ReviewLedgerReadResult {
+  if (!existsSync(path)) return { ok: true, rows: [] };
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (e) {
+    return { ok: false, rows: [], error: `${label} unreadable (${path}): ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const rows: StageRow[] = [];
+  const lines = text.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); }
+    catch (e) {
+      return { ok: false, rows: [], error: `${label} corrupt JSON at line ${i + 1}: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    if (!isObj(parsed) || parsed.stage !== REVIEW_STAGE || typeof parsed.id !== 'string' || typeof parsed.subject !== 'string') {
+      return { ok: false, rows: [], error: `${label} invalid row at line ${i + 1}` };
+    }
+    rows.push(parsed as unknown as StageRow);
+  }
+  return { ok: true, rows };
+}
+
+/** Merge the gap rows into the ledger rows by time — the ledger keeps its own order; a gap row goes before the first ledger row
+ *  written after it (ties: the ledger row first). An unreadable gap file fails the read (a lost gap row would read fail-open). */
+function mergeGapRows(ledger: readonly StageRow[], gaps: readonly StageRow[]): StageRow[] {
+  if (!gaps.length) return [...ledger];
+  const g = [...gaps].sort((a, b) => a.at.localeCompare(b.at));
+  const out: StageRow[] = [];
+  let j = 0;
+  for (const row of ledger) {
+    while (j < g.length && g[j]!.at < row.at) out.push(g[j++]!);
+    out.push(row);
+  }
+  while (j < g.length) out.push(g[j++]!);
+  return out;
+}
+
+/** Real filesystem store backed by `<stateRoot>/stage-ledger/review.jsonl` (⊕ its gap file). Read errors are surfaced explicitly. */
 export function fileReviewLedgerStore(stateRoot: string): ReviewLedgerStore {
   const ledgerPath = stageLedgerPath(stateRoot, REVIEW_STAGE);
+  const gapPath = reviewGapLedgerPath(stateRoot);
   return {
     read(): ReviewLedgerReadResult {
-      if (!existsSync(ledgerPath)) return { ok: true, rows: [] };
-      let text: string;
-      try {
-        text = readFileSync(ledgerPath, 'utf8');
-      } catch (e) {
-        return { ok: false, rows: [], error: `review ledger unreadable (${ledgerPath}): ${e instanceof Error ? e.message : String(e)}` };
-      }
-      const rows: StageRow[] = [];
-      const lines = text.split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i]!.trim();
-        if (!line) continue;
-        let parsed: unknown;
-        try { parsed = JSON.parse(line); }
-        catch (e) {
-          return { ok: false, rows: [], error: `review ledger corrupt JSON at line ${i + 1}: ${e instanceof Error ? e.message : String(e)}` };
-        }
-        if (!isObj(parsed) || parsed.stage !== REVIEW_STAGE || typeof parsed.id !== 'string' || typeof parsed.subject !== 'string') {
-          return { ok: false, rows: [], error: `review ledger invalid row at line ${i + 1}` };
-        }
-        rows.push(parsed as unknown as StageRow);
-      }
-      return { ok: true, rows };
+      const main = readReviewRows(ledgerPath, 'review ledger');
+      if (!main.ok) return main;
+      const gaps = readReviewRows(gapPath, 'review gap ledger');
+      if (!gaps.ok) return gaps;
+      return { ok: true, rows: mergeGapRows(main.rows, gaps.rows) };
     },
     append(row: StageRow): { readonly ok: boolean; readonly error?: string } {
       const invalid = validateReviewRow(row);
@@ -209,6 +259,21 @@ export function fileReviewLedgerStore(stateRoot: string): ReviewLedgerStore {
     },
     withLock<T>(fn: () => T, onBusy: () => T): T {
       return withReviewLock(stateRoot, fn, onBusy);
+    },
+    appendLockFree(row: StageRow): { readonly ok: boolean; readonly error?: string } {
+      const invalid = validateReviewRow(row);
+      if (invalid) return { ok: false, error: invalid };
+      const line = JSON.stringify(auditRow(STAGE_SCHEMA, row as unknown as Record<string, unknown>));
+      const bytes = Buffer.byteLength(line) + 1;
+      if (bytes > REVIEW_GAP_LINE_MAX_BYTES) return { ok: false, error: `gap line ${bytes} B over ${REVIEW_GAP_LINE_MAX_BYTES} B (refused · never split)` };
+      try {
+        assertNotTestWritingOps(gapPath, 'append a review gap row');
+        // the gap file (never rotated · never renamed by a lock holder) · one O_APPEND write of one line
+        appendAuditLine(gapPath, line, { maxBytes: 0 });
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: `review gap row append failed (${gapPath}): ${e instanceof Error ? e.message : String(e)}` };
+      }
     },
   };
 }
@@ -234,6 +299,9 @@ export function memoryReviewLedgerStore(faults: { failRead?: () => string | null
     },
     withLock<T>(fn: () => T): T {
       return fn();
+    },
+    appendLockFree(row: StageRow): { readonly ok: boolean; readonly error?: string } {
+      return this.append(row);
     },
   };
 }
@@ -271,6 +339,9 @@ export interface ReviewStageEntry extends ReviewProof {
   readonly overload: boolean;
   readonly failed: boolean;
   readonly failureReason: string | null;
+  /** REVIEW-LEDGER-WRITE-GAP-FU ①: the save could not take the review lock through its retries — this result row names the gap and
+   *  reads as not reviewed (fail closed) until a later result of the head replaces it. null/absent = no gap. */
+  readonly gap?: string | null;
   readonly consumedBy: readonly ReviewConsumer[];
   readonly consumedAt: Readonly<Partial<Record<ReviewConsumer, string>>>;
   /** JUD-KINGDOM-LOOP-TAKEOVER: what the request asked for (`security-4` = a security-only judgment the judge butler requested for a
@@ -314,6 +385,11 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
     if (!state) continue;
 
     const prev = entries.get(subject);
+    // REVIEW-LEDGER-WRITE-GAP-FU ① (#47530 r1 · r1b must 1): a gap row never erases a committed review of its head — a reviewed
+    // entry (FAIL or clear) stands as written. Over nothing reviewed (requested · running · failed) the gap applies: the head reads
+    // not reviewed (fail closed). A gapped FAIL still holds its head through the saved verdict file (stageLedgerGap FAIL is read by
+    // the land review index · the legacy fallback · the identity carry).
+    if (state === 'result' && strOrNull(meta.gap) && prev?.reviewed) continue;
     const prevConsumed = new Set<ReviewConsumer>(prev?.consumedBy ?? []);
     const consumedAt: Partial<Record<ReviewConsumer, string>> = { ...(prev?.consumedAt ?? {}) };
     if (state === 'consumed') {
@@ -359,6 +435,7 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
       overload: state === 'result' ? meta.overload === true : prev?.overload ?? false,
       failed: state === 'result' ? meta.failed === true : prev?.failed ?? false,
       failureReason: state === 'result' ? strOrNull(meta.failureReason) : prev?.failureReason ?? null,
+      gap: state === 'result' ? strOrNull(meta.gap) : prev?.gap ?? null,
       consumedBy: [...prevConsumed].sort(),
       consumedAt,
       scope: strOrNull(meta.scope) ?? prev?.scope ?? null,
@@ -447,6 +524,8 @@ function appendTransition(
         // drops only heads nobody holds any more, never a held head whose first ask was long ago.
         && !(input.via === 'land-train' && typeof input.meta.trainRepo === 'string' && input.meta.trainRepo && portableByLayout(input.meta.trainRepo) !== cur.trainRepo
           && (cur.state === 'requested' || (cur.state === 'result' && !cur.reviewed)))
+        // REVIEW-LEDGER-WRITE-GAP-FU ②: a gap row is not a review — a new request after it opens a NEW id (never the gap's)
+        && !(cur.state === 'result' && cur.gap)
         && !(input.via === 'land-train' && cur.state === 'requested' && input.refreshAfterMs !== undefined
           && now.getTime() - Date.parse(cur.trainAskedAt ?? cur.requestedAt) >= input.refreshAfterMs)) {
         // JUD-KINGDOM-LOOP-TAKEOVER: a scoped (security-4) request on a head that is still only requested, or whose last result reviewed
@@ -621,6 +700,56 @@ export function recordReviewResult(
       pid: null,
     },
   }, now);
+}
+
+/** REVIEW-LEDGER-WRITE-GAP-FU ①: the reason a gap row carries — a refusal (the PR waits for a retry), never a reviewer failure. */
+export const REVIEW_STAGE_GAP_REFUSAL = 'stage-ledger-gap';
+
+/**
+ * REVIEW-LEDGER-WRITE-GAP-FU ① (OP 12-17 · #47483 head review edge): a saving writer whose every transition met a busy review lock
+ * still leaves ONE row — appended without the lock (one O_APPEND line; the lock serialises read→decide→append, and this row decides
+ * nothing). It is a `result` row that reviewed nothing (`refused: stage-ledger-gap` — not a reviewer failure, so no failure streak),
+ * so every ledger reader (land · judge · queue) reads the head as not reviewed — fail closed — until a later result replaces it.
+ * Always a NEW ledger id (②: never another review's id). The caller names the outcome either way.
+ */
+export function appendReviewGapRow(
+  io: ReviewIo,
+  input: { pr: number; head: string; actor: string; reviewer: string; gap: string; savedVerdict?: string | null; runId?: string | null },
+  now: Date = new Date(),
+): { readonly ok: true; readonly id: string } | { readonly ok: false; readonly reason: string } {
+  const id = requestId(REVIEW_STAGE, now);
+  const build = (gap: string): StageRow => ({
+    stage: REVIEW_STAGE,
+    id,
+    phase: 'result',
+    at: now.toISOString(),
+    actor: input.actor.trim().toUpperCase(),
+    reason: `refused: ${REVIEW_STAGE_GAP_REFUSAL}`,
+    path: pathOf(io.policy.paths, { via: 'self-review' }),
+    subject: reviewSubject(input.pr, input.head),
+    outcome: 'refused',
+    meta: {
+      state: 'result', via: 'self-review', pr: input.pr, head: input.head.toLowerCase(),
+      reviewer: input.reviewer, reviewed: false, verdict: null, disposition: 'author-card', must: [], edge: [], rejected: [],
+      securityFindings: [], securityReviewed: false, overload: false, failed: false,
+      failureReason: `stage-ledger gap: ${gap}`, refused: REVIEW_STAGE_GAP_REFUSAL, gap,
+      ...(input.savedVerdict ? { savedVerdict: input.savedVerdict } : {}),
+      ...(input.runId ? { runId: input.runId } : {}),
+      slotToken: null, pid: null,
+    },
+  });
+  // ②: one line ≤ REVIEW_GAP_LINE_MAX_BYTES — the gap text is cut to fit (it is a note · the saved verdict file keeps it whole);
+  // a row still over the cap with no gap text left is refused, never split.
+  let gap = input.gap.trim().slice(0, 400) || 'unknown';
+  let row = build(gap);
+  const lineBytes = (r: StageRow): number => Buffer.byteLength(JSON.stringify(auditRow(STAGE_SCHEMA, r as unknown as Record<string, unknown>))) + 1;
+  while (lineBytes(row) > REVIEW_GAP_LINE_MAX_BYTES && gap.length > 32) {
+    gap = `${gap.slice(0, Math.max(16, Math.floor(gap.length / 2)))}…`;
+    row = build(gap);
+  }
+  // a store without the lock-free door writes no gap row (the caller still names the gap on the saved verdict)
+  const written = io.store.appendLockFree ? io.store.appendLockFree(row) : { ok: false, error: 'store has no lock-free append' };
+  return written.ok ? { ok: true, id } : { ok: false, reason: written.error ?? 'review ledger write failed' };
 }
 
 export function markReviewConsumed(

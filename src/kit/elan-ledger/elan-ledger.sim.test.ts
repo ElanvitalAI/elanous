@@ -22,16 +22,19 @@ const reads = (m: Record<string, number | null>) => (k: string) => (k in m ? m[k
 describe('RX real entry on a fake universe', () => {
   test('triage persists the complete literal prescription and verifies the recorded outcome', async () => {
     const universeRoot = root();
+    const home = join(universeRoot, 'loop-agents/train-manager');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'last-tick.json'), '{"at":"2026-12-09T09:59:00.000Z"}');
     const out = await run({
       universeRoot, family: 'default', vars: { elan: 'train-manager' }, now: T0,
       read: kpi => kpi === 'lands_per_hour' ? 24 : null,
-      triage: [{ id: 'rx-land-1', elan: 'TRAIN-MANAGER', kpi: 'lands_per_hour', symptom: 'land stage red',
+      triage: [{ id: 'rx-land-1', elan: 'DOCTOR', kpi: 'lands_per_hour', symptom: 'land stage red',
         actor: 'role:TRAIN-MANAGER/park', door: 'land.park', due: '2026-12-09T10:20:00.000Z',
         verify: 'lands_per_hour >= 22', succession: ['TRAIN-MANAGER-DEPUTY'], treg: 'none' }],
       outcomes: [{ rx: 'rx-land-1', by: 'TRAIN-MANAGER-DEPUTY', outcome: 'done' }],
     });
     const expected = {
-      kind: 'rx', id: 'rx-land-1', elan: 'TRAIN-MANAGER', kpi: 'lands_per_hour', symptom: 'land stage red',
+      kind: 'rx', id: 'rx-land-1', elan: 'DOCTOR', kpi: 'lands_per_hour', symptom: 'land stage red',
       actor: 'role:TRAIN-MANAGER/park', door: 'land.park', due: '2026-12-09T10:20:00.000Z',
       verify: 'lands_per_hour >= 22', succession: ['TRAIN-MANAGER-DEPUTY', 'OP', 'DIRECTOR'],
       step: 0, status: 'open', at: '2026-12-09T10:00:00.000Z', treg: 'none',
@@ -116,6 +119,7 @@ describe('KNOB', () => {
 
   test('the write door clamps the new value', () => {
     const r = knobChange({ ...base, from: 6, to: 20, verify_at: at(60).toISOString() }, [], T0);
+    expect(r.expected).toBe('lands_per_hour > 12');
     expect([r.to, r.clamped, r.status]).toEqual([8, true, 'applied']);
   });
   test('verify_at: revert_if false → kept · true → reverted (value back) · before verify_at nothing', () => {

@@ -420,11 +420,12 @@ describe('census — unregistered ops script → incident (owner GUARDIAN) with 
     expect(t2.resolved).toEqual([]);
   });
 
-  test('the ledger knows every script an ops header replaces (seat-state variable expanded)', () => {
-    const known = registeredPaths(listOpsWork(REPO), policy, { seatState: '/home/op/hq/seat-state', home });
-    expect(known.has('/home/op/hq/seat-state/OP/tools/codex-mirror-loop.sh')).toBe(true);
-    expect(known.has('/home/op/hq/seat-state/OP/tools/op-direct-land-v2.sh')).toBe(true);
-    expect(known.has('/home/op/hq/seat-state/OP/tools/rail-regular-2h.sh')).toBe(true);
+  test('replaces alone neither registers a script nor seeds its helper closure', () => {
+    const entry = { graphId: 'cutover', file: 'cutover.yaml', uses: [],
+      header: { owner: 'OP', purpose: 'Cutover', replaces: ['{seatState}/OP/tools/old.sh'] } };
+    const known = registeredPaths([entry], { ...policy, census: { ...policy.census, allow: ['{seatState}/OP/tools/allowed.sh'] } },
+      { seatState: '/home/op/hq/seat-state', home }, path => path.endsWith('/old.sh') ? 'sh helper.sh' : '');
+    expect([...known]).toEqual(['/home/op/hq/seat-state/OP/tools/allowed.sh']);
   });
 });
 
@@ -459,7 +460,7 @@ describe('review #41316 must-fix regressions', () => {
   test('MF2 census: the seat-state tools a registered graph calls (and what they call) are registered — zero incidents for them', () => {
     const ss = '/home/op/hq/seat-state'; const t = `${ss}/OP/tools`;
     const files: Record<string, string> = {
-      [`${t}/rail-now.sh`]: '#!/bin/zsh\n# calls nothing in a comment: ghost.sh\nzsh ~/hq/seat-state/OP/tools/els-refresh.sh local\n',
+      [`${t}/grok-mirror-once.sh`]: '#!/bin/zsh\n# calls nothing in a comment: ghost.sh\nzsh ~/hq/seat-state/OP/tools/els-refresh.sh local\n',
       [`${t}/els-refresh.sh`]: 'launchctl kickstart -k x\n',
       [`${t}/enqueue-ratchet-preflight.sh`]: 'zsh $T/enqueue-ratchet-remote.sh "$@"\n',
       [`${t}/enqueue-ratchet-remote.sh`]: 'ssh host true\n',
@@ -471,10 +472,11 @@ describe('review #41316 must-fix regressions', () => {
       [`${t}/ghost.sh`]: 'echo never registered\n',
     };
     const known = registeredPaths(listOpsWork(REPO), policy, { seatState: ss, home: '/home/op' }, (p) => files[p] ?? null);
-    for (const tool of ['rail-now.sh', 'els-refresh.sh', 'grok-mirror-once.sh', 'land-name-diff-check.py', 'enqueue-ratchet-preflight.sh', 'enqueue-ratchet-remote.sh', 'enqueue-tsc-preflight.sh', 'isolation-merge-check.sh', 'op-waiver.sh'])
+    for (const tool of ['grok-mirror-once.sh', 'els-refresh.sh', 'land-name-diff-check.py', 'enqueue-ratchet-preflight.sh', 'enqueue-ratchet-remote.sh', 'op-waiver.sh'])
       expect([tool, known.has(`${t}/${tool}`)]).toEqual([tool, true]);
-    expect(known.has(`${t}/ghost.sh`)).toBe(false);
-    const ps = ['rail-now.sh', 'grok-mirror-once.sh', 'land-name-diff-check.py', 'enqueue-ratchet-remote.sh', 'isolation-merge-check.sh'].map(x => `zsh ${t}/${x}`).join('\n');
+    for (const tool of ['ghost.sh', 'op-direct-land-v2.sh', 'enqueue-tsc-preflight.sh', 'isolation-merge-check.sh'])
+      expect([tool, known.has(`${t}/${tool}`)]).toEqual([tool, false]);
+    const ps = ['grok-mirror-once.sh', 'els-refresh.sh', 'land-name-diff-check.py', 'enqueue-ratchet-remote.sh'].map(x => `zsh ${t}/${x}`).join('\n');
     const { sightings, unread } = collectSightings({ crontab: () => '', launchd: () => [], processes: () => ps }, policy, '/home/op');
     const tick = censusTick({ sightings, unread, registered: known, policy, openKeys: () => [], raise: () => 'opened', resolve: () => {} });
     expect(tick.findings).toEqual([]);
@@ -676,4 +678,37 @@ exit 0
     const mBad = await runRestart('live-bad-host', 'local host;bad');
     expect(mBad.outcome).toBe('fail');
   });
+});
+
+// RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③ r1d (12-17): the rail done row carries the register pass counts (`attach`). A run-scoped summary
+// attaches only for THIS run (unmarked/other → stale · this run but running → incomplete) · a plain attach keeps any JSON value.
+test('done builtin attach: run-scoped summary (stale · incomplete · done) · plain arrays/numbers kept · missing named', async () => {
+  const u = universe();
+  const shell: ShellPort = { run: async () => ({ rc: 0, stdout: '', stderr: '', timedOut: false, ms: 0 }) } as unknown as ShellPort;
+  const deps = { shell, policy, header: null, env: { ...process.env, ELANOUS_ACTOR: 'OP' }, now: () => new Date('2026-12-17T00:20:00Z'),
+    vars: { stateRoot: u.root, seatState: join(u.root, 'seat-state'), runtime: REPO } };
+  const loops = join(u.root, 'loops'); mkdirSync(loops, { recursive: true });
+  const summary = join(loops, 'trigger-register-last.json');
+  writeFileSync(join(loops, 'list.json'), '[1,2]'); writeFileSync(join(loops, 'n.json'), '7');
+  const attach = { trigger_register: { path: '{stateRoot}/loops/trigger-register-last.json', run_scoped: true },
+    list: '{stateRoot}/loops/list.json', n: '{stateRoot}/loops/n.json', missing: '{stateRoot}/loops/nope.json' };
+  const dir = deps.policy.step.ledgerDir.replaceAll('{stateRoot}', u.root).replaceAll('{seatState}', join(u.root, 'seat-state')).replaceAll('{runtime}', REPO);
+  const mark = async (runId: string) => {
+    const r = await runOpsStep({ graphId: 'rail', runId, nodeId: 'done-mark', input: {}, nodeInput: { builtin: 'done', attach } }, {}, deps);
+    expect(r.outcome).toBe('ok');
+    return (JSON.parse(readFileSync(join(dir, 'rail.done'), 'utf8')) as { runId: string; attached: Record<string, unknown> }).attached;
+  };
+  writeFileSync(summary, JSON.stringify({ registered: 61, rejected: 23 }));                    // unmarked (pre-r1d) leftover
+  let got = await mark('r1');
+  expect(got.trigger_register).toEqual({ stale: true, runId: null, path: summary });
+  expect([got.list, got.n, got.missing]).toEqual([[1, 2], 7, { unreadable: join(loops, 'nope.json') }]);
+  writeFileSync(summary, JSON.stringify({ runId: 'old-run', state: 'done', registered: 61, rejected: 23 }));
+  expect((await mark('r2')).trigger_register).toEqual({ stale: true, runId: 'old-run', path: summary });
+  writeFileSync(summary, JSON.stringify({ runId: 'r3', state: 'running', rejectedSince: '2026-12-17T00:09:29.528Z' }));
+  expect((await mark('r3')).trigger_register).toEqual({ incomplete: true, runId: 'r3', rejectedSince: '2026-12-17T00:09:29.528Z', path: summary });
+  // the register pass dropped its summary (start marker failed) → named unreadable, never an earlier visit's counts
+  rmSync(summary, { force: true });
+  expect((await mark('r3')).trigger_register).toEqual({ unreadable: summary });
+  writeFileSync(summary, JSON.stringify({ runId: 'r4', state: 'done', registered: 61, rejected: 23 }));
+  expect((await mark('r4')).trigger_register).toMatchObject({ runId: 'r4', state: 'done', rejected: 23 });
 });

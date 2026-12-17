@@ -172,6 +172,7 @@ export function toDecideFacts(
     readonly landedBefore: boolean;
     readonly cardSeat?: string;
     readonly org?: OrgDeps;
+    readonly contractUnknown?: readonly string[];
   },
 ): Facts {
   const secRev = ctx.securityReview !== undefined ? ctx.securityReview : collected.securityReview;
@@ -187,6 +188,7 @@ export function toDecideFacts(
     ...(collected.baselineDiff ? { baselineDiff: collected.baselineDiff } : {}),
     ...(ctx.basePr ? { basePr: ctx.basePr } : {}),
     ...(collected.reviewHold !== undefined ? { reviewHold: collected.reviewHold } : {}),
+    ...(ctx.contractUnknown?.length ? { contractUnknown: ctx.contractUnknown } : {}),
     landedBefore: ctx.landedBefore,
     ...(ctx.cardSeat ? { cardSeat: ctx.cardSeat } : {}),
     ...(ctx.org ? { org: ctx.org } : {}),

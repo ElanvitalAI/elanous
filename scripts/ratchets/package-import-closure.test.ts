@@ -53,3 +53,45 @@ test('conditional require and require.resolve report unpackaged targets from src
     expect(packageImportClosure(root, paths)).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// PKG-IMPORT-CLOSURE-RELATIVE-FAILOPEN-FU (#46857 post-land review): a relative import / require that no tracked file answers is
+// RED when it climbs out of the package root or lands on an untracked file on disk · a target that exists nowhere stays the compiler's.
+test('relative targets outside the package root or untracked on disk are RED · a missing target stays the compiler\'s', () => {
+  const root = mkdtempSync(join(tmpdir(), 'package-relative-'));
+  try {
+    mkdirSync(join(root, 'src'));
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ files: ['src/'] }));
+    writeFileSync(join(root, 'src/main.ts'), [
+      "if (process.env.A) require('../../outside.js');",
+      "import './generated.js';",
+      "if (process.env.B) require('./nowhere.js');",
+    ].join('\n'));
+    writeFileSync(join(root, 'src/generated.ts'), 'export {};');   // on disk, not tracked
+    const paths = ['src/main.ts'];
+    expect(packageImportClosure(root, paths)).toEqual([
+      '../outside.js (outside the package root) <- src/main.ts',
+      'src/generated.ts (untracked — never packed) <- src/main.ts',
+    ]);
+    // tracked and packed → nothing to report for it
+    expect(packageImportClosure(root, [...paths, 'src/generated.ts'])).toEqual(['../outside.js (outside the package root) <- src/main.ts']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// #47628 r1: Node answers an extensionless relative require with <name>.json too — untracked or tracked-but-unpacked config.json is RED.
+test('an extensionless require that Node resolves to .json: untracked or unpacked → RED · packed → clear', () => {
+  const root = mkdtempSync(join(tmpdir(), 'package-json-'));
+  try {
+    mkdirSync(join(root, 'src')); mkdirSync(join(root, 'conf'));
+    writeFileSync(join(root, 'src/main.ts'), "const a = require('./config'); const b = require('../conf/settings');\nexport { a, b };");
+    writeFileSync(join(root, 'src/config.json'), '{}');
+    writeFileSync(join(root, 'conf/settings.json'), '{}');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ files: ['src/'] }));
+    // config.json on disk but untracked · settings.json tracked but outside `files`
+    expect(packageImportClosure(root, ['src/main.ts', 'conf/settings.json'])).toEqual([
+      'conf/settings.json <- src/main.ts',
+      'src/config.json (untracked — never packed) <- src/main.ts',
+    ]);
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ files: ['src/', 'conf/'] }));
+    expect(packageImportClosure(root, ['src/main.ts', 'src/config.json', 'conf/settings.json'])).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

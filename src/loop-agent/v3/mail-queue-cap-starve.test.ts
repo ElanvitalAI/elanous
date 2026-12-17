@@ -22,7 +22,7 @@ afterEach(() => {
   }
 });
 
-function setupWorld(opts: { refuseClose?: boolean } = {}) {
+function setupWorld(opts: { refuseClose?: boolean; jevWake?: Set<number>; recommend?: MailQueueDeps["recommend"] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cos-cap-starve-'));
   temps.push(root);
   const stateRoot = join(root, 'state');
@@ -42,12 +42,14 @@ function setupWorld(opts: { refuseClose?: boolean } = {}) {
   );
   const deps: MailQueueDeps = {
     ...live,
+    queue: (recipient, now) => live.queue(recipient, now)?.map(item =>
+      opts.jevWake?.has(item.id) ? { ...item, reason: 'jev-wake' } : item) ?? null,
     ...(opts.refuseClose
       ? { close: (_r, ids) => ({ closed: [], refused: ids.map(id => ({ id, why: 'refused-for-test' })) }) }
       : {}),
     jev: async () => ({ word: 'decision', p: 0.9 }),
     stewardTick: async () => 'sorting tick (test)',
-    recommend: async () => null,
+    recommend: opts.recommend ?? (async () => null),
   };
   const body = createMailQueueBody({ stateRoot, card }, deps);
   const ports: AgentPorts = {
@@ -155,6 +157,43 @@ describe('COS-CARD-CAP-STARVE — 30-min guaranteed bundle card & no next-tick s
       expect(briefs[0]!.refs).toContain(`msg:${pending}`);
       expect(briefs[0]!.refs).not.toContain(`msg:${answered}`);
       expect(briefs[0]!.refs).not.toContain(`msg:${held}`);
+    } finally { w.close(); }
+  });
+
+  test('COS omits answered Jev decisions and replies received during recommendation', async () => {
+    const jevWake = new Set<number>();
+    let replyDuringRecommendation: (() => void) | undefined;
+    const w = setupWorld({
+      jevWake,
+      recommend: async () => {
+        await Promise.resolve();
+        replyDuringRecommendation?.();
+        return 'Recommendation for the original bundle';
+      },
+    });
+    try {
+      const alreadyAnswered = w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'request', body: 'Jev decision already answered' });
+      jevWake.add(alreadyAnswered);
+      w.post({ from: 'OP', to: 'HAND-40', kind: 'info', replyTo: alreadyAnswered, body: 'Approved' });
+      const late = w.post({ from: 'HAND-40', to: 'OP', kind: 'request', intent: 'decision', body: 'Decision answered during recommendation' });
+      const pending = w.post({ from: 'HAND-41', to: 'OP', kind: 'request', intent: 'decision', body: 'Decision still pending' });
+      replyDuringRecommendation = () => {
+        w.post({ from: 'OP', to: 'HAND-40', kind: 'info', replyTo: late, body: 'Approved during recommendation' });
+      };
+
+      const tick = await w.tick(40);
+      expect(tick.report.failed).toEqual([]);
+      expect(w.opQueue().filter(m => m.refs?.includes('steward-mail:brief')).map(m => m.refs))
+        .toEqual([['steward-mail:brief', `msg:${pending}`]]);
+      const brief = w.opQueue().find(m => m.refs?.includes('steward-mail:brief'));
+      expect(brief?.body).toContain('결정 대기 1건');
+      expect(brief?.body).not.toContain('Recommendation for the original bundle');
+      expect(w.store.listReplies(late).map(m => m.body)).toEqual(['Approved during recommendation']);
+      // the answered originals are settled (closed · not held) — the next tick neither re-reads them nor loops on an empty brief
+      expect(w.opQueue().some(m => m.id === alreadyAnswered || m.id === late)).toBe(false);
+      const next = await w.tick(41);
+      expect(next.report.failed).toEqual([]);
+      expect(next.report.acted.join(' ')).not.toContain('No pending decisions');
     } finally { w.close(); }
   });
 

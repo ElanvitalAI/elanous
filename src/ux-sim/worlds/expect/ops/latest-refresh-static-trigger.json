@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LATEST-REFRESH-STATIC-TRIGGER": {
+      "expect": "green",
+      "reason": "One live three-minute trigger keeps its supervisor slot and migration writes no duplicate.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

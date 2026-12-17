@@ -238,17 +238,17 @@ describe('throughput controller — seeded 11-26 worlds', () => {
     expect(v.lever.actions).toEqual([]);
   });
 
-  test('hot lane routes a shared GitHub author to the PR writer seat', async () => {
+  test('hot lane routes a shared GitHub author to COS for an OP branch', async () => {
     const world = seedWorld(1);
     const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'OP/foo' } : p);
     const verdict = decideThroughput({ ...world, openPrs: prs });
     expect(verdict.binding.kind).toBe('hot-file-churn');
     const action = verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!;
-    expect(action.to).toEqual(['OP']);
+    expect(action.to).toEqual(['COS']);
     const posted: string[] = [];
     await executeThroughput({ ...verdict, safety: [], lever: { ...verdict.lever, actions: [action] } },
       { card: to => { posted.push(to); return '1'; }, sentKeys: () => new Set(), record: () => {} }, 'live');
-    expect(posted).toEqual(['OP']);
+    expect(posted).toEqual(['COS']);
   });
 
   test('hot lane routes unknown GitHub authors to OP and honors an explicit writer seat', () => {

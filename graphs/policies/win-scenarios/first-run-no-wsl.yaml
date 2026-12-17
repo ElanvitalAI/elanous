@@ -1,9 +1,13 @@
+# 장면 등록 문 (RTCU-FANOUT-ONE-SENTENCE): a team adds graphs/policies/win-scenarios/<name>.yaml — steps ⊕ `says:` phrases.
+# `eln land win-receipt fanout <pr> --head <sha> --say "<문장>"` picks the scene whose phrase the sentence contains (model 0) and runs
+# it on every eligible real machine at once (ledger tags · health ⊕ explicit Parallels targets) → one bundle card.
+says: [첫 실행, 처음 설치, 설치하고 첫 화면, first run, fresh install]
 steps:
   - id: install
     action: launch
     target: signed_installer
     window: &first
-      title_re: '^(Setting up Elanous|Atelier.*Getting started|아뜰리에.*시작하기)$'
+      title_re: '^(Setting up Elanous|Elanous|Atelier.*Getting started|아뜰리에.*시작하기)$'
     timeout_sec: install
     irreversible: true
     approved: true
@@ -24,7 +28,7 @@ steps:
   - id: doctor
     action: run_cli
     target: elanous doctor --fix
-    window: { title_re: '^(Setting up Elanous|Atelier.*|아뜰리에.*)$' }
+    window: { title_re: '^(Setting up Elanous|Elanous|Atelier.*|아뜰리에.*)$' }
     expect: { rc: 0 }
     timeout_sec: doctor
     irreversible: true

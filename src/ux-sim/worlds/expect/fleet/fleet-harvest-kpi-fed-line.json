@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-HARVEST-KPI-FED-LINE": {
+      "expect": "green",
+      "reason": "The fed CLI measures both harvesters and detects cross-window boarding and loss.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

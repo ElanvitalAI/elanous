@@ -87,7 +87,7 @@ const H2 = '2222222222222222222222222222222222222222';
 const OWNER = '777000';
 const NOW = new Date('2026-12-05T07:00:00Z'); // 16:00 KST
 const FAIL_AT = '2026-12-05T06:00:00Z';
-const pr = (n: number, head = H1): PrInfo => ({ number: n, head, base: 'main', draft: false, state: 'OPEN', title: `fix: scene ${n}`, author: 'TC', files: ['src/land-graph/x.ts'] });
+const pr = (n: number, head = H1): PrInfo => ({ number: n, head, base: 'main', draft: false, state: 'OPEN', title: `fix: scene ${n}`, author: 'TC', files: ['src/kit/sample/x.ts'] });
 const REVIEW: ReviewFact = { securityFindings: [], mustFix: ['Missing edge-case test for an empty list'], reviewer: 'gpt-6.1-terra', failAt: FAIL_AT };
 const GREEN: PregateFact = { status: 'LIGHT_PASS_NOT_FULL_GATE', head: H1, carried: false };
 const AI_TEXT = '리뷰 지적은 빈 목록 경계 시험 하나로 런타임 경로를 바꾸지 않습니다. 기존 시험이 같은 경로를 덮습니다.';

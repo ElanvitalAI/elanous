@@ -85,7 +85,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = { ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 1, 'gemini-acp': 1 } };
     const decision = decideReviewer({ pr, policy, signals: {
       codexLevel: null, claude: { account: 'default', home: null, looked: [], unmeasured: false },
-      grokUsable: false, geminiBlocked: null, failing: liveReviewFailureBlocks(ctx.universeRoot, policy, now.getTime()),
+      grokUsable: false, weeklyUsableAt: () => false, geminiBlocked: null, failing: liveReviewFailureBlocks(ctx.universeRoot, policy, now.getTime()),
     } });
     const block = decision.blocked['claude-acp'];
     ctx.recorder.event('claude-acp.review-launch', { ...launch, block, reviewer: decision.reviewer });

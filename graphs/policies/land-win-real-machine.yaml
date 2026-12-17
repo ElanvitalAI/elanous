@@ -52,9 +52,36 @@ runner:
     en: Machine unavailable · OP waiver required
 scenario:
   # Dedicated logged-in test account. Stage the signed, auto-start installer by commit.
-  installer: C:/land-shared/installers/{head}/Atelier.exe
+  # Never the product exe name (WIN-INSTALLER-NAME-SELF-KILL): an NSIS installer first runs `taskkill /IM <product>.exe /T /F`
+  # and a file named like the product kills itself (rc 1 · 2 s · rtcu9 Azure x64 12-17).
+  installers:
+    atelier: C:/land-shared/installers/{head}/Atelier-setup.exe
+    elanous: C:/land-shared/installers/{head}/Elanous-setup.exe
+  skip_reasons: [not-in-release]
+  capture:
+    fps: 2
+    stop_timeout_sec: 3
+    mask_name_re: '(?i)password|passcode|token|secret|api[ _-]?key|비밀번호|암호|토큰'
   python: C:/land-shared/uia-venv/Scripts/python.exe
   cli: "%LOCALAPPDATA%/elanous/bin/elanous.cmd"
+  # WIN-INSTALL-PROBE-WAIT (rtcu8 12-17): a GUI installer returns before it finishes. The launch step waits for the
+  # installer process, then polls to the step deadline for: its real exit code 0 ⊕ this folder ⊕ an Uninstall entry
+  # (HKCU/HKLM × 64/32 view …\Uninstall\* whose key name or DisplayName matches) ⊕ fresh (DisplayVersion = the
+  # installer's FileVersion, newly, or dir/exe rewritten after launch) ⊕ no installer-named process left outside dir.
+  # One probe per installer key (same keys as `installers`). Both = oneClick per-user NSIS (atelier-product.yaml ·
+  # electron-builder.config.cjs): %LOCALAPPDATA%/Programs/<productName>/<productName>.exe · Uninstall DisplayName
+  # «Atelier <version>» / «Elanous» (uninstallDisplayName) — Elanous values measured on Azure x64 (rtcu9 12-17).
+  install:
+    atelier:
+      args: []
+      dir: "%LOCALAPPDATA%/Programs/Atelier"
+      exe: Atelier.exe
+      uninstall_display_re: '^Atelier(?: \d[\w.-]*)?$'
+    elanous:
+      args: []
+      dir: "%LOCALAPPDATA%/Programs/Elanous"
+      exe: Elanous.exe
+      uninstall_display_re: '^Elanous(?: \d[\w.-]*)?$'
   poll_ms: 250
   hash_prefix: 12
   evidence_labels: [Atelier, 아뜰리에, Getting started, 시작하기, Setting up Elanous, OK, PASS, FAIL, Done]

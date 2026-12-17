@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46961-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Only a green receipt matching the full capture PR head reaches the landing adapter."
+    }
+  }
+}

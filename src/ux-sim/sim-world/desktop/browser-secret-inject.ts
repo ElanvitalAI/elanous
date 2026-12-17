@@ -13,6 +13,8 @@ class FakePage {
   url = 'about:blank';
   attached = false;
   fills: Array<[string, string]> = [];
+  /** Every script the pane ran in this view (toolbar state pushes, page chips) — values must never appear here. */
+  scripts: string[] = [];
   readonly session = {};
   readonly navigationHistory = { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {} };
   readonly debugger = {
@@ -40,7 +42,7 @@ class FakePage {
   getTitle() { return 'Sign in'; }
   isLoading() { return false; }
   stop() {} reload() {} focus() {}
-  async executeJavaScript() { return true; }
+  async executeJavaScript(code: string) { this.scripts.push(code); return true; }
   setWindowOpenHandler() {} on() {} once() {} removeListener() {}
   isDestroyed() { return false; }
 }
@@ -77,22 +79,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       clipboard: { writeText() {} }, shell: { showItemInFolder() {} },
       dialog: { showMessageBox: async (_w: unknown, o: { message: string }) => { dialogs.push(o.message); return { response: dialogs.length === 1 ? 1 : 2 }; } },
     } as unknown as BrowserPaneElectron;
+    // The main app window's scripts (side browser sync · chat chips · handoff) are a channel too: keep them for the exposure check.
+    const appScripts: string[] = [];
     const win = {
-      webContents: { executeJavaScript: async () => true },
+      webContents: { executeJavaScript: async (code: string) => { appScripts.push(code); return true; } },
       contentView: { addChildView() {}, removeChildView() {}, setBounds() {} },
       setContentView() {}, getContentSize: () => [1200, 800], on() {}, isDestroyed: () => false,
     } as unknown as BrowserPaneWindow;
     const pane = new BrowserPane(win, electron, (line) => logs.push(line), ctx.universeRoot, undefined, vault);
     const fail = (reason: string, observed: unknown) => ({ ok: false as const, reason, diff: `${reason}: ${JSON.stringify(observed)}` });
+    // No value may appear in what the agent gets, the desktop logs, any view script or any main-window script. The script
+    // channels must not be empty — an empty capture would pass vacuously.
+    const exposure = (stage: string, result: unknown) => {
+      const viewScripts = pages.flatMap((page) => page.scripts);
+      if (viewScripts.length === 0 || appScripts.length === 0) return fail(`${stage}: a script channel captured nothing (vacuous check)`, { viewScripts: viewScripts.length, appScripts: appScripts.length });
+      const visible = JSON.stringify({ result, logs, viewScripts, appScripts });
+      return visible.includes('sim-user') || visible.includes('sim-password') ? fail(`${stage}: credential values reached the agent result, desktop logs or a script`, 'redacted') : null;
+    };
+    // Open the browser first so the toolbar view exists: its state pushes are part of what must never carry a value.
+    pane.show(false);
     await pane.agentAction('open', { url: 'https://login.example/signin' });
     const result = await pane.agentAction('fill', {});
-    const fills = pages[1]!.fills;
+    // The agent's page is the view that loaded the sign-in URL (the pane now creates other views — toolbar · drawer — first).
+    const agentPage = pages.find((page) => page.url === 'https://login.example/signin');
+    if (!agentPage) return fail('the agent page did not open the sign-in URL', { views: pages.length, urls: pages.map((page) => page.url) });
+    const fills = agentPage.fills;
     ctx.recorder.event('credential-fill', { filled: result.filled, fields: result.fields, fillCount: fills.length });
     if (JSON.stringify(fills) !== JSON.stringify([['username', 'sim-user'], ['password', 'sim-password']]) || result.filled !== true) return fail('saved credentials were not filled into both fields', { fillCount: fills.length, filled: result.filled });
-    const visible = JSON.stringify({ result, logs });
-    if (visible.includes('sim-user') || visible.includes('sim-password')) return fail('credential values reached the agent result or desktop logs', 'redacted');
+    const first = exposure('first fill', result);
+    if (first) return first;
     ctx.recorder.event('agent-output', { credentialsExposed: false });
-    await pane.agentAction('fill', {});
+    // The always-allow refill must really fill again (both fields, same values, no new dialog) — a no-op refill would make
+    // the exposure re-check below vacuous.
+    const fillsBeforeRefill = fills.length;
+    const again = await pane.agentAction('fill', {});
+    const refilled = fills.slice(fillsBeforeRefill);
+    ctx.recorder.event('credential-refill', { filled: again.filled, fields: again.fields, fillDelta: refilled.length });
+    if (JSON.stringify(refilled) !== JSON.stringify([['username', 'sim-user'], ['password', 'sim-password']]) || again.filled !== true || JSON.stringify(again.fields) !== JSON.stringify(['username', 'password'])) return fail('the always-allow refill did not fill both fields again', { fillDelta: refilled.length, filled: again.filled, fields: again.fields });
+    const second = exposure('always-allow refill', again);
+    if (second) return second;
     const consent = SiteConsent.at(ctx.universeRoot, 'browser-site-consent.json');
     if (dialogs.length !== 1 || consent.decision('login.example') !== 'allow' || consent.decision('other.example') !== 'ask') return fail('always-allow consent is not scoped to the approved site', { dialogs: dialogs.length, login: consent.decision('login.example'), other: consent.decision('other.example') });
     await pane.agentAction('open', { url: 'https://other.example/signin' });

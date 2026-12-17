@@ -60,7 +60,7 @@ export interface CollectorDeps {
   readonly receiptDelta?: (pr: number, oldHead: string, head: string) => PrFacts['receiptDelta'];
   readonly security: (pr: number, head: string) => string[];
   /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
-  readonly contractReview?: (pr: number, head: string) => { reviewCoreClear: boolean; securityClear: boolean };
+  readonly contractReview?: (pr: number, head: string) => { reviewCoreClear: boolean; securityClear: boolean; reviewCarriedFrom?: string; reviewCarryWhy?: string; reviewSceneAbsent?: readonly string[] };
   readonly terra?: (pr: number, head: string) => { readonly verdict: string } | null;
   readonly cacheDir?: string;
   /** JUDGE-GREEN-PR-BINDING: the release's cells (ids for the «칸»/title/branch match · `source` «PR #N» = registered from it). Absent → every PR unbound. */
@@ -159,7 +159,7 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       if (over && row && head && row.facts.landedHead === head && clock() - row.at <= b.carryMaxMs && meta) {
         const own = !d.cells ? null : bindingOf(pr, meta, { cells: d.cells, ...(d.pipelineCells ? { pipeline: d.pipelineCells } : {}), ...(d.trail ? { trail: d.trail } : {}), ...(d.policy ? { policy: d.policy } : {}) });
         const { securityPostLand: _was, ...carried } = row.facts;
-        out.set(pr, { ...carried, binding: own, ...(postLand ? { securityPostLand: true } : {}) });
+        out.set(pr, { ...carried, carried: true, binding: own, ...(postLand ? { securityPostLand: true } : {}) });
         pass.carried++;
         continue;
       }

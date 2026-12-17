@@ -31,6 +31,11 @@
       "reason": "Approving or declining the stop card removes its stop marker; a newer step's marker stays.",
       "greenSince": "2026-12-06"
     },
+    "desktop/DESKTOP-BROWSER-AGENT-CURSOR-STOP-DECIDED-ELSEWHERE": {
+      "expect": "green",
+      "reason": "A stop card answered outside the drawer (CLI · companion · phone) or expired takes its marker down once; a newer marker stays.",
+      "greenSince": "2026-12-17"
+    },
     "desktop/DESKTOP-BROWSER-AGENT-CURSOR-STALE-DRAW": {
       "expect": "green",
       "reason": "An older step's late drawing never replaces or removes a newer step's marker.",

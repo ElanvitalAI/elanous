@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { hostHome } from '../kit/tsc-radius/live.js';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type * as TS from 'typescript';
@@ -273,6 +273,11 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
   try { listed = listFiles(cwd).map(normalize); }
   catch (cause) { return { failure: `소스 목록을 읽지 못했다: ${cause instanceof Error ? cause.message : String(cause)}` }; }
   const available = new Set(listed);
+  // a non-source file's existence (the `.cjs` / `.mjs` leaf check): the injected reader answers for a synthetic tree, the disk otherwise
+  const fileExists = (rel: string): boolean => {
+    if (files.readFile) { try { readFile(join(root, rel)); return true; } catch { return false; } }
+    return existsSync(join(root, rel));
+  };
   const targets = new Set([...changed].map(normalize));
   for (const file of targets) {
     const content = read(file);
@@ -297,6 +302,16 @@ export function reverseImportAffectedRoots(cwd: string, changed: ReadonlySet<str
     // source edges either. Treat non-code assets as leaves before trying
     // candidates, even if a similarly named TypeScript file exists.
     if (!(files.receiptScope ? /^(?:src|scripts|test|apps\/pwa\/src)\//u : /^(?:src|scripts|test)\//u).test(base) || /\.(?:css|json|ya?ml|svg|png|jpg|jpeg|webp|wasm|md|txt|html|jsonl|tsv|csv)$/.test(base)) return { ignored: true };
+    // CHANGED-TSC-FULL-FALLBACK-IMPORT (OP 12-17 05:0x · P0): `./x.cjs` / `./x.mjs` resolves (TS module resolution) to a same-named
+    // `.cts` / `.mts` source when there is one — that is the edge; with none it is a JavaScript leaf (its types come from a sibling
+    // `.d.cts` / `.d.mts`, which a changed-file plan sends to the whole program by itself). Before, `./win-powershell-child.cjs`
+    // (#46982) had no candidate → «리터럴 import … 해석 실패» → every PR's changed-tsc fell back to the full program (~27 GB).
+    // r1: a leaf only when the JavaScript file really exists — a missing `./gone.cjs` is unresolved (whole program · «doubt → full»).
+    if (/\.[cm]js$/u.test(base)) {
+      const tsSource = base.replace(/\.([cm])js$/u, '.$1ts');
+      if (available.has(tsSource)) return { target: tsSource };
+      return fileExists(base) ? { ignored: true } : files.receiptScope ? { ignored: true } : { unresolved: true };
+    }
     const target = importCandidates(base).find((candidate) => available.has(candidate));
     // A missing literal in receipt scope has no edge to any of the existing
     // modified files. The compiler still diagnoses broken imports.

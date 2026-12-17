@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-REHOME-NO-REGATE-GREEN": {
+      "expect": "green",
+      "reason": "Same-head GREEN answers queued jobs and rehome yields to author work with a work-conserving YAML share.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

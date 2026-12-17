@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GATE-CODE-REVIEW-IN-ABSENCE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GATE-CODE-REVIEW-IN-ABSENCE-PROOF.ts }

@@ -8,7 +8,7 @@ const p = cosDoorPolicyFrom({ version: 1, seat: 'OP', steward: 'COS', steward_ag
 test('the shipped table: OP → COS · steward-mail · 15 min · pass senders · urgent crown/p0 · important hand/decision/hq-reason', () => {
   const s = readCosDoorPolicy()!;
   expect([s.seat, s.steward, s.stewardAgent, s.staleAfterMs]).toEqual(['OP', 'COS', 'steward-mail', 900_000]);
-  expect([...s.passSenders].sort()).toEqual(['CLAUDE-OP', 'COS', 'OP', 'STEWARD-MAIL']);
+  expect([...s.passSenders].sort()).toEqual(['CLAUDE-OP', 'COS', 'HUMAN-CEO', 'OP', 'STEWARD-MAIL']);
   expect([...s.urgentReasons].sort()).toEqual(['crown', 'p0']);
   expect([...s.importantReasons].sort()).toEqual(['decision', 'hand', 'hq-reason']);
 });

@@ -68,3 +68,28 @@ export function takePulseElanPicks(stateRoot: string, agent: string, nowMs: numb
   writeJson(p, { at: f.at, picks: [] });
   return f.at && nowMs - Date.parse(f.at) <= maxAgeMin * 60_000 ? f.picks : [];
 }
+
+/** ELAN-BRAIN-RESULT-WIRING r1 m1 — a listed body leases the stored picks instead of taking them: the file keeps them (leasedAt ·
+ *  leases) until settlePulseElanPicks after the walk, so a crash or a killed tick mid-walk re-runs the same picks next tick. Each
+ *  pick carries the set's `at` (the stamp a node keys its row with — a retry writes no second row). Past PICK_LEASES_MAX leases
+ *  or older than `maxAgeMin` = dropped (the world moved) — the file keeps a `dropped` reason line. */
+export const PICK_LEASES_MAX = 2; // not-policy: one retry after a crashed walk (a third crash is the run doctor's tick-stop incident)
+export function leasePulseElanPicks(stateRoot: string, agent: string, nowMs: number, maxAgeMin: number): { at: string | null; picks: (PlannedAction & { at: string })[] } {
+  const p = pulseElanPicksPath(stateRoot, agent);
+  const f = readJson<{ at?: string; picks?: PlannedAction[]; leases?: number }>(p, {});
+  if (!f.picks?.length || !f.at) return { at: null, picks: [] };
+  const leases = f.leases ?? 0;
+  const old = nowMs - Date.parse(f.at) > maxAgeMin * 60_000;
+  if (old || leases >= PICK_LEASES_MAX) {
+    writeJson(p, { at: f.at, picks: [], dropped: old ? `older than ${maxAgeMin} min` : `${leases} leases without a settled walk` });
+    return { at: null, picks: [] };
+  }
+  writeJson(p, { ...f, leases: leases + 1, leasedAt: new Date(nowMs).toISOString() });
+  return { at: f.at, picks: f.picks.map(x => ({ ...x, at: f.at! })) };
+}
+/** The walk settled: clear the leased set — only if the file still holds that set (a newer set the organ pass wrote is kept). */
+export function settlePulseElanPicks(stateRoot: string, agent: string, at: string): void {
+  const p = pulseElanPicksPath(stateRoot, agent);
+  const f = readJson<{ at?: string; picks?: PlannedAction[] }>(p, {});
+  if (f.at === at && f.picks?.length) writeJson(p, { at, picks: [] });
+}

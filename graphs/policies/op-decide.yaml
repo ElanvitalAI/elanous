@@ -1,0 +1,87 @@
+# OP-ELAN-DECIDES-FIRST (0.4.18 P0 · 대표 12-18 02:2x «OP 슈퍼 엘란은 넘어온 전체 연방 상태를 파악해 크리티컬 문제를 제외하고는 스스로
+# 결정할 수 있어야 한다. KPI 및 조직 변경 권한도 가지고 있다. 선 수습 · 후 사후보고»).
+# S: 12-17 실측 — OP 기관(op-ceo-tick)의 처방 794행 중 315행이 CLAUDE-OP 로 갔다(최근 200틱 중 127 = hq-overload:worktrees). CLAUDE-OP 는
+#    coordinator-organs.yaml no_reader_actors — 읽는 몸이 없어 전부 증발(칸 OP-ORGAN-ORDER-TO-READ-INBOX). 사다리 12개 중 11개의 끝이
+#    CLAUDE-OP · 슈퍼 커버(#47630)의 OP 층 카드도 Director 우편함 직행.
+# C: OP 엘란이 진단은 맞게 하고 결정은 위(Claude)에 미뤘다 — 결정권은 OP 위임장에 있는데 결정 문이 없었다.
+# Q: OP 엘란이 비크리티컬은 스스로 집행하고(선 수습) 크리티컬만 Director 에 올리며, 한 일을 정해진 주기로 보고(후 보고)하게 하려면?
+# A: 이 표(규칙만 · 값은 원장) ⊕ src/kit/op-decide(순수 분류 · 문) ⊕ op-ceo-tick 접합. 사다리의 «OP-DECIDE» = OP 가 스스로 결정 ·
+#    no_reader 주소(CLAUDE-OP · DIRECTOR)는 오더 수신자로 거절. 판별 불가 = 크리티컬(fail closed).
+# 세 얼굴: 관측 = <state>/elan/organs/op/decisions.jsonl(결정 한 줄 = 무엇·왜·근거·undo·rc) ⊕ digest-last.json /
+#   판단 근거 = 이 표 ⊕ op-mandate.yaml ⊕ coordinator-organs.yaml no_reader_actors ⊕ 국면 원장(eln phase) /
+#   수복과 인계 = 결정마다 undo 한 줄 · 크리티컬 = Director 카드 · 다이제스트 = OP 우편함(Claude Director 가 읽는 주소).
+schema: op-decide@1
+# the ladder token in op-mandate.yaml symptoms.*.ladder meaning «OP decides itself here» (never a mail to a no-reader address)
+self: OP-DECIDE
+# critical = only these. A decision carries tags; any tag here → critical (a Director card, nothing executed). A decision whose kind
+# is not in `acts` = unknown → critical. A crown read that fails for a kind in crown_read = crown-conflict unknown → critical.
+critical:
+  tags: [irreversible, money, security, external, crown-conflict]
+  crown_read: [kpi]
+  # a decision carrying any of these vars spends money → tag money (the phase door also refuses a budget over the human cap)
+  money_vars: [budget_or, budget_vm, budget_hands]
+  # the active phase row was set by a person / names a crown directive → an OP KPI change there conflicts with 대표
+  # the crown sign is written as its regex escape (u flag) — a literal one in a value is a public-export leak (PUBLIC-EXPORT ratchet)
+  crown_match: '(CROWN|crown-|\u{1F451})'
+# decision kind → how OP executes it (non-critical). door = a key of `doors` · null door = no door yet → a proposal row in the digest
+# (not a card · the cell names the missing organ).
+acts:
+  relaunch: { door: relaunch, undo: 'nothing to undo — a registry re-fire of the stalled loop' }
+  order: { door: order-request, undo: 'a request mail — the owner declines with a reason' }
+  kpi: { door: phase-set, undo: 'eln phase set <previous phase> --land <previous> --green <previous> (the row before is on the decision line)' }
+  org: { door: null, cell: OP-ORG-CHANGE-DOOR, undo: 'a proposal — nothing executed' }
+  worktree-sweep: { door: worktree-remove, undo: 'git worktree add <path> <branch> (the branch is kept · the row has both)' }
+# super-cover cards and sub escalations land in the decide inbox; the case key prefix (super-cover.ts: breach:<SUB> · stalled:<SUB> ·
+# delegated:<rx>) → the decision kinds OP runs in order (each non-critical one executes · the first critical one stops the chain)
+cases:
+  stalled: [relaunch]
+  breach: [relaunch, order]
+  delegated: [order]
+# op-ceo-tick heal that climbed to `self` (or names a no-reader address) → the decision OP makes itself. subject: down = the Elans in
+# the deviation key · owner = the deviation's owner · an address = that address · cause = the HQ cause's subject. A symptom not here =
+# unknown → critical (fail closed).
+symptoms:
+  elans-down: { kind: relaunch, subject: down }
+  guardian-diagnosis-missing: { kind: relaunch, subject: GUARDIAN }
+  op-and-guardian-down: { kind: relaunch, subject: GUARDIAN }
+  kpi-below-target: { kind: relaunch, subject: owner }
+  elan-report-missing: { kind: relaunch, subject: down }
+  hq-unresponsive: { kind: promote, tags: [irreversible] }
+  hq-reboot: { kind: promote, tags: [irreversible] }
+  budget-overrun: { kind: budget, tags: [money] }
+  elan-zombie: { kind: org }
+  ownerless-signal: { kind: org }
+  target-copy-drift: { kind: kpi }
+  hq-overload: { by_cause: { worktrees: worktree-sweep } }
+# one Director card per case key inside this window (a cause stuck at the top of its ladder repeats on the ledger, not in the box ·
+# source: 12 × the 60-min digest = twice a day · the digest still lists the repeats)
+card_repeat_min: 720
+# a super-cover card OP could not close (a step failed · a no-op · a proposal) goes back on the inbox for the next tick; at this many
+# attempts it becomes ONE Director card · the carded rows stay pending until a step really ran with rc 0 (#47649 r1 · OP principle ③)
+# source: 3 tries = 45 min of OP ticks (15 min) — inside the cover's own 60-min handoff window
+cover_retry_max: 3
+# per OP tick: decisions executed at most (the rest wait on the inbox · nothing lost)
+per_tick_max: 5
+# hq-overload:worktrees → OP's own lever: remove a seat worktree only when every condition holds (the 12-18 hand sweep's rules):
+#   clean (git status --porcelain empty) · unused (newest mtime of the dir and its git HEAD/index older than unused_min) · no process
+#   has its cwd inside · not the seat's primary checkout · the branch is kept (git worktree remove, never -f, never branch -D)
+worktree_sweep:
+  unused_min: 360
+  per_tick_max: 20
+# «선 수습 · 후 보고»: one digest mail per every_min with the decisions since the last one (none since → no mail)
+digest:
+  every_min: 60
+  max_rows: 20
+paths:
+  inbox: elan/organs/op/decide-inbox.jsonl
+  ledger: elan/organs/op/decisions.jsonl
+  digest: elan/organs/op/digest-last.json
+  cursor: elan/organs/op/decide-inbox.cursor
+# argv for the installed eln · placeholders {to} {body} {done} {agent} {trigger} {phase} {land} {green} {why} {repo} {path}
+doors:
+  order-request: ['msg', 'post', '--from', 'OP', '--to', '{to}', '--kind', 'request', '--intent', 'request', '--needs-ack', '--deadline', '+30m', '--done', '{done}', '--body', '[OP 엘란 · 결정 · 오더] {body}']
+  relaunch: ['loop', 'trigger', 'tick', '--only', '{trigger}']
+  phase-set: ['phase', 'set', '{phase}', '--land', '{land}', '--green', '{green}', '--why', '{why}', '--by', 'OP']
+  worktree-remove: ['git', '-C', '{repo}', 'worktree', 'remove', '{path}']
+  director-card: ['msg', 'post', '--from', 'OP', '--to', 'OP', '--kind', 'decision', '--intent', 'decision', '--body', '[OP 엘란 · 크리티컬 · Director 결정 필요] {body}']
+  digest: ['msg', 'post', '--from', 'OP', '--to', 'OP', '--kind', 'info', '--intent', 'info', '--no-needs-reply', '--body', '[OP 엘란 · 사후보고 · {n}건] {body}']

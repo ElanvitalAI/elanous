@@ -1,0 +1,5 @@
+schema: 1
+world: els
+scenarios:
+  - id: SIMKIT-SITE-FIXTURES-FROM-CLONE
+    module: src/ux-sim/sim-world/els/simkit-site-fixtures-from-clone.ts

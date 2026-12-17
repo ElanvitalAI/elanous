@@ -257,6 +257,14 @@ export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string
     armReapOnExit();
     const pid = child.pid;
     if (pid !== undefined) liveSandboxRunners.add(pid);
+    // JOB-OVERRUN-REAPER: the runner leads its own group — registered so the overrun reaper ends it from outside if this parent's
+    // timer never fires (the parent hung · or was killed with SIGKILL and left it as an orphan). Fail-open.
+    if (pid !== undefined) {
+      try {
+        (require('../../kit/job-overrun/live.js') as typeof import('../../kit/job-overrun/live.js')).registerJob({ kind: 'sim-runner',
+          job: `${request.world}${request.only ? `/${request.only}` : ''}#${pid}`, pid, pgid: pid, cmd: [command, ...args, runner].join(' '), by: 'sim-world-kernel' });
+      } catch { /* fail-open */ }
+    }
     let capped = false;
     // The child leads its own group: the kill reaches the runner and anything the sandbox wrapper forked.
     const cap = setTimeout(() => { capped = true; if (pid !== undefined) killRunnerGroup(pid); else child.kill('SIGKILL'); }, killMs);
@@ -340,19 +348,23 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   } else readTable(expectFile);
   const engines: SimWorldEngine[] = options.engine === 'both' ? ['legacy', 'graph'] : [options.engine];
   const packs = new Map(worlds.map((world) => [world, loadSimWorldPack(world, packRoot)] as const));
-  // Precheck 5: records live at <run>/<scn>, so one scenario id in two packs would overwrite the other's files.
-  const owners = new Map<string, SimWorldPackId>();
-  for (const [world, pack] of packs) {
-    for (const row of pack.scenarios) {
-      const owner = owners.get(row.id);
-      if (owner) throw new Error(`sim world scenario id ${row.id} appears in packs ${owner} and ${world}; its records under ${join(runDir, row.id)} would collide`);
-      owners.set(row.id, world);
-    }
+  // Precheck 5 (SIM-RUN-ALL-PRECHECK-DUP-87): a meta-run over several worlds records each world under <run>/<world>/<scn>, so one
+  // scenario id in two packs no longer shares a record dir. 12-17: 87 ids sat in two or more packs (union · worker · supervisors
+  // re-register their scenes on purpose) and `sim world run all` refused before running anything. A shared id is an info line; a
+  // goal contract whose proof ref spans two packs is the contract's own red (sim-world/contract-proof-owner.test.ts).
+  const perWorld = worlds.length > 1;
+  const worldRunDir = (world: SimWorldPackId) => perWorld ? join(runDir, world) : runDir;
+  if (perWorld) {
+    const owners = new Map<string, SimWorldPackId[]>();
+    for (const [world, pack] of packs) for (const row of pack.scenarios) owners.set(row.id, [...(owners.get(row.id) ?? []), world]);
+    const shared = [...owners].filter(([, in_]) => in_.length > 1);
+    if (shared.length) kernelEvent(events, 'scenario-id-shared', null,
+      `${shared.length} scenario id(s) in two or more packs (records kept apart per world): ${shared.slice(0, 5).map(([id, in_]) => `${id} (${in_.join(', ')})`).join(' · ')}${shared.length > 5 ? ' …' : ''}`);
   }
   const inline = (options.isolate ?? 'sandbox') === 'inline';
   const runWorld = async (world: SimWorldPackId) => {
     const startedAt = performance.now();
-    const request: SimWorldPackRequest = { world, seed: options.seed, engine: options.engine, only: options.only, runDir,
+    const request: SimWorldPackRequest = { world, seed: options.seed, engine: options.engine, only: options.only, runDir: worldRunDir(world),
       packRoot, expectFile, expectBaseFile: options.expectBaseFile };
     const pack = packs.get(world)!;
     const local: SimWorldKernelEvent[] = [];
@@ -370,7 +382,7 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
         const selected = pack.scenarios.filter((row) => options.only === null || row.id === options.only);
         result = { rows: selected.flatMap((row) => engines.map((engine): Row => ({ world, scenario: row.id, engine, seed: options.seed,
           expected: null, actual: 'infra-error', verdict: 'infra-error', diffFirstLine: firstLine(detail), observedReason: null,
-          dir: join(runDir, options.engine === 'both' ? `${row.id}@${engine}` : row.id), wallMs: 0 }))), events: local };
+          dir: join(worldRunDir(world), options.engine === 'both' ? `${row.id}@${engine}` : row.id), wallMs: 0 }))), events: local };
       }
     }
     return { ...result, world, wallMs: Math.round(performance.now() - startedAt) };
@@ -395,12 +407,21 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   let replay: SimWorldSummary['replay'] = null;
   if (options.replayOf) {
     const recordedRun = join(options.stateRoot, 'sim-world', options.replayOf);
-    const recorded = (JSON.parse(readFileSync(join(recordedRun, 'summary.json'), 'utf8')) as SimWorldSummary).scenarios;
+    const recordedSummary = JSON.parse(readFileSync(join(recordedRun, 'summary.json'), 'utf8')) as SimWorldSummary;
+    const recorded = recordedSummary.scenarios;
+    // a meta-run recorded <world>/<scn> (precheck 5) — rebuilt from the row's own world, not from its absolute dir, so a run dir
+    // moved to another state root still replays world by world
+    const recordedPerWorld = (recordedSummary.worlds?.length ?? 0) > 1;
     const mismatches: { dir: string; file: string; firstDiff: string }[] = [];
     for (const row of recorded) {
-      const dirName = row.dir.slice(row.dir.lastIndexOf('/') + 1);
+      const leaf = row.dir.slice(row.dir.lastIndexOf('/') + 1);
+      const nested = join(row.world, leaf);
+      // the replay writes this run's layout; the record may predate precheck 5's per-world dirs (a flat multi-world run) — use the
+      // nested record when it exists, else the flat one (both inside the recorded run)
+      const dirName = perWorld ? nested : leaf;
+      const recordedDir = recordedPerWorld && existsSync(join(recordedRun, nested)) ? nested : leaf;
       for (const file of SIM_WORLD_RECORD_FILES) {
-        const before = join(recordedRun, dirName, file);
+        const before = join(recordedRun, recordedDir, file);
         const after = join(runDir, dirName, file);
         const left = existsSync(before) ? readFileSync(before, 'utf8') : null;
         const right = existsSync(after) ? readFileSync(after, 'utf8') : null;

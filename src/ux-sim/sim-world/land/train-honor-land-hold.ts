@@ -16,13 +16,15 @@ import { appendFileSync, mkdirSync, readFileSync, utimesSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import { localGitLatestPath, type LocalGitLatestState } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { writePregateReceipt } from '../../../kit/receipt/index.js';
-import { clearHold, holdVerdict, setHold, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
+import { clearHold, holdVerdict, readHolds, setHold, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import { createGreenIntake } from '../../../land-graph/train/green-intake.js';
 import { fleetPrHeld, loadFleetConductorPolicy, nodePass, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { liveGreenSource, loadLandTrainPolicyFile, resolveCars, type GreenGitHub, type LivePaths } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 import { fileQueueStore, parseQueue, serveQueue, type QueueLine, type ServeDeps } from '../../../land-graph/train/queue.js';
 import type { TrainRunResult } from '../../../land-graph/train/body.js';
+import { evaluateLandVetoes } from '../../../org/land-authority.js';
+import { simCli } from '../../in-process-cli.js';
 import type { SimWorldScenario } from '../types.js';
 
 const HELD = 45971;        // r1 core open · OP hold (the 12-15 reason)
@@ -71,20 +73,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     setHold(stateRoot, HELD, 'r1 코어 미닫힘(core#4.2: 기존 보드 텍스트·버튼·컴포넌트에 text 없음) — 작성자 수리 뒤 since-review · 밤 목자', 'OP');
     setHold(stateRoot, HELD_SEC, 'security · fail-closed 계약 위반 의심 — 작성 손 수리 뒤 unhold', 'OP');
-    setHold(stateRoot, TC_MARK, 'TC thinks this should wait', 'TC');
+    const land = (verb: 'hold' | 'unhold', n: number, ...args: string[]) =>
+      simCli(['--test', stateRoot, '--config-dir', stateRoot, 'land', verb, String(n), ...args], {
+        mode: 'spawn', stateRoot, allowPaths: [['land', verb]], env: { ELANOUS_TRACK: 'OP' },
+      });
+    const tcHold = await land('hold', TC_MARK, '--reason', 'TC thinks this should wait', '--by', 'TC');
     setHold(stateRoot, INTAKE, 'r1 코어 미닫힘(core#4.6) — 작성자 수리 뒤 since-review', 'OP');
     setHold(stateRoot, ORPHAN, 'r1 코어 미닫힘(core#10.1) — 작성자 수리 뒤 since-review', 'OP');
 
     // ── A · the boarding door: p0 lines with GREEN receipts · the serve loop picks · HELD is lifted after 3 ticks
     const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
     let lines: QueueLine[] = [HELD, HELD_SEC, FREE, TC_MARK].map(n => ({ pr: n, note: `p0 head=${head.slice(0, 12)} receipt=${n}-${head.slice(0, 12)}-sim` }));
-    let t = 0; let ticks = 0; const events: Record<string, unknown>[] = []; const boarded: number[][] = []; const landed: number[] = [];
+    let t = 0; let ticks = 0; const events: Record<string, unknown>[] = []; const landed: number[] = [];
+    const boardedWhileHeld: number[] = [];
+    const releasedHeads: string[] = [];
     const linesWhileHeld: number[][] = [];
     const serve: ServeDeps = {
       queue: { read: () => lines, take: (taken) => { lines = lines.filter(l => !taken.includes(l.pr)); }, requeue: (back) => { lines = [...back, ...lines]; } } as ServeDeps['queue'],
       resolve: (numbers) => resolveCars(numbers, paths, deps as LandDeps, undefined, () => null),
       runTrain: async (cars: readonly Car[]) => {
-        boarded.push(cars.map(c => c.pr));
+        if (ticks < 3) boardedWhileHeld.push(...cars.map(c => c.pr));
+        else releasedHeads.push(...cars.filter(c => c.pr === HELD).map(c => c.head));
         landed.push(...cars.map(c => c.pr));
         return result({ landed: cars.map(c => ({ pr: c.pr, head: c.head, train: 1 })) });
       },
@@ -92,15 +101,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       wait: async (ms) => {
         ticks++; t += ms;
         if (ticks <= 3) linesWhileHeld.push(lines.map(l => l.pr));
-        if (ticks === 3) clearHold(stateRoot, HELD);
+        if (ticks === 3) {
+          const lift = await land('unhold', HELD);
+          if (lift.exitCode !== 0) throw new Error(lift.stderr);
+        }
       },
       now: () => t,
       stop: () => landed.includes(HELD) || ticks > 80,
     };
     await serveQueue(serve, policy);
-    const heldBeforeLift = boarded.slice(0, boarded.findIndex(b => b.includes(HELD)) === -1 ? boarded.length : boarded.findIndex(b => b.includes(HELD))).flat();
     const parkedRow = events.find(e => e.event === 'train.parked' && e.pr === HELD);
-    const tcVerdict = holdVerdict({ reason: 'TC thinks this should wait', by: 'TC' });
+    const tcVerdict = holdVerdict(readHolds(stateRoot)[String(TC_MARK)]);
 
     // ── B · the green intake: a GREEN receipt for the held PR · two sweeps held · unhold · one sweep
     const github: GreenGitHub = {
@@ -167,11 +178,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const observed = {
       // A
-      boardedWhileHeld: [...new Set(heldBeforeLift)].sort(),
-      heldLineKept: linesWhileHeld.every(l => l.includes(HELD)),
+      boardedWhileHeld: boardedWhileHeld.sort(),
+      heldLineKept: linesWhileHeld.length === 3 && linesWhileHeld.every(l => l.includes(HELD)),
       parkedWhy: typeof parkedRow?.why === 'string' && /held: hold by OP: r1 코어/.test(parkedRow.why),
-      heldBoardedAfterUnholdSameHead: landed.includes(HELD) && events.some(e => e.event === 'train.unpark' && e.pr === HELD && e.head === head),
+      heldBoardedAfterUnholdSameHead: releasedHeads.length === 1 && releasedHeads[0] === head && events.some(e => e.event === 'train.unpark' && e.pr === HELD && e.head === head),
       securityWordHoldBoarded: landed.includes(HELD_SEC),
+      opSecurityVetoBlocks: evaluateLandVetoes([{ seat: 'OP', kind: 'security-veto' }]).blocked,
+      opNoGoBlocks: evaluateLandVetoes([{ seat: 'OP', kind: 'no-go' }]).blocked,
+      tcCliIgnored: tcHold.exitCode === 0 && tcHold.stdout.includes('hold by TC ignored'),
       tcMarkBoarded: landed.includes(TC_MARK),
       tcMarkSaysIgnored: tcVerdict.block === null && /ignored/.test(tcVerdict.ignored ?? ''),
       // B
@@ -179,7 +193,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       heldSkipRows: heldRows.length,
       heldSkipNamesHold: /hold by OP: r1 코어 미닫힘\(core#4\.6\)/.test(String(heldRows[0]?.hold ?? '')),
       intakeAfterUnhold: afterUnhold.map(l => `${l.pr}|${l.note.split(' ').slice(0, 3).join(' ')}`),
-      heldRowHead: heldRows.map(r => r.head),
+      heldRowMatches: heldRows.every(r => r.pr === 46083 && r.head === head.slice(0, 12)),
       // C
       orphanQueuedWhileHeld, orphanAfterUnhold,
       // D
@@ -188,18 +202,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       conductorReadiedAfterUnhold: readied,
     };
     const expected = {
-      boardedWhileHeld: [FREE, TC_MARK],
+      boardedWhileHeld: [46493, 46494],
       heldLineKept: true,
       parkedWhy: true,
       heldBoardedAfterUnholdSameHead: true,
       securityWordHoldBoarded: false,
+      opSecurityVetoBlocks: false,
+      opNoGoBlocks: false,
+      tcCliIgnored: true,
       tcMarkBoarded: true,
       tcMarkSaysIgnored: true,
       intakeQueuedWhileHeld: [],
       heldSkipRows: 1,
       heldSkipNamesHold: true,
-      intakeAfterUnhold: [`${INTAKE}|p1 green-intake head=${head.slice(0, 12)}`],
-      heldRowHead: [head.slice(0, 12)],
+      intakeAfterUnhold: [`46083|p1 green-intake head=${head.slice(0, 12)}`],
+      heldRowMatches: true,
       orphanQueuedWhileHeld: [], orphanAfterUnhold: [ORPHAN],
       conductorReadiedWhileHeld: [46612],
       conductorSkippedHeld: ['46610:held: land hold', '46611:held: label hold:review'],

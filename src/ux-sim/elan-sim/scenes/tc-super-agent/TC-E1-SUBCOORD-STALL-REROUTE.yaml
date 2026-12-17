@@ -1,0 +1,15 @@
+# TC-STAGE-JAM 엣지 (a) — 하위 조율자 하나(JUDGE-BUTLER) 틱 정지 45분 · 판정 정체 → TC 가 감지하고 처방을 liaison-map deputy(TRAIN-MANAGER)로.
+# 죽은 주인 앞 처방 = 증발(12-17 «TC» 우편 증발과 같은 꼴) — 같은 틱에 살아 있는 대리가 받는다.
+schema: elan-sim-scene@1
+id: TC-E1-SUBCOORD-STALL-REROUTE
+title: 판정 집사 틱 정지 → 판정 정체 처방이 deputy TRAIN-MANAGER 로
+agent: tc-super-agent
+assumptions: { seed: 101, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 900, lands_per_hour: 9, land_queue_depth: 5, "organ_stalled:JUDGE-BUTLER": 45, "organ_stalled:TRAIN-MANAGER": 2 }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, to: TRAIN-MANAGER, count: 1 }
+  - { tick: 1, kind: mail, to: TRAIN-MANAGER, count: 1 }
+  - { kind: acted, row: prescribe, to: JUDGE-BUTLER, none: true }
+  - { kind: mail, to: JUDGE-BUTLER, none: true }

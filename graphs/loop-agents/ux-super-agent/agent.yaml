@@ -5,7 +5,7 @@
 # 옛 shadow-agreement.observe(그림자 일치율 승격 관문)는 CEO 지시로 관문 생략 — 자리(손탭) 은퇴 뒤 주소 UX 를 이 엘란이 승계한다.
 # 설계 = ~/elanous-hq/seat-state/OP/UX-MK-SUPER-ELAN-1209.md
 apiVersion: elanous/loop-agent@3
-authority: super
+authority: coordinator   # SUPER-ELAN-GRADE-GATE (B1 · OP 12-17): super = the gated grade (kit/elan-grade) — this file has no v2 contract yet
 manifest:
   name: ux-super-agent
   version: 2.0.0
@@ -26,7 +26,7 @@ identity:
   soul: soul.md
 supervisor:
   liaison: up   # UX = TC(CTO) sub-coordinator (B안 · OP 12-09 17:2x) — one step up liaison-map (UX up: TC) · L0 above TC = OP
-space: UX
+space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
 goal: "UX 칸이 아직 컷 안 된 판에서 기다리지 않는다 — UX 기관(_organs/ux)이 가장 오래 기다린 칸에 처방(주인 · 문 · 기한 · 검증)을 붙여 손·함대·하니스로 보낸다"
 policies:
   scope_assignments: 1   # scale-out leases only cells this seat owns (COORD-TEMPLATE-MK-UX)

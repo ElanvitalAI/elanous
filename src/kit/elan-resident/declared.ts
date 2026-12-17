@@ -173,6 +173,41 @@ export async function runListedGraphRefresh<T>(o: {
     before!.declined[k]?.includes('last ran') && !after.declined[k] && after.seen[k] !== before!.seen[k]) };
 }
 
+/** ELAN-BRAIN-RESULT-WIRING — the one pick consumer for every listed body (no per-organ branch). A declared action that names its
+ *  body node (agent.yaml `actions[].node`) is run by that node's walk: the node's `acted` (else outcome ok) is the action's act this
+ *  tick (`<action>:self` → at), and a queued brain pick of that action gets the node's result (ok · line) — the brain's outcome table
+ *  (pickOutcomes) and the self-check «acted» test read the same rows. A pick whose action has no body node is a not-run result with
+ *  its reason (never silently dropped) · the graph-refresh pick is runListedGraphRefresh's own. */
+export function walkPickResults(o: {
+  readonly picks: readonly { readonly action: string; readonly target: string }[];
+  readonly actions: readonly { readonly id: string; readonly node?: string }[];
+  readonly ran: readonly { readonly node: string; readonly outcome: string; readonly text?: string; readonly acted?: boolean; readonly picked?: Readonly<Record<string, { readonly ok: boolean; readonly line: string }>> }[];
+  readonly at: string;
+  /** graph organs consume their own picks inside their graph (readGraphOrgans pickResults) — not judged here */
+  readonly graphOrgans?: Readonly<Record<string, unknown>>;
+}): { readonly acted: Record<string, string>; readonly pickResults: Record<string, { ok: boolean; line: string }> } {
+  const didAct = (node: string): { ok: boolean; line: string } => {
+    const r = o.ran.find(x => x.node === node);
+    if (!r) return { ok: false, line: `노드 ${node} 이번 걸음에 안 돎` };
+    const ok = r.outcome === 'ok' && r.acted === true;
+    const first = (r.text ?? '').split('\n')[0]?.trim().slice(0, 200) ?? '';
+    return { ok, line: ok ? first || `${node} 행동` : `${node} ${r.outcome}${r.acted === false ? ' · 행동 0' : r.acted === undefined ? ' · 행동 보고 없음' : ''}${first ? ` — ${first}` : ''}` };
+  };
+  const acted: Record<string, string> = {};
+  for (const a of o.actions) if (a.node && didAct(a.node).ok) acted[`${a.id}:self`] = o.at;
+  const pickResults: Record<string, { ok: boolean; line: string }> = {};
+  for (const p of o.picks) {
+    if (/-graph-refresh$/.test(p.action) || (o.graphOrgans && Object.hasOwn(o.graphOrgans, p.action))) continue;
+    const a = o.actions.find(x => x.id === p.action);
+    const key = `${p.action}:${p.target}`;
+    if (!a?.node) { pickResults[key] = { ok: false, line: `${p.action} 은 몸 노드가 없다(actions[].node) — 실행 안 됨` }; continue; }
+    // r1c: only the node's own per-pick report counts — its ordinary act this tick is not the pick's outcome
+    const r = o.ran.find(x => x.node === a.node);
+    pickResults[key] = r?.picked?.[key] ?? { ok: false, line: r ? `${a.node} 가 고름을 다루지 않음(picked 보고 없음) — 평소 실행은 고름 결과 아님` : `노드 ${a.node} 이번 걸음에 안 돎` };
+  }
+  return { acted, pickResults };
+}
+
 /** A listed v3 body (judge-butler: walked by kind runners, no supervisorTick) — one organ pass after the walk through the same
  *  wrapper (runPulseElan). The primary KPI = agent.yaml kpis[0] from its file · actions = the declared `actions:` ids ⊕ the body's
  *  node ids that ran OK this walk ⊕ the graph organs. Incidents go to the L0 through `post` (one per cause per day). */
@@ -183,6 +218,10 @@ export async function runListedElan(o: {
   readonly facts?: readonly string[];
   readonly choices?: readonly PlannedAction[];
   readonly acted?: Readonly<Record<string, string>>;
+  /** ELAN-BRAIN-RESULT-WIRING: the walk's results for the brain picks it consumed (walkPickResults) */
+  readonly pickResults?: Readonly<Record<string, { readonly ok: boolean; readonly line: string }>>;
+  /** the picks the door took once for this tick — the yellow-hold graph organ consumes its own from these (never takes again) */
+  readonly picks?: readonly PlannedAction[];
   readonly maxAgeMin: number; readonly deps: ElanOrganDeps;
   readonly post?: (key: string, to: string, body: string) => void;
 }): Promise<{ kpi: number | null; facts: readonly string[]; incidents: readonly string[]; picks: readonly string[] } | null> {
@@ -198,7 +237,7 @@ export async function runListedElan(o: {
       const existing = existsSync(obsPath) ? JSON.parse(readFileSync(obsPath, 'utf8')) as { at?: string } : null;
       if (existing?.at !== at) {
         const { observeYellowHold } = await import('../../loop-agent/v3/yellow-hold-observe.js');
-        await observeYellowHold({ agentId: o.agentId, graph: yellowObsSpec.graph, supervisor: o.supervisor, stateRoot: o.stateRoot, home: o.home, now: o.now, maxAgeMin: o.maxAgeMin });
+        await observeYellowHold({ agentId: o.agentId, graph: yellowObsSpec.graph, supervisor: o.supervisor, stateRoot: o.stateRoot, home: o.home, now: o.now, maxAgeMin: o.maxAgeMin, ...(o.picks ? { picks: o.picks } : {}) });
       }
     } catch { /* fail-open: missing file still records a declined organ rather than silence */ }
   }
@@ -206,7 +245,7 @@ export async function runListedElan(o: {
   const value = p.reading?.kind === 'value' ? p.reading.value : null;
   const d = declaredFacet({ contract: c, kpis: o.kpis, home: o.home, nowMs, maxAgeMin: o.maxAgeMin, skip: new Set([primary.name]) });
   const dChoices = d.choices ?? [];
-  const dPickResults = d.pickResults ?? {};
+  const dPickResults = { ...(o.pickResults ?? {}), ...(d.pickResults ?? {}) };
   const pickActed = Object.fromEntries(Object.entries(dPickResults).filter(([, r]) => r.ok).map(([k]) => [k, at]));
   // A stale graph receipt cannot be repaired by selecting a graph organ: those run only inside the graph.
   // Offer the graph's tick itself, and only while its receipt is older than the contract window.

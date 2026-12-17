@@ -1,23 +1,22 @@
-// WORLD-PHASE-PRODUCER-MISSING (0.4.16 P0): graph:rail installs through `eln rail run --world-hosts`, gated on the world.phase
-// fact. 12-15: no producer had ever written that fact, so the gate read `unknown` and refused 59 of 60 runs since 12-02 with one
-// line that named no cause. This scene drives the real rail door and the real producer door in the sim universe:
-//   no fact → refused, naming the missing fact and `eln fed phase set` · `--default` (dev-normal) → the world host installs ·
-//   gate-window → refused with the phase name. Boundaries swapped: the host install device and the world-facts ledger file.
-import { writeFileSync } from 'node:fs';
+// Exercise graph:rail with real ops steps and the world-host rail handler. All host and shell effects stay in the sim.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lastJsonObject, runGraph } from '../../../graph-runner/runner.js';
+import { loadOpsWorkPolicy, readOpsHeader } from '../../../kit/ops-work/index.js';
+import { readStepContext, runOpsStep } from '../../../kit/ops-work/step.js';
+import { simCli } from '../../in-process-cli.js';
 import { join } from 'node:path';
 import { railLedgerRun, type RailLedgerCliDeps } from '../../../cli/rail-ledger-cli.js';
 import { fedStatePath } from '../../../fed-state/ledger.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { runFedPhaseSet, type FedPhaseIo } from '../../../world-phase/phase-cli.js';
-import { WORLD_PHASE_PRODUCER } from '../../../world-phase/index.js';
 import { applyReleaseTrafficEvent } from '../../../../scripts/release-loop/traffic-transition.js';
 import type { GraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'WORLD-PHASE-PRODUCER-MISSING',
-  title: 'graph:rail world-host install: no world.phase fact → refusal names the producer · default phase → installs · window → refused by name',
+  title: 'graph:rail reports missing phase in install stderr, installs on dev-normal and refuses release windows',
   async run(ctx) {
     const stateRoot = ctx.universeRoot;
     const policyFile = join(stateRoot, 'resource-facts.json');
@@ -42,24 +41,66 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const phaseLines: string[] = [];
     const phaseIo: FedPhaseIo = { out: l => { phaseLines.push(l); }, err: l => { phaseLines.push(l); }, env: { ...process.env, ELANOUS_ACTOR: 'sim-release' }, path: fedStatePath(stateRoot) };
 
-    const missingRc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha });
-    const missingWhy = errors.splice(0).join(' | ');
-    ctx.recorder.event('world-phase.missing', { rc: missingRc, why: missingWhy, installed: installed.length });
+    const graph = join(import.meta.dir, '../../../../graphs/ops/rail.yaml');
+    const installNode = 'install';
+    const runRail = () => runGraph(graph, { quiet: true, deps: {
+      root: stateRoot, argFeedbackUniverse: 'test',
+      async runBash(_body, opts) {
+        const env = { ...process.env, ...opts.env, ELANOUS_ACTOR: 'OP' };
+        const { ctx: step, doc } = readStepContext(env);
+        const result = await runOpsStep(step, doc, {
+          env, policy: loadOpsWorkPolicy(), header: readOpsHeader(doc).header, now: () => at,
+          vars: { stateRoot, seatState: stateRoot, runtime: stateRoot }, raise: () => 'opened',
+          async shell(body) {
+            if (step.nodeId !== installNode) return { rc: 0, stdout: '', stderr: '', timedOut: false };
+            if (!body.includes('eln rail run --world-hosts')) throw new Error('rail install lost its world-host binding');
+            const rc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha });
+            return { rc, stdout: '', stderr: errors.splice(0).join('\n'), timedOut: false };
+          },
+        });
+        return { stdout: JSON.stringify(result), stderr: '', exitCode: 0 };
+      },
+    } });
+    const missing = await runRail();
+    const raw = missing.nodes.find(n => n.nodeId === installNode)?.output;
+    const output = (lastJsonObject(raw) ?? raw) as Record<string, unknown> | undefined;
+    const reason = String(output?.stderrTail);
+    ctx.recorder.event('world-phase.missing', { status: missing.status, reason, installed: installed.length });
+    if (missing.status !== 'failed' || output?.rc !== 78 || !reason.includes('world.phase fact missing')
+      || !reason.includes('eln world-phase set') || !String(output?.why).includes('world.phase fact missing') || installed.length)
+      return { ok: false, reason: 'missing-phase-output', diff: JSON.stringify(missing.nodes) };
 
-    const setRc = runFedPhaseSet(undefined, { default: true, source: 'sim-release' }, phaseIo);
-    const allowedRc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha });
-    const allowedHosts = installed.splice(0);
-    ctx.recorder.event('world-phase.default', { setRc, rc: allowedRc, hosts: allowedHosts, line: phaseLines.at(-1) ?? '' });
+    mkdirSync(join(stateRoot, 'fed-state'), { recursive: true });
+    writeFileSync(fedStatePath(stateRoot), '{broken\n');
+    const broken = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: sha });
+    const brokenWhy = errors.splice(0).join(' ');
+    if (broken !== 78 || !brokenWhy.includes('world.phase fact missing') || !brokenWhy.includes('eln world-phase set') || installed.length)
+      return { ok: false, reason: 'broken-phase', diff: JSON.stringify({ broken, brokenWhy }) };
 
-    const windowSetRc = runFedPhaseSet('gate-window', { source: 'sim-release' }, phaseIo);
-    const windowRc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: 'b'.repeat(40) });
-    const windowWhy = errors.splice(0).join(' | ');
-    ctx.recorder.event('world-phase.window', { setRc: windowSetRc, rc: windowRc, why: windowWhy, installed: installed.length });
+    const set = await simCli(['world-phase', 'set', 'dev-normal'], {
+      mode: 'spawn', stateRoot, configRoot: stateRoot, allowPaths: [['world-phase', 'set']],
+    });
+    const allowed = await runRail();
+    const rows = readFileSync(join(stateRoot, 'ops-graphs', 'rail.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line) as Record<string, unknown>);
+    const install = rows.find(row => row.runId === allowed.runId && row.nodeId === installNode);
+    ctx.recorder.event('world-phase.explicit', { status: allowed.status, install, hosts: [...installed] });
+    if (set.exitCode !== 0 || allowed.status !== 'done' || install?.outcome !== 'ok' || install.rc !== 0
+      || installed.splice(0).join() !== host)
+      return { ok: false, reason: 'explicit-phase', diff: JSON.stringify({ stderr: set.stderr, status: allowed.status, install, errors }) };
 
-    const ok = missingRc === 78 && missingWhy.includes('world.phase fact missing') && missingWhy.includes(WORLD_PHASE_PRODUCER)
-      && setRc === 0 && allowedRc === 0 && allowedHosts.length === 1 && allowedHosts[0] === host
-      && windowSetRc === 0 && windowRc === 78 && windowWhy.includes('world phase gate-window does not allow rail installation') && installed.length === 0;
-    return ok ? { ok: true } : { ok: false, reason: 'world-phase-gate', diff: JSON.stringify({ missingRc, missingWhy, setRc, allowedRc, allowedHosts, windowSetRc, windowRc, windowWhy, phaseLines }) };
+    for (const phase of ['gate-window', 'publish']) {
+      const setRc = runFedPhaseSet(phase, { source: 'sim-release' }, phaseIo);
+      const rc = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: 'b'.repeat(40) });
+      const why = errors.splice(0).join(' ');
+      ctx.recorder.event('world-phase.window', { phase, rc, why });
+      if (setRc !== 0 || rc !== 78 || !why.includes(`world phase ${phase} does not allow rail installation`) || installed.length)
+        return { ok: false, reason: 'phase-window', diff: JSON.stringify({ phase, rc, why }) };
+    }
+    const defaultRc = runFedPhaseSet(undefined, { default: true }, phaseIo);
+    const restored = await railLedgerRun([], deps, { worldHosts: true, railDir, pin: 'c'.repeat(40) });
+    return defaultRc === 0 && phaseLines.at(-1)?.includes('world.phase = dev-normal') && restored === 0 && installed.join() === host
+      ? { ok: true } : { ok: false, reason: 'default-phase', diff: JSON.stringify({ phaseLines, restored, installed }) };
   },
 }, {
   // PR2: the release graph's traffic events are the window producer — the real applyReleaseTrafficEvent writes gate-window at the

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CELL-CORE-PROOF-AT-READY
+    module: src/ux-sim/sim-world/supervisors/cell-core-proof-at-ready.ts

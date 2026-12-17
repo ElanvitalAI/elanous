@@ -136,7 +136,16 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === '--daily') {
+  try {
+    const { runDailyDesktop } = await import('./desktop-daily.js');
+    await runDailyDesktop(process.argv.slice(3), process.env.ELANOUS_RELEASE_STEP_RECEIPT);
+  } catch {
+    // Child command errors may contain signing credentials. Only identify the failed visit.
+    console.error('Windows desktop release incomplete. Check the preceding receipt and signing or feed configuration.');
+    process.exitCode = 1;
+  }
+} else if (import.meta.main) {
   try {
     const context = readGraphContext();
     process.exitCode = finishNode('desktop-build', context.input.version, await runDesktopBuild(context));

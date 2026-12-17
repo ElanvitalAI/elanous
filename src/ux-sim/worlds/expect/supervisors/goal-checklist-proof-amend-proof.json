@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHECKLIST-PROOF-AMEND-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-16",
+      "reason": "Exercises the checklist proof and contract amendment, preserved history, and per-package evidence execution using the existing ops scene."
+    }
+  }
+}

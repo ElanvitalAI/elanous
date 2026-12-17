@@ -64,6 +64,67 @@ function Write-LockStep([string] $Step, [string] $Status, [string] $Target) {
   [Console]::Out.WriteLine("WIN-LOCK-STEP: $Step $Status $Target")
 }
 
+# WIN-ONBOARD-USER-PATH-EXPAND-SZ - the one user-PATH door of this script. Same contract as ensureWinUserPathDir
+# (src/platform/win-node-install.ts): read HKCU\Environment Path raw (no %VAR% expansion) with its value kind, add only,
+# write back with the same kind (a missing value or key is created as REG_EXPAND_SZ), then WM_SETTINGCHANGE.
+# The .NET User-target environment setter would store REG_SZ with every %VAR% already expanded - never use it here.
+function Get-ElanousUserPathValue {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+  if ($null -eq $key) { return @{ Exists = $false; Raw = ''; Kind = 'ExpandString' } }
+  try {
+    # An existing empty value reads as '' (Exists = $true) - distinct from no value ($null).
+    $raw = $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+    if ($null -eq $raw) {
+      if ($key.GetValueNames() -contains 'Path') { throw 'user PATH is not a string value' }
+      return @{ Exists = $false; Raw = ''; Kind = 'ExpandString' }
+    }
+    if ($raw -isnot [string]) { throw 'user PATH is not a string value' }
+    return @{ Exists = $true; Raw = $raw; Kind = $key.GetValueKind('Path').ToString() }
+  } finally { $key.Dispose() }
+}
+
+function ConvertTo-ElanousPathKey([string] $Entry) {
+  return $Entry.Trim().Trim('"').Replace('/', '\').TrimEnd('\').ToLowerInvariant()
+}
+
+# REG_SZ entries are literal: Windows never expands %VAR% there, so only REG_EXPAND_SZ entries match after expansion.
+function Test-ElanousUserPathHas($Value, [string] $Dir) {
+  $target = ConvertTo-ElanousPathKey $Dir
+  foreach ($entry in ($Value.Raw -split ';')) {
+    if (-not $entry.Trim()) { continue }
+    if ((ConvertTo-ElanousPathKey $entry) -eq $target) { return $true }
+    if ($Value.Kind -eq 'ExpandString' -and $entry.Contains('%') -and (ConvertTo-ElanousPathKey ([Environment]::ExpandEnvironmentVariables($entry))) -eq $target) { return $true }
+  }
+  return $false
+}
+
+function Send-ElanousEnvironmentChange {
+  try {
+    if (-not ('Elanous.Win32EnvBroadcast' -as [type])) {
+      Add-Type -Namespace Elanous -Name Win32EnvBroadcast -MemberDefinition '[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+    }
+    $res = [UIntPtr]::Zero
+    [void][Elanous.Win32EnvBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$res)
+  } catch { }
+}
+
+# $Value = @{ Exists; Raw; Kind } as read by Get-ElanousUserPathValue.
+# -Restore (rollback) puts back exactly what was read: no value -> the value is removed; an existing EMPTY value -> an
+# empty value of the same kind. Without -Restore an empty write is refused (a lost PATH must never be written).
+function Set-ElanousUserPathValue($Value, [switch] $Restore) {
+  $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  try {
+    if ($Value.Exists) {
+      if (-not $Restore -and [string]::IsNullOrEmpty($Value.Raw)) { throw 'refusing to write an empty user PATH' }
+      $kind = if ($Value.Kind -eq 'String') { [Microsoft.Win32.RegistryValueKind]::String } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+      $key.SetValue('Path', $Value.Raw, $kind)
+    } else {
+      $key.DeleteValue('Path', $false)
+    }
+  } finally { $key.Dispose() }
+  Send-ElanousEnvironmentChange
+}
+
 function Invoke-InstallRollback {
   if ($script:installTxCommitted -or $script:installTxRolledBack) { return }
   $needsJunctionRestore = $false
@@ -89,7 +150,7 @@ function Invoke-InstallRollback {
     }
   }
   if ($script:userPathModified) {
-    try { [Environment]::SetEnvironmentVariable('Path', $script:previousUserPath, 'User') } catch { $failedPaths.Add('User:PATH') }
+    try { Set-ElanousUserPathValue $script:previousUserPath -Restore } catch { $failedPaths.Add('User:PATH') }
   }
   if ($script:profileModifiedPath -and (Test-Path -LiteralPath $script:profileModifiedPath)) {
     try { [IO.File]::WriteAllText($script:profileModifiedPath, $script:profileContentBefore) } catch { $failedPaths.Add($script:profileModifiedPath) }
@@ -776,11 +837,11 @@ $versionSuffix = ''
   if (-not $NoModifyPath -and -not $env:ELANOUS_INSTALL_NO_USER_PATH) {
     $binDirectory = Join-Path $Prefix 'bin'
     try {
-      $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-      $userEntries = @(($userPath -split ';') | Where-Object { $_ })
-      if ($userEntries -notcontains $binDirectory) {
+      $userPath = Get-ElanousUserPathValue
+      if (-not (Test-ElanousUserPathHas $userPath $binDirectory)) {
         if ($env:ELANOUS_TEST_FAIL_STEP -eq 'path-user-env') { throw 'injected path-user-env failure' }
-        [Environment]::SetEnvironmentVariable('Path', (@($binDirectory) + $userEntries) -join ';', 'User')
+        $nextUserPath = if ($userPath.Raw) { $binDirectory + ';' + $userPath.Raw } else { $binDirectory }
+        Set-ElanousUserPathValue @{ Exists = $true; Raw = $nextUserPath; Kind = $userPath.Kind }
         $script:previousUserPath = $userPath
         $script:userPathModified = $true
       }

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GROK-RESET-UNKNOWN-USAGE
+    module: src/ux-sim/sim-world/ops/grok-reset-unknown-usage.ts

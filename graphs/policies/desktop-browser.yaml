@@ -61,6 +61,13 @@ pick:
   source_line_attributes: [data-inspector-line, data-inspector-column, data-source-line, data-source-column]
   # How many ancestors up the source lookup climbs from the picked element.
   source_ancestor_depth: 8
+# DESIGN-LIVE-PREVIEW-LINK (0.4.19) — selecting a design layer linked to a page element brings that page up in the person's
+# browser only when its address is a local preview server: loopback (localhost · *.localhost · 127.0.0.0/8 · ::1), private
+# networks (10/8 · 172.16/12 · 192.168/16 · fc00::/7) and the hosts named here. Anything else is refused.
+design_preview:
+  loopback: true
+  private_networks: true
+  hosts: []
 # DESKTOP-BROWSER-SPACES-HANDOFF (0.4.5) — the person's tab and the agent's tab, and handing the agent's tab to the person.
 spaces:
   # Maximum simultaneous agent tabs. The person’s tabs have their own limit.

@@ -1768,6 +1768,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
     .option('--out <dir>', 'output directory for --bundle')
     .option('--fix', 'show repairs; git installation asks on a TTY (other repairs require --yes)')
     .option('--add <tool>')
+    .option('--user-path <dir>', 'Windows: add one directory to the user PATH (HKCU\\Environment · value kind kept · add only · WM_SETTINGCHANGE)')
     .option('--setup-tools', 'also repair missing installer prerequisites (requires --fix --yes)')
     .option('--advise', 'ask the configured LLM to rank catalog repairs (read-only advice)')
     .option('--yes', 'apply planned doctor repairs (--fix), or confirm bundle upload (--bundle --upload)')
@@ -1777,6 +1778,23 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
     .option('--classroom', 'same as --onboarding')
     .option('--events', 'with --onboarding: print progress as JSON lines (step · approval waiting/approved/declined · restart) for the setup screens')
     .action(async (opts: { json?: boolean; credentials?: boolean; bundle?: boolean; upload?: boolean; out?: string; add?: string; fix?: boolean; setupTools?: boolean; advise?: boolean; yes?: boolean; sudo?: boolean; restart?: boolean; onboarding?: boolean; classroom?: boolean; events?: boolean }) => {
+      // WIN-ONBOARD-USER-PATH-EXPAND-SZ — the onboarding PATH fix line, runnable by hand; the one door is ensureWinUserPathDir.
+      const userPathDir = (opts as { userPath?: string }).userPath;
+      if (userPathDir !== undefined) {
+        const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
+        const probe = deps.onboardingDeps ?? onboarding.liveOnboardingDeps();
+        const { ensureWinUserPathDir, isWinUserPathDir } = await import('../platform/win-node-install.js');
+        if (probe.platform !== 'win32' || !isWinUserPathDir(userPathDir) || Object.keys(opts).some(key => key !== 'userPath' && key !== 'json')) {
+          err.error('usage: elanous doctor --user-path "<C:\\dir or \\\\server\\share\\dir>" [--json]  (Windows · one absolute directory · no ; or quotes)');
+          setExitCode(1);
+          return;
+        }
+        const added = ensureWinUserPathDir(userPathDir, { run: (cmd, args, env) => probe.run(cmd, [...args], env), env: probe.env });
+        await out.log(opts.json ? JSON.stringify(added)
+          : added.ok ? `user PATH ${added.updated ? '+=' : 'has'} ${userPathDir}` : `user PATH: ${added.error}`);
+        if (!added.ok) setExitCode(1);
+        return;
+      }
       if (opts.add !== undefined) {
         const { addWindowsRust, formatRustStep, liveRustRunner, rustUsage } = await import('../platform/win-rust.js');
         const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
@@ -1792,7 +1810,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         const row = addWindowsRust({ probe, run: deps.onboardingFixRunner ?? liveRustRunner(probe.env), admin },
           line => { if (!opts.json) void out.log(line); });
         const { summary, human, steps, firstFailure } = row;
-        if (opts.json) await out.log(JSON.stringify({ status: row.status, summary, human, restartRequired: row.restartRequired, steps, firstFailure }));
+        if (opts.json) await out.log(JSON.stringify({ status: row.status, summary, human, restartRequired: row.restartRequired, cargoPath: row.cargoPath, steps, firstFailure }));
         else await out.log([summary, human, firstFailure && formatRustStep(firstFailure)].filter(Boolean).join(' · '));
         if (firstFailure || row.status !== 'ok') setExitCode(1);
         return;

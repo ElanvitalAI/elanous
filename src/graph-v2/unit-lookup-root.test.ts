@@ -2,12 +2,14 @@
 // E1: the same lowering from cwd = repository root and from an empty folder → the same verdict (errors · graph hash) for
 // every repository v2 graph and for one synthetic caller per repository unit (budget inferred · exit map checked),
 // and the root run takes less than twice the empty-folder run (it used to index the whole checkout per call).
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { serverImportDoors } from './import-doors.js';
 import { lowerGraphV2 } from './lower.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -66,6 +68,33 @@ function verdicts(list: ReadonlyArray<{ label: string; source: string }>): { ms:
 }
 
 describe('GRAPH-V2-UNIT-LOOKUP-ROOT', () => {
+  test('the daemon n8n door and lowering never list cwd or read unrelated checkout YAML', () => {
+    process.chdir(REPO);
+    const lists = spyOn(fs, 'readdirSync');
+    const reads = spyOn(fs, 'readFileSync');
+    try {
+      const yaml = serverImportDoors().n8nExecuteWorkflow(JSON.stringify({
+        id: 'lookup', name: 'Lookup',
+        nodes: [{ id: 'run', type: 'n8n-nodes-base.executeWorkflow', typeVersion: 1, parameters: { workflowId: 'autopsy' } }],
+      }));
+      const lowered = lowerGraphV2(yaml);
+      expect(lowered.errors).toEqual([]);
+      expect(lowered.template?.nodes.find(node => node.nodeId === 'run')?.call).toBe('autopsy@^1');
+      const listed = lists.mock.calls.map(([path]) => resolve(String(path)));
+      expect(listed).toContain(join(REPO, 'graphs/units'));
+      expect(listed).not.toContain(REPO);
+      expect(listed).not.toContain(join(REPO, 'graphs'));
+      expect(listed).not.toContain(join(REPO, 'plugins'));
+      const yamlReads = reads.mock.calls.map(([path]) => resolve(String(path))).filter(path => /\.ya?ml$/u.test(path));
+      // One unit index for import and one for lowering.
+      expect(yamlReads.filter(path => path === join(REPO, 'graphs/units/autopsy.yaml'))).toHaveLength(2);
+      expect(yamlReads.filter(path => path.startsWith(REPO + '/') && !path.startsWith(join(REPO, 'graphs') + '/'))).toEqual([]);
+    } finally {
+      lists.mockRestore();
+      reads.mockRestore();
+    }
+  });
+
   test('E1: cwd = repository root vs an empty folder → the same verdict for every scene, root under twice the empty time', () => {
     const list = scenes();
     const graphs = list.filter((scene) => !scene.label.includes('#')).length;

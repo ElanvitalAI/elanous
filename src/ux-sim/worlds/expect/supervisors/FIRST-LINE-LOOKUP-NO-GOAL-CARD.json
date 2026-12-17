@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FIRST-LINE-LOOKUP-NO-GOAL-CARD": {
+      "expect": "green",
+      "reason": "First-line lookup skips goal drafting while work requests retain it.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

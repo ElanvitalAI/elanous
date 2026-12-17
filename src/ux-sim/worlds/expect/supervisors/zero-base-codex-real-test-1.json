@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ZERO-BASE-CODEX-REAL-TEST-1": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "Synthetic and incomplete receipts cannot satisfy the real-run contract."
+    }
+  }
+}

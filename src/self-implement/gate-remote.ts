@@ -8,6 +8,7 @@ import { parse as parseYaml } from 'yaml';
 import { availableParallelism, loadavg } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debug } from '../debug/log.js';
+import { scenePackageInstallLine } from '../ux-sim/sim-world/scene-packages.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
 import { ensureGateHostReservationDirectory, gateHostReservationRoot, inspectReleaseGateHost, readGateHostResourcesForHost, type GateHostResourceReading } from '../release-loop/gate-host-reservation.js';
 import type { GateRemoteConfig } from '../user-config/types.js';
@@ -381,6 +382,9 @@ export interface RemoteRunOptions {
   /** Extra local refs whose commits must exist remotely (e.g. a --base ref). Resolved to shas. */
   refs?: string[];
   installPwa?: boolean;
+  /** E4-SCENE-DESKTOP-DEPS: repo-relative packages a scene declares on its pack row (`packages:`) — installed after the root
+   *  deps, scripts off · a failure is the INFRA stage bun-install-scene-package. Absent / empty = nothing extra. */
+  installPackages?: readonly string[];
   /** An exclusive slot checkout path allows the opt-in TypeScript graph cache to survive scratch runs. */
   stableCheckout?: boolean;
   timeoutMs?: number;
@@ -393,7 +397,7 @@ export interface PayloadFile { env: string; content: string }
 export type RemoteArgv = string[] | ((sha: (ref: string) => string) => string[]);
 
 /** Build the remote shell script (exported for tests). Every setup failure ends in an INFRA marker, the tool's rc in an RC marker. */
-export function remoteScript(input: { mirror: string; commit: string; fetchShas: string[]; mainSha?: string; argv: string[]; installPwa: boolean; stableCheckout?: boolean; payloadFiles?: PayloadFile[]; repositoryIdentity?: string; hostCap?: number; slotDir?: string; runLimitSeconds?: number }): string {
+export function remoteScript(input: { mirror: string; commit: string; fetchShas: string[]; mainSha?: string; argv: string[]; installPwa: boolean; installPackages?: readonly string[]; stableCheckout?: boolean; payloadFiles?: PayloadFile[]; repositoryIdentity?: string; hostCap?: number; slotDir?: string; runLimitSeconds?: number }): string {
   const mirror = input.mirror.startsWith('~/') ? `"$HOME"/${quote(input.mirror.slice(2))}` : quote(input.mirror);
   const fetches = input.fetchShas.map((sha) => `refs/elanous/gate/${sha}:refs/elanous/gate/${sha}`).join(' ');
   const payloads = (input.payloadFiles ?? []).filter((file) => /^[A-Z_][A-Z0-9_]*$/.test(file.env));
@@ -450,6 +454,7 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     ...(input.mainSha ? [`git update-ref refs/remotes/origin/main ${input.mainSha} || infra origin-main`] : []),
     'bun install >>"$W/setup.log" 2>&1 || infra bun-install',
     ...(input.installPwa ? ['(cd apps/pwa && bun install) >>"$W/setup.log" 2>&1 || infra bun-install-pwa'] : []),
+    ...(input.installPackages ?? []).map(scenePackageInstallLine),
     // A scratch universe: the remote run never touches the host's operational ~/.elanous state.
     'mkdir -p "$W/state" || infra scratch',
     `${payloadEnv}${repositoryIdentityEnv}ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${input.argv.map(quote).join(' ')} </dev/null`,
@@ -590,7 +595,7 @@ export function runOnRemote(opts: RemoteRunOptions, runner: GateRemoteRunner = r
   const push: ExecResult = rest.length ? pushGateRefs(runner, { repo: opts.repo, host: opts.host, mirror: opts.mirror, pushTarget, shas: rest }) : { rc: 0, stdout: '', stderr: '' };
   if (push.rc !== 0 || push.error) return { kind: 'infra', stage: 'push', rc: push.rc, stderr: push.stderr || push.error || '', reason: `push-failed rc=${push.rc}: ${(push.stderr || push.error || '').trim().split('\n').slice(-2).join(' | ')}` };
   const sshTimeoutMs = opts.timeoutMs ?? 120 * 60_000;
-  const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, hostCap: opts.hostCap, slotDir: opts.slotDir,
+  const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, ...(opts.installPackages?.length ? { installPackages: opts.installPackages } : {}), stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, hostCap: opts.hostCap, slotDir: opts.slotDir,
     runLimitSeconds: Math.min(REMOTE_RUN_LIMIT_SECONDS, Math.max(1, Math.floor((sshTimeoutMs - 30_000) / 1000))) });
   const run = runner.ssh(opts.host, script, sshTimeoutMs);
   // The script prints "\n<marker><rc>\n": everything before that leading newline is the tool's own stderr, byte for byte.

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WORLD-REFLEX-DEMOTE
+    module: src/ux-sim/sim-world/ops/world-reflex-demote.ts

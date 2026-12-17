@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-16 WIN-DOCTOR-RUST",
       "reason": "Only doctor --add rust installs user Rust and requests one MSVC approval. Default doctor and onboarding omit Rust. A failed or declined installation keeps the linker retry visible."
+    },
+    "desktop/WIN-RUST-PATH-REFRESH": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-RUST-PATH-REFRESH-NOTICE",
+      "reason": "doctor --add rust in a terminal whose PATH predates the install names the absolute cargo path (ko · en · quoted when the profile has a space) and stays silent when cargo already resolves. The next app terminal re-reads HKCU Path and appends what is new, once, under the parent's own key."
     }
   }
 }

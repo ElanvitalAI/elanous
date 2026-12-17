@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-WANT-FROM-QUEUE-DEPTH": {
+      "expect": "green",
+      "reason": "A refused desk scale-up counts the desk's queue-depth need (reason.needSlots), not its step-capped slots.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

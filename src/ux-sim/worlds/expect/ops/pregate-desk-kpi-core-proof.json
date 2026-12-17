@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-DESK-KPI-CORE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "PREGATE-DESK-KPI-CORE-PROOF: the gate-desk pregate KPI row counts core-proof RED, core-proof unmeasured (receipt coreProof) and ratchet RED per window from the receipt store, null when a count cannot be measured (no receipt · unreadable store · no ratchet step), and feeds the three GATE-DESK stages of the OP-KPI-TREE-HONEST kpi_tree."
+    }
+  }
+}

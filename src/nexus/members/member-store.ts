@@ -1302,7 +1302,8 @@ export function createMemberStore(options: { readonly path?: string; readonly no
         if (reservation && reservation.member_id !== memberId) throw new Error('member ID already taken');
         if (publicLabel) {
           // Only trusted server configuration supplies the legacy slug; never request JSON.
-          if (previousPublicUserSlug && previousPublicUserSlug !== handle && (!changing || migratingLegacy)) {
+          if (previousPublicUserSlug && previousPublicUserSlug !== handle
+            && active?.user_slug !== handle && (!changing || migratingLegacy)) {
             if (!/^[a-z0-9](?:[a-z0-9-]{1,18}[a-z0-9])$/.test(previousPublicUserSlug)
               || previousPublicUserSlug.includes('--')) throw new Error('invalid member ID');
             const old = db.query('SELECT member_id, retired FROM member_public_user_slugs WHERE user_slug = ?')

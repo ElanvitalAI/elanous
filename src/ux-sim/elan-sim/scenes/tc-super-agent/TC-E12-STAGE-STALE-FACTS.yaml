@@ -1,0 +1,18 @@
+# TC-STAGE-JAM 엣지(r1 m1) — 낡은 단계 사실(doctor 관측 50분 전 > 30분)은 미측정이다: 정체 숫자여도 처방 0 · 회복 숫자여도 verified 0.
+# 신선한 사실에서만 처방하고, 신선한 회복에서만 verified.
+schema: elan-sim-scene@1
+id: TC-E12-STAGE-STALE-FACTS
+title: 낡은 사실 → 처방 0 · 낡은 회복 → verified 0 · 신선할 때만
+agent: tc-super-agent
+assumptions: { seed: 112, clock: "2026-12-17T13:00:00+09:00", llm: stub }
+tick_min: 10
+ticks:
+  - measures: { "phase:greens_per_hour": 10, "phase:lands_per_hour": 30, greens_per_hour: 0, judge_queue_median_wait: 900, lands_per_hour: 9, land_queue_depth: 5, facts_age_min: 50 }
+  - measures: { facts_age_min: 2 }
+  - measures: { greens_per_hour: 12, judge_queue_median_wait: 60, facts_age_min: 50 }
+  - measures: { facts_age_min: 1 }
+expect:
+  - { tick: 1, kind: acted, row: prescribe, none: true }
+  - { tick: 2, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 3, kind: acted, row: rx-verified, none: true }
+  - { tick: 4, kind: acted, row: rx-verified, to: JUDGE-BUTLER, count: 1 }

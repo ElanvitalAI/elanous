@@ -42,7 +42,7 @@ close_proposal:
 #   dup-candidate the same duplicate but GREEN or not draft → one «possible duplicate of #N — keep or close?» comment, never closed
 #   close    head unchanged ≥ inactive_days ⊕ no same-head GREEN ⊕ the PR's cell (current board) is in close_cell_statuses or there is
 #            no cell → `gh pr close --comment` (an in-progress cell → keep · an unreadable board → keep: never closed blind)
-#   land     a non-draft PR — the land graph's (receipt · finisher · refusal incidents) · triage only counts it
+#   land     standalone draft classifier only · the fleet graph includes non-drafts in every class
 #   incident a draft whose head carries a conflict signal (incident_signals) · a GREEN off base main · an older-head receipt only and
 #            the head older than pregate_fresh_hours → one case to the writer seat (kit/incident · domain pr-triage)
 #   ready    a draft ⊕ a same-head receipt whose status is in green_statuses ⊕ base main → `gh pr ready`
@@ -92,14 +92,12 @@ triage:
     green_draft_prs_max: 0
     inactive_prs_max: 0
     open_prs_max: 150
-  # PR-TRIAGE-FLEET-ORGAN (CEO 12-10 08:0x «PR 트리아지도 연합 함대» · P1 · owner TC): the fleet step of `eln land triage run`
-  # (src/kit/pr-aging/fleet-triage.ts). 12-09 night: one manual pass closed 173 open PRs; its «same cell = duplicate» class closed
-  # 16 distinct PRs (reopened). Fixed rules: duplicate = same patch-id only · «already in main» = merging the head onto main
-  # changes nothing (merge-tree on a routed host) or same patch-id as a main commit · the grey zone (triage candidate · land/wait
-  # heads idle ≥ judge_idle_hours without GREEN) → read-only agy judge missions, verdicts applied next run on the same head only.
-  # Protections: hard (queue · train · stack · keep/hold · non-agent branch/author) hold every class · soft (GREEN · LAND-REPAIR
-  # open · fresh head · cell moved) hold judged closes · dup-patch also keeps a GREEN head. Every close is reopenable.
+  # PR-TRIAGE-FLEET: reserve time for snapshot reads, the last governed write and incident reconciliation
+  # inside the 1200s recipe. A missing decision leaves the overlapping PR open.
   fleet:
+    run_budget_ms: 780000
+    facts_timeout_ms: 180000
+    decision_timeout_ms: 15000
     route_purpose: pregate              # kit/resource-facts route — a host with a clone (never the HQ host · no host literal)
     remote_repo: '~/source/elanous'
     main_patch_id_days: 21

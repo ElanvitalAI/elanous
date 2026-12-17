@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-UNDERFILL-1209": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Measured room is charged once and the reflex desk refills a sustained pregate queue."
+    }
+  }
+}

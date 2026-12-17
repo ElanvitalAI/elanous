@@ -60,6 +60,8 @@ export interface ObserveYellowHoldOpts {
   readonly graph?: string;
   readonly supervisor?: string;
   readonly stateRoot: string;
+  /** ELAN-BRAIN-RESULT-WIRING: the picks the shared door took for this tick (absent = take them here) */
+  readonly picks?: readonly import('../runtime-types.js').PlannedAction[];
   readonly home: string;
   readonly now: Date;
   readonly maxAgeMin: number;
@@ -197,7 +199,8 @@ export async function observeYellowHold(o: ObserveYellowHoldOpts): Promise<Obser
   // Execute any pending picks stored by runPulseElan on the previous tick.
   const acted: Array<{ target: string; ok: boolean; line: string }> = [];
   const pickResults: Record<string, { ok: boolean; line: string }> = {};
-  const pendingPicks = takePulseElanPicks(o.stateRoot, o.agentId, nowMs, o.maxAgeMin);
+  // ELAN-BRAIN-RESULT-WIRING: the shared door hands over the picks it took once · a direct call takes its own
+  const pendingPicks = o.picks ?? takePulseElanPicks(o.stateRoot, o.agentId, nowMs, o.maxAgeMin);
   for (const pick of pendingPicks) {
     const key = `${pick.action}:${pick.target}`;
     let ok = false;

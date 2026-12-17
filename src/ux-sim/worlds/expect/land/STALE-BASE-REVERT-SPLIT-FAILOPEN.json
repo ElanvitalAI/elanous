@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STALE-BASE-REVERT-SPLIT-FAILOPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-17 STALE-BASE-REVERT-SPLIT-FAILOPEN-FU",
+      "reason": "Split exemption only when the shard union carries every deleted key; partial, alias/anchor and re-indented splits refuse."
+    }
+  }
+}

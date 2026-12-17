@@ -188,3 +188,11 @@ describe('ELS-ORCH-GROUP-FANOUT: envelope spawn(N) → collect-all → parent re
     }
   });
 });
+
+test('device card bounds a silent hand and keeps its sibling in input order', async () => {
+  const { collectDeviceCard } = await import('./orch-group-fanout.js');
+  const hands = ['silent', 'ready'].map(host => ({ host, os: 'linux', route: 'tailnet' as const }));
+  const card = await collectDeviceCard(hands, 'tabs', 10, async hand =>
+    hand === hands[0] ? new Promise<number>(() => {}) : 2);
+  expect(card.receipts).toEqual([{ ...hands[0], reason: 'timeout' }, { ...hands[1], count: 2 }]);
+});

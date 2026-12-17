@@ -7,7 +7,7 @@ import { loadReviewMixPolicy } from './index.js';
 const shipped = loadLandAcceptPolicy();
 
 test('the shipped rule = the mix reviewer ids ⊕ the judges · GLM forbidden', () => {
-  expect([...shipped.reviewers].sort()).toEqual(['claude-acp', 'gemini-acp', 'grok', 'terra']);
+  expect([...shipped.reviewers].sort()).toEqual(['agy-claude', 'claude-acp', 'gemini-acp', 'grok', 'terra']);   // REVIEW-AGY-CLAUDE 12-17
   expect([...shipped.reviewers].sort()).toEqual(Object.keys(loadReviewMixPolicy().reviewers).sort());
   expect(shipped.judges).toEqual(['OP-waiver', 'JUD', 'JUD-B']);
   expect(shipped.forbid).toContain('glm');

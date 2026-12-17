@@ -118,7 +118,7 @@ test('live: COS through its intake ledger · OP not-landed without ceo ticks (ne
     expect(a.receivers.OP).toBe('not-landed');
     expect(a.observed?.COS).toMatchObject({ state: 'up', ageMin: 5, prescription: true });
     expect(a.top[0]).toMatchObject({ id: 'build-red', count: 2, prs: [44531, 44532], trains: [{ culprit: 'unattributed', cars: [44531, 44532] }] });
-    expect(Object.values(a.receivers)).not.toContain('unobserved');
+    expect([a.receivers.COS, a.receivers.OP]).not.toContain('unobserved');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

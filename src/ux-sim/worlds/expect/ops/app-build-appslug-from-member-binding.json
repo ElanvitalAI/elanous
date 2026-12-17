@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/APP-BUILD-APPSLUG-FROM-MEMBER-BINDING": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The graph receives each verified owner's slot with or without a model slug. An anonymous request never reaches the graph."
+    }
+  }
+}

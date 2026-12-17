@@ -28,35 +28,56 @@ export interface SshDownMemory {
 export const sshDownPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'ssh-down.json');
 
 const readMap = (file: string): Record<string, string> => {
-  try {
-    const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
-    return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, u]) => typeof u === 'string' && Number.isFinite(Date.parse(u as string)))) as Record<string, string>;
-  } catch { return {}; }
+  let data: string;
+  try { data = readFileSync(file, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+  const v = JSON.parse(data) as unknown;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('invalid ssh-down memory');
+  return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, u]) => typeof u === 'string' && Number.isFinite(Date.parse(u as string)))) as Record<string, string>;
 };
 
-/** A file-backed memory (the window in ms · the clock injected for tests). A torn / unreadable file reads as empty. */
-export function fileSshDownMemory(stateRoot: string, rememberMs: number, now: () => number = Date.now): SshDownMemory {
+/** Optional I/O seams allow the simulation to exercise write and rename failures without changing real files. */
+export interface SshDownMemoryIO {
+  write?: (path: string, contents: string) => void;
+  rename?: (from: string, to: string) => void;
+  lock?: (path: string, action: () => void) => void;
+  warn?: (message: string) => void;
+}
+
+/** A file-backed memory. Fail open on errors, but do not overwrite an unreadable existing memory. */
+export function fileSshDownMemory(stateRoot: string, rememberMs: number, now: () => number = Date.now, io: SshDownMemoryIO = {}): SshDownMemory {
   const file = sshDownPath(stateRoot);
+  const warn = (operation: string, error: unknown) => (io.warn ?? console.warn)(`[ssh-down-memory] ${operation} failed (${file}): ${error instanceof Error ? error.message : String(error)}`);
   return {
     downUntil(host) {
-      const until = readMap(file)[host.toLowerCase()];
-      return until && Date.parse(until) > now() ? until : null;
+      try {
+        const until = readMap(file)[host.toLowerCase()];
+        return until && Date.parse(until) > now() ? until : null;
+      } catch (error) { warn('read', error); return null; }
     },
     markDown(host) {
+      let operation = 'mkdir';
       try {
         mkdirSync(dirname(file), { recursive: true });
-        // r1: read-modify-rename under one cross-process lock — two ticks failing on different hosts at once both keep their row
-        withFileLockSync(`${file}.lock`, () => {
+        operation = 'lock';
+        // Read-modify-rename under one cross-process lock.
+        const lock = io.lock ?? ((path: string, action: () => void) => withFileLockSync(path, action, { breakDeadHolder: true }));
+        lock(`${file}.lock`, () => {
           const t = now();
-          // keep only live entries · the newest failure wins
+          operation = 'read';
           const map = Object.fromEntries(Object.entries(readMap(file)).filter(([, u]) => Date.parse(u) > t));
           map[host.toLowerCase()] = new Date(t + rememberMs).toISOString();
           const tmp = `${file}.${process.pid}.tmp`;
-          writeFileSync(tmp, JSON.stringify(map));
-          renameSync(tmp, file);
-        }, { breakDeadHolder: true });
-      } catch { /* lock busy / unwritable: the per-process memory still holds it */ }
+          operation = 'write';
+          (io.write ?? writeFileSync)(tmp, JSON.stringify(map));
+          operation = 'rename';
+          (io.rename ?? renameSync)(tmp, file);
+          operation = 'unlock';
+        });
+      } catch (error) { warn(operation, error); /* per-process memory still holds it */ }
     },
   };
 }

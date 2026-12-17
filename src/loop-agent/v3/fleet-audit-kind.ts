@@ -36,6 +36,10 @@ const seatStateRoot = (): string => (require('../../loops/msg-wake.js') as typeo
 
 import { answerAuditOwnerInbox } from './audit-owner-inbox.js';
 
+import { cardLabel, postedMsgRef } from '../posted-ref.js';
+/** AUD-OWNER-CARD-MSG0: one reading for a posted id — kit at loop-agent/posted-ref.ts (re-exported for the scenes). */
+export { cardLabel };
+
 export const FLEET_AUDIT_KIND = 'fleet-audit.observe';
 
 export interface FleetAuditDeps {
@@ -159,7 +163,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
     const id = deps.post(`sup-report:${slot.key}`, sp.cardTo, card.body, card.kind);
     if (id === false) return `SUP 한 장 ${slot.key} 카드 실패(다음 틱 재시도)`;
     mem.lastSupSlot = slot.key;
-    return `SUP 한 장 ${slot.key} 이상 ${rows.filter(r => r.state !== '정상').length}/${rows.length} · 카드 ${id === null ? '이미' : `#${id}`}`;
+    return `SUP 한 장 ${slot.key} 이상 ${rows.filter(r => r.state !== '정상').length}/${rows.length} · 카드 ${id === null ? '이미' : cardLabel(id)}`;
   };
 
   const stepOf = (action: string, target: string) => steps.find(s => s.action === action && s.target === target) ?? null;
@@ -187,7 +191,9 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
       const key = `fleet-audit:${action}:${target}:${s.episode}`;
       const id = deps.post(key, to, body.slice(0, 900), 'request');
       if (id !== false && id !== null) toAgenda(key, to, id, body, ctx.now);
-      return id === false ? done(false, `${to} 우편 실패`) : done(true, id === null ? `${to} 카드 이미 있음(같은 사건)` : `${to} 카드 #${id}`, id === null ? undefined : `msg:${id}`);
+      // AUD-OWNER-CARD-MSG0: a parked/held card (`digest:<row>` · OP machine digest or reader hold) is named as such — never «카드 #0 · msg:0»
+      if (typeof id === 'string' && id.startsWith('digest:')) return done(true, `${to} 카드 요약함 보관(${id} · 우편 행 아님 — 다음 요약 한 통에 실림)`, id);
+      return id === false ? done(false, `${to} 우편 실패`) : done(true, id === null ? `${to} 카드 이미 있음(같은 사건)` : `${to} 카드 ${cardLabel(id)}`, id === null ? undefined : postedMsgRef(id));
     },
   });
 
@@ -219,7 +225,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
           const lines = summaryLines(verdicts, mem.baseScores, { hour, red: red.red, redSinceMin: red.sinceMin, ledger, actsLastHour: acts }, p);
           lines[0] = `[${env.card.address} · summary] ${lines[0]!.replace(/^\[([^\]]*)\]\s*/u, '$1 · ')}`;
           const id = deps.post(`fleet-audit:summary:${hour}`, env.card.supervisor, lines.join('\n'), 'info');
-          if (id !== false) { mem.lastSummaryHour = hour; mailed = id === null ? 'dup' : `#${id}`; } else mailed = 'failed';
+          if (id !== false) { mem.lastSummaryHour = hour; mailed = id === null ? 'dup' : cardLabel(id); } else mailed = 'failed';
         }
         // OUTCOME-CHECK-ONE: every tick also checks the doors' result contracts (one kit · the auditor is their checker)
         let outcomes = '';
@@ -248,7 +254,7 @@ export function createFleetAuditBody(env: BodyEnv, deps: FleetAuditDeps = liveFl
         try { tg = await deps.notify(line, `fleet-audit:red:${target}`); } catch { tg = false; }
         if (id === false && !tg) return { ok: false, line: 'OP 우편·텔레그램 둘 다 실패' };
         mem.redNotified = target; writeAuditMemory(home, mem);
-        return { ok: true, line: `OP ${id === false ? '실패' : id === null ? '이미' : `#${id}`} · 텔레그램 ${tg ? '보냄' : '못 보냄'}`, ...(typeof id === 'number' ? { ref: `msg:${id}` } : {}) };
+        return { ok: true, line: `OP ${id === false ? '실패' : id === null ? '이미' : cardLabel(id)} · 텔레그램 ${tg ? '보냄' : '못 보냄'}`, ...(id !== false && id !== null ? { ref: postedMsgRef(id) } : {}) };
       },
     },
   };

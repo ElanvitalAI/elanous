@@ -774,3 +774,144 @@ test('DECISION-LEDGER-HUMAN-AUTH PR-1 — human via/platformUserId are kept only
   expect(store.decide(raise('junk').id, 'a', { kind: 'human', via: 'carrier-pigeon', platformUserId: 'bot123:SECRET/x' } as never).decidedBy).toEqual({ kind: 'human' });
   expect(() => store.decide(raise('imp').id, 'a', { kind: 'imported', source: 'x' } as never)).toThrow('decidedBy is required');
 });
+
+test('auto decision releases ledger lock before bus and notice effects', () => {
+  const stateDir = root();
+  const lock = join(stateDir, 'decisions', 'decisions.jsonl.lock');
+  const observed: boolean[] = [];
+  const store = new DecisionLedger({ stateDir, resolveVersion: versions,
+    pointToBus: () => { observed.push(existsSync(lock)); },
+    postDecisionNotice: () => { observed.push(existsSync(lock)); return 1; },
+  });
+  const entry = store.raise(base);
+  store.decide(entry.id, 'b', { kind: 'auto', agent: 'OP', delegation: 'test' });
+  expect(observed).toEqual([false, false]);
+});
+
+test('two seat writers finish while auto decision bus effect is running', () => {
+  const stateDir = root();
+  const moduleUrl = new URL('./decision-ledger.ts', import.meta.url).href;
+  const child = `import { DecisionLedger } from ${JSON.stringify(moduleUrl)};
+    const s = new DecisionLedger({stateDir: process.argv[1]});
+    s.recordSeatDecision({seat:'OP', title:process.argv[2], decision:'done', delegation:'test'});`;
+  let results: number[] = [];
+  const store = new DecisionLedger({ stateDir, resolveVersion: versions, pointToBus: () => {
+    const launcher = `const {spawn}=require('node:child_process'); const args=JSON.parse(process.argv[1]); Promise.all(['one','two'].map(t => new Promise(resolve => { const p=spawn(args[0],['-e',args[1],args[2],t],{stdio:'ignore'}); p.on('exit',resolve); }))).then(r=>{console.log(JSON.stringify(r))});`;
+    const run = spawnSync(process.execPath, ['-e', launcher, JSON.stringify([process.execPath, child, stateDir])], { encoding: 'utf8', timeout: 15000 });
+    results = run.status === 0 ? JSON.parse(run.stdout) : [-1];
+  }});
+  const entry = store.raise(base);
+  store.decide(entry.id, 'b', { kind: 'auto', agent: 'OP', delegation: 'test' });
+  expect(results).toEqual([0, 0]);
+  expect(readFileSync(store.path, 'utf8').trim().split('\n')).toHaveLength(4);
+}, 30000);
+
+test('decision bus and notice run after lock release and three competing decisions commit', () => {
+  const stateDir = root();
+  let store: DecisionLedger;
+  let others: string[] = [];
+  let observed = false;
+  const noticeLocks: boolean[] = [];
+  store = new DecisionLedger({ stateDir, resolveVersion: versions,
+    pointToBus: (entry) => {
+      expect(existsSync(`${store.path}.lock`)).toBe(false);
+      if (!observed) {
+        observed = true;
+        for (const id of others) store.decide(id, 'a', { kind: 'human' });
+      }
+    },
+    postDecisionNotice: () => { noticeLocks.push(existsSync(`${store.path}.lock`)); return 1; },
+  });
+  const first = store.raise(base);
+  others = [store.raise(base).id, store.raise(base).id];
+  store.decide(first.id, 'a', { kind: 'human' });
+  expect(store.list({ status: 'decided' })).toHaveLength(3);
+  expect(noticeLocks).toEqual([false, false, false]);
+});
+
+
+test('retry deliveries run outside ledger lock and permit reentrant ledger writes', () => {
+  const stateDir = root();
+  const id = 'auq:retry:abcde';
+  writePendingQuestion(createPendingQuestion(id, { questions: [{ id: 'scope', header: 'Scope', question: 'Choose.', options: [
+    { label: 'Publish', description: 'Now' }, { label: 'Hold', description: 'Later' },
+  ] }] }, undefined, {}, { surface: 'file', delivery: 'file', expiresAt: '2099-10-01T01:00:00.000Z' }), { root: () => stateDir });
+  let enabled = false;
+  const observations: boolean[] = [];
+  let store: DecisionLedger;
+  store = new DecisionLedger({ stateDir, resolveVersion: versions,
+    pointToBus: () => {},
+    postDecisionNotice: () => { if (enabled) { observations.push(existsSync(`${store.path}.lock`)); store.raise(base); } return 1; },
+    writeAnswer: (answer, deps) => { if (!enabled) throw new Error('retry'); observations.push(existsSync(`${store.path}.lock`)); store.raise(base); writePendingQuestionAnswer(answer, deps); },
+  });
+  const entry = store.raise({ ...base, resume: { questionId: id } });
+  store.decideWithDelivery(entry.id, 'a', { kind: 'human' });
+  enabled = true;
+  expect(store.retryNotice(entry.id).status).toBe('sent');
+  expect(store.retryAnswer(entry.id).status).toBe('decided');
+  expect(observations).toEqual([false, false]);
+  expect(store.list({ status: 'all' })).toHaveLength(3);
+});
+
+test('two processes competing to answer one question cannot overwrite the winner', async () => {
+  const stateDir = root();
+  const id = 'auq:race:abcde';
+  writePendingQuestion(createPendingQuestion(id, { questions: [{ id: 'scope', header: 'Scope', question: 'Choose.', options: [
+    { label: 'Publish', description: 'Now' }, { label: 'Hold', description: 'Later' },
+  ] }] }, undefined, {}, { surface: 'file', delivery: 'file', expiresAt: '2099-10-01T01:00:00.000Z' }), { root: () => stateDir });
+  const store = new DecisionLedger({ stateDir, resolveVersion: versions, pointToBus: () => {}, postDecisionNotice: () => 1 });
+  const ids = [store.raise({ ...base, resume: { questionId: id } }).id, store.raise({ ...base, resume: { questionId: id } }).id];
+  const modulePath = resolve('src/decisions/decision-ledger.ts');
+  const writerPath = resolve('src/ask-user-question/pending-questions.ts');
+  const script = `import { DecisionLedger } from ${JSON.stringify(modulePath)};
+import { writePendingQuestionAnswer } from ${JSON.stringify(writerPath)};
+const [stateDir,id,choice] = process.argv.slice(1);
+const ledger = new DecisionLedger({stateDir, resolveVersion: () => ({released:null,dev:null,codename:null}), pointToBus:()=>{}, postDecisionNotice:()=>1,
+ writeAnswer: (answer,deps) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); writePendingQuestionAnswer(answer,deps); }});
+console.log(JSON.stringify(ledger.decideWithDelivery(id,choice,{kind:'human'}).delivery));`;
+  const children = ids.map((decisionId, i) => Bun.spawn([process.execPath, '-e', script, stateDir, decisionId, i ? 'b' : 'a'], { stdout: 'pipe', stderr: 'pipe' }));
+  const results = await Promise.all(children.map(async child => ({ code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() })));
+  expect(results.map(r => [r.code, r.err])).toEqual([[0, ''], [0, '']]);
+  const deliveries = results.map(r => JSON.parse(r.out.trim()));
+  expect(deliveries.filter(d => d.ok)).toHaveLength(1);
+  expect(deliveries.filter(d => !d.ok)).toHaveLength(1);
+  const answer = readPendingQuestionAnswer(id, { root: () => stateDir });
+  expect(answer.ok && answer.answer?.result.answers.scope).toBe(deliveries[0].ok ? 'a) Publish' : 'b) Hold');
+});
+
+test('DECISIONS-DECIDE-LOCK-HOLD r2 — decide re-resolves the version when origin/main moves after its snapshot', () => {
+  const rootDir = mkdtempSync(join(tmpdir(), 'decision-decide-snapshot-'));
+  const repoRoot = join(rootDir, 'repo');
+  const stateDir = join(rootDir, 'state');
+  mkdirSync(repoRoot); mkdirSync(stateDir);
+  const git = (args: string[]) => {
+    const result = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(' ')} failed`);
+  };
+  const release = (version: string) => {
+    writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ version }));
+    git(['add', 'package.json']);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', version]);
+    git(['update-ref', '--create-reflog', 'refs/remotes/origin/main', 'HEAD']);
+  };
+  git(['init', '--quiet']);
+  release('0.2.9');
+  const snapshots: (string | null)[] = [];
+  const entry = new DecisionLedger({ stateDir, repoRoot }).raise(base);
+  // A fresh ledger takes its own snapshot in decide; origin/main moves exactly once, right after that first snapshot.
+  const store = new DecisionLedger({ stateDir, repoRoot, pointToBus: () => {}, postDecisionNotice: () => 1,
+    onVersionSnapshot: (head) => {
+      expect(existsSync(`${store.path}.lock`)).toBe(false);
+      snapshots.push(head);
+      if (snapshots.length === 1) release('0.3.0');
+    } });
+  try {
+    expect(store.decide(entry.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'test' }).status).toBe('decided');
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]).not.toBe(snapshots[1]);
+    const rows = readFileSync(store.path, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { type: string; version?: { dev?: string | null } });
+    expect(rows.filter(row => row.type === 'decided').map(row => row.version?.dev)).toEqual(['0.3.0']);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});

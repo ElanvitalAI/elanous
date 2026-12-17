@@ -22,6 +22,16 @@ rx:
   handoff_due_min: 30
   # Every succession chain ends here (ELAN-V2 V9 — OP or DIRECTOR). A chain the writer gave without it gets it appended.
   succession_tail: [OP, DIRECTOR]
+  # RX-VERIFY-MACHINE-PROBE (B2 · 내부 문서 `TC-SUPER-ELAN` §3 · 12-17 실측: TC 처방 verify 가 문장이라 «verified» 를 아무도
+  # 기계로 잴 수 없었다) — a row's verify is «<kpi> <op> <n>» · «<kpi> measured» · or probe:<kind>:<arg> with a kind below; free text
+  # is refused when the row is written. A kind the sweep has no reader for stays open (unmeasured) and climbs on its due.
+  probes:
+    - door-ran          # door-ran:<door>#<ref> — the door's own return value recorded the act (intake · COS card)
+    - council-not-red   # council-not-red:<signal> — the pipeline council's signal reads not red
+    - host-health       # host-health:<host>=<health> — the world registry row reads that health
+    - decision-row      # decision-row:<elan>/<knob> — the parent wrote a decision row for a frozen knob
+    - pr-ready          # pr-ready:<pr> — the PR is open · not draft · head receipt green
+    - file              # file:<path>#<json path> — the state file holds the value
 knob:
   # ELAN-V2 §2 «효과 없음 2회면 그 손잡이를 얼리고 부모에게 올린다» — reverted changes in a row that freeze the knob.
   freeze_after_no_effect: 2

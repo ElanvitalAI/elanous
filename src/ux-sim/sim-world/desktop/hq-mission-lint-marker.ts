@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { sceneChildTestEnv } from '../../simkit/scene-child-test.js';
@@ -8,7 +9,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'HQ-MISSION-LINT-MARKER',
   title: 'HQ seat-state enforces mission contracts outside a source checkout',
   async run(ctx) {
-    const home = mkdtempSync(join(ctx.universeRoot, 'mission marker '));
+    // The home must sit outside every source checkout: the test universe root can live inside the repo, where the
+    // lint treats the cwd as the Elanous source tree and refuses the user-PC plain mission (C2 turns red).
+    const home = mkdtempSync(join(tmpdir(), 'mission marker '));
     const cwd = join(home, 'project');
     const stateDir = join(home, 'config');
     const hq = join(home, 'hq');

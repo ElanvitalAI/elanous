@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-DOOR-HQ-RESERVE": {
+      "expect": "green",
+      "greenSince": "2026-12-17 SPOT-DOOR-HQ-RESERVE",
+      "reason": "Real policy ⊕ trigger declaration: the spot door (1800 s cap) is a reserve member and admits while the ordinary share is full; the old shape refuses."
+    }
+  }
+}

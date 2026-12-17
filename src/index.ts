@@ -1894,7 +1894,9 @@ program.command('pipeline').description('Pipeline checks (supply · implement ·
   .action(async (opts: { json?: boolean; stateRoot?: string }) => { process.exitCode = await (await import('./kit/pipeline-check/run.js')).runPipelineCheckCli(opts); });
 const fedCmd = program.command('fed').description('Federation state ledger (fed-state) — state answers without mail');
 // CLI-SPAWN-LIGHT — record · kpi · show · backfill: one registrar shared with the light lane (src/light-cli.ts route `fed`).
-(require('./fed-state/fed-ledger-commands.js') as typeof import('./fed-state/fed-ledger-commands.js')).registerFedLedgerCommands(fedCmd);
+const fedLedger = require('./fed-state/fed-ledger-commands.js') as typeof import('./fed-state/fed-ledger-commands.js');
+fedLedger.registerFedLedgerCommands(fedCmd);
+fedLedger.registerWorldPhaseCommands(program.command('world-phase'));
 // FED-OBSERVE (대표 11-26 23:3x) — whole-federation snapshot ⊕ the all-seat chat log, from structured sources (read-only).
 fedCmd.command('snapshot').description('One call, whole federation: per seat pane · build · queue · last turn · errors · mail; ✋ · holds · land · judge · loops · release; saved to <state>/fed-state/snapshots/latest.json')
   .option('--json', 'JSON output').option('--anomalies', 'only what is abnormal, one line why each').option('--no-save', 'do not write the snapshot file').option('--quiet', 'save only, print nothing').option('--all', 'table: include declared hands without a pane')
@@ -4955,6 +4957,11 @@ selfCmd
   .option('--shard-position <n>', 'GATE-REMOTE-SHARD-PLAN — 조각 위치(1부터 정수). 원격 명령줄에 그대로 실린다')
   .option('--shard-plan <path>', 'GATE-REMOTE-SHARD-PLAN — 조각 계획 파일 경로. 주면 원격 명령줄에 --shard-plan 으로 실린다')
   .action(async (opts: { changed?: boolean; base?: string; pr?: string; shards?: string | boolean; shardConcurrency?: string; fixedShardDistribution?: boolean; includeImporters?: boolean; inherit?: boolean; remote?: string | boolean; local?: boolean; artifactDir?: string; orchestrationId?: string; shardId?: string; shardPosition?: string; shardPlan?: string }) => {
+    // JOB-OVERRUN-REAPER: a self gate runs as the leader of its own process group — re-executed once, before it decides or measures
+    // anything, when its caller did not give it one — so the overrun reaper can end exactly its tree past the self-gate cap
+    // (kit/job-overrun · the caller's group is never signalled). The parent only waits and exits with the child's code.
+    const grouped = await (require('./kit/job-overrun/live.js') as typeof import('./kit/job-overrun/live.js')).reexecAsGroupLeader();
+    if (grouped !== null) { process.exitCode = grouped; return; }
     const { observeSelfGateTrainMarker, refuseSeatSelfGateWithoutTrainMarker, writeSeatSelfGateRefusalArtifact } = require('./self-implement/gate-cli.js') as typeof import('./self-implement/gate-cli.js');
     const trainMarker = observeSelfGateTrainMarker();
     if (process.env.ELANOUS_TRACK) {

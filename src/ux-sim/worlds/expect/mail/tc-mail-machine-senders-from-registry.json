@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY": {
+      "expect": "green",
+      "reason": "DSP and BRD info mail (loop actors derived from the liaison map) files 0 TC-MAIL cells and one machine-lane row per lane; a DSP request still files one cell.",
+      "greenSince": "2026-12-17 TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY"
+    }
+  }
+}

@@ -30,3 +30,32 @@ export function publishGuardianLlmAllocation(
   if (!write.ok) return { ok: false, error: write.error };
   return { ok: true, snapshot, write };
 }
+
+/** GUARDIAN-ALLOC-PUBLISH-LIVE (대표 12-17 «중앙 브레인 공급과 맞아야» · #47055 FU④): the snapshot was computed only in sims — no live
+ *  caller, so <stateRoot>/llm-allocation/snapshot.json never existed and every consumer decided on its own. The guardian pulse calls
+ *  this every tick: the live inputs (llm-accounts decision · the packs · the Claude pool with its fuel probe · grok · agy · the usage
+ *  pace rows) → computeLlmAllocation → the single write door. Any read failure = no publish (the consumers' stale rule takes over). */
+export function publishLiveLlmAllocation(stateRoot: string, now = new Date()): PublishGuardianLlmAllocationResult {
+  try {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { llmAccountDecision } = require('../../kit/resource-facts/llm-decide.js') as typeof import('../../kit/resource-facts/llm-decide.js');
+    const { loadLlmAccountPack } = require('../../kit/resource-facts/llm-accounts.js') as typeof import('../../kit/resource-facts/llm-accounts.js');
+    const { loadReviewMixPolicy } = require('../../kit/review-mix/index.js') as typeof import('../../kit/review-mix/index.js');
+    const { loadClaudeHandsPolicy } = require('../../kit/claude-hands/index.js') as typeof import('../../kit/claude-hands/index.js');
+    const live = require('../../kit/review-mix/live.js') as typeof import('../../kit/review-mix/live.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const reviewMix = loadReviewMixPolicy();
+    const claudeHands = loadClaudeHandsPolicy();
+    const nowMs = now.getTime();
+    return publishGuardianLlmAllocation(stateRoot, {
+      llmDecision: llmAccountDecision('guardian-alloc', now), llmPack: loadLlmAccountPack().pack, reviewMix, claudeHands,
+      claudeAccounts: live.liveClaudeAccounts({ stateRoot }, reviewMix, claudeHands, nowMs),
+      ...((io) => ({ grokUsable: live.liveGrokUsable(reviewMix.grokCapPercent, io, nowMs),
+        weeklyUsableAt: live.liveWeeklyUsableAt(io, nowMs) }))(live.snapshotGrokQuotaIo(live.liveGrokQuotaIo(stateRoot))),
+      geminiBlocked: live.liveGeminiBlocked(stateRoot, nowMs),
+      paceRows: live.livePaceFacts(nowMs), now,
+    });
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}

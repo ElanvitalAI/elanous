@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RX-VERIFY-MACHINE-PROBE, module: src/ux-sim/sim-world/supervisors/rx-verify-machine-probe.ts }

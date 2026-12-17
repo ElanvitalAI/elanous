@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-DEFAULT-HOME-GENERIC": {
+      "expect": "green",
+      "reason": "A fresh chat has no stock launcher; normal utility surfaces show Absorb and Notes; Advanced reveals the stock utility and an explicit click opens its view.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

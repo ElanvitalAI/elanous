@@ -42,10 +42,13 @@ export interface ReviewWait { readonly pr: number; readonly head: string; readon
 
 /** JUD-KINGDOM-LOOP-TAKEOVER: the judge butler's security-only requests in the ONE review ledger (scope security-4) that still need a
  *  review — requested, or a result that reviewed nothing (failed · overload: the loop's retry/overload rules bound them) — oldest first. */
+/** JUDGE-BUTLER-ACT-BODY: the judge scopes the loop serves on a landed head — security-4 (security-only judgment) · core (an ordinary
+ *  full review of a landed head whose cell waits on «r1 core review clear» — the butler's own lever on its greens breach). */
+export const JUDGE_REQUEST_SCOPES: readonly string[] = ['security-4', 'core'];
 export function judgeRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>): ReviewWait[] {
   return proj.list
-    .filter(e => e.scope === 'security-4' && (e.state === 'requested' || (e.state === 'result' && !e.reviewed)))
-    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, scope: 'security-4', postLand: true as const, ...(e.cell ? { cell: e.cell } : {}) }))
+    .filter(e => !!e.scope && JUDGE_REQUEST_SCOPES.includes(e.scope) && (e.state === 'requested' || (e.state === 'result' && !e.reviewed)))
+    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, scope: e.scope!, postLand: true as const, ...(e.cell ? { cell: e.cell } : {}) }))
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
@@ -282,7 +285,7 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
 }
 
-const PLACEMENT_REVIEWERS: ReadonlySet<string> = new Set(['terra', 'claude-acp', 'gemini-acp', 'grok']);
+const PLACEMENT_REVIEWERS: ReadonlySet<string> = new Set(['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok']);
 /** A failed placement fallback still belongs to the reviewer that received the PR — any reviewer of the mix, not only terra.
  *  REVIEW-LEDGER-REAL-REVIEWER (12-09 00:1x P0): the match was terra-only (#43690 · claude-acp → terra was the one fallback then),
  *  so a run that fell to grok and failed («Authentication required» on a host with no grok sign-in) was written as a TERRA failure

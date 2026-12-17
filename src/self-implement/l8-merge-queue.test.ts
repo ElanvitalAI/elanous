@@ -26,8 +26,12 @@ afterEach(() => {
   else process.env.ELANOUS_STATE_DIR = originalStateDir;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+// RATCHET-PREFLIGHT-RAW-EVIDENCE (b · OP 12-17 04:4x): the fixture repos are built with the caller's environment minus every GIT_*
+// variable — a land preflight / hook that exports GIT_DIR · GIT_WORK_TREE · GIT_INDEX_FILE (or an author / date) would otherwise make
+// these git calls act on that repository instead of the temp fixture (the 12-17 03:4x KST runL8ShadowQueue reds that pass 3/3 alone).
+const FIXTURE_GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))) as NodeJS.ProcessEnv;
 function git(cwd: string, ...args: string[]): string {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', env: FIXTURE_GIT_ENV });
   if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
   return result.stdout.trim();
 }

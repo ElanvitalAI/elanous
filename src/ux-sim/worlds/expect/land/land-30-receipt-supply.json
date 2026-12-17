@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-30-RECEIPT-SUPPLY": {
+      "expect": "green",
+      "reason": "Verify per-head reuse, RED exclusion, #44761 and both one-hour throughput targets.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

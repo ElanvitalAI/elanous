@@ -446,3 +446,14 @@ test('CUSTOMER-A-REHEARSAL-1208: titles drop markdown markers', () => {
   expect(conversationTitle(s('`eln` 설치 방법'))).toBe('eln 설치 방법');
   expect(conversationTitle(s('2 * 3 = 6'))).toBe('2 * 3 = 6');
 });
+
+test('a preview-only conversation renders its formatted first line and can still be selected', async () => {
+  const preview = { ...cards[1]!, preview: '# **첫 줄**\n둘째 줄' };
+  const { buttons, selected } = await mount([preview]);
+  const row = buttons().find((button) => button.findAllByType('span').some((span) =>
+    span.children.join('') === '첫 줄'));
+  expect(row).toBeDefined();
+  expect(row!.findAllByType('span').map((span) => span.children.join(''))).not.toContain('둘째 줄');
+  await act(async () => { row!.props.onClick(); });
+  expect(selected).toEqual([preview.id]);
+});

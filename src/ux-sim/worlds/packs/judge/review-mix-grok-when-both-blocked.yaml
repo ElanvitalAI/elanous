@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED
+    module: src/ux-sim/sim-world/judge/review-mix-grok-when-both-blocked.ts

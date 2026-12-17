@@ -492,7 +492,7 @@ export function lintRoles(p: RolesPackRaw, input: RolesLintInput = {}): string[]
     }
   }
   // the review tier's members are reviewers (kit/review-mix)
-  const reviewers = new Set(['terra', 'claude-acp', 'gemini-acp', 'grok']);
+  const reviewers = new Set(['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok']);
   for (const phase of PHASES) {
     const d = derivedReview(p, phase);
     for (const k of [...Object.keys(d?.mix ?? {}), ...(d?.fallback ?? [])]) if (!reviewers.has(k)) at(`tiers (review).${phase}`, `${k} is not a reviewer (${[...reviewers].join(' · ')})`);

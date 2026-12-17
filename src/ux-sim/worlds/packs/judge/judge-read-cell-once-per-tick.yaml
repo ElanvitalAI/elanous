@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-READ-CELL-ONCE-PER-TICK
+    module: src/ux-sim/sim-world/judge/judge-read-cell-once-per-tick.ts

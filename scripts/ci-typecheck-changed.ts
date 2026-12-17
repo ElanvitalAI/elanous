@@ -1130,22 +1130,23 @@ function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: R
   // promoted the check to the whole repository. A touched file keeps the touch-clean rule:
   // only its recorded baseline count is exempt, and a new error there still fails.
   const neighborDiff = baselineDiagnostics ? diffTypecheckDiagnostics(diagnostics, baselineDiagnostics) : undefined;
-  const promotionDiff = wholeRepository && baselineDiagnostics ? diffTypecheckDiagnostics(diagnostics, baselineDiagnostics) : undefined;
+  const promotionDiff = wholeRepository ? neighborDiff : undefined;
   // The message-level diff misses a baseline row that only recorded file + code (the merge-base
   // reader keeps the code). An untouched neighbor with that same code is still existing debt.
   const debtKey = (diagnostic: TypecheckError) => `${normalizeTypecheckPath(diagnostic.file)}:${diagnostic.code ?? ''}`;
   // `changed` here is the judged scope, which includes untouched importer tests. Debt is
   // "untouched" only against the files the PR actually edited.
   const untouched = (file: string) => !touched.has(normalizeTypecheckPath(file));
-  const baselineDebt = baselineDiagnostics
+  const baselineDebt = !promotionDiff && baselineDiagnostics
     ? new Set(baselineDiagnostics.filter((diagnostic) => untouched(diagnostic.file)).map(debtKey))
     : undefined;
-  const baseDebt = neighborDiff
+  const baseDebt = !promotionDiff && neighborDiff
     ? new Set(diagnostics.filter((diagnostic) => untouched(diagnostic.file) && (neighborDiff.existing.some((existing) => existing.line === diagnostic.line) || baselineDebt?.has(debtKey(diagnostic)))).map((diagnostic) => diagnostic.line))
     : undefined;
-  // Without the target's declarations, even a diagnostic outside the changed files
-  // may be caused by the missing installation. Do not call that measurement clean.
-  const classified = (promotionDiff?.added ?? diagnostics).filter((diagnostic) => !baseDebt?.has(diagnostic.line));
+  // Promotion already subtracted matching messages with multiplicity. A second
+  // file/code exemption would hide new errors in untouched consumers.
+  const classified = promotionDiff?.added ?? diagnostics.filter((diagnostic) => !baseDebt?.has(diagnostic.line));
+  // Without the target declarations, even errors outside changed files can indicate a missing installation.
   const result = classifyTypecheckErrors(classified, wholeRepository || requireAllDiagnostics
     ? new Set(classified.map((diagnostic) => diagnostic.file)) : changed, requireAllDiagnostics ? new Map() : baseline);
   if (baseDebt && baseDebt.size > 0 && (!neighborDiff || neighborDiff.existing.length !== baseDebt.size || neighborDiff.existing.some((diagnostic) => !touched.has(normalizeTypecheckPath(diagnostic.file))))) {

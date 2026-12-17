@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-RX-SUB-LOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-17 TC-RX-SUB-READER",
+      "reason": "A TC stage-jam row addressed to a sub-coordinator is read by that sub on its own tick (owedRx on every organ ledger): JUDGE-BUTLER pulls its judge-evidence-rerequest lever (rx-levers.yaml ⊕ coordinator-authority judge-rerequest): one receipt-supply request (the organ's supply member, oldest evidence-lane cells of its own last queue first), closes the row done, and the TC sweep verifies it on the recovered KPI; a missed due climbs COS → OP; a torn ledger is one incident line with act 0; no authority or no lever hands the row to COS with the reason."
+    }
+  }
+}

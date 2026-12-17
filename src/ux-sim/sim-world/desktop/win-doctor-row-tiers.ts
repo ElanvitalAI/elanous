@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { declaredPythonVersion, managedPythonRoot } from '../../../python/resolve-python.js';
@@ -23,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'WIN-DOCTOR-ROW-TIERS',
   title: 'Windows first run installs rg for the user and folds optional tools',
   async run(ctx) {
-    const home = mkdtempSync(join(tmpdir(), 'win-doctor-'));
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'win-doctor-')));
     try {
       const versionDir = join(home, 'current');
       const packageDir = join(versionDir, 'node_modules', 'elanous');
@@ -70,6 +70,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             receipts.push([...args]);
             mkdirSync(links, { recursive: true });
             writeFileSync(rg, '', { mode: 0o755 });
+            ctx.recorder.seam('winget.install', { args }, { status: 0, binaryVisible: true });
             return { status: 0, stderr: '' };
           }
           assert.deepEqual([cmd, ...args], ['bun', 'add', '--ignore-scripts', '--no-save', 'node-pty@^1.1.0']);
@@ -105,7 +106,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(argv.slice(0, 4), ['install', 'BurntSushi.ripgrep.MSVC', '--scope', 'user']);
       assert.ok(existsSync(rg));
       assert.match(fix, /rg: fixed/);
-      assert.doesNotMatch(fix, /install\.ps1/);
+      // The temporary home can be rendered with either host or Windows separators.
+      const withoutHome = fix.split(home).join('<home>').split(home.replaceAll('/', '\\')).join('<home>');
+      assert.doesNotMatch(withoutHome, /install\.ps1/);
       assert.deepEqual(steps, ['removed', 'installed', 'verified']);
       assert.ok(restored());
       assert.match(fix, /node-pty-rebuild: fixed/);
@@ -157,6 +160,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(noWinget, /(?:선택 도구|Optional tools) \(4\)/);
       assert.ok(fallback.plan.guidance.some((r: { id: string; tier: string }) => r.id === 'rg' && r.tier === 'optional'));
       assert.match(await doctor(deps, '--onboarding'), /(?:선택 도구|Optional tools) \(4\)/);
+      // A present winget that fails is not the same as an unavailable winget.
+      writeFileSync(winget, '');
+      const failureDeps: DoctorCliDeps = { ...deps, setExitCode: code => assert.equal(code, 1),
+        runCommand: (cmd, args) => {
+          assert.equal(cmd, winget);
+          ctx.recorder.seam('winget.install', { args }, { status: 7, stderr: 'fixture winget failure' });
+          return { status: 7, stderr: 'fixture winget failure' };
+        } };
+      const wingetFailure = JSON.parse(await doctor(failureDeps, '--fix', '--yes', '--json'));
+      const failedInstall = wingetFailure.results.items.find((row: { id: string }) => row.id === 'rg');
+      assert.equal(failedInstall?.result, 'failed');
+      assert.match(failedInstall.reason, /fixture winget failure/);
+      assert.equal(wingetFailure.results.exitCode, 1);
+      assert.ok(!existsSync(rg));
+      // Successful installer with no immediately visible binary must request a new shell,
+      // then a simulated new shell discovers the binary without another install.
+      const pendingDeps: DoctorCliDeps = { ...deps, runCommand: (cmd, args) => {
+        assert.equal(cmd, winget);
+        ctx.recorder.seam('winget.install', { args }, { status: 0, binaryVisible: false });
+        return { status: 0, stderr: '' };
+      } };
+      const pending = JSON.parse(await doctor(pendingDeps, '--fix', '--yes', '--json'));
+      const pendingRg = pending.results.items.find((row: { id: string }) => row.id === 'rg');
+      assert.equal(pendingRg?.result, 'skipped');
+      assert.equal(pendingRg.recheckInNewShell, true);
+      mkdirSync(links, { recursive: true });
+      writeFileSync(rg, '', { mode: 0o755 });
+      const restarted = JSON.parse(await doctor({ ...deps, runCommand: () => assert.fail('unexpected reinstall') }, '--fix', '--yes', '--json'));
+      assert.ok(!restarted.results.items.some((row: { id: string }) => row.id === 'rg'));
+      ctx.recorder.event('doctor.windows.winget-recheck', { failure: failedInstall.result, pending: pendingRg.result, recheckInNewShell: pendingRg.recheckInNewShell, newShellReinstalled: false });
       ctx.recorder.event('doctor.windows.tiers', { argv, optional: optional.length, installs });
       assert.deepEqual(fallback.plan.manual, []);
       assert.ok(fallback.plan.guidance.some((r: { id: string; evidence: string }) =>

@@ -35,6 +35,8 @@ describe('JUDGE-COLLECT-BUDGET', () => {
     const r2: number[] = [];
     const f2 = collectPrFacts(PRS, deps(dir, clock, r2));
     expect(r2).toEqual([101, 102]); // stalest first; budget 100 s = 2 reads, the rest carried
+    expect(f2.get(104)?.carried).toBe(true);
+    expect(f2.get(101)?.carried).toBeUndefined();
     expect(f2.get(104)?.receipt?.head).toBe(H(104)); // carried facts are whole
     clock.t += 60_000;
     const r3: number[] = [];

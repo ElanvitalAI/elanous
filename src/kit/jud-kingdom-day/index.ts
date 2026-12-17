@@ -554,7 +554,7 @@ export async function runJudKingdomDay(options: JudKingdomDayOptions): Promise<J
           ...(fams !== undefined ? { authorFamilies: fams } : {}),
           signals: {
             codexLevel: 'L0',
-            grokUsable: true,
+            grokUsable: true, weeklyUsableAt: () => true,
             geminiBlocked: null,
             claude: { account: 'sim-a', home: '/sim/claude-a', looked: [], unmeasured: false },
           },

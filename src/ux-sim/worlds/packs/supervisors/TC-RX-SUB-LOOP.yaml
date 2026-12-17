@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-RX-SUB-LOOP, module: src/ux-sim/sim-world/supervisors/TC-RX-SUB-LOOP.ts }

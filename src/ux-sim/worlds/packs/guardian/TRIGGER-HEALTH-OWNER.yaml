@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: TRIGGER-HEALTH-OWNER
+    module: src/ux-sim/sim-world/guardian/TRIGGER-HEALTH-OWNER.ts

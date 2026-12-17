@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/NEXUS-TEST-CANDIDATES-HEALTH-FILTER": {
+      "expect": "green",
+      "reason": "Nexus test-host candidates the world host ledger reads as down (unhealthy · registry down · not active) are dropped; unknown and degraded stay.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

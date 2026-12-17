@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-RELAY-SESSIONS-AGY-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Live relay admission meets the session policy."
+    }
+  }
+}

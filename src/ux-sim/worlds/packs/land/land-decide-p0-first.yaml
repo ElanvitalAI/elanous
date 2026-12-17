@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-DECIDE-P0-FIRST
+    module: src/ux-sim/sim-world/land/land-decide-p0-first.ts

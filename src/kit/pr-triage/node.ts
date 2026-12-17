@@ -3,13 +3,13 @@
 // ./index.ts; this file is the IO around them and the mission's files under <stateRoot>/loop-agents/brd/pr-triage/.
 // The IO reads the facts the other organs already keep (no second fact source · API 0 — the gh-governor snapshot) and writes
 // through the doors that already exist: the governed gh close (no branch delete) · the message store (appendOnce · provenance key)
-// · an eln argv per class from the policy `doors:` (null = the outbox row only · follow-up cell BRD-PR-TRIAGE-DOORS).
+// · the train, Gate Desk and repair lane through policy argv.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import {
-  ambiguousBrief, applyBrain, checkPlan, classify, emptyLedger, parsePrTriagePolicy, planCounts, planEffects,
-  type MissionLedger, type PrFacts, type PrTriagePolicy, type TriageRow,
+  ambiguousBrief, fill, applyBrain, checkPlan, classify, emptyLedger, parsePrTriagePolicy, planCounts, planEffects,
+  type JobEffect, type MissionLedger, type PrFacts, type PrTriagePolicy, type TriageRow,
 } from './index.js';
 
 export const policyPath = (repo = resolve(import.meta.dir, '../../..')): string => join(repo, 'graphs', 'policies', 'pr-triage.yaml');
@@ -19,7 +19,8 @@ export const missionHome = (stateRoot: string): string => join(stateRoot, 'loop-
 export interface Ports {
   readonly facts: (stateRoot: string, nowMs: number) => Promise<PrFacts[]>;
   /** run one eln argv door · ok = the door took it */
-  readonly door: (argv: readonly string[]) => { ok: boolean; why?: string };
+  readonly door: (argv: readonly string[]) => { ok: boolean; why?: string; stdout?: string };
+  readonly repairHosts?: () => string[];
   /** close through the governed gh door (never deletes the branch) */
   readonly close: (pr: number, comment: string) => { ok: boolean; why?: string };
   /** post one mail once per provenance key · fresh = written now */
@@ -47,6 +48,45 @@ const appendRows = (path: string, rows: readonly unknown[]) => {
 interface FactsFile { at: string; nowMs: number; prs: PrFacts[] }
 interface PlanFile { at: string; rows: TriageRow[]; brief: string }
 
+// Before live doors, A/B/C keys meant outbox-only. Preserve real close/mail decisions on upgrade.
+type DoorLedger = MissionLedger & { mergedHeads?: Record<string, string> };
+function loadLedger(path: string): DoorLedger {
+  const old = readJson<DoorLedger>(path, emptyLedger());
+  if (old.mergedHeads) return old;
+  return { ...old, jobs: Object.fromEntries(Object.entries(old.jobs).filter(([k]) => !/^[ABC]:/.test(k))), repairs: {}, mergedHeads: {} };
+}
+
+async function dispatch(j: JobEffect, io: Ports, pol: PrTriagePolicy, root: string, at: string, merged: Record<string, string>) {
+  if (!j.argv) return null;
+  try {
+    if (!merged[j.key]) {
+      const argv = j.argv.map(a => a === '{hosts}' ? io.repairHosts?.().join(',') || '-' : a);
+      const r = io.door(argv);
+      if (!r.ok) return r;
+      const answer = JSON.parse(r.stdout?.trim().split('\n').at(-1) ?? '');
+      if (j.cls === 'A') {
+        const eligible = answer.cars.some((car: { pr: number; head: string }) => car.pr === j.pr && car.head === j.head)
+          && !answer.blocked.some(([pr]: [number]) => pr === j.pr);
+        return eligible ? { ok: true } : { ok: false, why: 'Green intake did not admit this head' };
+      }
+      if (j.cls === 'C') {
+        if (answer.pr !== j.pr || answer.head !== j.head || !['repaired', 'up-to-date', 'red', 'rework', 'needs-rebuild'].includes(answer.result))
+          return { ok: false, why: answer.why ?? 'Repair did not run for this head' };
+        const { appendRepairRow } = await import('../smart-merge/repair-lane.js');
+        appendRepairRow(root, { at, pr: j.pr, head: j.head, result: answer.result, why: answer.why, newHead: answer.newHead });
+        return { ok: true };
+      }
+      const head = answer.result === 'up-to-date' ? j.head : ['merged', 'rebuilt'].includes(answer.result) ? answer.newHead : null;
+      if (typeof head !== 'string' || !/^[a-f0-9]{40}$/i.test(head)) return { ok: false, why: 'Missing smart-merge head' };
+      merged[j.key] = head;
+    }
+    if (!pol.afterMerge) return { ok: false, why: 'Missing post-merge gate door' };
+    const gate = io.door(fill(pol.afterMerge, { ...j, head: merged[j.key]! }));
+    if (gate.ok) delete merged[j.key];
+    return gate;
+  } catch (error) { return { ok: false, why: String(error).slice(0, 160) }; }
+}
+
 /** One graph node. `ports` = live by default · the sim test passes its own world. */
 export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTriagePolicy = loadPolicy()): Promise<Record<string, unknown>> {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
@@ -63,7 +103,7 @@ export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTr
   }
   const facts = readJson<FactsFile | null>(files.facts, null);
   if (!facts) throw new Error('PR triage observation is missing');
-  const ledger = readJson<MissionLedger>(files.ledger, emptyLedger());
+  const ledger = loadLedger(files.ledger);
   switch (op) {
     case 'classify': {
       const rows = classify(facts.prs, pol, facts.nowMs, ledger.repairs);
@@ -88,8 +128,11 @@ export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTr
       const p = planEffects(plan.rows, pol, ledger, now);
       const at = now.toISOString();
       const outbox: Record<string, unknown>[] = [];
+      const mergedHeads = { ...ledger.mergedHeads };
+      const repairs = { ...ledger.repairs };
       for (const j of p.jobs) {
-        const r = j.argv ? io.door(j.argv) : null;
+        const r = await dispatch(j, io, pol, root, at, mergedHeads);
+        if (j.cls === 'C' && r?.ok) repairs[j.pr] = (repairs[j.pr] ?? 0) + 1;
         outbox.push({ at, key: j.key, cls: j.cls, pr: j.pr, head: j.head, door: j.argv ?? null, state: r === null ? 'outbox' : r.ok ? 'sent' : 'failed', ...(r?.why ? { why: r.why } : {}) });
       }
       for (const c of p.closes) {
@@ -104,7 +147,7 @@ export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTr
       // a failed door / close is not remembered — the next run tries the same key again
       const failed = new Set(outbox.filter(o => o.state === 'failed').map(o => String(o.key)));
       const jobs = Object.fromEntries(Object.entries(p.ledger.jobs).filter(([k]) => !failed.has(k)));
-      writeJson(files.ledger, { ...p.ledger, jobs } satisfies MissionLedger);
+      writeJson(files.ledger, { ...p.ledger, jobs, repairs, mergedHeads } satisfies DoorLedger);
       appendRows(files.outbox, outbox);
       appendRows(files.triage, plan.rows.map(r => ({ at: facts.at, pr: r.pr, head: r.head, cls: r.cls, why: r.why, owner: r.owner, cell: r.cell, rule: r.rule })));
       writeJson(files.hitl.replace('.jsonl', '-due.json'), p.hitl);
@@ -181,9 +224,13 @@ export async function livePorts(): Promise<Ports> {
         };
       });
     },
+    repairHosts() {
+      const lane = require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js');
+      return cli.repairFocusedHosts(lane.loadRepairPolicy()?.focusedRoute ?? 'test-run');
+    },
     door(argv) {
       const r = spawnElanousSync(argv, { encoding: 'utf8', timeout: 120_000 });
-      return r.status === 0 ? { ok: true } : { ok: false, why: String(r.stderr ?? '').trim().slice(0, 160) };
+      return r.status === 0 ? { ok: true, stdout: String(r.stdout) } : { ok: false, why: String(r.stderr ?? '').trim().slice(0, 160) };
     },
     close(pr, comment) {
       if (!deps.closePr) return { ok: false, why: 'no close door' };

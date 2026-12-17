@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { loadHostRegistry, registeredHostAtExecution, type FederatedHost } from './hosts.js';
 import { invokeCliRemoteUpdate } from '../cli/els-cli.js';
 import { remoteProgressLines, remoteRefusal, remoteUpdateActor, remoteUpdateCommand, runRemoteUpdate, translateRemoteRows } from './remote-update.js';
-import { updateResultsTable, updateSummary } from './update-all.js';
+import { loadUpdateAllPolicy, updateResultsTable, updateSummary } from './update-all.js';
+import { MIGRATE_SLICE_MS } from './update-all-graph.js';
 
 test('synthetic remote runtime survives translation and is counted as other runtime', () => {
   const panes = [{ address: 'aws1:w/t/p', host: 'aws1', reach: 'up', seat: 'TC', state: 'working', cwd: '/tmp', kind: 'pty' }];
@@ -286,4 +287,27 @@ test('synthetic E4: els-cli delivers valid actor to runRemoteUpdate and records 
     { case: 'bad-explicit-actor', actorInRemoteScript: [], shapeFailureLines: ['remote-update actor rejected (simhost:actor): invalid actor shape'], result: 'rejected: simhost: invalid rail actor' },
   ]);
   for (const line of perCase) console.log(`UNIDENTIFIED-TABS ${JSON.stringify({ ...line, shapeFailureLines: line.shapeFailureLines.map(l => l.trimEnd()) })}`);
+});
+
+// RAIL-UPDATE-ALL-TIMEOUT (12-17 rail 912e7037): a host that never answers ends within its policy budget as an error the wave records
+// (failed row) — it no longer outlives the rail's update-all node (old 31 min cap vs 25 min node → SIGTERM · no rail.done).
+test('a silent remote host times out within the policy budget (named) instead of holding the wave', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'els-remote-timeout-'));
+  const fakeSsh = join(dir, 'ssh');
+  writeFileSync(fakeSsh, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });   // exec: no grandchild left holding the pipes after SIGKILL
+  const pin = join(dir, 'known_hosts'); writeFileSync(pin, '');
+  const host = { name: 'host-a', baseUrl: 'http://127.0.0.1:18793', update: { sshTarget: 'u@127.0.0.1', knownHostsFile: pin, catchUpSeat: 'TC' as const } };
+  const started = Date.now();
+  await expect(runRemoteUpdate(host, [{ address: 'host-a:w/t/p', host: 'host-a', reach: 'up', seat: 'HAND-01', state: 'working', cwd: '/tmp' }], 'a'.repeat(40),
+    undefined, 'OP', { timeoutMs: 300, sshCommand: fakeSsh })).rejects.toThrow('host-a: remote update timed out after 0s (update-all.yaml remote_update_timeout_ms)');
+  expect(Date.now() - started).toBeLessThan(10_000);
+});
+
+test('the per-host remote budget stays under the rail update-all node cap with room for the local migrate slice', () => {
+  const rail = readFileSync(join(import.meta.dir, '../../graphs/ops/rail.yaml'), 'utf8');
+  const node = rail.slice(rail.indexOf('node_id: update-all'));
+  const cap = Number(/timeout_ms: (\d+)/u.exec(node)![1]);
+  const budget = loadUpdateAllPolicy().remoteUpdateTimeoutMs;
+  expect(budget).toBe(480_000);
+  expect(budget + MIGRATE_SLICE_MS).toBeLessThan(cap);
 });

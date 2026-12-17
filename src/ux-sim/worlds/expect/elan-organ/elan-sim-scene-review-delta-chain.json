@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-SCENE-REVIEW-DELTA-CHAIN": {
+      "expect": "green",
+      "reason": "Three incomplete delta assessments leave reviewers available and trigger one review per PR head with zero runaway alarms.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

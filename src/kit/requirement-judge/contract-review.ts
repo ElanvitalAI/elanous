@@ -1,24 +1,89 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { gitAt } from '../../git-fs/smart-run.js';
+import type { PregateReceipt } from '../receipt/index.js';
+import { createReceiptIdentity, loadReceiptIdentityPolicy, sharedIdentityStore, type IdentityMatch, type ReceiptIdentityPolicy } from '../receipt-identity/index.js';
+import { localFocusedRaw, parseFocused } from '../../land-graph/receipt-evidence.js';
 import { loadJudgeStandards } from '../judge-standards/index.js';
-import { openCore, reviewScenePass, type ScenePass } from '../review-loop/proof.js';
+import { openCore, reviewScenePass, type ReviewFinding, type ScenePass } from '../review-loop/proof.js';
 import { stageLedgerPath, type StageRow } from '../stage-ledger/index.js';
 import {
   fileReviewLedgerStore, projectReviewLedger, readJudgeReview, readLandReview, REVIEW_STAGE, reviewSubject,
   type ReviewLedgerProjection, type ReviewStageEntry,
 } from '../stage-ledger/review.js';
 
+/** Only a Bun pass row in a listed file counts. The receipt's exit alone also covers skipped tests. */
+function focusedPin(pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
+  let passed: Map<string, string[]> | undefined;
+  let commits: string[] | undefined;
+  const read = () => {
+    const tests = new Map<string, string[]>();
+    if (!receipt || receipt.head !== head || receipt.reusedFrom || receipt.red || receipt.focusedExit !== 0 ||
+        receipt.pr !== pr || !receipt.focused.length) return tests; // r1b should-1: a receipt with no PR never pins (bound to this PR only)
+    const raw = localFocusedRaw(receipt);
+    if (!raw) return tests;
+    const summary = parseFocused(raw);
+    if (summary === 'unreadable' || 'swept' in summary || !summary.pass || summary.fail) return tests;
+    const files = new Set(receipt.focused.map(path => path.replace(/^\.\//, '')));
+    let file = '';
+    for (const line of raw.split(/\r?\n/)) {
+      if (/^\(fail\) /.test(line)) return new Map<string, string[]>();
+      if (/^\(pass\) /.test(line) && files.has(file)) {
+        const title = line.replace(/^\(pass\) /, '').replace(/ \[\d+(?:\.\d+)?ms\]$/, '');
+        if (!tests.has(file)) tests.set(file, []);
+        tests.get(file)!.push(title);
+      } else if (line.endsWith(':')) file = line.slice(0, -1).replace(/^\.\//, '');
+    }
+    return tests;
+  };
+  return (finding: ReviewFinding) => {
+    passed ??= read();
+    if (!passed.size) return false;
+    const marker = finding.text.match(/\br\d+\s+core\s*[①-⑳\d]+/i)?.[0];
+    const names = [finding.scene, finding.text, marker && `#${pr} ${marker}`]
+      .filter((s): s is string => typeof s === 'string' && !!s.trim())
+      .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (!names.length) return false;
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${names.join('|')})(?![\\p{L}\\p{N}_-])`, 'u');
+    const namesFinding = (text: string) => {
+      const namedPr = text.match(/#(\d+)\s+r\d+\s+core/i)?.[1];
+      return (!namedPr || namedPr === String(pr)) && pattern.test(text);
+    };
+    for (const titles of passed.values()) if (titles.some(namesFinding)) return true;
+
+    // An unnamed regression must have been added by the PR commit naming this finding.
+    if (!repo || !receipt?.base || ![head, receipt.base].every(sha => /^[a-f0-9]{40}$/.test(sha))) return false;
+    if (!commits) {
+      const log = gitAt(repo)(['--literal-pathspecs', 'log', '--no-merges', '--no-renames', '--format=%x00%B%x00',
+        '-p', '-U0', `${receipt.base}..${head}`, '--', ...passed.keys()]);
+      commits = log.status === 0 ? log.stdout.split('\0') : [];
+    }
+    for (let i = 1; i < commits.length; i += 2) {
+      if (!namesFinding(commits[i]!)) continue;
+      let titles: string[] | undefined;
+      for (const line of commits[i + 1]!.split('\n')) {
+        if (line.startsWith('diff --git ')) titles = undefined; // r1b should-3: each file of the diff starts with no titles
+        if (line.startsWith('+++ b/')) titles = passed.get(line.slice('+++ b/'.length));
+        const title = line.match(/^\+\s*(?:test|it)\(\s*(['"`])(.+?)\1\s*,/)?.[2];
+        if (title && titles?.some(t => t === title || t.endsWith(` > ${title}`))) return true;
+      }
+    }
+    return false;
+  };
+}
+
 /** JUDGE-REVIEW-CORE-POSTLAND-NEVER-CLEAR (12-13): the contract's review_core slot reads the CORE axis of a general review only.
  *  A general (non security-4) review never writes `securityClear` — pr-reviewer tells it «Omit securityClear (the security-4 check
  *  is post-land)» — so the ledger's disposition (coreProofSettled: coreClear ∧ securityClear) is `author-card` for every one of
  *  them (12-12~13: 694 of 694 results) and review_core never settled. Core clear here = no security finding ⊕ no open core
- *  finding ⊕ every fixed core finding's scene passes ⊕ (coreClear written, or a shipping verdict PASS/WARN). The security slot
+ *  finding ⊕ every fixed core finding has a passing scene or focused pin ⊕ (coreClear written, or a shipping verdict PASS/WARN). The security slot
  *  stays its own check (securityClear below · post-land advisory in the judge). */
-export function generalReviewCoreClear(entry: ReviewStageEntry, passes?: ScenePass): boolean {
+export function generalReviewCoreClear(entry: ReviewStageEntry, passes?: ScenePass, pinned?: (finding: ReviewFinding) => boolean): boolean {
   if (entry.scope === 'security-4' || entry.securityFindings.length || entry.must.length) return false;
   if (!entry.findings) return entry.disposition === 'clear';
   if (entry.invalidFindings || openCore(entry).length) return false;
   const fixedCore = entry.findings.filter(f => f.class === 'core');
-  if (fixedCore.length && !fixedCore.every(f => f.fixed === true && !!f.scene && passes?.(f.scene) === true)) return false;
+  if (!fixedCore.every(f => f.fixed === true && (pinned?.(f) === true || (!!f.scene && passes?.(f.scene) === true)))) return false;
   return entry.coreClear === true || ['pass', 'warn'].includes((entry.verdict ?? '').toLowerCase());
 }
 
@@ -58,7 +123,7 @@ function projectionFor(stateRoot: string, live: ReviewLedgerProjection, subject:
   return live;
 }
 
-export function contractReviewEvidence(stateRoot: string, pr: number, head: string) {
+export function contractReviewEvidence(stateRoot: string, pr: number, head: string, receipt?: PregateReceipt | null, repo?: string) {
   const read = fileReviewLedgerStore(stateRoot).read();
   if (!read.ok) return { reviewCoreClear: false, securityClear: false, error: read.error ?? 'review ledger unreadable' };
   const projection = projectionFor(stateRoot, projectReviewLedger(read.rows), reviewSubject(pr, head));
@@ -69,8 +134,138 @@ export function contractReviewEvidence(stateRoot: string, pr: number, head: stri
     (entry.state === 'result' || entry.state === 'consumed');
   return {
     reviewCoreClear: !!review && finished && entry.scope !== 'security-4' && !!accepted && !review.must.length &&
-      (review.disposition === 'clear' || generalReviewCoreClear(entry, reviewScenePass(pr, head))),
+      (review.disposition === 'clear' || generalReviewCoreClear(entry, reviewScenePass(pr, head), focusedPin(pr, head, receipt, repo))),
     securityClear: !!accepted && finished && entry.securityReviewed === true && !entry.securityFindings.length &&
       !!entry.verdict && loadJudgeStandards().security4.clearVerdicts.includes(entry.verdict.toLowerCase()),
   };
+}
+
+/**
+ * JUDGE-LANDED-HEAD-REVIEW-CARRY (0.4.18 P0 · 12-17 실측: 착지-노랑 Windows 17칸 «missing r1 core review clear» · 보드 전체 65)
+ * S: the judge reads review_core at the PR's LANDED head only. The land train lands a merge-only head on a carried review
+ *    (receipt identity · reviewCarry oldHead), so 9 of 17 Windows PRs landed at a head no review names — review_core never settles.
+ *    The other 8: every core finding was fixed, but the scene the reviewer named is registered nowhere, so «fixed core + scene pass»
+ *    can never hold and the cell waits forever without saying why.
+ * C: «which head was reviewed» was used as «which change was reviewed» — the land side already knows better (#47394 receipt identity).
+ * Q: when does a review of an older head stand for the landed head, and what does the judge say when it cannot?
+ * A: ① a finished review AT the landed head always wins (a fresh review supersedes a carry). ② none there → the newest finished
+ *    review of an older head whose change the identity door calls the same (patch-id · own change lines · merge-only own-content)
+ *    stands for it — `reviewCarriedFrom` names it. Unmeasured = no carry (fail closed) · `reviewCarryWhy` says why. ③ review_core
+ *    still unclear on a review whose fixed core findings name no registered scene → `reviewSceneAbsent` lists them, so the refusal
+ *    asks for the scene (or a fresh review of the landed head) instead of waiting.
+ * 세 얼굴: 관측 = the PR fact's reviewCarriedFrom / reviewCarryWhy / reviewSceneAbsent (on the refusal line · the door fingerprint) ·
+ *          판단 근거 = review ledger ⊕ receipt identity policy (land-review-hold.yaml identity.carry.review_clear) ·
+ *          수복과 인계 = carried → the cell signs on the next tick · absent scene → «장면 부재» on the refusal (supply request).
+ */
+export interface LandedReviewDeps {
+  /** The same-head pregate receipt of a head (focused pin) · absent = no pin. */
+  readonly receipt?: (head: string) => PregateReceipt | null | undefined;
+  readonly repo?: string;
+  /** The receipt identity door (`carries('review-clear', old, new)`) · absent = no carry (the old behaviour). */
+  readonly carries?: (oldHead: string, newHead: string) => IdentityMatch;
+  /** Is this bare scene id registered on main? · absent = not checked (no scene-absent line). */
+  readonly sceneRegistered?: (scene: string) => boolean;
+}
+
+export interface LandedReviewEvidence {
+  readonly reviewCoreClear: boolean;
+  readonly securityClear: boolean;
+  readonly error?: string;
+  /** The older head whose review stands for the landed head (identity-equal change). */
+  readonly reviewCarriedFrom?: string;
+  readonly reviewCarryVia?: string;
+  /** Why no review stands for the landed head (none at it · none carried). */
+  readonly reviewCarryWhy?: string;
+  /** Fixed core findings whose named scene is registered nowhere («(none)» = the finding named no scene). */
+  readonly reviewSceneAbsent?: readonly string[];
+  /** The landed head's review was read from its saved review file (no stage-ledger row). */
+  readonly reviewFromSavedFile?: boolean;
+}
+
+/** The saved review of exactly `head` (review-results/pr-<pr>-<head12>.json · its last record) as a stage entry the core rule reads ·
+ *  null = none · not reviewed · invalid · another head · a verdict that is not a review (the waiver files are other names). */
+export function savedReviewAt(stateRoot: string, pr: number, head: string): ReviewStageEntry | null {
+  try {
+    const lines = readFileSync(join(stateRoot, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), 'utf8').trim().split('\n');
+    const j = JSON.parse(lines[lines.length - 1]!) as Record<string, unknown>;
+    if (j.reviewed !== true || j.invalid === true || j.headCommit !== head || typeof j.verdict !== 'string') return null;
+    const strs = (v: unknown): string[] => (Array.isArray(v) ? v.map(x => (typeof x === 'string' ? x : JSON.stringify(x))) : []);
+    return {
+      subject: reviewSubject(pr, head), pr, head, state: 'result', reviewed: true, failed: false, overload: false, scope: null,
+      verdict: j.verdict, disposition: null, must: strs(j.mustFix), securityFindings: strs(j.securityFindings),
+      ...(Array.isArray(j.findings) ? { findings: j.findings as ReviewFinding[] } : {}),
+      ...(j.coreClear === true ? { coreClear: true } : {}),
+    } as unknown as ReviewStageEntry;
+  } catch { return null; }
+}
+
+const finishedEntry = (e: ReviewStageEntry | undefined): e is ReviewStageEntry =>
+  !!e?.reviewed && !e.failed && !e.overload && (e.state === 'result' || e.state === 'consumed');
+
+/** Every finished review entry of `pr` across the live ledger and its rotated generations, newest first. */
+function finishedEntriesOf(stateRoot: string, live: ReviewLedgerProjection, pr: number): ReviewStageEntry[] {
+  const path = stageLedgerPath(stateRoot, REVIEW_STAGE);
+  const out = new Map<string, ReviewStageEntry>();
+  const gens = [live, ...Array.from({ length: ROTATED_GENERATIONS }, (_, i) => rotatedProjection(`${path}.${i + 1}`))];
+  for (const proj of gens) {
+    if (!proj) continue;
+    for (const [subject, e] of proj.entries) if (e.pr === pr && !out.has(subject) && finishedEntry(e)) out.set(subject, e);
+  }
+  const at = (e: ReviewStageEntry) => Date.parse(e.finishedAt ?? e.updatedAt ?? '') || 0;
+  return [...out.values()].sort((a, b) => at(b) - at(a));
+}
+
+function sceneAbsent(entry: ReviewStageEntry | undefined, registered: ((scene: string) => boolean) | undefined): string[] {
+  if (!entry?.findings || !registered) return [];
+  return entry.findings.filter(f => f.class === 'core' && f.fixed === true && (!f.scene || !registered(f.scene)))
+    .map(f => f.scene || '(none)');
+}
+
+export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead: string, deps: LandedReviewDeps = {}): LandedReviewEvidence {
+  const head = landedHead.trim().toLowerCase();
+  const direct = contractReviewEvidence(stateRoot, pr, head, deps.receipt?.(head), deps.repo);
+  if ('error' in direct && direct.error) return direct;
+  const read = fileReviewLedgerStore(stateRoot).read();
+  if (!read.ok) return direct;
+  const live = projectReviewLedger(read.rows);
+  const atLanded = projectionFor(stateRoot, live, reviewSubject(pr, head)).entries.get(reviewSubject(pr, head));
+  const absent = (e: ReviewStageEntry | undefined, clear: boolean) => {
+    const a = clear ? [] : sceneAbsent(e, deps.sceneRegistered);
+    return a.length ? { reviewSceneAbsent: a } : {};
+  };
+  // ① a finished review of the landed head itself always decides (a fresh review supersedes any carry)
+  if (finishedEntry(atLanded)) return { ...direct, ...absent(atLanded, direct.reviewCoreClear) };
+  // ①' the landed head was reviewed but the result reached only the saved review file (review-results/pr-<pr>-<head12>.json — the
+  //    file the land graph reads), never the stage ledger (12-17 실측: #46890 #46982 #46950 #46887 #46894 #46926 — explicit native
+  //    reviews of the landed head, WARN · must 0 · core 0, ledger rows 0). The same core rule reads it; a waiver file never counts.
+  const saved = savedReviewAt(stateRoot, pr, head);
+  if (saved) {
+    const clear = generalReviewCoreClear(saved, reviewScenePass(pr, head), focusedPin(pr, head, deps.receipt?.(head), deps.repo));
+    return { reviewCoreClear: clear, securityClear: direct.securityClear, reviewFromSavedFile: true, ...absent(saved, clear) };
+  }
+  const older = finishedEntriesOf(stateRoot, live, pr).filter(e => e.head !== head);
+  if (!older.length) return { ...direct, reviewCarryWhy: 'no finished review of this PR' };
+  if (!deps.carries) return { ...direct, reviewCarryWhy: 'no review at the landed head (carry not wired)' };
+  const why: string[] = [];
+  for (const e of older) {
+    let m: IdentityMatch;
+    try { m = deps.carries(e.head, head); } catch (err) { m = { same: false, unmeasured: true, reason: `identity error: ${String(err).slice(0, 80)}` }; }
+    if (!m.same) { why.push(`${e.head.slice(0, 12)}: ${m.unmeasured ? 'unmeasured — ' : ''}${m.reason}`); continue; }
+    const carried = contractReviewEvidence(stateRoot, pr, e.head, deps.receipt?.(e.head), deps.repo);
+    return { ...carried, reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...absent(e, carried.reviewCoreClear) };
+  }
+  return { ...direct, reviewCarryWhy: `no review at the landed head · not carried: ${why.slice(0, 3).join(' · ')}` };
+}
+
+/** JUDGE-LANDED-HEAD-REVIEW-CARRY (#47453 r1 must): the judge's review carry door for a repo — ONE identity door per tick (its memo
+ *  and disk store are shared) whose missing-head fetch names the PR being judged NOW (`pull/<pr>/head` of the call · never the PR
+ *  the door was first built for). `opts.store` = false skips the shared disk store (scenes). */
+export function reviewCarryDoor(repo: string, stateRoot: string, opts: { readonly policy?: () => ReceiptIdentityPolicy; readonly store?: boolean } = {}):
+  (pr: number, oldHead: string, newHead: string) => IdentityMatch {
+  const git = gitAt(repo);
+  let current = 0;
+  const door = createReceiptIdentity({ git, policy: opts.policy ?? loadReceiptIdentityPolicy,
+    ...(opts.store === false ? {} : { store: sharedIdentityStore(stateRoot) }),
+    ensure: (h) => { if (current > 0 && git(['cat-file', '-e', `${h}^{commit}`]).status !== 0) git(['fetch', '-q', 'origin', `pull/${current}/head`]); } });
+  return (pr, oldHead, newHead) => { current = pr; try { return door.carries('review-clear', oldHead, newHead); } finally { current = 0; } };
 }

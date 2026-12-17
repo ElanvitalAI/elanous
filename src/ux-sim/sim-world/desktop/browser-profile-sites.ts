@@ -28,7 +28,9 @@ export interface ProfileSitesWorld {
   universeRoot: string;
 }
 
-export function profileSitesWorld(universeRoot: string): ProfileSitesWorld {
+type BrowserFixture = ProfileSitesWorld & { publicPages: Map<string, { title: string; text: string }> };
+
+export function profileSitesWorld(universeRoot: string): BrowserFixture {
   const clock = { now: Date.parse('2026-12-06T03:30:00Z') };
   const jars = new Map<string, Map<string, string>>();
   const loads: ProfileSitesWorld['loads'] = [];
@@ -36,6 +38,7 @@ export function profileSitesWorld(universeRoot: string): ProfileSitesWorld {
   const aside = { up: true, failNext: false };
   const desktop = { up: true };
   const redirects = new Map<string, string>();
+  const publicPages: BrowserFixture['publicPages'] = new Map();
   let desktopUrl = '';
 
   const jar = (id: string) => { let j = jars.get(id); if (!j) { j = new Map(); jars.set(id, j); } return j; };
@@ -75,6 +78,8 @@ export function profileSitesWorld(universeRoot: string): ProfileSitesWorld {
       if (tool === 'desktop_browser_open' || tool === 'desktop_browser_snapshot' || tool === 'desktop_browser_click') {
         const page = load('desktop', desktopUrl);
         desktopUrl = page.final;
+        const fixture = publicPages.get(page.final);
+        if (fixture) return { ok: true, url: page.final, title: fixture.title, output: fixture.text };
         const base = { ok: true, url: page.final, title: page.account ? `Home — ${page.account}` : 'Sign in' };
         // The desktop pane hands a sign-in wall to the person and says so in structured facts (handoff.reason).
         return page.account ? { ...base, output: `signed in as ${page.account}` } : { ...base, handoff: { space: 'agent', mode: 'handed-off', reason: 'login' }, output: 'Sign in to continue' };
@@ -91,8 +96,8 @@ export function profileSitesWorld(universeRoot: string): ProfileSitesWorld {
   const book = new ProfileBook(profilesPolicy, fileProfileStore(universeRoot, profilesPolicy), () => clock.now);
   ports.profiles = () => book;
   const contract = new BrowserContract(parseContractPolicy(), ports);
-  const world: ProfileSitesWorld = {
-    contract, book, clock, jars, loads, asideBoxes, aside, desktop, redirects, universeRoot, unmeasured: false,
+  const world: BrowserFixture = {
+    contract, book, clock, jars, loads, asideBoxes, aside, desktop, redirects, publicPages, universeRoot, unmeasured: false,
     signIn: (id, host, account) => { jar(id).set(host, account); },
     expire: (id, host) => { jar(id).delete(host); },
   };

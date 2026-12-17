@@ -268,6 +268,8 @@ export interface Situation {
   readonly blockResolveP50Min?: number | null;
   readonly prescriptionConsumeP50Min?: number | null;
   readonly fleetGoalsToPrRatio?: number | null;
+  /** PREGATE-DESK-KPI-CORE-PROOF (A = GATE-DESK) — the desk's pregate KPI row, first window · null = not measured (never 0) · absent = not read. */
+  readonly pregateCoreProofRed?: number | null; readonly pregateCoreProofUnmeasured?: number | null; readonly pregateRatchetRed?: number | null;
   readonly landsPerH: number | null; readonly greensPerH: number | null;
   readonly targets: { readonly lands_per_hour: number; readonly greens_per_hour: number };
   readonly slots: number | null; readonly readyPrs: number | null; readonly idleHands: number | null;
@@ -439,6 +441,20 @@ export function lintLiaisonMap(i: LiaisonLintInput): LiaisonFinding[] {
     if (a.answerable !== false && a.slaMin <= 0) err('liaison-sla', `actors.${a.address}: answers (${String(a.answerable)}) but sla_min is ${a.slaMin}`);
     if (a.deputy === a.address) err('liaison-self-deputy', `actors.${a.address}: deputy is itself — a silent body's mail would have nowhere to go`);
     if (a.kind !== 'person' && !a.up) err('liaison-no-up', `actors.${a.address}: no up — a wait on it has nowhere to climb`);
+  }
+  // ELAN-ADDRESS-FROM-LEDGER B3 (TRIGGER-STEWARD-MULTILANE 3차): an addresses.yaml forward / automation target must reach a liaison
+  // actor (through other rows of the book) — a row pointing at an address nobody declares sends mail into the void (12-17 실측 0건 · 거부 한 줄).
+  for (const [from, target] of i.deadOrForwarded) {
+    if (!target) continue;
+    // r1 m3: 사슬 끝까지 따라간다 — 지도 행위자에 닿아도 그 행위자가 또 전달하면 계속 · 고리(등록 행위자끼리 포함)는 RED.
+    let cur = up(target); const seen = new Set<string>([up(from)]); let loop = false;
+    while (i.deadOrForwarded.get(cur)) {
+      if (seen.has(cur)) { loop = true; break; }
+      seen.add(cur); cur = up(i.deadOrForwarded.get(cur)!);
+    }
+    if (!loop && seen.has(cur) && i.deadOrForwarded.get(cur)) loop = true;
+    if (loop) err('liaison-forward-unknown', `addresses.yaml ${from} → ${target}: forward loop at ${cur} — the mail circles and nobody reads it`);
+    else if (!known(cur)) err('liaison-forward-unknown', `addresses.yaml ${from} → ${target}: reaches ${cur || '(nobody)'}, not a liaison-map actor — the mail has no reader`);
   }
   // the up chain ends at a person (no cycle)
   for (const a of map.actors.values()) {

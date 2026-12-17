@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45613-PROOF": {
+      "expect": "green",
+      "reason": "The liaison map assigns Trigger Health to GUARDIAN and RUN-DOCTOR, and landing intake requires a ready head with matching green evidence.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

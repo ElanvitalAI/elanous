@@ -26,6 +26,30 @@ scenarios:
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: SUP-AUDIT-FALSE-NORMAL-UNANSWERED-MAIL
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E1-SUBCOORD-STALL-REROUTE
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E10-SUBCOORD-EVENT-BEAT
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E2-SUBCOORD-TARGET-SPLIT
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E3-RX-LADDER
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E4-STAGE-RUNAWAY
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E5-STAGE-BRAIN-DOWN
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E6-TESTRUN-FLEET-ZERO
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E7-UNMEASURED-NO-RX
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E11-STAGE-PHASE-RETARGET
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E12-STAGE-STALE-FACTS
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E8-SUBCOORD-KPI-MISJUDGE
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
+  - id: TC-E9-SUBCOORD-TICK-STOP
+    module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: TC-MAIL-TO-GOAL
     module: src/ux-sim/sim-world/elan/elan-sim-scenes.ts
   - id: TC-S01-MAIL-DRAIN

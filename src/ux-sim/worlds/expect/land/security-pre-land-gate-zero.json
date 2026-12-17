@@ -8,7 +8,7 @@
     },
     "land/SECURITY-UNKNOWN-FAIL-POST-LAND-REVIEW": {
       "expect": "green",
-      "reason": "An unknown-count review FAIL on a non-security-4 path does not land: with the re-read allowance pinned to 1 (shipped 0 until REVIEW-UNKNOWN-REREAD-LOOP) the first tick waits a same-head re-read (review-required · REVIEW-UNKNOWN-COUNT-FAIL-CLOSED); the re-read counts one security finding and lands with the receipt line and the check hit; the window queues exactly one security-only review (not closed below the threshold); its scored readback with a secret finding opens one FU row and one SECURITY-FU cell.",
+      "reason": "An unknown-count review FAIL on a non-security-4 path does not land: with the re-read allowance pinned to 1 (shipped 0 until REVIEW-UNKNOWN-REREAD-LOOP) the first tick waits a same-head re-read (review-required · REVIEW-UNKNOWN-COUNT-FAIL-CLOSED); the re-read counts one security finding and lands with the receipt line and the check hit; the window closes its unclassified 0.5 check below 0.6 without a review, FU or cell.",
       "greenSince": "0.4.13 SECURITY-PRE-LAND-GATE-REMOVE"
     }
   }

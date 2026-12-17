@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/USERNS-HOST-SUPPLY": {
+      "expect": "green",
+      "greenSince": "2026-12-17 USERNS-HOST-SUPPLY",
+      "reason": "Three waiting scenes trigger one tagged spot worker. Busy capacity waits and budget refusal raises a decision card."
+    }
+  }
+}

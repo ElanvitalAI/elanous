@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-FED-MULTI-ELAN": {
+      "expect": "green",
+      "reason": "Two board pulls lead to two assignments and 50 landings per hour. A refused DSP alerts once while BRD and the train continue.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

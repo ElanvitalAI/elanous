@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-EXPORT-REPEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Exporting an edited frame again succeeds under a new name and leaves the earlier export untouched."
+    }
+  }
+}

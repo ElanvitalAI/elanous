@@ -25,6 +25,10 @@ states: [requested, assigned, running, result, consumed]
 slot:
   required_paths: [review-loop, self-review]
   stale_min: 15
+  # REVIEW-RESULT-LEDGER-WRITE-GAP (12-17): a saving `eln self review` retries a busy review.lock this many times (each after the
+  # lock's own 1.5 s wait) before it writes `stageLedgerGap` on the verdict — 12-14~12-17 lost 110 rows to a silent busy.
+  # REVIEW-LEDGER-WRITE-GAP-FU: the whole-save bound while the lock stays busy = 4 calls × (busy_retries+1) × 1.5 s ⊕ backoff ≈ 29 s at 3.
+  busy_retries: 3
 projections:
   review_results_dir: review-results
   pr_prefix: pr-

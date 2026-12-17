@@ -141,12 +141,12 @@ async function prCardSettlement(card: TaskCard, reads: TasksCliDeps['cardSettlem
   let reviewCoreClear = true, securityClear = true;
   const paths: string[] = [], focusedTests: string[] = [];
   for (const { pr: n, head } of heads) {
-    const review = contractReviewEvidence(land.stateRoot, n, head);
+    const receipt = land.receipt(n, head);
+    const review = contractReviewEvidence(land.stateRoot, n, head, receipt, HQ_REPO_DIR);
     if (review.error) throw new Error(review.error);
     reviewCoreClear &&= !!review.reviewCoreClear;
     securityClear &&= !!review.securityClear && !land.security(n, head).length;
     paths.push(...(statuses.get(n)!.files ?? []));
-    const receipt = land.receipt(n, head);
     if (receipt?.focusedExit === 0 && !receipt.red) focusedTests.push(...receipt.focused);
   }
   const sim = assessContractScenes(contract.value, { cellId: card.checklistId ?? card.id, criterion: '', e4Line: null, prs: heads },

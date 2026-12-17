@@ -61,7 +61,7 @@ arg:
 census:
   # 운영 스크립트로 보는 경로 꼴 — crontab 줄 · launchd ProgramArguments · ps 명령 줄에서 찾는다.
   script_pattern: '(?:~|\$HOME|/Users/[^/\s]+|/home/[^/\s]+)/[^\s''"]*seat-state/[A-Za-z0-9_-]+/tools/[A-Za-z0-9_.-]+\.(?:sh|py|ts|mjs)'
-  # 원장에 있는 것 = graphs/ops · graphs/triggers · {seatState}/OPS/triggers 의 ops.replaces ⊕ 아래 허용 목록.
+  # 원장에 있는 것 = graphs/ops · graphs/triggers · {seatState}/OPS/triggers 의 노드가 호출하는 도구와 그 하위 도구 ⊕ 아래 허용 목록.
   extra_roots: ['{seatState}/OPS/triggers']
   allow: []                      # 원장 밖이어도 이상이 아닌 경로(사유와 함께) — 비워 둔다
   incident:

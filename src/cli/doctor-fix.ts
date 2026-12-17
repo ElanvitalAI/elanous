@@ -20,7 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, win32 } from 'node:path';
 import { checkInstallPath, checkReadiness, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
-import { isUsableExternalWinNode, ensureWinUserPathDir, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
+import { isUsableExternalWinNode, relativeWinPathEntries, ensureWinUserPathDir, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
 
 export interface GitInstallResult {
   ran: boolean;
@@ -721,18 +721,21 @@ function winNodeItem(deps: DoctorFixDeps, fs: IO): InternalFixItem | undefined {
       reason: `unsupported architecture ${deps.arch ?? deps.winNode?.arch ?? process.arch}`,
     };
   }
+  // Relative PATH entries resolve against the cwd — never trusted for Node (win-node-install whereNode) · say so on the row.
+  const relative = relativeWinPathEntries(nodeEnv);
+  const relativeNote = relative.length ? ` · relative PATH entries are ignored (상대 경로 PATH 항목은 무시합니다: ${relative.join(', ')})` : '';
   if ((probe.source === 'elanous' && probe.matchesPolicyVersion) || (probe.belowMinimum && probe.managedInUserPath)) {
     return {
       id: 'win-node',
       path: installDir,
-      action: `verify Node.js ${policy.version} and npx, repair user PATH and Codex MCP PATH for ${installDir}`,
+      action: `verify Node.js ${policy.version} and npx (a broken install is moved aside and re-downloaded), repair user PATH and Codex MCP PATH for ${installDir}${relativeNote}`,
       status: 'fixable',
     };
   }
   return {
     id: 'win-node',
     path: installDir,
-    action: `download Node.js ${policy.version} (${arch} · SHASUMS256 verified) into ${installDir} and add to user PATH (no admin, no WSL)`,
+    action: `download Node.js ${policy.version} (${arch} · SHASUMS256 verified) into ${installDir} and add to user PATH (no admin, no WSL)${relativeNote}`,
     status: 'fixable',
   };
 }

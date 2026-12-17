@@ -6,9 +6,11 @@ import { valid } from 'semver';
 import { parse, stringify } from 'yaml';
 import { generateElectronUpdaterFeed } from '../../apps/desktop/src/win-sign-update.js';
 import { desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
+import { installerNameRefusal } from '../../src/kit/win-ps/installer-name.js';
 import { parseSecretEnvExports, runWinSignCommand, windowsSignPolicy, type WinSignCommandRunner, type DesktopWinSignResult } from './desktop-win-sign-node.js';
 import { finishNode, readGraphContext, type GraphContext } from './node-verdict.js';
 import type { FeedPolicy, PublishPlan } from './desktop-feed-publish.js';
+import type { GraphRunOptions } from '../../src/graph-runner/runner-types.js';
 
 export type WinReceipt = Pick<DesktopWinSignResult, 'outcome' | 'verdict' | 'signed' | 'version' | 'assetsDir' | 'assets' | 'commit' | 'verification'>;
 type App = 'elanous' | 'atelier';
@@ -22,10 +24,15 @@ function atelierProduct(policy: FeedPolicy) {
 }
 
 function installerName(policy: FeedPolicy, app: App, version: string) {
-  if (app === 'elanous') return `Elanous-${version}-windows-x64-setup.exe`;
-  const product = atelierProduct(policy);
-  return product.packaging.windows_artifact.replace('{base}', product.app.artifact_base)
-    .replace('${version}', version).replace('${arch}', 'x64').replace('${ext}', 'exe');
+  const name = app === 'elanous' ? `Elanous-${version}-windows-x64-setup.exe` : (() => {
+    const product = atelierProduct(policy);
+    return product.packaging.windows_artifact.replace('{base}', product.app.artifact_base)
+      .replace('${version}', version).replace('${arch}', 'x64').replace('${ext}', 'exe');
+  })();
+  // WIN-INSTALLER-NAME-SELF-KILL: the feed never names an installer the product exe (NSIS taskkill /IM self-kill).
+  const refusal = installerNameRefusal(name);
+  if (refusal) throw new Error(`Windows feed installer name: ${refusal}`);
+  return name;
 }
 
 export function windowsPolicy(policy: FeedPolicy, app: App): FeedPolicy {
@@ -249,6 +256,9 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
   run?: WinSignCommandRunner;
   fetchFeed?: (url: URL, init?: RequestInit) => Promise<Response>;
   finish?: typeof finishNode;
+  /** Deps for the child publish graph (graphs/release/desktop-feed-publish.yaml · always the real runGraph and its route node).
+   *  Scenes pass only the run root and the cmd-node port (runBash) that binds the cloud edge (gcloud · CDN · secret store) to memory. */
+  publishGraphDeps?: Pick<NonNullable<GraphRunOptions['deps']>, 'root' | 'runBash'>;
 } = {}) {
   const finish = deps.finish ?? finishNode;
   const node = context.nodeId ?? '';
@@ -262,12 +272,12 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
       if (stage?.outcome !== 'ok' || stage.version !== manifest.version || stage.commit !== manifest.sourceCommit ||
           !Array.isArray(stage.feeds) || !stage.feeds.length) throw new Error('Missing Windows staging receipt');
       const { runGraph } = await import('../../src/graph-runner/runner.js');
-      const runs = [];
+      const runs: Array<{ app: App; feedRunId: string; feedStatus: string }> = [];
       for (const { app, stagedDir } of stage.feeds) {
         if ((app !== 'elanous' && app !== 'atelier') || (requested && app !== requested) ||
             typeof stagedDir !== 'string' || !isAbsolute(stagedDir)) throw new Error('Invalid staged feed');
         const child = await runGraph(join(import.meta.dir, '../../graphs/release/desktop-feed-publish.yaml'), {
-          input: { stagedDir, app }, quiet: true,
+          input: { stagedDir, app }, quiet: true, ...(deps.publishGraphDeps ? { deps: deps.publishGraphDeps } : {}),
         });
         runs.push({ app, feedRunId: child.runId, feedStatus: child.status });
       }

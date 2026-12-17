@@ -1,6 +1,6 @@
 // SEAT-TURN-FULL-BUDGET — a seat turn never takes a sentence-shaped budget. Independent literals.
 import { expect, test } from 'bun:test';
-import { decideTurnBudget, seatFromEnv } from './turn-budget.js';
+import { abortEndKind, decideTurnBudget, seatFromEnv } from './turn-budget.js';
 
 const member = { factShaped: true, seatTurn: false, armGoalLoop: false, researchAgent: false, goalLoopResearch: false, quickRoute: true,
   factMaxToolTurns: 6, researchMaxToolTurns: 20 };
@@ -20,4 +20,20 @@ test('seatFromEnv: COORD_ID then ELANOUS_TRACK; garbage → null', () => {
   expect(seatFromEnv({ ELANOUS_TRACK: 'TC-H-1' })).toBe('TC-H-1');
   expect(seatFromEnv({ COORD_ID: '../x' })).toBeNull();
   expect(seatFromEnv({})).toBeNull();
+});
+
+// ACP-ABORT-HONOR — a budget abort reads «timeout», every other abort «aborted».
+test('abortEndKind: AbortSignal.timeout and stream timeouts are a timeout; a plain abort is aborted', () => {
+  const budget = AbortSignal.timeout(1);
+  return new Promise<void>((resolve) => budget.addEventListener('abort', () => {
+    expect(abortEndKind(budget.reason)).toBe('timeout');
+    const plain = new AbortController(); plain.abort();
+    expect(abortEndKind(plain.signal.reason)).toBe('aborted');
+    expect(abortEndKind(Object.assign(new Error('stream total timeout after 5ms'), { name: 'StreamTotalTimeoutError' }))).toBe('timeout');
+    expect(abortEndKind(Object.assign(new Error('stream idle timeout after 5ms'), { name: 'StreamIdleTimeoutError' }))).toBe('timeout');
+    expect(abortEndKind('user pressed Esc')).toBe('aborted');
+    expect(abortEndKind(undefined)).toBe('aborted');
+    expect(abortEndKind(null)).toBe('aborted');
+    resolve();
+  }, { once: true }));
 });

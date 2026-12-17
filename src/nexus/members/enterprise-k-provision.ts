@@ -5,6 +5,7 @@
 // - Seeds verified internal enterprise market plugins (2-3 curated plugins, static-safe only).
 // - Renders a 1-page Korean workshop onboarding guide (signup code -> market install -> BYOK -> Desktop app tab -> bucket share).
 
+import { readFileSync } from 'node:fs';
 import type { Database } from 'bun:sqlite';
 import { migrateOrgLedger } from './org-ledger.js';
 import { createHash } from 'node:crypto';
@@ -106,9 +107,42 @@ export function renderEnterpriseWorkshopGuide(opts: {
   ].join('\n');
 }
 
+/** How the completion door reads the operator record (tests inject a reader to fail the in-transaction re-read). */
+export type EnterpriseRecordReader = (path: string) => string;
+
+/**
+ * The provisioning entry and its completion door. The operator record at `recordPath` is an input the operator
+ * leaves (this door never creates it): completion = a record that verifies for this org.
+ * - no record, or a record that does not verify for this org (another org, a blank or duplicate space row, missing
+ *   facts) → refused before any ledger change;
+ * - the ledger write and a second read of the record run in ONE immediate transaction — if the record stops verifying
+ *   (or any write fails) the transaction rolls back, so no half-provisioned space is left behind and a retry is clean.
+ */
 export function provisionEnterpriseWorkshopSpace(
   db: Database,
   input: EnterpriseWorkshopProvisionInput,
+  recordPath: string,
+  readRecord: EnterpriseRecordReader = (path) => readFileSync(path, 'utf8'),
+): EnterpriseProvisionCompletion {
+  if (typeof recordPath !== 'string' || recordPath.trim().length === 0) {
+    throw new Error('enterprise provision refused: recordPath is required');
+  }
+  if (normalizeOrgName(input.orgDisplayName ?? '').length === 0) {
+    throw new Error('enterprise provision refused: orgDisplayName is required');
+  }
+  const check = verifyEnterpriseSpaceDocument(recordPath, input.orgDisplayName, readRecord);
+  if (!check.pass) throw new Error(`enterprise provision refused: record does not verify (${check.missing.join(', ')})`);
+  const receipt = provisionWorkshopLedger(db, input, () => {
+    const again = verifyEnterpriseSpaceDocument(recordPath, input.orgDisplayName, readRecord);
+    if (!again.pass) throw new Error(`enterprise provision refused: record stopped verifying during provisioning (${again.missing.join(', ')})`);
+  });
+  return { ...receipt, recordPath };
+}
+
+function provisionWorkshopLedger(
+  db: Database,
+  input: EnterpriseWorkshopProvisionInput,
+  confirmInTransaction: () => void,
 ): EnterpriseProvisionReceipt {
   if (!SLUG_RE.test(input.orgSlug)) {
     throw new Error(`invalid orgSlug: ${input.orgSlug}`);
@@ -152,7 +186,11 @@ export function provisionEnterpriseWorkshopSpace(
   ensureEnterpriseProvisionSchema(db);
 
   const { orgCreated, signupCodeCreated, seededPluginIds, totalListedPlugins } =
-    db.transaction(() => writeWorkshopSpace(db, input)).immediate();
+    db.transaction(() => {
+      const written = writeWorkshopSpace(db, input);
+      confirmInTransaction();
+      return written;
+    }).immediate();
 
   const payload = {
     schemaVersion: 'enterprise-workshop-provision@1' as const,
@@ -249,4 +287,71 @@ function writeWorkshopSpace(db: Database, input: EnterpriseWorkshopProvisionInpu
   ).c;
 
   return { orgCreated, signupCodeCreated, seededPluginIds, totalListedPlugins };
+}
+
+/** One org name as the record compares it: Unicode NFKC · trimmed · inner whitespace collapsed · case-folded. */
+function normalizeOrgName(value: string): string {
+  return value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('und');
+}
+
+/** Any line that names an enterprise space — loose on purpose, so a variant spelling cannot hide another org's row. */
+const SPACE_LINE_RE = /^\s*[-*]\s*기업\s*공간\s*[:：](.*)$/;
+
+/**
+ * Read an operator record; unreadable or incomplete records never pass.
+ * The expected space name is required (operational input, never a literal here): a missing or blank name fails closed.
+ * The whole record must point at that one org — exactly one space line, and it names the expected org
+ * (compared after NFKC · whitespace · case folding). Another org's row, a blank row or a duplicate row fails `space`.
+ */
+export function verifyEnterpriseSpaceDocument(
+  path: string,
+  expectedOrgDisplayName: string,
+  readRecord: (path: string) => string = (p) => readFileSync(p, 'utf8'),
+): {
+  pass: boolean;
+  missing: string[];
+} {
+  let text: string;
+  try {
+    text = readRecord(path);
+  } catch {
+    return { pass: false, missing: ['space', 'code', 'seeds', 'guide'] };
+  }
+  const lines = text.split(/\r?\n/);
+  const expected = typeof expectedOrgDisplayName === 'string' ? normalizeOrgName(expectedOrgDisplayName) : '';
+  const spaceValues = lines.flatMap(line => {
+    const m = SPACE_LINE_RE.exec(line);
+    return m ? [normalizeOrgName(m[1] ?? '')] : [];
+  });
+  const space = expected.length > 0 && spaceValues.length === 1 && spaceValues[0] === expected;
+  const code = lines.some(line => /^- 가입 코드:\s*[A-Z0-9][A-Z0-9-]{3,47}\s*$/.test(line));
+  const seeds = lines.some(line => /^- 시드 플러그인:\s*[a-z0-9][a-z0-9-]+\s*$/.test(line));
+  const guideIndex = lines.findIndex(line => /^## 실습 안내\s*$/.test(line));
+  const guideLines = guideIndex < 0 ? [] : lines.slice(guideIndex + 1);
+  const nextHeading = guideLines.findIndex(line => /^#{1,2}\s/.test(line));
+  const guide = guideLines.slice(0, nextHeading < 0 ? undefined : nextHeading).some(line => line.trim());
+  const missing = [
+    ...(space ? [] : ['space']),
+    ...(code ? [] : ['code']),
+    ...(seeds ? [] : ['seeds']),
+    ...(guide ? [] : ['guide']),
+  ];
+  return { pass: missing.length === 0, missing };
+}
+
+/** The operator record template (the facts {@link verifyEnterpriseSpaceDocument} reads) — the operator writes it before provisioning. */
+export function renderEnterpriseSpaceRecord(input: EnterpriseWorkshopProvisionInput): string {
+  return [
+    '# 운영 기록',
+    `- 기업 공간: ${input.orgDisplayName}`,
+    `- 가입 코드: ${input.signupCode}`,
+    ...input.seedPlugins.map(p => `- 시드 플러그인: ${p.id}`),
+    '## 실습 안내',
+    `가입 코드 ${input.signupCode} 로 가입한 뒤 기업 마켓 앱을 설치하고 BYOK 를 설정합니다.`,
+    '',
+  ].join('\n');
+}
+
+export interface EnterpriseProvisionCompletion extends EnterpriseProvisionReceipt {
+  readonly recordPath: string;
 }

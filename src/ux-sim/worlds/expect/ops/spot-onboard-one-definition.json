@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-ONBOARD-ONE-DEFINITION": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "S2 verifies relay onboarding through the next world reading and excludes unmeasured hosts from every lane."
+    }
+  }
+}

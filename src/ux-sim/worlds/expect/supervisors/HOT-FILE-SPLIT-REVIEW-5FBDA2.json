@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-REVIEW-5FBDA2": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Review sections compose to the inline policy and the pack refuses a self-reference."
+    }
+  }
+}

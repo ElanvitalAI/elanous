@@ -132,6 +132,8 @@ function authDetailForDecision(
     const url = llm.baseUrl || getLocalLLMUrl();
     return auth === 'local' && url ? `OpenAI-compat endpoint — ${url}` : 'not configured — set llm.baseUrl';
   }
+  // LLM-PROVIDER-ACP-CLAUDE-CONFIG — an explicit acp:claude is a subscription sign-in, never "no provider configured".
+  if (provider === 'acp:claude') return 'Claude subscription sign-in (claude-agent-acp)';
   if (provider === 'auto:openai-codex') return auth === 'oauth' ? 'OAuth — auto subscription-first (openai-codex)' : 'not configured';
   if (provider === 'auto:grok') {
     if (auth === 'oauth') return '구독 OAuth (~/.grok/auth.json · `grok login`)';

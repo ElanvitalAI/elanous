@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-REJECT-REPAIR-DOOR-FIX": {
+      "expect": "green",
+      "greenSince": "2026-12-17 TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER",
+      "reason": "The review-reject repair door's 12-15~17 failure shapes replayed through the fixed path: a gate-failed capsule run through the real child-harness driver lands its repair commit on the PR's own branch on a real git remote (no new branch), nothing of the old head (receipt identity · review PASS · waiver) carries to that RED head, a 90-min timeout relaunches with a policy wallclock (96 min), a lost msb1 lease relaunches avoiding msb1, and the attempt ledger reads «자동 수리 성공 1/3»; each old rule restored turns the scene red."
+    }
+  }
+}

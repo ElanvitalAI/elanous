@@ -246,7 +246,7 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
             ...(authorFamilies !== undefined ? { authorFamilies } : {}),
             signals: {
               codexLevel: 'L0',
-              grokUsable: true,
+              grokUsable: true, weeklyUsableAt: () => true,
               geminiBlocked: null,
               claude: { account: 'sim-a', home: '/sim/claude-a', looked: [], unmeasured: false },
             },

@@ -344,7 +344,7 @@ export function readyHoldOf(p: Pick<TriagePr, 'title' | 'body' | 'reviewMust'>, 
 }
 
 /** Exactly one row per open PR (numbers ascending · a PR listed twice is classified once). Order of the classes: policy header. */
-export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number): TriageRow[] {
+export function triageIndex(prs: readonly TriagePr[], pol: PrTriagePolicy) {
   const byHead = new Map<string, number>();
   for (const p of prs) byHead.set(p.head, (byHead.get(p.head) ?? 0) + 1);
   // DUP-PR-SAME-CELL-SUPERSEDE ⊕ TRIAGE-DUP-EVIDENCE (12-03): an older open PR of the same cell is a duplicate only with
@@ -354,6 +354,12 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
   for (const g of findDuplicateWorkPrs(prs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap })) {
     for (const oldPr of g.superseded) supersededBy.set(oldPr, { by: g.evidence[oldPr]!.by, kind: g.kind, id: g.id, why: g.evidence[oldPr]!.why });
   }
+  return { byHead, supersededBy };
+}
+
+/** Fleet shards share a snapshot index and own non-drafts as well as drafts. */
+export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, snapshot?: ReturnType<typeof triageIndex>): TriageRow[] {
+  const { byHead, supersededBy } = snapshot ?? triageIndex(prs, pol);
   const seen = new Set<number>();
   const out: TriageRow[] = [];
   for (const p of [...prs].sort((a, b) => a.pr - b.pr)) {
@@ -380,9 +386,9 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
       row('close', `head ${days}d unchanged ≥ ${pol.inactiveDays}d · ${p.cell ? `cell ${p.cell.id} ${p.cell.status}` : 'no cell'} · no same-head GREEN`);
       continue;
     }
-    if (!p.draft) { row('land', 'not draft — the land graph decides it'); continue; }
+    if (!snapshot && !p.draft) { row('land', 'not draft — the land graph decides it'); continue; }
     const sig = triageSignal(p, pol);
-    if (sig) { row('incident', `draft · ${sig} on this head`, sig, undefined, readyHoldOf(p, pol)); continue; }
+    if (sig) { row('incident', `${p.draft ? 'draft' : 'open'} · ${sig} on this head`, sig, undefined, readyHoldOf(p, pol)); continue; }
     if (green && p.base !== pol.readyBase) {
       if (p.baseState === 'open') { row('wait', `waits-on-base${p.basePr !== undefined ? ` #${p.basePr}` : ''} (${p.base})`); continue; }
       if (p.baseState === 'merged') { row('wait', `base${p.basePr !== undefined ? ` #${p.basePr}` : ''} merged (${p.base}) — awaiting retarget to ${pol.readyBase}`); continue; }
@@ -445,6 +451,7 @@ export interface TriageDeletionLinesResult {
   readonly why?: string;
 }
 export interface TriageEffects {
+  expired?(): boolean;
   ready(pr: number): { ok: boolean; why?: string };
   close(pr: number, comment: string): { ok: boolean; why?: string };
   /** TRIAGE-DUP-EVIDENCE: one PR comment (dup-candidate «possible duplicate of #N — keep or close?») · absent = not posted */
@@ -528,6 +535,9 @@ export function applyTriage(rows: readonly TriageRow[], pol: PrTriagePolicy, fx:
   const running = () => Object.values(book).filter(j => j.pid !== undefined && fx.alive(j.pid) && now.getTime() - Date.parse(j.at) < pol.pregateJobMaxMin * 60_000).length;
   for (const r of rows) {
     const act = (state: TriageActState, why: string) => acts.push({ pr: r.pr, head: r.head, cls: r.cls, state, why });
+    if (fx.expired?.() && (r.cls === 'ready' || r.cls === 'close' || r.cls === 'pregate')) {
+      act('deferred', 'Run budget reached'); continue;
+    }
     if (r.cls === 'ready' || r.cls === 'close') {
       if (done[r.cls] >= pol.perRun[r.cls]) { act('deferred', `${r.why} · per-run cap ${pol.perRun[r.cls]}`); continue; }
       const res = r.cls === 'ready' ? tryFx(() => fx.ready(r.pr)) : tryFx(() => closeTriagePr(r, fx, book, now));

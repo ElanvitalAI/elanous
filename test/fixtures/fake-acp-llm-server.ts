@@ -16,6 +16,8 @@
 //                               misses its ~1 s connect bound — and the session's tool calls fail «No such tool available»
 //   FAKE_ACP_LLM_REJECT_MCP=1   session/new|resume|load rejects non-empty mcpServers (-32602 mcpServers not supported)
 //   FAKE_ACP_LLM_MCP_FAIL=<http-read|http-write|stdio-read|stdio-write>  inject read/write failure on the MCP transport during tools/call
+// Session-level scene: a system prompt carrying `MARK:hang-open` leaves session/new unanswered, and a prompt on
+// such a session leaves `slow-open-prompted` in FAKE_ACP_LLM_STATE (ACP-ABORT-HONOR: an abort while the session opens).
 // PR 2 scenes (ACP-LLM-PR2): MARK:mcp (the agent calls the session's MCP tools: get_weather, then get_time),
 // MARK:attach (echo the prompt block kinds), MARK:late-cancel (late chunk after cancel), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -177,6 +179,7 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
   // The late chunk of a cancelled MARK:late-cancel turn lands while the NEXT prompt is in flight (worst case for a leak).
   if (lateFor) { text(lateFor, 'LATE-LEAK'); mark('late-sent'); lateFor = null; }
   const s = sessions.get(sid)!;
+  if (JSON.stringify(s.meta).includes('MARK:hang-open')) mark('slow-open-prompted');
   if (s.how === 'forked-unresumed') return fail(id, -32603, 'Internal error');
   s.prompts++;
   const text0 = params.prompt.filter((b) => b.type === 'text').map((b) => String(b.text)).join('\n');
@@ -348,6 +351,7 @@ process.stdin.on('data', (chunk: Buffer) => {
         const mcp = (m.params?.mcpServers ?? []) as McpEntry[];
         if (process.env.FAKE_ACP_LLM_REJECT_MCP === '1' && mcp.length > 0) { fail(m.id, -32602, 'mcpServers not supported'); break; }
         const id = m.id;
+        if (JSON.stringify(m.params?._meta ?? null).includes('MARK:hang-open')) { mark('open-started'); break; }
         void attachMcp(mcp).then((attached) => {
         sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp, history: [], how: 'new', ...(attached ? {} : { noMcp: true }) });
         answer(id, {
@@ -419,7 +423,7 @@ process.stdin.on('data', (chunk: Buffer) => {
         break;
       }
       case 'session/prompt': void prompt(m.id, m.params as never); break;
-      case 'session/cancel': sessions.get(String(m.params?.sessionId))?.cancel?.(); break;
+      case 'session/cancel': mark('cancel-seen'); sessions.get(String(m.params?.sessionId))?.cancel?.(); break;
       default: if (m.id !== undefined) fail(m.id, -32601, `Method not found: ${m.method}`);
     }
   }

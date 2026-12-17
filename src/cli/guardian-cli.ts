@@ -93,6 +93,48 @@ export function registerGuardianCommands(program: Command): void {
   // changes · react · reconcile` (src/resource-ledger/host-change-cli.ts · its domain modules load lazily inside each action).
   const vm = guardian.command('vm').description('Machine change ledger: record (any machine · any person/agent) · changes · react · reconcile');
   registerHostChangeCommands(vm, { reconcile: true });
+  // GUARDIAN-ACT-BODY (대표 12-17 20:4x): one pull of a guardian act door (coordinator-authority.yaml organs.guardian) — the mail door
+  // `lever:<id>` (doors/guardian-levers.yaml) runs this · undo snapshot first · hourly cap · refusal memory · immediate verify read
+  guardian.command('lever').description('수호자 지렛대 한 번 당김 — rail-downgrade-guard · review-bin-supply (undo 먼저 · 시간당 상한) · Pod 풀은 pod-pool-plan(observe)')
+    .argument('<id>', 'lever id (coordinator-authority.yaml organs.guardian.decisions)')
+    .option('--arg <value>', 'lever argument (review-bin-supply: the reviewer)')
+    .option('--from <address>', 'who asked (the mail sender)')
+    .option('--msg <id>', 'the mail id that asked')
+    .option('--reason <text>', 'why (the mail line)')
+    .option('--json', 'JSON 출력')
+    .action(async (id: string, opts: { arg?: string; from?: string; msg?: string; reason?: string; json?: boolean }) => {
+      const g = await import('../kit/elan-organ/guardian-levers.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const stateRoot = elanousStateRoot();
+      const now = new Date();
+      const why = `${opts.msg ? `msg:${opts.msg} ` : ''}${opts.from ?? 'manual'}: ${opts.reason ?? ''}`.trim();
+      let lever: import('../kit/elan-organ/guardian-levers.js').GuardianLever | null = null;
+      let refused: string | null = null;
+      try { lever = g.liveGuardianLever(id, opts.arg ?? null, why, now, stateRoot); } catch (e) { refused = e instanceof Error ? e.message : String(e); }
+      const r = refused ? { lever: id, ok: false, why: refused, undo: null, row: null, verify: null } : g.pullGuardianLever({ stateRoot, id, lever, now, why });
+      const line = g.guardianPullLine(r);
+      if (opts.json) await writeStdoutJson(JSON.stringify(r) + '\n');
+      else console.log(line);
+      if (!r.ok) { console.error(line); process.exitCode = 1; }
+    });
+  // #47535 r1d: the undo door of a guardian lever pull — the undo file the pull wrote (eln guardian lever … prints it)
+  guardian.command('lever-undo').description('수호자 지렛대 되돌림 — 당김이 남긴 undo 파일로(review-bin-supply = 잠금 안 applied 기록만 · 없으면 거절)')
+    .argument('<undo-file>', 'the undo file a pull wrote (<state>/elan/organs/guardian/undo/<lever>-…-snapshot.json)')
+    .action(async (file: string) => {
+      const g = await import('../kit/elan-organ/guardian-levers.js');
+      const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+      const stateRoot = elanousStateRoot();
+      const r = g.undoGuardianPull(file, { mix: () => g.liveReviewMixPorts(stateRoot) });
+      console.log(`${r.ok ? '■ 되돌림' : '✗ 되돌림 거절'} — ${r.why}`);
+      if (!r.ok) process.exitCode = 1;
+    });
+  // #47535 r1f (OP scope cut): the Pod pool is observe-only — measured and proposed, never written
+  guardian.command('pod-pool-plan').description('하니스 Pod 풀 제안(observe · 쓰기 없음) — 역압·대기 깊이·상한 범위로 한 줄')
+    .action(async () => {
+      const g = await import('../kit/elan-organ/guardian-levers.js');
+      const r = g.podPoolProposal(g.livePodPoolPorts(), g.loadGuardianLeverPolicy().podPool);
+      console.log(r.why);
+    });
   guardian.command('compare').description('하루의 예정 발화와 기록된 실제 발화 비교')
     .requiredOption('--day <YYYY-MM-DD>', '비교할 달력 날짜')
     .option('--json', 'JSON 출력')

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/ELS-UPDATE-ALL-LEDGER-ROLE": {
+      "expect": "green",
+      "greenSince": "0.4.11 ELS-UPDATE-ALL-LEDGER-ROLE",
+      "reason": "A gate-only host yields one skip and no restart. An ELS peer in the same wave still migrates."
+    }
+  }
+}

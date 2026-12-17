@@ -100,8 +100,11 @@ export async function runDesignBrowserSplitToggleScene(ctx: Pick<SimWorldScenari
     class CustomEvt { constructor(readonly type: string, init: { detail?: unknown }) { this.detail = init.detail; } detail?: unknown; }
     const chatScripts: string[] = [];
     const runInPage = (code: string): unknown => {
-      // A write into the chat input (appendToChatInputScript) is what a plain pick does; events are `window.dispatchEvent(new CustomEvent(…))`.
+      // A plain pick reaches the chat as one selection chip (attachSelectionChipScript · #46770 — it used to be typed into the
+      // input, appendToChatInputScript). Both count as «went to the chat»; the chat accepts the chip (the event is consumed).
+      if (code.includes("'elanous:browser-selection'")) { chatScripts.push(code); return true; }
       if (code.includes("querySelectorAll('textarea')")) { chatScripts.push(code); return false; }
+      // Other events are `window.dispatchEvent(new CustomEvent(…))`.
       if (!code.startsWith('window.dispatchEvent(')) return null; // layout probes of the right panel · nothing to answer
       try { new Function('window', 'CustomEvent', code)(fakeWindow, CustomEvt); } catch { return false; }
       return true;

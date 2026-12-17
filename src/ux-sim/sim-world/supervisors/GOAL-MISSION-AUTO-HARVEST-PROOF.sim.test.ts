@@ -24,3 +24,57 @@ test('supervisors/GOAL-MISSION-AUTO-HARVEST-PROOF passes and is registered green
     expect(r).toEqual({ ok: true });
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 120_000);
+
+test('real failed reads and writes are recorded while concurrent completed missions harvest once', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-mission-events-'));
+  try {
+    const { eventsAfterFirstPass, events, observed } = await harvestScene(root);
+    expect(eventsAfterFirstPass.some(e => e.kind === 'mission-harvest-unread' && e.cell === 'SIM-MAH-GH-DOWN' && e.why.includes('parent PR lookup'))).toBe(true);
+    expect(eventsAfterFirstPass.some(e => e.kind === 'mission-harvest-queued' && e.lane === false && e.evidence === true)).toBe(true);
+    expect(eventsAfterFirstPass.some(e => e.kind === 'mission-harvest-queued' && e.evidence === false)).toBe(true);
+    const shipped = events.filter(e => e.kind === 'mission-harvest-ship');
+    for (const cell of ['SIM-MAH-SHIP', 'SIM-MAH-GH-DOWN', 'SIM-MAH-CODEX-401']) {
+      expect(shipped.some(row => row.cell === cell)).toBe(true);
+    }
+    expect(new Set(shipped.map(e => e.cell)).size).toBe(shipped.length);
+    expect(observed.shipped.filter(line => line.startsWith('SIM-MAH-GH-DOWN · ready'))).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);
+
+test('parent lookup failure holds shipping until a later successful read', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-mission-read-retry-'));
+  try {
+    const { observed } = await harvestScene(root);
+    expect(observed.ghDown.shippedAtT1).toBe(0);
+    expect(observed.ghDown.unread).toEqual(['parent PR lookup: gh pr list: answer is not a PR list']);
+    expect(observed.shipped.filter(line => line.startsWith('SIM-MAH-GH-DOWN · ready'))).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);
+
+test('failed lane write retries without duplicating evidence; moved head rewrites both', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-mission-write-retry-'));
+  try {
+    const { observed } = await harvestScene(root);
+    expect(observed.laneAfterFirstPass.some(line => line.startsWith('950001|'))).toBe(false);
+    expect(observed.lane.filter(line => line.startsWith('950001|'))).toHaveLength(1);
+    expect(observed.evidence).toHaveLength(1);
+    expect(observed.evidenceCalls).toBe(1);
+    expect(observed.headMoved.laneAfterSecondPass[0]).toContain(`head=${'6'.repeat(12)}`);
+    expect(observed.lane.filter(line => line.startsWith('950006|'))).toEqual([
+      `950006|p0 head=${'5'.repeat(12)} receipt=950006-${'5'.repeat(12)}-gate-cool · mission-harvest SIM-MAH-HEAD-MOVED`,
+    ]);
+    expect(observed.headMoved.evidence).toHaveLength(1);
+    expect(observed.headMoved.evidence[0]).toContain(`head=${'5'.repeat(12)}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);
+
+test('zero provider items relaunch and ship independently of authentication text', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-mission-zero-turn-'));
+  try {
+    const { observed, expected } = await harvestScene(root, { zeroTurnWithoutAuth: true });
+    expect(JSON.stringify(observed)).toEqual(JSON.stringify(expected));
+    expect(observed.relaunched).toContain('SIM-MAH-CODEX-401 codex → agy');
+    expect(observed.shipped.some(line => line.startsWith('SIM-MAH-CODEX-401 · ready'))).toBe(true);
+    expect(observed.degraded.filter(line => line === 'worker-a codex')).toHaveLength(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);

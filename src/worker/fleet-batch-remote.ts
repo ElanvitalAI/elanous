@@ -46,6 +46,21 @@ export function batchPreferHost(goals: readonly { readonly preferHost?: string }
   return first && goals.every((g) => g.preferHost === first) ? first : undefined;
 }
 
+/** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ③: the hosts a batch's goals avoid (a repair relaunch after its worker lease was lost there). */
+export function batchAvoidHosts(goals: readonly { readonly avoidHosts?: readonly string[] }[]): string[] {
+  return [...new Set(goals.flatMap((g) => g.avoidHosts ?? []))];
+}
+
+/** ③ — soft avoid: the avoided hosts leave the room while another host has some · none other = they stay (wait less, not forever). */
+export function avoidRoom(room: BatchRemoteRoom, avoid: readonly string[]): BatchRemoteRoom {
+  if (!avoid.length) return room;
+  const bad = new Set(avoid.map((h) => h.toLowerCase().split('.')[0]));
+  const keep = Object.keys(room.slots).filter((h) => !bad.has(h.toLowerCase().split('.')[0]!));
+  if (!keep.length) return { ...room, skipped: [...room.skipped, `avoided ${avoid.join(',')}: no other host has room — kept`] };
+  return { slots: Object.fromEntries(keep.map((h) => [h, room.slots[h]!])),
+    skipped: [...room.skipped, ...Object.keys(room.slots).filter((h) => !keep.includes(h)).map((h) => `${h}: avoided (its worker lease was lost under an earlier launch)`)] };
+}
+
 /** Size remote room with the same CPU/RAM policy used by the batch on the worker. */
 export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options: {
   readonly facts?: ResourceFacts;
@@ -57,6 +72,8 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
   readonly prAccess?: boolean;
   /** C2: run only on this host (its checkout holds a stranded fix commit) — no room there = no room (the batch waits). */
   readonly prefer?: string;
+  /** ③: hosts to leave out while another has room (avoidRoom). */
+  readonly avoid?: readonly string[];
 } = {}): BatchRemoteRoom {
   const now = options.now ?? new Date();
   const facts = options.facts ?? resourceFacts({ fresh: true, now });
@@ -89,7 +106,7 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     const others = Object.keys(slots).filter((h) => h !== hit).map((h) => `${h}: not ${options.prefer} (the batch's stranded commit is on that host)`);
     return { slots: hit ? { [hit]: slots[hit]! } : {}, skipped: [...skipped, ...others, ...(hit ? [] : [`${options.prefer}: the preferred host has no room — waiting`])] };
   }
-  return { slots, skipped };
+  return avoidRoom({ slots, skipped }, options.avoid ?? []);
 }
 
 export function createRemoteBatchFleet(host: string, options: LiveOverflowOptions): BatchFleet {

@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: RTCU-ELAN-SUPERVISOR
+    module: src/ux-sim/sim-world/elan/rtcu-elan-supervisor.ts

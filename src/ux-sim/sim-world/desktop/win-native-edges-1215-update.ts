@@ -39,7 +39,7 @@ async function observe() {
     });
     const missing = await update(() => false);
     assert.equal(missing.exitCode, 1);
-    assert.equal(missing.reason, 'needs-user-shell: PowerShell 7 → winget install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements');
+    assert.equal(missing.reason, 'needs-user-shell: PowerShell 7 → winget install --id Microsoft.PowerShell --source winget --scope user --accept-package-agreements --accept-source-agreements');
     assert.equal(calls, 0);
     const normal = await update(path => path === exe);
     assert.equal(normal.exitCode, 1);

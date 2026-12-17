@@ -11,7 +11,8 @@
 //
 // 세 얼굴: 관측 = the organ Rx ledgers (kit/elan-ledger readRx · latest row per id) / 판단 근거 = the row's actor · status · its
 //   unit `<cell>@<board>` / 수복과 인계 = the named cell is paired first by DSP · a row past due moves along its succession (sweep).
-import { loadElanLedgerPolicy, readRx, rxPath, type RxStatus } from '../elan-ledger/index.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { loadElanLedgerPolicy, normalizeRx, readRx, rxPath, type RxRow, type RxStatus } from '../elan-ledger/index.js';
 import { loadOrgans } from './spec.js';
 
 /** A row the actor still owes (done = the actor said so · waiting for verify; verified / failed / dropped = closed). */
@@ -43,4 +44,46 @@ export function liveOwedCells(stateRoot: string, actor: string, board: string, o
     try { for (const c of owedCells(readRx(rxPath(stateRoot, 'organ', { organ }, p)), actor, board)) out.add(c); } catch { /* one organ's torn ledger never hides the others */ }
   }
   return out;
+}
+
+// ── TC-RX-SUB-READER (slice 1 of «처방 → 하위 행동 → verify» · 내부 문서 `TC-SUPER-ELAN` §4.9) ────────────────────────────
+// S: TC writes stage-jam / subcoord rows to the sub-coordinators (JUDGE-BUTLER · TRAIN-MANAGER · REVIEW-LOOP · GATE-DESK · RUN-DOCTOR);
+//    only DSP read an organ ledger (owedCells · `<cell>@<board>` ids). C: the rows ended as records. A: one actor-generic reader — every
+//    owed row addressed to the actor, on every organ ledger. A torn ledger is NOT an empty list: it comes back as `unreadable` (the
+//    caller writes one incident line and acts 0 on that organ), so a broken file never reads as «nothing owed».
+
+/** One owed row with the organ whose ledger holds it. */
+export type OwedRx = RxRow & { readonly organ: string };
+export interface OwedRxRead { readonly rows: readonly OwedRx[]; readonly unreadable: ReadonlyArray<{ readonly organ: string; readonly why: string }> }
+
+/** Strict read of one organ ledger: every non-empty line must parse (a torn / non-object line = unreadable) · latest row per id. */
+export function readRxStrict(path: string): { rows: RxRow[]; why: string | null } {
+  if (!existsSync(path)) return { rows: [], why: null };
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch (e) { return { rows: [], why: `read failed: ${e instanceof Error ? e.message : String(e)}` }; }
+  const latest = new Map<string, RxRow>(); let bad = 0; let first = 0; let n = 0;
+  for (const line of text.split('\n')) {
+    n += 1;
+    if (!line.trim()) continue;
+    let v: unknown;
+    try { v = JSON.parse(line); } catch { bad += 1; first ||= n; continue; }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) { bad += 1; first ||= n; continue; }
+    const r = normalizeRx(v);
+    if (r) latest.set(r.id, r);
+  }
+  return bad ? { rows: [], why: `${bad} unparsable line(s) (first at line ${first})` } : { rows: [...latest.values()], why: null };
+}
+
+/** Live: the rows `actor` still owes (open · assigned · handoff) on every declared organ's Rx ledger. */
+export function owedRx(stateRoot: string, actor: string, organIds?: readonly string[]): OwedRxRead {
+  const ids = organIds ?? loadOrgans().flatMap(o => (o.spec ? [o.spec.id] : []));
+  const p = loadElanLedgerPolicy();
+  const rows: OwedRx[] = []; const unreadable: Array<{ organ: string; why: string }> = [];
+  const who = actor.trim().toUpperCase();
+  for (const organ of ids) {
+    const r = readRxStrict(rxPath(stateRoot, 'organ', { organ }, p));
+    if (r.why) { unreadable.push({ organ, why: r.why }); continue; }
+    for (const x of r.rows) if (x.actor.toUpperCase() === who && OWED.has(x.status)) rows.push({ ...x, organ });
+  }
+  return { rows, unreadable };
 }

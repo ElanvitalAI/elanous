@@ -27,7 +27,9 @@ export interface DoorIntent {
   readonly maxUnits: number | null; readonly ttlH: number | null;
 }
 export interface DoorBudget { readonly spend: readonly string[]; readonly field: string; readonly capField: string; readonly fxField: string; readonly unitUsdPerH: number; readonly overTo: string }
-export interface DoorPolicy { readonly id: string; readonly owner: string; readonly slaMin: number; readonly budget: DoorBudget | null; readonly intents: readonly DoorIntent[] }
+export interface DoorPolicy { readonly id: string; readonly owner: string; readonly slaMin: number; readonly budget: DoorBudget | null; readonly intents: readonly DoorIntent[];
+  /** GUARDIAN-ACT-BODY: a ref with this prefix that no intent takes is answered «no act door» (never handed to the voice) · null = none */
+  readonly namespace?: string | null }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const argvOf = (v: unknown): string[] | null => Array.isArray(v) && v.length && v.every(x => typeof x === 'string' && x.length) ? v.map(String) : null;
@@ -39,6 +41,8 @@ export function parseDoor(raw: unknown): { door: DoorPolicy | null; errors: stri
   if (!d || typeof d !== 'object') return { door: null, errors: ['door: must be an object'] };
   const o = d as Record<string, unknown>;
   const id = str(o.id); const owner = str(o.owner).toUpperCase(); const slaMin = Number(o.sla_min);
+  const namespace = o.ref_namespace === undefined ? null : str(o.ref_namespace);
+  if (namespace !== null && !/^[a-z][a-z0-9-]*:$/u.test(namespace)) errors.push('door.ref_namespace must be a kebab-case prefix ending in ":"');
   if (!/^[a-z][a-z0-9-]*$/u.test(id)) errors.push('door.id must be kebab-case');
   if (!owner) errors.push('door.owner is required');
   if (!(slaMin > 0)) errors.push('door.sla_min must be > 0');
@@ -58,6 +62,7 @@ export function parseDoor(raw: unknown): { door: DoorPolicy | null; errors: stri
     if (!ref) errors.push(`door.intents.${iid}.ref is required`);
     if (!run.length || run.some(s => !s.label || !s.argv)) errors.push(`door.intents.${iid}.run needs steps { label, argv }`);
     if (ref.endsWith(':') && !str(x.arg)) errors.push(`door.intents.${iid}: a ref ending in ':' needs arg`);
+    if (namespace && !ref.startsWith(namespace)) errors.push(`door.intents.${iid}.ref must start with the door's ref_namespace ${namespace}`);
     if (x.budget === true && !budget) errors.push(`door.intents.${iid}: budget: true needs door.budget`);
     const per = x.per === undefined ? 1 : Number(x.per);
     if (!(Number.isInteger(per) && per > 0)) errors.push(`door.intents.${iid}.per must be a positive integer`);
@@ -67,7 +72,7 @@ export function parseDoor(raw: unknown): { door: DoorPolicy | null; errors: stri
       run: run.map(s => ({ label: s.label, argv: s.argv ?? [] })), maxUnits: maxUnits && maxUnits > 0 ? maxUnits : null, ttlH: ttlH && ttlH > 0 ? ttlH : null });
   }
   if (!intents.length) errors.push('door.intents must name at least one intent');
-  return { door: errors.length ? null : { id, owner, slaMin, budget, intents }, errors };
+  return { door: errors.length ? null : { id, owner, slaMin, budget, intents, ...(namespace ? { namespace } : {}) }, errors };
 }
 
 /** graphs/policies/doors/<id>.yaml → policy · throws when refused. */
@@ -94,6 +99,20 @@ export function matchDoor(doors: readonly DoorPolicy[], m: Pick<DoorMail, 'refs'
   for (const door of doors) for (const intent of door.intents) for (const r of m.refs) {
     if (!intent.ref.endsWith(':') && r === intent.ref) return { door, intent, arg: null };
     if (intent.ref.endsWith(':') && r.startsWith(intent.ref) && r.length > intent.ref.length) return { door, intent, arg: r.slice(intent.ref.length) };
+  }
+  return null;
+}
+
+/** GUARDIAN-ACT-BODY — Pure: a ref in a door's namespace that no intent takes (the first such) ⊕ the reply naming the levers there are.
+ *  null = the mail carries no such ref (the voice answers as before). Never a keyword read of the body. */
+export function unmappedRef(doors: readonly DoorPolicy[], m: Pick<DoorMail, 'refs'>): { readonly door: DoorPolicy; readonly ref: string; readonly reply: string } | null {
+  if (matchDoor(doors, m)) return null;
+  for (const door of doors) {
+    if (!door.namespace) continue;
+    const ref = m.refs.find(r => r.startsWith(door.namespace!));
+    if (!ref) continue;
+    const have = door.intents.map(i => `${i.ref}${i.arg ? `<${i.arg}>` : ''}`).join(' · ');
+    return { door, ref, reply: `[${door.owner} · ${door.id} 문] 행동 문 없음 — ref «${ref}» 에 붙은 지렛대가 없다 · 집행 0 · 있는 지렛대: ${have} · 새 지렛대는 coordinator-authority.yaml organs.${door.owner.toLowerCase()} ⊕ 이 문 YAML 에 계약으로 추가` };
   }
   return null;
 }

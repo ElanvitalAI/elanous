@@ -32,7 +32,9 @@ export interface FleetTriagePolicy {
 }
 
 /** Parse `triage.fleet:` of graphs/policies/pr-aging.yaml. Missing / invalid → throws (never defaulted). */
-export function parseFleetTriagePolicy(text: string): FleetTriagePolicy {
+export function parseFleetTriagePolicy(text: string): FleetTriagePolicy & {
+  readonly runBudgetMs: number; readonly factsTimeoutMs: number; readonly decisionTimeoutMs: number;
+} {
   const f = ((parse(text) as Record<string, Record<string, unknown>> | null)?.triage as Record<string, unknown> | undefined)?.fleet as Record<string, unknown> | undefined;
   if (!f || typeof f !== 'object') throw new Error('pr-triage fleet policy: invalid triage.fleet');
   const j = f.judge as Record<string, unknown> | undefined;
@@ -54,6 +56,7 @@ export function parseFleetTriagePolicy(text: string): FleetTriagePolicy {
   };
   const at = 'triage.fleet.'; const aj = 'triage.fleet.judge.';
   return {
+    runBudgetMs: num(f, at, 'run_budget_ms', 1), factsTimeoutMs: num(f, at, 'facts_timeout_ms', 1), decisionTimeoutMs: num(f, at, 'decision_timeout_ms', 1),
     routePurpose: str(f, at, 'route_purpose'), remoteRepo: str(f, at, 'remote_repo'), mainPatchIdDays: num(f, at, 'main_patch_id_days', 1),
     agentBranchPrefixes: names('agent_branch_prefixes'), agentAuthors: names('agent_authors'),
     protectTouchedHours: num(f, at, 'protect_touched_hours'), protectCellMovedHours: num(f, at, 'protect_cell_moved_hours'),
@@ -97,8 +100,12 @@ function fleetFactsScript(repo: string, prs: readonly number[], mainPatchIdDays:
   const specs = ['+refs/heads/main:refs/prtriage/main', ...nums.map(n => `+refs/pull/${n}/head:refs/prtriage/${n}`)];
   return [
     'set -u', `cd ${dir} || exit 3`,
-    // one fetch for all · a missing ref fails the batch → per-ref fetches (a gone PR only loses its own facts)
-    `git fetch -q --no-tags origin ${specs.join(' ')} 2>/dev/null || { git fetch -q --no-tags origin ${specs[0]} || exit 4; printf '%s\\n' ${specs.slice(1).join(' ') || "''"} | xargs -P 6 -n 1 git fetch -q --no-tags origin 2>/dev/null; true; }`,
+    // Clear the cached PR refs before retrying individually. A failed fetch leaves its old destination intact.
+    `git fetch -q --no-tags origin ${specs.join(' ')} 2>/dev/null || {`,
+    `  git fetch -q --no-tags origin ${specs[0]} || exit 4;`,
+    `  printf 'delete refs/prtriage/%s\\n' ${nums.join(' ') || '0'} | git update-ref --stdin || exit 4;`,
+    `  printf '%s\\n' ${specs.slice(1).join(' ') || "''"} | xargs -P 6 -n 1 git fetch -q --no-tags origin 2>/dev/null; true;`,
+    '}',
     'M=$(git rev-parse refs/prtriage/main) || exit 5', 'export M MT=$(git rev-parse "$M^{tree}") P=$(mktemp)',
     `git log --since=${Math.floor(mainPatchIdDays)}.days -p --no-merges --format='commit %H' "$M" | git patch-id --stable | cut -d' ' -f1 | sort -u > "$P"`,
     `f() { h=refs/prtriage/$1; head=$(git rev-parse -q --verify "$h^{commit}") || { printf 'X\\t%s\\n' "$1"; return; }; mb=$(git merge-base "$M" "$h") || { printf 'X\\t%s\\n' "$1"; return; }; ` +
@@ -148,7 +155,7 @@ export interface FleetRow {
 }
 
 /** Hard protections hold every class; soft ones hold judgement classes (a fact class is not a judgement). */
-function protections(p: FleetPr, pol: FleetTriagePolicy, closeCellStatuses: readonly string[]): { hard: string[]; soft: string[] } {
+export function fleetProtections(p: FleetPr, pol: FleetTriagePolicy, closeCellStatuses: readonly string[]): { hard: string[]; soft: string[] } {
   const hard: string[] = [];
   if (p.queued) hard.push('hq-lane queue');
   if (p.ridingTrain) hard.push('riding the land train');
@@ -158,7 +165,7 @@ function protections(p: FleetPr, pol: FleetTriagePolicy, closeCellStatuses: read
   if (!pol.agentBranchPrefixes.some(x => p.headRef.toLowerCase().startsWith(x.toLowerCase()))) hard.push('non-agent branch');
   if (!pol.agentAuthors.includes(p.author)) hard.push('non-agent author');
   const soft: string[] = [];
-  if (p.green) soft.push('GREEN at head');
+  if (p.green) hard.push('GREEN at head');
   if (p.landRepairOpen) soft.push('LAND-REPAIR cell open');
   if (p.idleHours === null || p.idleHours < pol.protectTouchedHours) soft.push(`head touched < ${pol.protectTouchedHours}h`);
   if (p.cell && !closeCellStatuses.includes(p.cell.status) && p.cell.movedHours !== null && p.cell.movedHours < pol.protectCellMovedHours) soft.push(`cell ${p.cell.id} moved < ${pol.protectCellMovedHours}h`);
@@ -183,15 +190,15 @@ export function fleetTriageRows(prs: readonly FleetPr[], facts: ReadonlyMap<numb
   const out: FleetRow[] = [];
   for (const p of [...prs].sort((a, b) => a.pr - b.pr)) {
     const f = factOf(p);
-    const { hard, soft } = protections(p, pol, closeCellStatuses);
-    if (f && (f.inMain || f.patchIdInMain || f.nfiles === 0)) {
+    const { hard, soft } = fleetProtections(p, pol, closeCellStatuses);
+    if (f && (f.inMain || f.patchIdInMain)) {
       out.push({ pr: p.pr, head: p.head, cls: 'in-main', protectedBy: hard,
-        why: f.inMain || f.nfiles === 0 ? 'already in main — merging this head onto main changes nothing' : `already in main — same patch-id as a main commit (last ${pol.mainPatchIdDays}d)` });
+        why: f.inMain ? 'already in main — merging this head onto main changes nothing' : `already in main — same patch-id as a main commit (last ${pol.mainPatchIdDays}d)` });
       continue;
     }
     const d = dupOf.get(p.pr);
     if (d !== undefined && byNo.has(d)) {
-      out.push({ pr: p.pr, head: p.head, cls: 'dup-patch', dupOf: d, protectedBy: [...hard, ...soft.filter(s => s === 'GREEN at head')],
+      out.push({ pr: p.pr, head: p.head, cls: 'dup-patch', dupOf: d, protectedBy: hard,
         why: `duplicate of #${d} — the same patch-id (identical change); kept the greener/fresher one` });
       continue;
     }

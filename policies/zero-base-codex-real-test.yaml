@@ -1,0 +1,6 @@
+windowsMachine: ELN-BARE-W11
+stages:
+  - install
+  - codex-login
+  - first-task
+  - elan-operation

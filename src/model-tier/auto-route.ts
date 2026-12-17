@@ -16,7 +16,7 @@ import type { LLMProviderName } from '../user-config/types.js';
 import { lookupLlmTierSpec } from './llm-tier-map.js';
 import { adjustTier, detectNuanceDelta } from './nuance-adjust.js';
 import type { LlmRunner } from './preset-suggest-llm.js';
-import { routeTier, routeTierJev, type RouteTierOpts, type RouterInput, type TierRouteSource } from './task-router.js';
+import { routeTierJev, type RouteTierOpts, type RouterInput, type TierRouteSource } from './task-router.js';
 import type { ModelTier } from './types.js';
 import type { ReasoningLevel } from '../user-config/types.js';
 
@@ -60,9 +60,7 @@ export async function resolveAutoRoute(
   opts: ResolveAutoRouteOpts = {},
 ): Promise<AutoRouteResult | null> {
   if (!opts.enabled) return null;
-  const route = deps.useJev
-    ? await routeTierJev(input, deps.jevDeps, opts)
-    : await routeTier(input, deps.runLlm, opts);
+  const route = await routeTierJev(input, deps.jevDeps, opts);
   let tier = route.tier;
   let rationale = route.rationale;
   if (opts.applyNuance) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VIEW-BROWSER-AGENT-TAB-ACTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Browser agent session is a world actor: ordered replay, Take over and consent hold progress, a stall stops it, turns its row off and hands over once."
+    }
+  }
+}

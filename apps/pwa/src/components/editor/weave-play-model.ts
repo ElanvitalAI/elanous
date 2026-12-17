@@ -16,7 +16,7 @@ import type { NodeRunStatus } from '../workflows/run-status-helpers';
 import type { EdgeReport, EdgeRow, PlayAssumptionSet, PlayAssumptionsDoc, PlayOutput, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import weavePlayPolicyPack from '../../../../../graphs/policies/weave-play.yaml';
 import { canvasHref } from '../../lib/design/board-flow-view';
-import type { CanvasGraph } from './graph-canvas-model';
+import { addNode, type CanvasFlow, type CanvasGraph, type CanvasNode } from './graph-canvas-model';
 
 /** Default edge-scenario count of «엣지 N» — mirrors `graphs/policies/weave-play.yaml` (the door clamps the real bound). */
 export const DEFAULT_EDGE_COUNT = 12;
@@ -464,4 +464,78 @@ export function activeSet(session: Pick<WeavePlaySession, 'doc' | 'set'>): PlayA
 export function elanSimUnlinked(graph: CanvasGraph | null, node: string): boolean {
   const kind = graph?.nodes.find((n) => n.id === node)?.kind ?? '';
   return /^(elan|organ)($|[.:/-])/.test(kind);
+}
+
+// ── screen action node (RTCU-WEAVE-PLAY-NODE · REALTIME-COMPUTER-USE §3e) ─────────────────────────
+//
+// S: the `computer-use` capability (RTCU-CAPABILITY-ADAPTER) runs in graphs, but the weave palette had no card for it.
+// C: ▶ Play is the daemon's sim Play (src/graph-v2/play) — it replays a recorded brain through the real adapter and returns
+//    the plan as outputs (contract `computer-use.run@1`); the canvas must not invent a plan of its own.
+// Q: what does the palette drop, and how does the panel read a screen-action result?
+// A: one card over the existing `capability` kind (no new kind) · badges read off the Play outputs · the live run stays
+//    locked (Play is sim only; a live run needs a person's approval first).
+//
+// 세 얼굴: 관측 = the outputs' «계획 미리보기» titles ⊕ the badge / 판단 근거 = only the Play outputs of the contract /
+//          수복과 인계 = «녹화 없음» = pending (record it or change target_app) · the live button names why it is locked.
+
+export const SCREEN_ACTION_CAPABILITY = 'computer-use.run@1';
+export const SCREEN_ACTION_LABEL = '화면 행동';
+export const PLAN_PREVIEW_LABEL = '계획 미리보기';
+
+export interface ScreenActionCard {
+  readonly label: typeof SCREEN_ACTION_LABEL;
+  /** The node kind the card drops — the existing generic capability kind, never a new palette kind. */
+  readonly kind: 'capability';
+  readonly requires: typeof SCREEN_ACTION_CAPABILITY;
+  readonly description: string;
+}
+
+/** Pure: the «화면 행동» card, offered only where the palette already has the generic `capability` kind. */
+export function screenActionCard(palette: readonly { readonly kind: string }[]): ScreenActionCard | null {
+  if (!palette.some((entry) => entry.kind === 'capability')) return null;
+  return {
+    label: SCREEN_ACTION_LABEL, kind: 'capability', requires: SCREEN_ACTION_CAPABILITY,
+    description: '화면을 보고 누를 계획 — ▶ Play 는 녹화 재생 dry-run(계획 미리보기 · 토큰 0 · 입력 0)',
+  };
+}
+
+/** Pure: drop the card — a capability node requiring the contract, with the capability input to fill (goal · target_app). */
+export function addScreenActionNode(graph: CanvasGraph, card: ScreenActionCard, place: { x?: number; y?: number; flow?: CanvasFlow } = {}): { graph: CanvasGraph; id: string } {
+  const added = addNode(graph, { kind: card.kind, recipe: 'none', ...place });
+  const extra = { requires: card.requires, input: { goal: '', target_app: '' } };
+  return { id: added.id, graph: { ...added.graph, nodes: added.graph.nodes.map((node) => node.id === added.id ? { ...node, extra } : node) } };
+}
+
+/** Pure: a canvas node is a screen action when it requires the contract (IR `capability` or the v2 `computer-use` type). */
+export function isScreenActionNode(node: CanvasNode): boolean {
+  return node.kind === 'computer-use' || (node.kind === 'capability' && node.extra?.requires === SCREEN_ACTION_CAPABILITY);
+}
+
+export type ScreenActionBadge = 'pending' | 'plan-preview' | 'refused';
+export const SCREEN_ACTION_BADGE_LABEL: Record<ScreenActionBadge, string> = { pending: '녹화 없음', 'plan-preview': PLAN_PREVIEW_LABEL, refused: '녹화 거절' };
+
+/** Pure: one screen-action output's badge — a command-line/frame output is a plan preview; a JSON card names its badge. */
+export function screenActionBadgeOf(output: PlayOutput): ScreenActionBadge | null {
+  if (output.contract !== SCREEN_ACTION_CAPABILITY) return null;
+  if (output.kind !== 'json') return 'plan-preview';
+  try {
+    const badge = (JSON.parse(output.body) as { badge?: unknown }).badge;
+    return badge === 'pending' ? 'pending' : 'refused';
+  } catch { return 'refused'; }
+}
+
+/** Pure: node → badge for every screen-action node the Play answered. */
+export function screenActionBadges(result: PlayResult): Record<string, ScreenActionBadge> {
+  const out: Record<string, ScreenActionBadge> = {};
+  for (const output of result.outputs) {
+    const badge = screenActionBadgeOf(output);
+    if (badge && out[output.node] !== 'plan-preview') out[output.node] = badge;
+  }
+  return out;
+}
+
+/** Pure: the «live 실행» button — always locked from the canvas: Play is sim only and a live screen run needs a person's
+ *  approval first (no approval door yet). The reason says which. */
+export function liveRunGate(badge: ScreenActionBadge): { readonly locked: true; readonly reason: string } {
+  return { locked: true, reason: badge === 'plan-preview' ? '사람 승인 전 잠김' : `${SCREEN_ACTION_BADGE_LABEL[badge]} — 계획 미리보기가 먼저` };
 }

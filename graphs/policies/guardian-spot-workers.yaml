@@ -53,6 +53,10 @@ demand:
   # unanswered) younger than this adds ⌈unfilled slots ÷ slots_per_worker⌉ workers above the ready spots — the desk asks every ~20–30 min
   # (capacity.cooldown_min 10 ⊕ scale_up_after_min 3 ⊕ the lease answer), so 45 keeps one ask alive between two requests.
   desk_ask_max_age_min: 45
+  # SPOT-WANT-FROM-QUEUE-DEPTH (12-17 P0): the desk caps each ask at step_max_slots (4 → 2 spots) while its own queue-depth need
+  # (reason.needSlots = ⌈queued × est ÷ target⌉ − room − running) read 15+ for userns test-runs (queue 151) — read the need, not the
+  # step. max_workers · budget pace · stage daily cap · idle_min still bound and shrink it. Revert = false.
+  desk_need_from_queue: true
   gate_time:
     window_h: 2
     fallback_min: 3                  # no green receipt in the window → this (12-04 06:5x receipts ≈ 1.7–3.1 min)

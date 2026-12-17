@@ -3,7 +3,7 @@ import { loadRights } from '../../../kit/agent-rights/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { emptyAgentState, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent } from '../../../loop-agent/runtime.js';
-import { createRightsTurnBody, rightsTurnSpecOf } from '../../../loop-agent/v3/rights-turn-kind.js';
+import { createRightsTurnBody, flowPolicyCard, rightsTurnSpecOf } from '../../../loop-agent/v3/rights-turn-kind.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 const now = new Date('2026-12-11T11:50:00Z');
@@ -11,7 +11,7 @@ const noAction = JSON.stringify({ summary: '52 cells are ready. No action.', com
 
 async function tick(ctx: SimWorldScenarioContext, flow: number, breachSince: string | null) {
   const root = join(ctx.universeRoot, String(flow));
-  const card = loadCard('brd');
+  const card = flowPolicyCard(loadCard('brd'));
   const memory = fileAgentMemory(root, card.id, card.supervisor);
   if (breachSince) memory.writeState({ ...emptyAgentState(), kpiOk: false, lastKpi: flow, breachSince });
 

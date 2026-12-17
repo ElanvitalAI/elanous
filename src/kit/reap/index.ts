@@ -11,7 +11,7 @@ import {
   mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir, hostname, userInfo } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { GitHygienePolicy } from '../git-ref-hygiene/host.js';
 
@@ -36,6 +36,11 @@ export interface Registration {
   readonly at: string;
   readonly ttlMs: number;
   readonly by: string;
+  /** JOB-OVERRUN-REAPER: a job row (kit/job-overrun registerJob) — its cap is the KIND's declared cap, not ttlMs; planReap leaves it
+   *  to the overrun reaper (one owner per row · never two reapers on one group). */
+  readonly kind?: string;
+  readonly job?: string;
+  readonly cell?: string;
 }
 
 export interface ReapCandidate {
@@ -103,6 +108,7 @@ export function planReap(
     }
   };
   for (const r of registry) {
+    if (typeof r.kind === 'string') continue; // JOB-OVERRUN-REAPER owns job rows (kind cap × factor)
     if (nowMs - Date.parse(r.at) < r.ttlMs) continue;
     const leader = procs.find(p => p.pid === r.pid);
     if (leader && !leader.command.startsWith(r.cmd.slice(0, 40))) continue; // 출처: 내부 문서 `RFC-ONE-RUNTIME` (PID reuse guard)
@@ -161,7 +167,11 @@ export function readLocalRegistry(stateRoot: string): Registration[] {
   return existsSync(p) ? readRegistry(readFileSync(p, 'utf8')) : [];
 }
 
-const psCommand = `ps -U ${JSON.stringify(userInfo().username)} -axo pid=,ppid=,pgid=,etime=,pcpu=,command=`;
+// TEST-RUN-SCALEUP-REFUSED (12-17 08:2x KST): the user is resolved by the shell that runs ps (`id -un` on THAT host) — never this
+// process's login name. `ps -U joosung` on a spot worker (login ubuntu) exits 1 «user name does not exist» → every Linux host read
+// «ssh ps failed» → JOB-OVERRUN-REAPER marked it unmeasured → the desk dropped every capability:userns spot from the test-run room
+// (e4-evidence ⊕ sim-scene 110~169 queued · 120 min over target · lease pool refused «카탈로그·보류 검사 통과 0»).
+export const psCommand = 'ps -U "$(id -un)" -axo pid=,ppid=,pgid=,etime=,pcpu=,command=';
 const defaultRunTimeoutMs = 20_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 const defaultKillTimeoutMs = 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 const maxPsBufferBytes = 32 * 1024 * 1024; // 출처: 내부 문서 `RFC-ONE-RUNTIME`

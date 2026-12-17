@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-USER-PATH-ONE-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-ONBOARD-USER-PATH-EXPAND-SZ",
+      "reason": "No tracked file in src, apps or scripts writes the Windows user PATH directly (.NET User-target setter, setx, reg add HKCU\\Environment, Set-ItemProperty, SetValue('Path')) outside the two doors: ensureWinUserPathDir (src/platform/win-node-install.ts) and the user-PATH functions of scripts/install.ps1 (one write site each). Planted writers are caught; comments are not."
+    },
+    "desktop/WIN-ONBOARD-USER-PATH-EXPAND-SZ": {
+      "expect": "green",
+      "greenSince": "2026-12-17 WIN-ONBOARD-USER-PATH-EXPAND-SZ",
+      "reason": "The Windows onboarding PATH fix line (elanous doctor --user-path \"<dir>\") run through applyOnboardingFixes + liveOnboardingFixRunner and through the CLI keeps %USERPROFILE%/%LOCALAPPDATA% raw text and the REG_EXPAND_SZ kind, prepends the directory once with WM_SETTINGCHANGE, writes nothing on re-run or when already present (case/trailing backslash/%VAR% form), keeps REG_SZ as REG_SZ with its literal %VAR% text not counting, creates a missing HKCU\\Environment key as REG_EXPAND_SZ, and reports a refused write as a failed step."
+    }
+  }
+}

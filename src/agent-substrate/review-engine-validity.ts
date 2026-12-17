@@ -54,6 +54,8 @@ export interface ReviewEngineValidityInput {
   respondedModel?: string | undefined;
   /** Landing-gate comparison of requested vs actual route (`mismatch` covers engine/route differences). */
   landingGateState?: 'consistent' | 'mismatch' | 'denied' | undefined;
+  requestSource?: 'explicit' | 'default' | 'fallback';
+  allowedFallbackModels?: readonly string[];
 }
 
 export interface ReviewEngineValidity {
@@ -77,6 +79,10 @@ export function assessReviewEngineValidity(input: ReviewEngineValidityInput): Re
   const reported = reviewEngineFamily(input.respondedModel);
   const respondedEngine = reported ?? RESPONDED_ENGINE_UNMEASURED;
   const engines = { ...(requestedEngine ? { requestedEngine } : {}), respondedEngine };
+  const authorizedFallback = input.requestSource === 'fallback' && input.landingGateState !== 'denied'
+    && reported !== undefined && reported !== 'glm' && requestedEngine !== 'glm'
+    && !!input.respondedModel && input.allowedFallbackModels?.some(model => model.toLowerCase() === input.respondedModel!.toLowerCase());
+  if (authorizedFallback) return { invalid: false, ...engines };
   if (input.landingGateState === 'mismatch') return { invalid: true, invalidReason: 'responded-model-mismatch', ...engines };
   if (input.requested && reported === undefined) return { invalid: true, invalidReason: 'responded-model-unknown', ...engines };
   if (input.requested && requestedEngine !== undefined && requestedEngine !== reported) {

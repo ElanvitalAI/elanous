@@ -5,7 +5,8 @@ import { migrateOrgLedger, createOrgLedger } from '../../../nexus/members/org-le
 import { createOrgAdminStore } from '../../../nexus/members/org-admin-store.js';
 import { createOrgMarketStore } from '../../../nexus/members/org-market-store.js';
 import { createEnterpriseBucketApi } from '../../../nexus/members/enterprise-bucket.js';
-import { provisionEnterpriseWorkshopSpace } from '../../../nexus/members/enterprise-k-provision.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { provisionEnterpriseWorkshopSpace, renderEnterpriseSpaceRecord, type EnterpriseWorkshopProvisionInput } from '../../../nexus/members/enterprise-k-provision.js';
 import type { MemberStore } from '../../../nexus/members/member-store.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -56,7 +57,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('enterprise.bucket', { content: 'hello' });
 
       stage = 'provision';
-      const receipt = provisionEnterpriseWorkshopSpace(db, { orgId: org.id, orgSlug: 'scene-org', orgDisplayName: 'Scene Org', planKey: 'enterprise-trial', trialEndsAtIso: '2027-01-01T00:00:00.000Z', quotaBytes: 100, signupCode: 'WORKSHOP-CODE', signupMaxUses: 5, seedPlugins: ['sample-one', 'sample-two'].map(id => ({ id, title: id, version: '1.0.0', license: 'MIT', securityScan: 'safe', summary: 'Example' })), workspaceUrl: 'https://example.test', nowIso: '2026-12-01T00:00:00.000Z' });
+      const provisionInput: EnterpriseWorkshopProvisionInput = { orgId: org.id, orgSlug: 'scene-org', orgDisplayName: 'Scene Org', planKey: 'enterprise-trial', trialEndsAtIso: '2027-01-01T00:00:00.000Z', quotaBytes: 100, signupCode: 'WORKSHOP-CODE', signupMaxUses: 5, seedPlugins: ['sample-one', 'sample-two'].map(id => ({ id, title: id, version: '1.0.0', license: 'MIT', securityScan: 'safe', summary: 'Example' })), workspaceUrl: 'https://example.test', nowIso: '2026-12-01T00:00:00.000Z' };
+      // a scene-only directory: an ENTERPRISE-SPACE.md already in the universe is never overwritten
+      const recordPath = join(mkdtempSync(join(ctx.universeRoot, 'ent-ledger-unify-record-')), 'ENTERPRISE-SPACE.md');
+      writeFileSync(recordPath, renderEnterpriseSpaceRecord(provisionInput));
+      const receipt = provisionEnterpriseWorkshopSpace(db, provisionInput, recordPath);
       if (receipt.orgCreated !== false || receipt.signupCode !== 'WORKSHOP-CODE' || ledger.listOrgSignupCodes(org.id).some(c => c.code === 'WORKSHOP-CODE') !== true) throw new Error('provision did not reuse org and write a ledger-readable code');
       ctx.recorder.event('enterprise.provision', { orgCreated: receipt.orgCreated, code: receipt.signupCode });
       return { ok: true };

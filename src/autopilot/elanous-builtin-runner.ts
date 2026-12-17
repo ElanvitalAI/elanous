@@ -249,7 +249,7 @@ export class ElanousBuiltinTurnRunner implements LlmTurnRunner {
 
       const route = await resolveAutoRoute(
         { text: userText, kind: 'task', toolCount: this.options.tools.length },
-        { provider, useJev: ar.useClassifierLlm === true },
+        { provider },
         { enabled: true, applyNuance: ar.applyNuance === true },
       );
       if (!route) return undefined;

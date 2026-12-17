@@ -44,7 +44,16 @@ export function runCapacitySupervisor(root: string, action: string, now = Date.n
   }
 }
 
-export function capacityGraphStep(root: string, action: string) {
+const CAPACITY_ACTIONS = ['verify', 'card'] as const;
+
+/** The graph step's only door. An action outside verify|card is one refusal line and writes nothing —
+ *  an empty ledger, a missing id, silence, or a step this kit is not allowed to run. */
+export function capacityGraphStep(root: string, action: string):
+  | ReturnType<typeof runCapacitySupervisor>
+  | { refused: string } {
+  if (!CAPACITY_ACTIONS.includes(action as typeof CAPACITY_ACTIONS[number])) {
+    return { refused: `refused: ${action || 'empty action'} is outside verify|card` };
+  }
   const result = runCapacitySupervisor(root, action);
   if (action === 'verify') {
     mkdirSync(join(root, 'cos'), { recursive: true });

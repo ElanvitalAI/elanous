@@ -26,6 +26,8 @@ export interface Symptom {
 }
 export interface Mandate {
   readonly accountable: string; readonly from: string; readonly order_due_min: number;
+  /** OP-ELAN-DECIDES-FIRST: the ladder token for «OP decides itself» (graphs/policies/op-decide.yaml self) — never mailed */
+  readonly self_decide?: string;
   readonly inputs: Readonly<Record<string, { readonly fresh_min: number; readonly rank: number; readonly files?: readonly string[]; readonly fresh_min_by_elan?: Readonly<Record<string, number>>; readonly elans?: Readonly<Record<string, string>> }>>;
   readonly op_think?: string;
   readonly powers: Readonly<Record<string, { readonly what: string; readonly doors: readonly { readonly id: string; readonly status: 'exists' | 'missing' }[] }>>;
@@ -66,7 +68,9 @@ export interface HqOverloadPolicy {
 export interface HqCauseSample { readonly cause: string; readonly value: number; readonly subject?: string; readonly count?: number }
 /** held = why this order was not sent (open-cell:<id> · cooldown · declined) · msgId = the posted order's id (read back for declines) ·
  *  failed = the door's rc when the post failed (a failed post neither starts a cooldown nor counts as a repeat — the next tick retries) */
-export interface HqOrder { readonly cause: string; readonly owner: string; readonly value: number; readonly order: string; readonly argv: readonly string[]; readonly held?: string; msgId?: number; failed?: string }
+export interface HqOrder { readonly cause: string; readonly owner: string; readonly value: number; readonly order: string; readonly argv: readonly string[]; readonly held?: string; msgId?: number; failed?: string;
+  /** OP decides this one itself (owner = self_decide or a no-reader address) — kit/op-decide, never a mail */
+  readonly decide?: boolean; readonly subject?: string }
 /** one process (ps) — pid/ppid let a cause look at the ancestry */
 export interface HqProc { readonly pcpu: number; readonly cmd: string; readonly pid?: number; readonly ppid?: number }
 /** one hand TUI session on this host (els ls --local: title/seat · pid · stalled · status · last output) */
@@ -182,8 +186,11 @@ export interface CeoTickRow {
 const fill = (argv: readonly string[], v: Readonly<Record<string, string>>): string[] =>
   argv.map(a => a.replace(/\{([a-z_]+)\}/gu, (m, k: string) => (k in v ? v[k]! : m)));
 
-export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate; readonly prev: readonly CeoTickRow[]; readonly nowMs: number; readonly version: string }): CeoTickRow {
+export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate; readonly prev: readonly CeoTickRow[]; readonly nowMs: number; readonly version: string; readonly noReader?: readonly string[] }): CeoTickRow {
   const { facts: f, mandate: m } = i;
+  // OP-ELAN-DECIDES-FIRST: an owner that is OP's own decision door or an address nobody reads (CLAUDE-OP · DIRECTOR) is decided by OP
+  // itself (kit/op-decide) — 12-17: 315 orders to CLAUDE-OP evaporated
+  const selfOwners = new Set([...(m.self_decide ? [m.self_decide] : []), ...(i.noReader ?? [])]);
   const sym = (id: string): Symptom => { const s = m.symptoms[id]; if (!s) throw new Error(`op-mandate: symptom ${id} missing`); return s; };
   const dev: Deviation[] = [];
   /** key = the symptom ⊕ its subject (a KPI · an Elan · a pattern) — a repeat is the same key, not the same symptom */
@@ -289,6 +296,9 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     if (h?.key !== top.key) break;
     // the repeat is the ladder order's (the first one) — held or failed, it reached nobody, so the retry stays with the same owner
     if (h.orders && h.orders.length && (h.orders[0]!.held || h.orders[0]!.failed)) continue;
+    // OP-ELAN-DECIDES-FIRST (r1 must 2 · scene R1B): OP's own lever that made progress on that tick (decide.progress · e.g. the sweep
+    // removed worktrees) is not a repeat — the cause stays with OP while it shrinks; a tick that moved nothing climbs the ladder
+    if (h.orders?.[0]?.decide && (i.prev[k] as { decide?: { progress?: boolean } }).decide?.progress) continue;
     repeats++;
   }
   const l4 = top && repeats > 0 ? { symptom: top.key, repeats } : null;
@@ -304,9 +314,9 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     const power = m.powers[s.power]!;
     for (const d of power.doors) if (d.status === 'missing') missingOrgans.push({ power: s.power, door: d.id });
     const live = power.doors.find(d => d.status === 'exists');
-    const door = s.missing_organ || !live ? 'missing-organ-cell' : live.id;
+    const door = selfOwners.has(owner) ? 'decide' : s.missing_organ || !live ? 'missing-organ-cell' : live.id;
     const cell = `OP-MANDATE-${(s.missing_organ ? top.symptom : `${s.power}-door`).toUpperCase()}`;
-    const argv = fill(m.doors[door]!, { from: m.from, to: owner, due_min: String(m.order_due_min), body: `${s.order} · ${top.detail}`, title: s.order, cell, version: i.version });
+    const argv = door === 'decide' ? [] : fill(m.doors[door]!, { from: m.from, to: owner, due_min: String(m.order_due_min), body: `${s.order} · ${top.detail}`, title: s.order, cell, version: i.version });
     // R3: revive the dead in roll-call order through the revive door (one act each) — a repeat climbs to the fallback instead
     const reviveArgv = (m.revival.revive_ladder ?? [m.revival.revive_door])[Math.min(repeats, (m.revival.revive_ladder?.length ?? 1) - 1)]!;
     const revive = top.symptom === 'elans-down' && owner === 'OP'
@@ -314,10 +324,13 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
     // reissue guard (OP-ORDER-HAND-TUI-FALSE-STALE): a cause whose cell is open, a cause declined with a reason, or the same cause to the
     // same owner inside the cooldown is held — recorded on the row, never sent (the owner already has it)
     const rg = m.hq_overload.reissue;
+    // r1 must 2: only a cause OP owns by declaration (hq_overload.causes.<c>.owner = self_decide · the worktree sweep, idempotent and
+    // capped) skips the cooldown — a cause that merely climbed its ladder to OP-DECIDE keeps it
+    const selfCause = (cause: string) => !!m.self_decide && m.hq_overload.causes[cause]?.owner === m.self_decide;
     const holdReason = (cause: string, owner: string, cellId: string | undefined): string | undefined => {
       if (cellId && f.hq.openCells?.includes(cellId)) return `open-cell:${cellId}`;
       if (rg && f.hq.declines?.some(d => d.cause === cause && i.nowMs - d.atMs <= rg.decline_hold_min * 60_000)) return 'declined'; // not-policy: unit conversion
-      if (rg && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && r.heal?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed))) return 'cooldown'; // not-policy: unit conversion
+      if (rg && !selfCause(cause) && i.prev.some(r => i.nowMs - Date.parse(r.at) <= rg.cooldown_min * 60_000 && r.heal?.orders?.some(o => o.cause === cause && o.owner === owner && !o.held && !o.failed))) return 'cooldown'; // not-policy: unit conversion
       return undefined;
     };
     // HQ overload: one order per ranked cause (the first climbs the ladder on a repeat) · none of them a promotion
@@ -328,8 +341,9 @@ export function ceoTick(i: { readonly facts: CeoFacts; readonly mandate: Mandate
         const text = pc ? pc.order.replaceAll('{subject}', c!.subject ?? '?').replaceAll('{value}', String(c!.value)).replaceAll('{count}', String(c!.count ?? 0)).replaceAll('{cell}', pc.cell ?? '') : m.hq_overload.no_cause.order;
         const causeId = c?.cause ?? 'unobserved';
         const held = holdReason(causeId, o, pc?.cell);
-        return { cause: causeId, owner: o, value: c?.value ?? 0, order: text, ...(held ? { held } : {}),
-          argv: fill(m.doors[door]!, { from: m.from, to: o, due_min: String(m.order_due_min), body: `${text} · ${top.detail}`, title: text, cell, version: i.version }) };
+        const decide = selfOwners.has(o);
+        return { cause: causeId, owner: o, value: c?.value ?? 0, order: text, ...(held ? { held } : {}), ...(decide ? { decide, ...(c?.subject ? { subject: c.subject } : {}) } : {}),
+          argv: decide ? [] : fill(m.doors[door === 'decide' ? 'order' : door]!, { from: m.from, to: o, due_min: String(m.order_due_min), body: `${text} · ${top.detail}`, title: text, cell, version: i.version }) };
       }) : undefined;
     heal = { symptom: top.symptom, key: top.key, power: s.power, door: revive ? 'revive' : door, owner, argv: revive ? revive[0]!.argv : orders ? (orders.find(o => !o.held) ?? orders[0]!).argv : argv,
       standIn: guardianDown ? [...(s.stand_in ?? [])] : [], ...(revive ? { revive } : {}), ...(orders ? { orders } : {}) };

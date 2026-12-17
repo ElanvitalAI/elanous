@@ -2,3 +2,15 @@
 # {finding} expands to a stable digest when the review supplies no scene ID.
 edge_recipe:
   fallback_scene: "review-edge-{finding}"
+
+# Applied to reviewer MUSTs before the first-round and later-round gates.
+split:
+  token_min: 4
+  claim_overlap: 2
+  core_claim: '(?:\bC\d+(?![a-z0-9])|core (?:claim|requirement|contract|proof)|cell.{0,12}core|칸의?\s*핵심|핵심\s*(?:주장|계약|동작|요구))'
+  missing_proof: 'unproven|not (?:proven|tested|covered|verified)|(?:does not|doesn.t|never|cannot|fails? to) (?:run|exercise|prove|test|verify|cover)|missing (?:proof|evidence)|no (?:proof|evidence|coverage)|(?:proof|coverage|evidence) (?:is )?(?:absent|missing)|does not demonstrate|(?:증명|검증|실행|입증|재현).{0,24}(?:않|못|없|누락|빠|미흡|불가)|미(?:증명|검증|입증)|증명 공백'
+  style: '(?:^|\s)(?:style|nit|formatting|naming|스타일|서식|네이밍)\s*[:：]|\b(?:style|formatting|naming) (?:only|nit|issue|suggestion)\b'
+  speculative: '\b(?:hypothetical|speculative|might (?:break|fail|cause)|could (?:potentially|in future)|may in future)\b|가정적|잠재적 위험|향후.{0,30}수 있'
+  untouched: '\b(?:unchanged|untouched|pre-existing) (?:code|line|file|function)\b|변경하지 않은 (?:줄|코드|파일)'
+  changed: '\[NEW-(?:CORRECTNESS|DATA-LOSS)\]|\b(?:this (?:PR|delta) (?:adds|introduces|changes)|(?:newly added|changed|added|new) (?:line|code|repair path|implementation))\b|(?:이번|이)\s*(?:PR|델타|변경).{0,16}(?:추가|변경|도입|수정)'
+  evidence_request: '^(?:please )?(?:add|rerun) (?:a |the )?(?:test|scene|proof)|(?:시험|장면|테스트)(?:을|를)\s*(?:추가|재실행)'

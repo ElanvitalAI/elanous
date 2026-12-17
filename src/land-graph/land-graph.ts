@@ -115,11 +115,18 @@ export interface PrInfo {
   updatedAt?: string;
   /** ISO merge completion time when state === 'MERGED' (used by crash-resume doneAt stamping). */
   mergedAt?: string;
+  mergeSha?: string;
   /** PR body — LAND-CELL-LINK reads its «칸: ID» line. */
   body?: string;
   /** Label names — part of the refusal context (LAND10-RESTICKY-REFUSAL) when the lister fetches them. */
   labels?: string[];
 }
+export function fleetProposalParent(pr: PrInfo): number | null {
+  if (pr.state !== 'OPEN' || pr.base === 'main' || pr.crossRepo) return null;
+  const match = /^fleet proposal for #([1-9]\d*)$/i.exec(pr.title.trim());
+  return match ? Number(match[1]) : null;
+}
+
 export interface Receipt {
   dir: string; head: string; host: string; focused: string[]; rawDir: string;
   /** exit of the receipt's own `focused` step (pregate records it in steps[]); null when the receipt has no focused step. */
@@ -367,6 +374,14 @@ export interface Facts {
   basePr?: BasePrInfo | null;
   /** LAND-TRAIN-HOLD-REVIEW-REQUIRED: the review admission (graphs/policies/land-review-hold.yaml) · absent = not wired. */
   reviewHold?: ReviewAdmission | null;
+  /** GOAL-CONTRACT-AT-REGISTRATION: the PR's bound cells whose goal contract declares security4 `unknown` (a drafted contract) — the
+   *  land row then carries the `unknown:contract-security4` hit the post-land scorer weighs · absent / [] = none. */
+  contractUnknown?: readonly string[];
+}
+
+/** GOAL-CONTRACT-AT-REGISTRATION: the decide fact from the dep — a reader failure is no hit (the scorer's other inputs still run). */
+export function contractUnknownOf(d: Pick<LandDeps, 'contractUnknown'>, pr: PrInfo): { contractUnknown?: readonly string[] } {
+  try { const ids = d.contractUnknown?.(pr) ?? []; return ids.length ? { contractUnknown: ids } : {}; } catch { return {}; }
 }
 
 /** The review admission through the dep — an unreadable policy / ledger fails closed (review-required), never open. */
@@ -520,6 +535,13 @@ export function decide(f: Facts): Decision {
   if (postLandSec && rh?.admit && rh.nonBlockingFailure && rh.why.includes('· post-land ·') && !terraTxt.includes(postLandSec.receiptLine)) {
     terraTxt += ` · security-4 ${UNKNOWN_REVIEW_FAIL_HIT} · ${postLandSec.receiptLine} (${postLandSec.why})`;
   }
+  // GOAL-CONTRACT-AT-REGISTRATION (대표 12-17 06:5x «특정 포인트 이상이면 사후 로직»): a cell contract whose security4 is `unknown` is
+  // ONE input of the post-land scorer — the land row carries the hit (and the receipt line, so the window checks it) · the scorer's
+  // weights ⊕ threshold decide (security-review.yaml): below → closed with its score, at/above → the security FU ⊕ review. Never a wait.
+  if (postLandSec && f.contractUnknown?.length && !terraTxt.includes(CONTRACT_UNKNOWN_HIT)) {
+    terraTxt += terraTxt.includes(postLandSec.receiptLine) ? ` · security-4 ${CONTRACT_UNKNOWN_HIT}`
+      : ` · security-4 ${CONTRACT_UNKNOWN_HIT} · ${postLandSec.receiptLine} (${postLandSec.why})`;
+  }
   const reuse = f.receipt.reusedFrom ? ` · receipt reused via ${f.receipt.reusedVia ?? 'patch-id'} from ${f.receipt.reusedFrom.slice(0, 12)}` : '';
   const debt: Decision['debt'] = focusedTxt === ndTxt && nd ? { via: 'name-diff', mine: nd.headFail, onMain: null }
     : focusedTxt === fbTxt && fb ? { via: 'focused-baseline', mine: fb.mine, onMain: fb.onMain } : undefined;
@@ -635,6 +657,9 @@ export interface LedgerRow {
   from_head?: string; to_head?: string; patch_id?: string; kind?: string; via?: string;
   /** REVIEW-REJECT-AUTO-REPAIR-OWNER: a `review-waiver-repair` row whose reasons are the triage's blocking (core) findings only. */
   core?: boolean;
+  /** RATCHET-PREFLIGHT-RAW-EVIDENCE: a ratchet-preflight / test-interference `refused` row's evidence (assertion lines · output tail ·
+   *  host · lands in flight) — the cause a recurrence names in the row itself (src/land-graph/ratchet-raw-evidence.ts). */
+  raw?: import('./ratchet-raw-evidence.js').RatchetRawEvidence;
   /** LAND-SMART-MERGE-NOT-REFUSE ①: a churn `refused` row handed to the smart-merge refresh in the same tick — not a churn
    *  refusal (the KPI counts only `smart-merge` rows with result semantic-conflict). */
   autoMerge?: boolean;
@@ -662,7 +687,7 @@ export const landHome = (stateRoot: string) => join(stateRoot, 'land-graph');
 const ledgerPath = (s: string) => join(landHome(s), 'ledger.jsonl');
 /** LAND-TICK-INFLIGHT-SERIAL-HOLD: rung when a tick parks re-measures past its decide budget — the land trigger watches it. */
 export const parkedBellPath = (s: string) => join(landHome(s), 'parked.bell');
-const holdsPath = (s: string) => join(landHome(s), 'holds.json');
+export const holdsPath = (s: string) => join(landHome(s), 'holds.json');
 
 export function readLedger(stateRoot: string): LedgerRow[] {
   const p = ledgerPath(stateRoot);
@@ -826,6 +851,8 @@ export interface LandDeps {
   reviewHold?(pr: PrInfo, receipt: Pick<Receipt, 'dir'> | null): ReviewAdmission | null;
   /** Fingerprint of the admission's inputs besides the receipt (held mark · reviews · waivers) — the incremental decide cache key. */
   reviewHoldFp?(pr: PrInfo): string;
+  /** GOAL-CONTRACT-AT-REGISTRATION: the PR's bound cells whose contract declares security4 `unknown` · absent = not wired · a throw = []. */
+  contractUnknown?(pr: PrInfo): string[];
   /** Live only: the golden-path land command (op-direct-land-v2.sh with the coach extra.json). */
   land(pr: PrInfo, r: Receipt, why: string, ctx?: { lane?: Decision['lane']; baselineDiff?: BaselineDiff | null; tscAttempt?: number; ratchetAttempt?: number }): Promise<{ rc: number; text: string }>;
   /** LAND-TICK-CEILING: the reserved lands of one tick run in parallel (disjoint files · ≤ slots); each next start waits
@@ -866,7 +893,8 @@ export interface LandDeps {
   prefetchHeads?(prs: readonly PrInfo[]): void;
   /** LAND-LOCAL-GIT-FRESH: keep prNow's local-git-latest refs fresh at tick start (only where they are in use · cadence · API 0). */
   refreshLatest?(prs: readonly PrInfo[]): void;
-  closePr?(pr: PrInfo, comment: string): { ok: boolean; why?: string };
+  proposalBase?(pr: PrInfo): string | null;
+  closePr?(pr: PrInfo, comment: string, parentMergedAt?: string): { ok: boolean; why?: string };
   /** LAND-CELL-LINK: the cell of the release in play this PR belongs to · null = none · undefined = no release/checklist (skip). */
   cellLink?(pr: PrInfo): CellMatch | null | undefined;
   /** AUTHOR-RESOLVE: the board cell this PR belongs to (its writer ⊕ owner) — the refusal owner falls back to them before DSP. */
@@ -1072,7 +1100,9 @@ export interface TickResult {
 const DECIDE_SLOW_TOP = 8;
 export interface TickPhases { decideMs: number; landMs: number; finisherMs: number; postMs: number; totalMs: number; longest: 'decide' | 'land' | 'finisher' | 'post';
   /** LAND-TICK-FINISHER-BUDGET: the merged-repair-cell reconcile inside the finisher phase · prNow reads it paid. */
-  reconcileMs?: number; reconcileReads?: number }
+  retargetMs?: number; retargetCalls?: number; earlyIntegrateMs?: number; earlyIntegrateCalls?: number;
+  finisherPassMs?: number; finisherPassCalls?: number; repairCellMs?: number; repairCellCalls?: number;
+  reconcileMs?: number; reconcileCalls?: number; reconcileReads?: number; signalMs?: number; signalCalls?: number }
 /** The longest phase of a tick (ties → the earlier phase). */
 export function longestPhase(p: Omit<TickPhases, 'longest' | 'totalMs'>): TickPhases['longest'] {
   const all: Array<[TickPhases['longest'], number]> = [['decide', p.decideMs], ['land', p.landMs], ['finisher', p.finisherMs], ['post', p.postMs]];
@@ -1149,6 +1179,8 @@ export function stickyRefusal(rows: readonly LedgerRow[], pr: number, head: stri
 
 /** SECURITY-PRE-LAND-GATE-REMOVE: the check hit a land row carries when its review FAIL counted no security findings (unknown). */
 export const UNKNOWN_REVIEW_FAIL_HIT = 'unknown:review-fail';
+/** GOAL-CONTRACT-AT-REGISTRATION: the hit of a landed PR whose bound cell contract has security4 `unknown` (scored at `unknown` weight). */
+export const CONTRACT_UNKNOWN_HIT = 'unknown:contract-security4';
 
 /** SECURITY-PRE-LAND-GATE-REMOVE: security-4 path class (security4-paths.yaml `cls`) → the goal contract's security4 field. */
 const SECURITY4_CONTRACT_CLASS: Readonly<Record<string, 'secret' | 'authz' | 'exec-approval' | 'data-loss'>> = {
@@ -1535,6 +1567,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
             row({ pr, head, event: 'post-land-security-fu-cell-unclassified', why: `${id} · security-4 class unknown (score ${score} · ${source}) — classification needed before the cell · FU owner ${scoring.fuOwner} · cc OP` });
             return;
           }
+          if (!inWindow) return; // Retry the board write in the next security window.
           const security4 = SECURITY4_CONTRACT_CLASS[cls]!;
           try {
             if (!d.dry) {
@@ -1575,14 +1608,6 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         }
         checked.sort((a, b) => b.score - a.score || a.pr - b.pr);
         for (const q of checked) {
-          // SECURITY-PRE-LAND-GATE-REMOVE: a FAIL whose security count was unknown landed on the post-land rule — below the threshold it
-          // is not closed blind: it gets the one security-only review, whose scored readback then opens the FU (or closes clear).
-          if (!(q.score > 0 && q.score >= scoring.threshold) && q.hits.includes(UNKNOWN_REVIEW_FAIL_HIT)) {
-            let id: string | null = null; let err = '';
-            if (d.postLandReview && !d.dry) { try { id = d.postLandReview(q.pr, q.head, pl.scope); } catch (e) { err = e instanceof Error ? e.message : String(e); } }
-            row({ pr: q.pr, head: q.head, event: 'post-land-review', why: id ? `queued ${id} · scope ${pl.scope} · unknown security count (check score ${q.score})` : d.postLandReview ? `queue failed${err ? ` (${err.slice(0, 120)})` : ''} — retried next tick` : 'queue failed (no review door) · scope ' + pl.scope });
-            continue;
-          }
           if (!(q.score > 0 && q.score >= scoring.threshold)) {
             let review: TerraReview | null = null;
             try { review = readback?.(q.pr, q.head) ?? null; } catch { continue; }
@@ -1609,6 +1634,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
             continue;
           }
           if (v.kind === 'security-fu') {
+            if (!inWindow) continue; // Keep late verdicts pending until the next window.
             if (!d.dry) {
               const p = await landedNow(v.pr);
               if (!p?.author) continue; // Keep the readback pending until its owner can be resolved.
@@ -1628,8 +1654,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           }
           row({ pr: v.pr, head: v.head, event: 'post-land-reviewed', why: `${v.kind} · ${v.detail}` });
         }
-        // SECURITY-PRE-LAND-GATE-REMOVE: the FU cell is reconciled from the FU ledger itself, independent of the review / window rows —
-        // every open FU row without a `post-land-security-fu-cell` row gets its cell (a failed board write is retried next tick).
+        // SECURITY-PRE-LAND-GATE-REMOVE: the FU cell is reconciled from the FU ledger itself, independent of the review rows —
+        // every open FU row without a `post-land-security-fu-cell` row gets its cell (a failed board write is retried in-window).
         if (!d.dry) {
           const celled = new Set(rows.filter(r => r.event === 'post-land-security-fu-cell').map(r => r.pr));
           const unclassified = new Set(rows.filter(r => r.event === 'post-land-security-fu-cell-unclassified').map(r => r.pr));
@@ -1827,6 +1853,21 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     for (const p of prs) {
       if (p.state === 'OPEN' && p.headRef && !p.crossRepo) openByHeadRef.set(p.headRef, p);
     }
+    // Fleet repairs are offers to the parent owner, including drafts. Keep them out
+    // of both stack release paths until the post-land pass can verify the merge.
+    const proposals = new Map<number, { parent: number; base: string }>();
+    for (const p of prs) {
+      if (p.state !== 'OPEN' || p.crossRepo || !/^fleet proposal for #[1-9]\d*$/i.test(p.title.trim())) continue;
+      // A first sighting on main needs GitHub's automatic base change event.
+      // A failed read holds the proposal for retry without authorizing a close.
+      let base: string | null = p.base;
+      if (base === 'main') {
+        try { base = d.proposalBase?.(p) ?? null; } catch { base = ''; }
+      }
+      if (base === null) continue;
+      const parent = fleetProposalParent({ ...p, base });
+      if (parent !== null) proposals.set(p.number, { parent, base });
+    }
     const baseStateCache = new Map<string, BasePrInfo>();
     const resolveBasePr = (pr: PrInfo): BasePrInfo => {
       const openParent = openByHeadRef.get(pr.base);
@@ -1889,7 +1930,15 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         // AUTOPSY-LAND-RATCHET-PREFLIGHT: every failing ratchet test timed out → mark it unmeasured (retry · backoff · no author card).
         const timeoutOnly = cls === 'ratchet-preflight' && ratchetTimeoutOnly(res.text, ratchetUnmeasuredPolicy().timeoutMs);
         const auto = (cls === 'merge-conflict' || cls === 'stale-base-revert') && !!d.smartMerge && !!d.finisher && !pr.crossRepo && !!pr.headRef;
-        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}${timeoutOnly ? RATCHET_TIMEOUT_MARK : ''}`, ctx: ctxNow, ...(auto ? { autoMerge: true } : {}) });
+        // RATCHET-PREFLIGHT-RAW-EVIDENCE: the failing test's assertion lines ⊕ the output tail ⊕ host ⊕ lands in flight on the row
+        const raw = cls === 'test-interference' || cls === 'ratchet-preflight'
+          ? (() => { try {
+            const ev = require('./ratchet-raw-evidence.js') as typeof import('./ratchet-raw-evidence.js');
+            const windowMs = ev.landInFlightWindowMs();
+            return ev.ratchetRawEvidence(res.text, windowMs === null ? null : ev.landsInFlight(byPr, pr.number, d.now().getTime(), windowMs));
+          } catch { return undefined; } })()
+          : undefined;
+        row({ pr: pr.number, head: pr.head, event: 'refused', cls, why: `${stop}${cause}${timeoutOnly ? RATCHET_TIMEOUT_MARK : ''}`, ctx: ctxNow, ...(auto ? { autoMerge: true } : {}), ...(raw ? { raw } : {}) });
         // SMART-MERGE: a land-time conflict with main is the finisher's — smart refresh this tick (resolved push or a
         // needs-finisher card with the hunks), no author card.
         if ((cls === 'merge-conflict' || cls === 'stale-base-revert') && d.smartMerge && d.finisher && !pr.crossRepo && pr.headRef) {
@@ -2179,6 +2228,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       beat();
       const prStartedAt = budgetClock();
       let pr = pr0;
+      if (proposals.has(pr.number)) continue;
       const offRow = repairOff.get(pr.number);
       if (offRow && !d.synthetic) {
         const off = offRow.why;
@@ -2410,6 +2460,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         baselineDiff = localFacts.baselineDiff ?? null;
         const pureDec = decide(toDecideFacts(localFacts, {
           pr,
+          ...contractUnknownOf(d, pr),
           hold: holdNow,
           basePr: basePr ?? cachedFacts.basePr ?? null,
           ...(secRev ? { securityReview: secRev } : {}),
@@ -2467,6 +2518,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           ...(baselineDiff ? { baselineDiff } : {}),
           ...(basePr ? { basePr } : {}),
           ...(d.reviewHold ? { reviewHold: reviewHoldOf(d, pr, receipt) } : {}),
+          ...contractUnknownOf(d, pr),
           landedBefore: landedPrs.has(pr.number) && d.mode === 'live', ...(d.cardSeat ? { cardSeat: d.cardSeat } : {}),
         };
         const pureDec = decide(facts);
@@ -2788,9 +2840,48 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     await Promise.all(landJobs.map((job, i) => new Promise<void>(res => setTimeout(res, i * Math.max(0, d.landStaggerMs ?? 0))).then(async () => { beat(); try { await job.run(); } finally { beat(); } })
       .catch(e => { try { row({ pr: job.pr, head: job.head, event: 'refused', cls: 'land-error', why: `land job threw: ${String(e).slice(0, 200)}` }); } catch { /* the resume path still resolves it next tick */ } })));
     const landedAt = wallClock();
-    let reconcileMs: number | undefined;
-    let reconcileReadCount: number | undefined;
+    // Source: LAND-TICK-FINISHER-BUDGET (300s) minus the live ghRun timeout (60s).
+    // Reserve the last call's runtime once across the whole phase, including both signal hooks.
+    const canStart = () => wallClock() - landedAt < 240_000;
+    const finSteps = {
+      retargetMs: 0, retargetCalls: 0, earlyIntegrateMs: 0, earlyIntegrateCalls: 0,
+      finisherPassMs: 0, finisherPassCalls: 0, repairCellMs: 0, repairCellCalls: 0,
+      reconcileMs: 0, reconcileCalls: 0, reconcileReads: 0, signalMs: 0, signalCalls: 0,
+    };
     beat();
+    // Resolve by PR number, not branch alone (branches can be reused). A failed
+    // read or close leaves the event available for retry.
+    const parents = new Map<number, PrInfo | null>();
+    for (const [number, { parent: parentId, base }] of proposals) {
+      const child = { ...prsByNo.get(number)!, base };
+      let why = `Fleet proposal for #${parentId} awaits its owner`;
+      let closed = false;
+      // foreign_pr.proposal_branch encodes the owner independently of the editable
+      // title and the shared base branch. Never close on conflicting identities.
+      const owner = /^fleet\/proposal-([1-9]\d*)-[a-f0-9]{12}$/.exec(child.headRef ?? '')?.[1];
+      if (owner !== String(parentId)) why = 'Proposal branch does not confirm the named parent';
+      else if (live && base && d.landedPr && d.closePr) {
+        try {
+          if (!parents.has(parentId)) parents.set(parentId, await d.landedPr(parentId));
+          const parent = parents.get(parentId);
+          if (parent?.state === 'MERGED' && parent.number === parentId && parent.base === 'main' &&
+              !parent.crossRepo && parent.headRef === child.base &&
+              Date.parse(parent.createdAt ?? '') <= Date.parse(child.createdAt ?? '') &&
+              Date.parse(child.createdAt ?? '') <= Date.parse(parent.mergedAt ?? '') && /^[a-f0-9]{40}$/.test(parent.mergeSha ?? '')) {
+            const comment = `Parent #${parentId} landed at ${parent.mergeSha}. Closing this proposal because it was not taken. If the landed change is missing work you still want, re-file it as a cell.`;
+            const result = d.closePr(child, comment, parent.mergedAt);
+            closed = result.ok;
+            why = closed ? comment : `Proposal close failed: ${result.why ?? 'retry next tick'}`;
+          }
+        } catch { why = 'Proposal lookup or close failed. Retry next tick.'; }
+      }
+      const decision: TickResult['decisions'][number] = {
+        pr: number, head: child.head, action: closed ? 'skip' : 'wait', cls: 'waits-on-base', why,
+        next: closed ? { owner: 'author', action: 'Re-file any remaining wanted work as a cell' } : { owner: 'land-graph', action: 'Check parent landing next tick' } };
+      out.decisions.push(decision);
+      reasons.set(number, why);
+      if (live && lastFor(rowsOf(number), number, child.head, 'decision')?.why !== why) row({ ...decision, event: 'decision' });
+    }
     // LAND-STACK-BASE-WAIT: if a base PR landed in this tick, immediately retarget its stacked children to main + queue smart-merge rebuild.
     if (live && out.landed.length !== 0 && d.retargetToMain) {
       const landedParentByRef = new Map<string, PrInfo>();
@@ -2800,9 +2891,11 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       if (landedParentByRef.size !== 0) {
         for (const child of ordered) {
-          if (child.state !== 'OPEN' || child.draft || child.base === 'main') continue;
+          if (proposals.has(child.number) || child.state !== 'OPEN' || child.draft || child.base === 'main') continue;
           const parent = landedParentByRef.get(child.base);
           if (!parent) continue;
+          if (!canStart()) break;
+          finSteps.retargetCalls++;
           const r = d.retargetToMain(child);
           if (r.ok) {
             finOut.push({ pr: child.number, head: child.head, kind: 'retarget', state: 'retargeted', why: `base #${parent.number} (${child.base}) landed this tick → main` });
@@ -2820,17 +2913,22 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // STAGE-SLOTS-AUTO ①: the land signal goes out as soon as the lands are decided and run — the finisher pass · incidents ·
     // stale reap · aging below can hold the tick (and its lock) for 20+ min (11-30 17:03 tick: landed at 17:25, lock held at 17:48),
     // and a row written only at the very end read as «no signal» to the allocator, which pinned the cap.
-    if (!d.dry && !d.synthetic && d.stageSignal) { try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
+    const signalStart = wallClock();
+    finSteps.retargetMs = signalStart - landedAt;
+    if (!d.dry && !d.synthetic && d.stageSignal && canStart()) { finSteps.signalCalls++; try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
+    const earlyStart = wallClock();
+    finSteps.signalMs = earlyStart - signalStart;
     const signalCut = rows.length;
     // FEATURE-OVERLAP-AT-CLAIM ③: medium-to-strong overlapping pairs trigger immediate smart-merge refresh onto the trailing
     // PR on push (log-only; never waits for a land-time merge refusal).
-    if (d.earlyIntegrate && d.finisher) {
+    if (d.earlyIntegrate && d.finisher && canStart()) {
+      finSteps.earlyIntegrateCalls++;
       let triggers: readonly EarlyIntegrationTrigger[] = [];
       try { triggers = d.earlyIntegrate(); } catch { triggers = []; }
       const queuedEarly: number[] = [];
       for (const tr of triggers) {
         const pr = currentPrs.get(tr.trailingPr);
-        if (!pr || pr.state !== 'OPEN' || pr.draft || pr.crossRepo || !pr.headRef || pr.head !== tr.trailingHead) continue;
+        if (!pr || proposals.has(pr.number) || pr.state !== 'OPEN' || pr.draft || pr.crossRepo || !pr.headRef || pr.head !== tr.trailingHead) continue;
         if (repairOff.has(pr.number) && !d.synthetic) continue;
         if (out.landed.includes(pr.number) || activeFinisherPrs.has(pr.number)) continue;
         if (cands.some(c => c.pr.number === pr.number && (c.kind === 'refresh' || c.kind === 'rebuild'))) continue;
@@ -2841,6 +2939,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       if (queuedEarly.length) out.earlyIntegrated = queuedEarly;
     }
     // Finisher pass: settle running pregates, then launch / refresh this tick's candidates (bounded · deduped by head).
+    const passStart = wallClock();
+    finSteps.earlyIntegrateMs = passStart - earlyStart;
     if (finBook && finDeps) {
       const book = finBook;
       const fd = finDeps;
@@ -2863,10 +2963,10 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         for (const c of cands) pending.set(finishCandidateKey(c), c);
         book.pending = [...pending.values()].filter(c => {
           const p = cur.get(c.pr.number);
-          return p?.state === 'OPEN' && !p.draft && p.head === c.pr.head;
+          return p?.state === 'OPEN' && !proposals.has(p.number) && !p.draft && p.head === c.pr.head;
         });
         outcomes = harvested.slice();
-        if (finisherDeskReadable && !finishStatus.inFlight.length && !overBudget()) {
+        if (finisherDeskReadable && !finishStatus.inFlight.length && !overBudget() && canStart()) {
           const eligible = book.pending.filter(c => !activeFinisherPrs.has(c.pr.number) && !out.landed.includes(c.pr.number)
             && !deskOpenPrs.has(c.pr.number) && !outage.pending.some(p => p.pr === c.pr.number)
             && landingResolved(c.pr.number, c.pr.head) && !vetoFor(d, holds, c.pr));
@@ -2875,6 +2975,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           const priority: FinishCand[] = [];
           const ordinary: FinishCand[] = [];
           for (const c of eligible) {
+            if (!canStart()) break;
             if (c.kind !== 'pregate' || !smartMergePregate(c.pr)) {
               ordinary.push(c);
               continue;
@@ -2886,13 +2987,14 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
             }
           }
           const ordered = [...priority, ...ordinary];
-          const preview = runFinisher(book, ordered, fd, false);
+          finSteps.finisherPassCalls++;
+          const preview = runFinisher(book, ordered, fd, false, canStart);
           const batch = ordered.filter((_, i) => preview[i]?.state === 'would-run');
           const cached = new Set(ordered.filter((_, i) => preview[i]?.cached));
           book.pending = book.pending.filter(c => !cached.has(c));
           // Persist one-shot work (including stack rebuilds) before offering it to the desk.
           writeBook(d.stateRoot, book, now.getTime());
-          if (batch.length) {
+          if (batch.length && canStart()) {
             try {
               finishStatus.submitted = finishDesk.submit(batch);
               for (const c of batch) outcomes.push({ pr: c.pr.number, head: c.pr.head, kind: c.kind, state: 'queued', why: `desk job ${finishStatus.submitted}` });
@@ -2900,7 +3002,10 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           }
           outcomes.push(...preview.filter(o => o.cached));
         }
-      } else outcomes = runFinisher(book, cands, fd, live);
+      } else if (canStart()) {
+        finSteps.finisherPassCalls++;
+        outcomes = runFinisher(book, cands, fd, live, canStart);
+      } else outcomes = [];
       for (const o of outcomes) {
         finOut.push(o);
         // ④ land.smart-merge: the refresh outcome is the churn signal — merged → the new head re-pregates (light) and lands ·
@@ -2916,7 +3021,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         if (o.kind === 'autofix' && (o.state === 'failed' || o.state === 'author-active') && p?.head === o.head) sendCard(p.number, p.head, card('pregate-red', p, `${redWhy.get(p.number) ?? ''} · ${o.why}`.slice(0, 600), d.cardSeat, d.org), 'pregate-red');
         else if ((o.state === 'conflict' || o.state === 'failed') && p?.head === o.head) sendCard(p.number, p.head, card('needs-finisher', p, o.why, d.cardSeat, d.org), 'needs-finisher');
         // LAND-DECIDE-INCREMENTAL: a live smart-merge / autofix push immediately re-decides this PR so graph status updates to the new head without waiting for the next full tick.
-        if (live && !o.cached && (o.state === 'refreshed' || o.state === 'fixed') && o.newHead && p && (p.head === o.head || p.head === o.newHead)) {
+        if (live && !o.cached && canStart() && (o.state === 'refreshed' || o.state === 'fixed') && o.newHead && p && (p.head === o.head || p.head === o.newHead)) {
           try {
             redecideSinglePr(d, { ...p, head: o.newHead }, { trigger: `finisher-${o.kind}`, now: d.now(), mainSha: curMainSha });
             incSinglePrRedecided++;
@@ -2928,14 +3033,20 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       if (live) writeBook(d.stateRoot, book, now.getTime());
     }
     // LAND-REPAIR-CELL-AUTO: refusals the finisher cannot (or could not) finish → one hand-pullable board cell per PR.
-    if (d.repairCell && !d.synthetic) out.repairCells = repairCellPass(d.repairCell, out.decisions, currentPrs, finBook ? Object.values(finBook.jobs) : [], live, redFor);
-    // WIP1-RELEASE-MERGED-LAND-REPAIR: close open LAND-REPAIR-N cells within the same tick that sees PR #N merged.
-    if (d.repairReconcile) {
+    const repairStart = wallClock();
+    finSteps.finisherPassMs = repairStart - passStart;
+    if (d.repairCell && !d.synthetic && canStart()) {
+      finSteps.repairCellCalls++;
+      out.repairCells = repairCellPass(d.repairCell, out.decisions, currentPrs, finBook ? Object.values(finBook.jobs) : [], live, redFor, canStart);
+    }
+    const reconcileStart = wallClock();
+    finSteps.repairCellMs = reconcileStart - repairStart;
+    if (d.repairReconcile && canStart()) {
+      finSteps.reconcileCalls++;
       const rr = d.repairReconcile;
       // LAND-TICK-FINISHER-BUDGET (12-10 실측: finisher phase 1 921 s of a 2 198 s tick · 254 yellow LAND-REPAIR cells · live prNow
       // 3–12 s each, serial): a PR this tick's own open list already holds is answered from it — only a PR the list no longer
       // holds (merged · closed · unknown) pays the prNow read. 관측 = last-tick.json phases.reconcileMs / reconcileReads.
-      const reconcileStart = wallClock();
       const cursorPath = join(landHome(d.stateRoot), 'repair-reconcile-cursor.json');
       let startAfterPr: number | undefined;
       const closedPrs = new Set<number>();
@@ -2948,7 +3059,6 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       } catch { /* no prior cursor: begin at the first cell */ }
       let lastReadPr: number | undefined;
       let cacheChanged = false;
-      let reconcileReads = 0;
       out.repairReconcile = await reconcileMergedLandRepairCells(
         {
           board: rr.board,
@@ -2961,8 +3071,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
               return { state: 'OPEN' };
             }
             if (closedPrs.has(pr)) return { state: 'CLOSED' };
-            if (reconcileReads >= 20 || wallClock() - reconcileStart >= 240_000) return null;
-            reconcileReads++;
+            if (finSteps.reconcileReads >= 20 || !canStart()) return null;
+            finSteps.reconcileReads++;
             lastReadPr = pr;
             const status = await (rr.prStatus ? rr.prStatus(pr) : d.prNow(pr).catch(() => null));
             if (status?.state?.trim().toUpperCase() === 'CLOSED') {
@@ -2983,12 +3093,13 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           renameSync(tmp, cursorPath);
         } catch { /* cursor persistence is best-effort; next tick can start from the first cell */ }
       }
-      reconcileMs = wallClock() - reconcileStart;
-      reconcileReadCount = reconcileReads;
     }
     // SLOTS-SMART-MERGE-AWARE: the land-time overlaps' smart-merge outcomes (this pass) → the allocator's loss signal.
-    if (!d.dry && !d.synthetic && d.stageSmartMergeSignal) { try { d.stageSmartMergeSignal(out, rows.slice(signalCut), rows); } catch { /* fail-open: the allocator keeps its last cap */ } }
+    const smartSignalStart = wallClock();
+    finSteps.reconcileMs = smartSignalStart - reconcileStart;
+    if (!d.dry && !d.synthetic && d.stageSmartMergeSignal && canStart()) { finSteps.signalCalls++; try { d.stageSmartMergeSignal(out, rows.slice(signalCut), rows); } catch { /* fail-open: the allocator keeps its last cap */ } }
     const finishedAt = wallClock();
+    finSteps.signalMs += finishedAt - smartSignalStart;
     beat();
     out.finisher = finOut;
     out.cells = cells;
@@ -3004,7 +3115,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         post: (to, body, opts) => { try { d.post(to, body, { ...opts, kind: opts.kind ?? 'event' }); } catch { /* one failed mail must not stop the tick — the case row stands */ } } });
     }
     // STALE-PR-24H: every open PR older than 24 h with its reason · reap only what is provably already in main.
-    out.stale = stalePrs(prs, reasons, now.getTime());
+    const ordinaryPrs = prs.filter(p => !proposals.has(p.number));
+    out.stale = stalePrs(ordinaryPrs, reasons, now.getTime());
     if (d.reap && d.superseded) {
       out.reaped = [];
       const byNo = new Map(prs.map(p => [p.number, p] as const));
@@ -3019,7 +3131,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         out.reaped.push({ pr: s.pr, action: r.ok ? 'closed' : 'close-failed', why: r.ok ? why : `${why} · ${r.why ?? ''}` });
       }
     }
-    if (d.prAging) out.aging = ageZombies(d, prs, rows, row, now.getTime(), live);
+    if (d.prAging) out.aging = ageZombies(d, ordinaryPrs, rows, row, now.getTime(), live);
     if (useDesk) out.desk = deskOut;
     if (useFactsFanout) {
       out.factsDesk = factsOut;
@@ -3041,7 +3153,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     const endAt = wallClock();
     const ph = { decideMs: decidedAt - startedAt, landMs: landedAt - decidedAt, finisherMs: finishedAt - landedAt, postMs: endAt - finishedAt };
     out.phases = { ...ph, totalMs: endAt - startedAt, longest: longestPhase(ph),
-      ...(reconcileMs !== undefined ? { reconcileMs, reconcileReads: reconcileReadCount ?? 0 } : {}) };
+      ...finSteps };
     if (inc) {
       out.incremental = {
         evaluated: incEvaluated,

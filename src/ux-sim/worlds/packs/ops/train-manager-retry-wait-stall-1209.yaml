@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRAIN-MANAGER-RETRY-WAIT-STALL-1209
+    module: src/ux-sim/sim-world/ops/train-manager-retry-wait-stall-1209.ts

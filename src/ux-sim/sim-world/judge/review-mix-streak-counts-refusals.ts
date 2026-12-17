@@ -64,7 +64,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const decision = decideReviewer({ pr: 48004, policy, signals: {
       codexLevel: 'L0', claude: { account: 'sim', home: root, looked: [], unmeasured: false },
-      grokUsable: true, geminiBlocked: null, failing: live,
+      grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, failing: live,
     } });
     if (decision.reviewer === null) problems.push('review request refused with reviewer-mix-none');
     ctx.recorder.event('review-mix-streak', { refusalFailed: fresh.map(row => row.meta?.failed), pure, live, reviewer: decision.reviewer, problems });

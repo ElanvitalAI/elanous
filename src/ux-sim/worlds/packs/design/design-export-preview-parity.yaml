@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DESIGN-EXPORT-PREVIEW-PARITY
+    module: src/ux-sim/sim-world/design/design-export-preview-parity.ts

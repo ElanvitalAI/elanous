@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-ACT-DOORS": {
+      "expect": "green",
+      "greenSince": "TC-ACT-DOORS",
+      "reason": "The TC organ closes its machine-mail cells through its own L2 door with the undo list written first; a person's cell stays."
+    }
+  }
+}

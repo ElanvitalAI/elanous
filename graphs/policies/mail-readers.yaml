@@ -41,7 +41,8 @@ no_reader:
 # TC-ORG-REPARENT (대표 12-17 «TC 몸 무응답이면 COS 로 상향 흘림» · 내부 문서 `TC-SUPER-ELAN` §4.9 R1): 이 주소는 자기 루프 몸이
 # 살아 있으면(마지막 틱 ≤ 2 × liaison-map sla_min) 직접 배달 · 몸이 조용하면 liaison-map `deputy` 가 주인(턴·신호 = 진짜 우편 · 기계 = 주인
 # 원장 ⊕ 다이제스트) — 기술 파이프라인 기관(착지·리뷰·판정·게이트·런 닥터)의 상향이 죽은 TC 앞에서 증발하지 않는다. 누구 = liaison-map deputy 하나.
-deputy_when_silent: [TC]
+# STOCK-OPS(3차 · 몸 없는 service 레인 주인) — 몸이 없으니 늘 deputy GUARDIAN 이 받는다.
+deputy_when_silent: [TC, STOCK-OPS]
 # 몸 생존 판정 값(kit/mail-door/loop-liveness): 마지막 틱 ≤ silent_after_sla × liaison-map sla_min = 살아 있음 · sla_min 이 없으면 default_sla_min ·
 # 틱 시각이 future_tick_tolerance_min 넘게 미래 = 측정 불가 = 조용함(r1 #47064 — 시계 어긋남이 조용한 몸을 «살아 있음» 으로 남기지 않는다).
 deputy_liveness: { silent_after_sla: 2, future_tick_tolerance_min: 2, default_sla_min: 30 }

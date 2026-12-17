@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PR-TRIAGE-FLEET-ORGAN
+    module: src/ux-sim/sim-world/fleet/pr-triage-fleet-organ.ts

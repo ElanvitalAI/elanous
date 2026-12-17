@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DIRECT-LAND-IDENTITY": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real graph identity nodes carry only unchanged changes and fail closed on unmeasured HOLDs."
+    }
+  }
+}

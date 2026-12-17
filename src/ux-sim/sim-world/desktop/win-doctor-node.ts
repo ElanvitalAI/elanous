@@ -95,6 +95,9 @@ function createEmptyWindowsHost(opts: {
   };
 }
 
+// #46982 hands PowerShell children the resolved absolute powershell.exe path, not the bare name.
+const isPowerShell = (cmd: string) => /(?:^|[\\/])powershell(?:\.exe)?$/i.test(cmd);
+
 function resolveOnPath(host: SyntheticWindowsHost, cmdName: string, pathString: string): string | null {
   const candidates = cmdName.includes('.') ? [cmdName] : [`${cmdName}.exe`, `${cmdName}.cmd`, cmdName];
   for (const rawDir of pathString.split(';')) {
@@ -180,8 +183,15 @@ function makeWinNodeDeps(host: SyntheticWindowsHost, opts: { locale?: 'en' | 'ko
       }
     }),
     removeTree: path => { host.cleaned.push(path); stagedFiles.clear(); },
+    renameDir: (from, to) => {
+      const prefix = normalizeWinPathKey(from) + '\\';
+      const moves = [...host.files.entries()].filter(([k]) => normalizeWinPathKey(k).startsWith(prefix));
+      if (!moves.length) throw Object.assign(new Error('ENOENT ' + from), { code: 'ENOENT' });
+      for (const [k, v] of moves) { host.files.delete(k); host.files.set(win32.join(to, k.slice(from.length + 1)), v); }
+    },
+    now: () => Date.UTC(2026, 11, 17, 9, 0, 0),
     run: (cmd, args, env) => {
-      if (cmd === 'powershell' && /Machine|LocalMachine/.test(args.join(' '))) {
+      if (isPowerShell(cmd) && /Machine|LocalMachine/.test(args.join(' '))) {
         if (/SetValue|SetEnvironmentVariable/.test(args.join(' '))) host.machineWrites++;
         if (args.join(' ').includes("GetEnvironmentVariable('Path','Machine')")) {
           return { code: 0, stdout: [host.env.PATH, host.userPath].filter(Boolean).join(';') };
@@ -201,7 +211,7 @@ function makeWinNodeDeps(host: SyntheticWindowsHost, opts: { locale?: 'en' | 'ko
         const ver = hostFileVersion(host, cmd);
         return ver ? { code: 0, stdout: `${ver}\r\n` } : { code: 1, stdout: '' };
       }
-      if (cmd === 'powershell' && args.join(' ').includes('RunAs')) {
+      if (isPowerShell(cmd) && args.join(' ').includes('RunAs')) {
         host.adminCalls += 1;
         return { code: 1, stdout: '' };
       }
@@ -223,7 +233,7 @@ function makeOnboardingDeps(host: SyntheticWindowsHost, opts: { newShell?: boole
     run: (cmd, args, env) => {
       if (cmd === 'cmd' && args[1] === 'ver') return { code: 0, stdout: 'Microsoft Windows [Version 10.0.26200.10248]' };
       if (cmd === 'wsl.exe') return { code: 1, stdout: '' };
-      if (cmd === 'powershell' && args.join(' ').includes("DoNotExpandEnvironmentNames")) return { code: 0, stdout: host.userPath };
+      if (isPowerShell(cmd) && args.join(' ').includes("DoNotExpandEnvironmentNames")) return { code: 0, stdout: host.userPath };
       return makeWinNodeDeps(host).run!(cmd, args, env ?? { PATH: effectivePath });
 
     },
@@ -298,7 +308,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.match(winNodePlan.action, /SHASUMS256/);
 
       const applied1 = applyDoctorFixes(fixDeps, true, new Set(['win-node']));
-      assert.equal(applied1.exitCode, 0);
+      assert.equal(applied1.exitCode, 0, JSON.stringify(applied1.items));
       assert.equal(applied1.items.find((i) => i.id === 'win-node')?.result, 'fixed');
       assert.equal(host.adminCalls, 0, 'zero administrator calls');
       assert.equal(host.wslCalls, 0, 'zero WSL calls');
@@ -346,9 +356,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(host.userPath.split(';').filter((e) => normalizeWinPathKey(e) === normalizeWinPathKey(EXPECTED_INSTALL_DIR)).length, 1, '0 PATH duplicates');
 
       host.files.set(win32.join(EXPECTED_INSTALL_DIR, 'npx.cmd'), '');
+      // WIN-NODE-VERIFY-FAIL-SELF-HEAL: a broken managed npx is moved aside and re-downloaded (no dead-end verify-failed).
       const broken = applyDoctorFixes(fixDeps, true, new Set(['win-node']));
-      assert.equal(broken.items.find(i => i.id === 'win-node')?.result, 'failed');
-      assert.equal(host.downloads.length, downloadsAfterFirst);
+      assert.equal(broken.items.find(i => i.id === 'win-node')?.result, 'fixed');
+      assert.ok(host.downloads.length > downloadsAfterFirst, 'broken managed install is re-downloaded');
+      assert.equal(hostFileVersion(host, EXPECTED_INSTALL_DIR + '.broken-20261217090000\\npx.cmd'), '', 'broken copy kept aside');
       assert.equal(host.pathWrites.length, 1);
 
       // User PATH deduplication check for trailing slash / casing variant.
@@ -440,10 +452,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       delete registry.setUserPath;
       registry.run = (cmd, args, env) => {
         const script = args.join(' ');
-        if (cmd === 'powershell' && script.includes('DoNotExpandEnvironmentNames')) {
+        if (isPowerShell(cmd) && script.includes('DoNotExpandEnvironmentNames')) {
           return { code: absent.userPath || script.includes('$null -eq $value') ? 0 : 1, stdout: absent.userPath };
         }
-        if (cmd === 'powershell' && script.includes('SetValue') && script.includes("'ExpandString'")) {
+        if (isPowerShell(cmd) && script.includes('SetValue') && script.includes("'ExpandString'")) {
           absent.userPath = env!.ELANOUS_WIN_NODE_USER_PATH!;
           return { code: 0, stdout: '' };
         }

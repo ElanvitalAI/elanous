@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MACHINE-MAIL-NOT-CELL": {
+      "expect": "green",
+      "greenSince": "MACHINE-MAIL-NOT-CELL",
+      "reason": "Machine event mail to the TC organ is acked with a seen receipt and counted per incident lane — no cell, no Rx row, no receipt; people requests still file one fleet goal each."
+    }
+  }
+}

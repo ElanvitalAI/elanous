@@ -501,3 +501,23 @@ test('migration does not impose a deployment cooldown without a recoverable conf
     expect(store.claimHandle(member.id, 'unknowntwo')).toBe('unknowntwo');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('reconfirming a canonical handle cannot retire a second configured slot label', () => {
+  const store = createMemberStore({ path: ':memory:' });
+  stores.push(store);
+  const register = (sub: string) => store.register({
+    sub, email: sub + '@example.test', emailVerified: true, name: sub,
+  }, { consents: { privacy: 'v1', terms: 'v1' } });
+  const owner = register('public-slot-owner');
+  const other = register('public-slot-other');
+  const slot = store.ensureNativeAppSlotForMember(owner.id)!;
+
+  expect(store.claimHandle(owner.id, 'slotowner', 'firstfixture')).toBe('slotowner');
+  expect(store.publicUserSlugForApp(slot.appSlug)).toBe('slotowner');
+  expect(() => store.claimHandle(other.id, 'firstfixture')).toThrow('member ID already taken');
+
+  expect(store.claimHandle(owner.id, 'slotowner', 'secondfixture')).toBe('slotowner');
+  expect(store.claimHandle(other.id, 'secondfixture')).toBe('secondfixture');
+  expect(store.memberForPublicUserSlug('slotowner')).toBe(owner.id);
+  expect(store.memberForPublicUserSlug('secondfixture')).toBe(other.id);
+});

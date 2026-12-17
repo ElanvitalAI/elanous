@@ -19,7 +19,7 @@ export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedi
   return false;
 }
 
-function readFuel(path: string): Record<string, FuelSample> {
+export function readFuel(path: string): Record<string, FuelSample> {
   try { const d = JSON.parse(readFileSync(path, 'utf8')) as unknown; return d && typeof d === 'object' && !Array.isArray(d) ? d as Record<string, FuelSample> : {}; } catch { return {}; }
 }
 function readProbes(path: string): Record<string, number> {
@@ -64,10 +64,47 @@ export function probeClaudeFuel(account: string, home: string, isDefault: boolea
   return null;
 }
 
+/** REVIEW-ROUTE-HONORS-MIX ②: the brain door's per-account hold (quota) and its success report — only what the release needs. */
+export interface FuelDoorPort {
+  holdNow(provider: string, account: string): string | null;
+  /** Every live hold's class (newest first) — a release refuses when any is not quota (absent = only holdNow is known). */
+  holdClasses?(provider: string, account: string): string[];
+  reportOk(provider: string, account: string, consumer: string): void;
+}
 export interface ClaudeSignalDeps {
   readonly stateRoot: string;
   readonly probe?: typeof probeClaudeFuel;
   readonly loggedIn?: (home: string, isDefault: boolean) => boolean;
+  /** absent = the live brain door · null = no door (tests that do not exercise it). */
+  readonly door?: FuelDoorPort | null;
+}
+
+/** Pure — REVIEW-ROUTE-HONORS-MIX ② (OP 12-17): a fresh fuel sample of account X clears X's quota hold at the brain door only when it
+ *  proves room — the SAME account (the probe ran on X's own home) · its seven_day window allowed (not rejected) and used < stop_at ·
+ *  no overage · the sample is newer than the hold (it was just probed). Another account's sample never clears X. */
+export function fuelReleasesHold(sample: FuelSample | null, account: string, stopAt: number, now: number, fiveHourHold = 1): boolean {
+  if (!sample || sample.account !== account) return false;
+  const seven = sample.windows.seven_day;
+  if (!seven || seven.status === 'rejected' || !(seven.resetsAt > now) || seven.used >= stopAt) return false;
+  // the 5-hour window too (#47115 r1 should): a spent 5-hour window would re-hold at once on the next failure
+  const five = sample.windows.five_hour;
+  if (five && five.resetsAt > now && (five.status === 'rejected' || five.used >= fiveHourHold)) return false;
+  if (sample.overage) return false;
+  return now - sample.at <= 5 * 60_000; // not-policy: «just probed» — the sample this decision took, not a cached one
+}
+
+export function liveFuelDoor(): FuelDoorPort | null {
+  // a test run never touches the live brain-door ledger (scenes inject `door`)
+  if (process.env.NODE_ENV === 'test') return null;
+  try {
+    const live = require('../brain-door/live.js') as typeof import('../brain-door/live.js');
+    const door = live.liveBrainDoor(); const host = live.thisHost();
+    return {
+      holdNow: (provider, account) => door.holdNow(host, provider, account),
+      holdClasses: (provider, account) => door.holdsNow(host, provider, account).map((h) => h.cls),
+      reportOk: (provider, account, consumer) => { door.report({ host, candidate: { id: 'probe:claude-fuel', provider, account }, result: { ok: true }, consumer }); },
+    };
+  } catch { return null; }
 }
 
 /** The Claude pool states, probing a stale logged-in account once (sample cache under the state root). */
@@ -90,6 +127,21 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
       // the claim is written BEFORE the probe (#43194 review): a concurrent process (another door · the train) sees it and skips
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
       if (fresh) { sample = fresh; cache[account] = fresh; dirty = true; }
+      // REVIEW-ROUTE-HONORS-MIX ②: the brain door's quota hold on THIS account stays until a success on it — no Claude review runs
+      // while held, so none comes (12-14 → 12-18 self-perpetuating). A fresh sample of this account with room is that success.
+      if (fresh && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
+        const door = deps.door === undefined ? liveFuelDoor() : deps.door;
+        const held = door?.holdNow('claude', account);
+        // only a QUOTA hold is room-shaped — a sign-in / unusable / auth hold is not cleared by a fuel sample (#47115 r1 m1)
+        // …and never over a live non-quota hold under it (an older auth / sign-in / unusable hold would ride the same ok · OP 12-17)
+        const others = door?.holdClasses?.('claude', account).filter((c) => c !== 'quota') ?? [];
+        if (door && held && held.startsWith('quota ') && others.length === 0) {
+          // scope = this account only (an account-less '*' row stays — it answers the provider-wide question, OP 12-17)
+          const basis = door.holdNow('claude', '*') === held ? "'*' row" : 'account row';
+          door.reportOk('claude', account, `review-mix.claude-fuel release scope=${account} basis=${basis} · seven_day ${Math.round(fresh.windows.seven_day!.used * 100)}% < ${Math.round(hands.fuel.stopAt * 100)}% · was: ${held.slice(0, 80)}`);
+          try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('review-mix', 'claude-hold-released', { scope: account, basis, used: fresh.windows.seven_day!.used, held: held.slice(0, 160) }); } catch { /* observation only */ }
+        }
+      }
     }
     return { account, home, loggedIn, sample, resetHint: hands.accounts[account]?.resetHint ?? null };
   });

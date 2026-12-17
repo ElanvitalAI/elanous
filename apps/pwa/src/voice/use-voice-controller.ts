@@ -12,6 +12,8 @@
 // history will surface assistant text via the streaming chat runtime).
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import { createVoiceTranscriptHandler } from '../../../../src/voice/addressee';
 import { startVoiceCapture, type VoiceCaptureHandle } from './voice-capture';
 import { createVoicePlayback, type VoicePlaybackHandle } from './voice-playback';
 import { createVoiceSocket, type VoiceSocketHandle, type VoiceSocketState } from './voice-websocket';
@@ -196,11 +198,10 @@ export function useVoiceController(opts: UseVoiceControllerOpts): UseVoiceContro
           setPhaseSync('speaking');
         },
         onState: (s) => setPhaseSync(mapServerState(s)),
-        onTranscript: (evt) => {
-          if (evt.kind === 'final') {
-            onTranscriptRef.current?.(evt.text);
-          }
-        },
+        onTranscript: createVoiceTranscriptHandler({
+          submit: text => onTranscriptRef.current?.(text),
+          notify: text => toast(text),
+        }),
         onError: (e) => {
           setPhaseSync('error');
           setErrorMsg(e.error);

@@ -1,0 +1,64 @@
+// Shared by browser and desktop. No PCM, gain threshold, persistence or model calls.
+export const askAddressee = '엘라누스에게 하신 지시인가요? “엘라누스”로 시작해 다시 말씀해 주세요.';
+
+type Decision =
+  | { kind: 'command'; text: string }
+  | { kind: 'context'; text: string }
+  | { kind: 'recall'; text: string }
+  | { kind: 'unknown' };
+
+const addressed = /^(?:엘라누스(?:야|에게)?|(?:hey\s+)?elanous)(?:\s*[,，:]\s*|\s+|$)/i;
+const otherSpeaker = /^(?:여보세요|네[, ]|응[, ]|안녕|[가-힣]+\s*(?:님|씨|야|아)[, ！!]|(?:회의|통화|전화)(?:\s*중|에서|로))/;
+const reported = /(?:라고|다고|자고|냐고|달라고|라던데|랬어|했대|했어|했어요|하자|할게|할까요|인가요|맞죠|입니다|네요)[.!?]*$|[“”"「」]|\b(?:said|told|asked|says)\b/i;
+const multipleStatements = /[\r\n]|[.!?]\s+/;
+const politeRequest = /(?:주시면 감사하겠습니다|부탁드립니다)[.!?]*$/;
+const koreanRequest = /(?:줘|주세요|줄래요?|해라|하라|열어|닫아|보여|만들어|옮겨|지워|부탁해요?|(?:실행|요약|정리|검색|시작|중지|추가|삭제|이동|확인)(?:해)?)[.!?]*$/;
+const englishRequest = /^(?:please\s+)?(?:open|close|show|summarize|run|search|create|start|stop)\b/i;
+
+// In an explicitly opened ELS command popup a complete workspace operation
+// already has a target. Never infer that from a substring in free speech.
+const popupOperation = /^(?:새\s*(?:셸|쉘|pane|창)(?:을|를)?\s*(?:열어|만들어)|(?:\S+\s*(?:워크스페이스|공간)에\s*)?탭\s*\S+?(?:을|를)?\s*(?:추가|만들어|열어)|\S+\s*(?:탭|워크스페이스|공간)(?:을|를|으로|로)?\s*(?:삭제|닫아|지워|만들어|추가|옮겨|이동))(?:해)?(?:\s*줘|\s*주세요)?[.!?]*$/;
+
+// One adjacent pair per session, never concatenated into command text.
+export function createAddresseeGate(source: 'mic' | 'popup') {
+  let previous = '', latest = '';
+  function decide(input: string): Decision {
+    const text = input.trim();
+    const prefix = addressed.exec(text);
+    const body = prefix ? text.slice(prefix[0].length).trim() : text;
+    if (otherSpeaker.test(body) || reported.test(body) || multipleStatements.test(body)
+        || (/습니다[.!?]*$/.test(body) && !(prefix && politeRequest.test(body)))) {
+      previous = latest;
+      latest = text;
+      return { kind: 'context', text };
+    }
+    if (prefix && /^주변 대화 보여줘[.!?]*$/.test(body)) {
+      return { kind: 'recall', text: [previous, latest].filter(Boolean).join(' · ') || '주변 대화 없음' };
+    }
+    if (prefix && (koreanRequest.test(body) || englishRequest.test(body) || politeRequest.test(body))) {
+      return { kind: 'command', text: body };
+    }
+    if (!prefix && source === 'popup' && popupOperation.test(text)) return { kind: 'command', text };
+    return { kind: 'unknown' };
+  }
+  return { decide, clear() { previous = latest = ''; } };
+}
+
+/** The PWA socket's final transcript handler. Never submit partial or assistant events. */
+export function createVoiceTranscriptHandler(sinks: {
+  submit: (text: string) => void;
+  notify: (text: string) => void;
+  context?: (text: string) => void;
+}) {
+  const gate = createAddresseeGate('mic');
+  return (event: { kind: 'partial' | 'final' | 'assistant'; text: string }) => {
+    if (event.kind !== 'final' || !event.text.trim()) return;
+    const decision = gate.decide(event.text);
+    switch (decision.kind) {
+      case 'context': sinks.context?.(decision.text); break;
+      case 'recall': sinks.notify(decision.text); break;
+      case 'unknown': sinks.notify(askAddressee); break;
+      case 'command': sinks.submit(decision.text); break;
+    }
+  };
+}

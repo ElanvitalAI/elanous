@@ -198,10 +198,11 @@ export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merge
     // failure memo (O(lines × (gap+1)) — a long run of `}` never blows up the train) · the context anchors may be shared
     // the first line of the sequence is searched only near where its head line lands in the merged file (r1fd #46943)
     // ONE matcher for the merged search and the duplicate counts at head / in main (r1gd #46943: the counts allow the same gap)
-    // `inMerged` adds the merged-only rules (the enclosing chain · a merged line serves one PR line) · `max` placements with distinct starts
-    const placeSeq = (lines: readonly string[], seq: ReadonlyArray<{ text: string; at: number }>, win: [number, number], max: 1 | 2, inMerged: boolean, ignoreTaken = false): number[][] => {
+    // `inMerged` adds merged-only rules; two distinct PR-line placements are ambiguous even with the same context start.
+    const placeSeq = (lines: readonly string[], seq: ReadonlyArray<{ text: string; at: number }>, win: [number, number], max: 1 | 2, inMerged: boolean, ignoreTaken = false, exclude?: { si: number; k: number }, enforceAnchors = false): number[][] => {
       const anchorAt = (si: number) => (seq[0] === before && si === 0) || (seq[seq.length - 1] === after && si === seq.length - 1);
-      const fits = (si: number, k: number) => k < lines.length && lines[k] === seq[si]!.text
+      const fits = (si: number, k: number) => k < lines.length && !(exclude?.si === si && exclude.k === k) && lines[k] === seq[si]!.text
+        && (!inMerged || !enforceAnchors || !anchorAt(si) || (() => { const w = mergedWindow(run.path, seq[si]!.at); return !!w && k >= w[0] && k <= w[1]; })())
         && (!inMerged || ((anchorAt(si) || ignoreTaken || !taken.has(k)) && chainAt('merged', run.path, lines, k) === chainAt('head', run.path, f.head, seq[si]!.at)));
       const failed = new Set<number>();
       const keyOf = (si: number, k: number) => si * (lines.length + 1) + k;
@@ -220,8 +221,15 @@ export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merge
       for (;;) {
         if (si === seq.length) {
           placed.push(pos.slice());
-          if (placed.length >= max) break;
-          si = 0; k = pos[0]! + 1; pos.length = 0; continue;
+          if (max === 2) {
+            // A different completion can share the same start. Exclude each coordinate in turn;
+            // any distinct placement must differ in at least one coordinate.
+            for (let j = 0; j < pos.length; j++) {
+              const alternate = placeSeq(lines, seq, win, 1, inMerged, ignoreTaken, { si: j, k: pos[j]! }, enforceAnchors);
+              if (alternate.length) return [placed[0]!.filter((_, n) => !anchorAt(n)), alternate[0]!];
+            }
+          }
+          break;
         }
         const [, to] = span(si, si ? pos[si - 1]! : -1);
         let hit = -1;
@@ -247,7 +255,7 @@ export function llmOwnChangeMoved(git: GitRun, main: string, head: string, merge
       }
       // Count across the entire merged file, not just the positional window: a distant duplicate is still ambiguous.
       if (v.length > own.length && placeSeq(f.merged, v, whole(f.merged), 2, true, true).length > 1) { ambiguous = true; break; }
-      const got = placeSeq(f.merged, v, win, 1, true);
+      const got = placeSeq(f.merged, v, win, 1, true, false, undefined, true);
       at ??= got[0] ?? null;
     }
     if (ambiguous) { lost.push(`${run.path}:${own[0]!.at + 1}: ${own[0]!.text.slice(0, 80)} (the same lines with their context appear more than once — position unprovable)`); continue; }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REPAIR-PARKED-HEAD-READS-PARK": {
+      "expect": "green",
+      "reason": "A parked line whose memo head differs from its park head requeues from the repaired result; the tail head and the first-token read stay pinned.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

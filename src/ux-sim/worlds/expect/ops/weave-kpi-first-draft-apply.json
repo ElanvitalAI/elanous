@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WEAVE-KPI-FIRST-DRAFT-APPLY": {
+      "expect": "green",
+      "greenSince": "WEAVE-KPI-FIRST-DRAFT-APPLY",
+      "reason": "Ten canvas attempts yield both rates and one field suggestion at the third matching refusal. Empty rates are unmeasured."
+    }
+  }
+}

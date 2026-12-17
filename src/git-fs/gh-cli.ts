@@ -179,8 +179,8 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
   if (!opts.bin) {
     const local = localGhAnswer(args, opts.cwd ?? process.cwd(), governor
       ? { openPrs: snapshotFileOpenPrs(governor.stateRoot, governor.now(), governor.policy.snapshot.staleMaxSec * 1000),
-          // GH-PRVIEW-LOCAL-1206: `pr view <N> --json …` from the shared snapshot (one refresher) ⊕ git head
-          viewPrs: snapshotViewPrs(governor, (a, o) => runGhCliWithResult(a, o)) } : {});
+          // Read an existing snapshot only: a single view must not block on a full snapshot refresh.
+          viewPrs: snapshotViewPrs(governor, null) } : {});
     if (local) {
       if (governor) { try { appendLedger(governor, { ...ledgerWho(governor), k: 'rest', w: 0, l: local.label, o: 'cache' }); } catch { /* bookkeeping */ } }
       return ghResult(args, local.stdout, Buffer.alloc(0), local.status);
@@ -207,11 +207,14 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
       )
     : { args: prAttribution.args, cleanup: () => {}, injected: false, supersedes: [] as number[], fingerprint: null };
   const effectiveArgs = prSupersede.args;
+  // A cold view goes through the governor, but must not wait indefinitely for the child.
+  const timeoutMs = opts.timeoutMs ?? (args[0] === 'pr' && args[1] === 'view' && governor
+    ? governor.policy.snapshot.waitForRefresherSec * 1000 : undefined);
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   try {
     for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
       last = governGhRun(governor, effectiveArgs, () => {
-        const result = spawnSync(opts.bin ?? 'gh', effectiveArgs, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}) });
+        const result = spawnSync(opts.bin ?? 'gh', effectiveArgs, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(timeoutMs ? { timeout: timeoutMs } : {}) });
         return { stdout: asBuffer(result.stdout), stderr: Buffer.concat([asBuffer(result.stderr), result.error ? Buffer.from(String(result.error)) : Buffer.alloc(0)]), status: result.status };
       });
       if (!shouldRetry(effectiveArgs, attempt, last)) break;

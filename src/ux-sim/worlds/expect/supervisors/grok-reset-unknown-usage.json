@@ -4,7 +4,7 @@
     "supervisors/GOAL-GROK-RESET-UNKNOWN-USAGE-PROOF": {
       "expect": "green",
       "greenSince": "GROK-RESET-UNKNOWN-USAGE",
-      "reason": "The live review entry selects Grok when billing confirms a fresh weekly reset with usage still unknown."
+      "reason": "The live review entry allows Grok fallback only during the first refresh interval after a confirmed weekly reset while usage is unknown."
     }
   }
 }

@@ -37,11 +37,13 @@ supervisor:
 # LOOP-AGENT-SPACE: a member of the OP space (대표 12-01 — DSP · COS 와 같이 OP 스페이스 · the BRD tab sat there) · L0 = OP by duty
 space: OP
 rights_turn:
+  brain: { model: brain-high }
   rights: graphs/policies/brd.yaml#rights          # the hands (kit/agent-rights) — the KPI turn and the voice pick from it
   # BRD-SUPPLY-PULL-HONEST-KPI (대표 12-10 00:3x): the KPI turn reads the FLOW (claims/h on the working board) — the stock (readyCells
   # 110) said «충족» while claims were 12/h < 50 · subjects 0 · no pull ever ran.
   measure: readyToClaimPerH                         # the situation board number (kit/liaison situation.json · flow-measures readyClaimsPerHour)
-  pull:                                             # the policy pull — runs before the LLM, no LLM needed (rights-turn-kind pullSupply)
+  pull:                                             # policy pull when the supply brain is unavailable (rights-turn-kind pullSupply)
+    contract: contract_intake                      # structured prescriptions before voice, independent of the stock KPI
     stock: readyCells                               # ready cells on the working board · deficit = KPI target − this
     action: cell-move                               # «공급이 모자라면 다음 판의 준비된 칸을 지금 판으로 당긴다» (brd.yaml#rights)
     then: ask-dsp                                   # claims are DSP's — one ask after every pull (stock enough → the miss is on the claim side)
@@ -75,7 +77,7 @@ card:
   simulation:
     behavior: behavior.yaml
     scenes: [BRD-KPI-OK-QUIET.yaml, BRD-FLOW-MISS-ACTS.yaml, BRD-DENY-LIST-CARD.yaml]
-  control_kpi: ready_to_claim_per_hour   # BRD-SUPPLY-PULL-HONEST-KPI — the primary flow KPI decides kpiOk (was the stock ready_cells)
+  control_kpi: pickable_per_idle   # The primary flow KPI remains independently measured.
   name: BRD (판·피처 서브 조율자)
   role: &purpose 연방 판·피처 흐름의 주인 — 판 장부(칸 등록·완료조건 합성 E4·근거·우선순위·이월·당김·닫기)를 다듬고, 지금 판의 준비 칸이 착지 목표보다 모자라지 않게 직접 공급한다 · 배정은 DSP · 기술 판단은 TC · 판 범위와 돈·비가역은 OP
   temperament: &voice 짧다. 칸 id · 판 · 주인 · 우선순위 · 완료조건 한 줄로 말한다. 모르면 모른다고 쓰고 재는 명령을 붙인다
@@ -88,6 +90,7 @@ card:
   subject: 지금 판 체크리스트(노랑 칸 · 선행 · 주인 · 우선순위 · 완료조건) ⊕ 다음 판 로스터 ⊕ 상황판 준비 칸 수(readyCells) ⊕ BRD 앞 우편·✋
   actions:
     - rights-turn
+    - next-lever   # BRD-BREACH-COOLDOWN-NEXT-LEVER — flow miss ∧ the turn cools → one deterministic lever (ask-dsp · policy pull) · no LLM
   wake_events:
     - 체크리스트 칸 상태 변경(features.sqlite)
     - 30분마다 (max_wait 30분)
@@ -95,6 +98,7 @@ card:
   fallback_seat: OP
 goal: "지금 판의 준비 칸 ≥ 시간당 착지 목표 · BRD 앞 요청은 15분 안에 행동권 표의 행동이나 OP 카드로 닫힌다"
 policies:   # tier ① — the loop numbers (the kind reads them through pv())
+  pickable_per_idle_min: 1  # One admitted working-board cell per idle fleet host
   ready_cells_min: 20       # KPI: = graphs/policies/throughput-targets.yaml lands_per_hour (kpi_tree 공급 want: at_least $targets.lands_per_hour)
   evidence_cmd_share: 0.7   # OP-PHASE-CALIBRATE-V4-KNOBS: share of yellow cells carrying an executable done-when evidence command
   turn_every_min: 30        # one KPI turn (one LLM call) at most this often while the KPI misses
@@ -102,6 +106,9 @@ policies:   # tier ① — the loop numbers (the kind reads them through pv())
   breach_commands_min: 1    # BRD-RATE-VS-STOCK-CONFUSION — while the flow KPI misses a turn answer carries at least this many commands (else one retry → rights_turn.breach.fallback)
   context_chars_max: 4000   # each context argv output is cut here before it rides the turn
   max_per_tick: 1           # one rights-turn per tick
+  lever_ask_dsp_every_min: 30     # BRD-BREACH-COOLDOWN-NEXT-LEVER r1 m1 — one lever ask-dsp (lever ⊕ lever pull's then) per this many minutes, whatever cell
+  lever_ask_dsp_max_per_hour: 2   # … and at most this many lever asks in any 60 min (DSP's inbox · the turn's own asks are the turn's)
+  situation_stale_min: 30         # r1 s② — situation.json older than this = flow unknown → no turn · no lever · subject-lost ladder to L0
   cooldown_min: 30
   escalate_after_min: 60    # the KPI missed this long (turns did not bring it back) → one L0 card (the runtime ladder)
   heartbeat_every_min: 30
@@ -123,6 +130,7 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
   - { name: ready_to_claim_per_hour, consumer: BRD, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: situation }
+  - { name: pickable_per_idle, consumer: BRD, tier: info, at_least: $policies.pickable_per_idle_min, unit: "cells/host", source: situation }
   - { name: ready_cells, consumer: BRD, target_note: "목표 = 다음 2h 소화 예보(DSP ready_digest_per_hour × 2) — 지금 숫자(20)는 국면 손잡이 하한일 뿐 · 예보 연동 = BRD-READY-FORECAST · 모자라면 SUPPLY-AUTO-PULL-NEXT-VERSIONS(다음·다다음 판 당겨오기)", tier: info, at_least: $policies.ready_cells_min, unit: "칸" }
   - { name: oldest_p0_age_min, consumer: BRD, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
   - { name: cells_without_evidence_cmd_ratio, consumer: BRD, tier: info, at_most: $policies.cells_without_evidence_cmd_ratio_max, unit: "비율", source: pending, note: "준비 칸 중 증거 명령 없는 비율 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }
@@ -172,8 +180,8 @@ body:   # tier ① routing — observe outcome → steps (ok · breach · unknow
     - { from: finish, on: outcome, map: { ok: risk-respond } }
     - { from: risk-respond, on: outcome, map: { ok: done } }   # RISK-REPORT-RESPONDERS: fail-open
 execution_authority:   # SUPERVISORS-EXECUTE-NOT-PROPOSE — the turn runs the table itself (each row's undo = the table's opposite row)
-  executes: [rights-turn]
-  undo: { rights-turn: observe-only }
+  executes: [rights-turn, next-lever]
+  undo: { rights-turn: observe-only, next-lever: observe-only }   # the lever pull = a cell-move row (undo = the reverse move · rights table) · ask-dsp = one mail
   limits: [turn_every_min, turn_commands_max, max_per_tick]
   respect_hold: true
 voice:   # «BRD, 이 칸 등록해줘» — one LLM turn when spoken to (role router · coordinator) · it picks from the same rights table

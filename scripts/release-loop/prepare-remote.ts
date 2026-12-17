@@ -10,11 +10,10 @@
 // Q: how does prepare run off the HQ by default, never silently back on it?
 // A: this script — the WHOLE prepare runs on the first ledger host whose agent mirror holds the cut (freshness check: the
 //    commit, fetching release/<v> once if missing), the prepared dir comes back (rsync · e2e scratch left behind) with its
-//    manifest re-pointed to the local paths, and the critpath that follows sees «already prepared». Every host failing → rc 1
-//    with each host's reason: the step's hard stop is the OP card. No HQ fallback.
+//    manifest re-pointed to the local paths, and the critpath that follows sees «already prepared». Remote infrastructure exhausted → alarm and prepare on HQ. Build failures remain hard stops.
 //
 // 세 얼굴: 관측 = 호스트별 시도 줄(PREPARE_REMOTE host=… outcome=…) / 판단 근거 = 원장 호스트 순서 ⊕ 미러에 컷이 있나 /
-//          수복과 인계 = 다음 호스트 → 전부 실패면 rc 1(OP 카드 · HQ 로 안 돌림).
+//          수복과 인계 = 다음 호스트 → 인프라 소진 시 OP 경보 후 HQ 실행.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -63,7 +62,7 @@ export function relocateManifest(dir: string, out: string): void {
   writeFileSync(p, `${JSON.stringify({ ...m, publicDir: join(out, 'public'), distDir: join(out, 'dist'), preparedOn: m.preparedOn ?? 'remote' }, null, 2)}\n`);
 }
 
-export interface Attempt { host: string; outcome: 'ok' | 'mirror-stale' | 'prepare-failed' | 'pull-failed'; detail: string }
+export interface Attempt { host: string; outcome: 'ok' | 'push-failed' | 'infra-failed' | 'mirror-stale' | 'prepare-failed' | 'pull-failed'; detail: string }
 export interface PrepareRemoteResult { ok: boolean; host?: string; attempts: Attempt[]; skipped?: string }
 
 /** The host mirror as a push target (`host:path` · a ~/ path is relative to the remote home). */
@@ -81,7 +80,14 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
   for (const host of o.hosts) {
     // freshness: the host mirror has no forge access (0.4.10: «correct access rights» on two gate hosts) — the HQ pushes the cut as a
     // content-addressed gate ref (the same ref the gate desk uses · idempotent); the remote half then checks it is really there.
-    if (o.repo) exec('git', ['-C', o.repo, 'push', '-q', mirrorTarget(host, o.mirror), `${o.sha}:refs/elanous/gate/${o.sha}`]);
+    if (o.repo) {
+      const push = exec('git', ['-C', o.repo, 'push', '-q', mirrorTarget(host, o.mirror), `${o.sha}:refs/elanous/gate/${o.sha}`]);
+      if (push.status !== 0) {
+        attempts.push({ host, outcome: 'push-failed', detail: `mirror push rc ${push.status}` });
+        log(`PREPARE_REMOTE host=${host} outcome=push-failed`);
+        continue;
+      }
+    }
     const r = exec('ssh', [...SSH, host, 'bash', '-s'], script);
     const text = `${r.stdout}\n${r.stderr}`;
     const dir = /PREPARE_REMOTE_DIR=(\S+)/u.exec(text)?.[1];
@@ -89,6 +95,12 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
     const tail = text.trim().split('\n').slice(-4).join(' | ').slice(0, 400);
     if (/PREPARE_REMOTE_MIRROR_STALE/u.test(text)) { attempts.push({ host, outcome: 'mirror-stale', detail: 'cut not in the host mirror (release/<v> fetch failed)' }); log(`PREPARE_REMOTE host=${host} outcome=mirror-stale`); continue; }
     const prepDir = /PREPARE_REMOTE_OK=(\S+)/u.exec(text)?.[1];
+    if (r.status === 255 || r.status === null || (r.status !== 0 && /unshallow|shallow update not allowed/iu.test(text))) {
+      attempts.push({ host, outcome: 'infra-failed', detail: `rc ${r.status} · ${tail}` });
+      log(`PREPARE_REMOTE host=${host} outcome=infra-failed`);
+      cleanup();
+      continue;
+    }
     if (r.status !== 0 || !prepDir) { attempts.push({ host, outcome: 'prepare-failed', detail: `rc ${r.status} · ${tail}` }); log(`PREPARE_REMOTE host=${host} outcome=prepare-failed rc=${r.status}`); cleanup(); continue; }
     const incoming = `${o.out}.incoming`;
     rmSync(incoming, { recursive: true, force: true }); mkdirSync(dirname(o.out), { recursive: true });
@@ -104,7 +116,13 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
     attempts.push({ host, outcome: 'ok', detail: prepDir }); log(`PREPARE_REMOTE host=${host} outcome=ok`);
     return { ok: true, host, attempts };
   }
-  return { ok: false, attempts };
+  // A failed build on the cut is not evidence that the infrastructure was exhausted.
+  if (attempts.some(a => a.outcome === 'prepare-failed')) return { ok: false, attempts };
+  log(`PREPARE_HQ_ALARM HQ last resort: ${attempts.map(a => a.host + ':' + a.outcome).join(', ') || 'no eligible ledger host'}`);
+  const local = exec('bun', ['bin/elanous.mjs', 'release', 'prepare', '--version', o.version, '--source', o.sha, '--out', o.out]);
+  const ok = local.status === 0 && existsSync(join(o.out, 'release.json'));
+  attempts.push({ host: 'hq', outcome: ok ? 'ok' : 'prepare-failed', detail: `local prepare rc ${local.status}` });
+  return { ok, host: 'hq', attempts };
 }
 
 if (import.meta.main) {
@@ -114,13 +132,12 @@ if (import.meta.main) {
     const { hostsFor } = await import('../../src/kit/resource-facts/route.js');
     const { GATE_REMOTE_DEFAULTS } = await import('../../src/self-implement/gate-remote.js');
     const hosts = arg('hosts')?.split(',').filter(Boolean) ?? hostsFor('full-gate');
-    if (!hosts.length) throw new Error('no full-gate host in the world ledger');
     // the export's private redaction table is this (HQ) host's — the one public-export reads here (ELANOUS_EXPORT_REDACTIONS or ~/.elanous)
     const table = process.env.ELANOUS_EXPORT_REDACTIONS?.trim() || join(homedir(), '.elanous', 'export-redactions.tsv');
     const r = prepareRemote({ version, sha, out, hosts, mirror: arg('mirror') ?? GATE_REMOTE_DEFAULTS.mirror, repo: arg('repo') ?? process.cwd(),
       redactions: existsSync(table) ? readFileSync(table, 'utf8') : null });
     process.stdout.write(`${JSON.stringify(r)}\n`);
-    if (!r.ok) process.stderr.write(`prepare-remote: every ledger host failed (${r.attempts.map(a => `${a.host}:${a.outcome}`).join(' · ')}) — not run on the HQ (RELEASE-HEAVY-STEPS-REMOTE)\n`);
+    if (!r.ok) process.stderr.write(`prepare-remote: prepare failed (${r.attempts.map(a => `${a.host}:${a.outcome}`).join(' · ')}) (RELEASE-HEAVY-STEPS-REMOTE)\n`);
     process.exit(r.ok ? 0 : 1);
   } catch (e) { process.stderr.write(`prepare-remote: ${e instanceof Error ? e.message : String(e)}\n`); process.exit(1); }
 }

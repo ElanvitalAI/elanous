@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChecklistAddInput } from '../../../release-loop/checklist.js';
-import { readLedger, tickLand, UNKNOWN_REVIEW_FAIL_HIT, type LandDeps, type PrInfo, type TerraReview } from '../../../land-graph/land-graph.js';
+import { readLedger, tickLand, UNKNOWN_REVIEW_FAIL_HIT, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import { inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue } from '../../../land-graph/post-land-security-fu.js';
 import { loadRepairCellPolicy } from '../../../land-graph/repair-cell.js';
 import { loadReviewHoldPolicy, reviewAdmission, type ReviewRecord } from '../../../land-graph/review-hold.js';
@@ -137,14 +137,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } finally { rmSync(root, { recursive: true, force: true }); }
   },
 }, {
-  // SECURITY-PRE-LAND-GATE-REMOVE (terra r1 #6): a post-land security FAIL on a NON-security-4 path lands, carries the receipt line ⊕ the
-  // check hit, and the window gives it ONE security-only review (not closed blind below the threshold) · its scored readback with a
-  // secret finding then opens ONE FU row ⊕ ONE SECURITY-FU cell whose contract class is the score's basis (secret — not the path).
+  // The counted re-read has no class. Its 0.5 check score closes below threshold.
   // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ②): the FAIL first comes with an UNKNOWN finding count — the land waits a same-head
   // re-read (review-required · nothing lands); the re-read counts one security finding and that reading lands (security post-land).
   // Re-read allowance pinned to 1 (shipped 0 until REVIEW-UNKNOWN-REREAD-LOOP).
   id: 'SECURITY-UNKNOWN-FAIL-POST-LAND-REVIEW',
-  title: 'An unknown-count FAIL on a non-security path waits one re-read; the counted re-read lands, gets one post-land security review in the window, and its scored readback opens one FU cell',
+  title: 'An unknown-count FAIL on a non-security path waits one re-read; the counted re-read lands and closes below threshold without review or FU',
   async run({ random }) {
     const root = mkdtempSync(join(tmpdir(), 'sim-sec-unknown-fail-'));
     try {
@@ -162,7 +160,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let liveSnapshot = false;
       let open: PrInfo[] = [b];
       const requests: number[] = [];
-      let readback: TerraReview | null = null;
       const cells: string[] = []; const ids = new Set<string>(); const cellClasses: string[] = [];
       const reviews: ReviewRecord[] = [{ head: b.head, verdict: 'fail', reviewer: 'terra', at: new Date(clock - 600_000).toISOString(), must: 1 }];
       const d: LandDeps = {
@@ -174,7 +171,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         landedPr: async n => (n === b.number && merged.has(n) ? { ...b, state: 'MERGED' } : null),
         receipt: (n, h) => ({ dir: `/r/${n}-${h.slice(0, 12)}-simhost`, head: h, host: 'simhost', focused: ['src/sim/x.test.ts'], rawDir: '/raw' }),
         olderReceiptHead: () => null, focused: () => ({ pass: 5, fail: 0 }), security: () => [], terra: () => null,
-        postLandReadback: () => readback,
         reviewHold: pr => reviewAdmission({
           pr: pr.number, head: pr.head, title: pr.title, labels: [], files: pr.files, landHold: null,
           pregateSecurity: { status: 'LIGHT_PASS_NOT_FULL_GATE', candidates: 0 },
@@ -201,7 +197,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       open = []; clock = inside; liveSnapshot = true;
       await tickLand(d);
       const afterWindow = { requests: requests.length, fu: readSecurityFuQueue(root).length, cells: cells.length };
-      readback = { verdict: 'fail', securityFindings: ['secret: api token printed to the log'] };
       clock += 60_000;
       await tickLand(d);
       clock += 60_000;
@@ -210,9 +205,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         afterWindow, requests: requests.length, fu: readSecurityFuQueue(root).map(r => `${r.pr}:${r.source ?? '-'}:${(r.classes ?? []).join('+')}`), cells, cellClasses };
       const ok = reread.landed === 0 && reread.action === 'wait' && reread.cls === 'review-required' && reread.unknown
         && got.landed.join(',') === String(b.number) && got.line
-        && afterWindow.requests === 1 && afterWindow.fu === 0 && afterWindow.cells === 0
-        && got.requests === 1 && got.fu.join(',') === `${b.number}:review:secret` && got.cells.join(',') === `SECURITY-FU-${b.number}`
-        && cellClasses.join(',') === 'secret';
+        && afterWindow.requests === 0 && afterWindow.fu === 0 && afterWindow.cells === 0
+        && got.requests === 0 && got.fu.length === 0 && cells.length === 0
+        && readLedger(root).filter(r => r.pr === b.number && r.event === 'post-land-reviewed'
+          && r.why === 'clear · check score 0.5 < 0.6 · no security review').length === 1;
       return ok ? { ok: true } : { ok: false, reason: 'unknown-count FAIL handoff mismatch', diff: JSON.stringify(got) };
     } finally { rmSync(root, { recursive: true, force: true }); }
   },

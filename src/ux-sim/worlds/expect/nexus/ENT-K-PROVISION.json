@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ENT-K-PROVISION": {
+      "expect": "red",
+      "reason": "The synthetic read fails closed; actual enterprise provisioning and an operational record have not been verified.",
+      "redReason": "operational provisioning and record not verified"
+    }
+  }
+}

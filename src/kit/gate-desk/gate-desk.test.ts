@@ -476,7 +476,7 @@ test('STAGE-SLOTS-BY-PRESSURE (test stage): laneCap bounds pregate launches, lan
   expect(wrote).toBe(true);
   const sigs = stageSignals(readStageSignals(stageSignalsPath(dir)), 'test');
   expect(sigs.length).toBe(1);
-  expect(sigs[0]).toMatchObject({ stage: 'test', waiting: 1, cap: 2, done: 1, refused: { 'pregate-timeout': 1, 'host-overload': 1 } });
+  expect(sigs[0]).toMatchObject({ stage: 'test', waiting: 1, cap: 2, done: 1, refused: { 'pregate-timeout': 1, 'desk-busy': 1 } });
 
   // Normal L2 RED pregate-light containing changed-tsc=0 must NOT count as pregate-timeout; torn events.jsonl line must not drop subsequent busy rows.
   submit(store, kinds, { kind: 'pregate-light', by: 'HAND-01', params: { pr: '203', head: '4'.repeat(40) } }, 1_700_000_130_000);
@@ -497,7 +497,7 @@ test('STAGE-SLOTS-BY-PRESSURE (test stage): laneCap bounds pregate launches, lan
   const sigs2 = stageSignals(readStageSignals(stageSignalsPath(dir)), 'test');
   expect(sigs2.length).toBe(2);
   expect(sigs2[1]?.cap).toBe(2);
-  expect(sigs2[1]?.refused).toEqual({ 'host-overload': 1 });
+  expect(sigs2[1]?.refused).toEqual({ 'desk-busy': 1 });
 });
 
 // GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST): pregate-wait 15 PRs · median 135 min — jobs that failed «infra push-failed» on a

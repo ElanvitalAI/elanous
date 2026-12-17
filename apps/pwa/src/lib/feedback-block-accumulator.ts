@@ -20,7 +20,7 @@
 //     enum) is the caller's job (daemon-client's parsePromptSseStream
 //     drops malformed envelopes before they reach here).
 
-import type { ChatBlock } from './chat-runtime';
+import type { ChatBlock } from './chat-message-types';
 import type { FeedbackEnvelopeWire } from './feedback-envelope';
 
 /** Per-kind narrowing for the envelope payloads we render. Wire-mirror

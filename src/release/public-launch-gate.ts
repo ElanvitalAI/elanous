@@ -1,3 +1,4 @@
+import { type InstallationTarget, validateRealRunReceipt } from '../self-implement/zero-base-codex-real-test.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { coerce, gte } from 'semver';
@@ -49,6 +50,7 @@ export interface ZeroBaseMachineRun {
 export interface ZeroBaseCodexRealTestReceipt extends ReceiptBase {
   readonly id: 'ZERO-BASE-CODEX-REAL-TEST';
   readonly machines: readonly ZeroBaseMachineRun[];
+  readonly realRunEvidence?: unknown;
 }
 
 export interface DesktopReleaseArtifact {
@@ -227,8 +229,8 @@ function validateReceiptCommon(receipt: PublicLaunchReceipt, targetReleaseId: st
   return problems;
 }
 
-function validateZeroBaseReceipt(receipt: ZeroBaseCodexRealTestReceipt): string[] {
-  const problems: string[] = [];
+function validateZeroBaseReceipt(receipt: ZeroBaseCodexRealTestReceipt, target: InstallationTarget): string[] {
+  const problems: string[] = validateRealRunReceipt(receipt.realRunEvidence, target).map(problem => `ZERO-BASE-CODEX-REAL-TEST ${problem}`);
   if (!Array.isArray(receipt.machines) || receipt.machines.length === 0) {
     problems.push('ZERO-BASE-CODEX-REAL-TEST has no machine test runs');
     return problems;
@@ -486,25 +488,28 @@ export function evaluatePublicLaunchGate(
   }
 
   const prerequisites = {} as Record<PrerequisiteId, PrerequisiteCheckResult>;
-  let winReceipt: DesktopWinBuildReceipt | null = null;
-  let macReceipt: DesktopMacReleaseReceipt | null = null;
+  // Select both artifacts before checking evidence, regardless of prerequisite order.
+  const selections = new Map(PUBLIC_LAUNCH_PREREQUISITE_IDS.map(id =>
+    [id, pickReceiptForPrerequisite(id, input.receipts, releaseId)] as const));
+  const win = selections.get('DESKTOP-WIN-BUILD')!;
+  const mac = selections.get('DESKTOP-MAC-RELEASE')!;
+  const winArtifact = !win.selectionProblems.length && win.receipt?.id === 'DESKTOP-WIN-BUILD' ? win.receipt.artifact : undefined;
+  const macArtifact = !mac.selectionProblems.length && mac.receipt?.id === 'DESKTOP-MAC-RELEASE' ? mac.receipt.artifact : undefined;
 
   for (const id of PUBLIC_LAUNCH_PREREQUISITE_IDS) {
-    const { receipt, selectionProblems } = pickReceiptForPrerequisite(id, input.receipts, releaseId);
+    const { receipt, selectionProblems } = selections.get(id)!;
     const problems: string[] = [...selectionProblems];
 
     if (receipt && selectionProblems.length === 0) {
       problems.push(...validateReceiptCommon(receipt, releaseId));
       switch (receipt.id) {
         case 'ZERO-BASE-CODEX-REAL-TEST':
-          problems.push(...validateZeroBaseReceipt(receipt));
+          problems.push(...validateZeroBaseReceipt(receipt, { releaseId, mac: macArtifact, windows: winArtifact }));
           break;
         case 'DESKTOP-WIN-BUILD':
-          winReceipt = receipt;
           problems.push(...validateDesktopArtifact('DESKTOP-WIN-BUILD', 'windows', receipt.artifact, releaseId, deps));
           break;
         case 'DESKTOP-MAC-RELEASE':
-          macReceipt = receipt;
           problems.push(...validateDesktopArtifact('DESKTOP-MAC-RELEASE', 'mac', receipt.artifact, releaseId, deps));
           if (requiresCleanMac) {
             const now = (deps.now?.() ?? new Date()).getTime();
@@ -552,8 +557,6 @@ export function evaluatePublicLaunchGate(
   }
 
   const coherenceProblems: string[] = [];
-  const winArtifact = winReceipt?.artifact;
-  const macArtifact = macReceipt?.artifact;
   if (!winArtifact || !macArtifact) {
     coherenceProblems.push('Windows and macOS desktop releases must both be present to launch together');
   } else {

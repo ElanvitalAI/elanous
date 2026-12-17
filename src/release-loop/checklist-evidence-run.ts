@@ -11,23 +11,42 @@ import { parse } from 'yaml';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, runOnRemote, type GateRemoteRunner, type GateRemoteSettings } from '../self-implement/gate-remote.js';
 import { parseJobKinds } from '../kit/gate-desk/index.js';
+import { CliUserError } from '../cli/cli-user-error.js';
+import { scenePackagesAtCommit, type GitRead, type ScenePackagesAt } from '../ux-sim/sim-world/scene-packages.js';
 
 // JUD #39237 ⓒ1: 칸 제목은 여러 자리가 쓰는 원장 텍스트다 — 셸로 돌리지 않는다. 시험 경로와 시뮬레이션 참조만 argv 로 허용한다.
-const EVIDENCE_PATH_ARG = /^(?:\.\/)?[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
-// Only scene/shard identifiers reach the sim CLI. File paths, arbitrary options and shell syntax stay outside the allow-list.
-const SIM_IDENTIFIER = '[A-Za-z0-9][A-Za-z0-9_-]*';
-const SIM_IDENTIFIER_RE = new RegExp(`^${SIM_IDENTIFIER}$`, 'u');
-const SIM_REF = `${SIM_IDENTIFIER}/${SIM_IDENTIFIER}`;
-const SIM_RUN = new RegExp(`^eln +sim +run +(['"]?)(${SIM_REF})\\1((?: +\\S+)*)$`, 'u');
-const SIM_ELAN = new RegExp(`^eln +sim +elan +(${SIM_IDENTIFIER})((?: +\\S+)*)$`, 'u');
+const patternKeys = ['bun_test', 'test_path', 'sim_run', 'sim_elan', 'identifier', 'head_word', 'option_name'] as const;
+type EvidencePatterns = Record<typeof patternKeys[number], RegExp>;
+function compilePatterns(raw: unknown): EvidencePatterns {
+  const patterns = {} as EvidencePatterns;
+  for (const key of patternKeys) {
+    const source = (raw as Record<string, unknown> | undefined)?.[key];
+    if (typeof source !== 'string' || !source.trim()) throw new Error(`Missing evidence pattern: ${key}`);
+    patterns[key] = new RegExp(`^(?:${source})$`, 'u');
+  }
+  return patterns;
+}
+
+/** JUDGE-E4-COMMAND-FROM-CONTRACT: the one spelling of a derived evidence command — the same shape SIM_RUN / the bun test branch of
+ *  parseEvidenceRunCommand accept (callers still parse it: the registry and the path rules decide). */
+export const simRunEvidenceCommand = (ref: string, cell: string): string => `eln sim run ${ref} --cell ${cell}`;
+export const testEvidenceCommand = (paths: readonly string[]): string => `bun test ${paths.join(' ')}`;
 
 /** JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: the options an evidence command may carry after `eln sim run <ref>` / `eln sim elan <agent>`.
  *  Each option takes one value: `identifier` = a scene/cell id token · a list = exactly one of those words. The values live in
  *  graphs/policies/judging.yaml `evidence_command` (a deterministic option is added there, not here). */
 export type EvidenceOptionRule = 'identifier' | readonly string[];
-export interface EvidenceCommandPolicy { readonly simRunOptions: Readonly<Record<string, EvidenceOptionRule>>; readonly simElanOptions: Readonly<Record<string, EvidenceOptionRule>> }
-/** The floor when the policy file cannot be read: the allow-list before the policy existed (`eln sim elan … --scene <id>` only). */
-export const EVIDENCE_COMMAND_POLICY_FLOOR: EvidenceCommandPolicy = { simRunOptions: {}, simElanOptions: { scene: 'identifier' } };
+/** EVIDENCE-RUN-TREE-SIM-FORM: words a sim evidence command may start with · `universe` = what the receipt records with the HEAD sha. */
+export interface EvidenceSimHead { readonly head: string; readonly universe?: string }
+export interface EvidenceCommandPolicy {
+  readonly patterns: EvidencePatterns | null;
+  readonly simRunOptions: Readonly<Record<string, EvidenceOptionRule>>; readonly simElanOptions: Readonly<Record<string, EvidenceOptionRule>>;
+  /** Absent = the floor heads (`eln` only). */
+  readonly simHeads?: readonly EvidenceSimHead[] }
+/** The floor heads: `eln` only — a missing or malformed `sim_heads` list never admits another spelling. */
+export const EVIDENCE_SIM_HEADS_FLOOR: readonly EvidenceSimHead[] = [{ head: 'eln' }];
+/** Without valid policy patterns no command can run. */
+export const EVIDENCE_COMMAND_POLICY_FLOOR: EvidenceCommandPolicy = { patterns: null, simRunOptions: {}, simElanOptions: { scene: 'identifier' }, simHeads: EVIDENCE_SIM_HEADS_FLOOR };
 const judgingPolicyFile = fileURLToPath(new URL('../../graphs/policies/judging.yaml', import.meta.url));
 const jobKindsPolicyFile = fileURLToPath(new URL('../../graphs/policies/job-kinds.yaml', import.meta.url));
 
@@ -39,14 +58,26 @@ export function evidenceRunTimeoutMs(file: string = jobKindsPolicyFile): number 
   if (!kind) throw new Error(`job-kinds policy has no e4-evidence kind: ${file}`);
   return kind.timeoutMin * 60_000;
 }
-function optionRules(raw: unknown): Record<string, EvidenceOptionRule> | null {
+function optionRules(raw: unknown, patterns: EvidencePatterns): Record<string, EvidenceOptionRule> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out: Record<string, EvidenceOptionRule> = {};
   for (const [name, rule] of Object.entries(raw as Record<string, unknown>)) {
-    if (!/^[a-z][a-z0-9-]*$/u.test(name)) return null;
+    if (!patterns.option_name.test(name)) return null;
     if (rule === 'identifier') out[name] = 'identifier';
-    else if (Array.isArray(rule) && rule.length && rule.every(word => typeof word === 'string' && SIM_IDENTIFIER_RE.test(word))) out[name] = rule as string[];
+    else if (Array.isArray(rule) && rule.length && rule.every(word => typeof word === 'string' && patterns.identifier.test(word))) out[name] = rule as string[];
     else return null;
+  }
+  return out;
+}
+function simHeads(raw: unknown, patterns: EvidencePatterns): EvidenceSimHead[] | null {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const out: EvidenceSimHead[] = [];
+  for (const entry of raw as unknown[]) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const { head, universe, ...rest } = entry as Record<string, unknown>;
+    if (Object.keys(rest).length || typeof head !== 'string' || !head.trim().split(/ +/u).every((word) => patterns.head_word.test(word))) return null;
+    if (universe !== undefined && (typeof universe !== 'string' || !patterns.identifier.test(universe))) return null;
+    out.push({ head: head.trim(), ...(universe !== undefined ? { universe } : {}) });
   }
   return out;
 }
@@ -56,29 +87,31 @@ export function loadEvidenceCommandPolicy(path = judgingPolicyFile): EvidenceCom
   if (policyMemo?.path === path) return policyMemo.policy;
   let policy = EVIDENCE_COMMAND_POLICY_FLOOR;
   try {
-    const block = (parse(readFileSync(path, 'utf8')) as { evidence_command?: { sim_run_options?: unknown; sim_elan_options?: unknown } } | null)?.evidence_command;
+    const block = (parse(readFileSync(path, 'utf8')) as { evidence_command?: Record<string, unknown> } | null)?.evidence_command;
+    const patterns = compilePatterns(block?.patterns);
     // both maps must be declared and valid — a half block never widens the allow-list
-    const simRunOptions = optionRules(block?.sim_run_options);
-    const simElanOptions = optionRules(block?.sim_elan_options);
-    if (simRunOptions && simElanOptions) policy = { simRunOptions, simElanOptions };
+    const simRunOptions = optionRules(block?.sim_run_options, patterns);
+    const simElanOptions = optionRules(block?.sim_elan_options, patterns);
+    // a missing or malformed heads list keeps `eln` only (never a wider spelling) · a malformed block is the whole floor
+    if (simRunOptions && simElanOptions) policy = { patterns, simRunOptions, simElanOptions, simHeads: simHeads(block?.sim_heads, patterns) ?? EVIDENCE_SIM_HEADS_FLOOR };
   } catch { /* unreadable → floor */ }
   policyMemo = { path, policy };
   return policy;
 }
 
 /** `--name value` pairs against the rules · each option at most once · null = something outside the allow-list. */
-function allowedOptions(tail: string, rules: Readonly<Record<string, EvidenceOptionRule>>): string[] | { refused: string } {
+function allowedOptions(tail: string, patterns: EvidencePatterns, rules: Readonly<Record<string, EvidenceOptionRule>>): string[] | { refused: string } {
   const tokens = tail.trim() ? tail.trim().split(/ +/u) : [];
   const argv: string[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < tokens.length; i += 2) {
     const flag = tokens[i]!; const raw = tokens[i + 1];
-    const name = /^--([a-z][a-z0-9-]*)$/u.exec(flag)?.[1];
+    const name = flag.startsWith('--') && patterns.option_name.test(flag.slice(2)) ? flag.slice(2) : undefined;
     const rule = name !== undefined && Object.hasOwn(rules, name) ? rules[name]! : undefined;
     if (!name || !rule) return { refused: `허용 밖 옵션: ${flag} (허용: ${Object.keys(rules).map(k => `--${k}`).join(' ') || '없음'} · graphs/policies/judging.yaml evidence_command)` };
     if (seen.has(name)) return { refused: `옵션이 두 번 나온다: ${flag}` };
     const value = raw?.replace(/^(['"])(.*)\1$/u, '$2');
-    if (value === undefined || !SIM_IDENTIFIER_RE.test(value) || (rule !== 'identifier' && !rule.includes(value)))
+    if (value === undefined || !patterns.identifier.test(value) || (rule !== 'identifier' && !rule.includes(value)))
       return { refused: `허용 밖 값: ${flag} ${raw ?? ''}`.trim() + (rule !== 'identifier' ? ` (허용: ${rule.join('|')})` : '') };
     seen.add(name);
     argv.push(flag, value);
@@ -86,11 +119,38 @@ function allowedOptions(tail: string, rules: Readonly<Record<string, EvidenceOpt
   return argv;
 }
 
-export function parseEvidenceRunCommand(command: string, policy: EvidenceCommandPolicy = loadEvidenceCommandPolicy()): { argv: string[] } | { refused: string } {
-  const simRun = SIM_RUN.exec(command.trim());
-  if (simRun) {
-    const ref = simRun[2]!;
-    const options = allowedOptions(simRun[3] ?? '', policy.simRunOptions);
+function matchSim(command: string, policy: EvidenceCommandPolicy) {
+  if (!policy.patterns) return null;
+  const words = command.trim().split(/ +/u);
+  for (const head of policy.simHeads ?? EVIDENCE_SIM_HEADS_FLOOR) {
+    const prefix = head.head.split(/ +/u);
+    if (!prefix.every((word, i) => words[i] === word)) continue;
+    const rest = words.slice(prefix.length).join(' ');
+    const run = policy.patterns.sim_run.exec(rest)?.groups;
+    if (run?.ref && run.tail !== undefined) return { head, run };
+    const elan = policy.patterns.sim_elan.exec(rest)?.groups;
+    if (elan?.agent && elan.tail !== undefined) return { head, elan };
+  }
+  return null;
+}
+
+export function simEvidenceHead(command: string, policy: EvidenceCommandPolicy = loadEvidenceCommandPolicy()): EvidenceSimHead | null {
+  return matchSim(command, policy)?.head ?? null;
+}
+
+/** An allow-listed command as argv · a tree-form sim command (`bun bin/elanous.mjs sim run …`) reads as the same `eln sim run …`
+ *  argv and carries the policy's `universe` word for the receipt. */
+export function parseEvidenceRunCommand(command: string, policy: EvidenceCommandPolicy = loadEvidenceCommandPolicy()): { argv: string[]; universe?: string } | { refused: string } {
+  // r1 must 2: the command is matched as written — one line, no control characters (a leading/trailing newline would let a
+  // second command ride next to the allow-listed one once trimmed away).
+  if (/[\u0000-\u001f\u007f]/u.test(command)) return { refused: '증거 명령은 한 줄이어야 한다(개행·제어 문자 0)' };
+  const { patterns } = policy;
+  if (!patterns) return { refused: 'Evidence command policy is missing or invalid' };
+  const sim = matchSim(command, policy);
+  const universe = sim?.head.universe !== undefined ? { universe: sim.head.universe } : {};
+  if (sim?.run) {
+    const ref = sim.run.ref!;
+    const options = allowedOptions(sim.run.tail!, patterns, policy.simRunOptions);
     if ('refused' in options) return options;
     // The SimKit registry resolves both scene IDs and per-world shards from their YAML.
     try {
@@ -99,20 +159,29 @@ export function parseEvidenceRunCommand(command: string, policy: EvidenceCommand
     } catch {
       return { refused: `등록된 시뮬레이션 장면 또는 샤드가 아니다: ${ref}` };
     }
-    return { argv: ['eln', 'sim', 'run', ref, ...options] };
+    return { argv: ['eln', 'sim', 'run', ref, ...options], ...universe };
   }
-  const simElan = SIM_ELAN.exec(command.trim());
-  if (simElan) {
-    const options = allowedOptions(simElan[2] ?? '', policy.simElanOptions);
+  if (sim?.elan) {
+    const agent = sim.elan.agent!;
+    const options = allowedOptions(sim.elan.tail!, patterns, policy.simElanOptions);
     if ('refused' in options) return options;
-    return { argv: ['eln', 'sim', 'elan', simElan[1]!, ...options] };
+    const index = options.indexOf('--scene');
+    const scene = index < 0 ? undefined : options[index + 1];
+    try {
+      const { registeredScenes } = require('../ux-sim/elan-sim/run.js') as typeof import('../ux-sim/elan-sim/run.js');
+      const files = registeredScenes(agent);
+      if (!files.length) return { refused: `Unregistered Elan agent: ${agent}` };
+      if (scene && !files.some(file => file.endsWith(`/${scene}.yaml`) || file.endsWith(`/${scene}.yml`)))
+        return { refused: `Unregistered Elan scene: ${agent}/${scene}` };
+    } catch {
+      return { refused: `Cannot read Elan scene registry for ${agent}` };
+    }
+    return { argv: ['eln', 'sim', 'elan', agent, ...options], ...universe };
   }
-  if (/[^A-Za-z0-9._/\- ]/u.test(command)) return { refused: '허용 밖 문자(셸 메타문자·따옴표·변수 등)가 있다' };
-  const [binary, sub, ...paths] = command.trim().split(/ +/u);
-  if (binary !== 'bun' || sub !== 'test') return { refused: '허용 명령: bun test <저장소 안 상대 경로…>, eln sim run <세계/장면>, eln sim elan <에이전트> [정책 옵션 — graphs/policies/judging.yaml evidence_command]' };
-  if (!paths.length) return { refused: '시험 경로가 하나 이상 있어야 한다' };
+  const paths = patterns.bun_test.exec(command.trim())?.groups?.paths?.split(/ +/u);
+  if (!paths?.length) return { refused: 'Command does not match the evidence policy' };
   for (const path of paths) {
-    if (!EVIDENCE_PATH_ARG.test(path)) return { refused: `저장소 안 상대 경로가 아니다(절대 경로·옵션 불가): ${path}` };
+    if (!patterns.test_path.test(path)) return { refused: `저장소 안 상대 경로가 아니다(절대 경로·옵션 불가): ${path}` };
     if (path.split('/').includes('..')) return { refused: `«..» 경로는 허용하지 않는다: ${path}` };
   }
   return { argv: ['bun', 'test', ...paths] };
@@ -250,6 +319,23 @@ export function evidenceTestHosts(registry: readonly RegistryHostEntry[], exclud
   return registry.map((entry) => entry.key).filter((key) => !skipped.has(key));
 }
 
+/** One world host@1 row as the candidate filter reads it (kit/host-source hostList). */
+export interface TestHostHealth { id: string; health: string; registryHealth: string | null; state: string }
+/**
+ * NEXUS-TEST-CANDIDATES-HEALTH-FILTER (12-17 live: aws2 = host@1 unhealthy · registry down, still first in the nexus registry
+ * order → every userns e4 that fell back to the registry tried it first and got «push-failed rc=128 … access rights»): drop a
+ * candidate the WORLD host ledger reads as down — health unhealthy, registry down, or not active. A host the world ledger does
+ * not know stays (unknown ≠ down · reachability still decides). An unreadable ledger (null) filters nothing. Pure.
+ */
+export function healthyTestHosts(listed: readonly string[], rows: readonly TestHostHealth[] | null): string[] {
+  if (!rows) return [...listed];
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  return listed.filter((h) => {
+    const r = byId.get(h);
+    return !r || (r.health !== 'unhealthy' && r.registryHealth !== 'down' && r.state === 'active');
+  });
+}
+
 // ── remote: the test host side ───────────────────────────────────────────────────────────────
 /** Repo-relative entry the test host runs at the HQ commit (checkout root is the cwd). */
 export const EVIDENCE_REMOTE_ENTRY = 'src/release-loop/checklist-evidence-remote-entry.ts';
@@ -324,11 +410,28 @@ export type EvidenceDispatchOutcome =
   | { kind: 'ran'; rc: number; receipt: EvidenceRunReceipt | null; outputTail: string }
   | { kind: 'unreachable'; reason: string };
 
+/** E4-SCENE-DESKTOP-DEPS: the workspace packages an `eln sim run <world>/<ref>` evidence command's scenes declare on their pack
+ *  rows, read from the dispatched commit's own tree (a PR head may add the scene or the declaration) · any other command = none ·
+ *  a declaration that cannot be read or is wrong = `{ error }` (fail closed — the caller refuses the run with the reason). */
+export function evidenceScenePackages(argv: readonly string[], commit: string, git: GitRead): ScenePackagesAt {
+  if (argv[0] !== 'eln' || argv[1] !== 'sim' || argv[2] !== 'run') return { packages: [] };
+  return scenePackagesAtCommit(git, commit, argv[3] ?? '');
+}
+/** A declaration error: host-independent and not infra — the evidence run is refused with the reason (nothing run · E4 fails). */
+export class ScenePackageDeclarationError extends CliUserError {}
+const gitIn = (repo: string): GitRead => (args) => {
+  const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 30_000 }); // not-policy: one local object read
+  return { status: r.status, stdout: r.stdout ?? '' };
+};
+
 /** Reuses gate-remote runOnRemote: pushes the exact HQ commit to the host's mirror, checks it out detached in a scratch dir, runs argv quoted (no shell interpolation). */
 export function dispatchEvidenceRun(request: EvidenceRunRequest, repo: string, deps: { settings?: GateRemoteSettings; runner?: GateRemoteRunner; timeoutMs?: number } = {}): EvidenceDispatchOutcome {
   const settings = deps.settings ?? resolveGateRemoteSettings(undefined);
+  const declared = evidenceScenePackages(request.argv, request.commit, gitIn(repo));
+  if ('error' in declared) throw new ScenePackageDeclarationError(`장면 패키지 선언 오류 — ${declared.error} · 실행·기록·근거 0`);
+  const installPackages = declared.packages;
   const outcome = runOnRemote({ repo, host: request.host, mirror: settings.mirror, commit: request.commit, argv: evidenceRemoteArgv(request), hostCap: gateRemoteHostCap(settings, request.host),
-    timeoutMs: deps.timeoutMs ?? evidenceRunTimeoutMs() },
+    timeoutMs: deps.timeoutMs ?? evidenceRunTimeoutMs(), ...(installPackages.length ? { installPackages } : {}) },
     deps.runner ?? realGateRemoteRunner);
   if (outcome.kind === 'busy') return { kind: 'unreachable', reason: `busy${outcome.occupied !== undefined ? ` (${outcome.occupied} slots)` : ''}` };
   if (outcome.kind === 'infra') return { kind: 'unreachable', reason: outcome.reason };

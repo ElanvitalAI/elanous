@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EVIDENCE-RUN-TREE-SIM-FORM": {
+      "expect": "green",
+      "reason": "EVIDENCE-RUN-TREE-SIM-FORM: «bun bin/elanous.mjs sim run <scene> [--cell <ID>]» runs as eln sim run (local and dispatched) and its E4 line names universe tree and the HEAD sha · other subcommands, shell, a pre-sim option, another script, a non-identifier --cell stay refused · no HEAD → nothing runs · malformed sim_heads keeps eln only.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

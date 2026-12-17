@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-REREQUEST-TOKEN-STALE-GREEN-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Through the real `eln job` CLI on an isolated stateRoot and seat-state: a regate / infra_retry re-ask is not answered by a same-head GREEN written before it (requeued · queued); a tokenless re-ask is answered as the asker's done job (rc 0 · the receipt · by the asker) and `collect --by <asker>` returns it once."
+    }
+  }
+}

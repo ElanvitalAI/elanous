@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECARD-NAMED-RETRY-FIX": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RECARD-NAMED-RETRY-FIX (this PR)",
+      "reason": "The real route node leaves retry rows with attempts left unnamed until their turn under recard_per_tick, retries a row an earlier tick named «retries spent» too early, and checks every on-main row through the no-fetch read while bounding the evidence writes."
+    }
+  }
+}

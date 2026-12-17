@@ -95,7 +95,7 @@ function desktop(cwd: string, ask: AttachAppDeps['request'], attach: AttachAppDe
   });
 }
 
-export async function probePopupFocus(cwd: string, protect: boolean, tile = false) {
+export async function probePopupFocus(cwd: string, protect: boolean, tile = false, input = '\r') {
   const writes = new Map<string, string[]>();
   const spawn = (title: string): ElsPty => {
     const bytes: string[] = [];
@@ -148,9 +148,9 @@ export async function probePopupFocus(cwd: string, protect: boolean, tile = fals
           tick();
         }
         const blinkWaiting = frame.text.includes('엔터 대기');
-        app.key('\r');
-        await waitFor(async () => firstBytes.includes('\r') || paneBytes.includes('\r') || writes.get('second')!.includes('\r'), Boolean);
-        return { openWaiting, sendWaiting, blinkWaiting, firstBytes, popupBytes: writes.get('second')!.filter(bytes => bytes === '\r'), paneBytes };
+        app.key(input);
+        await waitFor(async () => [firstBytes, paneBytes, writes.get('second')!].some(bytes => bytes.join('').endsWith('\r')), Boolean);
+        return { openWaiting, sendWaiting, blinkWaiting, firstBytes, popupBytes: writes.get('second')!.filter(bytes => bytes !== f.draft), paneBytes };
       }
       app.key(cycle);
       await prepare(first);
@@ -220,10 +220,11 @@ export async function provePopupRead(cwd: string, transcript: (entry: string) =>
   return withTestEls(cwd, undefined, async ({ root, socket, call, ask, make, closePane }) => {
     const base = await make('main', 'base');
     let popup: string | undefined;
+    let frame = '';
     let pushed: OverlayStack | undefined;
     const app = desktop(cwd, ask, (pane, dims, handlers) => attachEls(socket, pane, dims, handlers), {
       watch: onStack => watchOverlays(socket, stack => { pushed = stack; onStack(stack); }),
-    }, () => {});
+    }, text => { frame = text; });
     const cli = async (...args: string[]) => {
       const child = spawnElanousBun(['--config-dir', root, 'side', ...args], {
         stateDir: root, env: { ...sceneChildTestEnv(), NODE_ENV: 'development', SHELL: f.shell }, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
@@ -249,6 +250,7 @@ export async function provePopupRead(cwd: string, transcript: (entry: string) =>
       app.key(cycle);
       await cli('term', 'send', '--no-enter', opened, 'read -s -p pw: X; echo got:${#X}');
       await sync();
+      if (!frame.includes('ctrl+b x 닫기')) throw new Error('Prepared popup did not show its close shortcut');
       transcript('$ attach-app key injection: Enter');
       app.key('\r');
       await waitFor(() => read(opened), screen => screen.split('\n').some(line => line.trim() === 'pw:'));
@@ -283,17 +285,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: pack.scenarios[1]!.id,
     title: 'An active terminal keeps typing through another popup open and send',
     async run({ universeRoot, recorder }) {
-      const seen = await probePopupFocus(universeRoot, true);
+      const seen = await probePopupFocus(universeRoot, true, false, 'abc\r');
       recorder.event('keys', seen);
-      const ok = seen.openWaiting === true && seen.sendWaiting === true && seen.blinkWaiting === false && seen.firstBytes?.join('') === 'x\r'
+      const ok = seen.openWaiting === true && seen.sendWaiting === true && seen.blinkWaiting === false && seen.firstBytes?.join('') === 'xabc\r'
         && seen.popupBytes.length === 0 && seen.paneBytes.length === 0;
+      const disabled = await probePopupAutofocusDisabled(universeRoot);
+      recorder.event('autofocus-disabled', disabled);
+      const optedOut = disabled.initialFocus === 'pane:x' && disabled.openFocus === 'pane:x' && disabled.popupVisible
+        && disabled.sendFocus === 'pane:x' && disabled.manualFocus === 'ov1'
+        && disabled.writes.length === 1 && disabled.writes[0] === 'echo prepared';
       const failure = await probePopupSendFailure(universeRoot);
       recorder.event('SEND-FAILURE', failure);
       const recovered = failure.sent.exitCode === 0 && failure.sent.sent === true && failure.sent.focus === 'failed'
         && failure.sent.reason === 'els overlay: key must be 1-64 of A-Z a-z 0-9 . _ -'
         && failure.retry.exitCode === 0 && failure.writes.length === 1 && failure.writes[0] === 'echo prepared'
         && failure.focused && failure.awaitingEnter === true;
-      return ok && recovered ? { ok: true } : { ok: false, diff: JSON.stringify({ seen, failure }) };
+      return ok && optedOut && recovered ? { ok: true } : { ok: false, diff: JSON.stringify({ seen, disabled, failure }) };
     },
   },
   {

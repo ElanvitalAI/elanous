@@ -1,5 +1,5 @@
 # 미등록 운영 스크립트 탐지 (OPS-SCRIPTS-TO-GRAPHS «인지될 때마다» · 대표 12-01 12:5x · 세계 원장 원칙 «미등록 실행 = 이상»).
-# crontab · launchd · 프로세스 표에서 seat-state/*/tools 스크립트를 찾아, 원장(그래프 머리 ops.replaces ⊕ 허용 목록)에 없는 것마다 사건
+# crontab · launchd · 프로세스 표에서 seat-state/*/tools 스크립트를 찾아, 원장(그래프 호출 도구와 그 하위 도구 ⊕ 허용 목록)에 없는 것마다 사건
 # unregistered-ops-script:<path>(주인 GUARDIAN · 구독 OP · 한 틱 상한 ops-work.yaml census.incident.max_per_tick). 등록되면 다음 틱에 해소.
 # 등록(운영 · 이 PR 밖)은 OP — 처음 등록하면 190여 개가 차례로 열린다(틱당 상한 · 사건 flood 가드) → 이전 순서는 재고표 묶음 순.
 graph_id: ops-script-census
@@ -17,7 +17,7 @@ loop:
   title: Unregistered ops script census
   root: 자원국
   description: >-
-    One tick reads crontab, LaunchAgents ProgramArguments and the process table, subtracts every path an ops header replaces,
+    One tick reads crontab, LaunchAgents ProgramArguments and the process table, excludes graph tools, their helpers and allowed paths,
     and raises unregistered-ops-script:<path> for the rest (≤ max_per_tick) with the proposed owner; open census incidents whose
     path is now registered (or gone) are resolved. Read-only on the host — it never edits crontab or stops a process.
   owner: OP

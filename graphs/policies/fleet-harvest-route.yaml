@@ -1,0 +1,32 @@
+# FLEET-HARVEST-ROUTE-1 (0.4.14 P0 · 대표 12-13 16:4x «함대 수확이 완결 안 됐으니 셸 수확을 더 가져가야 · 결정 로직»)
+# 🔗 우산 — 내부 문서 `SMART-RECEIPT` · 설계 seat-state/OP/SMART-RECEIPT-ADOPTION-AND-FLEET-LAND-1211.md §4 (탑승 봉투 · §4.4 은퇴 경로)
+#
+# S: fleet PRs (capsule/* · fleet/*) reach the train by two harvesters — the fleet conductor's pass node (graph) and the OP shell
+#    harvester (seat-state/OP/fleet-harvest-1213/harvest2.py). 12-13 measured: 99 open fleet drafts, 0 GREEN, 82 RED with no path out.
+# C: two harvesters on one PR = double boarding or a PR each thinks the other owns (lost). The shell stays (대표: not retired) until
+#    the fleet harvester proves itself on the numbers below — both live, never a shadow run.
+# Q: who handles PR N now? A: one owner per PR (claim ⊕ lease · src/kit/fleet-harvest-route). A PR with a fleet envelope = the fleet
+#    harvester; no envelope = the shell; an envelope the fleet did not move within fleet_ttl_min = the shell picks it as the safety net
+#    (one KPI row with the reason). Every claim, ready and safety-net pick is one row in the KPI ledger.
+schema: 1
+claims:
+  dir: land-graph/harvest-claims      # under the state root: <pr>.json (lease) · <pr>.envelope.json (fleet) · <pr>.lk (mutex)
+  # 출처: the shell harvester runs every 10 min (harvest2-loop.sh) and one pass takes ≤ 7 min (timeout 400 s) — a lease outlives one
+  # pass of either harvester, so a PR is never handled twice inside one tick.
+  lease_min: 30
+  # 출처: a claim holds the mutex for one read-decide-write (< 1 s measured on mshq) · a crashed claimer's mutex is taken over after this.
+  mutex_stale_sec: 60
+route:
+  # 출처: 대표 12-13 16:4x «함대 수확이 TTL(예 2h) 안에 못 옮긴 PR = 셸이 안전망으로 집음» · intake orphan lookback is 3 h
+  # (land-train.yaml green_orphan_lookback_h) — a fleet miss handed over at 2 h still boards on its own receipt.
+  fleet_ttl_min: 120
+promotion:
+  # 출처: 대표 12-13 16:4x «함대 수확 착지율 ≥ 셸 · draft 체류 p50 ≤ 2h · 이중 탑승 0 · 유실 0 을 3일 연속 → 셸 = 안전망 전용 →
+  # 안전망 집은 수 0 이 3일 → 셸 은퇴(대표 보고 후)».
+  window_days: 3
+  draft_dwell_p50_max_min: 120
+  double_boarding_max: 0
+  lost_max: 0
+  retire_after_zero_safety_net_days: 3
+kpi:
+  ledger: land-graph/harvest-route.jsonl   # under the state root · rows: claim · ready · repair · pregate · safety-net · landed

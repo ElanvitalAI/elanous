@@ -1,6 +1,7 @@
 import { landTrainQueuePath, parseQueue } from '../land-graph/train/queue.js';
 import { TickBudgetExpired, tickTimeoutMs } from '../kit/tick-clock/index.js';
-import { contractReviewEvidence } from '../kit/requirement-judge/contract-review.js';
+import { contractReviewAtLanded, reviewCarryDoor } from '../kit/requirement-judge/contract-review.js';
+import { simSceneIndex } from '../kit/requirement-judge/sim-evidence-scenes.js';
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
 import { gitSceneSourceAt, readSimSummaries, SIM_E4_PREFIX, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import type { Job } from '../kit/gate-desk/index.js';
@@ -24,7 +25,8 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold-ledger/hold-ledger.js';
 import { appendOnce, loadFederationLadder, openHands } from '../msg/hand-raise-ladder.js';
 import { defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
-import { addItem, appendEvidenceLine, judgeCellInput, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
+import { tickChecklist } from '../kit/judge-queue/checklist.js';
+import { addItem, judgeCellInput, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs, HQ_REPO_DIR, readGreenTriageSources } from '../release-loop/green-triage.js';
 import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.js';
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
@@ -39,7 +41,7 @@ import type { VoiceInbox, VoiceLlm, VoiceMessage } from './voice.js';
 
 const refValue = (refs: readonly string[] | undefined, prefix: string): string | undefined => refs?.find(r => r.startsWith(prefix))?.slice(prefix.length);
 
-export interface LiveContext { readonly view: ButlerView; readonly ports: ButlerPorts; readonly inbox: VoiceInbox; readonly store: MsgStore; readonly stateRoot: string; close(): void }
+export interface LiveContext { readonly checklist?: ReturnType<typeof tickChecklist>; readonly view: ButlerView; readonly ports: ButlerPorts; readonly inbox: VoiceInbox; readonly store: MsgStore; readonly stateRoot: string; close(): void }
 
 /** JUDGE-COLLECT-BUDGET: the tick's collect budget (agent.yaml collect_budget_sec · collect_carry_max_min) · absent = unbudgeted. */
 export interface LiveContextOpts { readonly collect?: { readonly budgetSec: number; readonly hardBudgetSec: number; readonly carryMaxMin: number };
@@ -59,7 +61,8 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   // every call — never the plan/package fallback while the graph target is set — and a published release is never acted on.
   const target = butlerTarget({ hqRoot: join(homedir(), 'elanous-hq') });
   const version = target.version;
-  const items = listChecklist(version).items;
+  const checklist = tickChecklist(version);
+  const items = checklist.items;
   const leasePath = join(stateRoot, 'nexus', 'cell-writer-leases.jsonl');
   const leaseStore = fileLeaseStore(leasePath);
   const leaseNowMs = now.getTime();
@@ -88,6 +91,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   const landed = new Map<number, string>();
   for (const r of lg.readLedger(stateRoot)) if (r.event === 'landed' && !r.synthetic) landed.set(r.pr, r.head);
   const landDeps = (require('../cli/land-graph-cli.js') as typeof import('../cli/land-graph-cli.js')).defaultLandDeps();
+  let reviewCarry: ReturnType<typeof reviewCarryDoor> | undefined;
   // JUDGE-GREEN-PR-BINDING: the cells each merged PR's own post-merge sweep bound it to (cell-link.jsonl) ⊕ the cells' evidence
   // trail (features.sqlite) — the same live context green-triage builds (src/land-graph/pr-binding.ts · read once per wake)
   const binding = (require('../land-graph/pr-binding.js') as typeof import('../land-graph/pr-binding.js')).liveBindingContext(stateRoot, items);
@@ -185,8 +189,14 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       return receiptDeltaVerdict({ receiptHead: oldHead, head, ...receiptDeltaFacts(g, oldHead, head) });
     },
     security: (pr, head) => landDeps.security(pr, head),
+    // JUDGE-LANDED-HEAD-REVIEW-CARRY: no review at the landed head → the newest review of an identity-equal older head stands for
+    // it (the land train's own receipt identity door · fail closed when unmeasured) · fixed core with no registered scene is named
     contractReview: (pr, head) => contractPrs.has(pr)
-      ? contractReviewEvidence(stateRoot, pr, head) : { reviewCoreClear: false, securityClear: false },
+      ? contractReviewAtLanded(stateRoot, pr, head, {
+        receipt: h => landDeps.receipt(pr, h), repo: HQ_REPO_DIR,
+        carries: (oldHead, newHead) => (reviewCarry ??= reviewCarryDoor(HQ_REPO_DIR, stateRoot))(pr, oldHead, newHead),
+        sceneRegistered: scene => simSceneIndex().has(scene),
+      }) : { reviewCoreClear: false, securityClear: false },
     ...(landDeps.terra ? { terra: (pr: number, head: string) => landDeps.terra!(pr, head) } : {}),
     // SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x): post-land = an unreviewed security-4 path does not hold the green sign.
     securityPostLand: () => liveSecurityReviewState(new Date()).advisory,
@@ -228,23 +238,20 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   };
   const ports: ButlerPorts = {
     memory, merged: new Set(triage.merged.keys()),
-    sign: (cell, evidence, expected, attribution) => { setItemIfSnapshot(version, cell, { status: 'green', evidence }, BUTLER_SEAT, expected as Pick<ChecklistItem, 'title' | 'status' | 'evidence' | 'doneCriterion' | 'contract' | 'doneProof'>, attribution); },
+    sign: checklist.sign,
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
-    readCell: (cell) => {
-      const i = listChecklist(version).items.find(x => x.id === cell);
-      if (!i) return null;
+    readCell: checklist.reader(i => {
       refreshLeases();
       const c = cellInput(i);
       return withSimE4(c, () => freshFacts(c));
-    },
+    }),
     simLinks: {
       cells: () => [...simJobs.keys()],
       // every required scene's receipt is linked (one per tick) — null once all desk-backed lines are on the cell
       line: (cell, facts) => { const have = new Set((cell.evidence ?? '').split(/\r?\n/u)); return linkedSimEvidence(cell, version, facts, simJobs.get(cell.id) ?? []).find(l => !have.has(l)) ?? null; },
       lines: (cell, facts) => linkedSimEvidence(cell, version, facts, simJobs.get(cell.id) ?? []),
-      append: (cell, line) => setItemIfSnapshot(version, cell.id, { evidence: `${cell.evidence}\n${line}` }, BUTLER_SEAT,
-        { title: cell.title ?? '', status: cell.status as ChecklistItem['status'], evidence: cell.evidence, doneCriterion: cell.doneCriterion }),
+      append: checklist.append,
     },
     leaseOf: (cell) => leaseSeatFor(cell),
     judgeCriterion: input => classifyBoardRequirements(input),
@@ -278,7 +285,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
         const r = spawnElanousSync([...argv], { encoding: 'utf8', timeout, killSignal: 'SIGKILL', env: { ...process.env, ELANOUS_TRACK: BUTLER_SEAT } });
         return { ok: r.status === 0, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}` };
       },
-      evidence: cell => listChecklist(version).items.find(x => x.id === cell)?.evidence ?? '',
+      evidence: cell => checklist.byId.get(cell)?.evidence ?? '',
       guard: (name, value) => {
         if (name !== 'security-hold') return true; // an unknown guard denies (fail-closed)
         const h = readHolds(stateRoot, new Date()).find(x => x.id === value.toUpperCase());
@@ -315,7 +322,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     prSimSummaries: pr => prSimSummariesLive(pr, butlerHome(stateRoot), now),
     adoptionObserved: graphId => { try { const { loadGraphAdoptionPolicy, latestAdoption } = require('../kit/ops-work/adoption.js') as typeof import('../kit/ops-work/adoption.js'); return latestAdoption(loadGraphAdoptionPolicy().detect.ledger.replaceAll('{stateRoot}', stateRoot), graphId); } catch { return null; } },
     // JUDGE-MAIN-RED-NOT-BLOCKING ②: one «main 빨강» cell per scene on this release (merged when it exists)
-    openMainRed: (red, fromCell) => openMainRedLive(version, red, fromCell),
+    openMainRed: (red, fromCell) => openMainRedLive(version, red, fromCell, checklist),
     // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 대표 12-01 19:5x «의뢰만 하고 fire & forget»): the butler runs NO evidence in its tick —
     // E4 and named scenes are submitted to the gate desk (kit/gate-desk · kinds graphs/policies/job-kinds.yaml), dispatched to a
     // remote host inside the guardian's room, and collected on a later tick (the E4 line / the scene summary land where the
@@ -345,7 +352,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
       return w.fresh ? w.mail.id : null;
     },
   };
-  return { view, ports, inbox: mailVoiceInbox(store), store, stateRoot, close: () => store.close() };
+  return { view, ports, checklist, inbox: mailVoiceInbox(store), store, stateRoot, close: () => store.close() };
   } catch (e) { store.close(); throw e; }
 }
 
@@ -384,23 +391,31 @@ function prSimSummariesLive(pr: number, home: string, now: Date): SimSummaryIn[]
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING ②: «MAIN-RED-<scene>» on the release — merged (one evidence line) when it exists, else added with
  *  owner = the seat owning the cell of the PR that last changed the scene (git log -G <scene> on origin/main · src/ux-sim) · OP when none. */
-function openMainRedLive(version: string, red: MainRedScene, fromCell: string): string | null {
+function openMainRedLive(version: string, red: MainRedScene, fromCell: string, checklist: ReturnType<typeof tickChecklist>): string | null {
   const id = `MAIN-RED-${red.scene}`.toUpperCase().replace(/[^A-Z0-9-]+/gu, '-');
   const line = `main 기존 빨강 ${new Date().toISOString().slice(0, 16)}Z — 장면 ${red.world ?? '?'}/${red.scene} ${red.verdicts.join('·')}${red.reasons.length ? ` (${red.reasons.slice(0, 2).join(' · ')})` : ''} · 기준 ${red.basis.join('·')} · ${fromCell} 의 PR ${red.pr}@${red.head.slice(0, 12)} 새 실패 0 (판정 집사)`;
-  const items = listChecklist(version).items;
-  if (items.some(i => i.id === id)) return appendEvidenceLine(version, id, line, BUTLER_SEAT) ? id : null;
+  const items = checklist.items;
+  const append = () => {
+    const item = checklist.byId.get(id);
+    if (!item) return null;
+    if (!(item.evidence ?? '').split('\n').includes(line)) {
+      checklist.refresh(id, setItemIfSnapshot(version, id, { evidence: item.evidence ? `${item.evidence}\n${line}` : line }, BUTLER_SEAT,
+        { title: item.title, status: item.status, evidence: item.evidence }));
+    }
+    return id;
+  };
+  if (checklist.byId.has(id)) { try { return append(); } catch { return null; } }
   const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
   const subject = g(['log', '-1', '--format=%s', 'origin/main', '-G', red.scene, '--', 'src/ux-sim']).stdout.trim();
   const lastPr = Number(/\(#(\d+)\)\s*$/u.exec(subject)?.[1] ?? 0);
   const owner = (lastPr ? items.find(i => evidencePrRefs(i.evidence ?? '').includes(lastPr))?.owner : undefined) ?? 'OP';
   try {
-    addItem(version, { id, title: `main 빨강: 장면 ${red.scene} ${red.verdicts.join('·')} — main 에서도 같은 꼴`, owner, dispatchKind: 'code', priority: 'P1',
+    checklist.refresh(id, addItem(version, { id, title: `main 빨강: 장면 ${red.scene} ${red.verdicts.join('·')} — main 에서도 같은 꼴`, owner, dispatchKind: 'code', priority: 'P1',
       body: `판정 집사가 ${fromCell} 를 서명하며 분리한 main 기존 빨강 — 최근 수정 ${lastPr ? `PR ${lastPr}` : '(찾지 못함)'}${subject ? ` «${subject.slice(0, 100)}»` : ''}`,
       doneCriterion: `origin/main 에서 장면 ${red.scene} 이 seed 1~5 × legacy/graph 초록(또는 expect red 등록 + redReason 일치 = xfail)`,
       doneProof: { universe: 'sim', command: `eln --test sim world run ${red.world ?? '<world>'} --seed 1 --engine both --only ${red.scene}` },
-      source: `judge-butler JUDGE-MAIN-RED-NOT-BLOCKING · ${fromCell}`, origin: { by: 'generator', generator: 'judge-butler', purpose: 'work' } });
-    appendEvidenceLine(version, id, line, BUTLER_SEAT);
-    return id;
+      source: `judge-butler JUDGE-MAIN-RED-NOT-BLOCKING · ${fromCell}`, origin: { by: 'generator', generator: 'judge-butler', purpose: 'work' } }));
+    return append();
   } catch { return null; }
 }
 

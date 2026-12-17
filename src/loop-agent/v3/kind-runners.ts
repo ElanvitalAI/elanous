@@ -10,14 +10,21 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { join } from 'node:path';
 import { readLoopThreads, type ThreadStat } from '../../kit/loop-threads/index.js';
 import { cardsDir } from '../../judge-butler/cards.js';
-import type { AgentKpi } from './agent-yaml.js';
+import type { AgentKpi, AgentNode } from './agent-yaml.js';
 import { ownTickKpiLine } from './tick-kpi.js';
 import { refusalCarryLine, type RefusalCacheStats } from '../../kit/judge-refusal-cache/index.js';
 import type { LandTickReport } from './land-graph-kind.js';
 import { liveRiskReportRespond } from '../../kit/risk-phase/live.js';
 
-export interface KindRunResult { readonly summary: unknown; readonly text: string; readonly outcome?: string }
-export type KindRunner = (o: { stateRoot: string; agentId?: string; nowMs?: number }) => Promise<KindRunResult>;
+/** `acted` (ELAN-BRAIN-RESULT-WIRING) = this node did its declared action this run (not only «ran») · absent = not reported (never counted as an act). */
+/** `picked` (r1c) = this node's result for each brain pick it was handed (`action:target` → ok · line) — the ONLY source of a pick's
+ *  outcome: a node's ordinary run (e.g. a routine dispatch) never counts as the brain's pick having worked. */
+export interface KindRunResult { readonly summary: unknown; readonly text: string; readonly outcome?: string; readonly acted?: boolean; readonly picked?: Readonly<Record<string, { readonly ok: boolean; readonly line: string }>> }
+/** `picks` = the resident brain's queued (action, target) picks the walk consumes this tick (taken once by the shared door ·
+ *  absent = a direct door call · the runner may take its own). */
+export type KindRunner = (o: { stateRoot: string; agentId?: string; nowMs?: number;
+  /** ELAN-GAP-JUDGE-BUTLER: the body node being run (its target_selection) — absent = a direct door call */
+  node?: Pick<AgentNode, 'node_id' | 'targetSelection'>; picks?: readonly { readonly action: string; readonly target: string; readonly why?: string; readonly at?: string }[] }) => Promise<KindRunResult>;
 
 /** Distinct cells the butler signed within the last hour that are still green — the judge-butler KPI greens_per_hour. */
 export function greensInWindow(cases: ReadonlyArray<{ at: string; kind: string; subject: string }>, reversed: Readonly<Record<string, unknown>>, nowMs: number, windowMs: number): number {
@@ -66,7 +73,7 @@ export interface JudgeButlerTickIo {
   smart(ctx: import('../../judge-butler/live.js').LiveContext, llm: import('../../judge-butler/voice.js').VoiceLlm | null): Promise<import('../../judge-butler/smart.js').ButlerSmartInput | null>;
   inboxPass: typeof import('../own-inbox-pass.js')['liveOwnInboxPass'];
   beat(input: import('../../kit/heartbeat/index.js').BeatInput): void;
-  liveWaitCells(): Promise<number | null>;
+  liveWaitCells(ctx: import('../../judge-butler/live.js').LiveContext): Promise<number | null>;
   journalRollup(): Promise<unknown>;
   l0(): string;
 }
@@ -96,11 +103,11 @@ export async function liveJudgeButlerIo(): Promise<JudgeButlerTickIo> {
     smart: (ctx, llm) => butlerSmart(ctx, llm),
     inboxPass: liveOwnInboxPass,
     beat: b => beatSafe(b),
-    liveWaitCells: async () => {
+    liveWaitCells: async ctx => {
       // PRINCIPLES-LINT KPI live_wait_cells (goal 0): open live-wait cells without a synthetic E4 proof or an exception row
       try {
-        const [{ liveWaitCellCount }, { listChecklist }, { activeBoardVersion }] = await Promise.all([import('../../kit/principles-lint/live.js'), import('../../release-loop/checklist.js'), import('../../ops-dashboard/current-version.js')]);
-        return liveWaitCellCount(listChecklist(activeBoardVersion()).items);
+        const { liveWaitCellCount } = await import('../../kit/principles-lint/live.js');
+        return ctx.checklist ? liveWaitCellCount([...ctx.checklist.byId.values()]) : null;
       } catch { return null; /* observation */ }
     },
     journalRollup: async () => (await import('../live.js')).liveJournalRollup('judge-butler'), // SUPERVISOR-CORRECTION-JOURNAL
@@ -117,7 +124,7 @@ const withRefusalCarry = (line: string | undefined, stats: RefusalCacheStats | u
   line === undefined ? line : `${line}${refusalCarryLine(stats)}`;
 
 export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
-  return async ({ stateRoot }) => {
+  return async ({ stateRoot, picks: walkPicks }) => {
   const processStartMs = io.processStartMs();
   const { wakeButler, voiceOnce } = await import('../../judge-butler/agent.js');
   const { butlerHome, fileMemory, BUTLER_SEAT } = await import('../../judge-butler/memory.js');
@@ -128,7 +135,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   const early = io.early();
   const lock = io.lock(butlerHome(stateRoot), ((early.tick_wall_budget_sec ?? 0)
     + (early.tick_watchdog_grace_sec ?? 0) + (early.tick_finish_reserve_sec ?? 0)) * 1000);
-  if (lock.held) return { summary: { skipped: 'tick-running', pid: lock.pid, since: lock.at }, text: `judge-butler tick skipped — another tick is running (pid ${lock.pid} since ${lock.at})` };
+  if (lock.held) return { acted: false, summary: { skipped: 'tick-running', pid: lock.pid, since: lock.at }, text: `judge-butler tick skipped — another tick is running (pid ${lock.pid} since ${lock.at})` };
   let stopWatchdog: (() => void) | undefined;
   try {
   // JUDGE-BUTLER-PRESIGN-TIME: per-phase wall clock (last-tick.json budget.phases) ⊕ the tick's wall numbers (src/kit/tick-clock)
@@ -200,7 +207,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const summary = { at, ...diagnostics(), budget: { phases: pc.phases(), tickSec: Math.round((io.nowMs() - processStartMs) / 1000) } };
     finish(summary);
     io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, last: at });
-    return { summary, text: `judge-butler partial · ${phase} deferred` };
+    return { summary, acted: false, text: `judge-butler partial · ${phase} deferred` };
   };
   const collectWork = wallBudget.slice(Infinity, finishReserveMs + reportReserveMs);
   if (!canEnter('collect', collectWork.remainingMs(), early.tick_collect_stage_min_sec)) return saveExpired('collect');
@@ -238,7 +245,8 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const phase = io.phaseBegin(basePolicies as Record<string, number>, stateRoot);
     const { takePulseElanPicks } = await import('../../kit/elan-resident/pulse.js');
     const maxAgeMin = typeof basePolicies.elan_kpi_max_age_min === 'number' ? basePolicies.elan_kpi_max_age_min : 60;
-    const picked = takePulseElanPicks(stateRoot, 'judge-butler', io.nowMs(), maxAgeMin);
+    // ELAN-BRAIN-RESULT-WIRING: the shared door took the picks once for the whole walk — a direct door call takes its own
+    const picked = walkPicks ?? takePulseElanPicks(stateRoot, 'judge-butler', io.nowMs(), maxAgeMin);
     const baseOrPhase = phase?.sub ? phase.policies : basePolicies;
     const policies = picked.some(p => p.action === 'yellow-green-sign') ? { ...baseOrPhase, sign_every_min: 0 } : baseOrPhase;
     // JUDGE-TICK-COMPLETE (12-07): the tick's wall clock starts with this process (collect included) — no new sign and no new voice
@@ -302,7 +310,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const mem = fileMemory(ctx.stateRoot); const st = mem.readState();
     const q = res.tick.queueKpi; // JUD-LOOP-SIGN: judge queue lanes ⊕ wait age (judge_queue_median_wait reads judgeQueueMedianWaitMin)
     const liveWaitCells = !canEnter('tail.kpi', work.remainingMs(), early.tick_setup_min_sec) ? null
-      : await pc.time('tail.kpi', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.liveWaitCells())).catch(() => null));
+      : await pc.time('tail.kpi', () => withTickBudget(work, () => tickRead(turnSec * 1000, () => io.liveWaitCells(ctx))).catch(() => null));
     const kpi = { greensLastHour: greensInWindow(mem.cases(1000), st.reversed, io.nowMs(), HOUR_MS), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}),
       // JUDGE-SIGN-BUDGET-REFUSAL-CACHE E1: refusals carried on unchanged inputs ⊕ the oldest carried age (also on kpiLine)
@@ -328,7 +336,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
         lagMin: Number.isFinite(scale.oldestQueueAgeMin) ? scale.oldestQueueAgeMin : null, done: scale.executed, deferred: scale.queued });
     }
     const assemble = (measuredTo: 'pre-report' | 'journal-rollup') => {
-      const phases = { ...res.tick.budget?.phases, ...pc.phases(), tail: Math.round((io.nowMs() - tailT0) / 100) / 10 }; // ms → s, one decimal
+      const phases = { 'port.readCell': 0, ...res.tick.budget?.phases, ...pc.phases(), tail: Math.round((io.nowMs() - tailT0) / 100) / 10 }; // ms → s, one decimal
       const bodyPhase = Object.entries(res.tick.budget?.phases ?? {})
         .sort((a, b) => b[1] - a[1])[0];
       const sources: Readonly<Record<string, string>> = {
@@ -338,6 +346,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
       };
       const slowestBodyPhase = bodyPhase ? { phase: bodyPhase[0], seconds: bodyPhase[1], source: sources[bodyPhase[0]] } : null;
       const budget = { ...(res.tick.budget ?? {}), phases, slowestBodyPhase,
+        ...(ctx.checklist ? { readCellIndexHits: ctx.checklist.hits } : {}),
         signWindowSec: view.signDeadlineMs != null ? Math.max(0, Math.round((view.signDeadlineMs - bodyStartMs) / 1000)) : null,
         ...(collect ? { collectHardSec: collect.hardBudgetSec } : {}), ...(inboxMax <= 0 ? { inboxSkipped: 'no-wall-room' } : {}),
         tickSec: Math.round((io.nowMs() - processStartMs) / 1000), measuredTo };
@@ -350,7 +359,11 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const summary = assemble(rolled ? 'journal-rollup' : 'pre-report');
     finish(summary, ctx.stateRoot);
     const reasons = res.tick.notSigned.slice(0, 12).map(x => `\n  not signed ${x.cell} — ${x.why.slice(0, 200)}`).join('');
-    return { summary, text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → ${l0} ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${inbox ? `${inbox.answered}/${inbox.read} · ✋ ${inbox.hands.resolved.length + inbox.hands.escalated.length}/${inbox.hands.open} · fold ${inbox.fold.seen}` : res.voice.length}${reasons}` };
+    const acted = res.tick.signed.length + res.tick.proposed.length + res.tick.expired.length + res.tick.freed.length > 0;
+    // r1c: the sign pick's own result — signing ran with sign_every_min 0 because of it · 0 signed = the pick did not work
+    const signPicks = picked.filter(p => p.action === 'yellow-green-sign');
+    const pickedRes = signPicks.length ? Object.fromEntries(signPicks.map(p => [`${p.action}:${p.target}`, { ok: res.tick.signed.length > 0, line: `서명 ${res.tick.signed.length} · 거절 ${res.tick.signRefused.length}` }])) : undefined;
+    return { summary, acted, ...(pickedRes ? { picked: pickedRes } : {}), text: `judge-butler ${res.tick.level} · signed ${res.tick.signed.length}${res.tick.signed.length ? ` (${res.tick.signed.slice(0, 8).join(',')})` : ''} · refused ${res.tick.signRefused.length} · not signed ${res.tick.notSigned.length} · HOLD expired ${res.tick.expired.length} · proposed ${res.tick.proposed.length} · ✋ answered ${res.tick.answered.length} · → ${l0} ${res.tick.escalated.length}${q ? ` · queue butler ${q.butler}·JUD ${q.jud}·evidence ${q.evidence} (median wait ${q.judgeQueueMedianWaitMin}m) · woke ${res.tick.woke?.length ?? 0}` : ''} · freed ${res.tick.freed.length} · frozen ${res.tick.frozenHands} · voice ${inbox ? `${inbox.answered}/${inbox.read} · ✋ ${inbox.hands.resolved.length + inbox.hands.escalated.length}/${inbox.hands.open} · fold ${inbox.fold.seen}` : res.voice.length}${reasons}` };
   } catch (e) { if (e instanceof TickBudgetExpired) return saveExpired(progress?.phase ?? 'work'); io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, err: e instanceof Error ? e.message : String(e) }); throw e; }
   finally { ctx.close(); }
   } finally { stopWatchdog?.(); lock.release(); }
@@ -487,7 +500,8 @@ const scaleOutDispatch: KindRunner = async ({ stateRoot, agentId }) => {
   if (!agentId) throw new Error('loop-scale-out.dispatch needs the agent id (run it through runAgentBody)');
   const { liveScaleDispatch, scaleLine } = await import('./scale-dispatch.js');
   const r = await liveScaleDispatch(agentId, stateRoot);
-  return { summary: r, text: `${agentId} ${scaleLine(r.status)} · leased ${r.leased}${r.hostsRegistered.length ? ` · hosts registered ${r.hostsRegistered.join(',')}` : ''}${r.cards ? ` · L0 cards ${r.cards}` : ''}` };
+  // ELAN-BRAIN-RESULT-WIRING r1 m2: the act = capsules actually leased this run (a pass with nothing leased is no act)
+  return { summary: r, acted: r.leased > 0, text: `${agentId} ${scaleLine(r.status)} · leased ${r.leased}${r.hostsRegistered.length ? ` · hosts registered ${r.hostsRegistered.join(',')}` : ''}${r.cards ? ` · L0 cards ${r.cards}` : ''}` };
 };
 
 /** gate-desk.scale — GATE-DESK 2b (LOOP-AGENT-V4-FANOUT · 내부 문서 `GATE-INTAKE` §6): the desk agent's main tick reads its inbox, then turns demand into
@@ -508,8 +522,12 @@ const gateDeskScale: KindRunner = async ({ stateRoot, agentId, nowMs = Date.now(
   try {
     const inbox = readDeskMailbox(stateRoot, address, nowMs);
     const r = liveScaleTick(stateRoot, { nowMs, tickBudgetSec: budget });
-    const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec };
-    const summary = { ...r, inbox, kpi, level: 'live' };
+    // PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row (per window · null = not measured) + its first window flat for the KPI tree
+    const { livePregateKpiRow } = await import('../../kit/gate-desk/live.js');
+    const { pregateKpiPrimary } = await import('../../kit/gate-desk/index.js');
+    const pregateKpi = livePregateKpiRow(nowMs);
+    const kpi = { lanesOverTarget: r.lanes.filter(l => l.over).length, pendingRequests: r.pending, tickUsedSec: r.budget.usedSec, ...pregateKpiPrimary(pregateKpi) };
+    const summary = { ...r, inbox, kpi, pregateKpi, level: 'live' };
     const home = agentHome(stateRoot, id);
     mkdirSync(home, { recursive: true });
     const tmp = join(home, `last-tick.json.${process.pid}.tmp`); writeFileSync(tmp, JSON.stringify(summary)); renameSync(tmp, join(home, 'last-tick.json'));
@@ -545,15 +563,34 @@ const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {
   } finally { store.close(); }
 };
 
-/** elan-organ.observe — the live coordinator body (UX/MK/TC-SUPER-ELAN-LIVE): this agent's organ tick ⊕ front red ⊕ prescription row. */
-const elanOrganObserve: KindRunner = async ({ stateRoot, agentId, nowMs }) => {
-  if (!agentId) throw new Error('elan-organ.observe needs the agent id (run it through runAgentBody)');
-  const { observeCoordinatorOrgan, liveOrganMail } = await import('../../kit/elan-organ/coordinator-observe.js');
-  // SUPER-ELAN-MAIL-INTAKE: the organ's own address mail (TC · UX · MK) is read on every tick
-  const o = await observeCoordinatorOrgan({ stateRoot, agentId, mail: liveOrganMail(), ...(nowMs !== undefined ? { now: new Date(nowMs) } : {}) });
-  return { summary: o, outcome: o.outcome,
-    text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.mail?.read ? ` · 우편 ${o.mail.read} 접수` : ''}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}` };
-};
+/** elan-organ.observe — the live coordinator body (UX/MK/TC-SUPER-ELAN-LIVE): this agent's organ tick ⊕ front red ⊕ prescription row.
+ *  `io` = the scene's mail port ⊕ organ specs (absent = the live msg store ⊕ the shipped organs). */
+export function elanOrganObserveWith(io: { readonly mail?: () => import('../../kit/elan-organ/coordinator-observe.js').OrganMailPort | undefined; readonly organs?: () => readonly import('../../kit/elan-organ/spec.js').OrganSpec[] } = {}): KindRunner {
+  return async ({ stateRoot, agentId, nowMs, picks, node }) => {
+    if (!agentId) throw new Error('elan-organ.observe needs the agent id (run it through runAgentBody)');
+    // ELAN-GAP-JUDGE-BUTLER: a node with target_selection.recovery observes a delegate's KPI ⊕ heartbeat and refires its registered
+    // trigger only for a matching brain pick (delegate-recovery.ts)
+    const selection = node?.targetSelection;
+    if (node && selection && typeof selection === 'object' && 'recovery' in selection) {
+      const { observeDelegateRecovery } = await import('./delegate-recovery.js');
+      return observeDelegateRecovery({ stateRoot, agentId, now: new Date(nowMs ?? Date.now()),
+        action: node.node_id, selection: (selection as { recovery: unknown }).recovery, picks: picks ?? [] });
+    }
+    const { observeCoordinatorOrgan, liveOrganMail } = await import('../../kit/elan-organ/coordinator-observe.js');
+    // SUPER-ELAN-MAIL-INTAKE: the organ's own address mail (TC · UX · MK) is read on every tick
+    const mail = io.mail ? io.mail() : liveOrganMail();
+    // ELAN-BRAIN-RESULT-WIRING: a brain pick bound to this node (actions[].node) = re-issue the front-red prescription this walk
+    // OWNER-LIVENESS-GATE (B4): the live body judges owners with the shared loop-liveness reader
+    const now = nowMs !== undefined ? new Date(nowMs) : new Date();
+    const { liveOwnerLiveness } = await import('../../kit/elan-ledger/owner-liveness.js');
+    const o = await observeCoordinatorOrgan({ stateRoot, agentId, ...(mail ? { mail } : {}), ...(io.organs ? { organs: io.organs() } : {}),
+      now, liveness: liveOwnerLiveness(stateRoot, now), ...(picks?.length ? { brainPick: picks[0]! } : {}) });
+    return { summary: o, outcome: o.outcome, acted: o.prescribedNew === true,
+      ...(o.brainPick ? { picked: { [o.brainPick.pick]: { ok: o.brainPick.row !== null, line: `${o.brainPick.why}${o.brainPick.row ? ` · ${o.brainPick.row}` : ''}` } } } : {}),
+      text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.mail?.read ? ` · 우편 ${o.mail.read} 접수` : ''}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}${o.brainPick ? ` · 두뇌 고름 ${o.brainPick.pick} → ${o.brainPick.row ?? o.brainPick.why}` : ''}` };
+  };
+}
+const elanOrganObserve: KindRunner = elanOrganObserveWith();
 
 /** risk-report.respond — RISK-REPORT-RESPONDERS: one agentId's own risk-phase respondent address → an unanswered
  *  report request in the active phase closed through recordReport (kit/risk-phase/live.ts). Fail-open by construction. */
@@ -593,7 +630,7 @@ export const KIND_RUNNERS: Readonly<Record<string, KindRunner>> = {
   },
 };
 
-export interface BodyNodeRun { readonly node: string; readonly kind: string; readonly outcome: 'ok' | 'error' | 'skip'; readonly summary?: unknown; readonly text?: string; readonly error?: string }
+export interface BodyNodeRun { readonly node: string; readonly kind: string; readonly outcome: 'ok' | 'error' | 'skip'; readonly summary?: unknown; readonly text?: string; readonly error?: string; readonly acted?: boolean; readonly picked?: KindRunResult['picked'] }
 
 /**
  * JUDGE-SCALE-OUT-WIRE (D6): the shared door walks the agent.yaml body graph instead of running only the entry node. A node whose
@@ -604,8 +641,12 @@ export interface BodyNodeRun { readonly node: string; readonly kind: string; rea
  */
 export async function runAgentBody(o: {
   readonly agentId: string; readonly stateRoot: string; readonly nowMs?: number;
-  readonly body: { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: ReadonlyArray<{ readonly node_id: string; readonly kind: string; readonly max_visits?: number }>; readonly edges: ReadonlyArray<{ readonly from: string; readonly map: Readonly<Record<string, string>> }> };
+  readonly body: { readonly entry: string; readonly terminal: readonly string[]; readonly nodes: ReadonlyArray<{ readonly node_id: string; readonly kind: string; readonly max_visits?: number; readonly targetSelection?: unknown }>; readonly edges: ReadonlyArray<{ readonly from: string; readonly map: Readonly<Record<string, string>> }> };
   readonly runners?: Readonly<Record<string, KindRunner>>;
+  /** ELAN-BRAIN-RESULT-WIRING: the brain picks this walk consumes (every runner sees them · taken once by the door) */
+  readonly picks?: readonly { readonly action: string; readonly target: string; readonly why?: string; readonly at?: string }[];
+  /** action id → the body node that runs it (agent.yaml actions[].node) · given = each node sees only its own picks */
+  readonly actionNodes?: Readonly<Record<string, string>>;
 }): Promise<{ readonly runs: BodyNodeRun[]; readonly failed: Error | null }> {
   const runners = o.runners ?? KIND_RUNNERS;
   const runs: BodyNodeRun[] = []; let failed: Error | null = null;
@@ -624,13 +665,14 @@ export async function runAgentBody(o: {
         break;
       }
       try {
-        const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}) });
+        const picks = o.picks && o.actionNodes ? o.picks.filter(p => o.actionNodes![p.action] === n.node_id) : o.picks;
+        const r = await run({ stateRoot: o.stateRoot, agentId: o.agentId, node: n, ...(o.nowMs !== undefined ? { nowMs: o.nowMs } : {}), ...(picks ? { picks } : {}) });
         outcome = r.outcome ?? 'ok';
         if (outcome === 'error') {
           const err = new Error(`${n.node_id}: ${r.text || 'runner returned error'}`);
           failed ??= err;
           runs.push({ node: n.node_id, kind: n.kind, outcome: 'error', summary: r.summary, text: r.text, error: err.message });
-        } else runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text });
+        } else runs.push({ node: n.node_id, kind: n.kind, outcome: 'ok', summary: r.summary, text: r.text, ...(r.acted !== undefined ? { acted: r.acted } : {}), ...(r.picked ? { picked: r.picked } : {}) });
       }
       catch (e) { const err = e instanceof Error ? e : new Error(String(e)); failed ??= err; runs.push({ node: n.node_id, kind: n.kind, outcome: 'error', error: err.message }); outcome = 'error'; }
     }

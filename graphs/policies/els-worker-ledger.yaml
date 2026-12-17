@@ -13,3 +13,6 @@ same_state_rewrite_minutes: 5
 # One registry write waits at most this long for the file lock (nexus · loop scale-out write the same file) — kept short so
 # a busy file never stalls the els event loop; a write that still cannot get the lock is skipped with one stderr line.
 busy_timeout_ms: 250
+# ELS-LS-HQ-CACHE-1: a remote host that probed offline is not probed again until this many milliseconds pass.
+# A host that answered is read again on the next ledger pass.
+host_probe_ttl_ms: 60000

@@ -2,12 +2,13 @@
 
 import { useState } from 'react';
 import { validateDesignBoard, type DesignBoard } from '../../../../desktop/src/design/design-model';
-import type { SimKitAbReceipt } from '../../../../../src/ux-sim/simkit/ab';
+// the verdict alone — ./ab.ts is a node runner whose import graph is thousands of src files (PWA-SIMKIT-AB-TYPE-LEAK)
+import { SIMKIT_AB_VERDICTS, type SimKitAbVerdict } from '../../../../../src/ux-sim/simkit/ab-verdict';
 import { designComparisonCard, pickDesignAlternative } from '../workflows/alternatives';
 import { WireframeThumb } from './DesignBoardView';
 
-type Measurement = Pick<SimKitAbReceipt, 'verdict'>;
-const verdicts: readonly Measurement['verdict'][] = ['a-better', 'b-better', 'tie', 'b-regressed', 'error'];
+type Measurement = { readonly verdict: SimKitAbVerdict };
+const verdicts: readonly Measurement['verdict'][] = SIMKIT_AB_VERDICTS;
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;

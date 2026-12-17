@@ -39,5 +39,5 @@ test('execScene hands the kind flag to runOnRemote (no literal list in code)', (
   const src = readFileSync(join(import.meta.dir, 'live.ts'), 'utf8');
   const body = src.slice(src.indexOf('function execScene('), src.indexOf('function execScene(') + 6000);
   expect(body).toContain('remoteInstallPwa(loadJobKinds(), job.kind)');
-  expect(body).toMatch(/runOnRemote\(\{[^}]*installPwa \}\)/u);
+  expect(body).toMatch(/runOnRemote\(\{[^}]*installPwa, \.\.\.\(installPackages\.length \? \{ installPackages \} : \{\}\) \}\)/u); // ⊕ E4-SCENE-DESKTOP-DEPS
 });

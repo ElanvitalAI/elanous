@@ -25,7 +25,23 @@
 // gate} and a retry whose goal names that commit, past stranded.retries → handed to stranded.handoff.to (one `handed` row ⊕ notice).
 // A refused or stranded launch takes no repair round (E1). The placement half (a repair batch never goes to a host without GitHub
 // access) is the batch door's: src/worker/fleet-batch-remote.ts batchRemoteRoom `prAccess`.
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+// TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER (0.4.18 P0 · OP 12-17 — the TRAIN-MANAGER's review-FAIL lever is this door, fixed, not a new one):
+// S: the last 40 repair launches of this owner succeeded 0 times — failed 10 (9 «repair: stranded self-impl/… <sha> — not on <PR branch> ·
+//    the run did not end done — not pushed (run: terminal gate-failed)») · timeout 8 («wallclock-cap: 90 min», one cap for every PR) ·
+//    lease lost 5 («msb1 lease expired: worker connection closed · no reachable census host remains» → held for good) · refused 1 ·
+//    no batch.log 21 — and nothing counted them.
+// C: the PR-branch repair contract already exists (worker-fleet.yaml repair_target · capsule-repair-target.ts) — it just refused to push a
+//    run whose own child gate was red, and the owner read timeouts / lost leases as final.
+// Q: how does a review-FAILed PR get a new head on its own branch, and how does anyone see the success rate?
+// A: ① a gate-failed run's committed repair is pushed to refs/heads/<PR branch> (repair_target.push_on_terminal · never forced) — the
+//    PR's pregate ⊕ r2 review judge it · ② the goal's wallclock = clamp(base + per must + per file) (policy `wallclock`), × factor per
+//    timeout retry, written into the goal (`timeoutMin`) and the attempt row · ③ a lost lease is relaunched after a wait with the lost
+//    hosts avoided (`avoidHosts` · the batch door picks another role:hand ⊕ healthy ledger host), capped (`lease_lost.max_relaunches`)
+//    · ④ one ledger row per finished launch ⊕ its re-review (`ledger`) → repairKpi «자동 수리 성공 n/m» (`eln land review-waiver repair-kpi`).
+// 세 얼굴: 관측 = attempts.jsonl rows ⊕ repair-kpi line ⊕ the `review-reject-owner.attempts` event / 판단 근거 = the batch door's own
+//          envelope (state · summary · CHILD_RESULT) and the policy numbers, never a guess / 수복과 인계 = timeout · lease-lost relaunch
+//          under caps, then one `handed` row ⊕ notice (handoff.retried) to the supervisor.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { InProcessHandler, InProcessHandlerResult } from '../graph-runner/in-process-registry.js';
@@ -54,7 +70,21 @@ export interface RepairOwnerPolicy {
   /** C2: a launch that ended stranded is retried this many times (its goal carries `retryNote`), then handed on. */
   readonly stranded: { readonly retries: number; readonly retryNote: string };
   /** Who gets a head the system stops relaunching (stranded past its retries · refused `maxRefusals` times) ⊕ the notice texts. */
-  readonly handoff: { readonly to: string; readonly stranded: string; readonly refused: string };
+  readonly handoff: { readonly to: string; readonly stranded: string; readonly refused: string;
+    /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②③: a head whose timeout / lease-lost relaunches ran out ({kind} · {count} filled). */
+    readonly retried: string };
+  /** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: the repair goal's wallclock (minutes) = base + per must × core findings + per file × PR
+   *  files, clamped to [min, max] — the batch stops the capsule there (goal `timeoutMin`) · each timeout retry × factor_pct/100. */
+  readonly wallclock: { readonly baseMin: number; readonly perMustMin: number; readonly perFileMin: number; readonly minMin: number; readonly maxMin: number };
+  /** ②: a launch stopped by its wallclock is relaunched (no round) this many times with a longer wallclock, then handed on. */
+  readonly timeout: { readonly retries: number; readonly factorPct: number;
+    /** #47545 r1gx ①: a relaunch's own cap — the first wallclock is clamped to [wallclock.min_min, wallclock.max_min], each relaunch
+     *  grows it by factor_pct and is clamped here (≥ max_min), so a goal already at max_min is relaunched longer, not again at the cap. */
+    readonly relaunchMaxMin: number };
+  /** ③: a launch whose every worker lease was lost is relaunched (no round · the lost hosts avoided) after this wait, at most this often. */
+  readonly leaseLost: { readonly relaunchAfterMin: number; readonly maxRelaunches: number };
+  /** ④: the attempt ledger (one row per finished launch ⊕ its re-review) — a file name under launch.dir. */
+  readonly ledger: string;
 }
 
 const bad = (m: string): never => { throw new Error(`review-reject-repair-owner policy: ${m}`); };
@@ -98,6 +128,19 @@ export function parseRepairOwnerPolicy(raw: string): RepairOwnerPolicy {
   const ho = (y.handoff && typeof y.handoff === 'object' ? y.handoff : bad('handoff must be a mapping')) as Record<string, unknown>;
   const retryNote = text(st.retry_note, 'stranded.retry_note');
   for (const slot of ['{branch}', '{commit}', '{gate}']) if (!retryNote.includes(slot)) bad(`stranded.retry_note must carry ${slot}`);
+  const wc = (y.wallclock && typeof y.wallclock === 'object' ? y.wallclock : bad('wallclock must be a mapping')) as Record<string, unknown>;
+  const nonNeg = (v: unknown, k: string): number => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : bad(`${k} must be a non-negative integer`));
+  const wallclock = { baseMin: posInt(wc.base_min, 'wallclock.base_min'), perMustMin: nonNeg(wc.per_must_min, 'wallclock.per_must_min'),
+    perFileMin: nonNeg(wc.per_file_min, 'wallclock.per_file_min'), minMin: posInt(wc.min_min, 'wallclock.min_min'), maxMin: posInt(wc.max_min, 'wallclock.max_min') };
+  if (wallclock.minMin > wallclock.maxMin) bad('wallclock.min_min must not exceed wallclock.max_min');
+  const to = (y.timeout && typeof y.timeout === 'object' ? y.timeout : bad('timeout must be a mapping')) as Record<string, unknown>;
+  const factorPct = posInt(to.factor_pct, 'timeout.factor_pct');
+  if (factorPct < 100) bad('timeout.factor_pct must be at least 100');
+  const relaunchMaxMin = posInt(to.relaunch_max_min, 'timeout.relaunch_max_min');
+  if (relaunchMaxMin < wallclock.maxMin) bad('timeout.relaunch_max_min must be at least wallclock.max_min');
+  const ll = (y.lease_lost && typeof y.lease_lost === 'object' ? y.lease_lost : bad('lease_lost must be a mapping')) as Record<string, unknown>;
+  const ledger = text(y.ledger, 'ledger');
+  if (!/^[A-Za-z0-9._-]+\.jsonl$/u.test(ledger)) bad('ledger must be a plain *.jsonl file name');
   const goal = text(y.goal, 'goal');
   for (const slot of ['{pr}', '{branch}', '{head12}', '{findings}']) if (!goal.includes(slot)) bad(`goal must carry ${slot}`);
   return {
@@ -108,7 +151,10 @@ export function parseRepairOwnerPolicy(raw: string): RepairOwnerPolicy {
     exhaustedNotice: n ? { to: text(n.to, 'exhausted_notice.to'), text: text(n.text, 'exhausted_notice.text') } : null,
     relaunch: { refusedAfterMin: posInt(rl.refused_after_min, 'relaunch.refused_after_min'), maxRefusals: posInt(rl.max_refusals, 'relaunch.max_refusals') },
     stranded: { retries: retries as number, retryNote },
-    handoff: { to: text(ho.to, 'handoff.to'), stranded: text(ho.stranded, 'handoff.stranded'), refused: text(ho.refused, 'handoff.refused') },
+    handoff: { to: text(ho.to, 'handoff.to'), stranded: text(ho.stranded, 'handoff.stranded'), refused: text(ho.refused, 'handoff.refused'), retried: text(ho.retried, 'handoff.retried') },
+    wallclock, timeout: { retries: nonNeg(to.retries, 'timeout.retries'), factorPct, relaunchMaxMin },
+    leaseLost: { relaunchAfterMin: posInt(ll.relaunch_after_min, 'lease_lost.relaunch_after_min'), maxRelaunches: nonNeg(ll.max_relaunches, 'lease_lost.max_relaunches') },
+    ledger,
   };
 }
 
@@ -158,6 +204,11 @@ export interface HeadRequest {
   readonly lastStranded?: RepairAttempt | null;
   /** C2: this head's stranded repair was already handed on (the handoff mark in a request dir). */
   readonly handed?: boolean;
+  /** ②: launches of this head stopped by their wallclock. */
+  readonly timeoutTries?: number;
+  /** ③: launches of this head whose every worker lease was lost ⊕ the hosts lost under them. */
+  readonly leaseLostTries?: number;
+  readonly lostHosts?: readonly string[];
 }
 
 export type OwnerKind = 'assign' | 'alive' | 'assigned' | 'landed' | 'exhausted' | 'skip' | 'waiting' | 'handoff';
@@ -167,7 +218,11 @@ export interface OwnerDecision { readonly kind: OwnerKind; readonly pr: number; 
   /** REPAIR-PLACEMENT-NEEDS-PR-READ: the refused / stranded launch this decision answers (a relaunch · a retry · a wait · a handoff). */
   readonly attempt?: RepairAttempt;
   /** C2: the stranded launch a relaunch still retries (its goal keeps the commit and the host). */
-  readonly stranded?: RepairAttempt }
+  readonly stranded?: RepairAttempt;
+  /** ②: timeouts of this head already — the relaunch's wallclock grows by timeout.factor_pct per step. */
+  readonly timeoutStep?: number;
+  /** ③: hosts whose worker lease was lost under this head — the relaunch avoids them while another host has room. */
+  readonly avoidHosts?: readonly string[] }
 
 /** The decisions the act node carries out — every one but `waiting` counts toward per_tick_max. */
 const ACTING: ReadonlySet<OwnerKind> = new Set(['assign', 'landed', 'exhausted', 'handoff']);
@@ -215,7 +270,7 @@ export function decideOwner(f: OwnerFacts, p: RepairOwnerPolicy, now: Date): Own
   if (p.close.enabled && cells.length && cells.every(c => f.cellStatus[c] === 'green')) {
     return d('landed', `every named cell is green (${cells.join(' · ')}) — landed through another PR`, { cls: cls.name, cells });
   }
-  if (again) return againDecision(again, f, p, now, cls.name, d);
+  if (again) return carryRelaunchState(againDecision(again, f, p, now, cls.name, d), f);
   // a `requested` card / an unlaunched request of this head is the same round (the gate opened) — not a new one
   const requested = f.card?.s === 'requested' || !!f.request;
   // E1: an earlier head whose every launch was refused or stranded took no round
@@ -224,6 +279,15 @@ export function decideOwner(f: OwnerFacts, p: RepairOwnerPolicy, now: Date): Own
   const batch = f.request?.batch ?? (f.card?.s === 'requested' ? f.card.batch : undefined);
   return d('assign', `${cls.name} branch · no live author · core findings ${Math.max(0, f.repair.reasons.length - 1)}${requested ? ' · gate open: launching the requested batch' : ''}`,
     { cls: cls.name, ...(batch ? { batch } : {}) });
+}
+
+/** #47545 r1 ②: every relaunch of a head keeps what its earlier launches taught — the wallclock step (timeouts so far) and the hosts
+ *  whose lease was lost — whatever ended the newest launch (timeout → lease-lost · lease-lost → timeout · refused · stranded). */
+function carryRelaunchState(dec: OwnerDecision, f: OwnerFacts): OwnerDecision {
+  if (dec.kind !== 'assign') return dec;
+  const step = f.request?.timeoutTries ?? 0;
+  const avoid = [...new Set([...(f.request?.lostHosts ?? []), ...(dec.avoidHosts ?? [])])];
+  return { ...dec, ...(step > 0 ? { timeoutStep: step } : {}), ...(avoid.length ? { avoidHosts: avoid } : {}) };
 }
 
 /** REPAIR-PLACEMENT-NEEDS-PR-READ — the answer to a launch of this head that ended refused or stranded (neither takes a round). */
@@ -245,6 +309,25 @@ function againDecision(a: RepairAttempt, f: OwnerFacts, p: RepairOwnerPolicy, no
     const st = f.request?.lastStranded ?? null;
     return d('assign', `relaunch: ${a.batch} refused (${a.detail.slice(0, 160)}) — a refused launch takes no round${st ? ` · still the retry of ${st.batch}` : ''}`,
       { cls, attempt: a, ...(st ? { stranded: st } : {}) });
+  }
+  // TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ②: stopped by its wallclock — relaunched with a longer one (no round), past retries handed on
+  if (a.kind === 'timeout') {
+    const tries = f.request?.timeoutTries ?? 1;
+    if (tries > p.timeout.retries) return d('handoff', `timeout ${tries}× (${a.detail.slice(0, 120)}) · handed to ${p.handoff.to}`, { cls, attempt: a });
+    return d('assign', `retry ${tries}/${p.timeout.retries}: ${a.batch} hit its wallclock — relaunch ×${p.timeout.factorPct}% · no round used`, { cls, attempt: a, timeoutStep: tries });
+  }
+  // ③: every worker lease lost (the host went away under it) — relaunched after a wait on a host the ledger still finds healthy
+  if (a.kind === 'lease-lost') {
+    const tries = f.request?.leaseLostTries ?? 1;
+    const avoid = [...new Set(f.request?.lostHosts ?? a.lostHosts ?? [])];
+    if (tries > p.leaseLost.maxRelaunches) return d('handoff', `lease lost ${tries}× (${avoid.join(',') || '?'}) · handed to ${p.handoff.to}`, { cls, attempt: a });
+    // #47545 r1 ①: the wait counts from when the lease was lost (the launch's end), not from its start
+    const ageMin = (now.getTime() - Date.parse(a.endedAt ?? a.at ?? '')) / 60_000;
+    if (Number.isFinite(ageMin) && ageMin < p.leaseLost.relaunchAfterMin) {
+      return d('assigned', `${a.batch} lost its worker lease (${avoid.join(',') || '?'}) — relaunch in ${Math.ceil(p.leaseLost.relaunchAfterMin - ageMin)}m`, { cls });
+    }
+    return d('assign', `relaunch ${tries}/${p.leaseLost.maxRelaunches}: ${a.batch} lost its worker lease — avoiding ${avoid.join(',') || '-'} · no round used`,
+      { cls, attempt: a, ...(avoid.length ? { avoidHosts: avoid } : {}) });
   }
   // C2: a fix commit that never reached the PR branch — retried with the commit named, past stranded.retries handed on
   const s = a.stranded!;
@@ -292,7 +375,8 @@ export function existingRequest(stateRoot: string, p: RepairOwnerPolicy, pr: num
   });
   return { batch: mine[0]!, launched: attempts.length > 0, last: attempts.at(-1) ?? null, strandedTries: attempts.filter(a => a.kind === 'stranded').length,
     refusedTries: attempts.filter(a => a.kind === 'refused').length, lastStranded: attempts.filter(a => a.kind === 'stranded').at(-1) ?? null,
-    handed: mine.some(n => existsSync(join(root, n, HANDOFF_MARK))) };
+    handed: mine.some(n => existsSync(join(root, n, HANDOFF_MARK))), timeoutTries: attempts.filter(a => a.kind === 'timeout').length,
+    leaseLostTries: attempts.filter(a => a.kind === 'lease-lost').length, lostHosts: [...new Set(attempts.flatMap(a => a.lostHosts ?? []))] };
 }
 
 /** E1 — earlier heads of this PR (not `head`) whose every launch ended refused or stranded: they took no repair round. */
@@ -312,10 +396,26 @@ export function roundFreeHeads(stateRoot: string, p: RepairOwnerPolicy, pr: numb
 
 export interface RepairGoalRow { readonly id: string; readonly goal: string; readonly pr: number; readonly cell: string; readonly files: readonly string[]; readonly contract: GoalContract; readonly indivisible: true;
   /** C2: a stranded retry runs on the host whose checkout holds the fix commit (the batch door's `preferHost`). */
-  readonly preferHost?: string }
+  readonly preferHost?: string;
+  /** ②: this goal's wallclock (minutes) — the batch door stops the capsule there (repairWallclockMin). */
+  readonly timeoutMin: number;
+  /** ③: hosts whose lease was lost under an earlier launch — the batch door places elsewhere while another host has room. */
+  readonly avoidHosts?: readonly string[] }
+
+/** TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ② — the wallclock (minutes) of one repair goal: base + per_must × core findings + per_file ×
+ *  PR files, × factor_pct/100 per timeout already taken, clamped to [min, max] (pure · every number from the policy). */
+export function repairWallclockMin(r: Pick<CoreRepair, 'reasons' | 'info'>, p: RepairOwnerPolicy, timeoutStep = 0): number {
+  const w = p.wallclock;
+  const must = Math.max(1, r.reasons.length - 1);
+  // #47545 r1gx ①: the first wallclock and the relaunch growth are clamped apart — clamping the grown value to max_min again relaunched
+  // a goal already at the cap with the very wallclock that timed out
+  const first = Math.min(w.maxMin, Math.max(w.minMin, Math.round(w.baseMin + w.perMustMin * must + w.perFileMin * r.info.files.length)));
+  const step = Math.max(0, timeoutStep);
+  return step === 0 ? first : Math.min(p.timeout.relaunchMaxMin, Math.round(first * (p.timeout.factorPct / 100) ** step));
+}
 
 /** The core-only r2 goal of one PR in the fleet batch door's goals-file shape ({goal, pr, cell, files} ⊕ its goal-contract@1). */
-export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: RepairAttempt): RepairGoalRow {
+export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: RepairAttempt, o: { readonly timeoutStep?: number; readonly avoidHosts?: readonly string[] } = {}): RepairGoalRow {
   const cell = `${p.launch.cellPrefix}${r.pr}`;
   const tests = focusedTests(r.info.files);
   const files = [...new Set([...r.info.files, ...tests])];
@@ -327,7 +427,8 @@ export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: Re
   const note = s ? `\n\n${fill(p.stranded.retryNote, { host: s.host ?? '?', branch: s.branch, commit: s.commit, gate: s.gate, pr: String(r.pr) })}` : '';
   const host = s?.host && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(s.host) ? s.host : null;
   return { id: cell, goal: `${goal}${note}`, pr: r.pr, cell, files, contract: repairCellContract(cell, r.pr, 'review-core', fill(p.claim, { pr: String(r.pr) })), indivisible: true,
-    ...(host ? { preferHost: host } : {}) };
+    ...(host ? { preferHost: host } : {}), timeoutMin: repairWallclockMin(r, p, o.timeoutStep ?? 0),
+    ...(o.avoidHosts?.length ? { avoidHosts: o.avoidHosts.filter(h => /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h)) } : {}) };
 }
 
 // ── ports ⊕ handlers ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -353,6 +454,8 @@ export interface RepairOwnerPorts {
   notice?(to: string, text: string, correlationId: string): void;
   /** C2: head push time (ISO, falling back to commit time) · null / absent = unknown. */
   pushedAt?(prs: readonly PrInfo[]): ReadonlyMap<number, string> | null;
+  /** ④: the newest review verdict of this PR head (a 7–40 hex prefix) · null / absent = none yet. */
+  reviewVerdict?(pr: number, head: string): 'PASS' | 'FAIL' | null;
 }
 
 export interface OwnerOutcome { readonly pr: number; readonly head: string; readonly kind: OwnerKind; readonly why: string; readonly status?: string; readonly batch?: string; readonly card?: string; readonly goals?: string }
@@ -373,6 +476,12 @@ export function repairOwnerHandlers(input: {
       try { policy = ports.policy ? ports.policy() : loadRepairOwnerPolicy(); } catch (e) { return ok({ act: 0, why: `policy unreadable: ${String(e).slice(0, 200)}` }); }
       const now = input.now();
       const gateOpen = !policy.launch.gateCell || (() => { try { return ports.cellStatus(policy.launch.gateCell!) === 'green'; } catch { return false; } })();
+      // ④: every finished launch → one attempt row (⊕ its re-review once the new head is reviewed) before this run decides
+      try {
+        const sw = repairOwnerMutation.skipAttemptRecord ? { added: 0, rereviewed: 0 }
+          : sweepRepairAttempts(input.stateRoot, policy, now, ports.reviewVerdict ? (pr, h) => ports.reviewVerdict!(pr, h) : undefined);
+        if (sw.added || sw.rereviewed) input.event?.({ event: 'review-reject-owner.attempts', ...sw });
+      } catch (e) { try { input.event?.({ event: 'review-reject-owner.attempts-failed', why: String(e).slice(0, 200) }); } catch { /* observation only */ } }
       const seen = new Set<number>();
       const decisions: OwnerDecision[] = [];
       let acting = 0;
@@ -433,11 +542,13 @@ export function repairOwnerHandlers(input: {
           try { writeFileSync(join(input.stateRoot, policy.launch.dir, a.batch, HANDOFF_MARK), `${input.now().toISOString()} ${a.kind} ${strandedRef(a)}\n`); } catch { /* the card row still names it */ }
           const ho = policy.handoff;
           const s = a.stranded;
-          const id = record('handed', ho.to, a.batch, `${a.kind === 'refused' ? 'refused: ' : ''}${strandedRef(a)}`);
+          const id = record('handed', ho.to, a.batch, `${a.kind === 'stranded' ? '' : `${a.kind}: `}${strandedRef(a)}`);
           if (ports.notice) {
             const vars = { pr: String(dec.pr), head12: dec.head.slice(0, 12), host: s?.host ?? a.host ?? '?', branch: s?.branch ?? '?', commit: s?.commit ?? '?', gate: s?.gate ?? '?',
               batch: a.batch, count: String(policy.relaunch.maxRefusals), detail: a.detail.slice(0, 200) };
-            try { ports.notice(ho.to, fill(a.kind === 'refused' ? ho.refused : ho.stranded, vars), `review-reject-owner:${dec.pr}:${dec.head.slice(0, 12)}:${a.kind}`); } catch { /* the card row stands */ }
+            const tmpl = a.kind === 'refused' ? ho.refused : a.kind === 'stranded' ? ho.stranded : ho.retried;
+            const count = a.kind === 'timeout' ? String(policy.timeout.retries + 1) : a.kind === 'lease-lost' ? String(policy.leaseLost.maxRelaunches + 1) : vars.count;
+            try { ports.notice(ho.to, fill(tmpl, { ...vars, count, kind: a.kind }), `review-reject-owner:${dec.pr}:${dec.head.slice(0, 12)}:${a.kind}`); } catch { /* the card row stands */ }
           }
           input.owners.push({ pr: dec.pr, head: dec.head, kind: 'handoff', why: dec.why, status: 'handed', batch: a.batch, ...(id ? { card: id } : {}) });
           acted++;
@@ -469,7 +580,7 @@ export function repairOwnerHandlers(input: {
         try {
           mkdirSync(dir, { recursive: true });
           // C1: a reused request keeps its goal file (one goal file per head) · C2: a retry's goal names the stranded commit
-          if (!existsSync(goalsFile)) writeFileSync(goalsFile, `${JSON.stringify([repairGoalRow(r, policy, dec.stranded)], null, 2)}\n`);
+          if (!existsSync(goalsFile)) writeFileSync(goalsFile, `${JSON.stringify([repairGoalRow(r, policy, dec.stranded, { ...(dec.timeoutStep ? { timeoutStep: dec.timeoutStep } : {}), ...(dec.avoidHosts ? { avoidHosts: dec.avoidHosts } : {}) })], null, 2)}\n`);
         } catch (e) {
           input.owners.push({ pr: dec.pr, head: dec.head, kind: 'assign', why: dec.why, status: 'goal-write-failed', batch });
           try { input.event?.({ event: 'review-reject-owner.goal-write-failed', pr: dec.pr, why: String(e).slice(0, 200) }); } catch { /* observation only */ }
@@ -523,4 +634,93 @@ export function repairOwnerLine(owners: readonly OwnerOutcome[] | undefined): st
     ['handed', 'stranded repair handed on'], ['closed', 'closed (cell landed)'], ['exhausted', 'repair rounds exhausted'],
     ['launch-failed', 'launch failed'], ['record-failed', 'card write failed (not launched)']].flatMap(([s, label]) => { const xs = by(s!); return xs.length ? [`${label} ${xs.join(',')}`] : []; });
   return parts.join(' · ');
+}
+
+// ── TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ④ — the attempt ledger ⊕ the success KPI ─────────────────────────────────────────────
+
+export type RepairResult = 'pushed' | 'stranded' | 'timeout' | 'lease-lost' | 'refused' | 'failed' | 'stopped';
+export interface RepairAttemptRow { readonly kind: 'attempt'; readonly at: string | null; readonly pr: number; readonly head: string; readonly batch: string;
+  /** 1 = the first launch of this head. */
+  readonly attempt: number; readonly host: string | null; readonly wallclockMin: number | null; readonly result: RepairResult; readonly newHead: string | null; readonly detail: string }
+export interface RepairRereviewRow { readonly kind: 'rereview'; readonly at: string; readonly pr: number; readonly batch: string; readonly newHead: string; readonly verdict: 'PASS' | 'FAIL' }
+export type RepairLedgerRow = RepairAttemptRow | RepairRereviewRow;
+
+/** A finished launch's result · null = still running (no row yet). A done repair launch is a pushed one (endAfterRepair: done only when
+ *  this run's commit is in the PR head). */
+export function repairResultOf(a: RepairAttempt): RepairResult | null {
+  if (a.kind === 'running') return null;
+  if (repairOwnerMutation.resultAlwaysPushed) return 'pushed';
+  return a.kind === 'done' ? 'pushed' : a.kind;
+}
+
+/** #47545 r1gx ② — the proof scene's mutation switches only, never set live: `skipAttemptRecord` = the plan writes no attempt rows ·
+ *  `resultAlwaysPushed` = every finished launch is recorded as pushed (a gate-failed launch that pushed nothing counts as a success). */
+export const repairOwnerMutation = { skipAttemptRecord: false, resultAlwaysPushed: false };
+
+export function repairLedgerPath(stateRoot: string, p: RepairOwnerPolicy): string { return join(stateRoot, p.launch.dir, p.ledger); }
+
+export function readRepairLedger(path: string): RepairLedgerRow[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, 'utf8').split('\n').flatMap(l => { try { return l.trim() ? [JSON.parse(l) as RepairLedgerRow] : []; } catch { return []; } });
+}
+
+/** Append one row per finished launch not yet in the ledger ⊕ one `rereview` row per pushed launch whose new head got a verdict. */
+export function sweepRepairAttempts(stateRoot: string, p: RepairOwnerPolicy, now: Date,
+  verdict?: (pr: number, head: string) => 'PASS' | 'FAIL' | null): { added: number; rereviewed: number } {
+  const root = join(stateRoot, p.launch.dir);
+  const path = repairLedgerPath(stateRoot, p);
+  const rows = readRepairLedger(path);
+  const known = new Set(rows.filter(r => r.kind === 'attempt').map(r => r.batch));
+  const reviewed = new Set(rows.filter(r => r.kind === 'rereview').map(r => r.batch));
+  let names: string[];
+  try { names = readdirSync(root).filter(n => /^rro-\d+-[0-9a-f]{8}-\d{14}$/u.test(n)).sort(); } catch { return { added: 0, rereviewed: 0 }; }
+  const out: string[] = [];
+  const nth = new Map<string, number>();
+  let added = 0; let rereviewed = 0;
+  for (const n of names) {
+    const key = n.replace(/-\d{14}$/u, '');
+    const a = readRepairAttempt(root, n);
+    if (!a) continue;
+    nth.set(key, (nth.get(key) ?? 0) + 1);
+    const result = repairResultOf(a);
+    if (!result || known.has(n)) continue;
+    const pr = Number(n.split('-')[1]);
+    let goal: { goal?: unknown; timeoutMin?: unknown } = {};
+    try { goal = (JSON.parse(readFileSync(join(root, n, 'goals.json'), 'utf8')) as typeof goal[])[0] ?? {}; } catch { /* no goal file: unmeasured */ }
+    const head = (typeof goal.goal === 'string' ? /\(head ([0-9a-f]{12})\)/u.exec(goal.goal)?.[1] : undefined) ?? n.split('-')[2]!;
+    const row: RepairAttemptRow = { kind: 'attempt', at: a.at, pr, head, batch: n, attempt: nth.get(key)!, host: a.host,
+      wallclockMin: typeof goal.timeoutMin === 'number' ? goal.timeoutMin : null, result, newHead: a.newHead ?? null, detail: a.detail.slice(0, 200) };
+    out.push(JSON.stringify(row)); added++;
+    rows.push(row);
+  }
+  if (verdict) {
+    for (const r of rows) {
+      if (r.kind !== 'attempt' || r.result !== 'pushed' || !r.newHead || reviewed.has(r.batch)) continue;
+      const v = verdict(r.pr, r.newHead);
+      if (!v) continue;
+      const row: RepairRereviewRow = { kind: 'rereview', at: now.toISOString(), pr: r.pr, batch: r.batch, newHead: r.newHead, verdict: v };
+      out.push(JSON.stringify(row)); rereviewed++;
+    }
+  }
+  if (out.length) { mkdirSync(root, { recursive: true }); appendFileSync(path, `${out.join('\n')}\n`); }
+  return { added, rereviewed };
+}
+
+export interface RepairKpi { readonly attempts: number; readonly pushed: number; readonly byResult: Readonly<Record<string, number>>;
+  readonly rereview: { readonly pass: number; readonly fail: number; readonly pending: number }; readonly line: string }
+
+/** «자동 수리 성공 n/m» — n = launches that pushed a new head to their PR branch · m = finished launches (since `sinceIso`, by launch
+ *  time) ⊕ how the pushed heads fared on re-review. */
+export function repairKpi(rows: readonly RepairLedgerRow[], sinceIso?: string): RepairKpi {
+  const since = sinceIso ? Date.parse(sinceIso) : Number.NEGATIVE_INFINITY;
+  const atts = rows.filter((r): r is RepairAttemptRow => r.kind === 'attempt' && (r.at === null ? !sinceIso : Date.parse(r.at) >= since));
+  const byResult: Record<string, number> = {};
+  for (const r of atts) byResult[r.result] = (byResult[r.result] ?? 0) + 1;
+  const verdicts = new Map(rows.filter((r): r is RepairRereviewRow => r.kind === 'rereview').map(r => [r.batch, r.verdict]));
+  const pushed = atts.filter(r => r.result === 'pushed');
+  const pass = pushed.filter(r => verdicts.get(r.batch) === 'PASS').length;
+  const fail = pushed.filter(r => verdicts.get(r.batch) === 'FAIL').length;
+  const rest = Object.entries(byResult).filter(([k]) => k !== 'pushed').map(([k, v]) => `${k} ${v}`).join(' · ');
+  return { attempts: atts.length, pushed: pushed.length, byResult, rereview: { pass, fail, pending: pushed.length - pass - fail },
+    line: `자동 수리 성공 ${pushed.length}/${atts.length} · 재리뷰 PASS ${pass} · FAIL ${fail} · 대기 ${pushed.length - pass - fail}${rest ? ` · ${rest}` : ''}` };
 }

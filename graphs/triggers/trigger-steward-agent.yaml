@@ -1,0 +1,17 @@
+# Tick shim for the loop agent trigger-steward (TRIGGER-STEWARD-MULTILANE). The trigger — wake (cron 30 min) · failure · owner · goal — is
+# defined ONLY in graphs/loop-agents/trigger-steward/agent.yaml `wake:`; the registry builds it from there. Do not add loop.trigger here.
+graph_id: trigger-steward-agent
+version: 1
+loop:
+  from_agent: trigger-steward
+entry_node: tick
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: tick
+    kind: agent
+    recipe: 'cmd:trigger-steward-agent-tick'
+    max_visits: 1
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

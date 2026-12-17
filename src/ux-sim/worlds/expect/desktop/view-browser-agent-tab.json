@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/VIEW-BROWSER-AGENT-TAB-TAB": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Closing the tab detaches its view while the real browser actor keeps working; a reopened tab replays then watches live."
+    },
+    "desktop/VIEW-BROWSER-AGENT-TAB-STALL": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The real stall supervisor ignores a consent wait, stops a real stall once through the inbox, hands the tab over once and turns the row off."
+    },
+    "desktop/VIEW-BROWSER-AGENT-TAB-VIEWS": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The chat thumbnail and the live card consume the same ordered event stream of the real actor."
+    },
+    "desktop/VIEW-BROWSER-AGENT-TAB-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "A restarted app resumes after its last seen sequence and sees live progress exactly once; the row stays live."
+    }
+  }
+}

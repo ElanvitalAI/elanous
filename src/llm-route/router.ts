@@ -229,7 +229,10 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
     if (u.usedPct !== null && u.usedPct >= policy.capPct) { skipped.push({ route: id, reason: `${u.usedPct}% used ≥ cap ${policy.capPct}%` }); continue; }
     const rule = up.rules?.[id];
     if (rule?.maxUsedPct !== undefined && u.usedPct !== null && u.usedPct >= rule.maxUsedPct) { skipped.push({ route: id, reason: `${u.usedPct}% used ≥ rule max ${rule.maxUsedPct}%` }); continue; }
-    if (rule?.afterFailures) {
+    // REVIEW-ROUTE-HONORS-MIX (대표 12-17 02:4x «grok 도 리뷰에 참여 가능» · OP 승인): the «fallback only after N× overload» rule is for a
+    // fallback route — an engine the review mix itself chose (`prefer` = the mix decision's order) is a member, never held back by it.
+    const mixMember = !!input.prefer?.includes(def.engine);
+    if (rule?.afterFailures && !mixMember) {
       const a = rule.afterFailures; const seen = failuresFor(input.health, policy, a.engine, a.class, nowMs, input.ref);
       const sameEngine = rule.orWhenAllUnavailable ? up.order.filter(o => policy.routes[o]?.engine === rule.orWhenAllUnavailable) : [];
       // A route excluded by the caller counts as unavailable even when a preferred order looks at this one first.

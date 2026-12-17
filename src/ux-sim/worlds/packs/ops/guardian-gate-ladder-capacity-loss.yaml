@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GUARDIAN-GATE-LADDER-CAPACITY-LOSS
+    module: src/ux-sim/sim-world/ops/guardian-gate-ladder-capacity-loss.ts

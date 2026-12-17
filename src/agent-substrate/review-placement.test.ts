@@ -279,7 +279,7 @@ describe('REVIEW-PLACE-PIN-FALLBACK', () => {
       door.signin('minim5', 'grok', true, 'scene');
       const decision = decideReviewer({ pr: Number(pr), policy: mix, signals: {
         codexLevel: 'L0', claude: { account: 'default', home: null, unmeasured: false, looked: [] },
-        geminiBlocked: null, grokUsable: true,
+        geminiBlocked: null, grokUsable: true, weeklyUsableAt: () => true,
       } });
       expect(decision.order).toEqual(['terra', 'claude-acp']);
       expect(decision.fallback).toEqual(['grok']);

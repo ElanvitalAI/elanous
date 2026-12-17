@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-LANDED-HEAD-REVIEW-CARRY": {
+      "expect": "green",
+      "greenSince": "2026-12-17 JUDGE-LANDED-HEAD-REVIEW-CARRY",
+      "reason": "review_core at the landed head: a merge-only head with no review carries the identity-equal older review (fail closed when unmeasured or changed · a landed-head review wins · rotated ledger read) and fixed core findings with no registered scene are named"
+    }
+  }
+}

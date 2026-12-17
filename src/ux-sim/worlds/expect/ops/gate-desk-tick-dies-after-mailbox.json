@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-TICK-DIES-AFTER-MAILBOX": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A listed body (gate-desk.scale) that writes its own last-tick record with level is not printed as a v2 supervisor report — the tick exits 0."
+    }
+  }
+}

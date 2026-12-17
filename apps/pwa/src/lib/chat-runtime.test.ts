@@ -17,9 +17,12 @@ import { DaemonClient } from './daemon-client';
 import { _resetDebugForwarderForTest } from './debug';
 import { parseElanousFeedbackEnvelope } from './elanous-feedback-envelope';
 import { FEEDBACK_KINDS } from './feedback-envelope';
+import { dispatchMeta as dispatchMetaCommand } from './chat-meta-commands';
+import { dispatchHudSegmentEnvelope as dispatchHudEnvelope } from './chat-hud-store';
 import * as feedbackBlockAccumulator from './feedback-block-accumulator';
 import {
   dispatchMeta,
+  dispatchHudSegmentEnvelope,
   META_COMMANDS,
   META_HANDLERS,
   isMetaCommand,
@@ -32,6 +35,11 @@ import {
   type ChatMessage,
   type ChatRuntimeContext,
 } from './chat-runtime';
+
+test('the public runtime delegates commands and HUD envelopes to their owning modules', () => {
+  expect(dispatchMeta).toBe(dispatchMetaCommand);
+  expect(dispatchHudSegmentEnvelope).toBe(dispatchHudEnvelope);
+});
 
 interface FetchCall {
   url: string | URL;

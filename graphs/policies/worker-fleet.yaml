@@ -187,6 +187,12 @@ drivers:
       # the capsule commits it there with this message ({pr} · {branch} · {head} filled) before the push-back. A failed run is
       # committed too (kept, never pushed) so its work has a sha the end names («stranded <branch> <sha>»).
       commit_message: 'repair #{pr}: capsule work on {branch} (from {head})'
+      # TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ① (12-15~17: 9 of the last 40 review-reject repairs ended «stranded self-impl/… <sha> —
+      # not on <PR branch> · the run did not end done — not pushed (run: terminal gate-failed)» — the fix commit stayed on the capsule
+      # host, the PR stayed FAILED, 0 of 40 repairs succeeded): a run that ended at one of these terminal stages still pushes its
+      # committed repair to the PR branch (plain push · never forced · an E2 closed/merged PR is still never pushed) — the PR's own
+      # pregate ⊕ r2 review judge the new head, the CHILD_RESULT says `tests=red`. Stops · timeouts · aborts are never pushed.
+      push_on_terminal: [gate-failed]
     cost: { rss_mb: null, minutes: null, source: 'pilot pending (CAPSULE-LADDER-RAM-PER-RESULT)' }
   ta:
     label: TA graph run (graph runner · its nodes may be Pod harness jobs)

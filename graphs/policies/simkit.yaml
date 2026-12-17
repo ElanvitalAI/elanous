@@ -36,6 +36,9 @@ run:
   # infra-error «wall cap». wall_budget_ms only warns; without this a hung scene spun 4 runners at 120% CPU for 1h45 per
   # remote gate slot (12-16 · load 317). Each scene finishes in seconds; 5 min leaves room for a loaded host.
   scene_kill_ms: 300000
+  # JOB-OVERRUN-REAPER — the same cap for one sandboxed PACK process (kernel runPackInSandbox · SIM_WORLD_PACK_KILL_MS must equal it ·
+  # kernel-wall-cap.test.ts pins the pair). The overrun reaper measures sim-runner jobs against this from outside the process.
+  pack_kill_ms: 900000
 
 # `eln sim ab <pack> --a <ref> --b <ref>` — one receipt that compares two branches / configs on the same scenes and seeds.
 # Metric events: a scene may record `simkit.metric` events (recorder.event('simkit.metric', { completed, hints, costUsd, calls, … }));

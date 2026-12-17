@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-HUB-CODE-FEEDBACK-1211
+    module: src/ux-sim/sim-world/desktop/desktop-hub-code-feedback-1211.ts

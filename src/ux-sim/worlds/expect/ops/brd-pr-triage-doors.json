@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRD-PR-TRIAGE-DOORS": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Two missions produce one intake check, one post-merge gate job and one repair row."
+    }
+  }
+}

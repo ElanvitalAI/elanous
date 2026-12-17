@@ -126,6 +126,27 @@ export function saveDesignBoard(client: Client, board: DesignBoard): Promise<Des
   });
 }
 
+export type DesignFrameExportResult =
+  | { readonly ok: true; readonly files: readonly string[] }
+  | { readonly ok: false; readonly reason: string; readonly status: number };
+
+/** DESIGN-EXPORT-PNG-HTML: export the saved frame as PNG·SVG·HTML into the project's outputs folder (project-relative paths back). */
+export async function exportDesignFrame(client: Client, boardId: string, frameId: string): Promise<DesignFrameExportResult> {
+  let res: Response;
+  try {
+    res = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'export-frame', frameId }),
+    });
+  } catch {
+    return { ok: false, reason: 'offline', status: 0 };
+  }
+  const body = await readBody(res);
+  if (res.ok && body?.ok === true && Array.isArray(body.files) && body.files.every((file) => typeof file === 'string')) {
+    return { ok: true, files: body.files as string[] };
+  }
+  return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : `http-${res.status}`, status: res.status };
+}
+
 /** `/design/board?id=` — the board screen (static export: query, not a dynamic segment). */
 export function designBoardHref(id: string): string {
   return withProject(`/design/board?id=${encodeURIComponent(id)}`);

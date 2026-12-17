@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-ELAN-DECIDES-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-18 OP-ELAN-DECIDES-FIRST",
+      "reason": "The OP Elan decides first: a super-cover card for TRAIN-MANAGER (12-17 replay) makes OP re-fire train-manager-agent and order its deputy with --intent request at once, two ledger rows with undo and one digest to the OP box; a stalled GATE-DESK is re-fired by OP; a money ask, an unknown case, an unreadable inbox row and a loop with no trigger each become one Director card and nothing runs; a lands target change runs eln phase set unless the target in force was set by the crown or the crown read fails; an org change becomes a digest proposal (no ledger door yet); hq-overload worktrees@OP is swept by OP itself (clean, unused, no cwd, on a branch, not primary, branch kept); the real CEO tick never mails CLAUDE-OP or OP-DECIDE; with no critical tags the budget check goes RED."
+    }
+  }
+}

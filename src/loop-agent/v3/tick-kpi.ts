@@ -6,6 +6,7 @@ import { valueAt } from './listed.js';
 import { loadLiaisonMap, SITUATION_FILE } from '../../kit/liaison/index.js';
 import { situationDir } from '../../kit/liaison/live.js';
 import { livePipelineBoard } from '../../kit/pipeline/live.js';
+import { organTargetInForce } from '../../kit/op-phase/live.js';
 
 export function tickKpiLine(kpi: AgentKpi, value: number | null): string {
   const goal = kpi.dir === 'at_least' ? '≥' : '≤';
@@ -27,19 +28,51 @@ export function compiledFirstKpi(id: string): AgentKpi | undefined {
   return lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers') }).compiled?.kpis[0];
 }
 
-/** The reporting KPI is independent of the body's action and escalation thresholds. */
-export function coordinatorKpiLine(id: string, address: string, stateRoot: string, now: Date): string | undefined {
+/** The coordinator's primary flow KPI (liaison-map primary_kpi = agent.yaml kpis[0]) against its target IN FORCE.
+ *  ORGAN-TARGET-FROM-PHASE-LEDGER: the target is read through organTargetInForce (the OP phase ledger over the YAML base), and the
+ *  verdict `ok` is the line's own verdict — so a tick that prints «lands_per_hour 8 /h (target ≥ 30)» can no longer say kpiOk true
+ *  because a separate control KPI (hot_file_churn_refusals 0) held. ok = null when the value is not measured. */
+export function coordinatorKpi(id: string, address: string, stateRoot: string, now: Date): { line: string; ok: boolean | null; target: number } | undefined {
   const map = loadLiaisonMap();
   const primary = map?.actors.get(address)?.primaryKpi;
   if (!primary) return undefined;
-  const kpi = compiledFirstKpi(id);
-  if (kpi?.name !== primary) return undefined;
+  const root = cardsRoot();
+  const compiled = lintAgentDir(join(root, id), { triggersDir: join(root, '..', 'triggers') }).compiled;
+  const yamlKpi = compiled?.kpis[0];
+  if (yamlKpi?.name !== primary) return undefined;
+  const inForce = yamlKpi.ref ? organTargetInForce(address, yamlKpi.ref, compiled?.policies ?? {}, stateRoot, now.getTime()) : null;
+  const kpi: AgentKpi = inForce === null ? yamlKpi : { ...yamlKpi, target: inForce };
+  const verdict = (value: number | null) => ({ line: tickKpiLine(kpi, value), target: kpi.target,
+    ok: typeof value !== 'number' ? null : kpi.dir === 'at_least' ? value >= kpi.target : value <= kpi.target });
   const measure = map?.kpiTree.stages.find(stage => stage.owner === address && stage.kpi === primary)?.measure;
-  if (!measure) return tickKpiLine(kpi, null);
+  if (!measure) return verdict(null);
   if (measure === 'pipelineBalanceBreaches') {
-    try { return tickKpiLine(kpi, livePipelineBoard(stateRoot, now.getTime())?.balanceBreaches.length ?? null); }
-    catch { return tickKpiLine(kpi, null); }
+    try { return verdict(livePipelineBoard(stateRoot, now.getTime())?.balanceBreaches.length ?? null); }
+    catch { return verdict(null); }
   }
   const snapshot = readJson(join(situationDir(stateRoot), SITUATION_FILE));
-  return tickKpiLine(kpi, valueAt(snapshot, measure));
+  const v = valueAt(snapshot, measure);
+  return verdict(typeof v === 'number' && Number.isFinite(v) ? v : null);
+}
+
+/** The tick record the coordinator writes (cli.ts → runLockedTick → last-tick.json): the printed flow line and kpiOk tell the same
+ *  story. A missed flow KPI makes kpiOk false even when the body's control KPI held (controlKpiOk keeps the body's verdict) · an
+ *  unmeasured flow KPI is marked «flow unmeasured» with flowKpiOk null — never counted as met by the rollup (kit/kpi/rollup) · it
+ *  blocks nothing (no restart · no ladder: the body's breach state is untouched). */
+export function withFlowVerdict<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(r: T, flow: { line: string; ok: boolean | null } | undefined): T {
+  if (!flow) return r;
+  return { ...r, kpiLine: flow.ok === null ? `${flow.line} · flow unmeasured` : flow.line, controlKpiLine: r.kpiLine, controlKpiOk: r.kpiOk, flowKpiOk: flow.ok,
+    ...(flow.ok === false ? { kpiOk: false } : {}) };
+}
+
+/** The coordinator tick's record step — `eln loop agent tick <id>` (src/loop-agent/cli.ts card path, inside runLockedTick) returns
+ *  exactly this: the body's report ⊕ the flow verdict (target in force from the phase ledger). The scene runs the same pair
+ *  (runLockedTick → coordinatorTickRecord) with an injected body. */
+export async function coordinatorTickRecord<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(id: string, address: string, stateRoot: string, now: Date, body: () => Promise<T>): Promise<T> {
+  return withFlowVerdict(await body(), coordinatorKpi(id, address, stateRoot, now));
+}
+
+/** The reporting KPI line (target in force · see coordinatorKpi). */
+export function coordinatorKpiLine(id: string, address: string, stateRoot: string, now: Date): string | undefined {
+  return coordinatorKpi(id, address, stateRoot, now)?.line;
 }

@@ -17,6 +17,7 @@ import {
   type CanvasFlow, type CanvasGraph, type CanvasIssue,
 } from './graph-canvas-model';
 import { saveCanvasGraph } from './graph-canvas-save';
+import { addScreenActionNode, screenActionCard } from './weave-play-model';
 import { NodeBodyBrainFold, type NodeBodyBrainContext } from '@/components/workflows/NodeBodyBrainFold';
 import { hoverFocus, mergeParallelEdges, routeEdges, WIRING_STYLE, wiringEdgeStyle } from '@/lib/graph-edge-route';
 import { TIDY_EDGE_TYPES, type TidyEdgeData } from '@/components/workflows/TidyEdge';
@@ -396,6 +397,20 @@ export function GraphCanvasEditor({
 
   const fitSoon = useCallback(() => fitCanvas(200), [fitCanvas]);
 
+  // RTCU-WEAVE-PLAY-NODE — «화면 행동» = the existing capability kind requiring computer-use.run@1 (no new kind).
+  const screenCard = screenActionCard(palette);
+  function addScreenAction() {
+    if (navigation || !screenCard) return;
+    let added: string | null = null;
+    edit((current) => {
+      const result = addScreenActionNode(current, screenCard, { flow });
+      added = result.id;
+      return result.graph;
+    });
+    if (added) setSelection({ type: 'node', id: added });
+    fitSoon();
+  }
+
   function addKind(kind: string, at?: { x: number; y: number }) {
     if (navigation) return;
     let added: string | null = null;
@@ -648,6 +663,14 @@ export function GraphCanvasEditor({
                 </button>
               </li>
             ))}
+            {screenCard && <li className="shrink-0">
+              <button type="button" disabled={navigation} title={screenCard.description} data-el="weave.palette.screen-action"
+                aria-label={`${screenCard.label} 노드 추가`} onClick={addScreenAction}
+                className="flex w-full items-center gap-1 rounded border border-border bg-background px-2 py-1.5 text-left text-xs hover:bg-muted"
+                style={{ borderLeft: `4px solid ${KIND_COLORS[screenCard.kind] ?? '#64748b'}` }}>
+                <span aria-hidden>＋</span>{screenCard.label}
+              </button>
+            </li>}
           </ul>
         </aside>
         <div className={wizardMode ? 'flex min-h-0 flex-1 flex-col min-[900px]:flex-row' : 'contents'}>

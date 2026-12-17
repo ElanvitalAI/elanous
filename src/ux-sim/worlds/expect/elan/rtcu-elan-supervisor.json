@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/RTCU-ELAN-SUPERVISOR": {
+      "expect": "green",
+      "greenSince": "2026-12-18 RTCU-ELAN-SUPERVISOR",
+      "reason": "The supervisor elan on the computer-use seam stops repeat-frame, time-limit, out-of-target and unconfirmed irreversible runs with a needs-human card, leaves normal runs alone, fails closed on its own fault and pre-blocks a remembered pattern."
+    }
+  }
+}

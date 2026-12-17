@@ -1,0 +1,67 @@
+# JOB-OVERRUN-REAPER (0.4.18 P1 · accountable GATE-DESK · 대표 12-17 01:5x «특정 호스트 감시가 아닌 제너럴 솔루션» · 선행 #47013).
+# S: 12-16 밤 sim 러너가 두 호스트에서 20분+ 폭주 — OP 가 호스트마다 감시를 걸고 정확한 PID 를 손으로 끊었다.
+# A: 5분마다 세계 원장 호스트(host-registry.yaml topic job-overrun-reaper · 리터럴 0) 전부에서 등록된 잡(kit/reap 등록부의 kind 행)을
+#    그 종류의 선언 상한(job-kinds.yaml timeout_min · job-overrun-reaper.yaml kinds) × factor(호스트 원장 knob) 와 대조한다.
+#    observe(code) → route(decision rule) → reap(agent=code · TERM → 유예 → KILL · 정확한 pgid) → verify(judge · 재측정) →
+#    record(agent=code · 원장 행 · 반복 = RUN-DOCTOR 판정 행 ⊕ 사건 · 칸 보류 · 상한 미선언 빨강) → done · 실패 = autopsy@1(subgraph).
+# 세 얼굴: 관측 = {stateRoot}/job-overrun/{ledger.jsonl · last-pass.json} · 판단 근거 = graphs/policies/job-overrun-reaper.yaml ⊕
+#   job-kinds.yaml ⊕ 원장 knob overrun_factor · 수복과 인계 = 정확한 그룹 수거 ⊕ verdicts.jsonl(RUN-DOCTOR) ⊕ holds.json · unmeasured.json(데스크).
+# ⛔ 대량 종료 명령 0(잡이 기록한 pid/pgid 만) · No shadow mode. Handlers = src/kit/job-overrun/node.ts.
+graph_id: job-overrun-reaper
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [repair] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+loop:
+  title: 잡 벽시계 상한 수거 — 모든 호스트 · 모든 잡 종류 · 정확한 프로세스 그룹만
+  managed_by: trigger-registry
+  description: "5분마다: 등록된 잡 × 선언 상한 × factor → 초과 그룹만 TERM→KILL→재측정 · 원장 행 · 같은 종류 반복 = RUN-DOCTOR 판정(칸=BRD·몸=GUARDIAN) · 불통 호스트 = 측정 불가(데스크 방 제외)"
+  owner: GATE-DESK
+  trigger:
+    cron: '*/5 * * * *'
+    events: [manual]
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/job-overrun/last-pass.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, kind: observe, recipe: 'cmd:job-overrun-node', input: { operation: observe }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, pass, hosts, hosts_error, overruns, running, no_cap, refused, orphaned, ungrouped, unmeasured] } }
+  - node_id: route
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [reap, record]
+      rules:
+        - { when: 'observe_overruns >= 1', choice: reap, rationale: 'a registered job is past its kind cap × factor — end exactly its group' }
+      default_choice: record
+    contract: { inputs: [observe_overruns], tools: none, outputs: [outcome, choice, rationale] }
+  - { node_id: reap, kind: agent, recipe: 'cmd:job-overrun-node', input: { operation: reap }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, reaped, refused] } }
+  - { node_id: verify, kind: judge, recipe: 'cmd:job-overrun-node', input: { operation: verify }, max_visits: 1, contract: { inputs: [], tools: 'judge', outputs: [outcome, verified, kill_failed] } }
+  - { node_id: record, kind: agent, recipe: 'cmd:job-overrun-node', input: { operation: record }, max_visits: 1, contract: { inputs: [], tools: 'code', outputs: [outcome, reaped, kill_failed, verdicts, no_cap_kinds] } }
+  - node_id: autopsy-unit
+    kind: subgraph
+    recipe: none
+    call: autopsy@1
+    max_visits: 1
+    budget: { inner_steps: 2 }
+    input: { ask: 'Diagnose job-overrun-reaper red (kill failed · cap undeclared · node error)', context: { graph: job-overrun-reaper } }
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: route, busy: done, fail: autopsy-unit, error: autopsy-unit } }   # busy = another pass holds the lease (no interleaving)
+  - { from: route, on: outcome, map: { reap: reap, record: record, failed: record, hitl: record } }
+  - { from: reap, on: outcome, map: { ok: verify, fail: verify, error: autopsy-unit } }
+  - { from: verify, on: outcome, map: { ok: record, fail: record, error: record } }
+  - { from: record, on: outcome, map: { ok: done, red: autopsy-unit, fail: autopsy-unit, error: autopsy-unit } }
+  - from: autopsy-unit
+    on: outcome
+    map: { recover: failed, re-author: failed, split: failed, land-repair: failed, needs-human: failed, no-action: failed }
+    fallback: [{ node: failed, requires: [] }]

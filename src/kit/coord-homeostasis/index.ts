@@ -293,12 +293,16 @@ export interface Finding {
   /** a flapping host's reach — its warn↔fail swings stay one episode (no card per flip) */
   readonly flapping?: boolean;
 }
+const nextRung = { surgery: 'quick-win', 'quick-win': 'medium-term', 'medium-term': 'long-term', 'long-term': null } as const;
+
 /** GUARDIAN's desired-state row (the restorer's input) — appended on open and on every transition. */
 export interface Prescription {
   /** `finding` = the EPISODE id `<agent:sign>@<openedAt>` — GUARDIAN's queue (src/kit/homeostasis readQueue · id = finding) treats one
    *  consumed row per id as done forever, so a sign that fails again must get a new id or its second episode is never executed ·
    *  `key` = the stable `<agent:sign>` (the cycle state map key · absent on rows written before episodes) */
   readonly v: 1; readonly finding: string; readonly key?: string; readonly kind: 'coord' | 'infra'; readonly agent: string; readonly address: string; readonly host: string; readonly sign: string; readonly why: string;
+  /** Coordinator prescriptions keep one episode and one GUARDIAN action across review deadlines. */
+  readonly rung?: keyof typeof nextRung;
   readonly action: string; readonly restorer: string; readonly deputy: string; readonly openedAt: string; readonly deadline: string;
   readonly state: 'open' | 'verified' | 'escalated' | 'resolved'; readonly at: string; readonly verifyWhy?: string;
   /** what GUARDIAN reported for this row (its consumption ledger) — set on the verify step */
@@ -464,8 +468,21 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     if (p.kind === 'coord' && !healedNow(key) && prescribedAction(p.action, p.agent, policy, hasDeputy) !== p.action && findingsNow.some(x => x.key === key && x.state === 'fail')) {
       rx.push({ ...p, ...cx, state: 'resolved', at, verifyWhy: `대리 미선언 — ${policy.noDeputyPrescribe} 로 다시 처방${c ? by : ''}` }); continue;
     }
-    if (p.state === 'escalated') { if (healedNow(key)) rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${isReroute(p) ? '재배정 뒤 회복' : '기한 넘긴 뒤 회복'}${c ? by : ''}` }); else escalated[key] = p; continue; }
     const f = findingsNow.find(x => x.key === key);
+    if (p.state === 'escalated') {
+      if (healedNow(key)) {
+        rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${isReroute(p) ? '재배정 뒤 회복' : '기한 넘긴 뒤 회복'}${c ? by : ''}` });
+        continue;
+      }
+      // After the first card, review once per sign deadline. A late observation never skips a rung.
+      const rung = p.rung && nextRung[p.rung];
+      if (rung && f && p.kind === 'coord' && !isReroute(p) && nowMs >= Date.parse(p.at) + policy.signs[p.sign as Sign].deadlineMin * 60_000) {
+        const row = { ...p, ...cx, rung, at, verifyWhy: `Still failing: ${f.why}` };
+        rx.push(row);
+        escalated[key] = row;
+      } else escalated[key] = p;
+      continue;
+    }
     if (healedNow(key)) { rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${f ? `경고로 내려옴 — ${f.why}` : '징후 정상'}${c ? by : ''}` }); continue; }
     // GUARDIAN could not execute it (unsupported playbook) → re-route to escalate_to now, no waiting for the deadline
     if (c && !c.executed) { const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `수호자 집행 불가 — ${trailLine(c)} · 다른 주인 필요` }; rx.push(row); escalated[key] = row; continue; }
@@ -473,13 +490,20 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
       if (Date.parse(p.deadline) <= nowMs) { const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `기한 지남 · 검증 불가(미측정 — ${measured.get(key) === 'unknown' ? '징후 모름' : '대상 관측 없음'})${by}` }; rx.push(row); escalated[key] = row; continue; }
       open[key] = p; continue;
     }
-    if (Date.parse(p.deadline) <= nowMs) { const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `기한 지남 · 여전히 ${f.why}${by}` }; rx.push(row); escalated[key] = row; continue; }
+    if (Date.parse(p.deadline) <= nowMs) {
+      const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `기한 지남 · 여전히 ${f.why}${by}`,
+        ...(p.kind === 'coord' ? { rung: nextRung[p.rung ?? 'surgery'] ?? 'long-term' } : {}) };
+      rx.push(row);
+      escalated[key] = row;
+      continue;
+    }
     open[key] = p;
   }
   for (const f of findingsNow) {
     if (f.state !== 'fail' || open[f.key] || escalated[f.key]) continue;
     const sp = f.kind === 'coord' ? policy.signs[f.sign as Sign] : policy.infra.classes[f.sign as InfraClass];
     const row: Prescription = { v: 1, finding: `${f.key}@${at}`, key: f.key, kind: f.kind, agent: f.id, address: f.address, host: f.host, sign: f.sign, why: f.causes.length ? `${f.why} ← ${f.causes.join(' · ')}` : f.why,
+      ...(f.kind === 'coord' ? { rung: 'surgery' as const } : {}),
       action: f.kind === 'coord' ? prescribedAction(sp.prescribe, f.id, policy, hasDeputy) : sp.prescribe, restorer: policy.restorer, deputy: policy.deputy, openedAt: at, deadline: new Date(nowMs + sp.deadlineMin * 60_000).toISOString(), state: 'open', at };
     rx.push(row); open[f.key] = row;
   }
@@ -507,7 +531,7 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
   const carded: Record<string, string> = Object.fromEntries(Object.entries(prev.carded).filter(([k, t]) => nowKeys.has(k) || nowMs - Date.parse(t) < policy.cardCooldownMin * 60_000));
   for (const c of cards) for (const f of [c.finding, ...(c.also ?? [])]) carded[f.key] = at;
   for (const s of storms) for (const f of s.findings) carded[f.key] = at;
-  const escalations = rx.filter(r => r.state === 'escalated');
+  const escalations = rx.filter(r => r.state === 'escalated' && prev.prescriptions[rxKey(r)]?.state !== 'escalated');
   const hostsGraded = hosts.filter(h => h.kind === 'host' && h.grade !== null);
   const hostsHealthy = hostsGraded.filter(h => h.grade === 'healthy').length;
   const healthy = graded.filter(h => h.grade === 'healthy').length;
@@ -574,7 +598,7 @@ export function homeostasisLine(d: Pick<Diagnosis, 'at' | 'federation'>, max = 5
 
 /** The one COS digest per cycle (null = nothing changed this cycle → no mail). */
 export function digestText(d: Diagnosis, voice: string, page: string | null): string | null {
-  const opened = d.prescriptions.filter(p => p.state === 'open').length; const verified = d.prescriptions.filter(p => p.state === 'verified').length; const escRows = d.prescriptions.filter(p => p.state === 'escalated'); const esc = escRows.length; const rer = escRows.filter(isReroute).length;
+  const opened = d.prescriptions.filter(p => p.state === 'open').length; const verified = d.prescriptions.filter(p => p.state === 'verified').length; const escRows = d.outbox.escalations; const esc = escRows.length; const rer = escRows.filter(isReroute).length;
   if (!d.newFindings.length && !d.worsened.length && !d.cleared.length && !esc && !verified) return null;
   return [`[${voice} · 항상성 요약] ${homeostasisLine(d)}`,
     `새 징후 ${d.newFindings.length}${d.newFindings.length ? ` — ${d.newFindings.slice(0, 6).map(f => `${f.address} ${signKo(f)}`).join(' · ')}` : ''} · 나빠짐 ${d.worsened.length} · 회복 ${d.cleared.length}${d.cleared.length ? ` — ${d.cleared.slice(0, 6).join(' · ')}` : ''}`,
@@ -585,7 +609,7 @@ export function digestText(d: Diagnosis, voice: string, page: string | null): st
 
 /** The escalation card (a prescription past its deadline still failing · or one GUARDIAN could not execute) — to escalate_to. */
 export function escalationText(p: Prescription, voice: string): string {
-  return `[${voice} · ${isReroute(p) ? '처방 재배정(수호자 집행 불가)' : '처방 기한 넘김'}] ${p.address} ${p.sign} — ${p.verifyWhy ?? p.why} · 처방 ${p.action} → ${p.restorer}(대리 ${p.deputy}) · 열림 ${p.openedAt.slice(11, 16)}Z · 기한 ${p.deadline.slice(11, 16)}Z`;
+  return `[${voice} · ${isReroute(p) ? '처방 재배정(수호자 집행 불가)' : '처방 기한 넘김'}] ${p.address} ${p.sign} — ${p.verifyWhy ?? p.why} · 처방 ${p.action} → ${p.restorer}(대리 ${p.deputy}) · 열림 ${p.openedAt.slice(11, 16)}Z · 기한 ${p.deadline.slice(11, 16)}Z${p.rung ? ` · Rung: ${p.rung}` : ''}`;
 }
 
 /** The one-table page of the cycle (grade per coordinator ⊕ signs · hosts ⊕ classes). */

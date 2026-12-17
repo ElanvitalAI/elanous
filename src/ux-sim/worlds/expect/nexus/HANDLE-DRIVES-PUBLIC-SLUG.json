@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/HANDLE-DRIVES-PUBLIC-SLUG": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Synthetic member-store claim verifies slot ownership, legacy retirement, and rollback on collision."
+    }
+  }
+}

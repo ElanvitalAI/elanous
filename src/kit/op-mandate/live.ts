@@ -12,6 +12,7 @@ import { parse as parseYaml } from 'yaml';
 import { readHqTickHealth } from '../../hq/tick-gate.js';
 import { inferHqRoot } from '../../instance/work-root.js';
 import { latestTriggerErrors } from '../../loops/trigger-ledger-read.js';
+import { runOpDecide, type OpDecidePorts } from '../op-decide/live.js';
 import { ceoTick, groupLoadCauses, loadMandate, type CeoFacts, type CeoTickRow, type HqCauseSample, type HqTui, type Mandate } from './index.js';
 
 const REPO = join(import.meta.dir, '../../..');
@@ -173,11 +174,13 @@ export async function startWithReadback(argv: readonly string[], tickFile: strin
 /** revive acts (R3 · `loop agent <id> tick`) can run for a full agent tick (minutes) — they are started detached in parallel, read back
  *  briefly (startWithReadback) and the NEXT CEO tick verifies them (R4 · the revived Elan's tick file fresh). A revive whose address map
  *  is wrong (reviveMapAudit) is refused (rc 2) instead of reviving the wrong Elan. */
-export async function runCeoTick(o: { root: string; nowMs: number; version: string; door: Door | null; detach?: DetachDoor; ports: LiveFactsPorts; mandate?: Mandate; mapAudit?: Record<string, string> }) {
+export async function runCeoTick(o: { root: string; nowMs: number; version: string; door: Door | null; detach?: DetachDoor; ports: LiveFactsPorts; mandate?: Mandate; mapAudit?: Record<string, string>;
+  /** OP-ELAN-DECIDES-FIRST: no-reader addresses (coordinator-organs.yaml) ⊕ the decision step's ports — absent = no decision step */
+  noReader?: readonly string[]; decide?: OpDecidePorts }) {
   const m = o.mandate ?? loadMandate();
   const prev = readTicks(o.root, m);
   const facts = liveFacts(o.root, m, o.nowMs, o.ports, prev);
-  const row = ceoTick({ facts, mandate: m, prev, nowMs: o.nowMs, version: o.version }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[] };
+  const row = ceoTick({ facts, mandate: m, prev, nowMs: o.nowMs, version: o.version, ...(o.noReader ? { noReader: o.noReader } : {}) }) as CeoTickRow & { rc?: number | null; out?: string; unobserved?: string[]; decide?: unknown };
   // not-landed = the reader exists only after that PR lands (the guardian world rows) — never a guessed symptom meanwhile
   row.unobserved = ['guardian.brainExhausted', 'guardian.harmful', 'guardian.ledgerSplit', 'guardian.turns'].map(k => `${k} (not-landed: guardian world rows #44547)`)
     .concat(['patterns (not-landed: org sensor OP-ELAN-ORG-SENSOR)', 'budgetOverrun (not-landed: quartermaster bill #44547)']);
@@ -195,7 +198,7 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
         }));
       } else if (row.heal.orders) { // HQ overload: one order per ranked cause · a held one (open cell · cooldown · declined) is not sent
         const held = row.heal.orders.filter(x => x.held).map(x => `${x.cause}→${x.owner} held ${x.held}`);
-        rs = row.heal.orders.filter(x => !x.held).map(x => {
+        rs = row.heal.orders.filter(x => !x.held && !x.decide).map(x => {
           const r = o.door!(x.argv);
           const id = /#(\d+)/u.exec(r.out)?.[1];
           if (r.rc !== 0) x.failed = `rc ${r.rc}`;
@@ -203,9 +206,22 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
           return r;
         });
         if (held.length) rs.push({ rc: 0, out: held.join(' · ') });
-      } else rs = [o.door(row.heal.argv)];
+      } else rs = row.heal.door === 'decide' ? [] : [o.door(row.heal.argv)];
       row.rc = rs.find(r => r.rc !== 0)?.rc ?? 0; row.out = rs.map(r => r.out).join(' · ').slice(0, 480);
     }
+  }
+  // 선 수습 · 후 보고: OP decides the parts that climbed to it ⊕ its decide inbox, every tick (the digest is due on its own clock)
+  if (o.decide) {
+    const top = row.heal ? row.deviations.find(d => d.key === row.heal!.key) : undefined;
+    const d = runOpDecide({ root: o.root, nowMs: o.nowMs, heal: row.heal, ...(top ? { dev: top } : {}), door: o.door, ports: o.decide });
+    // progress = one of OP's own acts for this heal ran a door with rc 0 (the next tick does not count it as a repeat)
+    const progress = d.rows.some(r => r.source === 'tick' && r.tier === 'act' && r.argv.length > 0 && r.rc === 0);
+    row.decide = { rows: d.rows.map(r => ({ key: r.key, kind: r.kind, subject: r.subject, tier: r.tier, reason: r.reason, rc: r.rc ?? null })), digest: d.digest, deferred: d.deferred, progress };
+    const failed = d.rows.find(r => r.source === 'tick' && r.rc !== undefined && r.rc !== null && r.rc !== 0);
+    if (failed && row.heal) { row.rc = row.rc && row.rc !== 0 ? row.rc : failed.rc!; row.out = `${row.out ?? ''} · decide ${failed.kind} ${failed.subject} rc ${failed.rc}`.slice(0, 480); }
+    else if (row.heal && row.rc === undefined && o.door) row.rc = 0;
+  }
+  if (o.door) {
     const p = ticksPath(o.root, m);
     mkdirSync(dirname(p), { recursive: true });
     appendFileSync(p, JSON.stringify(row) + '\n');
@@ -259,7 +275,26 @@ if (import.meta.main && process.argv[2] === 'verify') {
     };
     const replies = (msgId: number) => ((json(['msg', 'list', '--thread', String(msgId), '--json']) as { id?: number; body?: string; createdAt?: string }[] | null) ?? [])
       .filter(r => r.id !== msgId).map(r => ({ body: String(r.body ?? ''), atMs: Date.parse(String(r.createdAt ?? '')) || 0 }));
-    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : run, detach, ports: { fedKpi, tuis, openCells, replies } });
+    // OP-ELAN-DECIDES-FIRST: the decision step's live ports (each read failure = null → critical / nothing removed · fail closed)
+    const m0 = loadMandate();
+    const { mailPolicy } = await import('../elan-organ/coordinator-observe.js');
+    const { loadLiaisonMap } = await import('../liaison/index.js');
+    const { loadOpDecide } = await import('../op-decide/index.js');
+    const { readSeatWorktrees } = await import('../op-decide/live.js');
+    const pol = loadOpDecide();
+    const noReader = (() => { try { return mailPolicy().route.noReader; } catch { return []; } })();
+    const liaison = loadLiaisonMap();
+    const decide: OpDecidePorts = {
+      crownConflict: () => {
+        const active = (json(['phase', 'show', '--json']) as { active?: { by?: string; why?: string } | null } | null)?.active;
+        if (active === undefined) return null;
+        return !!active && new RegExp(pol.critical.crown_match, 'u').test(`${active.by ?? ''} ${active.why ?? ''}`);
+      },
+      deputyOf: (a) => liaison?.actors.get(a)?.deputy ?? null,
+      triggerOf: (a) => m0.revival.triggers?.[a] ?? [`${a.toLowerCase()}-agent`, a.toLowerCase()].find(t => existsSync(join(REPO, 'graphs/triggers', `${t}.yaml`))) ?? null,
+      worktrees: (seat) => readSeatWorktrees(process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), m0.hq_overload.worktrees.seats, m0.hq_overload.worktrees.sub, seat),
+    };
+    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : run, detach, ports: { fedKpi, tuis, openCells, replies }, noReader, decide });
     console.log(JSON.stringify({ outcome: 'ok', result: row }));
   } catch (error) {
     console.log(JSON.stringify({ outcome: 'error', error: String(error) }));

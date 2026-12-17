@@ -2,7 +2,7 @@
 // list runs through the mission's graph nodes in order (observe → classify → judge → act) against a synthetic world (no gh,
 // no mail store, no door) and the triage.jsonl / outbox rows are checked. The rules and numbers are the repo policy file.
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -45,7 +45,14 @@ function sim(prs: () => PrFacts[]): Sim {
     ports: {
       now: () => NOW,
       facts: async () => prs(),
-      door: argv => { doors.push([...argv]); return { ok: true }; },
+      repairHosts: () => ['room'],
+      door: argv => {
+        doors.push([...argv]);
+        const answer = argv[1] === 'train' ? { cars: [{ pr: 101, head: h(101) }], blocked: [] }
+          : argv[1] === 'repair' ? { pr: Number(argv[3]), head: argv[5], result: 'repaired', why: 'focused passed' }
+          : { result: 'up-to-date' };
+        return { ok: true, stdout: JSON.stringify(answer) };
+      },
       close: (n, comment) => { closes.push({ pr: n, comment }); return { ok: true }; },
       mail: (_root, key, _from, to, b) => { if (seen.has(key)) return { fresh: false }; seen.add(key); mails.push({ key, to, body: b }); return { fresh: true }; },
     },
@@ -113,18 +120,56 @@ describe('BRD PR triage mission (sim world)', () => {
     expect(box.filter(o => o.cls === 'B').map(o => o.key)).toEqual([`B:102:${h(102)}`]);
     expect(box.filter(o => o.cls === 'C').map(o => o.key)).toEqual([`C:103:${h(103)}`]);
     expect(box.filter(o => o.cls === 'A').map(o => o.key)).toEqual([`A:101:${h(101)}`]);
-    // doors are null in the policy (follow-up cell BRD-PR-TRIAGE-DOORS) → outbox rows, no argv ran
-    for (const o of box.filter(x => ['A', 'B', 'C'].includes(x.cls))) expect(o.state).toBe(pol.doors[o.cls as 'A'] ? 'sent' : 'outbox');
+    expect(box.filter(x => ['A', 'B', 'C'].includes(x.cls)).map(o => o.state)).toEqual(['sent', 'sent', 'sent']);
+    expect(s.doors).toEqual([
+      ['land', 'train', 'resolve', '101', '--diagnose', '--json'],
+      ['land', 'smart-merge', '102', '--head', h(102), '--branch', 'OP/thing-102', '--json'],
+      ['job', 'submit', '--kind', 'pregate-light', '--by', 'BRD', '--param', 'pr=102', '--param', 'head=' + h(102), '--json'],
+      ['land', 'repair', 'one', '103', '--head', h(103), '--branch', 'OP/thing-103', '--class', 'normal', '--hosts', 'room'],
+    ]);
     const owners = s.mails.map(m => m.to).sort();
     expect(owners).toEqual([...new Set(owners)]);           // one per owner
     expect(owners).toEqual(['TC', 'UX']);                    // D: 104(UX) 107(TC) 108(UX) 109(TC)
     for (const m of s.mails) expect(m.body).not.toMatch(/['`]/);
   });
 
-  test('a door in the policy runs once with the PR filled in', () => {
-    const withDoor = { ...pol, doors: { ...pol.doors, B: ['land', 'smart-merge-graph', '{pr}'] } };
-    const p = planEffects(classify(world(), withDoor, NOW), withDoor, emptyLedger(), new Date(NOW));
-    expect(p.jobs.find(j => j.cls === 'B')!.argv).toEqual(['land', 'smart-merge-graph', '102']);
+  test('E1: retry a failed submit and transient repairs without replaying the merge or exhausting repairs', async () => {
+    const root = tmp();
+    const s = sim(() => [pr(102, { olderReceipt: true }), pr(103, { redSteps: ['ratchet'] })]);
+    const run = s.ports.door;
+    let attempt = 0;
+    s.ports = { ...s.ports, door(argv) {
+      const ok = run(argv);
+      if (argv[1] === 'smart-merge') return { ok: true, stdout: JSON.stringify({ result: 'merged', newHead: h(102, 'b') }) };
+      if (argv[0] === 'job' && !attempt) return { ok: false };
+      if (argv[1] === 'repair' && ++attempt < 3) return { ok: true, stdout: JSON.stringify({ pr: 103, head: h(103), result: 'transient' }) };
+      return ok;
+    } };
+    for (const failed of [2, 1, 0, 0]) expect((await mission(root, s)).act!.failed).toBe(failed);
+    expect(s.doors.filter(a => a[1] === 'smart-merge')).toHaveLength(1);
+    expect(s.doors.filter(a => a[0] === 'job').map(a => a[9])).toEqual(['head=' + h(102, 'b'), 'head=' + h(102, 'b')]);
+    expect(outboxOf(root).map(o => [o.key, o.state])).toEqual([
+      [`B:102:${h(102)}`, 'failed'], [`C:103:${h(103)}`, 'failed'],
+      [`B:102:${h(102)}`, 'sent'], [`C:103:${h(103)}`, 'failed'], [`C:103:${h(103)}`, 'sent'],
+    ]);
+  });
+
+  test('outbox-only keys upgrade once and a blocked green head stays retryable', async () => {
+    const root = tmp();
+    const s = sim(() => world().slice(0, 3));
+    await runPrTriageNode(ctx(root, 'observe'), s.ports, pol);
+    writeFileSync(join(missionHome(root), 'ledger.json'), JSON.stringify({
+      ...emptyLedger(), repairs: { 103: 2 }, jobs: { [`B:102:${h(102)}`]: 'old', [`C:103:${h(103)}`]: 'old' },
+    }));
+    const live = s.ports;
+    s.ports = { ...live, door: argv => argv[1] === 'train'
+      ? { ok: true, stdout: JSON.stringify({ cars: [{ pr: 101, head: h(101) }], blocked: [[101, 'repeat-cap']] }) }
+      : live.door(argv) };
+    expect((await mission(root, s)).act!.failed).toBe(1);
+    s.ports = live;
+    expect((await mission(root, s)).act!.jobs).toBe(1);
+    expect((await mission(root, s)).act!.jobs).toBe(0);
+    expect(outboxOf(root).filter(o => o.state === 'sent').map(o => o.cls)).toEqual(['B', 'C', 'A']);
   });
 
   test('E3: a re-run on the same heads → no second job, close or mail', async () => {

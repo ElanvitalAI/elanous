@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-GATE-DESK-AVOID-HOSTS-RELAX-PROOF": {
+      "expect": "green",
+      "reason": "Same-head placement follows the latest request and measured room while world health remains binding.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

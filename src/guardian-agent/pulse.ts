@@ -13,7 +13,8 @@ import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, runGuardian, type GuardianPorts, type GuardianView } from './body.js';
 import { pickHost, probeHost, type HostProbe } from './hosts.js';
 import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow, type SpawnLedger, type SubAgentId, type SubAgentRunner, type SubAgentResult } from './subagents.js';
-import { readLeases, subTick } from '../kit/loop-sub/sub-harvest.js';
+import { pulseBudget } from '../kit/guardian-pulse/pulse-budget.js';
+import { launchSub, readLeases, subTick } from '../kit/loop-sub/sub-harvest.js';
 import { accountEntries, annotateRoutes, judgeFuel, type FuelRoutes, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
 import { credentialId, refreshAdvanced, refreshDue, reloginCard, unrefreshedSoon, type KeyCard, type KeyRefreshResult } from '../kit/credential-keeper/index.js';
@@ -119,6 +120,8 @@ export interface PulseDeps {
   fuelRoutes?(): FuelRoutes | null;
   /** LLM-PHASE-BY-GUARDIAN — the 연료관's phase ports (absent = no phase evaluation, e.g. sim worlds without a pack). */
   fuelPhase?(sent: Readonly<Record<string, string>>, mark: (key: string, value: string) => void): import('./fuel-phase-run.js').FuelPhasePorts;
+  /** GUARDIAN-ALLOC-PUBLISH-LIVE — publish the LLM allocation snapshot (the one write door) · absent = sims without it. */
+  publishAllocation?(): void;
   /** GUARDIAN-STATE-STALE-CREDITS — the incident port of the llm-state stall watch (absent = no watch, e.g. sim worlds without
    *  a ledger of their own · null = the incident policy is unreadable: the KPI and the log row still show the stall). */
   stateWatchIo?(): import('../kit/incident/index.js').IncidentIo | null;
@@ -243,8 +246,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // world rows · KPI · route went stale for the whole federation): past pulse_budget_sec no further sub starts this pulse — it is
   // named in `deferred`, keeps its last KPI row and is due again next pulse. The pulse always reaches its snapshot and route.
   const clock = d.clock ?? Date.now; const t0 = clock();
-  const overBudget = (): boolean => clock() - t0 > gp('pulse_budget_sec') * 1000;
-  const deferred: string[] = []; const subMs: Record<string, number> = {};
+  const subMs: Record<string, number> = {};
   if (d.treatmentEvents) {
     try {
       const events = d.treatmentEvents();
@@ -330,9 +332,16 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const state = mem.readState();
   const lastSpawn: Record<string, string> = {};
   for (const [k, v] of Object.entries(state.sent)) if (k.startsWith('spawn:')) lastSpawn[k.slice(6)] = v;
+  const tick = pulseBudget(join(d.stateRoot, 'loop-agents', GUARDIAN_ID, 'tick-progress.json'), at, t0, gp('pulse_budget_sec') * 1000, clock);
+  const { deferred } = tick;
+  for (const [id, stamp] of Object.entries(tick.done)) {
+    if (!lastSpawn[id] || stamp > lastSpawn[id]!) lastSpawn[id] = stamp;
+  }
   // LLM-PHASE-BY-GUARDIAN: LLM-0 probe every tick — a level/phase/floor change spawns the 연료관 at once (event fuel-level).
   const phaseMarks: Record<string, string> = {};
   const phasePorts = d.fuelPhase?.(state.sent, (k, v) => { phaseMarks[k] = v; });
+  // GUARDIAN-ALLOC-PUBLISH-LIVE: the central brain supply — the allocation snapshot every tick (readers fall back past its max age).
+  try { d.publishAllocation?.(); } catch { /* fail-open: the consumers' stale rule */ }
   let fuelLevel = false;
   if (phasePorts) { try { fuelLevel = (require('./fuel-phase-run.js') as typeof import('./fuel-phase-run.js')).fuelPhaseDue(phasePorts); } catch { fuelLevel = false; } }
   // REMOTE-CRED-MIRROR-FRESH: an owner home whose last_refresh moved since the last pulse → the 열쇠지기 pushes the mirrors now
@@ -981,7 +990,6 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     } catch { /* picks are an extra · the rules ran anyway */ }
   };
   const runners: Partial<Record<SubAgentId, SubAgentRunner>> = Object.fromEntries(def.subs.map(s => [s.id, (): SubAgentResult => {
-    if (overBudget()) { deferred.push(s.id); return { kpi: { value: `deferred — pulse past pulse_budget_sec ${gp('pulse_budget_sec')}s`, ok: null }, actions: [] }; }
     const st = clock();
     try { return runSub(s); } finally { subMs[s.id] = clock() - st; }
   }]));
@@ -1006,7 +1014,15 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   try {
     if (launch) {
       // GUARDIAN-V4 detached: harvest what earlier children left, relaunch / incident, launch the due — never wait on a sub
-      const t = subTick(launch.dir, { due: due.map(x => ({ agent: x.spec.id, line: x.spec.id })), argvFor: launch.argvFor, budgetMs: launch.budgetMs, retryMax: launch.retryMax, nowMs });
+      const t = subTick(launch.dir, { due: [], argvFor: launch.argvFor, budgetMs: launch.budgetMs, retryMax: launch.retryMax, nowMs });
+      const running = new Set(readLeases(launch.dir).map(l => l.agent));
+      const pending = due.filter(x => !running.has(x.spec.id));
+      for (const { spec: { id } } of tick.walk(pending, count => d.beat(count), id => running.has(id))) {
+        const argv = launch.argvFor(id);
+        if (!argv) continue;
+        t.launched.push(launchSub(launch.dir, { agent: id, line: id, argv, budgetMs: launch.budgetMs, nowMs }));
+        running.add(id);
+      }
       ran = t.harvested.filter(h => h.ok || !t.launched.some(l => l.agent === h.agent)).map(h => {
         const spec = def.subs.find(s => s.id === h.agent);
         return { agent: h.agent, name: spec?.name ?? h.agent, kpi: spec?.kpi ?? '', value: h.result.kpi.value, ok: h.result.kpi.ok, lastSpawn: at, why: `${h.end} #${h.attempt} ${h.ms}ms` };
@@ -1030,19 +1046,18 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       subIncidents = t.incidents.map(String);
       for (const a of subIncidents) d.post(`guardian-sub-incident:${a}:${at.slice(0, 13)}`, l0, `[수호자 · 서브 사건] ${a} — 재시도 ${launch.retryMax}회 뒤에도 실패(예외·예산 초과) · 본체와 다른 서브는 계속 돈다 (GUARDIAN-V4)`);
     } else {
-      ({ ran, reaped } = runSubAgents({ due, runners, ledger, now: d.now, resource: (spec) => ((spec as GuardianSub).resource === 'hosts' ? `hosts:${((rf) => rf.sanitizeHosts(rf.resourceFacts().hosts))(require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).join(',')}` : 'local') }));
+      ({ ran, reaped } = runSubAgents({ due: tick.walk(due, count => d.beat(count)), runners, ledger, now: d.now, resource: (spec) => ((spec as GuardianSub).resource === 'hosts' ? `hosts:${((rf) => rf.sanitizeHosts(rf.resourceFacts().hosts))(require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js')).join(',')}` : 'local') }));
     }
   } finally { (heavy as { close(): void } | null)?.close(); }
-  ran = ran.filter(r => !deferred.includes(r.agent)); // a deferred sub keeps its last KPI row and its spawn mark (due again next pulse)
   if (!launch) {
     for (const r of ran) {
       mine[`spawn:${r.agent}`] = at;
       jobs.push({ id: r.agent, mode: 'inline', status: r.ok === false ? 'failed' : 'ok', attempt: 1, ms: subMs[r.agent] ?? null, ok: r.ok, value: r.value });
     }
-    for (const id of deferred) {
-      const prevRow = prev?.kpi.find(k => k.agent === id);
-      jobs.push({ id, mode: 'deferred', status: 'deferred', attempt: 0, ms: null, ok: prevRow?.ok ?? null, value: prevRow?.value ?? null });
-    }
+  }
+  for (const id of deferred) {
+    const prevRow = prev?.kpi.find(k => k.agent === id);
+    jobs.push({ id, mode: 'deferred', status: 'deferred', attempt: 0, ms: null, ok: prevRow?.ok ?? null, value: prevRow?.value ?? null });
   }
   // ③b 임대관 — ALLOCATION-BUDGET leases past their TTL go back (LLM 0 · one ledger lock · fail-open)
   const reclaimed = (() => { try { return d.reclaimAllocations?.() ?? []; } catch { return []; } })();
@@ -1330,9 +1345,8 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     // observer's rows (desk push · sweep · self-probe) and writes registry health through writeHost(GUARDIAN) with an Rx row.
     hostHealth: (probes) => {
       const ob = require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js');
-      ob.recordHostObservations(probes.flatMap(p => p.why === 'tailnet offline'
-        ? [ob.hostObservation({ host: p.host, signal: 'tailnet', ok: false, source: 'guardian:lease-probe', by: 'GUARDIAN', at: now.toISOString(), detail: p.why })]
-        : [ob.hostObservation({ host: p.host, signal: 'probe', ok: p.reachable, source: 'guardian:lease-probe', by: 'GUARDIAN', at: now.toISOString(), ...(p.why ? { detail: p.why } : {}) })]));
+      // HOST-PROBE-RC-NOT-TRANSPORT: rows (with the ssh rc) from the one builder the proof scene drives
+      ob.recordHostObservations(ob.leaseProbeObservations(probes, now.toISOString()));
       const r = ob.liveHostHealthTick(now);
       try { debug.log('guardian.host-health', 'tick', { probed: r.probed.join(','), applied: r.applied.map(t => `${t.host}→${t.to}`).join(','), failed: r.failed.map(t => `${t.host}→${t.to}`).join(','), held: r.held.length, commonFailure: r.commonFailure,
         downRed: (r.downAging ?? []).filter(a => a.red).map(a => `${a.host}:${a.downMin ?? '?'}m:${a.class ?? '-'}`).join(',') }, { level: (r.downAging ?? []).some(a => a.red) ? 'warn' : 'info' }); } catch { /* observe only */ }
@@ -1417,11 +1431,15 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       catch { return null; }
     },
     heavy: () => { const { guardianLive } = require('./live.js') as typeof import('./live.js'); return guardianLive(now, probed ?? undefined); },
-    beat: (saw) => { try { (require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js')).beatSafe({ name: 'guardian-pulse', saw, everyMin: 2, last: now.toISOString() }); } catch { /* fail-open */ } },
+    beat: (saw) => { try { (require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js')).beatSafe({ name: 'guardian-pulse', saw, everyMin: 2, last: new Date().toISOString() }); } catch { /* fail-open */ } },
     // CREDIT-PACE-METERING: the live body must hand the 연료관 its phase ports — without this line (lost in the #40510 main
     // merge) no level/phase was ever evaluated live: «no guardian state yet» at 100 % with credits burning.
     // LLM-WINDOW-RESET-EVENT: the reset line rides the same guardian → OP bus door as the status lines (no telegram — no money)
     fuelPhase: (sent, mark) => ({ ...liveFuelPhasePorts(stateRoot, memory, now, sent, mark), announce: (key: string, body: string) => { try { liveBusStatus(key, body); } catch { /* fail-open */ } } }),
+    publishAllocation: () => {
+      const r = (require('../loop-agent/v3/guardian-alloc-kind.js') as typeof import('../loop-agent/v3/guardian-alloc-kind.js')).publishLiveLlmAllocation(stateRoot, now);
+      try { debug.log('guardian.alloc', r.ok ? 'published' : 'publish-failed', r.ok ? { seq: r.snapshot.seq, revision: r.snapshot.revision, mix: r.snapshot.reviewRouting.mix } : { error: r.error }, { level: r.ok ? 'info' : 'warn' }); } catch { /* observation only */ }
+    },
     stateWatchIo: () => (require('../kit/resource-facts/llm-state-watch.js') as typeof import('../kit/resource-facts/llm-state-watch.js')).liveStateWatchIo(stateRoot, GUARDIAN_SEAT),
     // STATE-CONVERGE: self = local python3 · a federation host = ssh BatchMode python3 · hosts = the els host ledger
     converge: () => {

@@ -866,6 +866,11 @@ async function launch(item: QueueItem, args: string[], root: string, command?: s
       });
     });
     child.unref();
+    // JOB-OVERRUN-REAPER: a harness child leads its own group (detached) — the overrun reaper ends it past the harness-child cap. Fail-open.
+    try {
+      (require('../kit/job-overrun/live.js') as typeof import('../kit/job-overrun/live.js')).registerJob({ kind: 'harness-child', job: item.id, pid, pgid: pid,
+        cmd: [process.execPath, join(repo, 'src', 'harness', 'harness-queue-child.ts')].join(' '), by: 'harness-queue', root });
+    } catch { /* fail-open */ }
     return pid;
   } finally { closeSync(fd); }
 }

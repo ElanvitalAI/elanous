@@ -44,6 +44,7 @@ export const PRS = {
   fleet: pr(46601, 'fleet/implement-sim-open-cell', 'fix(sim): open cell work (SIM-OPEN-CELL)', CORE, 120, ['src/sim/feature.ts']),
   hand: pr(46602, 'hand-09/sim-hand-work', '[HAND-09] SIM-HAND-CELL — hand work', CORE),
   leased: pr(46603, 'capsule/5f1e2d3c-sim', 'fix(sim): capsule work (SIM-LEASED-CELL)', CORE),
+  capsule: pr(46608, 'capsule/abcd1234-unleased', 'fix(sim): unleased capsule (SIM-CAPSULE-CELL)', CORE),
   edgeOnly: pr(46604, 'fleet/implement-sim-edge', 'fix(sim): edge-only verdict (SIM-EDGE-CELL)', EDGE_ONLY.findings),
   landed: pr(46605, 'self-impl/sim-done-cell-r1', '[OP] SIM-DONE-CELL — work that landed elsewhere', CORE),
   opGrace: pr(46606, 'OP/sim-fresh-fail', '[OP] SIM-FRESH-CELL — the OP hand is still on it', CORE, 10),
@@ -51,7 +52,7 @@ export const PRS = {
   opPushing: pr(46607, 'OP/sim-supervisor-at-work', '[OP] SIM-PUSHING-CELL — the supervisor is still pushing', CORE, 120),
 } as const;
 
-const BOARD: Record<string, string> = { 'SIM-PUSHING-CELL': 'yellow', 'SIM-OPEN-CELL': 'yellow', 'SIM-HAND-CELL': 'yellow', 'SIM-LEASED-CELL': 'yellow', 'SIM-EDGE-CELL': 'yellow', 'SIM-DONE-CELL': 'green', 'SIM-FRESH-CELL': 'yellow' };
+const BOARD: Record<string, string> = { 'SIM-CAPSULE-CELL': 'yellow', 'SIM-PUSHING-CELL': 'yellow', 'SIM-OPEN-CELL': 'yellow', 'SIM-HAND-CELL': 'yellow', 'SIM-LEASED-CELL': 'yellow', 'SIM-EDGE-CELL': 'yellow', 'SIM-DONE-CELL': 'green', 'SIM-FRESH-CELL': 'yellow' };
 
 /** One goal of a written goals file as the fleet batch door reads it · `parse` = the parser's error (row null). */
 export interface GoalRead { readonly row: ReturnType<typeof parseGoalsText>[number] | null; readonly lint: string | null; readonly parse: string | null }
@@ -68,7 +69,7 @@ export interface OwnerWorld {
 
 /** One isolated land state root · the waiver graph run tick by tick over the six PRs (a closed PR leaves the open list). */
 /** World options: `ownDiffId` = the identity door (default: a 40-hex odi) · `pushedAgoMin` = minutes since each PR's head commit. */
-export interface OwnerWorldOptions { readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
+export interface OwnerWorldOptions { readonly onlyPr?: number; readonly failFirstSpawn?: boolean; readonly activityReads?: number[][]; readonly ownDiffId?: (head: string) => string | null; readonly pushedAgoMin?: Readonly<Record<number, number>> }
 
 export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld {
   mkdirSync(join(root, 'review-results'), { recursive: true });
@@ -78,7 +79,7 @@ export function ownerWorld(root: string, o: OwnerWorldOptions = {}): OwnerWorld 
     startedAt: new Date(Date.now() - 60_000).toISOString(), endedAt: null, lastReceiptAt: null, lastReceipt: null })}\n`);
   const now = new Date('2026-12-15T03:00:00Z');
   const hold = loadReviewHoldPolicy(); const policy = loadReviewWaiverPolicy();
-  const all = Object.values(PRS);
+  const all = Object.values(PRS).filter(p => o.onlyPr === undefined ? p.info.number !== PRS.capsule.info.number : p.info.number === o.onlyPr);
   const byPr = new Map(all.map(p => [p.info.number, p]));
   const failAt = (n: number) => new Date(now.getTime() - byPr.get(n)!.failAgoMin * 60_000).toISOString();
   const closed = new Set<number>();
@@ -193,6 +194,27 @@ export async function ownerScene(root: string) {
   } };
 }
 
+/** The capsule branch has no writer lease; exercise the live ledger and waiver graph in isolation. */
+export async function capsuleScene(root: string) {
+  const n = PRS.capsule.info.number;
+  const w = ownerWorld(root, { onlyPr: n });
+  const first = await w.tick('yellow');
+  const card = w.card(n)?.repair;
+  const goals = w.goals(n);
+  const requested = { status: first.status, ownerKind: first.owners?.find(o => o.pr === n)?.kind,
+    state: card?.s, owner: card?.owner, batch: (card?.batch ?? '').replace(/-\d{14}$/u, '-<stamp>'),
+    goals: goals.length, parse: goals[0]?.parse, lint: goals[0]?.lint, pr: goals[0]?.row?.pr,
+    cell: goals[0]?.row?.cellId, branch: goals[0]?.row?.goal.includes(`own branch \`${PRS.capsule.info.headRef}\``), launches: w.launches.length };
+  await w.tick('green');
+  const launchedCard = w.card(n)?.repair;
+  const launched = { state: launchedCard?.s, owner: launchedCard?.owner, batch: launchedCard?.batch === card?.batch, launches: w.launches.length };
+  await w.tick('green');
+  return { observed: { capsuleRequested: requested, capsuleLaunched: launched, capsuleAgain: { launches: w.launches.length } }, expected: {
+    capsuleRequested: { status: 'done', ownerKind: 'assign', state: 'requested', owner: 'FLEET-BATCH', batch: `rro-${n}-${PRS.capsule.info.head.slice(0, 8)}-<stamp>`, goals: 1, parse: null, lint: null, pr: n, cell: `LAND-REPAIR-${n}`, branch: true, launches: 0 },
+    capsuleLaunched: { state: 'launched', owner: 'FLEET-BATCH#4243', batch: true, launches: 1 }, capsuleAgain: { launches: 1 },
+  } };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-REVIEW-REJECT-AUTO-REPAIR-OWNER-PROOF',
   title: 'An r1 core-returned PR with no live author gets a fleet batch repair owner on its card in one tick · live authors, edge-only verdicts and landed cells are never assigned',
@@ -201,8 +223,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const first = await ownerScene(root);
       const idem = await idempotencyScene(join(root, 'idempotent'));
-      const observed = { ...first.observed, ...idem.observed } as Record<string, unknown>;
-      const expected = { ...first.expected, ...idem.expected } as Record<string, unknown>;
+      const capsule = await capsuleScene(join(root, 'capsule'));
+      const observed = { ...first.observed, ...idem.observed, ...capsule.observed } as Record<string, unknown>;
+      const expected = { ...first.expected, ...idem.expected, ...capsule.expected } as Record<string, unknown>;
       ctx.recorder.event('review.reject-owner', { observed });
       const wrong = Object.keys(expected).flatMap(t => Object.keys(expected[t] as Record<string, unknown>).filter(k =>
         JSON.stringify((observed[t] as Record<string, unknown>)[k]) !== JSON.stringify((expected[t] as Record<string, unknown>)[k])).map(k => `${t}.${k}`));

@@ -105,6 +105,7 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'rights-turn.observe', status: 'ready', step: 'observe',
     describe: 'coordinator-grade loop (src/loop-agent/v3/rights-turn-kind.ts) — agent.yaml rights_turn: situation measure vs the card KPI target → one LLM turn picks commands from the rights table (graphs/policies/<file>#rights · kit/agent-rights: arg kinds · no shell · deny row = one L0 card) · the same table rides the voice · a live replaced tab (rights_turn.tab) = observe only · rights_turn.frame = flow ⊕ stock as two labelled fields · rights_turn.breach = flow miss → ≥ breach_commands_min commands (one retry → policy fallback row)',
     needsPolicies: ['subject_lost_ticks', 'turn_every_min', 'turn_commands_max', 'context_chars_max', 'breach_commands_min'],
+    optionalPolicies: ['lever_ask_dsp_every_min', 'lever_ask_dsp_max_per_hour', 'situation_stale_min'],   // BRD-BREACH-COOLDOWN-NEXT-LEVER r1
     acts: ['rights-turn'],
   },
   // COORD-PROBE-30M (대표 12-05 08:43 · FEDERATION-HOMEOSTASIS §2): the diagnosis elan — every coordinator's seven vital signs ⊕ host infra hygiene
@@ -115,6 +116,15 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     needsKpis: ['coord_unhealthy'],
     needsPolicies: ['subject_lost_ticks'],
     acts: ['prescribe'],
+  },
+  // TRIGGER-STEWARD-MULTILANE (0.4.18 P0 · 대표 12-17 09:4x): lanes = trigger owners (liaison-map actors) · KPI 5 per lane → prescription rows
+  // (trigger-steward-kind.ts ⊕ kit/trigger-steward ⊕ graphs/policies/trigger-steward.yaml).
+  'trigger-steward.observe': {
+    kind: 'trigger-steward.observe', status: 'ready', step: 'observe',
+    describe: 'trigger steward (kit/trigger-steward) — registry rows ⊕ the last install-pass drift batch ⊕ liaison-map actors → lanes per owner · KPI 5 (declaration↔registry drift · retry-wait ratio ⊕ spike · exception · fire lag vs own cadence · owner gap) → prescription rows (reregister · declaration-fix · cause-card · reassign-owner) in its own home — never registers, fires or mails',
+    needsKpis: ['trigger_lanes_unhealthy'],
+    needsPolicies: ['subject_lost_ticks'],
+    acts: ['record'],
   },
   // MEMORY-STEWARD-LOOP (0.4.2 P0): out-of-turn sleep-time memory consolidation & canary recall verification across coordinator
   // seats (src/loop-agent/v3/memory-steward-kind.ts ⊕ kit/memory-steward ⊕ graphs/policies/<pack>.yaml).

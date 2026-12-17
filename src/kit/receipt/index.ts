@@ -138,6 +138,8 @@ export function readPregateReceipt(
     const file = join(dir, 'receipt.json');
     const r = JSON.parse(verifiedSource ?? readFileSync(file, 'utf8')) as RawPregateReceipt;
     if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
+    const unmeasured = typeof r.failure === 'string' && r.failure.startsWith('FOCUSED_BASELINE_UNMEASURED_');
+    if (!opts.red && unmeasured) return null;
     if (!opts.red && typeof r.pr === 'number' && basename(dirname(dir)) === 'PREGATE-GREEN'
       && customerNameRefusal(join(dirname(dirname(dir)), 'PREGATE-RED'), r.pr, r.head)) return null;
     const deltaDepth = !opts.red && r.delta !== undefined ? verifiedDeltaDepth(dir, r, loadReceiptDeltaPolicy().max_depth) : undefined;
@@ -164,7 +166,7 @@ export function readPregateReceipt(
       ...(mtimeMs !== undefined ? { mtimeMs } : {}),
       ...(typeof sha === 'string' ? { focusedSha: sha } : {}),
       ...(typeof r.grade === 'string' ? { grade: r.grade } : {}),
-      ...parseFocusedBaseline(r.focusedBaseline),
+      ...parseFocusedBaseline(unmeasured ? undefined : r.focusedBaseline),
       ...(typeof r.patchId === 'string' && sha40Pattern.test(r.patchId) ? { patchId: r.patchId } : {}),
       // LAND-NO-SPIN (a): the main the receipt merged and measured on (pregate `base`) — a carried receipt is dropped when main
       // since then touched its focused / own files (graphs/policies/land-no-spin.yaml pregate_carry).
@@ -172,7 +174,7 @@ export function readPregateReceipt(
       ...(typeof r.patchIdVerbatim === 'string' && sha40Pattern.test(r.patchIdVerbatim) ? { patchIdVerbatim: r.patchIdVerbatim } : {}),
       ...(opts.red ? {
         red: {
-          failed: steps
+          failed: unmeasured ? [{ name: 'infra-error', exit: 1 }] : steps
             .filter(x => x && typeof x.name === 'string' && typeof x.exit === 'number' && x.exit !== 0)
             .map(x => ({ name: x.name as string, exit: x.exit as number })),
           ...(typeof r.failure === 'string' ? { failure: r.failure } : {}),

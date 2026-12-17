@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-INDIVISIBLE-SKIP-DECOMPOSE": {
+      "expect": "green",
+      "reason": "Indivisible goals and --no-decompose reach a single capsule without a decomposition walk; ordinary goals still walk.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

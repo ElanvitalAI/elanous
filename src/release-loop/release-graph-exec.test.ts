@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { knobLedgerPath, readGraphKnob } from './release-graph-knob.js';
 import { readVerifyDocsResult } from '../cli/release-cli.js';
 import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../../scripts/release-loop/notes-land.js';
 import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/release-loop/prepare-remote.js';
+import { loadFeedPolicy } from '../../scripts/release-loop/desktop-feed-publish.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import {
-  compareTable, configuredMode, createRehearsal, createRun, criticalPath, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
+  desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
 
@@ -784,7 +786,14 @@ describe('notes-land', () => {
   });
 });
 
-// RELEASE-HEAVY-STEPS-REMOTE (0.4.10): prepare runs whole on a world-ledger gate host; every host failing is the OP card, never the HQ.
+test('prepare HQ alarm reaches OP once while the step runs', async () => {
+  at('2026-11-25T19:00:00.000Z');
+  hang.add('prepare');
+  exitLogs.prepare = 'PREPARE_HQ_ALARM HQ last resort: ledger-a:push-failed\n';
+  await tickFor('live', 10);
+  expect(mail.filter(m => m.to === 'OP' && m.body.includes('HQ last resort: ledger-a:push-failed'))).toHaveLength(1);
+});
+
 describe('prepare-remote', () => {
   const CUT = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
   function fakeHosts(behaviour: Record<string, 'stale' | 'fail' | 'ok' | 'pull-fail'>) {
@@ -826,7 +835,7 @@ describe('prepare-remote', () => {
     expect(f.calls.find(c => c.cmd === 'ssh')!.input).toContain('release prepare --version "$V" --source "$S"');
   });
 
-  test('every host failing → not ok with each reason · no HQ fallback · a re-run on a finished prepare is a no-op', () => {
+  test('a build failure and a stale mirror → not ok with each reason · no HQ fallback · a re-run on a finished prepare is a no-op', () => {
     const f = fakeHosts({ h1: 'fail', h2: 'stale' });
     const out = join(root, 'rel2', 'critpath-prepared');
     const r = prepareRemote({ version: '0.4.11', sha: CUT, out, hosts: ['h1', 'h2'], mirror: '~/mirror/elanous-agent.git', exec: f.exec, log: () => {} });
@@ -897,4 +906,58 @@ describe('board-flip activates the next roster (RELEASE-ROSTER-NEXT-AUTO)', () =
     expect(o.next).toBeUndefined();
     expect(o.active).toBe('0.4.10');
   });
+});
+
+test('quick surgery retains the Windows signing warning after the advisory exit', async () => {
+  const version = loadFeedPolicy().windows_first_stable;
+  const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
+  for (const [id, step] of Object.entries(run.steps)) {
+    if (id !== 'desktop-win-sign' && id !== 'desktop-win-feed-stage' && id !== 'desktop-feed-publish') step.status = 'done';
+  }
+  saveRun(root, run);
+  exits['desktop-win-sign'] = 1;
+  await tickRelease(version, deps('live'));
+  await tickRelease(version, deps('live'));
+  expect(readLedger(root, version).some(row => row.step === 'desktop-win-sign' && row.kind === 'step-warn')).toBe(true);
+  expect(desktopReleaseWarning(loadRun(root, version)!)).toContain('desktop-win-sign');
+  expect(started).toEqual(['desktop-win-sign']);
+  expect(loadRun(root, version)!.steps['desktop-feed-publish']!.status).toBe('skipped');
+});
+
+test('published advances live approval once and the original tail still runs', async () => {
+  const path = join(root, 'config.json');
+  const next = '0.4.17';
+  writeFileSync(path, JSON.stringify({ release: { graph: { mode: 'live', version: V } } }));
+  const d: ExecDeps = {
+    ...deps('live'), graphConfigPath: path,
+    mode: (v, state) => configuredMode(v, JSON.parse(readFileSync(path, 'utf8')), state),
+    flipBoard: () => ({ kind: 'flipped', previous: V, current: next }),
+    planOptions: { ...OPTS, instanceRoot: root },
+  };
+  at(CLOCK.publishAt);
+  for (let i = 0; i < 40 && !loadRun(root, V)?.done; i++) {
+    await tickRelease(V, d);
+    if (loadRun(root, V)?.steps.publish?.status === 'done') expect(readGraphKnob(path).version).toBe(next);
+    advance(1);
+  }
+  expect(started).toContain('update-all');
+  expect(loadRun(root, V)?.done).toBe(true);
+  expect(readFileSync(knobLedgerPath(root), 'utf8').trim().split('\n').map(row => JSON.parse(row)))
+    .toEqual([expect.objectContaining({ from: V, to: next, by: `release-graph:${V}` })]);
+});
+
+test('failed publish keeps its approval and records the stop reason', async () => {
+  const path = join(root, 'config.json');
+  const raw = JSON.stringify({ release: { graph: { mode: 'live', version: V } } });
+  writeFileSync(path, raw);
+  exits.publish = 1;
+  const d: ExecDeps = { ...deps('live'), graphConfigPath: path,
+    flipBoard: () => ({ kind: 'flipped', previous: V, current: '0.4.17' }) };
+  at(CLOCK.publishAt);
+  for (let i = 0; i < 40 && !loadRun(root, V)?.hardStop; i++) {
+    await tickRelease(V, d);
+    advance(1);
+  }
+  expect(readLedger(root, V)).toContainEqual(expect.objectContaining({ kind: 'hard-stop', step: 'publish', reason: 'publish exited 1' }));
+  expect(readFileSync(path, 'utf8')).toBe(raw);
 });

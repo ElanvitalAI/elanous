@@ -2,7 +2,7 @@
 // (`eln self review` · self-review-cli.ts) applies the r1 evaluation (kit/review-loop/r1-eval.ts · graphs/policies/review-r1-eval.yaml):
 //   first FAIL of the PR → the evaluation (r1 cores · edges with disposition) is saved on that row and printed; the row's must list is
 //     the r1 cores only (scene edges ride as edges with their proof scene · rejected / cell / post-land leave the must list)
-//   any later round → the r1 gate: FAIL only while an r1 core is open (or comes back) · a new finding never blocks
+//   any later round → the r1 gate: FAIL only while an r1 core is open (or comes back) · new patch defects and core proof gaps join the open list
 //   past the round cap → a round only while an r1 core is open (r1CapState)
 // The classification is the waiver judge's own reader (review-finding-triage.ts) — no second classifier.
 // 세 얼굴: 관측 = the row fields `r1Eval` · `r1Gate` · `modelVerdict` ⊕ review-triage/r1-eval.jsonl ⊕ review-triage/status.json /
@@ -90,20 +90,48 @@ function rewriteFindings(findings: unknown, core: readonly string[], edge: reado
 /** The door on one reviewed result (pure over the saved rows · the caller persists, prints and appends the ledger row). */
 export function applyR1Door(i: { pr: string; head: string; at: string; root: string; owner: string; review: R1DoorReview;
   size: { files: number; lines: number } | null;
+  splitRules?: ReadonlyMap<string, { kind: 'edge' | 'core'; rule: string }>;
   /** The reviewer's own verdict before a delta round recomputed it (#46362 terra r1 #4) · absent = review.verdict. */
   modelVerdict?: string; modelCoreFindings?: readonly string[] }, pol: R1DoorPolicies | null = loadR1DoorPolicies()): R1DoorResult | null {
   if (!pol) return null;
   const sceneOf = edgeSceneOf(i.owner);
   const head = i.head.toLowerCase();
   // Every saved row of the PR, this head's too: a re-review of the r1 head finds its saved evaluation (#46362 terra r1 #1).
-  const found = findR1(readPrReviewRows(i.pr, i.root));
+  const rows = readPrReviewRows(i.pr, i.root);
+  const found = findR1(rows);
+  // Subsequent repair rounds retain the new blockers accepted by the preceding gate.
+  const latest = readR1Eval(rows.at(-1)?.row.r1Eval);
+  const prior = found && latest?.head === found.r1.head ? latest : found?.r1;
   const modelVerdict = String(i.modelVerdict ?? i.review.verdict).toLowerCase();
   const pr = Number(i.pr);
+  // Only fresh assertions are compared with this patch. A carried r1 core
+  // can legitimately cite a line outside the repair delta.
+  const protectedCore = i.review.mustFix.filter(m => i.splitRules?.get(m)?.kind === 'core');
+  const edge = i.review.mustFix.filter(m => i.splitRules?.get(m)?.kind === 'edge'
+    && !prior?.core.some(c => pol.same(c.text, m)));
+  const must = i.review.mustFix.filter(m => !edge.includes(m));
+  const should = [...new Set([...i.review.shouldFix, ...edge])].filter(m => !protectedCore.includes(m));
+  const extend = (base: R1Eval): R1Eval => {
+    const extra = protectedCore.filter(m => !base.core.some(c => found ? pol.same(c.text, m) : c.text === m));
+    if (!extra.length && (found || !edge.length)) return base;
+    const core = [...base.core, ...extra.map(text => ({ text, cls: 'core', rule: i.splitRules!.get(text)!.rule }))];
+    const edges = base.edges.filter(e => !extra.includes(e.text));
+    if (!found) for (const text of edge) edges.push({ text, cls: 'edge', source: 'must', disposition: 'scene',
+      rule: i.splitRules!.get(text)!.rule, scene: { id: sceneOf(text), status: 'planned' } });
+    const counts: Record<string, number> = { core: core.length };
+    for (const e of edges) counts[e.disposition] = (counts[e.disposition] ?? 0) + 1;
+    if (base.counts.requirement) counts.requirement = base.counts.requirement;
+    const summary = Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`).join(' · ');
+    const { maxCore, maxFiles, maxLines } = pol.triage.split;
+    const splitSuggested = base.splitSuggested || core.length > maxCore
+      || (!!core.length && !!i.size && (i.size.files > maxFiles || i.size.lines > maxLines));
+    return { ...base, core, edges, counts, summary, splitSuggested };
+  };
   if (found && found.r1.head.toLowerCase() === head) {
     // The r1 head again: the saved evaluation decides (never a second evaluation · never a second reject comment).
-    const r1 = found.r1;
-    const core = i.review.mustFix.filter(m => r1.core.some(c => pol.same(c.text, m)));
-    const keep = [...i.review.shouldFix, ...i.review.mustFix.filter(m => !core.includes(m) && r1.edges.some(e => e.disposition === 'scene' && pol.same(e.text, m)))];
+    const r1 = extend(prior ?? found.r1);
+    const core = must.filter(m => r1.core.some(c => pol.same(c.text, m)));
+    const keep = [...should, ...must.filter(m => !core.includes(m) && r1.edges.some(e => e.disposition === 'scene' && pol.same(e.text, m)))];
     const isCore = (t: string) => r1.core.some(c => pol.same(c.text, t));
     return {
       mode: 'r1-repeat', r1, modelVerdict, isCore, isOpen: isCore,
@@ -116,7 +144,8 @@ export function applyR1Door(i: { pr: string; head: string; at: string; root: str
   }
   if (!found) {
     if (modelVerdict !== 'fail') return null;
-    const r1 = evaluateRound1({ pr, head, at: i.at, mustFix: i.review.mustFix, shouldFix: i.review.shouldFix, size: i.size, sceneOf }, pol.triage, pol.r1);
+    const r1 = extend(evaluateRound1({ pr, head, at: i.at, mustFix: must.filter(m => !protectedCore.includes(m)),
+      shouldFix: i.review.shouldFix.filter(m => !edge.includes(m) && !protectedCore.includes(m)), size: i.size, sceneOf }, pol.triage, pol.r1));
     const core = r1.core.map(c => c.text);
     const sceneMust = r1.edges.filter(e => e.source === 'must' && e.disposition === 'scene').map(e => e.text);
     const keptShould = r1.edges.filter(e => e.source === 'should' && e.disposition === 'scene').map(e => e.text);
@@ -132,18 +161,19 @@ export function applyR1Door(i: { pr: string; head: string; at: string; root: str
     };
   }
   const demotedCore = (modelVerdict === 'fail' || modelVerdict === 'warn' ? i.modelCoreFindings ?? [] : [])
-    .filter(text => found.r1.core.some(c => pol.same(c.text, text)) && !i.review.mustFix.some(m => pol.same(m, text)));
-  const gate = gateLaterRound(found.r1, [...i.review.mustFix, ...demotedCore], pol.same, pol.triage, pol.r1, sceneOf);
+    .filter(text => prior?.core.some(c => pol.same(c.text, text)) && !i.review.mustFix.some(m => pol.same(m, text)));
+  const r1 = extend(prior ?? found.r1);
+  const gate = gateLaterRound(r1, [...must, ...demotedCore], pol.same, pol.triage, pol.r1, sceneOf);
   const verdict = gate.blocking.length ? 'fail' : 'pass';
   const lateScene = gate.late.filter(e => e.disposition === 'scene').map(e => e.text);
-  const should = [...i.review.shouldFix.filter(s => !gate.blocking.includes(s)), ...lateScene];
+  const kept = [...should.filter(s => !gate.blocking.includes(s)), ...lateScene];
   return {
-    mode: 'gate', r1: found.r1, gate, modelVerdict, isCore: (t: string) => found.r1.core.some(c => pol.same(c.text, t)),
+    mode: 'gate', r1, gate, modelVerdict, isCore: (t: string) => r1.core.some(c => pol.same(c.text, t)),
     isOpen: (t: string) => gate.open.some(o => pol.same(o, t)),
-    review: { verdict, mustFix: [...gate.blocking], shouldFix: should,
-      ...(i.review.findings !== undefined ? { findings: rewriteFindings(i.review.findings, gate.blocking, should) } : {}) },
+    review: { verdict, mustFix: [...gate.blocking], shouldFix: kept,
+      ...(i.review.findings !== undefined ? { findings: rewriteFindings(i.review.findings, gate.blocking, kept) } : {}) },
     // Every later row carries the r1 evaluation too (a same-head re-save never loses it).
-    fields: { r1Eval: found.r1, r1Gate: gate, modelVerdict, r1Door: { mode: 'gate', source: found.source } },
+    fields: { r1Eval: r1, r1Gate: gate, modelVerdict, r1Door: { mode: 'gate', source: found.source } },
     print: renderR1Gate(gate, modelVerdict, verdict),
     rejectComment: null,
   };

@@ -3,7 +3,7 @@
 // kit/outcome-check contracts.yaml · kit/incident policy.yaml · the four graphs/triggers/outcome-*.yaml · the supervisor
 // auditor's graph body · the silence-watch graph body card through the loop-agent runtime. Only the outside is faked: the
 // clock, the receipts a seat leaves, the release facts, the hand-pool snapshot, OP's unread count, and the mail sink.
-//   OUTCOME-CUT-ABSENT       ② cutAt + 10 min passed and the release never left rehearsal → ONE P0 incident to OP at +10 ·
+//   OUTCOME-CUT-ABSENT       ② cutAt + 10 min passed and the release never left rehearsal → ONE P0 incident to RELEASE-ROCKET at +10 ·
 //                            a cut that starts inside the 10 min → none
 //   OUTCOME-UNMEASURED       ④ three door wakes: seen → met · never seen → retry at 5 → incident at 10 owned by the sender ·
 //                            an unreadable receipt source → its own «미측정» incident (unmeasured:<id>), never «fine»
@@ -165,8 +165,8 @@ async function cutAbsent(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   if (!stuck) return fires.length || readIncidents(u.io).length ? fail('cut-started-no-incident', { fires, inc: incidentRows(u) }) : { ok: true };
   if (!same(fires, [10])) return fail('cut-fire-minute', fires);
   const inc = readIncidents(u.io);
-  if (inc.length !== 1 || !inc[0]!.key.startsWith('absent:outcome-cut-run-absent@') || inc[0]!.owner !== 'OP' || inc[0]!.meta.severity !== 'P0') return fail('cut-incident', incidentRows(u));
-  if (!same(u.sent.map(s => `${s.m}:${s.kind}:${s.to}`), ['10:mail:OP', '10:mail:RELEASE-ROCKET'])) return fail('cut-mail', u.sent);
+  if (inc.length !== 1 || !inc[0]!.key.startsWith('absent:outcome-cut-run-absent@') || inc[0]!.owner !== 'RELEASE-ROCKET' || !inc[0]!.meta.detail?.includes('release.graph.version') || inc[0]!.meta.severity !== 'P0') return fail('cut-incident', incidentRows(u));
+  if (!same(u.sent.map(s => `${s.m}:${s.kind}:${s.to}`), ['10:mail:RELEASE-ROCKET', '10:mail:OP'])) return fail('cut-mail', u.sent);
   return { ok: true };
 }
 
@@ -315,7 +315,7 @@ async function wakeRepeat(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'OUTCOME-CUT-ABSENT', title: '② cutAt + 10 min and the release never left rehearsal → one P0 incident to OP at +10 · a cut that starts inside 10 min → none', run: cutAbsent },
+  { id: 'OUTCOME-CUT-ABSENT', title: '② cutAt + 10 min and the release never left rehearsal → one P0 incident to RELEASE-ROCKET at +10 · a cut that starts inside 10 min → none', run: cutAbsent },
   { id: 'OUTCOME-UNMEASURED', title: '④ door wakes: seen → met · unseen → incident at 10 to the sender · unreadable receipts → its own «미측정» incident, never fine', run: unmeasured },
   { id: 'OUTCOME-WAKE-SEEN', title: '⑤ the doorbell (no body readback) gets the wake-seen contract from the runtime · unseen → incident to SILENCE-WATCH at 10 · uncontracted act counted', run: wakeSeen },
   { id: 'OUTCOME-KPI-UNACTED', title: '⑥ ready/idle 19 and no hand-pool act for 15 min → one incident to OP · a pool that acts and recovers → none', run: kpiUnacted },

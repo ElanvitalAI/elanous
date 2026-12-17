@@ -340,12 +340,31 @@ autopsy:
     - { class: hq-shipment-uncertain, match: 'HQ shipment outcome is unknown for mission', action: human }
     - { class: hq-unknown, match: '본부는 unknown gen unknown', action: retry }
     - { class: pod-died, match: '(?i)\bpod-died\b|graph run printed no terminal', action: retry }
+    # CARDED-NO-PR-RECARD (12-17 09:3x: 92 yellow cells held by carded goals with no PR — 76 «unclassified» cards nobody took; all
+    # carded rows: «HQ relay mission: nothing to ship» 146 · 401/451 auth 103 · «HQ identity unknown» 11 · relay saturated 9).
+    #   relay-nothing-to-ship = the relay hand ended with no diff. A main commit naming the cell → the judge butler's path (that PR as
+    #              the cell's evidence · never done here · on_main: judge); otherwise re-authored (≤ placement.retry_max).
+    #   brain-auth-refused    = the brain's account was refused (401 / 451 / unparsable token) — retried off the host it failed on
+    #              (its account / brain pin · avoid_host) — no account named here (all subscribed models are equal).
+    #   hq-identity-unknown   = the HQ write guard could not verify the host — retried; the same cause past retry_max is a card.
+    #   brain-relay-saturated = every brain backend was full for the relay's wait — retried.
+    # RECARD-NAMED-RETRY-FIX (12-17 #47173 first tick): a retry class with attempts left is never NAMED by the reclassify pass — it stays
+    # «unclassified» until its turn under recard_per_tick (a name would end its retry) · a row an earlier tick named «<cls> · retries
+    # spent» with attempts left is retried again, in turn. on_main reads main from the conductor's PRIVATE ref
+    # (refs/fleet-conductor-audit/main · fetch --refmap= --no-write-fetch-head — never the shared origin/main or FETCH_HEAD the train
+    # uses) · every on_main row is checked · only the evidence writes are bounded by recard_per_tick.
+    - { class: relay-nothing-to-ship, match: 'HQ relay mission: nothing to ship', action: retry, on_main: judge }
+    - { class: brain-auth-refused, match: '401 Unauthorized|HTTP 451|Could not parse your authentication token', action: retry, avoid_host: true }
+    - { class: hq-identity-unknown, match: 'HQ identity unknown — refuse_local_on_hq requires a verified host', action: retry }
+    - { class: brain-relay-saturated, match: 'brain relay saturated', action: retry }
     - { class: blocked, match: '(?i)(?<!incomplete )\bblocked\b', action: human }
     - { class: gate-failed, match: 'terminal gate-failed \(failed\)', action: human }
   default_action: human
   # FLEET-UNCLASSIFIED-RECLASSIFY: carded goals the current classes send back per tick (route node · P0 first). A `retry` class with
   # attempts left = routed again · a `next` class = dropped · a person's class over an «unclassified» row = the row named, still carded.
   recard_per_tick: 24
+  # CARDED-NO-PR-RECARD: main commit subjects an on_main class reads for the cell's name (the mission harvest's landed_scan scale)
+  on_main_scan: 400
   # FLEET-DECOMPOSE-FLEET-FAILURES (12-06 23:5x: 163 carded · 47 goal-timeout ⊕ 20 graph-error ⊕ 9 no-commit ⊕ 8 aborted «retries
   # spent» — cards nobody took · «카드는 돈/보안/대표 원문일 때만»): every placement carries the goal's fleet-wide attempts to the host's
   # goal-decompose size node (fleet-decompose.yaml big_at.past_failures); a goal of these classes whose retries are spent gets ONE more

@@ -30,7 +30,10 @@ export interface LlmPackRaw { readonly accounts: Obj; readonly uses: Obj; readon
 /** The optional fourth file. */
 export const LLM_PACK_ROLES_FILE = 'roles';
 const REVIEW_POLICY_FILE = 'review.yaml';
-const packPolicyFiles = [...LLM_PACK_FILES.map(f => `${f}.yaml`), `${LLM_PACK_ROLES_FILE}.yaml`, REVIEW_POLICY_FILE];
+// Only direct section leaves are allowed. The same set drives both cache invalidation and loading.
+const reviewSections = ['reviewers', 'adaptive', 'independence'] as const;
+const sectionFile = (key: string) => `review-${key}.yaml`;
+const packPolicyFiles = [...LLM_PACK_FILES.map(f => `${f}.yaml`), `${LLM_PACK_ROLES_FILE}.yaml`, REVIEW_POLICY_FILE, ...reviewSections.map(sectionFile)];
 
 const REPO = resolve(import.meta.dir, '../../..');
 /** The pack directory. Env LLM_POLICY_PACK_DIR overrides it (tests and sims point it at a scratch copy). */
@@ -53,18 +56,38 @@ function readOne(path: string): { present: boolean; raw: Obj | null; error: stri
 
 function readReviewUse(uses: Obj, dir: string, errors: string[]): Obj {
   const rows = uses.uses;
-  if (!isObj(rows) || !isObj(rows.review) || !('policy_file' in rows.review)) return uses;
-  const path = join(dir, REVIEW_POLICY_FILE);
-  if (rows.review.policy_file !== REVIEW_POLICY_FILE || Object.keys(rows.review).length !== 1) {
-    errors.push(`${llmPackFile('uses', dir)}: uses.review must reference only ${REVIEW_POLICY_FILE}`);
-    return uses;
+  if (!isObj(rows) || !isObj(rows.review)) return uses;
+  let review = rows.review;
+  if ('policy_file' in rows.review) {
+    const path = join(dir, REVIEW_POLICY_FILE);
+    if (rows.review.policy_file !== REVIEW_POLICY_FILE || Object.keys(rows.review).length !== 1) {
+      errors.push(`${llmPackFile('uses', dir)}: uses.review must reference only ${REVIEW_POLICY_FILE}`);
+      return uses;
+    }
+    const file = readOne(path);
+    if (file.raw?.version !== 1 || !isObj(file.raw.review)) {
+      errors.push(file.error ?? (file.present ? `${path}: expected version 1 and a review mapping` : `${path} missing`));
+      return uses;
+    }
+    review = file.raw.review;
   }
-  const file = readOne(path);
-  if (file.raw?.version !== 1 || !isObj(file.raw.review)) {
-    errors.push(file.error ?? (file.present ? `${path}: expected version 1 and a review mapping` : `${path} missing`));
-    return uses;
+  for (const key of reviewSections) {
+    const ref = review[key];
+    if (!isObj(ref) || !('policy_file' in ref)) continue;
+    if (ref.policy_file !== sectionFile(key) || Object.keys(ref).length !== 1) {
+      errors.push(`review.${key} must reference only ${sectionFile(key)}`);
+      continue;
+    }
+    const path = join(dir, ref.policy_file);
+    const file = readOne(path);
+    const section = file.raw?.[key];
+    if (file.raw?.version !== 1 || !isObj(section) || 'policy_file' in section || Object.keys(file.raw).length !== 2) {
+      errors.push(file.error ?? (file.present ? `${path}: expected version 1 and a ${key} mapping without references` : `${path} missing`));
+      continue;
+    }
+    review[key] = section;
   }
-  return { ...uses, uses: { ...rows, review: file.raw.review } };
+  return { ...uses, uses: { ...rows, review } };
 }
 
 /** Read the base files and resolve any referenced policy. present false = no pack at all (every file missing) · errors = a file missing, unreadable or not YAML. */
@@ -179,10 +202,16 @@ export function composeReviewMix(p: LlmPackRaw, phase?: SubscriptionPhase): Obj 
   const r = useRow(p, 'review');
   const d = derivedReview(p, phaseOr(p, phase));
   const { mix: rawMix, fallback: rawFallback, primary: _p, pays: _pays, on_exhausted: _x, blocked, ...rest } = r;
-  const agy = isObj(p.accounts.agy) ? p.accounts.agy : {};
   const b = isObj(blocked) ? blocked : {};
-  return defined({ version: 1, ...rest, review_mix: d?.mix ?? rawMix, when_blocked: d?.fallback ?? rawFallback, forbid: p.uses.forbid,
-    blocked: { ...b, 'gemini-acp': { usage_limit_block_min: agy.block_min, ...(isObj(b['gemini-acp']) ? b['gemini-acp'] as Obj : {}) } } });
+  // REVIEW-NO-HARDCODED-REVIEWERS B2: a reviewer row `blocked.<r>.usage_limit_account: <account>` takes that account's block_min
+  //   (accounts.yaml) as its usage_limit_block_min — the row names the account, no reviewer is named here.
+  const composed = Object.fromEntries(Object.entries(b).map(([k, row]) => {
+    if (!isObj(row) || typeof row.usage_limit_account !== 'string') return [k, row];
+    const { usage_limit_account: acct, ...own } = row;
+    const a = isObj(p.accounts[acct as string]) ? p.accounts[acct as string] as Obj : {};
+    return [k, { usage_limit_block_min: a.block_min, ...own }];
+  }));
+  return defined({ version: 1, ...rest, review_mix: d?.mix ?? rawMix, when_blocked: d?.fallback ?? rawFallback, forbid: p.uses.forbid, blocked: composed });
 }
 
 /** The authoring view (kit/authoring-llm parseAuthoringPolicy): uses.yaml author (every key) ⊕ forbid. */

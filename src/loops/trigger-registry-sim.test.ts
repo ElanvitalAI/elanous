@@ -7,9 +7,11 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
+import * as ownerOverview from '../ops/overview-owner.js';
 import { registerGraphTriggerDispatchBinding } from './graph-trigger-dispatch-lease.js';
 import { listFires, listTriggers, openTriggerRegistry, registerTrigger, tickTriggers, type TriggerDecl, type TriggerRunInput,
   type TriggerTickDeps } from './trigger-registry.js';
@@ -66,6 +68,93 @@ beforeEach(() => {
 afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('SIM graph trigger registry', () => {
+  test('migrated host schedule uses its supervisor for both exception and health incident', async () => {
+    const graphId = 'cron-example';
+    registerTrigger(db, bulletin({ graphId, owner: 'OP', supervisor: 'guardian', maxAttempts: 1, legacy: undefined,
+      goal: { kind: 'file-mtime', path: `{stateRoot}/loops/host-schedule/${graphId}.stamp` } }));
+    runOutcome = () => 'failed';
+    at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
+    expect(db.query('SELECT owner FROM graph_trigger_health').get()).toEqual({ owner: 'GUARDIAN' });
+    expect(cards.filter(c => c.body.includes('[trigger-health]'))[0]?.owner).toBe('GUARDIAN');
+    expect(cards.some(c => c.owner === 'TC')).toBe(false);
+  });
+  test('config-mapped trigger sends the original exception to its real owner, not TC', async () => {
+    const policy = readFileSync(new URL('./trigger-health-owner.policy.yaml', import.meta.url), 'utf8').replace('owners: {}', 'owners:\n  sim-bulletin: SIM-OWNER');
+    writeFileSync(join(dir, 'trigger-health-owner.policy.yaml'), policy);
+    setElanousConfigDir(dir);
+    try {
+      registerTrigger(db, bulletin({ owner: 'OP', maxAttempts: 1, legacy: undefined }));
+      runOutcome = () => 'failed';
+      at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+      expect(cards[0]?.owner).toBe('SIM-OWNER');
+      expect(db.query('SELECT owner FROM graph_trigger_health').get()).toEqual({ owner: 'SIM-OWNER' });
+      expect(cards.some(c => c.owner === 'TC')).toBe(false);
+    } finally { resetElanousConfigDir(); }
+  });
+  test('trigger health convenes the owner and informs OP once, then escalates after deadline', async () => {
+    registerTrigger(db, bulletin({ maxAttempts: 1, legacy: undefined }));
+    runOutcome = () => 'failed';
+    at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+    expect(cards.filter(c => c.body.includes('[trigger-health]'))).toHaveLength(0);
+    at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
+    const health = () => cards.filter(c => c.body.includes('[trigger-health]'));
+    expect(health().map(c => c.owner)).toEqual(['SIM-OWNER', 'RUN-DOCTOR', 'OP']);
+    expect(health()[0]!.body).toContain('synthetic node failure');
+    expect(health()[0]!.body).toContain('deadline');
+    at('2026-11-25T09:36:00Z'); await tickTriggers(db, deps());
+    expect(health()).toHaveLength(3);
+    at('2026-11-25T11:36:00Z'); await tickTriggers(db, deps());
+    expect(health().filter(c => c.owner === 'OP')).toHaveLength(2);
+    expect(health().at(-1)!.body).toContain('overdue');
+    expect(health().some(c => c.owner === 'TC')).toBe(false);
+  });
+  test('one unresolved exception is convened at six hours without another run', async () => {
+    registerTrigger(db, bulletin({ cron: '5 9 * * *', maxAttempts: 1, legacy: undefined }));
+    runOutcome = () => 'failed';
+    at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T15:04:59Z'); await tickTriggers(db, deps());
+    expect(cards.filter(c => c.body.includes('[trigger-health]'))).toHaveLength(0);
+    at('2026-11-25T15:05:00Z'); await tickTriggers(db, deps());
+    expect(runs).toHaveLength(1);
+    expect(cards.filter(c => c.body.includes('[trigger-health]')).map(c => c.owner)).toEqual(['SIM-OWNER', 'RUN-DOCTOR', 'OP']);
+  });
+  test('trigger health KPI reads live episodes and never invents a closed median', async () => {
+    registerTrigger(db, bulletin({ maxAttempts: 1, legacy: undefined }));
+    runOutcome = () => 'failed';
+    at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
+    expect(ownerOverview.triggerHealthKpi(db, clock)).toMatchObject({ exceptions: 1, oldestMinutes: 30, byOwner: { 'SIM-OWNER': 1 }, medianCloseMinutes: null });
+    runOutcome = () => 'done'; onRun = () => touchGoal(clock.toISOString());
+    at('2026-11-25T10:05:00Z'); await tickTriggers(db, deps());
+    expect(ownerOverview.triggerHealthKpi(db, clock)).toMatchObject({ exceptions: 0, oldestMinutes: null, byOwner: {}, medianCloseMinutes: 60 });
+  });
+  test('trigger health opens one owner case for consecutive exceptions and closes on recovery', async () => {
+    registerTrigger(db, bulletin({ maxAttempts: 1, legacy: undefined }));
+    runOutcome = () => 'failed';
+    at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
+    const cases = () => db.query('SELECT graph_id, owner, first_at, closed_at FROM graph_trigger_health').all() as Array<{ graph_id: string; owner: string; first_at: string; closed_at: string | null }>;
+    expect(cases()).toHaveLength(1);
+    expect(cases()[0]).toMatchObject({ graph_id: 'sim-bulletin', owner: 'SIM-OWNER', first_at: '2026-11-25T09:05:00.000Z', closed_at: null });
+    runOutcome = () => 'done'; onRun = () => touchGoal(clock.toISOString());
+    at('2026-11-25T10:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T10:06:00Z'); await tickTriggers(db, deps());
+    expect(cases()[0]?.closed_at).toBe('2026-11-25T10:05:00.000Z');
+  });
+  test('consecutive exception cards retain the first failure and reset after a verified success', async () => {
+    registerTrigger(db, bulletin({ maxAttempts: 1, legacy: undefined }));
+    runOutcome = () => 'failed';
+    at('2026-11-25T09:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T09:35:00Z'); await tickTriggers(db, deps());
+    expect(cards[1]?.body).toContain('Consecutive exceptions: 2, first recorded: 2026-11-25T09:05:00.000Z');
+    runOutcome = () => 'done'; onRun = () => touchGoal(clock.toISOString());
+    at('2026-11-25T10:05:00Z'); await tickTriggers(db, deps());
+    at('2026-11-25T10:06:00Z'); await tickTriggers(db, deps());
+    runOutcome = () => 'failed';
+    at('2026-11-25T10:35:00Z'); await tickTriggers(db, deps());
+    expect(cards.at(-1)?.body).toContain('Consecutive exceptions: 1, first recorded: 2026-11-25T10:35:00.000Z');
+  });
   for (const graphId of ['op-pulse', 'op-retro']) {
     test(`${graphId}: concurrent retry after restart skips every occupied binding`, async () => {
       const stateRoot = join(dir, 'state');
