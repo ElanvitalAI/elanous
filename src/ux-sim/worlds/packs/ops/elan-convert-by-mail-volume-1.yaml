@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELAN-CONVERT-BY-MAIL-VOLUME-1
+    module: src/ux-sim/sim-world/ops/elan-convert-by-mail-volume-1.ts

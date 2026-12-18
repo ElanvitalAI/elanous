@@ -1,7 +1,7 @@
 // DESKTOP-PROJECT-CHAT-BIND — /app/chat?project=<id> sends `projectId`; the turn gets that project's passages and the
 // conversation is stored with the project. Expectations are literals written from the fixtures below (rule 11).
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DaemonSessionHistory } from '../boot/daemon-runtime.js';
@@ -104,6 +104,20 @@ async function promptSeen(route: 'prompt' | 'stream', body: Record<string, unkno
 }
 
 for (const route of ['prompt', 'stream'] as const) {
+  test(`${route}: project local instruction files reach the model, not other projects`, async () => {
+    const id = await releaseProject();
+    writeFileSync(join(root, 'desktop', 'AGENTS.local.md'), 'AGENT-LOCAL-ONLY');
+    writeFileSync(join(root, 'desktop', 'CLAUDE.local.md'), 'CLAUDE-LOCAL-ONLY');
+    const session = createSession();
+    const seen = await promptSeen(route, { sessionId: session.id, projectId: id, userText: 'Hello' });
+    expect(seen).toContain('AGENT-LOCAL-ONLY');
+    expect(seen).toContain('CLAUDE-LOCAL-ONLY');
+    mock.restore();
+    const unassigned = createSession();
+    const other = await promptSeen(route, { sessionId: unassigned.id, userText: 'Hello' });
+    expect(other).not.toContain('AGENT-LOCAL-ONLY');
+    expect(other).not.toContain('CLAUDE-LOCAL-ONLY');
+  });
   test(`${route}: projectId puts the passage in the system prompt and stores the project on the conversation`, async () => {
     const id = await releaseProject();
     const session = createSession();

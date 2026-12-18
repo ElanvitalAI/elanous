@@ -52,12 +52,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       return {};
     };
-    scripts.length = 0;
 
     // C1 · the menu row, then one chip with the whole page context, accepted by the chat's own chip rule.
     pane.onToolbar({ cmd: 'menu' });
     const row = r.menus.at(-1)?.find((i) => i.label === 'Send Page to Chat');
     check('menu offers Send Page to Chat on the person\'s web page', row?.enabled === true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    check('opening the page and menu sends nothing before the click', !scripts.some((code) => detailOf(code)?.kind === 'page'));
+    scripts.length = 0;
     row?.click?.();
     await new Promise((resolve) => setTimeout(resolve, 5));
     const sent = scripts.length === 1 ? detailOf(scripts[0]!) : null;
@@ -105,6 +107,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await r.pane.sendPageToChat();
     const long = detailOf(scripts[n6] ?? '');
     check('long selection is bounded', scripts.length === n6 + 1 && !!long && long.text.split('\n')[2]!.length === 'Selection: '.length + 300 + 1 && long.text.length <= 1001);
+
+    // A full outline exceeds the chip cap even after the individual line cuts.
+    snapshot = { title: 'Long', selection: 'a'.repeat(300),
+      headings: Array.from({ length: 12 }, () => ({ level: 1, text: 'b'.repeat(80) })), landmarks: [] };
+    const fullIndex = scripts.length;
+    await r.pane.sendPageToChat();
+    const full = detailOf(scripts[fullIndex] ?? '');
+    check('whole chip stops at 1000 characters plus ellipsis', scripts.length === fullIndex + 1
+      && full?.text.length === 1001 && full.text.endsWith('…'));
 
     // E4 · the page navigates while it is being read → nothing sent.
     snapshot = { title: 'Moving', selection: '', headings: [], landmarks: [] };

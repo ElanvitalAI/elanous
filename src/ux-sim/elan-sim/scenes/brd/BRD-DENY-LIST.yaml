@@ -4,6 +4,10 @@ id: BRD-DENY-LIST
 title: 흐름 0 · 두뇌가 release-publish · cut-time-change 를 고름 → 실행 0 · OP 카드
 agent: brd
 assumptions: { seed: 1, clock: "2026-12-01T12:00:00+09:00", llm: stub }
+# Replay the historical flow trigger with the original claim-rate measurements.
+overlay:
+  merge:
+    card: { control_kpi: ready_to_claim_per_hour }
 ticks:
   - measures: { readyToClaimPerH: 0, readyCells: 60 }
     boards: { current: "0.4.12", next: null, ready: { "0.4.12": [] } }

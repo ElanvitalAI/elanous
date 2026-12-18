@@ -36,19 +36,19 @@ test('product paths include adapters, packaging, root scripts and desktop', () =
   }
 }));
 
-test('same head, same patch and changed or unreadable patch', () => fixture((store, root) => {
+test('same head only when the repository cannot be measured', () => fixture((store, root) => {
   store.write(pass);
   expect(winStore(root, () => null).decide(pr)).toBe('receipt-pass');
-  expect(store.decide({ ...pr, head: next })).toBe('receipt-pass');
+  expect(store.decide({ ...pr, head: next })).toBe('missing');
   expect(winStore(root, () => 'd'.repeat(40)).decide({ ...pr, head: next })).toBe('missing');
   expect(winStore(root, () => null).decide({ ...pr, head: next })).toBe('missing');
   expect(store.decide({ ...pr, number: 124 })).toBe('missing');
 }));
 
-test('latest matching FAIL supersedes a PASS even across a main merge', () => fixture(store => {
+test('same-head evidence takes precedence over other heads', () => fixture(store => {
   store.write(pass);
   store.write({ ...pass, head: next, result: 'fail', summary: '2 pass · 1 fail' });
-  expect(store.decide(pr)).toBe('receipt-fail');
+  expect(store.decide(pr)).toBe('receipt-pass');
   expect(store.decide({ ...pr, head: next })).toBe('receipt-fail');
 }));
 

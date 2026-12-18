@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SECURITY-FU-42643": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Closed on main. The OAuth mirror guard checks the OS account home before temporary-path exemptions. Redirecting HOME or aliasing a named account cannot authorize test writes. Production and isolated writes remain allowed."
+    }
+  }
+}

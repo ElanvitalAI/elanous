@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REVIEW-FIX-43912-1": {
+      "expect": "green",
+      "reason": "Real checkout and linked worktree share the directory containing the remote ref; bare and missing cases stay intact",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

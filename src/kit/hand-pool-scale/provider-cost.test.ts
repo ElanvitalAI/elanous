@@ -5,6 +5,8 @@ import type { Fact } from '../../fed-state/ledger.js';
 import { handUsageEvents } from '../../fed-state/work-event.js';
 import { HandPoolWorld, COST, iso, policy } from '../../ux-sim/sim-world/supervisors/hand-pool-scale.js';
 import { applyHandPoolPlan } from './apply.js';
+import { catalogProviderOfModel } from './live.js';
+import { loadLlmCatalog } from '../resource-facts/llm-catalog.js';
 import { handHourRate, openedHands, parseHandPoolScalePolicy, settleOpened, spentTodayUsd, tickFrom } from './index.js';
 
 const rates = policy.providerUsdPerHandHour ?? {};
@@ -89,6 +91,31 @@ describe('HAND-BUDGET-PER-PROVIDER-COST', () => {
     const rows = openedHands(recorded);
     expect(rows[0]?.provider).toBe(SUB);
     expect(rows.slice(1).every((o) => o.provider === undefined)).toBe(true);
+  });
+
+  test('HAND-BUDGET-PROVIDER-ALIAS-MISCOUNT: a model on subscription AND credit routes (the shipped catalog) → its subscription provider · $0', () => {
+    const cat = loadLlmCatalog();
+    const of = catalogProviderOfModel(cat);
+    // Every catalog model that has a subscription route and a credit route (12-18: terra · luna · opus — all live hand models).
+    const mixed = cat.models.filter((m) => m.routes.some((r) => r.billing === 'subscription') && m.routes.some((r) => r.billing === 'credit'));
+    expect(mixed.length).toBeGreaterThan(0);
+    for (const m of mixed) {
+      const p = of(m.id);
+      expect(m.routes.find((r) => r.provider === p)?.billing).toBe('subscription');
+      expect(handHourRate({ provider: p }, COST, rates)).toBe(0);
+      // A credit route stays billed when named (its route name · its own wire id) — the lane rate.
+      for (const r of m.routes.filter((x) => x.billing === 'credit')) {
+        expect(of(r.name)).toBe(r.provider);
+        if (r.modelId !== m.id) expect(of(r.modelId)).toBe(r.provider);
+        expect(handHourRate({ provider: of(r.name) }, COST, rates)).toBe(COST);
+      }
+      // `<provider>:<model>` (the seat model door's id) → that provider.
+      const sub = m.routes.find((r) => r.billing === 'subscription')!;
+      expect(of(`${sub.provider}:${m.id}`)).toBe(sub.provider);
+    }
+    expect(of('scene-unknown-model')).toBeUndefined();
+    expect(handHourRate({ provider: `${SUB}:scene-model` }, COST, rates)).toBe(0);
+    expect(handHourRate({ provider: `${BILLED}:scene-model` }, COST, rates)).toBe(COST);
   });
 
   test('policy: a bad rate throws · absent table = {}', () => {

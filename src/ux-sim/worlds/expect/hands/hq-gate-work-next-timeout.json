@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HQ-GATE-WORK-NEXT-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A timed-out running walk causes subsequent work-next to fail promptly rather than queue until its own timeout."
+    }
+  }
+}

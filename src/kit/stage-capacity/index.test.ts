@@ -1,0 +1,138 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { conversionRates, councilMinutes, foldStageTable, metMap, organFlow, parseStageCapacityPolicy, stageTargets, type StageReadings } from './index.js';
+
+const REPO = resolve(import.meta.dir, '../../..');
+const raw = parse(readFileSync(join(REPO, 'graphs/policies/stage-capacity.yaml'), 'utf8')) as Record<string, unknown> & { stages: Record<string, unknown>[] };
+// liaison-map rnr A — the shipped map (owners are never literals in the policy)
+const map = parse(readFileSync(join(REPO, 'graphs/policies/liaison-map.yaml'), 'utf8')) as { rnr: { domains: Record<string, { A: string | string[] }> } };
+const ownerOf = (d: string) => { const a = map.rnr.domains[d]?.A; return typeof a === 'string' ? a : Array.isArray(a) && a.length === 1 ? a[0]! : null; };
+const policy = parseStageCapacityPolicy(raw, ownerOf).policy!;
+const NOW = Date.parse('2026-12-18T04:00:00.000Z');
+
+const base = (o: Partial<StageReadings> = {}): StageReadings => ({
+  claimable: 200, handsWorking: 20, handsLive: 22, idleWithWork: 0, submitsPerHour: 60, pregateGreensPerHour: 40, pregateRedsPerHour: 10,
+  pregateWaiting: 2, pregateRoom: 3, reviewRequestsPerHour: 40, reviewResultsPerHour: 40, trainTakenPerHour: 35, landsPerHour: 32,
+  window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, submits: 360, handsWorkingMean: 18 },
+  reviewers: [{ reviewer: 'terra', assigned: 5, lastResultAt: NOW - 5 * 60_000 }], ...o,
+});
+
+describe('stage-capacity policy', () => {
+  test('the shipped policy parses · every owner comes from liaison-map (TC owns the table)', () => {
+    expect(parseStageCapacityPolicy(raw, ownerOf).errors).toEqual([]);
+    expect(policy.owner).toBe(ownerOf('TC 기술 파이프라인 조율')!);
+    expect(policy.stages.map(s => [s.id, s.owner])).toEqual(policy.stages.map(s => [s.id, ownerOf(s.domain) ?? '']));
+    expect(policy.council.attendees).toContain(policy.owner);
+  });
+  test('an unknown domain is refused with its name (no literal owner fallback)', () => {
+    const bad = { ...raw, stages: raw.stages.map((s: Record<string, unknown>, i: number) => i === 0 ? { ...s, domain: '없는-영역' } : s) };
+    expect(parseStageCapacityPolicy(bad, ownerOf).errors.join(' ')).toContain('«없는-영역»');
+  });
+});
+
+describe('back-solved targets', () => {
+  test('measured rates (6 h) → targets: train = L ÷ success · review = train ÷ pass · submits = review ÷ green · hands = submits × cycle · claimable = hands × 2', () => {
+    const rates = conversionRates(base(), policy);
+    expect([rates.train_success.value, rates.review_pass.value, rates.pregate_green.value, rates.hand_pr_cycle_h.value]).toEqual([0.8, 0.5, 0.6, 0.3]);
+    expect(stageTargets(30, rates, policy)).toEqual({ land: 30, train: 37.5, review: 75, pregate: 75, impl: 125, hands: 38, supply: 76 });
+  });
+  test('too few samples → the policy default (marked) · out of range → clamped', () => {
+    const rates = conversionRates(base({ window: { ...base().window, taken: 2, landed: 2, reviewResults: 100, reviewPassed: 5 } }), policy);
+    expect(rates.train_success).toMatchObject({ source: 'default', value: policy.rates.train_success.default });
+    expect(rates.review_pass).toMatchObject({ source: 'measured', raw: 0.05, value: policy.rates.review_pass.min, clamped: true });
+  });
+});
+
+describe('front red', () => {
+  test('claimable target = min(back-solved, live hands × cap) — hole ⑧: the loss-multiplied chain no longer inflates supply', () => {
+    const rates = conversionRates(base(), policy);
+    expect(stageTargets(30, rates, policy, 22).supply).toBe(Math.min(76, 22 * policy.rates.claimableCapPerLiveHand));
+  });
+  test('S2 shape — review bottleneck: reviews 6/h with 40 GREEN waiting · claimable below the back-solved number → front review (not supply)', () => {
+    const t = foldStageTable(base({ landsPerHour: 9, claimable: 30, handsWorking: 38, handsLive: 38, submitsPerHour: 130, pregateGreensPerHour: 80,
+      reviewResultsPerHour: 6, reviewWaiting: 40, trainTakenPerHour: 9, trainQueue: 0 }), 30, policy, NOW);
+    expect(t.verdict).toMatchObject({ state: 'front', front: 'review' });
+    expect(t.stages.find(s => s.id === 'train')).toMatchObject({ below: true, starved: true, red: false });   // downstream of the jam = starved, not red
+  });
+  test('S4 shape — pregate bottleneck: GREEN 10/h with 30 waiting (oldest 45 min) · room 0 → front pregate · resource request to the guardian', () => {
+    const t = foldStageTable(base({ landsPerHour: 8, claimable: 30, handsWorking: 38, handsLive: 38, submitsPerHour: 130, pregateGreensPerHour: 10,
+      pregateWaiting: 30, pregateOldestMin: 45, pregateRoom: 0, reviewResultsPerHour: 10, reviewWaiting: 1, trainTakenPerHour: 8, trainQueue: 0 }), 30, policy, NOW);
+    expect(t.verdict).toMatchObject({ state: 'front', front: 'pregate' });
+    expect(t.requests.map(q => [q.stage, q.kind, q.to])).toEqual([['pregate', 'resource', ownerOf('파이프라인 공급')!]]);
+  });
+  test('r1n Ⓑ: no below stage has a piled queue → the front-most below stage (the source) is the front red · the rest stay starved', () => {
+    const t = foldStageTable(base({ landsPerHour: 7, claimable: 0, handsWorking: 22, handsLive: 22, submitsPerHour: 0, pregateWaiting: 0, reviewWaiting: 0, trainQueue: 0 }), 30, policy, NOW);
+    expect(t.verdict).toMatchObject({ state: 'front', front: 'supply' });
+    expect(t.verdict.line).toContain('가장 앞 미달');
+    expect(t.stages.find(x => x.id === 'supply')).toMatchObject({ red: true, starved: false });
+    expect(t.stages.filter(x => x.starved).map(x => x.id)).toEqual(expect.arrayContaining(['impl', 'land']));
+  });
+  test('lands on target → no verdict (the table is still written)', () => {
+    const t = foldStageTable(base({ landsPerHour: 31 }), 30, policy, NOW);
+    expect(t.verdict.state).toBe('clear');
+    expect(t.owner).toBe(policy.owner);
+  });
+  test('lands short → the front-most stage below its target with its queue piled, owner from liaison-map', () => {
+    const t = foldStageTable(base({ landsPerHour: 7, submitsPerHour: 0, reviewResultsPerHour: 4, claimable: 40, handsWorking: 40, handsLive: 40 }), 30, policy, NOW);
+    expect(t.verdict).toMatchObject({ state: 'front', front: 'impl' });
+    expect(t.stages.find(s => s.id === 'impl')!.owner).toBe(ownerOf('구현-공급')!);
+  });
+  test('STAGE-CAPACITY-TRAIN-COUNTS-LANDED: 12-18 16:15 shape — 1 train take/h but 12 lands/h (the single-PR lane loads off the same queue) → the train stage reads 12, never redder than the land', () => {
+    const t = foldStageTable(base({ landsPerHour: 12, trainTakenPerHour: 1 }), 30, policy, NOW);
+    expect(t.stages.find(s => s.id === 'train')!.value).toBe(12);
+    // a lumpy big take still counts as itself (the larger of the two)
+    expect(foldStageTable(base({ landsPerHour: 4, trainTakenPerHour: 9 }), 30, policy, NOW).stages.find(s => s.id === 'train')!.value).toBe(9);
+    // one side unmeasured → the other one · both unmeasured → unmeasured
+    expect(foldStageTable(base({ landsPerHour: 5, trainTakenPerHour: null }), 30, policy, NOW).stages.find(s => s.id === 'train')!.value).toBe(5);
+    expect(foldStageTable(base({ landsPerHour: null, trainTakenPerHour: null }), 30, policy, NOW).stages.find(s => s.id === 'train')!.value).toBeNull();
+  });
+  test('a stage before the would-be front unmeasured → held (never a guess)', () => {
+    const t = foldStageTable(base({ landsPerHour: 7, claimable: null, submitsPerHour: 0 }), 30, policy, NOW);
+    expect(t.verdict).toMatchObject({ state: 'held', front: null });
+    expect(t.verdict.unmeasured).toEqual(['supply']);
+  });
+});
+
+describe('organ KPIs · requests · minutes', () => {
+  test('9 idle hands with work · 4 reviews/h · a reviewer with no result for 30 min → DSP · RUN-DOCTOR · REVIEW-LOOP dead reviewer breached · downstream throughput KPIs suppressed', () => {
+    const t = foldStageTable(base({ landsPerHour: 7, idleWithWork: 9, handsWorking: 3, handsLive: 12, reviewResultsPerHour: 4,
+      reviewers: [{ reviewer: 'terra', assigned: 4, lastResultAt: NOW - 45 * 60_000, openSince: NOW - 40 * 60_000 }, { reviewer: 'grok', assigned: 2, lastResultAt: NOW - 3 * 60_000, openSince: null }] }), 30, policy, NOW);
+    expect(organFlow(t, 'DSP', 'idle_with_work')).toEqual({ kpi: 'idle_with_work', dir: 'at_most', value: 9, target: 2 });
+    expect(organFlow(t, 'RUN-DOCTOR', 'working_hand_ratio')).toMatchObject({ value: 0.25, target: 1 });
+    expect(t.verdict.front).toBe('hands');
+    expect(t.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`)).toEqual(expect.arrayContaining(['DSP.idle_with_work', 'RUN-DOCTOR.working_hand_ratio', 'REVIEW-LOOP.dead_reviewers']));
+    // an earlier stage (hands) is the front red → the review loop's and the train manager's throughput KPIs are suppressed (act 0)
+    expect(t.organs.filter(o => o.suppressed).map(o => `${o.actor}.${o.kpi}:${o.suppressed}`)).toEqual(expect.arrayContaining(['REVIEW-LOOP.review_throughput:upstream:hands', 'TRAIN-MANAGER.train_throughput:upstream:hands']));
+    expect(organFlow(t, 'TRAIN-MANAGER', 'train_throughput')?.value).toBeNull();
+    expect(t.reviewers).toEqual({ dead: ['terra'], alive: ['grok'] });
+    // hands is the bottleneck (claimable piled in front of it) · the review stage is starved behind it → no review request
+    expect(t.requests.filter(q => q.stage === 'review')).toEqual([]);
+    const rows = councilMinutes(t, policy, NOW);
+    expect(rows.find(r => r.key === 'organ:DSP:idle_with_work')).toMatchObject({ owner: 'DSP', verify: 'probe:file:stage-capacity/latest.json#met.dsp_idle_with_work>=1' });
+    expect(metMap(t).dsp_idle_with_work).toBe(0);
+  });
+});
+
+describe('r1n Ⓒ', () => {
+  const life = (rv: NonNullable<StageReadings['reviewers']>) => foldStageTable(base({ landsPerHour: 7, reviewers: rv }), 30, policy, NOW).reviewers;
+  test('② a reviewer is dead only when an assignment waited ≥ dead_after_min with no result after it', () => {
+    const m = (min: number) => NOW - min * 60_000;
+    // just assigned (2 min) though its last result is 3 h old → alive
+    expect(life([{ reviewer: 'terra', assigned: 1, lastResultAt: m(180), openSince: m(2) }])).toEqual({ dead: [], alive: ['terra'] });
+    // the assignment has waited 31 min with no result after it → dead
+    expect(life([{ reviewer: 'terra', assigned: 1, lastResultAt: m(180), openSince: m(31) }])).toEqual({ dead: ['terra'], alive: [] });
+    // results only before (the assignment in the window was answered · nothing open) → alive, however old the last result
+    expect(life([{ reviewer: 'terra', assigned: 1, lastResultAt: m(90), openSince: null }])).toEqual({ dead: [], alive: ['terra'] });
+    // the open clock unmeasured (a caller that does not pass it) → never dead
+    expect(life([{ reviewer: 'terra', assigned: 1, lastResultAt: m(90) }])).toEqual({ dead: [], alive: [] });
+  });
+  test('① an unmeasured KPI (breached null) reaches the door as unmeasured — never its raw value', () => {
+    // review queue unmeasured → the review stage cannot be judged → REVIEW-LOOP review_throughput breached null
+    const t = foldStageTable(base({ landsPerHour: 7, claimable: 40, handsWorking: 40, handsLive: 40, submitsPerHour: 200, pregateGreensPerHour: 120, reviewResultsPerHour: 4, reviewWaiting: null }), 30, policy, NOW);
+    const k = t.organs.find(o => o.actor === 'REVIEW-LOOP' && o.kpi === 'review_throughput')!;
+    expect([k.value, k.breached]).toEqual([4, null]);
+    expect(organFlow(t, 'REVIEW-LOOP', 'review_throughput')?.value).toBeNull();
+  });
+});

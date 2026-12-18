@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HANDLE-HOME-MEMBER-SERVER
+    module: src/ux-sim/sim-world/ops/handle-home-member-server.ts

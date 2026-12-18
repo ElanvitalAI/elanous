@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MEMBER-HOME-AFTER-SIGNUP-DEADEND": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Real signup, member home, device status and first web chat through isolated fake identity and model."
+    }
+  }
+}

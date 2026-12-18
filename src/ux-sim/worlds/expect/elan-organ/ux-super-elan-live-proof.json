@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/UX-SUPER-ELAN-LIVE-PROOF": {
+      "expect": "green",
+      "greenSince": "UX-SUPER-ELAN-LIVE",
+      "reason": "The isolated release ledger and live UX tick satisfy the organ contract."
+    }
+  }
+}

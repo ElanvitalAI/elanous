@@ -17,6 +17,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseDocument } from 'yaml';
 import { CatalogError, catalogDeprecatedAliases, catalogRoute, llmCatalogFile, loadLlmCatalog, type LlmCatalog } from './llm-catalog.js';
+import { opsValuesSig, withOpsValues } from '../ops-values/live.js';
 import { currentSubscriptionPhase, derivedAuthor, derivedHandTiers, derivedImplementFallback, derivedReview, derivedVoiceAgents, loopAgentRegistry, phasePolicyOf, type SubscriptionPhase } from './llm-roles.js';
 
 export const LLM_PACK_FILES = ['accounts', 'uses', 'hands'] as const;
@@ -105,10 +106,22 @@ export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: Llm
   else if (roles.present && roles.raw?.version !== 1) errors.push(`${join(dir, `${LLM_PACK_ROLES_FILE}.yaml`)}: version must be 1`);
   if (errors.length) return { present: true, raw: null, errors };
   const by = Object.fromEntries(got.map(([f, r]) => [f, r.raw!])) as Record<string, Obj>;
+  const accounts = withOpsValues('llm/accounts.yaml', by.accounts!) as Obj;
   const uses = readReviewUse(by.uses!, dir, errors);
-  const hands = expandCatalogRoutes(by.hands!, llmPackFile('hands', dir), () => loadLlmCatalog(packCatalogFile(dir)), errors);
+  // Review's grok ceiling is the same live account ceiling, not a second policy copy.
+  const providers = accounts.providers as any;
+  if (providers?.grok?.accounts?.default && typeof providers.grok.weekly_cap_percent === 'number') {
+    providers.grok.accounts.default.subscription_cap_percent = providers.grok.weekly_cap_percent;
+  }
+  const review = (uses.uses as any)?.review;
+  if (review?.blocked?.grok && typeof providers?.grok?.weekly_cap_percent === 'number') {
+    review.blocked.grok.weekly_cap_percent = providers.grok.weekly_cap_percent;
+  }
+  // OPS-VALUES-LEDGER-DOORS: hands.yaml active_pool.size · models read the ledger overlay (`eln ops-value set llm/hands.yaml#…`).
+  const handsDoc = withOpsValues('llm/hands.yaml', by.hands!) as Obj;   // never throws (no ledger = the YAML as written)
+  const hands = expandCatalogRoutes(handsDoc, llmPackFile('hands', dir), () => loadLlmCatalog(packCatalogFile(dir)), errors);
   if (errors.length) return { present: true, raw: null, errors };
-  return { present: true, raw: { accounts: by.accounts!, uses, hands, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
+  return { present: true, raw: { accounts, uses, hands, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
 }
 
 /** The catalog the pack resolves through: env LLM_CATALOG_FILE · else a catalog.yaml beside the pack (a scratch copy) · else the repo's. */
@@ -153,7 +166,7 @@ export const llmPackSig = (dir = llmPackDir()): string => [...packPolicyFiles.ma
  *  like a file edit). Consumers that cache a view by signature use this, not llmPackSig. */
 export const llmPackViewSig = (dir = llmPackDir()): string => {
   const raw = loadLlmPack(dir).raw;
-  return `${llmPackSig(dir)}|${raw?.roles ? currentSubscriptionPhase(raw).phase : '-'}`;
+  return `${llmPackSig(dir)}|${opsValuesSig()}|${raw?.roles ? currentSubscriptionPhase(raw).phase : '-'}`;
 };
 /** Latest mtime of the pack's files (0 = none). */
 export const llmPackMtime = (dir = llmPackDir()): number => Math.max(0, ...packPolicyFiles.map(f => { try { return statSync(join(dir, f)).mtimeMs; } catch { return 0; } }));
@@ -499,7 +512,7 @@ export function filterByActivePool<T extends ActivePoolHandLike>(
 let cache: { key: string; raw: LlmPackRaw | null; errors: string[] } | null = null;
 /** The pack now (cached by the files' stat signature — an edit is seen on the next read). Never throws. */
 export function loadLlmPack(dir = llmPackDir()): { raw: LlmPackRaw | null; errors: string[]; dir: string } {
-  const key = `${dir}|${llmPackSig(dir)}`;
+  const key = `${dir}|${llmPackSig(dir)}|${opsValuesSig()}`;
   if (cache?.key !== key) { const r = readLlmPackRaw(dir); cache = { key, raw: r.raw, errors: r.errors }; }
   return { raw: cache.raw, errors: cache.errors, dir };
 }

@@ -360,7 +360,7 @@ function releaseOrphanLandingClaim(stateRoot: string, prs: readonly number[], no
 }
 
 /** One PR resolveCars did not turn into a car. `lane` = the boarding envelope's lane (absent for the pre-envelope checks). */
-export type ResolveSkip = { pr: number; why: string; transient?: boolean; hold?: { head: string }; lane?: string; reviewFail?: true };
+export type ResolveSkip = { pr: number; why: string; transient?: boolean; hold?: { head: string }; lane?: string; reviewFail?: true; wait?: string };
 
 export async function resolveCars(prs: readonly number[], paths: LivePaths = livePaths(), d = defaultLandDeps(), _refresh?: (prs: readonly number[]) => unknown,
   stateDirect: (pr: number) => string | null = (pr) => readPrStateDirect(paths.repo, pr),
@@ -416,6 +416,8 @@ export async function resolveCars(prs: readonly number[], paths: LivePaths = liv
         queue: 'retained-for-reboard', action: outcome?.action ?? 'desk-unavailable', why: outcome?.why ?? selection.carry.why, job: outcome?.key });
       // The desk owns pending retries. Leaving the line in place avoids counting ordinary
       // pregate waits as Git/GitHub failures in the train's backoff and stale-eviction logic.
+      // TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: a named wait (stays queued · no strike) — not a silent gap the intake logs as «unresolved».
+      skipped.push({ pr: n, why: `re-gate in flight (${outcome?.action ?? 'desk-unavailable'}) · reboards on the new receipt`, wait: 'receipt-regate' });
       continue;
     }
     if (selection.carry && !('why' in verdict)) effects?.ledger({ event: 'train.receipt-carried', pr: n,
@@ -770,7 +772,8 @@ export function isOriginMainRefLock(out: string): boolean {
 }
 
 export function landHeld(out: string, rc: number): boolean {
-  return /STOP merge rc/.test(out) // merge API (GitHub down · quota · head moved after the check → the next intake re-resolves it)
+  return (/STOP stale-base-revert rc=/m.test(out) && !/^REFUSE stale-base-revert:/m.test(out))
+    || /STOP merge rc/.test(out) // merge API (GitHub down · quota · head moved after the check → the next intake re-resolves it)
     || /^REFUSE base=\s*$/m.test(out) || /^HOLD /m.test(out) || rc === 75 // base lookup unavailable (empty · governor cooldown)
     // op-waiver.sh form of the same empty base lookup: «REFUSE PR base= (main 아님 · …) 3» then «STOP waiver rc=3»
     || /^REFUSE PR base=\s*(\(|$)/m.test(out)
@@ -803,12 +806,20 @@ const unmeasuredRc = (rc: number) => rc === 2 || rc === 124 || rc === 127 || rc 
 // preflight with host ⊕ fallback from the ranking (it took the ledger's first host for every shard).
 const REMOTE_RUNNER = resolve(import.meta.dir, '..', 'land-checks-remote.ts');
 function capacityHosts(): string[] { try { return liveCapacityRanking().ordered; } catch { return []; } }
+/** GATE-HOST-ALLOWLIST-FROM-FACTS (Terra must) — the hosts a shard may fall back to after its placed host: the pre-tsc
+ *  order when there is one, else the capacity ranking through the same eligibility (ledger rule-out · repeated unmeasured ·
+ *  cold bench). An empty list here made a placed non-gate host rc=2 with a ready gate host ranked next. */
+export function shardRanked(pretscOrder: readonly string[] | undefined, ranked: () => string[], eligible: (h: string) => boolean): string[] {
+  if (pretscOrder) return [...pretscOrder];
+  try { return ranked().filter(eligible); } catch { return []; }
+}
+
 export function shardCommand(paths: LivePaths, kind: ShardKind, pr: string, commit: string, main: string, placed: string, ranked: () => string[] = capacityHosts, excluded: ReadonlySet<string> = new Set()): [string, string[], Record<string, string>] {
   const order = (placed ? [placed, ...ranked().filter((h) => h !== placed)] : ranked()).filter(h => !excluded.has(h));
   if (kind === 'tsc') return ['zsh', [join(paths.tools, 'enqueue-tsc-preflight.sh'), pr, commit, main, paths.repo], { LAND_TSC_HOSTS: order.join(' ') }];
-  if (kind === 'isolation') return [process.execPath, [REMOTE_RUNNER, 'isolation', pr, commit, main, '--repo', paths.repo, ...(order.length ? ['--hosts', order.join(' ')] : [])], {}];
-  return ['zsh', [join(paths.tools, 'enqueue-ratchet-preflight.sh'), pr, commit, main, paths.repo],
-    { ...(order[0] ? { LAND_RATCHET_HOST: order[0] } : {}), ...(order[1] ? { LAND_RATCHET_FALLBACK: order[1] } : {}) }];
+  const pinOrder = order.length > 0 || (kind === 'ratchet' && (Boolean(placed) || excluded.size > 0));
+  const worker = kind === 'ratchet' ? ['--worker', join(paths.tools, 'enqueue-ratchet-remote.sh')] : [];
+  return [process.execPath, [REMOTE_RUNNER, kind, pr, commit, main, '--repo', paths.repo, ...worker, ...(pinOrder ? ['--hosts', order.join(' ')] : [])], {}];
 }
 
 // TSC-HOST-RANK-MEM (12-08): capacityHosts() ranks by free CPU only — minim5 (17–21 GB available < tsc 9 GB ⊕ reserve 16 GB) came
@@ -919,7 +930,7 @@ async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKi
   const env = { ...process.env, LAND_TSC_NO_CACHE: '1', LAND_RATCHET_FALLBACK: '' };
   const defaultTimeoutMs = (pretscOrder ? policy.freshness.pretscTimeoutSec : policy.check.timeoutSec) * 1000;
   const timeoutMs = Math.max(1, Math.min(defaultTimeoutMs, runtime?.timeoutMs ?? defaultTimeoutMs));
-  const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, () => pretscOrder ?? [], warmLeft ? new Set([...excluded, ...cold]) : excluded);
+  const [cmd, args, extra] = shardCommand(paths, kind, pr, commit, main, chosen, () => shardRanked(pretscOrder, capacityHosts, eligible), warmLeft ? new Set([...excluded, ...cold]) : excluded);
   const startedAt = Date.now();
   const r = await sh(cmd, args, { env: { ...env, ...extra }, timeoutMs, ...(runtime?.signal ? { signal: runtime.signal } : {}) });
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.
@@ -1284,7 +1295,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       const r = locked.value;
       const last = r.out.split('\n').filter((l) => /STOP|REFUSE|OK batch-preflight/.test(l)).slice(-1)[0] ?? r.out.split('\n').filter(Boolean).slice(-1)[0] ?? '';
       // The merge API failing (GitHub transport · rate limit) or our timeout is not a verdict on the car → HOLD and requeue.
-      if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), refLock: isOriginMainRefLock(r.out), detail: `rc=${r.rc} ${last}` };
+      if (r.rc !== 0) return { landed: false, held: landHeld(r.out, r.rc), guardInfra: /^HOLD stale-base-revert infra\b/m.test(r.out) || (/STOP stale-base-revert rc=/m.test(r.out) && !/^REFUSE stale-base-revert:/m.test(r.out)), refLock: isOriginMainRefLock(r.out), detail: `rc=${r.rc} ${/^HOLD stale-base-revert infra\b/m.test(r.out) ? r.out.trim().slice(-2000) : last}` };
       // Recording is observational: a ledger failure must not turn a completed merge into a failure.
       try { recordBatchLandOrder(taskAgentStatePath(paths.stateRoot), { pr: car.pr, head: car.head, base: receipt.main, at: new Date().toISOString() }); }
       catch (error) { log(`LAND_TRAIN #${car.pr} land-order ledger write failed: ${String(error)}`); }

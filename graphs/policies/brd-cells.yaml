@@ -1,0 +1,53 @@
+- id: cell-add
+  describe: "칸 등록 — 판(version)에 새 칸(코어만 · 완료조건 = 합성 E4 우선 · 주인 = 실제 자리) · 겹침 먼저 본다(오컴: 삭제>병합>유지>신규) · contract는 해당 칸의 완성된 goal-contract@1 파일 경로"
+  args: { version: cell, id: cell, title: text, owner: seat, priority: cell, done: text, contract: text }
+  steps:
+    - { port: eln, argv: [release, checklist, add, "{id}", "{title}", --version, "{version}", --owner, "{owner}", --priority, "{priority}", --done, "{done}", --contract, "{contract}", --source, "BRD loop"] }
+    - { port: record, kind: rights, subject: "add cell:{id}@{version}", why: "{owner} {priority} — {title}" }
+- id: cell-done
+  describe: "완료조건 고쳐 쓰기 — live 꼴 완료조건을 합성(시뮬 월드·시험 우주 이벤트 주입)으로 · 판정값 재조정"
+  args: { version: cell, cell: cell, done: text }
+  steps:
+    - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --done, "{done}"] }
+- id: cell-body
+  describe: "칸 내용(무엇·왜 · «사용자에게 무엇» 한 줄) 고쳐 쓰기"
+  args: { version: cell, cell: cell, body: text }
+  steps:
+    - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --body, "{body}"] }
+- id: cell-retitle
+  describe: "칸 제목 고치기(쪼갠 뒤 · 합친 뒤)"
+  args: { version: cell, cell: cell, title: text }
+  steps:
+    - { port: eln, argv: [release, checklist, retitle, "{cell}", "{title}", --version, "{version}"] }
+- id: cell-priority
+  describe: "우선순위 정렬 — P0|P1|P2 (판 안 순서 · 핵심 앞배치)"
+  args: { version: cell, cell: cell, priority: cell }
+  steps:
+    - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --priority, "{priority}"] }
+- id: cell-owner
+  describe: "칸 주인 정하기 — 실제 있는 자리·루프만(TC · UX · MK · JUD · HAND-nn · 루프 주소) · 배정(누가·언제)은 DSP 몫이니 손 이름은 DSP 가 정한다"
+  args: { version: cell, cell: cell, owner: seat }
+  steps:
+    - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --owner, "{owner}"] }
+- id: cell-unblock
+  describe: "준비 칸 승격 — 진짜 의존이 아닌 선행 칸을 비운다(--no-predecessor) → 준비 칸이 된다 · 왜를 근거에 남긴다"
+  args: { version: cell, cell: cell, why: text }
+  steps:
+    - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --no-predecessor] }
+    - { port: eln, argv: [release, checklist, evidence, add, "{cell}", "BRD unblock: {why}", --version, "{version}"] }
+- id: cell-note
+  describe: "칸 근거 한 줄 덧붙이기(덮어쓰기 아님 · evidence add)"
+  args: { version: cell, cell: cell, note: text }
+  steps:
+    - { port: eln, argv: [release, checklist, evidence, add, "{cell}", "BRD {note}", --version, "{version}"] }
+- id: cell-move
+  describe: "이월·당김 — 칸을 다른 판으로(공급이 모자라면 다음 판의 준비된 칸을 지금 판으로 당긴다 · 되돌리기 = 반대 방향 move)"
+  args: { cell: cell, from: cell, to: cell, reason: text }
+  steps:
+    - { port: eln, argv: [release, checklist, move, "{cell}", --from, "{from}", --to, "{to}", --reason, "BRD {reason}"] }
+- id: cell-close
+  describe: "칸 닫기 — 근거 한 줄 ⊕ status done(삭제 아님 · 중복·폐기·흡수)"
+  args: { version: cell, cell: cell, why: text }
+  steps:
+    - { port: eln, argv: [release, checklist, evidence, add, "{cell}", "BRD close: {why}", --version, "{version}"] }
+    - { port: eln, argv: [release, checklist, set, "{cell}", --version, "{version}", --status, done] }

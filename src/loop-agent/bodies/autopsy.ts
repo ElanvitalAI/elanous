@@ -150,7 +150,7 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
             const rl = require('../../kit/smart-merge/repair-lane.js') as typeof import('../../kit/smart-merge/repair-lane.js');
             repairRows = rl.readRepairRows(stateRoot);
           } catch { /* fail-open when repair-lane ledger is absent or unreadable */ }
-          const ledger = lg.readLedger(stateRoot);
+          const ledger = lg.readLedgerIndex(stateRoot).rows();
           const extracted = extractLandRefusalDeathsWithRepairs(ledger, since, lg.classifyLandExit, repairRows);
           deaths.push(...extracted.deaths);
           lastRefusal = extracted.lastRefusal;

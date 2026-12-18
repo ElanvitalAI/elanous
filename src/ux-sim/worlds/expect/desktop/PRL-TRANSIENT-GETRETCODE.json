@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRL-TRANSIENT-GETRETCODE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 PRL-TRANSIENT-GETRETCODE",
+      "reason": "The first prlctl exec after resume answers «PrlJob_GetRetCode: Invalid argument» (mshq Parallels): idempotent guest calls (home-share check · mkdir) retry once and pass. Any other GetRetCode text and non-idempotent exec fail closed without a retry."
+    }
+  }
+}

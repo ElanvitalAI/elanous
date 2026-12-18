@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: APP-BUILD-SANDBOX-TMPDIR-CANONICAL, module: src/ux-sim/sim-world/supervisors/app-build-sandbox-tmpdir-canonical.ts }

@@ -31,7 +31,7 @@ export function registerPhaseCommands(program: Command): void {
         if (o.until !== undefined && untilMs === null) throw new Error(`--until ${o.until} — 22:00 · 2h · 90m · ISO`);
         const budgets: Record<string, number> = {};
         for (const [key, v] of [['or_usd_day', n(o.budgetOr, 'budget-or')], ['vm_krw_month', n(o.budgetVm, 'budget-vm')], ['hands_usd_day', n(o.budgetHands, 'budget-hands')]] as const) if (v !== undefined) budgets[key] = v;
-        const r = k.decideSet({ phase: phase.toUpperCase(), land: n(o.land, 'land'), green: n(o.green, 'green'), budgets, untilMs, by: o.by.toUpperCase(), why: o.why }, policy, l.standingTargets(), l.liveCaps(policy), now);
+        const r = k.decideSet({ phase: phase.toUpperCase(), land: n(o.land, 'land'), green: n(o.green, 'green'), budgets, untilMs, by: o.by.toUpperCase(), why: o.why }, policy, l.standingTargets(), l.liveCaps(policy), now, l.liveDeciderTargets(root)); // PHASE-TARGET-CARRY
         if (!r.ok) {
           if (r.row) { l.appendRow(root, r.row); console.error(l.raiseCard(root, `op-phase-refusal:${r.row.id}`, 'OP', 'GUARDIAN', `[수호자 · 국면 예산 거부] ${phase.toUpperCase()} — ${r.error} · 사람 한도 밖 → 대표 결정 (요청 by ${o.by.toUpperCase()} «${o.why.slice(0, 200)}»)`, now)); }
           if (o.json) console.log(JSON.stringify({ ok: false, error: r.error, row: r.row }));

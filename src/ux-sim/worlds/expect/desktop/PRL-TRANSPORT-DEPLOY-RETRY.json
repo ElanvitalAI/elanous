@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRL-TRANSPORT-DEPLOY-RETRY": {
+      "expect": "green",
+      "greenSince": "2026-12-18 PRL-TRANSPORT-DEPLOY-RETRY",
+      "reason": "Deploy to a Parallels guest passes through the transient «PrlJob_GetResult: Invalid argument» answer: files cross the dedicated share (one copy each), idempotent calls retry with capped exponential back-off, the guest is ready only after settled answers. Other errors, non-idempotent guest code and exhausted retries fail closed; a visible home share is refused."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOST-DEVICE-PROTECT-1": {
+      "expect": "green",
+      "greenSince": "HOST-DEVICE-PROTECT-1",
+      "reason": "The parser protects minih from starts_at inclusive to until exclusive and leaves unrelated hosts unaffected."
+    }
+  }
+}

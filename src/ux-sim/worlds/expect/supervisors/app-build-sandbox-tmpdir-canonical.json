@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-SANDBOX-TMPDIR-CANONICAL": {
+      "expect": "green",
+      "reason": "A build host on a symlinked scratch alias hands sandbox-exec one real path for HOME/TMPDIR/TEMP/TMP, the profile roots and cwd; on macOS a real generated-app suite passes with 0 EPERM and the escape is denied.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

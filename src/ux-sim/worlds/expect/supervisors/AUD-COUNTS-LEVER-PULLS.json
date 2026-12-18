@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AUD-COUNTS-LEVER-PULLS": {
+      "expect": "green",
+      "greenSince": "2026-12-18 AUD-COUNTS-LEVER-PULLS",
+      "reason": "Lever door pulls (self-breach · rx-levers) in the audit window count as acts; failed/refused count; intent, handed-up and out-of-window rows do not."
+    }
+  }
+}

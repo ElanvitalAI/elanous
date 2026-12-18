@@ -114,7 +114,7 @@ function scene(failure: string) {
     native,
     ask: async (options: { buttons: string[]; detail: string }) => {
       order.push('offer');
-      if (failure === 'partial') assert.match(options.detail, /부분 완료.*python.*eln doctor --fix --yes/);
+      if (failure === 'partial') assert.match(options.detail, /python.*끝나지 않았습니다.*eln doctor --fix --yes/);
       offers.push(...options.buttons);
       assert.equal((await host.health()).up, true);
       return { response: failure === 'later' ? 1 : 0 };

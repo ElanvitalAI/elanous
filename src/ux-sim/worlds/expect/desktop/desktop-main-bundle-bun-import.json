@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MAIN-BUNDLE-BUN-IMPORT": {
+      "expect": "green",
+      "reason": "The desktop main bundle builds for Node with no Bun-builtin 'bun' import; reverting any of the three leaf cuts turns the same build RED.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

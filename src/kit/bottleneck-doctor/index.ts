@@ -2,10 +2,14 @@ import type { Bottleneck, RiskPolicy, Snapshot } from '../risk-phase/index.js';
 import { distOf, numField } from '../risk-phase/index.js';
 import { assessBinding, assessLandingImpact, evalSignal, selectBindingReds, type Readings, type SelectionSignal, type Signal } from '../pipeline-council/index.js';
 import type { ThroughputTargets } from '../stage-slots/live.js';
+import type { StageTable } from '../stage-capacity/index.js';
 
 export const MINUTE = 60_000;
 const ORGAN_STALL_PREFIX = 'organ_stalled:';
 export const organStallMetric = (organ: string) => `${ORGAN_STALL_PREFIX}${organ}`;
+const STAGE_THROUGHPUT_PREFIX = 'stage_throughput:';
+/** PIPELINE-STAGE-CAPACITY-OWNER: the throughput reading of one stage of the capacity table (kit/stage-capacity) */
+export const stageThroughputMetric = (stage: string) => `${STAGE_THROUGHPUT_PREFIX}${stage}`;
 export interface Check {
   stage: string;
   signal?: Signal;
@@ -49,6 +53,13 @@ export interface DoctorPolicy {
     exhausted_request_owner: string;
     /** The owner's recorded action rows (`<state>/<ledger>`) — one row for the cause closes the exhausted case. */
     action_ledger: string;
+    /** ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x «단계 주인 → TC(지렛대 발사) → OP 는 crown·예산·조직 사안만»): a rung whose owner is this
+     *  address fires a TC lever first — one TC Rx row (stage-jam family) to the stage's sub-coordinator (tc_levers) — before its mail. */
+    tc_owner?: string;
+    /** stage → the sub-coordinator ⊕ the rx-levers.yaml cause its lever answers (graphs/policies/rx-levers.yaml) · absent = mail only */
+    tc_levers?: Record<string, { actor: string; cause: string; causes?: Record<string, { actor: string; cause: string }> }>;
+    /** cause_key → crown | budget | org — only these causes' exhausted ladder also asks OP (every other one stops at TC) */
+    op_causes?: Record<string, string>;
     default: { rungs: readonly { action: string; owner?: string }[] };
     causes: Record<string, { rungs: readonly { action: string; owner?: string }[] }>;
   };
@@ -111,6 +122,8 @@ export interface Facts {
   risk: Snapshot;
   overloadedHosts: string[];
   throughputAt: string | null;
+  /** PIPELINE-STAGE-CAPACITY-OWNER: this tick's stage throughput table (absent = not measured this tick) */
+  capacity?: StageTable;
 }
 export interface Candidate {
   stage: string;
@@ -244,6 +257,12 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
   if (stalled) return reasoned([stalled], !stalled.owner);
   const land = policy.land_stage;
   const protectedStage = red.some(check => (land?.preempt_after ?? []).includes(check.stage));
+  // PIPELINE-STAGE-CAPACITY-OWNER (대표 12-18 13:0x): lands short → the front-most stage whose throughput is below its back-solved target
+  // is the bottleneck (12-18: hands submitted 0/h and review fell to 4/h while the refusal ledger said «merge conflict»). A red main and a
+  // train stall (cars wait, nothing lands) still come first — the stall is the land door itself.
+  const capacity = capacityCandidate(facts);
+  const preemptRed = red.some(check => policy.checks[check.metric]?.preempt);
+  if (capacity && !protectedStage && !preemptRed) return { candidates: [capacity], ignite: !capacity.owner };
   // upstream supplied ⊕ land red → the upstream stages are not the bottleneck (their own reds stay visible in the metrics)
   const skip = new Set(land && upstreamSupplied(facts, policy, targets) && red.some(check => check.stage === land.stage) ? land.skip_when_supplied : []);
   const priority = impactOverride && !skip.has(impactOverride.stage) ? impactOverride : direct;
@@ -280,6 +299,18 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
   }).sort((a, b) => b.score - a.score || a.cause_key.localeCompare(b.cause_key));
   const candidates = ranked.length ? ranked.filter(row => row.score === ranked[0]!.score) : red.filter(check => check.stage === stage);
   return reasoned(candidates, candidates.length > 1 || (!ranked.length && fallback.below) || !fallback.owner);
+}
+
+/** The capacity table's front red as a doctor candidate (owner = the stage's liaison-map A · verify = its throughput ≥ target). */
+export function capacityCandidate(facts: Facts): Candidate | null {
+  const t = facts.capacity;
+  if (!t || t.verdict.state !== 'front' || !t.verdict.front) return null;
+  const row = t.stages.find(s => s.id === t.verdict.front);
+  if (!row || row.value === null) return null;
+  const chain = t.stages.map(s => `${s.id} ${s.value ?? '?'}/${s.target}${s.red ? '🔴' : ''}`).join(' → ');
+  return { stage: row.doctorStage, owner: row.owner || null, action: row.action, cause_key: `stage-capacity:${row.id}`, metric: stageThroughputMetric(row.id),
+    bound: row.target, below: true, score: 1,
+    cause_reason: `가장 앞 빨강 = ${row.id}(${row.why}) · 단계 표 ${chain} · 전환율 ${Object.entries(t.rates).map(([k, r]) => `${k}=${r.value}${r.source === 'default' ? '(기본)' : ''}`).join(' ')}` };
 }
 
 export function draft(candidate: Candidate | undefined, now: number, policy: DoctorPolicy): Draft | null {

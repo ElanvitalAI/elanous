@@ -160,6 +160,18 @@ test('concurrent CAS rotations admit one generation and reject the loser', async
   const opened = Buffer.from(await decryptMemberBackup(current, recovery,
     { id: first.id, minGeneration: current.generation })).toString();
   expect(['SYNTHETIC-LEFT', 'SYNTHETIC-RIGHT']).toContain(opened);
+  const db = new Database(w.dbPath, { readonly: true });
+  try {
+    const history = db.query('SELECT envelope FROM member_backup_history WHERE owner=? AND id=?');
+    const rows = history.all(w.alice.profile.id, first.id) as { envelope: string }[];
+    expect(rows.length).toBe(1);
+    expect(Buffer.from(await decryptMemberBackup(JSON.parse(rows[0]!.envelope), recovery,
+      { id: first.id, minGeneration: 1 })).toString()).toBe('SYNTHETIC-BASE');
+    expect((await w.call(w.bob.token, 'DELETE', `${w.base}/${first.id}`, undefined, { 'if-match': '"2"' })).status).toBe(404);
+    expect(history.all(w.alice.profile.id, first.id).length).toBe(1);
+    expect((await w.call(w.alice.token, 'DELETE', `${w.base}/${first.id}`, undefined, { 'if-match': '"2"' })).status).toBe(200);
+    expect(history.all(w.alice.profile.id, first.id).length).toBe(0);
+  } finally { db.close(); }
 });
 
 test('separate process holds SQLite write lock before CAS reads committed generation', async () => {

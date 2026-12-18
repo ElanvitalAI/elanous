@@ -1,6 +1,7 @@
 import { resolveWriterSeat } from '../kit/writer-seat/index.js';
 import { fullRequestOf } from '../kit/review-loop/full-request.js';
 import { liveWriterRules } from '../kit/writer-seat/live.js';
+import { reviewGoal, reviewGoalProof } from '../kit/review-loop/goal-edges.js';
 import { addsRecipeScene, coreProofSettled, edgeRecipes, legacyReviewSecurity, openCore, readReviewProof, reviewScenePass } from '../kit/review-loop/proof.js';
 // ── `elanous self review` 액션 seam (2026-07-27) ────────────────────────────────
 //
@@ -44,13 +45,14 @@ import { DEFAULT_REVIEW_BACKEND, defaultAcpReviewTimeoutSec } from './acp-review
 import { assessReviewEngineValidity } from './review-engine-validity.js';
 import { debug } from '../debug/log.js';
 import { ACP_BACKENDS, canonicalizeBackendId } from '../acp/backend-registry.js';
-import { buildManualReviewIntent, intentFromPr, normalizePriorFindings, prIntentSectionCoverage, requiresFullReviewAfterMainMerge, reviewIntentTruncationFromPr, reviewIntentTruncationObservation } from './review-intent.js';
+import { buildManualReviewIntent, DELTA_HEAD_CHECK, intentFromPr, normalizePriorFindings, prIntentSectionCoverage, requiresFullReviewAfterMainMerge, reviewIntentTruncationFromPr, reviewIntentTruncationObservation } from './review-intent.js';
 import { emitReviewMustFixSignal, type TurnSignalAsyncOptions } from '../lessons/lesson-turn-signals.js';
 import { buildReviewScopeContractContext } from '../cli/review-carry.js';
 import { NO_VERDICT_LINE_REASON, isNoneSentinelFinding, isUnparsedFailPlaceholder, reviewDiffBudgetObservation, splitDiffByFile, type ReviewImage, type ReviewInput, type ReviewerContextItem, type ReviewResult } from './pr-reviewer.js';
 import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { LLMProviderName, ReviewerMixSpec, RoleLlmSpec, SubscriptionReviewerSpec } from '../user-config/types.js';
+import type { LiveSignalDeps } from '../kit/review-mix/live.js';
 import type { ReviewChannel, ReviewDecision, Reviewer as MixPolicyReviewer } from '../kit/review-mix/index.js';
 import type { NativeReviewProvider } from './review-channel.js';
 import { listRunLedgers, lookupPrGoalAcceptance, lookupRunLedger, type PrGoalAcceptanceLookup, type RunLedgerEntry, type RunLedgerLookup } from '../self-implement/run-ledger.js';
@@ -199,6 +201,7 @@ export interface SelfReviewCliOpts extends ReviewerContextOptions {
 
 /** 셸/네트워크/로그 경계 — 테스트는 전부 대역으로 채운다. */
 export interface SelfReviewCliDeps {
+  reviewScenePass?: typeof reviewScenePass;
   /** Message boundary for isolated review tests. */
   requestClassification?: typeof requestSecurityClassification;
   /** Explicit repository root for exact-head cited-path checks; absent means unmeasured. */
@@ -260,6 +263,8 @@ export interface SelfReviewCliDeps {
    * (the single-review path as before).
    */
   decideReviewer?(pr: number): ReviewDecision | null;
+  /** Availability readers for the CLI's shipped review policy. */
+  reviewMixSignals?: Omit<LiveSignalDeps, 'stateRoot' | 'policy' | 'hands' | 'allocation'>;
   /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ①: this PR head spent its PR-side failures (the reason line) · null = may run.
    *  `extra` = this call's own failure reasons not yet in the ledger. Default = the review stage ledger (kit/review-mix/live). */
   prHeadRetrySpent?(pr: number, head: string, extra: readonly string[]): string | null;
@@ -1313,7 +1318,23 @@ export function reviewDeltaFromR2(load: () => { deltaFromR2: boolean } = () => l
  * de-duplicated (REVIEW-DELTA-NESTED-PRIOR-FINDINGS).
  */
 export function deltaPriorFindings(base: SavedReviewForDelta): string[] {
-  return base.security ? [...base.mustFix] : normalizePriorFindings(base.mustFix);
+  if (base.security) return [...base.mustFix];
+  return normalizePriorFindings(base.mustFix, deltaSecurityCheck(base.result));
+}
+
+// Explicit --since-review bases can bypass consolidation. Preserve security rows there and on re-raise.
+function deltaSecurityCheck(result: { securityFindings?: unknown }) {
+  let policy: InterRoundPolicy | undefined;
+  return (text: string): boolean => {
+    if (Array.isArray(result.securityFindings) && result.securityFindings.some(row => {
+      const finding = typeof row === 'string' ? row : row?.text;
+      return typeof finding === 'string' && sameDeltaWording(finding, text);
+    })) return true;
+    try {
+      policy ??= loadInterRoundPolicy(process.env.ELANOUS_REVIEW_INTER_ROUND_POLICY || undefined);
+      return classifyFinding(text, policy).class === 'security4';
+    } catch { return true; }
+  };
 }
 
 /** Scope the saved must list before consolidation caps it or the prompt assigns assessment numbers. */
@@ -1405,8 +1426,9 @@ export function deltaReviewIntent(base: SavedReviewForDelta, preserveUnmarkedNew
     '직전 mustFix 각각을 REQUIREMENTS 항목에 `DELTA-FINDING <번호>: FIXED|OPEN` 형식으로 정확히 한 번 기록한다. <번호>는 아래 목록의 앞 지적 번호와 같다.',
     // REVIEW-SAME-HEAD-FULL-NO-LOWER: on the head the FAIL was measured on, nothing changed since — a FIXED names its evidence.
     ...(sameHead ? ['같은 head 재판정 — 직전 FAIL 을 받은 head 와 같은 코드다(그 뒤 바뀐 줄이 없다). 이 판정은 head 판정을 바꾸지 않고 옆에 저장된다(head 의 FAIL 은 새 PR 변경 또는 CROWN/OP 서명으로만 풀린다). 해소되었다고 보면 `DELTA-FINDING <번호>: FIXED | <근거>` 형식으로, 그 지적이 이 head 에서 성립하지 않음을 보이는 구체 근거(파일:줄 · 코드 조각 · 시험 이름)를 같은 줄의 `| <근거>`에 적는다 — 서명하는 사람이 읽는 증거다.'] : []),
-    '각 항목은 앞 지적(직전 head must #<번호>)이므로 새 diff에서 해소 여부를 재판정한다. 해소되었으면 `DELTA-FINDING <번호>: FIXED` 한 줄로만 기록한다' + (sameHead ? '(같은 head 재판정은 위의 `| <근거>` 를 붙인다)' : '') + '. 여전히 성립하면 `DELTA-FINDING <번호>: OPEN | <근거>` 형식으로, 새 diff에서 그 지적이 여전히 성립하는 구체적 근거(파일:줄 또는 코드 조각)를 같은 줄의 `| <근거>`에 반드시 적는다. 근거 없는 OPEN은 invalid로 분류되어 이월되지 않는다.',
+    '각 항목은 앞 지적(직전 head must #<번호>)이므로 새 diff에서 해소 여부를 재판정한다. 해소되었으면 `DELTA-FINDING <번호>: FIXED | <근거>` 한 줄로만 기록한다. 여전히 성립하면 `DELTA-FINDING <번호>: OPEN | <근거>` 형식으로, 새 diff에서 그 지적이 여전히 성립하는 구체적 근거(파일:줄 또는 코드 조각)를 같은 줄의 `| <근거>`에 반드시 적는다. 근거 없는 OPEN은 invalid로 분류되어 이월되지 않는다.',
     ...(base.partialAssessment ? ['목록은 같은 지적을 한 줄로 합친 것이다. 다 판정하지 못하면 판정한 번호만 적어도 된다 — 적지 않은 번호는 실패가 아니라 다음 라운드로 그대로 이월된다. 단 [보안4 · 반드시 판정] 표시 지적은 반드시 FIXED 또는 OPEN 으로 적는다. 앞 지적과 같은 내용을 새 MUST-FIX 로 다시 적지 않는다(그 번호의 OPEN 으로 적는다).'] : []),
+    ...(priorFindings.length ? [DELTA_HEAD_CHECK] : []),
     newFindingRule,
     '새 SHOULD-FIX나 스타일·범위 확장 지적은 만들지 않는다. 직전 findings를 다시 리뷰 전체로 확장하지 않는다.',
     '직전 mustFix:', findings,
@@ -1475,7 +1497,8 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
   const unassessed = [...missing.map((n) => priorFindings[n - 1]!), ...(previous.carried ?? [])];
   const deltaFindings = priorFindings.flatMap((finding, index) => judged(index + 1)
     ? [{ finding, status: statuses.get(index + 1)!,
-      ...(statuses.get(index + 1) === 'fixed' && fixEvidence.has(index + 1) ? { evidence: fixEvidence.get(index + 1)! } : {}) }] : []);
+      ...(fixEvidence.has(index + 1) && statuses.get(index + 1) === 'fixed' ? { evidence: fixEvidence.get(index + 1)! }
+        : rationales.get(index + 1)?.includes('OP-DECISION') ? { evidence: rationales.get(index + 1)! } : {}) }] : []);
   // ⛔ 원문 단독 이월 금지(칸74): 이월 must는 «앞 지적(직전 head must #<번호>): <직전 원문> — 근거: <새 diff 근거 줄>»로 조립한다.
   // REVIEW-MUSTFIX-INFLATION: the carried text is the claim (findingClaim) so «앞 지적(…): 앞 지적(…): …» never nests.
   const openFindings = priorFindings.flatMap((finding, index) => {
@@ -1487,9 +1510,10 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
   // REVIEW-DELTA-UNPARSED-CARRYOVER: a delta verdict is recomputed from the rows below, so the parser's «FAIL with no concrete
   // must» placeholder is not a new finding — it is this round's reviewer-tool fault (counted, never a must).
   const unparsedCurrent = review.mustFix.filter(isUnparsedFailPlaceholder).length;
+  const protectedFinding = deltaSecurityCheck(review);
   const newFindings = review.mustFix.filter((finding) => !isUnparsedFailPlaceholder(finding)).flatMap((finding) => {
     if (allowedPrefix.test(finding)) return [finding.replace(allowedPrefix, '')];
-    const duplicatesPrior = priorFindings.some((prior) => reviewFindingKey(prior).key === reviewFindingKey(finding).key);
+    const duplicatesPrior = priorFindings.some((prior) => sameDeltaWording(prior, finding)) && !protectedFinding(finding);
     return (preserveUnmarkedNewFindings || inScope?.(finding)) && !duplicatesPrior ? [finding] : [];
   });
   // REVIEW-MUSTFIX-INFLATION: a [NEW-…] must equal to a prior (or to another new one) is that row, not a new row.
@@ -1499,7 +1523,8 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
     const priors = [...priorFindings.filter((_, index) => statuses.get(index + 1) !== 'fixed'), ...(previous.carried ?? [])];
     mustNew = [];
     for (const finding of newFindings) {
-      if (priors.some((prior) => sameDeltaClaim(prior, finding)) || mustNew.some((kept) => sameDeltaClaim(kept, finding))) continue;
+      if ((priors.some((prior) => sameDeltaWording(prior, finding)) || mustNew.some((kept) => sameDeltaWording(kept, finding)))
+        && !protectedFinding(finding)) continue;
       mustNew.push(finding);
     }
   }
@@ -1510,7 +1535,7 @@ export function assessDeltaReview(review: ReviewResult, previous: SavedReviewFor
     ...edgeAssessment.judged.filter((e) => e.status !== 'open').map((e) => e.finding),
   ];
   const beforeFold = mustNew.length;
-  mustNew = mustNew.filter((finding) => !closedThisRound.some((closed) => sameDeltaWording(closed, finding)));
+  mustNew = mustNew.filter((finding) => !closedThisRound.some((closed) => sameDeltaWording(closed, finding)) || protectedFinding(finding));
   const foldedResolved = beforeFold - mustNew.length;
   const excludedNewFindings = review.mustFix.length - unparsedCurrent - mustNew.length;
   // A carried row (cap overflow) can still be a placeholder from an older save — drop it here too.
@@ -3683,7 +3708,7 @@ export async function runSelfReviewCliCommand(
       try {
         if (deps.decideReviewer) return deps.decideReviewer(Number(pr));
         const { liveReviewDecision } = require('../kit/review-mix/live.js') as typeof import('../kit/review-mix/live.js');
-        return liveReviewDecision(Number(pr), { stateRoot: effectiveInstanceRoot() });
+        return liveReviewDecision(Number(pr), { ...deps.reviewMixSignals, stateRoot: effectiveInstanceRoot() });
       } catch (error) {
         deps.log('review.mix-decision-error', { pr, error: safeLogText(error instanceof Error ? error.message : String(error), 300) }, { level: 'warn' });
         return null;
@@ -4993,6 +5018,9 @@ async function runSelfReviewCliCommandPinned(
     const contextWithPack = pack
       ? { ...baseReviewerContext, items: [...baseReviewerContext.items, { label: 'review context pack', body: pack.text, optionalContextPack: true }] }
       : baseReviewerContext;
+    const goal = reviewGoal(title, body ?? '', Number(pr), diffRead.headCommit);
+    const goalProof = goal && reviewGoalProof(goal.contract,
+      (deps.reviewScenePass ?? reviewScenePass)(Number(pr), diffRead.headCommit), goal.evidence);
     const reviewScopeContract = buildReviewScopeContractContext({
       prBody: body ?? '', previouslyFixedFindings: savedEvidence.latestFixedFindings,
     });
@@ -5250,7 +5278,7 @@ async function runSelfReviewCliCommandPinned(
       prDiff: evidence.diff + resolutionEvidence,
       deltaReview: Boolean(resolutionEvidence) || (deltaBase !== undefined && !assessFullDiff && !fullDiffForContextualDelta),
       phaseIntent: intent,
-      reviewScopeContract,
+      reviewScopeContract: goalProof ? [reviewScopeContract, goalProof.prompt].join('\n') : reviewScopeContract,
       evidenceNote: evidenceLine,
       ...(reviewerContext.items.length ? { reviewerContext: reviewerContext.items } : {}),
       referencedFilesAlreadyOpened: baseReviewerContext.items.filter((item) => item.label !== 'provided text' && !item.image).length,
@@ -5387,7 +5415,8 @@ async function runSelfReviewCliCommandPinned(
     for (const text of originalMust) {
       const claim = deltaBase ? text.replace(/^\[NEW-(?:CORRECTNESS|DATA-LOSS|SAFETY)\]\s*/i, '') : text;
       sources.set(text, claim);
-      const decision = splitRule(text);
+      const decision = goalProof?.match(text) ? { kind: 'edge' as const, rule: 'contract-pass' }
+        : goalProof && modelCoreFindings.includes(text) ? { kind: 'core' as const, rule: 'contract-core' } : splitRule(text);
       if (decision && !review.securityClass && !review.securityFindings?.some(f => f.text === text)) {
         splitRules.set(claim, decision);
         splitRules.set(text, decision);
@@ -5838,11 +5867,14 @@ async function runSelfReviewCliCommandPinned(
         else if (!r1Door.isOpen(text)) findings.set(text, { ...f, fixed: true });
       }
     }
-    const classified = [...findings.values()];
+    const security = review.securityClass ? originalMust : (review.securityFindings ?? []).map(f => f.text);
+    const resolved = review.reviewed && landingGateAdmitted && !reviewInvalid && !modelProof.invalidFindings
+      ? goalProof?.apply([...findings.values()], security, modelProof.coreClear) : undefined;
+    const classified = resolved?.findings ?? [...findings.values()];
     // The persisted gate is determined by the actual open findings, not the model's prose verdict.
     if (review.reviewed === true && landingGateAdmitted && !reviewInvalid) {
       const blocking = openCore({ findings: classified }).length;
-      const edges = classified.some(f => f.class === 'edge');
+      const edges = classified.some(f => f.class === 'edge' && !f.fixed);
       review = { ...review, verdict: blocking > 0 ? 'fail' : edges ? 'warn' : 'pass' };
     }
     const jsonReview = review.reviewed === true ? review : { ...review, verdict: null,
@@ -5873,9 +5905,11 @@ async function runSelfReviewCliCommandPinned(
     });
     const reviewSplit = { original: { core: originalMust.length, edge: originalShould.length },
       split: { core: openCore({ findings: classified }).length, edge: classified.filter(f => f.class === 'edge').length }, demotions };
-    const resultOutput = { pr, model: selectedModel, ...jsonReview, reviewSplit, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), findings: classified, edgeRecipes: recipes,
+    const resultOutput = { pr, model: selectedModel, ...jsonReview,
+      ...(resolved ? { coreProofs: resolved.coreProofs, coreClear: resolved.coreClear } : {}),
+      reviewSplit, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), findings: classified, edgeRecipes: recipes,
       mustFix: openCore({ findings: classified }).map(f => f.text),
-      shouldFix: classified.filter(f => f.class === 'edge').map(f => f.text),
+      shouldFix: classified.filter(f => f.class === 'edge' && !f.fixed).map(f => f.text),
       // REVIEW-DELTA-UNPARSED-CARRYOVER: a FAIL whose only must is the parse placeholder is marked as this round's reviewer-tool
       // fault (the next delta round drops it and judges the new head on its own findings).
       ...(review.mustFix.length > 0 && review.mustFix.every(isUnparsedFailPlaceholder) ? { findingsUnparsed: true } : {}),

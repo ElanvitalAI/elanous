@@ -18,6 +18,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { DEFAULT_CORE_PATHS } from '../agent-mission/review-depth.js';
 import { legacyReviewSecurityCount } from './land-graph.js';
 import { liveSecurityReviewState } from './security-review-policy.js';
 import type { IdentityMatch, ReceiptKind } from '../kit/receipt-identity/index.js';
@@ -96,7 +97,21 @@ export interface ReviewHoldPolicy {
   /** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE (`scoped_review.kinds`): the scopes `eln self review --scope <kind>` accepts — such a review is
    *  saved beside the head's verdict (scopedReviewFile) and only its FAIL counts · null / absent = no scoped review accepted. */
   readonly scopedReview?: { readonly kinds: readonly string[] } | null;
+  /** REVIEW-FAIL-HISTORY-CORE-REREVIEW (0.4.19 P1 · 대표 12-18 12:5x 결정 B · require_review.fail_history_rereview): a PR with a review FAIL
+   *  on an earlier head whose changed files touch a core / security path (the named EXISTING path sets — no path literal of its own)
+   *  needs a review of the new head, in any window (the absence delegation does not cover it) · clearScope = which clears count:
+   *  'own-diff' = a clear of this PR-own diff identity (a main-merge-only head keeps it — the smart receipt) · 'head' = only a clear /
+   *  waiver of THIS exact head · an edge-only PR keeps the ordinary path · null / absent = no such rule (the live load refuses that). */
+  readonly failHistoryRereview?: { readonly pathSets: readonly FailHistoryPathSet[]; readonly clearScope: 'own-diff' | 'head' } | null;
 }
+
+/** REVIEW-FAIL-HISTORY-CORE-REREVIEW: the existing core / security path tables the rule may name (each has ONE owner elsewhere):
+ *  security4 = graphs/policies/security4-paths.yaml (security4Hits) · gate_code = require_review.gate_code_paths (this file) ·
+ *  review_core = src/agent-mission/review-depth.ts DEFAULT_CORE_PATHS (the heavy-review core). */
+export const FAIL_HISTORY_PATH_SETS = ['security4', 'gate_code', 'review_core'] as const;
+export type FailHistoryPathSet = typeof FAIL_HISTORY_PATH_SETS[number];
+/** The reason code every refusal of this rule carries (admission why · decision ledger · train events). */
+export const FAIL_HISTORY_REREVIEW_CODE = 'FAIL-HISTORY-CORE-REREVIEW';
 
 /** REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: the file a scoped review of one head is saved in (beside `pr-<PR>-<head12>.json`, never at it). */
 export const SCOPED_REVIEW_PREFIX = 'scoped';
@@ -209,6 +224,15 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
       if (!list.length) throw new Error('land-review-hold policy: require_review.gate_code_paths must list at least one path regex');
       return list.map((x, i) => { try { return new RegExp(x, 'iu'); } catch (e) { throw new Error(`land-review-hold policy: require_review.gate_code_paths[${i}] is no regex: ${String(e)}`); } });
     })(),
+    failHistoryRereview: (() => {
+      const r = req.fail_history_rereview;
+      if (r === undefined || r === null) return null;
+      if (!isObj(r) || (r.clear_scope !== 'own-diff' && r.clear_scope !== 'head')) throw new Error('land-review-hold policy: require_review.fail_history_rereview needs path_sets (list) · clear_scope (own-diff | head)');
+      const sets = strs(r, 'path_sets', 'require_review.fail_history_rereview.');
+      const bad = sets.filter(x => !(FAIL_HISTORY_PATH_SETS as readonly string[]).includes(x));
+      if (!sets.length || bad.length) throw new Error(`land-review-hold policy: require_review.fail_history_rereview.path_sets must name one or more of ${FAIL_HISTORY_PATH_SETS.join(' · ')}${bad.length ? ` (unknown: ${bad.join(', ')})` : ''}`);
+      return { pathSets: sets as FailHistoryPathSet[], clearScope: r.clear_scope as 'own-diff' | 'head' };
+    })(),
     scopedReview: (() => {
       const s0 = p.scoped_review;
       if (s0 === undefined || s0 === null) return null;
@@ -265,6 +289,8 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
   if (!policy.gateCodePaths?.length) throw new Error('land-review-hold policy: require_review.gate_code_paths missing (fail closed)');
   // #47545: a dropped repair-push rule must never let an auto-repaired head land unreviewed inside the window.
   if (!policy.absenceRepairPush) throw new Error('land-review-hold policy: require_review.absence_excludes_repair_push missing (fail closed)');
+  // REVIEW-FAIL-HISTORY-CORE-REREVIEW: a dropped rule must never let a core / security head land on an earlier head's receipt after a FAIL.
+  if (!policy.failHistoryRereview) throw new Error('land-review-hold policy: require_review.fail_history_rereview missing (fail closed)');
   policyCache = { path, statKey, delegationPath, delegationKey, policy };
   return policy;
 }
@@ -469,6 +495,40 @@ export function repairPushNeed(f: Partial<Pick<ReviewHoldFacts, 'head' | 'review
     : `review (auto-repair push mark ${rule.trailer} unreadable on a PR with a FAIL on file — fail closed)`;
 }
 
+/** REVIEW-FAIL-HISTORY-CORE-REREVIEW: the first changed file in one of the rule's core / security path sets — «set:path» · an EMPTY
+ *  file list (files unreadable) counts as a hit (fail closed) · null = edge only (or no rule). Paths normalised like gateCodeNeed. */
+export function failHistoryCoreHit(files: readonly string[], policy: Pick<ReviewHoldPolicy, 'failHistoryRereview' | 'gateCodePaths'>): string | null {
+  const rule = policy.failHistoryRereview;
+  if (!rule) return null;
+  if (!files.length) return 'files unknown (fail closed)';
+  const norm = (f: string) => f.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/^\/+/, '');
+  const list = files.map(norm);
+  for (const set of rule.pathSets) {
+    const hit = set === 'security4' ? security4Hits([...list])[0]
+      : set === 'gate_code' ? list.find(f => (policy.gateCodePaths ?? []).some(r => r.test(f)))
+      : list.find(f => DEFAULT_CORE_PATHS.some(p => f.startsWith(p) || f.includes(p)));
+    if (hit) return `${set}:${typeof hit === 'string' ? hit : String(hit)}`;
+  }
+  return null;
+}
+
+/** REVIEW-FAIL-HISTORY-CORE-REREVIEW (대표 12-18 12:5x 결정 B «리뷰 FAIL 이력 PR 의 새 head — 코어·보안 경로는 새 head 에 새 리뷰(clear)
+ *  필수 · 나머지(엣지)는 스마트 영수증 승계 유지»): S: 12-16 #46741 (security-4 authz) landed with r1's 3 core musts open; and inside
+ *  the absence window a fix head of a FAILed core PR with a changed own diff is «review not required» — the r1 FAIL does not carry to
+ *  it, so nothing asks anyone to read the fix. A: a PR with a FAIL on another head whose files hit a core / security path set needs a
+ *  review of the new head (any window) — a clear of its own PR-own diff (clear_scope own-diff: a main-merge-only head keeps it ·
+ *  head: only THIS exact head) · edge-only = untouched.
+ *  Returns the reason (starts with the code) · null = the rule does not bind. */
+export function failHistoryRereviewNeed(f: Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'files'>>, policy: Pick<ReviewHoldPolicy, 'failHistoryRereview' | 'gateCodePaths' | 'failVerdicts'>): string | null {
+  if (!policy.failHistoryRereview) return null;
+  const failed = (f.reviews ?? []).filter(r => r.head !== f.head && policy.failVerdicts.includes(r.verdict.toLowerCase()));
+  if (!failed.length) return null;
+  const hit = failHistoryCoreHit(f.files ?? [], policy);
+  if (!hit) return null;
+  const r0 = failed.at(-1)!;
+  return `${FAIL_HISTORY_REREVIEW_CODE}: review ${r0.verdict} by ${r0.reviewer} on ${r0.head.slice(0, 12)} · core/security path ${hit} — a new review of this head is required`;
+}
+
 /** GATE-CODE-REVIEW-IN-ABSENCE (#47446): the review need of a PR that touches the landing gate's own code — whatever the absence
  *  delegation says (it frees the wait of an ordinary unreviewed PR, never the gate that judges all of them) · null = no gate path.
  *  #47474 r1: paths are normalised (backslash → slash · leading «./» dropped · the policy regexes are case-insensitive) and an EMPTY
@@ -561,15 +621,22 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   if (f.landHold) return { admit: false, cls: 'held', why: `held (land hold: ${f.landHold})` };
   // #47545 r1c: an auto-repair head (mark in its PR range) on a PR with a FAIL on file admits only on its own clear / waiver — a clear or
   // waiver of an earlier head never carries to it (a FAIL still does: it blocks)
-  const ownOnly = repairOwnClearOnly(f, policy);
+  // REVIEW-FAIL-HISTORY-CORE-REREVIEW: a core / security PR with a FAIL on an earlier head — the need stands in any window (an earlier
+  // own diff's clear never stands for a changed one · clear_scope head: nothing carries to this head at all — a FAIL still does: it
+  // blocks) · an edge-only PR keeps the ordinary path.
+  const failHist = failHistoryRereviewNeed(f, policy);
+  const ownOnly = repairOwnClearOnly(f, policy) ?? (failHist && policy.failHistoryRereview?.clearScope === 'head' ? failHist : null);
   // #47545 r1e: and it is never «review not required» — every early admit below (`!need`: docs-only · post-land security · no absence row
   // on file · any rule that asks nothing) would otherwise admit it with no review of its own. With ownOnly the need always stands, so the
   // only admits left are a waiver signed on THIS head and a clear of THIS head (the carry is cut in ident above).
-  const need = reviewRequired(f, policy) ?? (ownOnly && !repairOwnClearMutation.earlyAdmit ? `review (${ownOnly})` : null);
+  const baseNeed = reviewRequired(f, policy) ?? (ownOnly && !repairOwnClearMutation.earlyAdmit ? `review (${ownOnly})` : null);
+  // the reason code is always named when the rule binds (another need may have come first — e.g. gate code · files unknown)
+  const need = failHist && !baseNeed?.includes(FAIL_HISTORY_REREVIEW_CODE)
+    ? (baseNeed ? `review (${failHist}) · ${baseNeed}` : `review (${failHist})`) : baseNeed;
   const memo = new Map<string, IdentityMatch>();
   const ident = (kind: ReceiptKind, h: string): IdentityMatch => {
     if (h === f.head) return { same: true, via: 'same-head', patchId: '' };
-    if (ownOnly && (kind === 'review-clear' || kind === 'waiver')) return { same: false, unmeasured: false, reason: `auto-repair head — ${ownOnly}` };
+    if (ownOnly && (kind === 'review-clear' || kind === 'waiver')) return { same: false, unmeasured: false, reason: `own clear only — ${ownOnly}` };
     const k = `${kind}\0${h}`;
     if (!memo.has(k)) { let m: IdentityMatch; try { m = f.carries(kind, h); } catch (e) { m = { same: false, unmeasured: true, reason: String(e).slice(0, 80) }; } memo.set(k, m); }
     return memo.get(k)!;
@@ -1170,7 +1237,7 @@ export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels
   // CROWN-ABSENCE-DELEGATION-1215: nor a cached «review-required» survive a renewed row (its id is part of the key).
   const absence = policy.absenceDelegation ? [policy.absenceDelegation.id, absenceExpiredNeed(f.now ?? Date.now(), policy) !== null] : [];
   // GATE-CODE-REVIEW-IN-ABSENCE (#47474 r1): a cached decision flips when the gate-code need of the PR's files does.
-  const gate = f.files ? [gateCodeNeed(f.files, policy) !== null] : [];
+  const gate = f.files ? [gateCodeNeed(f.files, policy) !== null, failHistoryCoreHit(f.files, policy) !== null] : [];
   return `rh:${JSON.stringify([heldMark(f, policy), ...absence, ...gate,
     f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null,
       ...(r.proof ? [proofAdvisory(r, policy)] : []), ...(r.unknownCount ? [`unknown:${r.unknownReads ?? 1}`] : [])]),
@@ -1185,6 +1252,7 @@ export interface LiveReviewHold {
   fp(pr: { readonly head?: string; readonly files?: readonly string[]; readonly number: number; readonly title: string; readonly labels?: readonly string[] }): string;
 }
 export function createLiveReviewHold(o: {
+  readonly winRepo?: string;
   readonly winPatchId?: (head: string) => string | null;
   readonly windowsPolicy?: typeof winPolicy;
   readonly stateRoot: string; readonly configRoot: string; readonly accept: Accept;
@@ -1206,12 +1274,13 @@ export function createLiveReviewHold(o: {
   readonly postLand?: () => boolean;
 }): LiveReviewHold {
   const reviews = createReviewIndex(o.configRoot, o.accept);
+  const check = 'win-real-machine';
   let windows: ReturnType<typeof winStore> | undefined;
   let lastPolicy: ReturnType<typeof winPolicy> | undefined;
   function windowsGate() {
     const policy = (o.windowsPolicy ?? winPolicy)();
     if (!windows || policy !== lastPolicy) {
-      windows = winStore(o.stateRoot, o.winPatchId ?? (() => null), policy);
+      windows = winStore(o.stateRoot, o.winPatchId ?? (() => null), policy, o.winRepo);
       lastPolicy = policy;
     }
     return windows;
@@ -1288,7 +1357,7 @@ export function createLiveReviewHold(o: {
       }, policy);
       // Preserve pending review requests and all other existing refusals.
       if (a.admit || a.cls === 'review-required') {
-        const win = windowsGate().decide(pr);
+        const win = windowsGate().decide({ ...pr, check });
         if (win === 'missing' || win === 'receipt-fail') {
           const why = win === 'missing' ? 'win-real-machine-missing' : 'win-real-machine-fail';
           return a.admit ? { admit: false, cls: 'held', why } : { ...a, boardingHold: why };
@@ -1299,7 +1368,7 @@ export function createLiveReviewHold(o: {
     },
     fp(pr) {
       const policy = pol();
-      const win = pr.files && pr.head ? windowsGate().decide({ number: pr.number, files: pr.files, head: pr.head }) : 'not-windows';
+      const win = pr.files && pr.head ? windowsGate().decide({ check, number: pr.number, files: pr.files, head: pr.head }) : 'not-windows';
       return (win === 'not-windows' ? '' : win + '/') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         ...(pr.files ? { files: pr.files } : {}), ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },

@@ -35,6 +35,7 @@ export interface DoorPolicy {
   confirm: { env: string; value: string };
   decisionFreshMin: number;
   requestTtlMin: number;
+  lockWaitMs: number;
   hqPingAttempts: number;
   cardCommand: string[];
   files: { doorLedger: string; request: string; crownAnswers: string };
@@ -60,6 +61,7 @@ export function loadDoorPolicy(path = DR_DOOR_POLICY, read: (path: string) => st
     confirm: { env: need(c.env, 'confirm.env'), value: need(c.value, 'confirm.value') },
     decisionFreshMin: needNum(dec.fresh_min, 'decision.fresh_min'),
     requestTtlMin: needNum(rq.ttl_min, 'request.ttl_min'),
+    lockWaitMs: needNum(map(d.lock, 'lock').wait_ms, 'lock.wait_ms'),
     hqPingAttempts: Math.max(1, Math.floor(needNum(pr.hq_ping_attempts, 'probe.hq_ping_attempts'))),
     cardCommand: card as string[],
     files: { doorLedger: need(f.door_ledger, 'files.door_ledger'), request: need(f.request, 'files.request'), crownAnswers: need(f.crown_answers, 'files.crown_answers') },
@@ -321,7 +323,7 @@ export async function doorStart(c: Ctx, o: DoorObservation, opts: StartOptions):
 export interface DoorRequest { id: string; createdAt: number; expiresAt: number; reason: string; holder: string; generation: number; target: string; planned?: boolean; by?: string }
 
 /** One door action at a time on the control host (start · request · tick · cancel). The lock is an OS file lock — SQLite
- *  `BEGIN EXCLUSIVE` on stateDir/failover-door.lock.db with busy_timeout 0 — held for the whole action. The kernel drops it when
+ *  `BEGIN EXCLUSIVE` on stateDir/failover-door.lock.db with a short busy_timeout (policy lock.wait_ms) — held for the whole action. The kernel drops it when
  *  the holder exits or crashes, so there is no stale-lock reclaim and the lock file is never moved or deleted (no rename/unlink
  *  window for a second holder · review r4). A held lock answers «busy» (rc 4) and does nothing; the owner note beside it is
  *  informational only. */
@@ -332,7 +334,10 @@ export async function withDoorLock(c: Ctx, what: string, fn: () => Promise<numbe
   const note = join(dir, 'failover-door.lock.owner');
   const db = new Database(path, { create: true });
   try {
-    db.exec('PRAGMA busy_timeout = 0');
+    // DR-PHONE-TRIGGER (two [실제 이전] at once · pregate 48061): with busy_timeout 0, contenders that open the lock file together can
+    // refuse each other's lock upgrade — every one answers «busy» and nothing moves. A short wait lets SQLite settle that contention;
+    // a real holder (an action lasts seconds) still answers busy after lock.wait_ms.
+    db.exec(`PRAGMA busy_timeout = ${Math.floor(c.dp.lockWaitMs)}`);
     try { db.exec('BEGIN EXCLUSIVE'); } catch (e) {
       if (!/SQLITE_BUSY|database is locked/i.test(`${(e as { code?: string }).code ?? ''} ${(e as Error).message ?? ''}`)) throw e;
       let owner = '';
@@ -420,7 +425,19 @@ export async function doorRequest(c: Ctx, o: DoorObservation, reason: string, op
 /** Cron step: a crown YES on the pending card runs the same apply (all guards again) · NO or expiry closes the request. */
 export async function doorTick(c: Ctx, observe: () => DoorObservation): Promise<number> {
   const req = readRequest(c);
-  if (!req) return 0;
+  if (!req) {
+    // DR-PHONE-TRIGGER failure path: a request file that exists but cannot be read is never «no request» in silence — set it aside
+    // (so a new request can be made), record it and tell the crown. Nothing moves on an unreadable request.
+    const path = stateFile(c, c.dp.files.request);
+    if (!existsSync(path)) return 0;
+    const aside = `failover-request.unreadable-${kst(c.ports.now()).compact}.json`;
+    let moved = true;
+    try { renameSync(path, stateFile(c, aside)); } catch { moved = false; }
+    ledger(c, { action: 'request-unreadable', setAside: moved ? aside : null });
+    await c.ports.send(`⚠️ Cloud move request unreadable (${c.dp.files.request}) — nothing moved · ${moved ? `set aside as ${aside} · ` : ''}send a new request if the move is still wanted`);
+    c.out(`tick: request unreadable — nothing moved${moved ? ` · set aside as ${aside}` : ''}`);
+    return 1;
+  }
   // Expiry first, whatever the answer: a request at or past its expiry never moves anything (a late approval = a new card).
   if (c.ports.now() >= req.expiresAt) {
     archiveRequest(c, req, 'expired'); ledger(c, { action: 'expired', request: req.id });

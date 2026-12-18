@@ -7,7 +7,9 @@ import { loadShellProfilesPolicy } from './default-shell.js';
 import { declaredPythonVersion, elanousVenvDir, managedPythonRoot, parseRequirements, REPO_ROOT, resolvePython, windowsVenvPython } from '../python/resolve-python.js';
 
 export type WindowsPythonRun = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => { code: number; stdout: string } | null;
-type Host = { home: string; env: NodeJS.ProcessEnv; exists: (path: string) => boolean; run?: WindowsPythonRun; removeVenv?: typeof rmSync };
+type Host = { home: string; env: NodeJS.ProcessEnv; exists: (path: string) => boolean; run?: WindowsPythonRun; removeVenv?: typeof rmSync;
+  /** Removes a `.venv-staging-*` (or a replaced `.venv-backup-*`) folder — injectable so a locked folder can be simulated. */
+  removeStaging?: typeof rmSync };
 
 const messages = {
   en: {
@@ -15,18 +17,29 @@ const messages = {
     verify: 'Python environment verification failed',
     restored: 'Restored the previous environment',
     recover: 'Close Python, move any new venv aside, then rename this sibling folder to venv',
+    stagingLeft: (names: string) => `could not remove this run's ${names} (a scanner or indexer may hold it) — delete it by hand later`,
+    backupLeft: (name: string) => `could not remove the replaced environment ${name} — delete it by hand when Python is closed`,
+    downloadLeft: (name: string) => `could not remove the download folder ${name} — delete it by hand`,
     conflict: 'Move or remove the existing venv, then retry', missing: 'missing or unavailable', needs: 'managed venv required', packages: 'install required packages', clean: 'ready', retry: 'Check your connection and retry', pin: 'Restore .python-version' },
   ko: {
     cleanup: (dir: string) => `${dir} 폴더를 지우고 다시 실행`,
     verify: 'Python 환경 검증 실패',
     restored: '기존 환경을 복원했습니다',
     recover: 'Python을 종료하고 새 venv가 있으면 옮긴 뒤 같은 폴더의 다음 백업 이름을 venv로 변경하세요',
+    stagingLeft: (names: string) => `이번 실행의 ${names} 를 지우지 못함(백신·인덱서가 잡고 있을 수 있음) — 나중에 직접 지우세요`,
+    backupLeft: (name: string) => `교체된 이전 환경 ${name} 를 지우지 못함 — Python 을 닫은 뒤 직접 지우세요`,
+    downloadLeft: (name: string) => `다운로드 폴더 ${name} 를 지우지 못함 — 직접 지우세요`,
     conflict: '기존 venv를 옮기거나 지운 뒤 다시 실행', missing: '없거나 실행할 수 없음', needs: '관리형 venv 필요', packages: '필수 패키지 설치 필요', clean: '깨끗함', retry: '네트워크 확인 후 다시 실행', pin: '.python-version 복원 필요' },
 };
 export const pythonFixLine = 'eln doctor --fix --yes';
 
 type Asset = { version: string; url: string; sha256: string };
-type State = { ok: boolean; value: string; managed?: boolean; manual?: boolean };
+/** `warning` = a leftover the repair could not remove (WIN-DOCTOR-FIX-ROW-ISOLATION) — never changes `ok`. */
+type State = { ok: boolean; value: string; managed?: boolean; manual?: boolean; warning?: string };
+const STAGING_PREFIX = '.venv-staging-';
+// Windows Defender / the search indexer hold a fresh folder for a moment (EPERM · EBUSY): a few short retries, then give up and
+// name it in the warning. Node retries only EBUSY/EMFILE/ENFILE/ENOTEMPTY/EPERM; total wait ≤ (1+2+3)·100 ms.
+const CLEANUP_RETRY = { maxRetries: 3, retryDelay: 100 } as const; // 출처: #47716 arm64 실기 12-18 — staging rmSync EPERM 2회 재현
 function policy(read = (file: string) => readFileSync(file, 'utf8')): { uv: Asset; install_timeout_ms: number } {
   return parse(read(join(REPO_ROOT, 'graphs/policies/desktop-win-native-fallback.yaml'))).desktop_win_native_fallback;
 }
@@ -101,7 +114,23 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
     return { ok: false, value: pin ? `${actual ? 'Python ' + actual : msg.missing} · ${msg.needs} (Python ${pin})` : msg.pin };
   }
 
+  const removeStaging = host.removeStaging ?? rmSync;
+  /** Remove one leftover folder; a lock is a warning (its full path and cause), never an exception. */
+  function cleanup(dir: string): string | undefined {
+    try { removeStaging(dir, { recursive: true, force: true, ...CLEANUP_RETRY }); return undefined; }
+    catch (e) { return `${dir} (${(e as NodeJS.ErrnoException)?.code ?? 'error'})`; }
+  }
+  /** WIN-DOCTOR-FIX-ROW-ISOLATION: this run's own folders only — a lock left by an earlier run or another worker is not touched here
+   *  (sweeping other runs' staging = WIN-DOCTOR-STAGING-SWEEP-LOCK). */
   function repair(): State {
+    const left: string[] = [];
+    const notes: string[] = [];
+    const state = repairOnce(left, notes);
+    const warning = [state.warning, ...notes, left.length ? msg.stagingLeft(left.join(', ')) : ''].filter(Boolean).join(' · ');
+    return warning ? { ...state, warning } : state;
+  }
+
+  function repairOnce(left: string[], notes: string[]): State {
     const before = inspect();
     if (before.manual || before.ok || !pin) return before;
     const bin = path.join(root, '..', 'uv', asset.version);
@@ -130,7 +159,11 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
           return failed('uv.exe');
         }
       } catch { return failed('uv.exe'); }
-      finally { if (temp) rmSync(temp, { recursive: true, force: true }); }
+      // A locked download folder is left behind (a fresh one is made next time) — it must not turn into an exception.
+      finally {
+        const kept = temp ? cleanup(temp) : undefined;
+        if (kept) notes.push(msg.downloadLeft(kept));
+      }
     }
     const invoke = (...args: string[]) => run(uv, [...args, '--no-config'], child)?.code === 0;
     let step = 'uv venv';
@@ -147,7 +180,7 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
 
     if (!invoke('python', 'install', pin, '--no-bin', '--no-registry')) return failed('uv python install');
     const parent = path.dirname(venv);
-    const stage = mkdtempSync(path.join(parent, '.venv-staging-'));
+    const stage = mkdtempSync(path.join(parent, STAGING_PREFIX));
     const backup = path.join(parent, '.venv-backup-' + randomUUID());
     try {
       if (!invoke('venv', '--relocatable', '--no-project', '--managed-python', '--python', pin, stage)) return failed('uv venv');
@@ -166,8 +199,9 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
         result = { ok: false, value: step };
       }
       if (result.ok) {
-        if (replace) rmSync(backup, { recursive: true, force: true });
-        return result;
+        // The replaced environment is not swept later (a backup may be the person's way back) — say so instead of throwing.
+        const kept = replace ? cleanup(backup) : undefined;
+        return kept ? { ...result, warning: msg.backupLeft(kept) } : result;
       }
       try {
         if (published && !replace) writeFileSync(marker(venv), incomplete);
@@ -180,10 +214,14 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
           catch { /* Marker survived or the folder is unwritable. Give the cleanup path either way. */ }
           return { ok: false, manual: true, value: `${step} · ${msg.cleanup(venv)}` };
         }
-        return { ok: false, manual: true, value: `${step} · ${msg.recover} — ${path.basename(backup)}` };
+        return { ok: false, manual: true, value: `${step} · ${msg.recover} — ${backup}` };
       }
       return replace ? { ok: false, value: `${step} · ${msg.restored} — ${pythonFixLine}` } : result;
-    } finally { rmSync(stage, { recursive: true, force: true }); }
+    } finally {
+      // A locked staging folder must not hide the result above (12-18 arm64: the EPERM thrown here stopped every later doctor line).
+      const kept = cleanup(stage);
+      if (kept) left.push(kept);
+    }
   }
   return { inspect, repair, venv, pin, uvVersion: asset.version };
 }

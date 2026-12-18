@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ATELIER-WEAVE-CARD-PLACE-RENDER-SELECTED
+    module: src/ux-sim/sim-world/ops/atelier-weave-card-place-render.ts

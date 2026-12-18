@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ONBOARD-MEMBER-SKIP
+    module: src/ux-sim/sim-world/ops/onboard-member-skip.ts

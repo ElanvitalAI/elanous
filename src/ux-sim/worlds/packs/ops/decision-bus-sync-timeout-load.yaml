@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DECISION-BUS-SYNC-TIMEOUT-LOAD
+    module: src/ux-sim/sim-world/ops/decision-bus-sync-timeout-load.ts

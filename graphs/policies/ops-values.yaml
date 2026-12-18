@@ -1,0 +1,44 @@
+# OPS-VALUES-LEDGER-DOORS (0.4.20 P0 · 대표 12-18 19:2x «구독·정책 등 운영값은 운영 DB(원장)를 보는 구조로 · YAML 은 임시 캐시/규칙·범위만 ·
+# 시스템 구멍이나 로직 업그레이드는 PR 을 두지만, 운영 DB 로 조정 가능한 것은 PR 이 생기지 않게» ⊕ 19:3x 캐시 층 설계 ⊕ 12-13 16:4x «DB 로 컨트롤»).
+#
+# S: an operating value (hand ceiling · day budget · provider $/h · active pool · Claude hand ceiling · mix shares) lived only as a YAML
+#    number, so every change rode review + the land train (12-18 #47994 tried to move three of them in one PR — withdrawn).
+# C: the nexus world ledger (world.db) already holds GUARDIAN/OP/대표-signed desired rows with an audit trail; readers already parse YAML.
+# Q: how does an owner move a registered value with one audited write, never a PR, while the RULE (which keys · their range) stays YAML?
+# A: this file = the rule (registered keys · type · range · deferred) · the value = one ledger row (`eln ops-value set`) · readers parse the
+#    YAML default with the ledger overlay on top (src/kit/ops-values · ONE hook: withOpsValues · read-only ledger open). The door
+#    also writes a derived snapshot ({stateRoot}/ops-values/cache.yaml · generated · checksum) for `show` and the follow-up remote path.
+# Layers: repo YAML (default ⊕ range) ← ledger overlay. A registered key's default changes only by a structural PR whose
+#         body carries `ops-default-change: <why>` (pregate ratchet OPS-VALUES-YAML-ONLY).
+# 세 얼굴: 관측 = `eln ops-value show` (default · ledger · effective · source · rev · snapshot check · reader revs) ⊕ `eln ops-value history` ·
+#          판단 근거 = this file (range · deferred) ⊕ the ledger row (who · why · until · previous value) ·
+#          수복과 인계 = out-of-range / unknown / deferred key / unregistered writer → refused whole (a `rejected` audit row) · `unset` =
+#          back to the YAML default · a hand-edited snapshot is flagged by `show` and rebuilt by `sync` (readers never trust it).
+version: 1
+
+# Who may write (the world ledger's desired writers ⊕ the flow owners that own a registered key below).
+writers: [GUARDIAN, OP, KING, TC, COS]
+
+# Registered keys: `<file under graphs/policies>#<dotted path>` · `*` matches one path segment. A set must name a path that already
+# exists in the YAML (the overlay never adds structure). type: int · number · bool · string · map-int · map-number.
+# Ranges are the clamp (refused outside · never silently cut). Source of each range = the reader's own parse bound ⊕ 대표 caps.
+# Scope (OP 12-18 r1d split): throughput keys only.
+keys:
+  llm/accounts.yaml#providers.grok.weekly_cap_percent: { type: int, min: 1, max: 100, owner: GUARDIAN }
+  # HAND-POOL-LEDGER-SCALE (burst-actuators.yaml hand_pool · reader src/kit/hand-pool-scale)
+  burst-actuators.yaml#hand_pool.max_hands:                  { type: int,        min: 1, max: 200, owner: GUARDIAN }
+  burst-actuators.yaml#hand_pool.min_hands:                  { type: int,        min: 0, max: 50,  owner: GUARDIAN }
+  burst-actuators.yaml#hand_pool.step:                       { type: int,        min: 1, max: 20,  owner: GUARDIAN }
+  # HANDS-ACTIVE-POOL (llm/hands.yaml · reader src/kit/resource-facts/llm-pack.ts activePoolOf)
+  llm/hands.yaml#active_pool.size:                           { type: int,        min: 0, max: 200, owner: GUARDIAN }
+  llm/hands.yaml#active_pool.models:                         { type: map-int,    min: 0, max: 200, owner: GUARDIAN }
+  # LLM-SUBSCRIPTION-PACING base shares (llm/mix.yaml mix.<use>.<column> · reader src/kit/resource-facts/llm-mix.ts) · each row sums to 100
+  llm/mix.yaml#mix.*.*:                                      { type: map-number, min: 0, max: 100, sum: 100, owner: GUARDIAN }
+
+# Operating values that are NOT ledger-adjustable yet — the door refuses them by name (no grey zone): money keys need signed writes
+# and the remote cache path first (cell OPS-VALUES-MONEY-KEYS · same contract). Until then their YAML is canonical.
+deferred:
+  llm/accounts.yaml#providers.openrouter.accounts.default.daily_credit_budget: money — OPS-VALUES-MONEY-KEYS (signed writes) · YAML canonical until then
+  burst-actuators.yaml#hand_pool.budget_usd_per_day:         money — OPS-VALUES-MONEY-KEYS (signed writes) · YAML canonical until then
+  burst-actuators.yaml#hand_pool.provider_usd_per_hand_hour: money — OPS-VALUES-MONEY-KEYS (signed writes) · YAML canonical until then
+  llm/hands.yaml#claude_code.scale.max:                      money (Claude paid credits) — OPS-VALUES-MONEY-KEYS · YAML canonical until then

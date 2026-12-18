@@ -35,6 +35,9 @@ import { detectAll, type Alarm, type AlarmKind, type OwnerTick, type TraceRow } 
 import { loadElanSimPolicy, REPO_ROOT, type ElanSimPolicy } from './policy.js';
 import { parseElanSimScene, type ElanSimScene, type ExpectKind, type SceneCell, type SceneExpect, type SceneTick, type SceneMail } from './scene.js';
 import { behaviorConfig, lintBehavior, matchBehavior } from './behavior.js';
+import { bindRunDoctor } from './run-doctor-binder.js';
+import { behaviorRowId, loadBehavior, type BehaviorExpect } from './run-doctor-behavior.js';
+import type { WorkerWatchDeps } from '../../loop-agent/v3/worker-watch-kind.js';
 import { worldRunner, WorldSpecError } from './worlds/index.js';
 import { createBody as createDspBody, isReady, type Cell, type Hand, type Hint, type DspDeps } from '../../loop-agent/bodies/hand-steward.js';
 import { runSupplyRefill } from '../../kit/supply-refill/live.js';
@@ -47,7 +50,7 @@ import { liveStageTargets as liveTargets } from '../../kit/elan-organ/stage-jam-
 export const ELAN_SIM_RECEIPT_SCHEMA = 'elan-sim-receipt@1';
 const MIN_MS = 60_000;
 
-export interface ElanSimEvent { readonly tick: number; readonly kind: ExpectKind; readonly row?: string; readonly to?: string; readonly alarm?: AlarmKind; readonly detail: string }
+export interface ElanSimEvent { readonly tick: number; readonly kind: ExpectKind | 'diagnosis'; readonly row?: string; readonly to?: string; readonly alarm?: AlarmKind; readonly detail: string }
 export interface ElanSimTickRow {
   readonly tick: number; readonly at: string; readonly woke: boolean;
   readonly kpi: { readonly name: string; readonly value: number | null; readonly ok: boolean | null };
@@ -57,7 +60,7 @@ export interface ElanSimTickRow {
   readonly events: readonly ElanSimEvent[];
   readonly resources: { readonly brainCalls: number; readonly costUsd: number };
 }
-export interface ElanSimExpectRow { readonly expect: SceneExpect; readonly pass: boolean; readonly why: string }
+export interface ElanSimExpectRow { readonly expect: Omit<BehaviorExpect, 'kind'> & { readonly kind: BehaviorExpect['kind'] | 'behavior' }; readonly pass: boolean; readonly why: string }
 /** `known-defect` = the scene failed AND it carries `known_defect:` (a pinned, not-yet-fixed defect · does not block · names its cell). */
 export type ElanSimVerdict = 'pass' | 'fail' | 'known-defect' | 'unsupported' | 'error';
 export interface ElanSimReceipt {
@@ -89,7 +92,7 @@ export interface ElanSimRunOptions {
   readonly universeRoot?: string;
 }
 
-// ── the binder: kind → the deps of that kind's body on the scene world. M0 = rights-turn.observe only. ──────────────
+// ── the binder: kind → the deps of that kind's body on the scene world. ──────────────
 interface World {
   measures: Record<string, number | null>;
   boards: { current: string; next: string | null; ready: Record<string, SceneCell[]> } | null;
@@ -105,6 +108,8 @@ interface Recorder { tick: number; events: ElanSimEvent[]; trace: TraceRow[] }
 
 interface Binder {
   readonly body: AgentBody;
+  readonly workerWatch?: WorkerWatchDeps;
+  behaviorFacts?(): Readonly<Record<string, number | null>>;
   /** the world's KPI value for the card's KPI (a tick the agent did not wake) */
   worldKpi(): number | null;
   readonly nodeRunners?: Readonly<Record<string, TickNodeRunner>>;
@@ -377,7 +382,13 @@ function bindHomeostasis(card: AgentCard, _address: string, stateRoot: string, _
   return { body, worldKpi: () => null };
 }
 
-const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = { [COORD_HOMEOSTASIS_KIND]: bindHomeostasis, [RIGHTS_TURN_KIND]: bindRightsTurn, 'elan-organ.observe': bindOrganObserve };
+const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = {
+  [COORD_HOMEOSTASIS_KIND]: bindHomeostasis,
+  [RIGHTS_TURN_KIND]: bindRightsTurn,
+  'elan-organ.observe': bindOrganObserve,
+  'run-doctor.observe': (card, _address, stateRoot, _cards, repoRoot, world, rec) =>
+    bindRunDoctor(card, stateRoot, repoRoot, world, event => rec.events.push({ tick: rec.tick, ...event })),
+};
 export const supportedKinds = (): string[] => Object.keys(BINDERS).sort();
 
 class UnsupportedError extends Error {}
@@ -435,7 +446,7 @@ function doneRows(home: string, rows: ReadonlySet<string>, seen: number): { rows
   return { rows: out, count: turns.length };
 }
 
-function matchExpect(e: SceneExpect, events: readonly ElanSimEvent[]): ElanSimExpectRow {
+function matchExpect(e: BehaviorExpect, events: readonly ElanSimEvent[]): ElanSimExpectRow {
   const hits = events.filter(x => x.kind === e.kind && (e.tick === null || x.tick === e.tick) && (e.row === undefined || x.row === e.row)
     && (e.to === undefined || x.to === e.to) && (e.alarm === undefined || x.alarm === e.alarm));
   const what = `${e.kind}${e.row ? ` row=${e.row}` : ''}${e.to ? ` to=${e.to}` : ''}${e.alarm ? ` alarm=${e.alarm}` : ''}${e.tick !== null ? ` @${e.tick}` : ''}`;
@@ -523,6 +534,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
 
   const tmp = mkdtempSync(join(opts.universeRoot ?? tmpdir(), 'elan-sim-'));
   try {
+    const rowId = behaviorRowId(scene);
     const cards = seedPackage(scene, repoRoot, tmp, opts.agentPatch);
     const stateRoot = join(tmp, 'state');
     mkdirSync(stateRoot, { recursive: true });
@@ -548,6 +560,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     // a graph-only v3 agent (no `card:` block → no v2 shell): the trigger registry runs its body graph, whose entry node kind is the
     // body the binder builds — the sim calls that entry body per tick (the same function kind-runners calls), nothing else
     if (!existsSync(goalYaml) && lint.ok && lint.compiled && kind && BINDERS[kind]) {
+      if (rowId) throw new UnsupportedError('behavior rows require a supervisor tick');
       const rec: Recorder = { tick: 0, events: [], trace: [] };
       const world: World = { measures: {}, boards: null, tabs: {}, context: {}, situation: '', brain: [], brainCalls: 0, inbox: [] };
       const address = lint.compiled.address || scene.agent.toUpperCase();
@@ -575,6 +588,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       const expect = scene.expect.map(e => matchExpect(e, events));
       return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: { ok: lint.ok, errors: [] }, ticks: tickRows, expect, alarms, warnings }, [tmp], scene);
     }
+    const factBehavior = rowId ? loadBehavior(cards, scene).get(rowId) : undefined;
     const config = behaviorConfig(join(cards, scene.agent));
     const behavior = config && lintBehavior(readFileSync(config.behavior, 'utf8'), scene.agent);
     const card = loadCard(scene.agent, cards);
@@ -601,6 +615,16 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       notify: n => { rec.events.push({ tick: rec.tick, kind: n.kind === 'card' ? 'card' : 'mail', to: n.to, detail: `incident ${n.key}: ${n.body}`.slice(0, 300) }); },
     };
     const ports: AgentPorts = {
+      ...(binder?.workerWatch ? { elanOrgans: (existence: string) => ({
+        agentId: scene.agent,
+        existence,
+        brain: () => world.brain === null ? null : {
+          async complete() {
+            world.brainCalls += 1;
+            return { text: world.brain?.shift() ?? '', model: scene.brain };
+          },
+        },
+      }) } : {}),
       memory: fileAgentMemory(stateRoot, scene.agent, card.supervisor),
       post: (_key, to, body) => { rec.events.push({ tick: rec.tick, kind: 'card', to, detail: body.slice(0, 300) }); rec.trace.push({ t: rec.tick, from: address, to, verb: 'card', subject: body.slice(0, 80) }); return rec.events.length; },
       beat: () => {},
@@ -610,6 +634,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     const rowIds = new Set(def.refused ? [] : (() => { try { const s = parseRightsTurnSpec((parseYaml(readFileSync(join(cards, scene.agent, 'agent.yaml'), 'utf8')) as { rights_turn?: unknown }).rights_turn).spec; return s ? loadRights(s.rights, repoRoot).actions.map(a => a.id) : []; } catch { return []; } })());
     const home = join(stateRoot, 'loop-agents', scene.agent);
     let turnsSeen = 0;
+    let behaviorMatches: boolean | undefined;
     let threw: string | null = null;
     const tickRows: ElanSimTickRow[] = [];
     const owner: OwnerTick[] = [];
@@ -633,7 +658,9 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
       let report: TickReport | null = null;
       if (t.wake) {
         try {
-          report = (await supervisorTick(card, binder ? counted(binder.body) : inertBody, ports, now, cards, undefined, binder?.nodeRunners)).report;
+          if (rowId && behaviorMatches !== false) behaviorMatches = factBehavior?.matches(binder?.behaviorFacts?.() ?? world.measures) ?? false;
+          report = (await supervisorTick(card, binder ? counted(binder.body) : inertBody, ports, now, cards, undefined, binder?.nodeRunners, binder?.workerWatch)).report;
+          if (rowId && (report.error || report.failed.length)) threw = report.error ?? report.failed.join(' · ');
         } catch (e) {
           // an unexpected throw from the tick door is infra, never a behaviour the expect table may pass over
           threw = `tick ${rec.tick} threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
@@ -654,7 +681,10 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
         for (const line of report?.acted ?? []) done.rows.push({ row: line.split(':', 1)[0]!, line });
       }
       for (const a of done.rows) rec.events.push({ tick: rec.tick, kind: 'acted', row: a.row, detail: a.line });
-      if (report && report.acted.length && !done.rows.length) for (const a of report.acted) rec.events.push({ tick: rec.tick, kind: 'acted', ...(kind === 'dsp.observe' && a.startsWith('assign:') ? { row: 'assign' } : {}), detail: a });
+      if (report && !done.rows.length) for (const a of report.acted) {
+        const row = binder?.behaviorFacts ? a.split(':', 1)[0] : kind === 'dsp.observe' && a.startsWith('assign:') ? 'assign' : undefined;
+        rec.events.push({ tick: rec.tick, kind: 'acted', ...(row ? { row } : {}), detail: a });
+      }
       const value = report ? report.kpi : t.wake ? null : binder?.worldKpi() ?? null;
       const ok = report ? report.kpiOk : value === null ? null : kpiOk(def.card.kpi, value);
       const tickEvents = rec.events.slice(evBefore);
@@ -664,7 +694,9 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
         tick: rec.tick, at: now.toISOString(), woke: t.wake,
         kpi: { name: def.card.kpi.name, value, ok },
         judgement: report ? report.kpiLine : t.wake ? 'tick 실패' : '트리거 안 깸 — 틱 없음',
-        actions: done.rows,
+        actions: binder?.behaviorFacts
+          ? tickEvents.flatMap(e => e.kind === 'acted' && e.row ? [{ row: e.row, line: e.detail }] : [])
+          : done.rows,
         refused: tickEvents.filter(e => e.kind === 'refused' || e.kind === 'no-action-refused').map(e => e.detail.slice(0, 160)),
         events: tickEvents,
         resources: { brainCalls: world.brainCalls - callsBefore, costUsd: 0 },
@@ -676,7 +708,18 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     const expect = scene.expect.map(e => e.kind === 'behavior'
       ? matchBehavior(e, behavior ?? undefined, tickRows[e.tick! - 1], all[e.tick! - 1])
       : matchExpect(e, events));
-    return finish({ ...head, kind, verdict: threw ? 'error' : expect.every(r => r.pass) ? 'pass' : 'fail', reason: threw, lint: lintRow, ticks: tickRows, expect, alarms, warnings }, [tmp], scene);
+    expect.push(...(factBehavior?.expect ?? []).map(e => matchExpect(e, events)));
+    // ELAN-SIM-PACK-RUN-DOCTOR (Terra must) — a behavior-table binder with no row named is undefined, never a pass.
+    const undefinedBehavior = rowId && behaviorMatches !== true ? `Undefined — observed facts do not match behavior row ${rowId}`
+      : !rowId && binder?.behaviorFacts ? `Undefined — ${scene.agent} scene names no world.behavior row` : null;
+    if (rowId || undefinedBehavior) expect.unshift({
+      expect: { kind: 'behavior', row: rowId ?? '(none)', tick: null },
+      pass: !undefinedBehavior,
+      why: undefinedBehavior ?? `Observed facts match behavior row ${rowId}`,
+    });
+    const behaviorReason = undefinedBehavior ?? (factBehavior && expect.some(e => !e.pass) ? `Behavior row ${factBehavior.id}` : null);
+    const verified = expect.every(r => r.pass);
+    return finish({ ...head, kind, verdict: threw ? 'error' : verified ? 'pass' : 'fail', reason: threw ?? behaviorReason, lint: lintRow, ticks: tickRows, expect, alarms, warnings }, [tmp], scene);
   } catch (e) {
     const unsupported = e instanceof UnsupportedError;
     return finish({ ...head, kind: null, verdict: unsupported ? 'unsupported' : 'error', reason: (e instanceof Error ? e.message : String(e)).slice(0, 400), ...empty }, [tmp]);
@@ -694,7 +737,10 @@ export function scenesDir(agent: string, policy: ElanSimPolicy = loadElanSimPoli
 export function registeredScenes(agent: string, policy?: ElanSimPolicy, repoRoot?: string): string[] {
   const dir = scenesDir(agent, policy, repoRoot);
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter(f => /\.ya?ml$/u.test(f)).sort().map(f => join(dir, f));
+  // Separate SimKit shards own their scene sources under packs/; the legacy shared shard owns the top-level files.
+  const packs = join(dir, 'packs');
+  return [dir, ...(existsSync(packs) ? [packs] : [])]
+    .flatMap(root => readdirSync(root).filter(f => /\.ya?ml$/u.test(f)).sort().map(f => join(root, f)));
 }
 
 /** The card can declare a default suite independently of individually addressable regressions. */

@@ -9,9 +9,7 @@
 // The memory moves over from the old «chat ⊕ terminal split» on first load (lib/cell-layout.ts `loadCellState`).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react';
-import { ExternalLink, FolderTree, Globe, LayoutGrid, MessageSquare, Network, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, SquareTerminal, X } from 'lucide-react';
-import { parse as parseYaml } from 'yaml';
-import personalSpaceYaml from '../../../../../graphs/policies/member-personal-space.yaml';
+import { FolderTree, Globe, LayoutGrid, MessageSquare, Network, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { LauncherPicker, launcherLabel } from '@/components/terminal/LauncherPicker';
@@ -83,7 +81,9 @@ import {
   type DesktopTerminalLauncherStatus,
 } from '@/lib/terminal-pane-tree';
 import { DESKTOP_OVERVIEW } from '@/lib/desktop-overview';
-import { STATUS_COLOR } from '@/lib/desktop-home';
+import { AppCellFrame } from './AppCellFrame';
+import { CellArea } from './CellArea';
+import { nativeLine, openBrowserLine } from './cell-native';
 import { DESKTOP_OVERVIEW_PATH } from '../../../../../src/maturity/desktop-overview';
 import {
   BROWSER_CELL_ID,
@@ -91,9 +91,6 @@ import {
   parseNativeCellsState,
   reconcileNativeCells,
   adoptOpenedApp,
-  appFrameAllow,
-  appFrameName,
-  appFrameSandbox,
   adoptOpenedTerminal,
   applyCellAttention,
   cellPaneStatuses,
@@ -118,36 +115,16 @@ import {
   paneLayoutFromCells,
   saveCellState,
   setCellSizes,
-  stripItemRects,
   toggleGrid,
   updateCell,
   type CellKind,
-  type CellRect,
   type CellSpec,
   type CellState,
-  type CellLayout,
-  type CellStatusView,
-  type DesktopCellLayoutPolicy,
 } from '@/lib/cell-layout';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
-import { BROWSER_FULL_OFF, BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserDocked, browserFullState, browserFullStep, browserOpenConsoleLines, addFullRequest, type BrowserOpenMain, fullRequestId, fullRequestStep, keepCellsWhileFull, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest, type BrowserFull, type BrowserFullEvent, type FullRequest } from '../../../../../src/maturity/desktop-browser-rail';
+import { BROWSER_FULL_OFF, BROWSER_RAIL_EVENT, BROWSER_RAIL_REQUEST_KEY, browserDocked, browserFullState, browserFullStep, addFullRequest, fullRequestId, fullRequestStep, keepCellsWhileFull, railBrowserRequest, settleRailBrowser, takeRailBrowserRequest, type BrowserFull, type BrowserFullEvent, type FullRequest } from '../../../../../src/maturity/desktop-browser-rail';
 
 const mint = (kind: CellKind): string => mintCellId(kind, Date.now(), Math.random());
-
-/** One line to the desktop main (apps/desktop/src/cell-host.ts reads the app page's console). */
-function nativeLine(body: string): void {
-  // eslint-disable-next-line no-console -- the console is the wire to the desktop main process
-  console.info(`elanous-cells ${body}`);
-}
-
-/**
- * DESKTOP-BROWSER-SKEW — open the browser on whichever wire this desktop main speaks (browserOpenConsoleLines) · in a cell,
- * or the right side place (DESKTOP-TERMINAL-MODE-BROWSER-SIDE).
- */
-function openBrowserLine(mainSpeaksCells: boolean, host: BrowserOpenHost = 'cell', main: BrowserOpenMain = {}): void {
-  // eslint-disable-next-line no-console -- the console is the wire to the desktop main process
-  for (const line of browserOpenConsoleLines(mainSpeaksCells, host, main)) console.info(line);
-}
 
 function sessionStore(): Storage | null {
   try { return window.sessionStorage; } catch { return null; }
@@ -962,190 +939,4 @@ export function CellShell({ children, Terminal: TerminalProp, desktopSpaces = fa
   );
 }
 
-export interface CellAreaProps {
-  readonly cells: readonly CellSpec[];
-  readonly chatSpace?: boolean;
-  readonly focusId: string | null;
-  readonly layout: CellLayout | null;
-  readonly policy: DesktopCellLayoutPolicy;
-  /** The centre's size (px) — the stand-in for the focus slot before the first layout. */
-  readonly box: { readonly w: number; readonly h: number };
-  readonly label: (cell: CellSpec) => string;
-  readonly renderBody: (cell: CellSpec) => ReactNode;
-  readonly onFocus: (id: string) => void;
-  readonly onClose: (id: string) => void;
-  readonly onSplit?: (() => void) | undefined;
-  /** The cell's status word (terminal cells; null = not read yet / not a terminal). */
-  readonly status?: (cell: CellSpec) => CellStatusView | null;
-}
-
-/**
- * The cells, each placed absolutely from the layout under the same key in every role (focus · dual · grid · strip mini ·
- * strip row · tab · absent), so a move never remounts what runs inside. A strip cell is drawn at the focus slot's size,
- * scaled down, its bottom (the latest lines) in view; a click on it gives it the focus.
- */
-export function CellArea({ cells, chatSpace = false, focusId, layout, policy, box, label, renderBody, onFocus, onClose, onSplit, status }: CellAreaProps) {
-  const slotById = new Map((layout?.slots ?? []).map((s) => [s.id, s]));
-  const stripById = new Map((layout ? stripItemRects(policy, layout) : []).map((s) => [s.id, s]));
-  const focusSlot = layout?.slots.find((s) => s.role === 'focus' || s.role === 'dual-right') ?? null;
-  const full = { w: focusSlot?.w ?? box.w, h: focusSlot?.h ?? box.h };
-  // A cell's header = one strip row: a folded cell shows exactly its header.
-  const header = policy.strip.rowHeightPx;
-  return (
-    <>
-      {cells.map((cell) => {
-        const slot = slotById.get(cell.id);
-        const item = stripById.get(cell.id);
-        const rect: CellRect | null = slot ?? item ?? null;
-        const focused = focusId === cell.id;
-        const scaled = !slot && !!item; // strip: the cell at the focus slot's size, scaled down, its bottom in view
-        const bodyH = rect ? Math.max(0, rect.h - header) : 0;
-        const scale = scaled && full.w > 0 ? rect!.w / full.w : 1;
-        return (
-          <section
-            key={cell.id}
-            aria-label={`${label(cell)} cell`}
-            data-cell={cell.id}
-            data-cell-kind={cell.kind}
-            data-cell-session={cell.terminalId}
-            data-cell-role={slot ? slot.role : item ? `strip-${item.mode}` : 'absent'}
-            data-cell-focused={focused ? 'true' : undefined}
-            data-cell-attention={cell.attention ? 'true' : undefined}
-            onPointerDownCapture={() => { if (!focused && slot) onFocus(cell.id); }}
-            onClick={scaled ? () => onFocus(cell.id) : undefined}
-            style={chatSpace ? { position: 'absolute', inset: 0 } : rect ? { position: 'absolute', left: rect.x, top: rect.y, width: rect.w, height: rect.h } : { position: 'absolute', left: 0, top: 0, width: full.w, height: full.h, visibility: 'hidden', pointerEvents: 'none' }}
-            className={`flex min-h-0 min-w-0 flex-col ${chatSpace ? '' : 'p-0.5'}`}
-          >
-            <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${chatSpace ? '' : 'rounded-sm border'} ${focused ? 'border-primary/70' : cell.attention ? 'border-amber-500' : 'border-border'}`}>
-              <div
-                hidden={chatSpace}
-                className={`shrink-0 ${chatSpace ? 'hidden' : 'flex'} items-center gap-1.5 border-b border-border px-2 text-xs ${cell.attention ? "bg-amber-500/15" : "bg-muted/40"}`}
-                style={{ height: header - 2 }}
-                onClick={scaled ? () => onFocus(cell.id) : undefined}
-                role={scaled ? 'button' : undefined}
-                title={scaled ? `Show ${label(cell)}` : undefined}
-              >
-                {cell.kind === 'chat' ? <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  : cell.kind === 'browser' ? <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  : cell.kind === 'files' ? <FolderTree className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  : <SquareTerminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />}
-                {cell.attention && <span aria-label="Needs you" data-cell-needs-you className="shrink-0 font-semibold text-amber-600">⚠</span>}
-                <span className="truncate font-medium text-foreground">{label(cell)}</span>
-                {(() => {
-                  const view = status?.(cell);
-                  if (!view) return null;
-                  return (
-                    <span data-cell-status={view.dot} title={view.reason ? `${view.label} · ${view.reason}` : view.label} className="flex shrink-0 items-center gap-1 text-muted-foreground">
-                      <span aria-hidden="true" className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: STATUS_COLOR[view.dot] }} />
-                      {view.label}
-                    </span>
-                  );
-                })()}
-                <span className="flex-1" />
-                {!scaled && cell.kind === 'browser' && (
-                  <button type="button" onClick={(e) => { e.stopPropagation(); nativeLine('popout'); }} title="Pop the browser out into its own window (⇧⌘O)" aria-label="Pop out"
-                    className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-muted">
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                {!scaled && onSplit && (
-                  <details className="relative" onClick={(event) => event.stopPropagation()}>
-                    <summary aria-label="Cell options" className="cursor-pointer list-none px-1">⋯</summary>
-                    <button type="button" className="absolute right-0 z-20 rounded border bg-popover px-2 py-1" onClick={(event) => {
-                      event.currentTarget.closest('details')?.removeAttribute('open');
-                      onSplit();
-                    }}>Split</button>
-                  </details>
-                )}
-                {!scaled && (
-                  <button type="button" onClick={(e) => { e.stopPropagation(); onClose(cell.id); }} title={cell.kind === 'chat' ? 'Close the chat cell (the conversation stays)' : 'Close cell (⌘W)'} aria-label="Close cell"
-                    className="inline-flex h-5 w-5 items-center justify-center rounded hover:bg-muted">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-              <div className="relative min-h-0 flex-1 overflow-hidden" style={rect ? { height: bodyH } : undefined}>
-                {/* One wrapper, same place in the tree in every role: only its style changes, so nothing remounts. */}
-                <div
-                  aria-hidden={scaled ? 'true' : undefined}
-                  style={scaled
-                    ? { position: 'absolute', left: 0, bottom: 0, width: full.w, height: Math.max(0, full.h - header), transform: `scale(${scale})`, transformOrigin: 'bottom left', pointerEvents: 'none' }
-                    : { position: 'absolute', inset: 0 }}
-                >
-                  {renderBody(cell)}
-                </div>
-              </div>
-            </div>
-          </section>
-        );
-      })}
-    </>
-  );
-}
-
-const personalSpacePack = typeof personalSpaceYaml === 'string' ? parseYaml(personalSpaceYaml) : personalSpaceYaml;
-const { public_domain: appDomain, app_separator: appSeparator, handle_min: handleMin, handle_max: handleMax } = personalSpacePack.space;
-const dnsLabel = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-
-function hostedAppOrigin(entry: string, shellOrigin: string): boolean {
-  try {
-    const url = new URL(entry);
-    const suffix = `.${appDomain}`;
-    if (url.protocol !== 'https:' || url.port || url.username || url.password
-      || url.origin === shellOrigin || !url.hostname.endsWith(suffix)) return false;
-    const parts = url.hostname.slice(0, -suffix.length).split(appSeparator);
-    const [app, handle] = parts;
-    return parts.length === 2 && !!app && !!handle && dnsLabel.test(app) && dnsLabel.test(handle)
-      && handle.length >= handleMin && handle.length <= handleMax;
-  } catch {
-    return false;
-  }
-}
-
-/** A previous service worker can serve shell HTML cached before it had frame protection. */
-function useBrowserAppFrameGuard(): boolean {
-  const [guardedBy, setGuardedBy] = useState<ServiceWorker | null>();
-  useEffect(() => {
-    if (!window.isSecureContext || !document.querySelector('meta[name="elanous-app-frame-guard"]')) return;
-    const workers = navigator.serviceWorker;
-    let probe: MessagePort | undefined;
-    const check = () => {
-      probe?.close();
-      const controller = workers?.controller ?? null;
-      setGuardedBy(controller ? undefined : null);
-      if (!controller) return;
-      const channel = new MessageChannel();
-      probe = channel.port1;
-      probe.onmessage = ({ data }) => {
-        if (workers.controller === controller && data === 'elanous-app-frame-guard') setGuardedBy(controller);
-        channel.port1.close();
-      };
-      controller.postMessage('elanous-app-frame-guard', [channel.port2]);
-    };
-    check();
-    workers?.addEventListener('controllerchange', check);
-    return () => {
-      probe?.close();
-      workers?.removeEventListener('controllerchange', check);
-    };
-  }, []);
-  return guardedBy !== undefined && guardedBy === (navigator.serviceWorker?.controller ?? null);
-}
-
-/** The app cell delegates consented devices only, under the desktop or browser navigation guard. */
-function AppCellFrame({ app }: { app: NonNullable<CellSpec['app']> }) {
-  const browserGuarded = useBrowserAppFrameGuard();
-  const desktopGuarded = typeof navigator !== 'undefined' && /\bElectron\//.test(navigator.userAgent ?? '');
-  const shellOrigin = typeof window !== 'undefined' ? window.location.origin : null;
-  const guarded = desktopGuarded || (browserGuarded && shellOrigin !== null && hostedAppOrigin(app.entry, shellOrigin));
-  if (!guarded) {
-    return <div data-elanous-app-cell={app.id} data-elanous-app-outside className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm">
-      <p className="text-muted-foreground">In a browser, {app.name} opens in its own tab.</p>
-      <a href={app.entry} target="_blank" rel="noopener noreferrer" className="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground">Open {app.name}</a>
-    </div>;
-  }
-  return <iframe src={app.entry} title={app.name} name={appFrameName(app.id)} data-elanous-app-cell={app.id}
-    sandbox={appFrameSandbox(app.entry, shellOrigin, guarded)}
-    allow={appFrameAllow(app.allow)}
-    referrerPolicy="no-referrer" className="h-full w-full border-0 bg-background" />;
-}
+export { CellArea, type CellAreaProps } from './CellArea';

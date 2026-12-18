@@ -175,11 +175,13 @@ export function eligibleWinHosts(hosts: readonly Host[]): string[] {
     && /^[a-zA-Z0-9][\w.-]*$/.test(h.host)).map(h => h.host);
 }
 
+const SNAPSHOT_REASONS = new Set(['uia-frozen', 'dpi-unavailable', 'scale-mismatch', 'save-failed', 'save-timeout', 'capture-failed', 'capture-timeout']);
+
 type Clip = {
   id: string; caption: string; start_ms: number; end_ms: number; result: string; reason?: string;
-  /** 'none' = UIA froze before a masked final frame could be taken — no image is stored, only the reason and the moment */
+  /** 'none' = masked final frame could not be captured — no image is stored, only the reason and the moment */
   snapshot_source?: 'window' | 'foreground' | 'screen' | 'none';
-  snapshot_reason?: 'uia-frozen'; snapshot_ms?: number;
+  snapshot_reason?: 'uia-frozen' | 'dpi-unavailable' | 'scale-mismatch' | 'save-failed' | 'save-timeout' | 'capture-failed' | 'capture-timeout'; snapshot_ms?: number;
   frames: [number, number] | null; masks: { kind: string; rect: number[] }[];
 };
 
@@ -200,7 +202,7 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
       const frozen = snapshot_source === 'none';
       if (snapshot_source !== undefined && (!['fail', 'timeout'].includes(row.result) || (frozen ? !!row.sha256 : !row.sha256) ||
           !['window', 'foreground', 'screen', 'none'].includes(snapshot_source))) throw Error('timeline snapshot');
-      if (frozen ? snapshot_reason !== 'uia-frozen' || !Number.isSafeInteger(snapshot_ms) || snapshot_ms! < start_ms
+      if (frozen ? !snapshot_reason || !SNAPSHOT_REASONS.has(snapshot_reason) || !Number.isSafeInteger(snapshot_ms) || snapshot_ms! < start_ms
           : snapshot_reason !== undefined || snapshot_ms !== undefined) throw Error('timeline snapshot');
       if (clip.id !== row.id || (row.result === 'skip' && masks?.length) ||
           !Number.isSafeInteger(start_ms) || start_ms < 0 ||
@@ -229,6 +231,8 @@ async function collectTimeline(dir: string, transport: ScenarioTransport, rows: 
       await transport.fetch(names);
       for (const name of names) if (!statSync(join(dir, name)).size) throw Error('missing frame');
     }
+    const lastReason = timeline.steps.at(-1)?.snapshot_reason;
+    if (lastReason) return lastReason;
     if (timeline.reason === 'recording-truncated') return timeline.reason;
     if (complete && raw.complete !== true) throw Error('incomplete timeline');
     timeline.complete = complete;
@@ -312,8 +316,14 @@ export async function runScenario(o: Input): Promise<ScenarioResult> {
   }
   let recording: string | undefined;
   if (capture) {
+    let timelineFailed = false;
     try { recording = await collectTimeline(dir, transport, rows, reason === 'pass'); }
-    catch { if (reason === 'pass') reason = 'timeline'; }
+    catch { timelineFailed = true; if (reason === 'pass') reason = 'timeline'; }
+    // Never present an earlier successful step as the final snapshot when
+    // the final step has no verified snapshot or the timeline could not be checked.
+    if ((recording && SNAPSHOT_REASONS.has(recording)) || (timelineFailed && !rows.at(-1)?.sha256)) {
+      lastFrame = undefined;
+    }
   }
   if (rows.at(-1)?.result === 'needs-human') return { result: 'needs-human', reason: 'uac' };
   if (skipped.length && reason === 'pass') reason = 'skip';

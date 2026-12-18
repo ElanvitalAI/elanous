@@ -16,6 +16,10 @@ import { radiusSkips } from '../kit/tsc-radius/index.js';
 import { loadTscRadiusPolicy } from '../kit/tsc-radius/live.js';
 import { memoizeGit } from '../kit/hq-git-offload/index.js';
 import { KNOB, knobOf, liveKnobLookup, type KnobCarrier } from '../kit/resource-facts/cap-knobs.js';
+import { readWorldActors, resolveFacts } from '../kit/resource-facts/facts.js';
+import { loadHostTagSchema, ratchetGateHosts } from '../kit/resource-facts/host-tags.js';
+import { liveReservations } from '../kit/resource-facts/availability.js';
+import { declaredHqHost } from '../hq/declaration.js';
 
 export type LandCheckKind = 'tsc' | 'isolation';
 type CheckStatus = 'passed' | 'failed' | 'conflict' | 'unmeasured';
@@ -221,11 +225,11 @@ export function scriptPath(kind: LandCheckKind): string {
   return resolve(import.meta.dir, `../../scripts/land/${kind}-remote.sh`);
 }
 
-export function liveRemoteIo(policy: LandChecksPolicy): RemoteIo {
+export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-checks'): RemoteIo {
   const connect = `ConnectTimeout=${policy.sshConnectTimeoutSec}`;
   return {
     createBundle(tree, pr, head, main) {
-      const refs = [`refs/land-checks/head-${pr}-${process.pid}`, `refs/land-checks/main-${pr}-${process.pid}`];
+      const refs = [`refs/${bundleNamespace}/head-${pr}-${process.pid}`, `refs/${bundleNamespace}/main-${pr}-${process.pid}`];
       let dir: string | undefined;
       let success = false;
       const git = (args: string[]) => spawnSync('git', ['-C', tree, ...args], { encoding: 'utf8' });
@@ -376,19 +380,69 @@ export function defaultHostsFor(_kind: LandCheckKind, log: (line: string) => voi
   return ranking.ordered;
 }
 
+/** The ratchet worker already accepts a bundle over SSH and reports its own verdict and test diagnostics. */
+function runRatchetPreflight(pr: string, head: string, main: string, repo: string, worker: string, requested?: string[]): number {
+  const refuse = (reason: string): number => {
+    console.log(`RATCHET_PREFLIGHT result=unmeasured reason=${reason}`);
+    return 2;
+  };
+  const world = readWorldActors();
+  if (!world.actors) return refuse(`resource-facts-read-failed (${world.warning})`);
+  const schema = loadHostTagSchema();
+  const facts = resolveFacts({ actors: world.actors, ledger: null, policy: null, tagSchema: schema, hqHost: declaredHqHost(), reservations: liveReservations() });
+  const allowed = ratchetGateHosts(facts.hosts, schema);
+  if (!allowed.length) return refuse('no-gate-hosts');
+  const hosts = ratchetGateHosts(facts.hosts, schema, requested);
+  if (!hosts.length) return refuse('requested-hosts-not-allowed');
+  const policy = loadLandChecksPolicy();
+  const io = liveRemoteIo(policy, 'op-ratchet-preflight');
+  const bundle = io.createBundle(repo, pr, head, main);
+  if (!bundle) return refuse('bundle-create-failed');
+  try {
+    for (const host of hosts) {
+      const remote = `/tmp/op-ratchet-preflight-${pr}-${head.slice(0, 12)}-${process.pid}.bundle`;
+      if (io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000) !== true) {
+        console.error(`RATCHET_HOST host=${host} result=unmeasured reason=bundle-copy-failed`);
+        continue;
+      }
+      // Share the remote heavy-check wall budget. The graph or train also bounds the entire dispatch.
+      const result = io.ssh(host, [pr, head, main, remote], worker, policy.timeoutSec.isolation * 1000);
+      const line = result.stdout.split(/\r?\n/u).filter(l => l.startsWith('RATCHET_PREFLIGHT ')).at(-1); // ES2022 lib: no findLast
+      const word = line?.match(/\bresult=(\S+)/u)?.[1];
+      if (result.stderr) console.error(result.stderr.trimEnd());
+      console.log(result.stdout.trimEnd());
+      if ((result.status === 0 && word === 'passed') || (result.status === 1 && word === 'failed')) {
+        console.error(`RATCHET_HOST host=${host} result=${word}`);
+        return result.status;
+      }
+      console.error(`RATCHET_HOST host=${host} result=unmeasured reason=worker-exit-${result.status}`);
+    }
+    return refuse('all-gate-hosts-unmeasured');
+  } finally { io.removeLocal(bundle); }
+}
+
 if (import.meta.main) {
-  const usage = 'usage: bun src/land-graph/land-checks-remote.ts <tsc|isolation> <pr> <head40> <main40> --repo <dir> [--hosts "h1 h2"] [--json]';
+  const usage = 'usage: bun src/land-graph/land-checks-remote.ts <tsc|isolation|ratchet> <pr> <head40> <main40> --repo <dir> [--hosts "h1 h2"] [--json | --worker <ratchet-worker.sh>]';
   const args = process.argv.slice(2);
   const [kind, pr, head, main] = args;
-  let repo: string | undefined; let hosts: string[] | undefined; let json = false; let bad = false;
+  let repo: string | undefined; let worker: string | undefined; let hosts: string[] | undefined; let json = false; let bad = false;
   for (let i = 4; i < args.length; i++) {
     if (args[i] === '--repo' && args[i + 1] && !repo) repo = args[++i];
     else if (args[i] === '--hosts' && args[i + 1] !== undefined && hosts === undefined) hosts = args[++i].trim().split(/\s+/).filter(Boolean);
+    else if (args[i] === '--worker' && args[i + 1] && worker === undefined) worker = args[++i];
     else if (args[i] === '--json' && !json) json = true;
     else bad = true;
   }
-  if (bad || (kind !== 'tsc' && kind !== 'isolation') || !/^\d+$/.test(pr ?? '') || !/^[a-f\d]{40}$/i.test(head ?? '') || !/^[a-f\d]{40}$/i.test(main ?? '') || !repo || hosts?.some(h => !/^[a-z\d_.@:-]+$/i.test(h) || h.startsWith('-'))) {
+  if (bad || (kind === 'ratchet' ? !worker || json : worker !== undefined) || (kind !== 'tsc' && kind !== 'isolation' && kind !== 'ratchet') || !/^\d+$/.test(pr ?? '') || !/^[a-f\d]{40}$/i.test(head ?? '') || !/^[a-f\d]{40}$/i.test(main ?? '') || !repo || hosts?.some(h => !/^[a-z\d_.@:-]+$/i.test(h) || h.startsWith('-'))) {
     console.error(usage); process.exitCode = 2;
+  } else if (kind === 'ratchet') {
+    try {
+      const lane = [process.env.LAND_RATCHET_HOST, process.env.LAND_RATCHET_FALLBACK].filter((h): h is string => Boolean(h));
+      process.exitCode = runRatchetPreflight(pr, head, main, repo, worker!, hosts ?? (lane.length ? lane : undefined));
+    } catch (error) {
+      console.error(`RATCHET_PREFLIGHT result=unmeasured reason=${String(error).replace(/\s+/gu, ' ')}`);
+      process.exitCode = 2;
+    }
   } else {
     try {
       const policy = loadLandChecksPolicy();

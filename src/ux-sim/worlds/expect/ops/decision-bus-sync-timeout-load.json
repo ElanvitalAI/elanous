@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DECISION-BUS-SYNC-TIMEOUT-LOAD": {
+      "expect": "green",
+      "reason": "Both loaded sync windows deliver one new decision within 90 seconds.",
+      "greenSince": "2026-12-18 DECISION-BUS-SYNC-TIMEOUT-LOAD"
+    }
+  }
+}

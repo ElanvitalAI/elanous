@@ -21,35 +21,46 @@ export interface OwnerLiveness {
 }
 
 export function resolveLiveOwner(owner: string, l: OwnerLiveness, o: { readonly exclude?: readonly string[] } = {}): { owner: string; why: string | null; dead?: true } {
-  // `exclude` = addresses the row may never name (the organ itself · self_owned_rx). r1e: kept apart from `seen` — the walk still
-  // passes THROUGH an excluded node (reads its deputy / up) and only never returns it.
-  const excluded = new Set<string>((o.exclude ?? []).map(a => a.toUpperCase()));
-  const seen = new Set<string>();
-  const notes: string[] = [];
-  let cur = owner.toUpperCase();
-  for (let i = 0; i < 8; i++) { // not-policy: a chain bound (owner → deputy → up … is a handful of addresses)
-    seen.add(cur);
-    const v = l.live(cur);
-    const ex = excluded.has(cur);
-    if (!ex && (v === 'not-a-loop' || v === true)) return { owner: cur, why: notes.length ? notes.join(' · ') : null };
-    const next = [l.deputy(cur), l.up(cur)].find((a): a is string => !!a && !seen.has(a.toUpperCase())) ?? null;
-    notes.push(`owner ${cur} ${ex ? 'excluded (the organ itself)' : 'silent'} → ${next ?? 'no candidate'}`);
-    if (!next) break;
-    cur = next.toUpperCase();
-  }
-  return { owner: owner.toUpperCase(), why: `${notes.join(' · ')} · no live owner on the chain — kept ${owner.toUpperCase()}`, dead: true };
+  return resolveLiveOwnerBody(owner, l, o).legacy;
 }
 
-/** Live reader: the shared loop-liveness probe ⊕ liaison-map deputy / up. */
-export function liveOwnerLiveness(stateRoot: string, now: Date): OwnerLiveness {
-  const { loopBodyLive } = require('../mail-door/loop-liveness.js') as typeof import('../mail-door/loop-liveness.js');
-  const { loopAgentIdOf } = require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js');
-  const { loadLiaisonMap } = require('../liaison/index.js') as typeof import('../liaison/index.js');
-  const probe = loopBodyLive({ stateRoot, now: () => now });
-  const map = loadLiaisonMap();
+/** OWNER-BODY-RESOLVE: the Rx owner walk through THE canonical resolver (kit/owner-body resolveOwnerBody · breadth-first deputy ⊕ up —
+ *  an acting `up` is found even when the `deputy` branch is dead). `exclude` = addresses the row may never name (the organ itself ·
+ *  self_owned_rx) — r1e: the walk passes THROUGH an excluded node and only never returns it. `legacy` = the Rx row's owner ⊕ the
+ *  «[책임 승계]» line (a dead chain keeps the original owner, dead: true) · `resolved` = the body that receives it (the stand-in
+ *  when dead) — the row's resolved_body. */
+export function resolveLiveOwnerBody(owner: string, l: OwnerLiveness, o: { readonly exclude?: readonly string[] } = {}):
+  { legacy: { owner: string; why: string | null; dead?: true }; resolved: import('../owner-body/index.js').ResolvedOwnerBody } {
+  const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
+  const policy = ob.loadOwnerBodyPolicy();
+  const excluded = new Set<string>((o.exclude ?? []).map(a => a.toUpperCase()));
+  const start = owner.toUpperCase();
+  // the reader already applied the canonical verdict (liveOwnerLiveness) — a seat is kept, a bodiless seat reads false
+  const resolved = ob.resolveOwnerBody(start, ob.factsFromLiveness(l), { seatsWithoutBody: [], proxy: policy.proxy }, { exclude: [...excluded] });
+  if (resolved.via === 'self') return { legacy: { owner: start, why: null }, resolved };
+  // the notes read in visit order: «owner X silent → Y» where Y is the next address the walk visited
+  const visited = resolved.path;
+  const note = (a: string) => `owner ${a} ${excluded.has(a) ? 'excluded (the organ itself)' : 'silent'}`;
+  const notes = visited.slice(0, -1).map((a, i) => `${note(a)} → ${visited[i + 1]}`);
+  if (!resolved.proxy) return { legacy: { owner: resolved.resolved_body, why: notes.join(' · ') }, resolved };
+  notes.push(`${note(visited.at(-1)!)} → no candidate`);
+  return { legacy: { owner: start, why: `${notes.join(' · ')} · no live owner on the chain — kept ${start}`, dead: true }, resolved };
+}
+
+/** Live reader — OWNER-BODY-RESOLVE (0.4.20): «live» = the ONE body verdict of kit/owner-body (a loop whose body ACTS and ticked inside
+ *  the shared loop-liveness window · or a seat) — an observe-only body (12-18 TC = tc-super-agent · elan-organ.observe: it ticks, it
+ *  never acts on an Rx) is not live, so the row walks on to its deputy / up. 'not-a-loop' = a seat (kept) · a bodiless seat
+ *  (owner-body.yaml seats_without_body) reads silent. `facts` may be injected (scenes) — the verdict is the canonical one. */
+export function liveOwnerLiveness(stateRoot: string, now: Date, facts?: import('../owner-body/index.js').OwnerBodyFacts): OwnerLiveness {
+  const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
+  const policy = ob.loadOwnerBodyPolicy();
+  const f = facts ?? ob.liveOwnerBodyFacts(stateRoot, now, policy);
   return {
-    live: a => (loopAgentIdOf(a) ? probe(a) : 'not-a-loop'),
-    deputy: a => map?.actors.get(a)?.deputy ?? null,
-    up: a => map?.actors.get(a)?.up ?? null,
+    live: a => {
+      if (f.act(a.toUpperCase()) === 'not-a-loop' && !policy.seatsWithoutBody.includes(a.toUpperCase())) return 'not-a-loop';
+      return ob.bodyVerdictOf(a, f, policy).verdict === 'acting';
+    },
+    deputy: a => f.deputy(a),
+    up: a => f.up(a),
   };
 }

@@ -654,6 +654,9 @@ export interface RunNexusOptions {
   mcpEnabled?: boolean;
   /** Test seams for observing the MCP reload callback through the real NEXUS server wiring. */
   startNexusHttpServerFn?: typeof startNexusHttpServer;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER (T2) test seam — the daemon-start kick's spawn boundary. Absent (production) = live config dir ·
+   *  `spawnElanous` detached · 5 s after boot. Present = the same kick, reached in a test boot too, starting through this boundary. */
+  doctorContractKick?: Pick<import('../cli/doctor-contract-kick.js').DoctorKickDeps, 'configDir' | 'spawnDetached' | 'platform' | 'contract'> & { delayMs?: number };
   /** Test-only fake app action providers and credentials; production never supplies this. */
   appActionDepsForTesting?: Omit<Partial<AppActionDeps>, 'secrets'>;
   /** Test-only observer sink to assert events emitted by the production Nexus boot wiring. */
@@ -3505,6 +3508,27 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         void import('../web-terminal/preview-tap-registry.js').then(() => import('../preview/terminal.js')).catch(() => undefined);
       }, 1_500);
       (warm as { unref?: () => void }).unref?.();
+    }
+    if (!opts.startNexusHttpServerFn || opts.doctorContractKick) {
+      const seam = opts.doctorContractKick;
+      // DOCTOR-CONTRACT-CLI-TRIGGER (T2 · 내부 문서 `DOCTOR-CONTRACT` §3): every CLI update route ends in a daemon start —
+      // carry out the doctor contract difference in a detached child (nothing pending = no child · never waited on).
+      const doctorKick = setTimeout(() => {
+        void Promise.all([import('../cli/doctor-contract-kick.js'), import('../instance/spawn-elanous.js'), import('../elanous-config-dir.js')])
+          .then(([{ kickDoctorUpgrade }, { spawnElanous }, { getElanousConfigDir }]) => kickDoctorUpgrade('daemon-start', seam ? {
+            configDir: seam.configDir, spawnDetached: seam.spawnDetached, live: true,
+            ...(seam.platform ? { platform: seam.platform } : {}), ...(seam.contract ? { contract: seam.contract } : {}),
+          } : {
+            configDir: getElanousConfigDir(),
+            spawnDetached: args => new Promise<void>((resolveSpawn, rejectSpawn) => {
+              const child = spawnElanous(args, { detached: true, stdio: 'ignore', windowsHide: true });
+              child.once('spawn', () => { child.unref(); resolveSpawn(); });
+              child.once('error', rejectSpawn);
+            }),
+          }))
+          .catch(() => undefined);
+      }, seam?.delayMs ?? 5_000);
+      (doctorKick as { unref?: () => void }).unref?.();
     }
     const trustedTlsEdge = trustedTlsEdgeFromEnv();
     const { loadDeclaredPluginHandler } = await import('../plugins/core/declared-handler.js');

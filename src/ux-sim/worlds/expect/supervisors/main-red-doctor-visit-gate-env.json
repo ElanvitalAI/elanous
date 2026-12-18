@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-DOCTOR-VISIT-GATE-ENV": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-DOCTOR-VISIT-GATE-ENV",
+      "reason": "Doctor visit reports a refused ledger write instead of a false success through the CLI entry point."
+    }
+  }
+}

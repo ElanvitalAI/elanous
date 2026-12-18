@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/POST-LAND-CORE-45581": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Failed listings leave setup idle unless distro absence is confirmed. Only missing WSL requests elevation."
+    }
+  }
+}

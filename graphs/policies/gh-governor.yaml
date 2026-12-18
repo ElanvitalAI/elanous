@@ -37,6 +37,10 @@ budget:
   actor_overrides: {}              # actor key → per-hour number (e.g. { 'pane:w1:p2': 200 })
   graphql_global_per_hour: 4000    # global sum cap across all seats + reserved lanes (leaves 1000/h headroom under GitHub 5000/h)
   land_lane_reserve_per_hour: 1000 # GH-BUDGET-DIRECT-LAND-GIT: slice of global cap reserved for land lanes (non-lane seats stop at global - reserve)
+  # GUARDIAN-SLOT-STALE-GH-BUDGET (12-18 13:54 KST · land lane 1056/1200 held the land slot cap at 1 while the global ledger was 2216/4000
+  # and GitHub 4285/5000): a lane's number is its reservation, not its wall — it may borrow the measured global headroom (global cap −
+  # calls that reached GitHub in the last hour) above this many kept for every other seat. Re-measured on every call (rolling hour).
+  lane_borrow_keep_per_hour: 1000
 
 # Local git single source of truth (LATEST-LOCAL-GIT-SOURCE · open-pr-snapshot.ts):
 # latest-refresh fetches origin/main + open PR heads (+refs/pull/<N>/head:refs/remotes/origin/pr/<N>) via git (API 0).
@@ -75,6 +79,14 @@ lanes:
   op-land-chain:                   # Claude OP land · direct-land · pregate (pregate.py sets ELANOUS_ACTOR=op-land-chain when unset → actor:op-land-chain)
     actors: [actor:op-land-chain, graph:direct-land, actor:direct-land, actor:op-direct-land]
     graphql_per_hour: 2000         # GH-BUDGET-RAISE-1206: pregate.py · op-direct-land-v2 · op-waiver · enqueue-* default ELANOUS_ACTOR=op-land-chain
+
+# MAIN-PROTECT-LAND-STAMP (0.4.19 P1 · 대표 12-18 · seat-state/OP/plans/MAIN-PROTECT-1218.md): the land train's commit status.
+# main protection requires this status (required status check · enforce_admins) · the door (land-train-stamp.ts) writes it on the
+# PR head right before a `pr merge --match-head-commit` by an actor of these lanes, and refuses a write of it by any other actor.
+# Rollback: delete this block (no stamp · no guard) — only AFTER main protection's required check is removed.
+land_train_stamp:
+  context: elanous/land-train
+  lanes: [land-graph, op-land-chain]
 
 # GH-QUOTA-BURN-1204 (0.4.5 P0 · 대표 12-04 06:13·06:25 KST): GitHub's own counter (src/kit/gh-governor/rate-window.ts).
 # 06:10 KST REST core 0/5000 while this ledger showed ~35 REST rows/h: the burner (PR census · 400 REST per child PR) ran outside

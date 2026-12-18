@@ -102,7 +102,7 @@ test('both prlctl branches read large stdout (base64 frames over 1 MiB) and quot
   }) as never;
   for (const host of ['local', 'mac-a']) {
     const r = prlRun(host, spawn)(['exec', 'Windows 11', '--current-user', 'powershell', '-Command', "Get-Item 'x'"], 1000);
-    expect(r).toEqual({ status: 0, stdout: big });
+    expect(r).toEqual({ status: 0, stdout: big, stderr: "" });
   }
   expect(seen[0]).toMatchObject({ cmd: 'prlctl', args: ['exec', 'Windows 11', '--current-user', 'powershell', '-Command', "Get-Item 'x'"] });
   expect(seen[1].cmd).toBe('ssh');

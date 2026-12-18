@@ -3,7 +3,8 @@ import { createReadStream, copyFileSync, lstatSync, mkdirSync, mkdtempSync, read
 import { isAbsolute, join } from 'node:path';
 import { stringify, parse } from 'yaml';
 import type { ReleaseManifest } from '../../src/cli/release-cli.js';
-import { macBuildEnv, resolveMacSigning, runWithInput, unlockMacKeychain, verifyMacRelease, withMacNoticeLine, type InputRunner, type MacSignPolicy } from './desktop-mac-sign.js';
+import { macBuildEnv, resolveMacSigning, runWithInput, unlockMacKeychain, verifyMacHelper, withMacHelperNoticeLine, verifyMacRelease, withMacNoticeLine, type InputRunner, type MacHelperPolicy, type MacSignPolicy } from './desktop-mac-sign.js';
+import { releaseLedgerRoot } from '../../src/instance/resolve.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type CommandRunner, type GraphContext } from './node-verdict.js';
 
 interface DesktopReleasePolicy {
@@ -28,6 +29,7 @@ interface DesktopReleasePolicy {
   feed_signing_key_env: string;
   feed_signing_kid_env: string;
   mac_sign: MacSignPolicy;
+  mac_helper: MacHelperPolicy;
 }
 
 export function desktopReleasePolicy(): DesktopReleasePolicy {
@@ -73,6 +75,8 @@ export interface DesktopBuildDeps {
   /** stdin runner for the keychain unlock (the password never goes to argv). */
   readonly runInput?: InputRunner;
   readonly elnBin?: string;
+  /** RTCU-NATIVE-MAC-HELPER-SIGN DR history folder · default = release ledger root ⊕ policy mac_helper.dr_history_dir. */
+  readonly drHistoryDir?: string;
 }
 
 export async function runDesktopBuild(context: GraphContext, run = runCommand, deps: DesktopBuildDeps = {}) {
@@ -104,6 +108,10 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
       app, policy.build_timeout_ms);
     }
     const macSign = verifyMacRelease(output, signing, policy.mac_sign, run, policy.command_timeout_ms);
+    // RTCU-NATIVE-MAC-HELPER-SIGN — helper in the bundle ⊕ strict signature ⊕ app/helper DR against the previous release.
+    const macHelper = verifyMacHelper({ desktopDir: app, output, version: manifest.version, previousVersion: context.input.previousVersion,
+      historyDir: deps.drHistoryDir ?? join(releaseLedgerRoot(), policy.mac_helper.dr_history_dir) }, policy.mac_sign, policy.mac_helper,
+    run, policy.command_timeout_ms);
     // DESKTOP-MAIN-BOOT-NODE-SAFE — the main bundle the installers carry must load under Node (Electron's runtime) before any
     // installer is staged: a load-time throw is an app that never opens a window (12-15 · join(import.meta.dir) under Node).
     desktopCommand(run, 'bun', ['scripts/boot-smoke.ts', 'dist/main.js'], app, policy.command_timeout_ms);
@@ -111,7 +119,8 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
     mkdirSync(assetsDir);
     const installers = ['.dmg', '.exe'].map(ext => singleArtifact(output, ext));
     for (const name of installers) copyFileSync(join(output, name), join(assetsDir, name));
-    writeFileSync(join(assetsDir, policy.notice_file), withMacNoticeLine(policy.notice, policy.mac_sign.notice_line));
+    // The DR record stays in the release ledger history and this receipt (the upload node publishes exactly three assets).
+    writeFileSync(join(assetsDir, policy.notice_file), withMacHelperNoticeLine(withMacNoticeLine(policy.notice, policy.mac_sign.notice_line), macHelper.noticeLine));
     const assets = await Promise.all([...installers, policy.notice_file].map(async name => ({
       name, sha256: await desktopDigest(join(assetsDir, name), 'sha256', 'hex'),
     })));
@@ -126,7 +135,7 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
       version: manifest.version, files: [{ url: zip, sha512, size: lstatSync(zipPath).size }], path: zip, sha512,
     }));
     return { outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version,
-      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-developer-id-notarized/windows-unsigned', macSign,
+      commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-developer-id-notarized/windows-unsigned', macSign, macHelper,
       summary: 'Desktop installers and macOS update staged with signing notice' };
   } catch (error) {
     rmSync(work, { recursive: true, force: true });
@@ -137,14 +146,8 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
 }
 
 if (import.meta.main && process.argv[2] === '--daily') {
-  try {
-    const { runDailyDesktop } = await import('./desktop-daily.js');
-    await runDailyDesktop(process.argv.slice(3), process.env.ELANOUS_RELEASE_STEP_RECEIPT);
-  } catch {
-    // Child command errors may contain signing credentials. Only identify the failed visit.
-    console.error('Windows desktop release incomplete. Check the preceding receipt and signing or feed configuration.');
-    process.exitCode = 1;
-  }
+  const { runDailyDesktopCli } = await import('./desktop-daily.js');
+  process.exitCode = await runDailyDesktopCli(process.argv.slice(3), process.env.ELANOUS_RELEASE_STEP_RECEIPT);
 } else if (import.meta.main) {
   try {
     const context = readGraphContext();

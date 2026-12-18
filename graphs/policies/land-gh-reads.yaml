@@ -1,0 +1,22 @@
+# LAND-GRAPH-GH-CALL-BUDGET (0.4.19 P0 · 대표 12-04 «GitHub API 는 로컬 git 에서 대부분 해결 · 내부 캐시» · 12-18 14:1x «git 은 로컬
+# 최신을 싱크하고 로컬에서 웬만해서 다 히스토리»). Reader: src/land-graph/landed-local.ts.
+#
+# S: the land graph reads a MERGED PR's facts (files · author · merge commit) for the post-land window and the fleet-proposal close.
+# C: 12-18 실측 — every land run spent ~140 `gh pr view` (1h 1 009 ok + 99 budget refusals) re-reading the parents of 128 open fleet
+#    proposals, most still OPEN; the lane's own GraphQL budget ran dry → guardian land slot 1 [gh-budget] → 3 lands/h.
+# Q: how does a land run know «merged or not» without GitHub?
+# A: open = the shared open-PR snapshot · merged = a squash commit «(#N)» on the local origin/main · a merged PR's facts never change
+#    → read once from GitHub, kept in <stateRoot>/land-graph/landed-facts.json. GitHub is asked only for a merged PR not yet cached
+#    (or one older than the local history), at most `reads_per_run` per land run.
+version: 1
+# gh `pr view` reads of merged-PR facts one land run (one deps instance) may spend · over = «unknown this run, retry next run».
+reads_per_run: 5
+# a long-lived holder (land train serve) re-arms its read budget after this many seconds.
+budget_window_sec: 300
+# a PR GitHub answered «not merged» (closed / other base) when local git could not tell — not asked again for this long.
+negative_ttl_sec: 3600
+# merged-PR facts kept in the cache file (newest PR numbers kept).
+cache_max: 3000
+# the local origin/main window the merged index reads (git log -n · then incremental <savedTip>..<tip>) — a PR older than it asks
+# GitHub (budgeted). #47923 r1: an unbounded log of the real repo is > 1 MiB.
+main_log_max_commits: 20000

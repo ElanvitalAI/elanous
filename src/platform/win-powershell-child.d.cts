@@ -7,8 +7,9 @@ export function spawnWindowsPowerShell<T>(
   args: string[] | string, parent?: Env, file?: string, options?: PowerShellOptions,
 ): T;
 interface PowerShellOptions {
-  runtime?: string;
   discovered?: string;
+  /** Reads the Elanous pwsh marker (WIN-PWSH7-CHILD-FIRST) — default node:fs; a test universe passes a fake one. */
+  fs?: { readFileSync(file: string, encoding: 'utf8'): string; existsSync(file: string): boolean };
   probe?: (file: string, args: string[], opts: import('node:child_process').SpawnSyncOptionsWithStringEncoding) => { status: number | null; stdout?: string } | null;
 }
 export function resolvePowerShell(parent?: Env, options?: PowerShellOptions): { file: string; version: string | null };

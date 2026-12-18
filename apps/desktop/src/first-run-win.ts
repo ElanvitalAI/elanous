@@ -140,6 +140,8 @@ export function cliSourceText(pkg: KitCliPackage): string | null {
 // PowerShell 5.1 `Set-Content -Encoding UTF8` puts a BOM in front.
 export const KIT_CHECK_FILE = 'check.json';
 const KIT_CHECK_ROWS: readonly KitCheckRowId[] = ['WSL', 'Ubuntu', 'PowerShell', 'Elanous'];
+/** Native mode names its own tools. WSL and Ubuntu appear only when the person adds that mode. */
+const NATIVE_CHECK_ROWS: readonly KitCheckRowId[] = ['PowerShell', 'Elanous'];
 const KIT_TEXT_MAX = 400;
 const KIT_IT_MAX = 12;
 
@@ -159,13 +161,17 @@ export function kitCheckComplete(bytes: Uint8Array): boolean {
 }
 
 /** check.json → the table and the blocked codes; null when it is not that JSON (broken, or nothing the screen can show). */
-export function readKitCheck(bytes: Uint8Array): KitEnvCheck | null {
+export function kitCheckRowIds(mode: 'native' | 'wsl' = 'wsl'): readonly KitCheckRowId[] {
+  return mode === 'native' ? NATIVE_CHECK_ROWS : KIT_CHECK_ROWS;
+}
+
+export function readKitCheck(bytes: Uint8Array, mode: 'native' | 'wsl' = 'wsl'): KitEnvCheck | null {
   let doc: unknown;
   try { doc = JSON.parse(decodeKitLog(bytes).replace(/^﻿/, '')); } catch { return null; }
   if (!isRecord(doc) || doc.complete !== true || !isRecord(doc.rows)) return null;
   const rowsDoc = doc.rows;
   let present = 0;
-  const rows = KIT_CHECK_ROWS.map((id) => {
+  const rows = kitCheckRowIds(mode).map((id) => {
     const cell = listOf(rowsDoc[id]);
     if (!cell.length) return { id, status: 'UNKNOWN' as KitCheckStatus, text: '' };
     present += 1;

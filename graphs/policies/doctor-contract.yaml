@@ -1,0 +1,16 @@
+# DOCTOR-CONTRACT-REV (대표 12-18 08:2x «업그레이드될 때 PowerShell 7 이 설치되게 · doctor 계약이 바뀔 때 어떻게 할지»)
+# 🔗 내부 문서 `DOCTOR-CONTRACT` §1
+# The doctor contract: which doctor rows an installation must have passed, per platform. A rule, not an operating value — no
+# timeouts or retry counts here. `eln doctor --upgrade` compares it with the installation's record
+# (<config dir>/doctor-contract.state.json) and carries out only the items that are new or whose rev moved.
+#   id       = a doctor --onboarding row id (env row or tool) — the repair is that row's own fix line, never a copy
+#   grade    = auto (user scope · no UAC · runs quietly) | guided (a person's step, shown once) | optional (offered, never run)
+#              an auto item whose row needs an administrator runs as guided — UAC is never automatic
+#   rev_from = where the item's rev comes from (a lock file key) — no version literal is repeated here; absent = `since`
+version: 1
+items:
+  - id: pwsh-runtime
+    platforms: [win32]
+    since: '0.4.19'
+    grade: auto
+    rev_from: { lock: graphs/policies/win-pwsh-runtime.lock.yaml, key: version }

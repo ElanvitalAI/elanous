@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-REVOKED-CODE-STALE-GREEN": {
+      "expect": "green",
+      "greenSince": "DESKTOP-REVOKED-CODE-STALE-GREEN",
+      "reason": "Connections & codes asks the relay per row on open and on a timer: withdrawn codes say so (with Remove to restore), ended ones say ended, and an unreachable relay shows «could not check» with the last check time — never green."
+    }
+  }
+}

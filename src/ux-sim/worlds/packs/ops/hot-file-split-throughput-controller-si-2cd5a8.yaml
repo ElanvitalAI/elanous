@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-THROUGHPUT-CONTROLLER-SI-2CD5A8
+    module: src/ux-sim/sim-world/ops/hot-file-split-throughput-controller-si-2cd5a8.ts

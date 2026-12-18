@@ -6,10 +6,10 @@
 // (last-tick.json · kit/judge-queue rows) → one receipt-supply request to DSP → the TC sweep verifies on its KPI.
 // Fakes: the stage facts (the doctor's numbers) · the clock · the mail ports (recorded). Literal expectations (OPS-RULES 11).
 //   BASIC      — judge jam → Rx → butler re-requests the evidence cells (oldest first) → facts recover → verified
-//   LADDER     — the lever was pulled but the queue stays old → due passes → COS → OP
+//   LADDER     — the lever was pulled but the queue stays old → due passes → TC → OP
 //   TORN       — the TC ledger has a torn line → one incident line (once a day) · lever 0 · butler state untouched
-//   NO-AUTH    — the table maps the cause to a decision the butler does not own → handed to COS · lever 0
-//   NO-LEVER   — GATE-DESK owes a pregate row and has no lever → handed to COS (never silently ignored)
+//   NO-AUTH    — the table maps the cause to a decision the butler does not own → handed to TC · lever 0
+//   NO-LEVER   — GATE-DESK owes a pregate row and its body has not wired the lever → handed to TC (never silently ignored)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadElanLedgerPolicy, readRx } from '../../../kit/elan-ledger/index.js';
@@ -70,9 +70,9 @@ async function ladder(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   await u.tc(30, JAM);
   if (u.rows()[0]?.status !== 'done') return fail('LADDER: inside the due the done row waits for its verify', u.rows()[0]);
   await u.tc(61, JAM);
-  if (u.rows()[0]?.actor !== 'COS' || u.rows()[0]?.status !== 'handoff') return fail('LADDER: due passed with the queue still old → COS', u.rows()[0]);
+  if (u.rows()[0]?.actor !== 'TC' || u.rows()[0]?.status !== 'handoff') return fail('LADDER: due passed with the queue still old → TC', u.rows()[0]);
   await u.tc(61 + handoff + 1, JAM);
-  if (u.rows()[0]?.actor !== 'OP') return fail('LADDER: COS missed too → OP', u.rows()[0]);
+  if (u.rows()[0]?.actor !== 'OP') return fail('LADDER: TC missed too → OP (ledger V9 tail)', u.rows()[0]);
   ctx.recorder.event('rx-sub-ladder', { actor: u.rows()[0]?.actor, why: u.rows()[0]?.why });
   return null;
 }
@@ -100,8 +100,8 @@ async function noAuthority(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   // a table that grants the butler a decision it does not own (land-repair is TRAIN-MANAGER's in the shipped authority file)
   const policy = { ...shipped, levers: { ...shipped.levers, 'JUDGE-BUTLER': { 'judge-queue-jam': { lever: 'judge-evidence-rerequest', authority: 'land-repair' } } } };
   const h = subRxTick({ stateRoot: u.root, actor: 'JUDGE-BUTLER', now: at(1), levers: u.levers, policy });
-  if (h.pulled.length || h.handedUp.length !== 1 || h.handedUp[0]!.to !== 'COS' || !h.handedUp[0]!.why.includes('no authority')) return fail('NO-AUTH: handed to COS with the reason · lever 0', h);
-  if (u.rows()[0]?.actor !== 'COS' || u.rows()[0]?.status !== 'handoff') return fail('NO-AUTH: the row now belongs to COS', u.rows()[0]);
+  if (h.pulled.length || h.handedUp.length !== 1 || h.handedUp[0]!.to !== 'TC' || !h.handedUp[0]!.why.includes('no authority')) return fail('NO-AUTH: handed to TC with the reason · lever 0', h);
+  if (u.rows()[0]?.actor !== 'TC' || u.rows()[0]?.status !== 'handoff') return fail('NO-AUTH: the row now belongs to TC', u.rows()[0]);
   if (u.posts.length) return fail('NO-AUTH: no request mail without authority', u.posts);
   ctx.recorder.event('rx-sub-no-auth', { handedUp: h.handedUp });
   return null;
@@ -111,9 +111,10 @@ async function noLever(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
   const u = universe(ctx, 'no-lever');
   await u.tc(0, PREGATE);
   if (u.rows()[0]?.actor !== 'GATE-DESK') return fail('NO-LEVER: TC writes the pregate row to GATE-DESK', u.rows());
-  const h = subRxTick({ stateRoot: u.root, actor: 'GATE-DESK', now: at(1), levers: liveLevers('GATE-DESK', u.root) });
-  if (h.handedUp.length !== 1 || h.handedUp[0]!.to !== 'COS' || !h.handedUp[0]!.why.includes('no lever')) return fail('NO-LEVER: handed to COS (never ignored)', h);
-  // a sub the table does not govern (DSP) keeps its own reader — the hook touches nothing
+  // GATE-DESK has a lever since 12-18 (gate-room-request) — a body that has not wired it hands the row up (never ignored)
+  const h = subRxTick({ stateRoot: u.root, actor: 'GATE-DESK', now: at(1), levers: {} });
+  if (h.handedUp.length !== 1 || h.handedUp[0]!.to !== 'TC' || !h.handedUp[0]!.why.includes('not wired')) return fail('NO-LEVER: handed to TC (never ignored)', h);
+  // a sub with no row of its own (DSP) — the hook touches nothing
   const d = subRxTick({ stateRoot: u.root, actor: 'DSP', now: at(1), levers: {} });
   if (d.pulled.length || d.handedUp.length) return fail('NO-LEVER: an ungoverned actor is not this hook\'s', d);
   ctx.recorder.event('rx-sub-no-lever', { handedUp: h.handedUp });

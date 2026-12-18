@@ -17,6 +17,8 @@ export interface HqToolDoorDeps {
   readonly runtimes?: () => readonly ToolRuntime<any, any>[];
   /** HQ working-board cells (default tui/seat-work-pull checklistCells). */
   readonly workCells?: () => unknown[];
+  /** Read the HQ review ledger (injectable for isolated tests). */
+  readonly reviewLedger?: () => string;
   /** REMOTE-SEAT-MAIL-HQ — the seat's inbox read and receipt writes on HQ (default: the TUI's own read/writer on HQ's ledger). */
   readonly seatMail?: SeatMailDoorPort;
   readonly seatMailRest?: HqMailRestPort;
@@ -60,6 +62,22 @@ export async function runHqToolDoor(runtimeId: string, input: { argsB64: string;
     args = parsed as Record<string, unknown>;
   } catch (error) {
     return { answer: { ok: false, error: `hq-tool: --args-b64 is not a JSON object (${error instanceof Error ? error.message : String(error)})` }, exit: 2 };
+  }
+  if (runtimeId === 'review_findings') {
+    const { pr, head } = args;
+    if (typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1 || typeof head !== 'string' || !/^[a-f0-9]{40}$/.test(head)) {
+      return { answer: { ok: false, error: 'review_findings: pr must be a positive integer and head a full 40-character SHA' }, exit: 2 };
+    }
+    try {
+      const read = deps.reviewLedger ?? (() => {
+        const { getElanousConfigDir } = require('../../elanous-config-dir.js') as typeof import('../../elanous-config-dir.js');
+        return readFileSync(join(getElanousConfigDir(), 'stage-ledger', 'review.jsonl'), 'utf8');
+      });
+      const { latestMustFix } = require('../../land-graph/repair-cell.js') as typeof import('../../land-graph/repair-cell.js');
+      const findings = latestMustFix(read(), pr, head);
+      return findings ? { answer: { ok: true, result: { pr, head, findings } }, exit: 0 }
+        : { answer: { ok: false, error: 'review_findings: no completed must-fix review for this PR and head' }, exit: 0 };
+    } catch (error) { return { answer: { ok: false, error: `review_findings: ${error instanceof Error ? error.message : String(error)}` }, exit: 0 }; }
   }
   if (runtimeId === HQ_LLM_STATE) {
     const { latestState, readLocalLlmPolicyEvents } = require('../resource-facts/llm-decide.js') as typeof import('../resource-facts/llm-decide.js');

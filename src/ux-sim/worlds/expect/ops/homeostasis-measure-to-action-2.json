@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOMEOSTASIS-MEASURE-TO-ACTION-2": {
+      "expect": "green",
+      "reason": "Key latency and loop stalls trigger silent compaction with observable guardian receipt and restart outcomes.",
+      "greenSince": "HOMEOSTASIS-MEASURE-TO-ACTION-2"
+    }
+  }
+}

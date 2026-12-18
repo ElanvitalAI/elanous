@@ -169,6 +169,17 @@ describe('refusalFromLog (REVIEW-REFUSAL-NOT-REVIEWER)', () => {
     expect(Object.keys(r.keep)).toEqual(['45628']);
   });
 
+  test('a shorter stall budget holds only the stalled PR head even with a shared diff identity', () => {
+    const state = emptyReviewLoopState();
+    state.stalls = { '21@aaaaaaaaaaaa': 2 };
+    const plan = (head: string) => planReviewTick({ now: new Date('2027-01-01T01:00:00Z'), state, runStates: new Map(),
+      hasResult: () => false, free: 1, policy: { ...policy, stallMaxPerHead: 2 }, identityKey: () => 'shared',
+      waits: [{ pr: 21, head, since: '2027-01-01T00:00:00Z' }], decide: pr => pickReviewer(dec(pr, 'terra'), new Set()) });
+    expect(plan(H).steps).toEqual([]);
+    expect(plan(H).incidents.map(i => i.key)).toEqual(['review-loop:stalled:21@aaaaaaaaaaaa']);
+    expect(plan('b'.repeat(40)).steps.map(s => s.action)).toEqual(['review']);
+  });
+
   test('same-head cap survives 600 other keys (a key at the cap is never evicted · the map stays bounded)', () => {
     const st = emptyReviewLoopState();
     const held = `31@${H.slice(0, 12)}`;

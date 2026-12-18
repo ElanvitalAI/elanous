@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424077": {
+      "expect": "green",
+      "greenSince": "0.4.19 TC-MAIL-424077",
+      "reason": "OP baton recovery is delegated with evidence, blocker and restart safety boundaries."
+    }
+  }
+}

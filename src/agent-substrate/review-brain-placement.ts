@@ -101,6 +101,23 @@ export function explicitReviewerOf(opts: { model?: string; acp?: boolean; acpMod
   return null;
 }
 
+/** REVIEW-MIX-DROP-GROK ③: the reviewer row the caller's flags name — by explicitReviewerOf, or `--model` equal to a reviewer key /
+ *  its engine — when that reviewer has weight 0 and no fallback step in every phase column of the review tier (outside the allowed set) · null = allowed,
+ *  unnamed or not a reviewer row (other explicit paths stay as they are · REVIEW-DISPATCH-SINGLE-DOOR). Pure over the policies. */
+export function outsideReviewPolicy(opts: { model?: string; acp?: boolean; acpModel?: string; acpBackend?: string },
+  ...columns: readonly Pick<ReviewMixPolicy, 'reviewers' | 'mix' | 'whenBlocked'>[]): Reviewer | null {
+  const first = columns[0];
+  if (!first) return null;
+  const all = Object.keys(first.reviewers) as Reviewer[];
+  const model = opts.model?.trim().toLowerCase();
+  const named = explicitReviewerOf(opts, first, r => { try { return reviewerModel(r, first as ReviewMixPolicy); } catch { return null; } })
+    ?? (model ? (all.filter(r => r === model || first.reviewers[r].engine.toLowerCase() === model).length === 1
+      ? all.find(r => r === model || first.reviewers[r].engine.toLowerCase() === model)! : null) : null);
+  if (!named) return null;
+  // allowed = a weighted member or a fallback step of any phase column
+  return columns.every(c => !((c.mix as Readonly<Record<string, number | undefined>>)[named] ?? 0) && !c.whenBlocked.includes(named)) ? named : null;
+}
+
 /** The mix orders reviewers. The brain door resolves accounts on the execution hosts. */
 export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boolean; acpModel?: string; acpBackend?: string },
   env: NodeJS.ProcessEnv,
@@ -121,6 +138,10 @@ export function reviewBrainRequest(pr: number, opts: { model?: string; acp?: boo
   const policy = adapt ? adapt(fixed) : fixed;
   // REVIEW-SUPPLY-ADAPTIVE: no reviewer has room (every share 0) → refuse (reviewer-mix-none · the review waits), never a sentinel primary.
   if (adapt && Object.values(policy.mix).every((w) => !w) && !opts.acpBackend && !opts.model) return { refusal: 'reviewer-mix-none: no reviewer has supply room (adaptive split all 0)' };
+  // REVIEW-MIX-DROP-GROK ③ (12-18 지시 13:4x): an explicit reviewer outside the review allowed set (roles.yaml review tier · weight 0 in
+  // both phase columns) is refused before any placement — `--model <x>` / `--acp --acp-backend <b>` no longer bypasses the policy set.
+  const outside = outsideReviewPolicy(opts, mix, parseReviewMixPolicy(composeReviewMix(pack.raw, 'no-subscription')));
+  if (outside) return { refusal: `reviewer-outside-policy: ${outside} is not in the review allowed set (roles.yaml review tier)` };
   const decision = decideReviewer({ pr, policy, signals: null });
   // REVIEW-CAP-ZERO-1209: the reviewer the caller named runs first (placement still falls through the mix order when it cannot).
   const explicit = explicitReviewerOf(opts, policy, r => { try { return reviewerModel(r, policy); } catch { return null; } });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-DEMAND-AWARE": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The guardian lifts a stage cap from the desk cap-bound row in one tick, ignores a stale row, reads the land gh lane against its wall in force, and records how long a bound has held."
+    }
+  }
+}

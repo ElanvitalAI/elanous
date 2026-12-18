@@ -77,7 +77,10 @@ run_concurrency:
     # LAND-GRAPH-RESERVE-MEMBER (OP 12-15): land-graph is a member again (run cap 1800 s · run_timeout below) — replay 12-11 04:00–05:00Z
     # with its bounded runs (≤ tickLand 314 s ⊕ sweep.budget_sec): 10 slots → supervisor ticks 82.5 % (land-graph 5/5 starts) · 11 → 90.2 %
     # (5/5) · as a batch it started 0 of 5 windows in that hour (27 defer ticks). Was 10.
+    # GUARDIAN trigger.supervisor_reserve.slots default and bounds. Leave room for yield_last
+    # at the low end and four landing slots plus one ordinary slot at the high end.
     slots: 11
+    slots_range: [2, 14]
     # exceptions (no supervises edge names them yet — the owner adds the edge to its agent.yaml, then the line goes · a batch here is
     # still classed out unless bounded by per_graph below):
     # supervisor-auditor-agent: judge-butler supervises it for watch_only_agents, a KPI its agent.yaml does not declare (12-11 ran 9 of 50).
@@ -191,6 +194,9 @@ run_timeout:
   # Floor for any trigger not listed below (= the default goal_deadline_min 20 × 60). An unlisted graph that declares a longer
   # failure.goal_deadline_min gets that deadline × 60 instead (TRIGGER-RUN-CAP-DEADLINE) — per_graph entries stay authoritative.
   default_sec: 1200
+  # GUARDIAN trigger.per_graph.<graph_id> defaults below. Bound overrides between the
+  # gate-desk budget and the former land-graph batch budget (seconds).
+  per_graph_range: [300, 2700]
   per_graph:
     # land-graph goal_deadline_min 30 = 1800 s (LAND-TICK-CELL-LINK-SWEEP-BUDGET · OP 12-15 00:3x KST). Was 2700 (TRIGGER-TIMEOUT-KILL-REACH:
     # 1800 s tripped mid-pass at 31–46 min while lands ran inside the tick). Since TRAIN-MANAGER v4 the lands are desk jobs (tick budget

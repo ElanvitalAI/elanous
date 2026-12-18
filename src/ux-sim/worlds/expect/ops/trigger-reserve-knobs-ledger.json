@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRIGGER-RESERVE-KNOBS-LEDGER": {
+      "expect": "green",
+      "reason": "The next tick admits the twelfth supervisor and reclassifies a batch. Bounds and read failures leave evidence.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

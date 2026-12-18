@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-FLEET-433B3F": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Fleet policy and model handling remain connected to selection, dispatch and registry writes after extraction."
+    }
+  }
+}

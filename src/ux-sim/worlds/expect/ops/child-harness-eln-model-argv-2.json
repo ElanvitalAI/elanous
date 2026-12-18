@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHILD-HARNESS-ELN-MODEL-ARGV-2": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The fleet pack declares at least three distinct seeds and exercises model environment propagation and provider rejection."
+    }
+  }
+}

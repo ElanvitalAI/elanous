@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-CROSS-OS-ONE-MAC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "One spoken instruction drives a ledger-selected (experiment:allowed) Parallels Windows VM inside withSnapshot and a Mac hand via E-ARTIFACT-REF into one result card; partial failure preserves the other leg and names the failed step/reason; VM unreachable or snapshot restore failure invalidates the run; secrets and tool lines stay hidden."
+    }
+  }
+}

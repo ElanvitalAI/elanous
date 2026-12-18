@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { lt } from 'semver';
 import { desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
-import { executeFeedPublish, gcloudUpload, loadFeedPolicy, planFeedPublish, readLivePointer, verifyUntilVisible } from './desktop-feed-publish.js';
+import { executeFeedPublish, gcloudIdentityArgs, gcloudUpload, loadFeedPolicy, planFeedPublish, readLivePointer, reportUploadIdentity, resolveUploadIdentity, verifyUntilVisible } from './desktop-feed-publish.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type GraphContext } from './node-verdict.js';
 
 function canonicalJson(value: unknown): string {
@@ -49,9 +49,12 @@ export async function runDesktopFeedRelease(context: GraphContext, {
   const plan = planFeedPublish(stagedDir, policy, live);
   if (plan.rollback || plan.stable) throw new Error('Feed changes require the desktop feed approval graph');
 
-  await executeFeedPublish(plan, object => gcloudUpload(policy, object, run));
+  const identity = resolveUploadIdentity(policy, env);
+  reportUploadIdentity(identity);
+  await executeFeedPublish(plan, object => gcloudUpload(policy, object, run, identity));
   await verifyUntilVisible(policy, plan, fetchFeed);
   return { outcome: 'ok' as const, verdict: 'pass' as const, channel, version: manifest.version,
+    uploadArgs: gcloudIdentityArgs(identity), identityWarnings: identity.warnings,
     summary: 'Desktop dev pointer and macOS feed verified through the CDN' };
 }
 

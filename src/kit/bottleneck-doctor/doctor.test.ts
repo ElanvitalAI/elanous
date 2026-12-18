@@ -131,8 +131,12 @@ test('a failed review hold issues a fresh prescription when the same red remains
     const deliveries: Episode[] = [];
     const notices: string[] = [];
     const settled: Episode[] = [];
-    const ports: Ports = { prescribe: row => { deliveries.push(row); }, settle: row => { settled.push(row); },
-      notice: (key, to) => { notices.push(`${to}:${key}`); } };
+    // ORG-SUPPLY-UNDER-TC: the TC rung fires the stage lever BEFORE its mail (order of the port calls)
+    const calls: string[] = [];
+    const levers: Array<{ row: Episode; lever: { actor: string; cause: string } }> = [];
+    const ports: Ports = { prescribe: row => { deliveries.push(row); calls.push(`mail:${row.owner}`); }, settle: row => { settled.push(row); },
+      notice: (key, to) => { notices.push(`${to}:${key}`); },
+      tcLever: (row, lever) => { levers.push({ row, lever }); calls.push(`lever:${lever.actor}`); return { ok: true, id: `tc:stage-jam:${row.stage}:${lever.cause}@x` }; } };
     const tick = (at: number) => cycle(root, { ...observation, at }, candidate, prescription, config.policy, ports);
     const at = Date.parse('2026-12-07T01:36:00Z');
     expect(tick(now + MINUTE).outcome).toBe('ongoing');
@@ -155,16 +159,20 @@ test('a failed review hold issues a fresh prescription when the same red remains
     const third = failRung(at);
     expect(tick(third)).toMatchObject({ outcome: 'escalated', rung: 3, previous_owner: 'REVIEW-LOOP', new_owner: 'TRAIN-MANAGER' });
     const fourth = failRung(third);
-    expect(tick(fourth)).toMatchObject({ outcome: 'escalated', rung: 4, previous_owner: 'TRAIN-MANAGER', new_owner: 'COS',
-      rx: { action: 'Convene OP to resolve the persistent review hold and assign recovery ownership.' } });
+    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x): rung 4 = TC — the review lever (REVIEW-LOOP reviewer-swap row) fires first, then the mail
+    expect(tick(fourth)).toMatchObject({ outcome: 'escalated', rung: 4, previous_owner: 'TRAIN-MANAGER', new_owner: 'TC',
+      tc_lever: 'tc:stage-jam:review:review-held@x' });
+    expect(levers.map(l => l.lever)).toEqual([{ actor: 'REVIEW-LOOP', cause: 'review-held' }]);
+    expect(calls.slice(-2)).toEqual(['lever:REVIEW-LOOP', 'mail:TC']);
     const exhausted = failRung(fourth);
     expect(tick(exhausted)).toMatchObject({ outcome: 'ladder-exhausted', rung: 4 });
     expect(tick(exhausted + MINUTE)).not.toHaveProperty('rx');
     expect(tick(Date.parse('2026-12-08T00:00:00Z')).outcome).toBe('ladder-exhausted');
-    // BD-LADDER-EXHAUSTED-ESCALATES: review_held_prs has no primary_kpi owner, so the one request goes to OP and
-    // the next day adds nothing (the old daily COS ladder-exhausted card is gone).
-    expect(notices).toEqual(['OP:doctor:exhausted:review-hold:OP']);
-    expect(deliveries.map(row => row.owner)).toEqual(['DSP', 'REVIEW-LOOP', 'TRAIN-MANAGER', 'COS']);
+    // BD-LADDER-EXHAUSTED-ESCALATES: review_held_prs has no primary_kpi owner, so the one request goes to TC (not OP · not an
+    // op_causes cause) and the next day adds nothing (the old daily COS ladder-exhausted card is gone).
+    expect(notices).toEqual(['TC:doctor:exhausted:review-hold:TC']);
+    expect(deliveries.map(row => row.owner)).toEqual(['DSP', 'REVIEW-LOOP', 'TRAIN-MANAGER', 'TC']);
+    expect(levers).toHaveLength(1);
     expect(new Set(deliveries.map(row => row.id)).size).toBe(4);
     verify(root, { ...observation, at: exhausted + MINUTE, metrics: { review_held_prs: 0 } }, config.policy, ports);
     expect(settled.at(-1)).toMatchObject({ state: 'verified', rung: 4 });

@@ -88,6 +88,7 @@ export interface ScenarioPromptResult {
   id: string;
   ok: boolean;
   text_chars: number;
+  duration_ms: number;
   text_min_chars_threshold?: number;
   result: EvalPromptResult;
   custom_failures: string[];
@@ -270,6 +271,7 @@ export async function runScenarioFile(
       id: prompt.id,
       ok,
       text_chars: result.text.length,
+      duration_ms: promptDur,
       ...(text_min_chars !== undefined ? { text_min_chars_threshold: text_min_chars } : {}),
       result,
       custom_failures: customFailures,

@@ -380,6 +380,7 @@ export interface ClaudeAccountState {
   /** The account's latest CLI rate_limit_event sample (claude-hands fuelSampleFromEvent), or null. */
   readonly sample: FuelSample | null;
   readonly resetHint: Weekday | null;
+  readonly unavailableReason?: string;
 }
 export interface ClaudePick {
   readonly account: string | null;
@@ -429,7 +430,8 @@ export function pickClaudeAccount(input: { accounts: readonly ClaudeAccountState
     const s = r.a.sample;
     const live = (w?: { resetsAt: number }) => !!w && w.resetsAt > now;
     let verdict = 'ok';
-    if (!r.a.loggedIn) verdict = 'not logged in — skipped';
+    if (r.a.unavailableReason) verdict = r.a.unavailableReason;
+    else if (!r.a.loggedIn) verdict = 'not logged in — skipped';
     else if (s && fuel.neverOverage && s.overage && (live(s.windows.seven_day) || live(s.windows.five_hour))) verdict = 'overage — skipped';
     else if (s && [s.windows.seven_day, s.windows.five_hour].some((w) => live(w) && w!.status === 'rejected')) verdict = 'window rejected — skipped';
     else if (s && live(s.windows.seven_day) && s.windows.seven_day!.used >= fuel.stopAt) verdict = `seven_day ${Math.round(s.windows.seven_day!.used * 100)}% ≥ ${Math.round(fuel.stopAt * 100)}% — skipped`;

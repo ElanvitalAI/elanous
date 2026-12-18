@@ -1,0 +1,62 @@
+$schema: https://json-schema.org/draft/2020-12/schema
+title: pr-card@1
+type: object
+additionalProperties: false
+required: [card, pr, h, odi, base, goal, receipt, review, train, proof, next, owner, updated]
+properties:
+  card: { const: pr-card@1 }
+  pr: { type: integer, minimum: 1 }
+  h: { type: [string, 'null'] }
+  odi: { type: [string, 'null'] }
+  base: { type: [string, 'null'] }
+  goal:
+    type: object
+    additionalProperties: false
+    required: [id]
+    properties:
+      id: { type: [string, 'null'] }
+      core: { type: array, items: { type: string } }
+      edges: { type: array, items: { type: string } }
+      contract_sha: { type: string }
+      row: { type: string }
+  receipt:
+    type: object
+    additionalProperties: false
+    required: [s]
+    properties:
+      s: { type: string }
+      grade: { type: string }
+      at: { type: string }
+      row: { type: string }
+  review:
+    type: object
+    additionalProperties: false
+    required: [s]
+    properties:
+      s: { type: [string, 'null'] }
+      round: { type: integer }
+      core_open: { type: integer }
+      sec4_open: { type: integer }
+      edge_open: { type: integer }
+      by: { type: string }
+      row: { type: string }
+  train:
+    type: object
+    additionalProperties: false
+    required: [s]
+    properties:
+      s: { type: string }
+      cls: { type: string }
+      row: { type: string }
+  proof:
+    type: object
+    additionalProperties: false
+    required: [pass, fail, missing]
+    properties:
+      pass: { type: integer }
+      fail: { type: integer }
+      missing: { type: array, items: { type: string } }
+      missing_trimmed: { type: integer, minimum: 1 }
+  next: { type: string, maxLength: 120 }
+  owner: { type: [string, 'null'] }
+  updated: { type: [string, 'null'] }

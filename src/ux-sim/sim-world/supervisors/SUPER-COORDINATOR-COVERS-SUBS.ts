@@ -154,7 +154,8 @@ function succession(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | nul
     link: a => ({ deputy: a === 'GATE-DESK' ? 'GUARDIAN' : null, up: UPS[a] ?? null }) });
   const row = readRx(rxFile).find(x => x.id.includes(':subcoord:stalled:GATE-DESK@'));
   if (!row) return fail('SUCCESSION: the stall row is written', readRx(rxFile));
-  if (row.actor !== 'RUN-DOCTOR' || row.succession[0] !== 'TC' || row.succession.indexOf('TC') > row.succession.indexOf('COS')) return fail('SUCCESSION: the reviver acts, TC (the super) is the first successor — before COS', row);
+  // ORG-SUPPLY-UNDER-TC (12-18): a flow cause ends at TC — COS is no rung of the chain any more (the ledger V9 tail OP · DIRECTOR follows)
+  if (row.actor !== 'RUN-DOCTOR' || row.succession[0] !== 'TC' || row.succession.includes('COS')) return fail('SUCCESSION: the reviver acts, TC (the super) is the first successor — no COS rung', row);
   return null;
 }
 

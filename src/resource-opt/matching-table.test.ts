@@ -54,8 +54,8 @@ describe('buildMatchingTable', () => {
       { id: 'RO-2', kind: 'assign', seat: 'TC-H-CX-3', idleMin: 47, cell: 'CELL-P0-STALLED', title: 'p0 stalled', priority: 'P0', why: 'stalled' },
       { id: 'RO-3', kind: 'assign', seat: 'RES', idleMin: 3, cell: 'CELL-P1-UNOWNED', title: 'p1 unowned', priority: 'P1', why: 'unowned' },
       { id: 'RO-4', kind: 'assign', seat: 'UX', idleMin: 20, cell: 'CELL-UX-STALLED', title: 'ux stalled, owner idle', priority: 'P1', why: 'owner-idle' },
-      { id: 'RO-5', kind: 'pregate', seat: 'TC', branch: 'tc/wait-cycle', pr: 40062, head: '99b0dbd9a500', title: 'old-head receipt only' },
-      { id: 'RO-6', kind: 'pregate', seat: 'UNKNOWN', branch: 'fix/tui-restart', pr: 40069, head: 'ce9c4694dc42', title: 'restart' },
+      { id: 'RO-5', kind: 'pregate', seat: 'TC', branch: 'tc/wait-cycle', pr: 40062, head: '99b0dbd9a500', headSha: '99b0dbd9a500cccccccccccccccccccccccccccccc', title: 'old-head receipt only' },
+      { id: 'RO-6', kind: 'pregate', seat: 'UNKNOWN', branch: 'fix/tui-restart', pr: 40069, head: 'ce9c4694dc42', headSha: 'ce9c4694dc42aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', title: 'restart' },
       { id: 'RO-7', kind: 'judge', cell: 'CELL-J-OLD', owner: 'JUD', ageMin: 74, pr: 40001 },
     ]);
     expect(table.summary).toEqual({ idle: 4, unowned: 3, stalled: 2, prsWithoutReceipt: 2, judgeQueue: 2, judgeOldestMin: 74, unmatchedCells: 1, overflow: 0 });

@@ -131,6 +131,7 @@ describe('daemon port ratchet', () => {
     } finally { rmSync(root, { force: true, recursive: true }); }
   });
 
+  // The full src walk is correct but reads the whole tree, past the 5s default.
   test('checked-in measured baseline matches this worktree', () => {
     const actual = new Map([...scanDaemonPorts()].map(([file, hits]) => [file, hits.length]));
     const baseline = readDaemonPortBaseline(readFileSync(join(import.meta.dir, 'daemon-port-baseline.txt'), 'utf8'));
@@ -138,5 +139,20 @@ describe('daemon port ratchet', () => {
     const logs: string[] = [];
     expect(runDaemonPortGate({ args: [], log: s => logs.push(s), error: s => logs.push(s) })).toBe(0);
     expect(logs.join('\n')).toContain('[daemon-port-gate] PASS');
+  }, 30000);
+
+  test('the three desktop scenes read the daemon port from the single default', () => {
+    const root = join(import.meta.dir, '..');
+    const files = [
+      'src/ux-sim/sim-world/desktop/desktop-win-signin-dead-end.ts',
+      'src/ux-sim/sim-world/desktop/win-native-edges-1215-signin.ts',
+      'src/ux-sim/sim-world/desktop/win-native-install-pwsh7.ts',
+    ];
+    for (const file of files) {
+      const source = readFileSync(join(root, file), 'utf8');
+      expect(source).toContain("import { DEFAULT_NEXUS_HTTP_PORT } from '../../../nexus/default-port.js'");
+      expect(source).not.toContain('31415');
+      expect(scanDaemonPortSource(source)).toEqual([]);
+    }
   });
 });

@@ -25,6 +25,7 @@ import { MINUTE_MS, ageMin } from '../kpi/index.js';
 import { readPeer } from '../kpi/rollup.js';
 import { agentHome, fileAgentMemory } from '../../loop-agent/memory.js';
 import { readJournal } from '../../loop-agent/journal.js';
+import { leverLogPath, selfBreachLogPath } from '../elan-organ/lever-pulls.js';
 import { acctFlags, factKo, type AccountabilityFacts, type AcctFact, type AcctFlag, type AcctPolicy, type Health } from './accountability.js';
 
 // ── policy (every number from the agent.yaml policies: block) ───────────────────────────────────────────────────────
@@ -81,6 +82,37 @@ export interface FleetReading {
 
 const readJson = <T>(p: string): T | null => { try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return null; } };
 
+/** AUD-COUNTS-LEVER-PULLS (대표 12-18 «슈퍼 조율자 서브 끝까지»): an organ's lever doors log outside its journal — the own-breach door
+ *  (<state>/elan/self-breach/<ACTOR>.jsonl) and the TC prescription door (<state>/elan/rx-levers/<ACTOR>.jsonl). 12-18 01:20:14Z
+ *  TRAIN-MANAGER pulled land-stack-rebind and the 01:22Z audit still read «0/0/0 · 보기만 함». Rows in the window count by result:
+ *  pulled → acted · failed → failed · refused → refused (intent · escalated · handed-up · verify/cover rows are not acts). The
+ *  address = the agent id upper-cased (the doors' own file name) · a row another address signed (by · actor) or a super's cover row
+ *  (rx cover:…) is that writer's act, not this agent's. A torn line or an unreadable log adds nothing (read-only). */
+export function leverRows(stateRoot: string, id: string, sinceMs: number, untilMs: number): Array<{ status: 'acted' | 'failed' | 'refused'; what: string; why: string; action: string }> {
+  const out: Array<{ status: 'acted' | 'failed' | 'refused'; what: string; why: string; action: string }> = [];
+  const map: Readonly<Record<string, 'acted' | 'failed' | 'refused'>> = { pulled: 'acted', failed: 'failed', refused: 'refused' };
+  const addr = id.toUpperCase();
+  for (const p of [selfBreachLogPath(stateRoot, id), leverLogPath(stateRoot, id)]) {
+    let text: string; try { text = readFileSync(p, 'utf8'); } catch { continue; }
+    for (const l of text.split('\n')) {
+      if (!l.trim()) continue;
+      let r: { at?: unknown; lever?: unknown; result?: unknown; why?: unknown; by?: unknown; actor?: unknown; rx?: unknown };
+      try { r = JSON.parse(l) as typeof r; } catch { continue; }
+      // #47832 r1 must 1: a super's cover pull is written on the SUB's rx-levers log (super-cover liveNotePull · by = the super ·
+      // rx = cover:<SUPER>:…) — the super's act, never the sub's · any row signed by another address is not this agent's act
+      if (typeof r.rx === 'string' && r.rx.startsWith('cover:')) continue;
+      if (typeof r.by === 'string' && r.by.toUpperCase() !== addr) continue;
+      if (typeof r.actor === 'string' && r.actor.toUpperCase() !== addr) continue;
+      const status = typeof r.result === 'string' ? map[r.result] : undefined;
+      const t = typeof r.at === 'string' ? Date.parse(r.at) : NaN;
+      if (!status || !Number.isFinite(t) || t < sinceMs || t > untilMs) continue;
+      const lever = typeof r.lever === 'string' ? r.lever : 'lever';
+      out.push({ status, action: `lever:${lever}`, what: `lever ${lever} ${r.result as string}`, why: typeof r.why === 'string' ? r.why : '' });
+    }
+  }
+  return out;
+}
+
 /** One agent's reading from its home. Null = the home could not be read at all (the caller shows «?»). */
 export function readFleetReading(stateRoot: string, m: FleetMember, now: Date, windowMin: number): FleetReading | null {
   try {
@@ -92,7 +124,8 @@ export function readFleetReading(stateRoot: string, m: FleetMember, now: Date, w
     const everKpi = st.kpiHistory.some(h => h.v !== null) || st.lastKpi !== null;
     const kpiState: KpiState = st.kpiOk === true ? 'ok' : st.kpiOk === false ? 'breach' : everKpi || st.kpiHistory.length ? 'unknown' : 'missing';
     const nowMs = now.getTime();
-    const rows = readJournal(agentHome(stateRoot, m.id), nowMs - windowMin * MINUTE_MS, nowMs);
+    const rows: Array<{ readonly status: string; readonly what: string; readonly why: string; readonly action: string }> =
+      [...readJournal(agentHome(stateRoot, m.id), nowMs - windowMin * MINUTE_MS, nowMs), ...leverRows(stateRoot, m.id, nowMs - windowMin * MINUTE_MS, nowMs)];
     const count = (s: string) => rows.filter(r => r.status === s).length;
     const why = new Map<string, number>();
     for (const r of rows) if (r.status !== 'acted') { const k = (r.what || r.why || r.action).slice(0, 140); why.set(k, (why.get(k) ?? 0) + 1); }

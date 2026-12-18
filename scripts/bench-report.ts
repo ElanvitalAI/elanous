@@ -13,6 +13,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { renderReactionComparison, type ReactionReceipt } from '../src/bench/bench.js';
 import { dedupePodRollupRows } from './usage-rollup.js';
 
 export interface LogRow { category?: string; event?: string; data?: Record<string, unknown> | null }
@@ -253,6 +254,15 @@ export function renderBenchReport(rep: ReturnType<typeof buildBenchReport>): str
 
 if (import.meta.main) {
   const arg = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+  const reactionPath = arg('--reaction');
+  if (reactionPath) {
+    try {
+      const rows: unknown = JSON.parse(readFileSync(reactionPath, 'utf8'));
+      if (!Array.isArray(rows)) throw new Error('expected receipt array');
+      console.log(renderReactionComparison(rows as ReactionReceipt[]));
+    } catch (error) { console.error(`reaction 입력 실패: ${error instanceof Error ? error.message : String(error)}`); process.exit(2); }
+    process.exit(0);
+  }
   const runId = arg('--run');
   if (!runId) { console.error('사용: bun scripts/bench-report.ts --run <runId> [--since 24h] [--json]'); process.exit(2); }
   const bn1Path = arg('--bn1');

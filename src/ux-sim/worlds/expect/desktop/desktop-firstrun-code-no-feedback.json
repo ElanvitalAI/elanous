@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK": {
+      "expect": "green",
+      "greenSince": "DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK",
+      "reason": "An applied special code shows ✓ with the redeem's line and «press Continue» on the first-run hub even when eln ai --json cannot see it yet; Continue counts it as connected."
+    }
+  }
+}

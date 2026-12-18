@@ -5,14 +5,15 @@
  * export-check PWA build failed.
  *
  *   bun scripts/ci-public-export-import-gate.ts --changed-files a b …   # exit 1 on a hit · 0 when clean
+ *   bun scripts/ci-public-export-import-gate.ts --pre-cut              # scan the candidate PWA tree
  *
  * Only string-literal specifiers are resolved. Non-literal specifiers (createRequire with a
  * concatenated string, and the like) are counted as unseen — this check cannot see them.
  * The public PWA build itself stays on the release export-check run; it is not run here.
  */
-import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
+import { runGitCommand } from '../src/git-fs/runner.js';
 type ExportSelectors = {
   loadExportConfig: (root: string, file?: string) => { readonly include: readonly string[]; readonly exclude: readonly string[]; readonly replace: Readonly<Record<string, string>> };
   selectExportFiles: (tracked: readonly string[], config: { readonly include: readonly string[]; readonly exclude: readonly string[]; readonly replace: Readonly<Record<string, string>> }) => string[];
@@ -31,6 +32,8 @@ export interface ExportImportHit {
   readonly file: string;
   readonly line: number;
   readonly target: string;
+  readonly source?: string;
+  readonly reason?: 'excluded from public export' | 'JavaScript extension resolves only to TypeScript';
 }
 
 export interface ExportImportCheck {
@@ -44,9 +47,10 @@ const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/;
 const FROM_CLAUSE = /\b(?:import|export)\s+(?:type\s+)?(?:[^'"\n;]*?\s+from\s+)?(['"])([^'"\n]+)\1/g;
 const DYNAMIC_IMPORT = /\bimport\s*\(\s*(['"])([^'"\n]+)\1/g;
 const NON_LITERAL_IMPORT = /\b(?:import|require|createRequire)\s*\(\s*(?!['"`])/g;
+const PWA_TEST = /(?:^|\/)(?:__tests__|__mocks__)\/|\.(?:test|spec)\.[^.]+$/;
 
 function trackedFiles(root: string): string[] | undefined {
-  const run = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf-8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  const run = runGitCommand(root, ['ls-files', '-z'], { encoding: 'utf-8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
   if (run.status !== 0) return undefined;
   return String(run.stdout).split('\0').filter(Boolean);
 }
@@ -74,51 +78,93 @@ function candidatePaths(resolved: string): string[] {
   return out;
 }
 
-function lineOf(text: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < text.length; i++) if (text[i] === '\n') line++;
-  return line;
-}
-
 /**
  * Changed files that the public manifest includes, scanned for a literal import of a tracked
  * module that the same manifest leaves out. `unseen` counts non-literal import/require calls.
  */
-export async function exportImportCheck(changedFiles: readonly string[], root: string): Promise<ExportImportCheck> {
+export async function exportImportCheck(changedFiles: readonly string[] | 'pwa-cut', root: string): Promise<ExportImportCheck> {
   const tracked = trackedFiles(root);
-  if (!tracked) return { measured: false, hits: [], unseen: 0, detail: 'git ls-files 실패' };
+  if (!tracked) return { measured: false, hits: [], unseen: 0, detail: 'git ls-files failed' };
   let included: Set<string>;
   let present: Set<string>;
+  let replace: Readonly<Record<string, string>> = {};
   try {
     const { loadExportConfig, selectExportFiles } = await exportSelectors();
     const config = loadExportConfig(root);
     included = new Set(selectExportFiles(tracked, config));
     // An import target also exists in the export when `replace` writes a public file at that path. Only targets use
     // this — a replaced private original is not shipped, so it is not scanned as an importer.
-    present = new Set([...included, ...Object.keys(config.replace ?? {})]);
+    replace = config.replace ?? {};
+    present = new Set([...included, ...Object.keys(replace)]);
   } catch (error) {
-    return { measured: false, hits: [], unseen: 0, detail: error instanceof Error ? error.message : '매니페스트를 못 읽었다' };
+    return { measured: false, hits: [], unseen: 0, detail: error instanceof Error ? error.message : 'cannot load the public export manifest' };
   }
   const trackedSet = new Set(tracked);
   const hits: ExportImportHit[] = [];
   let unseen = 0;
-  for (const file of changedFiles) {
-    if (!included.has(file) || !CODE_FILE.test(file)) continue;
-    const abs = join(root, file);
-    if (!existsSync(abs)) continue;
+  const preCut = changedFiles === 'pwa-cut';
+  // LAND-REPAIR-43371 (Terra must) — pre-cut also scans the replacement source `replace` writes at a public PWA path:
+  // the private original is not shipped, but the replacement is, so its imports (resolved at the public path) count.
+  const isPwa = (file: string): boolean => file.startsWith('apps/pwa/') && !PWA_TEST.test(file);
+  const files = preCut
+    ? [...new Set([...tracked.filter(isPwa), ...Object.keys(replace).filter(isPwa)])]
+    : changedFiles;
+  const ts = preCut ? await import('typescript') : undefined;
+  for (const file of files) {
+    const replacedFrom = preCut ? replace[file] : undefined;
+    if ((!included.has(file) && !replacedFrom) || !CODE_FILE.test(file)) continue;
+    const abs = join(root, replacedFrom ?? file);
     let text: string;
-    try { text = readFileSync(abs, 'utf8'); } catch { continue; }
+    try { text = readFileSync(abs, 'utf8'); }
+    catch (error) {
+      if (preCut) return { measured: false, hits, unseen, detail: `cannot read ${replacedFrom ?? file}: ${String(error)}` };
+      continue;
+    }
+    const lines = text.split('\n');
     const seen = new Set<string>();
-    const consider = (index: number, specifier: string) => {
+    const consider = (index: number, specifier: string, typeOnly = false) => {
       const resolvedSpec = resolveSpecifier(file, specifier);
       if (!resolvedSpec) return;
-      const target = candidatePaths(resolvedSpec).find((candidate) => trackedSet.has(candidate));
-      if (!target || present.has(target)) return;
+      const jsSuffix = preCut && /\.[cm]?jsx?$/.test(resolvedSpec);
+      const target = (jsSuffix && (trackedSet.has(resolvedSpec) || present.has(resolvedSpec)))
+        ? resolvedSpec
+        : candidatePaths(resolvedSpec).find((candidate) => trackedSet.has(candidate) || (preCut && present.has(candidate)));
+      if (!target) return;
+      const wrongSuffix = jsSuffix && !typeOnly && target !== resolvedSpec;
+      if (present.has(target) && !wrongSuffix) return;
       const key = `${index}\0${target}`;
       if (seen.has(key)) return;
       seen.add(key);
-      hits.push({ file, line: lineOf(text, index), target });
+      const line = text.slice(0, index).split('\n').length;
+      if (preCut) {
+        const source = `${replacedFrom ? `[replace ${replacedFrom}] ` : ''}${lines[line - 1]!.trim()}`;
+        hits.push({ file, line, target, source, reason: present.has(target) ? 'JavaScript extension resolves only to TypeScript' : 'excluded from public export' });
+      } else hits.push({ file, line, target });
     };
+    if (ts) {
+      const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+      const visit = (node: import('typescript').Node): void => {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+          const specifier = node.moduleSpecifier;
+          if (specifier && ts.isStringLiteralLike(specifier)) {
+            const clause = ts.isImportDeclaration(node) ? node.importClause?.namedBindings : node.exportClause;
+            const named = clause && (ts.isNamedImports(clause) || ts.isNamedExports(clause)) ? clause.elements : undefined;
+            const hasDefault = ts.isImportDeclaration(node) && Boolean(node.importClause?.name);
+            const typeOnly = (ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly)
+              || (!hasDefault && !!named?.length && named.every((element) => element.isTypeOnly));
+            consider(specifier.getStart(tree), specifier.text, typeOnly);
+          }
+        } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+          || (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) {
+          const specifier = node.arguments[0];
+          if (specifier && ts.isStringLiteralLike(specifier)) consider(specifier.getStart(tree), specifier.text);
+          else unseen++;
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
+      continue;
+    }
     for (const pattern of [FROM_CLAUSE, DYNAMIC_IMPORT]) {
       pattern.lastIndex = 0;
       for (const match of text.matchAll(pattern)) consider(match.index ?? 0, match[2] ?? '');
@@ -131,6 +177,23 @@ export async function exportImportCheck(changedFiles: readonly string[], root: s
 
 /** Gate form: 1 on a hit, 0 when clean. An unmeasured check blocks only when a changed file is included. */
 export async function runPublicExportImportGate(io: { args: readonly string[]; cwd: string; log: (line: string) => void; error: (line: string) => void }): Promise<number> {
+  if (io.args.includes('--pre-cut')) {
+    try {
+      const result = await exportImportCheck('pwa-cut', io.cwd);
+      if (!result.measured) {
+        io.error(`Public tree import check: could not inspect candidate: ${result.detail ?? 'unknown error'}`);
+        return 1;
+      }
+      if (result.unseen) io.log(`Public tree import check: skipped ${result.unseen} non-literal specifiers`);
+      for (const hit of result.hits) {
+        io.error(`Public tree import check: ${hit.file}:${hit.line}: ${hit.source} → ${hit.target} (${hit.reason})`);
+      }
+      return result.hits.length ? 1 : 0;
+    } catch (error) {
+      io.error(`Public tree import check: could not inspect candidate: ${String(error)}`);
+      return 1;
+    }
+  }
   const at = io.args.indexOf('--changed-files');
   const files = at >= 0 ? io.args.slice(at + 1).filter((arg) => !arg.startsWith('--')) : [];
   if (files.length === 0) return 0;
@@ -155,5 +218,6 @@ export async function runPublicExportImportGate(io: { args: readonly string[]; c
 }
 
 if (import.meta.main) {
-  void runPublicExportImportGate({ args: process.argv.slice(2), cwd: resolve(import.meta.dir, '..'), log: console.log, error: console.error }).then((code) => process.exit(code));
+  const args = process.argv.slice(2);
+  void runPublicExportImportGate({ args, cwd: args.includes('--pre-cut') ? process.cwd() : resolve(import.meta.dir, '..'), log: console.log, error: console.error }).then((code) => process.exit(code));
 }

@@ -1,7 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { appendLedger, GH_DOOR_ENV, governGhRun, governGhRunAsync, ledgerWho, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
+import { appendLedger, GH_DOOR_ENV, governGhRun, governGhRunAsync, governorWho, ledgerWho, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
+import { landTrainStampDecision, landTrainStampLine } from '../kit/gh-governor/land-train-stamp.js';
 import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
 import { planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
 import { writeCliStderr } from './cli-stderr.js';
@@ -186,6 +187,18 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
       return ghResult(args, local.stdout, Buffer.alloc(0), local.status);
     }
   }
+  // MAIN-PROTECT-LAND-STAMP: a train merge stamps its head first (main's required status) · a stamp write by anyone else is refused.
+  const stamp = landTrainStampDecision(governor?.policy, governor ? governorWho(governor).actor : '', args);
+  if (stamp.kind === 'refuse') return ghResult(args, Buffer.alloc(0), Buffer.from(`${stamp.message}\n`), 1);
+  let stampNote = Buffer.alloc(0);
+  if (stamp.kind === 'stamp') {
+    const s = governGhRun(governor, stamp.args, () => {
+      const r = spawnSync(opts.bin ?? 'gh', stamp.args, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), timeout: 60_000 }); // Source: one REST write.
+      return { stdout: asBuffer(r.stdout), stderr: Buffer.concat([asBuffer(r.stderr), r.error ? Buffer.from(String(r.error)) : Buffer.alloc(0)]), status: r.status };
+    });
+    const ok = (s.status ?? 1) === 0 && !s.refused;
+    stampNote = Buffer.from(landTrainStampLine(stamp, ok, ok ? '' : (s.refused ?? s.stderr.toString('utf8'))));
+  }
   const isPrCreate = args[0] === 'pr' && args[1] === 'create';
   const prAttribution = isPrCreate
     ? injectPrCreateAttribution(args, resolveAuthorFingerprint({ cwd: opts.cwd ?? process.cwd(), env: opts.env ?? process.env }))
@@ -225,7 +238,7 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
   }
   // TRIAGE-DUP-EVIDENCE (12-03): PR creation never closes an older same-cell PR — same cell is not duplicate work and the new
   // PR's files are not known here. The body note above names it; the PR triage closes only on duplicate evidence.
-  return ghResult(effectiveArgs, last.stdout, last.stderr, last.status, last.refused);
+  return ghResult(effectiveArgs, last.stdout, stampNote.length ? Buffer.concat([stampNote, last.stderr]) : last.stderr, last.status, last.refused);
 }
 
 function spawnGh(args: string[], cwd?: string): Promise<{ stdout: Buffer; stderr: Buffer; status: number | null }> {
@@ -256,12 +269,21 @@ export function readIssueCommentRows(slug: string, pr: number, opts: GhRunOption
 /** `opts.cwd` = the repo gh resolves `{owner}/{repo}` in (TRAIN-SERVE-LOOP-STARVE: the serve reads LAND_TRAIN_REPO, not its own cwd). */
 export async function runGhCliWithResultAsync(args: string[], opts: Pick<GhRunOptions, 'cwd'> = {}): Promise<GhCliResult> {
   const governor = liveGhGovernor();
+  // MAIN-PROTECT-LAND-STAMP: the same decision as the blocking gateway (refuse a hand's stamp write · a train merge stamps first).
+  const stamp = landTrainStampDecision(governor?.policy, governor ? governorWho(governor).actor : '', args);
+  if (stamp.kind === 'refuse') return ghResult(args, Buffer.alloc(0), Buffer.from(`${stamp.message}\n`), 1);
+  let stampNote = Buffer.alloc(0);
+  if (stamp.kind === 'stamp') {
+    const s = await governGhRunAsync(governor, stamp.args, () => spawnGh(stamp.args, opts.cwd));
+    const ok = (s.status ?? 1) === 0 && !s.refused;
+    stampNote = Buffer.from(landTrainStampLine(stamp, ok, ok ? '' : (s.refused ?? s.stderr.toString('utf8'))));
+  }
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
     last = await governGhRunAsync(governor, args, () => spawnGh(args, opts.cwd));
     if (!shouldRetry(args, attempt, last)) break;
   }
-  return ghResult(args, last.stdout, last.stderr, last.status, last.refused);
+  return ghResult(args, last.stdout, stampNote.length ? Buffer.concat([stampNote, last.stderr]) : last.stderr, last.status, last.refused);
 }
 
 /** Executes gh while preserving its byte streams and appending a pipe-visible outcome.

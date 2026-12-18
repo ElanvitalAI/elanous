@@ -24,6 +24,18 @@ mac_sign:
   notarized_source: Notarized Developer ID
   app_bundle: Elanous.app
   notice_line: 'macOS: the app and the disk image are signed with Developer ID and notarized by Apple.'
+# RTCU-NATIVE-MAC-HELPER-SIGN: the Swift hand helper ships inside the app (Contents/<bundle_path>) and is signed by the same
+# electron-builder signing pass as the app (same Developer ID · hardened runtime) — no second signing path. Path and file
+# name never change between releases: TCC grants follow the designated requirement (DR). The release build compares the
+# app and helper DRs with the previous release's record and adds the re-approval line to the notice when they differ.
+mac_helper:
+  package_dir: native/mac-hand
+  product: elanous-hand
+  staged_path: native/mac-hand/.build/elanous-hand-staged/elanous-hand
+  bundle_path: MacOS/elanous-hand
+  dr_history_dir: release/mac-designated-requirements
+  reapproval_notice_line: 'macOS: this update changes the app signature requirement. Grant Screen Recording and Accessibility to Elanous again.'
+  intel_unverified_notice_line: 'macOS: the Intel (x86_64) part of the hand helper has not been checked on a real Intel Mac.'
 install_timeout_ms: 600000
 build_timeout_ms: 2400000
 command_timeout_ms: 180000

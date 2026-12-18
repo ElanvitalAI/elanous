@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE",
+      "reason": "With an Elanous-owned PowerShell 7 row (ok, repairable in process, or a person's step) doctor --onboarding --fix --yes never installs the system-wide PowerShell 7 and leaves the user PATH unchanged; an installed system 7 is reported as is; elanous doctor --add powershell-7 runs only that row (winget, ZIP without winget)."
+    }
+  }
+}

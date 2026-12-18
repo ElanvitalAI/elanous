@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-THROUGHPUT-CONTROLLER-SI-2CD5A8": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The split suites retain all 35 throughput cases and 233 assertions with an independent fixture."
+    }
+  }
+}

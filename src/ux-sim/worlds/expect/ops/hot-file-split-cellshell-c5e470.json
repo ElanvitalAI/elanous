@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-CELLSHELL-C5E470": {
+      "expect": "green",
+      "reason": "Smaller acyclic shell preserves app focus, device consent and browser fallback.",
+      "greenSince": "2026-12-18 HOT-FILE-SPLIT-CELLSHELL-C5E470"
+    }
+  }
+}

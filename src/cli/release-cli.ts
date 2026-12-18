@@ -36,7 +36,7 @@ import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { firstRunEnvironment, isNexusFirstRunPass, type NexusFirstRunReceipt } from '../../scripts/release-loop/nexus-first-run.js';
 import { getUserConfig } from '../user-config/reader.js';
-import { addItem, addItems, cellDoor, requireChecklistContract, parseChecklistBulkFile, cellsReferencingDoc, claimItem, decodeClaimHistoryEntry, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseOwner, parityGap, refRoots, removeItem, renderRefsStatus, seedFromRoadmap, setItems, unassignItem, type ChecklistStatus, type ChecklistDisposition, type ChecklistKind, type ChecklistDispatchKind } from '../release-loop/checklist.js';
+import { addItem, addItems, cellDoor, parseChecklistBulkFile, cellsReferencingDoc, claimItem, decodeClaimHistoryEntry, inspectChecklistTargetPaths, lintDocRefs, listChecklist, normalizeRefs, noteDispatchSkip, ownerMatches, parseOwner, parityGap, refRoots, removeItem, renderRefsStatus, seedFromRoadmap, setItems, unassignItem, type ChecklistStatus, type ChecklistDisposition, type ChecklistKind, type ChecklistDispatchKind } from '../release-loop/checklist.js';
 import * as features from '../release-loop/feature-store.js';
 import { evidencePlan, fetchMergedChecklistPrs, landedButYellow, type MergedPrRunner } from '../release-loop/landed-but-yellow.js';
 import { formatSchedule, getSchedule, listSchedules, planIncrementalSweepTick, setSchedule } from '../release-loop/release-schedule.js';
@@ -47,6 +47,7 @@ import { readTrafficSignal } from '../seat-loop/traffic-signal.js';
 import { parseRubric, parseRubricS, readRubricItems, rubricGrade, rubricScore } from '../release-loop/rubric.js';
 import { writeStdoutJson } from './stdout-json.js';
 import { CliUserError } from './cli-user-error.js';
+import { checklistContractOpt, CONTRACT_OPTION_HELP, doneProofOpt, prepareChecklistAmend, reportChecklistAmend } from './release-checklist-amend.js';
 import { assertManualSeatClaimOpenPrOwner, type ManualSeatClaimDeps } from './release-manual-seat-claim.js';
 import { hqCliWriteAllowed, type HqDeps } from '../hq/hq.js';
 import { fileLeaseStore } from '../hq/lease.js';
@@ -1489,7 +1490,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--reserve', '예비 칸 표시 — 로스터 칸이 없을 때만 `work next` 가 준다').option('--no-reserve', '예비 표시 해제(근거 «[예비 …]» 는 따로 지워야 한다 — 옛 표시 대체 읽기)')
     .option('--ref <path...>', '근거 문서 더하기 — 저장소 상대 경로[#절] (반복 가능 · 중복 제거)')
     .option('--body <text>', '내용 — 무엇·왜 (빈 문자열이면 지운다)').option('--done <criterion>', '완료 판정식 (빈 문자열이면 지운다)').option('--source <quote>', '출처 — 요청 원문 또는 원 우편 id (빈 문자열이면 지운다)')
-    .option('--contract <file>', 'Read a goal-contract@1 YAML file')
+    .option('--contract <file>', CONTRACT_OPTION_HELP)
     .option('--proof-universe <universe>', '완료 증명 우주(합성 E4) — test|ops-synthetic|sim · live 는 principles-lint 예외 줄이 있어야 한다').option('--proof-command <command>', '완료 증명 명령 — 그 우주에서 완료를 재는 한 줄')
     .option('--reason <reason>', 'CHECKLIST-PROOF-AMEND: why this proof or contract amendment replaces the stored one (kept on the history row)')
     .action(async (ids: string[], opts: { body?: string; done?: string; source?: string; contract?: string; proofUniverse?: string; proofCommand?: string; reason?: string; ref?: string[]; status?: string; evidence?: string; owner?: string; disposition?: string; kind?: string; priority?: string; deadlineVersion?: string; predecessor?: string[] | false; ceoMinutes?: string; ceoDate?: string; accelerator?: boolean; reserve?: boolean }, cmd: Command) => {
@@ -1508,9 +1509,10 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const writerBy = opts.status === 'green' && opSeat ? track! : writer.by;
       if (!mayWrite(cmd)) return;
       const dispatchKind = opts.kind && !['screen', 'postpub'].includes(opts.kind) ? opts.kind as ChecklistDispatchKind : undefined;
-      const storedProof = ids.length === 1 ? listChecklist(version).items.find((row) => row.id === ids[0])?.doneProof : undefined;
-      const amendedProof = doneProofOpt(opts, storedProof);
-      const data = setItems(version, ids, { origin: { by: 'hand', via: 'cli' }, ...(opts.ref !== undefined ? { refs: opts.ref } : {}), ...(opts.status !== undefined ? { status: opts.status as ChecklistStatus } : {}), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}), ...(opts.owner !== undefined ? { owner: opts.owner } : {}), ...(opts.disposition !== undefined ? { disposition: opts.disposition as ChecklistDisposition } : {}), ...(opts.kind !== undefined && !dispatchKind ? { kind: opts.kind as ChecklistKind } : {}), ...(dispatchKind ? { dispatchKind } : {}), ...(opts.priority !== undefined ? { priority: opts.priority as PlacementPriority } : {}), ...(opts.deadlineVersion !== undefined ? { deadlineVersion: opts.deadlineVersion } : {}), ...(opts.predecessor !== undefined ? { predecessors: opts.predecessor === false ? [] : opts.predecessor } : {}), ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}), ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}), ...(opts.accelerator !== undefined ? { accelerator: opts.accelerator ? true : null } : {}), ...(opts.reserve !== undefined ? { reserve: opts.reserve ? true : null } : {}), ...(opts.body !== undefined ? { body: opts.body.trim() ? opts.body : null } : {}), ...(opts.done !== undefined ? { doneCriterion: opts.done.trim() ? opts.done : null } : {}), ...checklistContractOpt(opts), ...(amendedProof ? { doneProof: amendedProof } : {}), ...(opts.reason?.trim() ? { reason: opts.reason.trim() } : {}), ...(opts.source !== undefined ? { source: opts.source.trim() ? opts.source : null } : {}) }, writerBy);
+      // CHECKLIST-CONTRACT-AMEND: the amend options are parsed, guarded (a registered contract needs --reason) and reported by the
+      // module the light leaf shares — the installed `eln` routes `set` to that leaf (cli-lazy-import.yaml release-set).
+      const amend = prepareChecklistAmend(version, ids, opts);
+      const data = setItems(version, ids, { origin: { by: 'hand', via: 'cli' }, ...(opts.ref !== undefined ? { refs: opts.ref } : {}), ...(opts.status !== undefined ? { status: opts.status as ChecklistStatus } : {}), ...(opts.evidence !== undefined ? { evidence: opts.evidence } : {}), ...(opts.owner !== undefined ? { owner: opts.owner } : {}), ...(opts.disposition !== undefined ? { disposition: opts.disposition as ChecklistDisposition } : {}), ...(opts.kind !== undefined && !dispatchKind ? { kind: opts.kind as ChecklistKind } : {}), ...(dispatchKind ? { dispatchKind } : {}), ...(opts.priority !== undefined ? { priority: opts.priority as PlacementPriority } : {}), ...(opts.deadlineVersion !== undefined ? { deadlineVersion: opts.deadlineVersion } : {}), ...(opts.predecessor !== undefined ? { predecessors: opts.predecessor === false ? [] : opts.predecessor } : {}), ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}), ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}), ...(opts.accelerator !== undefined ? { accelerator: opts.accelerator ? true : null } : {}), ...(opts.reserve !== undefined ? { reserve: opts.reserve ? true : null } : {}), ...(opts.body !== undefined ? { body: opts.body.trim() ? opts.body : null } : {}), ...(opts.done !== undefined ? { doneCriterion: opts.done.trim() ? opts.done : null } : {}), ...amend.patch, ...(opts.source !== undefined ? { source: opts.source.trim() ? opts.source : null } : {}) }, writerBy);
       for (const id of ids) {
         const item = data.items.find((entry) => entry.id === id);
         const why = item?.kind === 'screen' && item.status === 'green' ? parityGap(item.evidence) : null;
@@ -1519,6 +1521,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
           debug.log('release.checklist', 'parity-warning', { version, id, why });
         }
       }
+      reportChecklistAmend(data, ids, amend);
       if (json) console.log(JSON.stringify(data)); else for (const id of ids) console.log(`✅ ${id} 갱신`);
     });
   withContext(checklist.command('claim <id>').description('칸의 단일 주인을 잡는다'))
@@ -1546,7 +1549,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       else if (result.outcome === 'unassigned') console.log(`✅ ${id} 담당 해제 (이전 주인: ${result.previousOwner})`);
       else console.log(`· ${id} 이미 담당 없음 (변경 없음)`);
     });
-  withContext(checklist.command('rm <id>').description('칸 삭제')).action((id: string, _opts: unknown, cmd: Command) => {
+  withContext(checklist.command('rm <id>').description('칸 삭제 — 계약·제목을 고치려고 rm → add 하지 말 것(근거·이력·임대가 끊긴다): set <id> --contract <file> --reason … · retitle <id> <제목>')).action((id: string, _opts: unknown, cmd: Command) => {
     const { version, json } = context(cmd);
     if (!mayWrite(cmd)) return;
     const data = removeItem(version, id, process.env.ELANOUS_TRACK || 'cli');
@@ -2286,21 +2289,4 @@ function security4Opt(value: string): 'none' | 'secret' | 'authz' | 'exec-approv
   const v = value.trim();
   if (v === 'none' || v === 'secret' || v === 'authz' || v === 'exec-approval' || v === 'data-loss' || v === 'unknown') return v;
   throw new CliUserError(`잘못된 security4: ${value}`, 'none|secret|authz|exec-approval|data-loss|unknown');
-}
-
-function checklistContractOpt(opts: { contract?: string }): { contract?: ReturnType<typeof requireChecklistContract> } {
-  if (opts.contract === undefined) return {};
-  let text: string;
-  try { text = readFileSync(opts.contract === '-' ? 0 : opts.contract, 'utf8'); }
-  catch (error) { throw new CliUserError(`Cannot read contract file ${opts.contract}: ${String(error)}`); }
-  return { contract: requireChecklistContract(text) };
-}
-
-/** PRINCIPLES-LINT — `--proof-universe` ⊕ `--proof-command` → the cell's structured E4 proof (the cell door judges it).
- *  CHECKLIST-PROOF-AMEND: amending the command of one cell keeps its stored universe when `--proof-universe` is absent. */
-function doneProofOpt(opts: { proofUniverse?: string; proofCommand?: string }, stored?: { universe: string; command: string }): { universe: string; command: string } | undefined {
-  if (opts.proofUniverse === undefined && opts.proofCommand === undefined) return undefined;
-  const universe = opts.proofUniverse?.trim() || stored?.universe;
-  if (!universe) throw new CliUserError('--proof-command 에는 --proof-universe 가 필요하다', '--proof-universe test|ops-synthetic|sim');
-  return { universe, command: opts.proofCommand ?? stored?.command ?? '' };
 }

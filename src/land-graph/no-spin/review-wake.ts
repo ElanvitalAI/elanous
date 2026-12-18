@@ -14,7 +14,7 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { readLedger, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
+import { readLedgerIndex, type LandDeps, type LedgerRow, type PrInfo } from '../land-graph.js';
 import { redecideSinglePr } from '../incremental-decide.js';
 
 export interface ReviewResultMark {
@@ -134,7 +134,7 @@ export type NospinWakeDeps = Parameters<typeof redecideSinglePr>[0] & Pick<LandD
 /** The one entry `eln land graph wake-nospin` and the review-waiver tick call: the land ledger → wakes → redecideSinglePr. */
 export function wakeNospin(d: NospinWakeDeps, reviewDir: string, opts: { readonly now?: () => Date } = {}): Promise<NospinWakeOutcome[]> {
   return runNospinWake({
-    rows: readLedger(d.stateRoot).filter(r => !!r.synthetic === !!d.synthetic),
+    rows: readLedgerIndex(d.stateRoot).rows(!!d.synthetic),
     reviewDir,
     prNow: n => d.prNow(n),
     redecide: (pr, trigger) => redecideSinglePr(d, pr, { trigger, ...(opts.now ? { now: opts.now() } : {}) }),

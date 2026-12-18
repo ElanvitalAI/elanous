@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: RATCHET-EXPIRY-NO-GLOBAL-BOMB
+    module: src/ux-sim/sim-world/ops/ratchet-expiry-no-global-bomb.ts

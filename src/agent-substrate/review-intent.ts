@@ -1109,6 +1109,13 @@ export function extractIntentBlocks(goal: string, includeSections = false): Extr
     : { acceptance, scopeBoundaries, unverifiedBoundaryCandidates };
 }
 
+/** Applied to numbered delta rows, including a first carry whose saved text has already been unwrapped. */
+export const DELTA_HEAD_CHECK = [
+  'Reassess each original requirement against the current head. Prior evidence is historical context only.',
+  'If the original failure still occurs, report OPEN with current evidence. If a different design prevents it, report FIXED with the code evidence.',
+  'Put any remaining design question in the evidence as OP-DECISION. If resolution is uncertain, keep it OPEN for OP. Never waive a finding.',
+].join(' ');
+
 const CARRIED_PRIOR_PREFIX = /^\s*앞 지적\(직전 head must #\d+\):\s*/u;
 const CARRIED_PRIOR_TAIL = ' — 근거:';
 
@@ -1118,7 +1125,7 @@ const CARRIED_PRIOR_TAIL = ' — 근거:';
  * they were re-wrapped, and each claim id (whitespace-collapsed claim) is kept once in first-seen order.
  * A finding without the carry prefix is kept byte-identical.
  */
-export function normalizePriorFindings(mustFix: readonly string[]): string[] {
+export function normalizePriorFindings(mustFix: readonly string[], protectedRow?: (finding: string) => boolean): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const finding of mustFix) {
@@ -1129,7 +1136,7 @@ export function normalizePriorFindings(mustFix: readonly string[]): string[] {
       claim = (tail >= 0 ? claim.slice(0, tail) : claim).trim();
     }
     const id = claim.replace(/\s+/gu, ' ').trim();
-    if (!id || seen.has(id)) continue;
+    if (!id || (seen.has(id) && !protectedRow?.(finding))) continue;
     seen.add(id);
     out.push(claim);
   }

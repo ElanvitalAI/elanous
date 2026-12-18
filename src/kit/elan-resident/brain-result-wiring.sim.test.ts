@@ -67,6 +67,10 @@ const deps = (pick: { action: string; target: string } | null): ElanOrganDeps =>
 
 /** one tick through the REAL listed entry (runListedTick = what cli.ts calls) · stub runners for the non-organ nodes · stub brain */
 async function tick(root: string, now: Date, pick: { action: string; target: string } | null, o: { crashAfterLease?: boolean } = {}) {
+  // Keep the unrelated sub-coordinator healthy in this isolated TC-breach world.
+  const train = join(root, 'loop-agents', 'train-manager');
+  mkdirSync(train, { recursive: true });
+  writeFileSync(join(train, 'last-tick.json'), JSON.stringify({ at: now.toISOString(), kpiOk: true, acted: 1 }));
   const c = compiled();
   const organ = elanOrganObserveWith({ mail: () => undefined, organs: () => loadOrgans().flatMap(x => (x.spec ? [x.spec] : [])) });
   const seen: Record<string, string[]> = {};

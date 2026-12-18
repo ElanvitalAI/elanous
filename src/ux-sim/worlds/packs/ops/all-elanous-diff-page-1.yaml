@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ALL-ELANOUS-DIFF-PAGE-1
+    module: src/ux-sim/sim-world/ops/all-elanous-diff-page-1.ts

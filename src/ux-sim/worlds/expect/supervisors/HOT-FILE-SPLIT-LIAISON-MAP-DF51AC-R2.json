@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LIAISON-MAP-DF51AC-R2": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The default loader resolves KPI and board leaves locally, observes edits and rejects duplicate stages."
+    }
+  }
+}

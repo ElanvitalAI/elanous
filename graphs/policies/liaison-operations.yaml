@@ -1,0 +1,3 @@
+- { stage: 레일-거짓롤백, owner: RAIL-CANARY,   kpi: false_rollbacks,              sign: '-', measure: null, want: null }
+- { stage: 운영-기한,     owner: ADMIN,         kpi: deadline_missed,              sign: '-', measure: null, want: null }
+- { stage: 운영-d7준비,   owner: ADMIN,         kpi: d7_ready_pct,                 sign: '+', measure: null, want: null }

@@ -391,7 +391,26 @@ export interface SetRequest { readonly phase: string; readonly land?: number; re
 export type SetResult = { readonly ok: true; readonly row: DesiredRow; readonly clamped: boolean } | { readonly ok: false; readonly row: RefusalRow | null; readonly error: string };
 
 /** Turn a request into a desired row, or a refusal row (budget over a human cap) · an unknown phase / missing why = error, no row. */
-export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseTargets, caps: Readonly<Record<string, { value: number | null; source: string }>>, now: Date): SetResult {
+/** PHASE-TARGET-CARRY (QW-1 · 12-18 진단 plans/TRAIN-MANAGER-DIAGNOSIS-1218.md): the targets the decider (OP · 대표 through OP) last set on
+ *  a phase that takes the standing numbers (targets: null — NORMAL · ACCEL · RECOVERY) · null = the decider never set one. An automatic
+ *  re-open (GUARDIAN KPI-TARGET-CAPACITY · `eln pulse fast`) carries these instead of copying the YAML standing number — one writer of
+ *  the number (대표 12-18 19:0x «목표 쓰는 주체가 여럿이라 값이 흔들림이 결함 · 정본 = 국면 원장»): 12-18 OP ACCEL --land 30 (06:28Z ·
+ *  until 08:28Z) and GUARDIAN's hourly re-open with the standing copy made the target in force swing 30 ↔ 50, and every organ (stage
+ *  table · TRAIN-MANAGER · TC prescriptions) swung with it. A phase with its own targets (SURGE · MAINT …) is never carried. */
+export function deciderTargets(rows: readonly PhaseRow[], policy: PhasePolicy): PhaseTargets | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]!;
+    if (r.type !== 'desired' || r.by !== policy.decider || r.decision !== 'approved') continue;
+    const def = policy.phases[r.phase];
+    if (!def || def.targets) continue;
+    return r.targets;
+  }
+  return null;
+}
+
+/** `carry` = deciderTargets(rows) — used for a writer other than the decider that names no number of its own (PHASE-TARGET-CARRY);
+ *  the decider's own set without --land/--green still takes the standing numbers (it is the decision). */
+export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseTargets, caps: Readonly<Record<string, { value: number | null; source: string }>>, now: Date, carry: PhaseTargets | null = null): SetResult {
   const def = policy.phases[req.phase];
   if (!def) return { ok: false, row: null, error: `국면 ${req.phase} 없음 — ${Object.keys(policy.phases).join(' · ')}` };
   if (!req.why.trim()) return { ok: false, row: null, error: '--why 필수 — 대표 원문 또는 근거 수치' };
@@ -404,7 +423,7 @@ export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseT
   }
   if (breaches.length) return { ok: false, error: `예산 상한 초과 — ${breaches.map(b => `${b.key} ${b.asked} > ${Number.isNaN(b.cap) ? '상한 모름' : b.cap} (${b.source})`).join(' · ')}`,
     row: { v: 1, id: rowId('refusal', at), type: 'refusal', at, by: 'GUARDIAN', why: req.why, decision: 'refused', request: { phase: req.phase, land: req.land, green: req.green, budgets: req.budgets, by: req.by }, breaches } };
-  const base = def.targets ?? standing;
+  const base = def.targets ?? (carry && req.by !== policy.decider ? carry : standing);
   const targets = { landsPerHour: req.land ?? base.landsPerHour, greensPerHour: req.green ?? base.greensPerHour };
   let until: string | null = null; let clamped = false;
   if (def.maxUntilH > 0) {

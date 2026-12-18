@@ -47,7 +47,7 @@ describe('BRD-LOOP-AGENT · synthetic supply (준비 칸 < 목표 → BRD 틱이
     const w = world({ ready: 3, turn: [JSON.stringify({ summary: '선행 비우기 1 · 당김 1 · 새 칸 1', commands: [
       { cmd: 'cell-unblock', version: '0.4.2', cell: 'GRAPH-NODE-A', why: '선행 GRAPH-ROOT 는 이미 착지' },
       { cmd: 'cell-move', cell: 'GRAPH-NODE-B', from: '0.4.3', to: '0.4.2', reason: '준비 칸 부족' },
-      { cmd: 'cell-add', version: '0.4.2', id: 'GRAPH-NODE-C', title: '그래프 노드 C', owner: 'TC', priority: 'P1', done: '합성 E4: sim 장면 통과' },
+      { cmd: 'cell-add', version: '0.4.2', id: 'GRAPH-NODE-C', title: '그래프 노드 C', owner: 'TC', priority: 'P1', done: '합성 E4: sim 장면 통과', contract: 'contract-C.yaml' },
       { cmd: 'ask-dsp', cell: 'GRAPH-NODE-A', why: '준비됨' },
     ] })] });
     const r = await tickAgent(w.card, w.body, w.agentPorts, new Date('2026-12-01T03:00:00Z'));
@@ -58,7 +58,7 @@ describe('BRD-LOOP-AGENT · synthetic supply (준비 칸 < 목표 → BRD 틱이
       'eln ["release","checklist","set","GRAPH-NODE-A","--version","0.4.2","--no-predecessor"]',
       'eln ["release","checklist","evidence","add","GRAPH-NODE-A","BRD unblock: 선행 GRAPH-ROOT 는 이미 착지","--version","0.4.2"]',
       'eln ["release","checklist","move","GRAPH-NODE-B","--from","0.4.3","--to","0.4.2","--reason","BRD 준비 칸 부족"]',
-      'eln ["release","checklist","add","GRAPH-NODE-C","그래프 노드 C","--version","0.4.2","--owner","TC","--priority","P1","--done","합성 E4: sim 장면 통과","--source","BRD loop"]',
+      'eln ["release","checklist","add","GRAPH-NODE-C","그래프 노드 C","--version","0.4.2","--owner","TC","--priority","P1","--done","합성 E4: sim 장면 통과","--contract","contract-C.yaml","--source","BRD loop"]',
       'record rights add cell:GRAPH-NODE-C@0.4.2 | TC P1 — 그래프 노드 C',
       'mail DSP request [BRD · 배정 요청] GRAPH-NODE-A 준비됨 — 준비됨',
     ]);
@@ -118,14 +118,14 @@ describe('BRD-LOOP-AGENT · mail to BRD → the loop answers with the same table
     const w = world({ ready: 30 });
     const llm = fakeLlm([JSON.stringify({ reply: '0.4.2 에 GRAPH-NODE-D 등록했습니다(TC · P1).', actions: [
       { cmd: 'accept-request', msg: '4242', items: 'GRAPH-NODE-D 등록' },
-      { cmd: 'cell-add', version: '0.4.2', id: 'GRAPH-NODE-D', title: '그래프 노드 D', owner: 'TC', priority: 'P1', done: '합성 E4: sim 통과' },
+      { cmd: 'cell-add', version: '0.4.2', id: 'GRAPH-NODE-D', title: '그래프 노드 D', owner: 'TC', priority: 'P1', done: '합성 E4: sim 통과', contract: 'contract-D.yaml' },
     ] })]);
     const r = await voiceAgent({ card: w.card, body: w.body, ports: { ...w.agentPorts, llm }, now: new Date('2026-12-01T03:00:00Z'), situation: '', primer: '' }, msg(4242, 'TC', '0.4.2 에 GRAPH-NODE-D 칸 등록해 주세요'));
     expect(r.folded).toBe(false);
     expect(w.calls).toEqual([
       'record rights request msg:4242 | 접수 — 담당 BRD · 항목: GRAPH-NODE-D 등록',
       'receipt 4242 accepted',
-      'eln ["release","checklist","add","GRAPH-NODE-D","그래프 노드 D","--version","0.4.2","--owner","TC","--priority","P1","--done","합성 E4: sim 통과","--source","BRD loop"]',
+      'eln ["release","checklist","add","GRAPH-NODE-D","그래프 노드 D","--version","0.4.2","--owner","TC","--priority","P1","--done","합성 E4: sim 통과","--contract","contract-D.yaml","--source","BRD loop"]',
       'record rights add cell:GRAPH-NODE-D@0.4.2 | TC P1 — 그래프 노드 D',
     ]);
     expect(r.reply).toContain('GRAPH-NODE-D 등록했습니다');

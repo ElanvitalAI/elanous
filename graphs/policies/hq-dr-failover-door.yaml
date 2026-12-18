@@ -48,6 +48,12 @@ request:
   card_command: [python3, '~/elanous-dr/dr-tg.py', card]
 
 # Files under the ladder's paths.state_dir.
+lock:
+  # The door's OS lock (SQLite BEGIN EXCLUSIVE on state_dir/failover-door.lock.db) waits this long before answering «busy». 0 let
+  # contenders that took the lock together refuse each other — all busy, nothing moved (DR-PHONE-TRIGGER · pregate #48061 under
+  # load). A real holder acts for seconds, so a second action still answers busy after this wait.
+  wait_ms: 250
+
 files:
   door_ledger: failover-door.jsonl
   request: failover-request.json

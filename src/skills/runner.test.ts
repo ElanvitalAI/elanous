@@ -1,12 +1,16 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type { LLMMessage, LLMProvider, StreamWithToolsHandlers } from '../llm.js';
 import * as llmActual from '../llm.js';
+import { getNodeKindRegistration, registerNodeKind, unregisterPluginNodeKind } from '../graph-kinds/registry.js';
+import { runGraph } from '../graph-runner/runner.js';
+import { globalHookDispatcher } from '../plugin-hooks/dispatcher.js';
 import {
   FOLD_LIMITS,
   foldHint,
@@ -29,6 +33,7 @@ const toolBody = (text: string): LogEntry => ({ kind: 'tool-body', text });
 
 const TOOL_OUTPUT = body(4);
 /** When set, the mocked tool loop throws this exact object (SK1 failure path). */
+let graphSkillResponse: ((messages: LLMMessage[]) => string) | undefined;
 let streamFailure: Error | null = null;
 let streamWaitForAbort = false;
 let observedStreamSignal: AbortSignal | undefined;
@@ -62,6 +67,7 @@ const skillRunnerSpies = [
       });
     }
     if (streamFailure) throw streamFailure;
+    if (graphSkillResponse) return graphSkillResponse(_messages);
     const call = { id: 'call-1', ...streamToolCall };
     handlers.onToolCall?.(call);
     const result = call.name === 'MermaidRender'
@@ -80,6 +86,7 @@ const skillRunnerSpies = [
 
 const {
   executeSkill,
+  runSkillEnvelope,
   skillFoldRenderOpts,
   parseSkillMd,
   tierMeetsMin,
@@ -471,5 +478,105 @@ test('skill runner binds ShellKill to the host session and ignores argument iden
     streamToolCall = previousToolCall;
     get.mockRestore();
     register.mockRestore();
+  }
+});
+
+test('the graph skill runner reads a plugin manifest, passes the inputs and publishes verified files', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skill-envelope-runner-'));
+  try {
+    const pluginDir = join(fileStateRoot, 'plugins', 'official', 'node-brief', '1.0.0');
+    const skillsDir = join(pluginDir, 'skills');
+    const skillDir = join(skillsDir, 'brief');
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(join(pluginDir, '.claude-plugin'));
+    writeFileSync(join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+      name: 'node-brief', version: '1.0.0', description: 'Graph skill fixture',
+    }));
+    const manifest = join(skillDir, 'SKILL.md');
+    writeFileSync(manifest, '---\nname: brief\ncontract: skill-envelope@1\n---\nSummarize $ARGUMENTS');
+    const artifactsDir = join(root, 'artifacts');
+    const options = { skillsDir, pluginScoped: true, artifactsDir, with: { topic: 'graphs' } };
+    let file: string | undefined;
+    graphSkillResponse = messages => {
+      const system = messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+      expect(system).not.toContain('"topic":"graphs"');
+      const user = messages.filter(message => message.role === 'user').map(message => message.content).join('\n');
+      expect(user).toContain('Summarize Explain');
+      expect(user).toContain('"with":{"topic":"graphs"}');
+      const dir = system.match(/^Write deliverable files under this directory: (.+)$/m)?.[1];
+      expect(dir).toBeDefined();
+      file = join(dir!, 'brief.txt');
+      writeFileSync(file, 'Graph brief');
+      return JSON.stringify({ outcome: 'rework', result: { text: 'Revise' }, evidence: { files: ['fabricated'] } });
+    };
+    const kind = 'node-brief:execute';
+    expect(registerNodeKind({
+      graph: 'harness', kind, plugin: 'node-brief', description: 'Run brief skill',
+      core: false, run: { skill: { name: 'node-brief/brief' } },
+    })).toEqual({ ok: true });
+    const registered = getNodeKindRegistration('harness', kind)!;
+    try {
+      const graph = join(root, 'graph.yaml');
+      writeFileSync(graph, `
+apiVersion: elanous.dev/graph/v2
+graph: { id: node-brief, version: 1.0.0, layer: flow, purpose: execute an installed Claude skill }
+entry: brief
+nodes:
+  - id: brief
+    type: node-brief:execute
+    with: { ask: Explain, with: { topic: graphs } }
+edges:
+  - { from: brief, on: outcome, map: { rework: rework, failed: failed } }
+terminal: [rework, failed]
+`);
+      const state = await runGraph(graph, { quiet: true, deps: { root } });
+      const serialized = state.nodes.find(node => node.nodeId === 'brief')?.output;
+      const output = typeof serialized === 'string' ? JSON.parse(serialized) : null;
+      expect(output).toMatchObject({
+        outcome: 'rework', result: { text: 'Revise' }, evidence: { files: [pathToFileURL(file!).href] },
+      });
+      expect(state.path.at(-1)).toBe('rework');
+
+      // SKILL-NODE-ENVELOPE (Terra must) — a Turn hook that stops the turn routes the real graph to failed,
+      // for a declared envelope and for a plain skill alike (never an empty `done`).
+      const off = globalHookDispatcher.register({
+        id: 'test:turn-abort', event: 'Turn', priority: 50,
+        invoke: () => ({ abort: { reason: 'policy stop' } }) as never,
+      });
+      try {
+        let called = 0;
+        graphSkillResponse = () => { called++; return '{"outcome":"done","result":"never"}'; };
+        const aborted = await runGraph(graph, { quiet: true, deps: { root } });
+        const abortedOut = JSON.parse(String(aborted.nodes.find(node => node.nodeId === 'brief')?.output));
+        expect(abortedOut).toMatchObject({ outcome: 'failed', result: 'Skill turn aborted by hook: policy stop' });
+        expect(aborted.path.at(-1)).toBe('failed');
+        expect(called).toBe(0);
+        writeFileSync(manifest, '---\nname: brief\n---\nSummarize $ARGUMENTS');
+        expect(await runSkillEnvelope('brief', 'Explain', options)).toMatchObject({ outcome: 'failed' });
+        // the plain (contract-less) skill through the real graph: hook stop → failed terminal, not an empty done
+        const plain = await runGraph(graph, { quiet: true, deps: { root } });
+        expect(JSON.parse(String(plain.nodes.find(node => node.nodeId === 'brief')?.output)))
+          .toMatchObject({ outcome: 'failed', result: 'Skill turn aborted by hook: policy stop' });
+        expect(plain.path.at(-1)).toBe('failed');
+        expect(called).toBe(0);
+        writeFileSync(manifest, '---\nname: brief\ncontract: skill-envelope@1\n---\nSummarize $ARGUMENTS');
+      } finally { off(); }
+    } finally {
+      unregisterPluginNodeKind('harness', kind, 'node-brief', registered);
+    }
+
+    graphSkillResponse = () => '{"outcome":"unknown","result":"Invalid"}';
+    expect(await runSkillEnvelope('brief', 'Explain', options)).toMatchObject({
+      outcome: 'failed', evidence: { files: [] },
+    });
+
+    writeFileSync(manifest, '---\nname: brief\n---\nSummarize $ARGUMENTS');
+    graphSkillResponse = () => 'Plain answer';
+    expect(await runSkillEnvelope('brief', 'Explain', options)).toEqual({
+      outcome: 'done', result: 'Plain answer', evidence: { files: [] },
+    });
+  } finally {
+    graphSkillResponse = undefined;
+    rmSync(root, { recursive: true, force: true });
   }
 });

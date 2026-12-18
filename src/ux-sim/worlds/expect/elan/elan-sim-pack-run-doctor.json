@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-RUN-DOCTOR": {
+      "expect": "green",
+      "reason": "RUN-DOCTOR's real tick passes the three behavior rows, with deterministic receipts, an unmatched row, and a failing expectation.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

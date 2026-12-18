@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PWSH7-CHILD-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-PWSH7-CHILD-FIRST",
+      "reason": "The shared PowerShell door spawns the Elanous-owned pwsh 7 first (desktop bundle → user scope) only when its marker matches the lock's version · arch · ZIP SHA256 and pwsh.exe is present; otherwise the system pwsh 7, then Windows PowerShell 5.1 with PSModulePath cleared."
+    }
+  }
+}

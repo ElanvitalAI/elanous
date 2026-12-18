@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { parse, stringify } from 'yaml';
-import { effectiveTags, hostRegistryPolicyPath, loadHostTagSchema, matchesSelector, parseHostTagSchema, parseSelector, selectFrom, tagError } from './host-tags.js';
+import { effectiveTags, hostRegistryPolicyPath, loadHostTagSchema, matchesSelector, parseHostTagSchema, parseSelector, ratchetGateHosts, selectFrom, tagError } from './host-tags.js';
 import { resolveFacts } from './facts.js';
 import { hostsByTag, hostsFor } from './route.js';
 
@@ -31,6 +31,19 @@ describe('host tag schema', () => {
       policy.reconcile.inventory[field] = 0;
       expect(() => parseHostTagSchema(stringify(policy))).toThrow(`${field} must be a number > 0`);
     }
+  });
+  test('inline policies still work and ambiguous or invalid section references fail closed', () => {
+    const policy = parse(readFileSync(hostRegistryPolicyPath(), 'utf8'));
+    policy.topics = { example: { select: 'role:hand', consumer: 'test', effect: 'fixture' } };
+    expect(() => parseHostTagSchema(stringify(policy))).toThrow('conflicting topics_file');
+    delete policy.topics_file;
+    delete policy.capacity_knobs_file;
+    expect(parseHostTagSchema(stringify(policy)).topics.example!.select).toBe('role:hand');
+    delete policy.topics;
+    policy.topics_file = '../other.yaml';
+    expect(() => parseHostTagSchema(stringify(policy))).toThrow('invalid or conflicting topics_file');
+    policy.topics_file = 'host-registry-capacity.yaml';
+    expect(() => parseHostTagSchema(stringify(policy))).toThrow('host-registry-capacity.yaml.topics must be a mapping');
   });
   test('tags validate against the axes', () => {
     expect(tagError('role:codex-mirror', schema)).toBeNull();
@@ -135,5 +148,17 @@ describe('facts carry tags · state · registry health', () => {
     expect(f.hosts.find(h => h.host === 'vmD')!.registryHealth).toBe('ready');
     expect(f.hosts.find(h => h.host === 'seedOnly')!.registryHealth).toBe('unmeasured');
     expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual(['vmD']);
+  });
+  test('ratchet permits only ready gate hosts and preserves explicit placement order', () => {
+    const f = resolveFacts({ ledger: null, actors: [], tagSchema: schema, policy: { hosts: {
+      first: { roles: ['gate'], health: 'healthy' },
+      second: { roles: ['gate'], health: 'healthy' },
+      other: { roles: ['test'], health: 'healthy' },
+      reserved: { roles: ['gate'], health: 'reserved' },
+      authority: { roles: ['gate'], health: 'healthy', hq: true },
+    } } });
+    expect(ratchetGateHosts(f.hosts, schema)).toEqual(['first', 'second']);
+    expect(ratchetGateHosts(f.hosts, schema, ['other', 'second', 'first', 'second'])).toEqual(['second', 'first']);
+    expect(ratchetGateHosts(f.hosts, schema, [])).toEqual([]);
   });
 });

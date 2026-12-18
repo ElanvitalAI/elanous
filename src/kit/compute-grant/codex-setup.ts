@@ -213,7 +213,7 @@ export async function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?:
   return { configChanged, envCleared: true };
 }
 
-// Expiry leaves the provider and restore metadata for a later explicit undo.
+// Expiry leaves the provider and restore metadata for the undo — [Disconnect], or the desktop app-start restore (CLASS-EXPIRY-AUTO-RESTORE-CODEX).
 // Require positive ownership here: a stale badge must never clear another setup.
 export function clearEndedClassEnv(owner: string, deps: CodexSetupDeps = localCodexDeps()): void {
   const state = readClassState(codexClassStatePath(deps.home, deps.env));

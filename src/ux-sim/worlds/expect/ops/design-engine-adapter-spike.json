@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESIGN-ENGINE-ADAPTER-SPIKE": {
+      "expect": "green",
+      "reason": "OpenPencil exports one project PNG, handles absence and carries its MIT notice.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

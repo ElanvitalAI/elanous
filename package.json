@@ -1,7 +1,7 @@
 {
   "name": "elanous",
   "mcpName": "io.github.ElanvitalAI/elanous",
-  "version": "0.4.18",
+  "version": "0.4.19",
   "description": "Self-healing coding harness where eyes, hands, and memory all turn on one sentence — it authors its own goals, implements them in isolated worktrees, and reviews its own work.",
   "license": "Apache-2.0",
   "author": "Elanvital AI",
@@ -55,6 +55,7 @@
     "apps/pwa/src/lib/mini-board-projection.ts",
     "apps/pwa/src/lib/provenance-badge.ts",
     "apps/desktop/src/",
+    "apps/desktop/build/installer.nsh",
     "apps/desktop/src/atelier-canvas/canvas-elanous.ts",
     "apps/desktop/src/atelier-canvas/canvas-model.ts",
     "apps/desktop/src/atelier-canvas/canvas-weave.ts",

@@ -14,9 +14,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run({ recorder }) {
     const guardian = resolve(import.meta.dir, '../../../../graphs/loop-agents/guardian');
     const raw = parse(readFileSync(resolve(guardian, 'host-baseline.yaml'), 'utf8'));
-    const dirs = raw.items.find((item: { id: string }) => item.id === 'home-dirs-new')?.sense?.dirs;
+    const dirs = raw.items.find((item: { id: string }) => item.id === 'home-tidy')?.sense?.dirs;
     const lint = lintAgentDir(guardian);
-    const compiled = lint.compiled?.subs.find(s => s.id === 'host-baseline')?.stateConverge?.items.find(i => i.id === 'home-dirs-new');
+    const compiled = lint.compiled?.subs.find(s => s.id === 'host-baseline')?.stateConverge?.items.find(i => i.id === 'home-tidy');
     const missing = hostLayoutHomeDirs().filter(name => !compiled?.sense.allow?.includes(name));
     const genericExceptions = generic.filter(name => dirs?.allow?.includes(name));
     const pass = dirs?.allow_from === 'host_layout' && lint.errors.length === 0 && !!compiled && missing.length === 0 && genericExceptions.length === 0;

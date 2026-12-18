@@ -24,6 +24,7 @@ export interface HygieneRow {
   repo: string;
   status: 'ok' | 'skipped' | 'error';
   incident?: string;
+  kept?: Array<{ reason: 'kept-unpushed'; branch: string; tip: string }>;
   refs_before: number | null;
   refs_after: number | null;
   fetch_ms: number | null;
@@ -125,12 +126,18 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       const ageFile = join(common, 'elanous-git-hygiene-ages.json');
       const ages: Record<string, Age> = existsSync(ageFile) ? JSON.parse(readFileSync(ageFile, 'utf8')) : {};
       const nextAges: Record<string, Age> = {};
+      const protectedHeads = new Set<string>();
       const deletions: Ref[] = [];
       const updates: string[] = [];
       const old = new Map(before.map(ref => [ref.name, ref]));
       for (const ref of before) {
+        if (ref.name.startsWith('refs/heads/') && !mergedHeads.has(`${ref.name}\t${ref.oid}`)) {
+          // A merged packed alias can share this loose file even when no worktree checks it out.
+          protectedHeads.add(ref.name.toLowerCase());
+          (row.kept ??= []).push({ reason: 'kept-unpushed', branch: ref.name.slice('refs/heads/'.length), tip: ref.oid });
+          continue;
+        }
         if (base.has(ref.name)) continue;
-        if (ref.name.startsWith('refs/heads/') && !mergedHeads.has(`${ref.name}\t${ref.oid}`)) continue;
         if (ref.symbolic) continue; // Keep remote HEAD aliases and never dereference a symbolic ref during deletion.
         if (ref.name.startsWith(policy.gate_refs.prefix)) {
           const loose = join(common, ref.name);
@@ -164,7 +171,6 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
         set(`remote.${remote}.pruneTags`, ['false']);
         set(`remote.${remote}.fetch`, refspecs);
       }
-      const protectedHeads = new Set<string>();
       if (deletions.some(ref => ref.name.startsWith('refs/heads/'))) {
         // Take the checkout snapshot just before applying the ref transaction.
         const worktreeFields = git(['worktree', 'list', '--porcelain', '-z']).split('\0');

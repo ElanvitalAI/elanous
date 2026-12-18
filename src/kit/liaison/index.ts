@@ -60,9 +60,40 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(up).filter(Boolean) : []);
 const KINDS: readonly ActorKind[] = ['person', 'seat', 'coach', 'loop', 'service'];
 
-/** Resolve the ordered, flat incident policy modules. Inline maps remain valid for existing callers. */
+/** Only sibling leaves are read. Never resolve imports recursively. */
+function readLeaf(path: string, file: unknown): unknown {
+  if (typeof file !== 'string' || !/^[\w-]+\.yaml$/u.test(file)) {
+    throw new Error('liaison imports must be sibling YAML filenames');
+  }
+  return parse(readFileSync(join(dirname(path), file), 'utf8'));
+}
+
+function readRows(path: string, file: unknown): unknown[] {
+  const rows = readLeaf(path, file);
+  if (!Array.isArray(rows) || !rows.length) throw new Error(`${file}: expected a nonempty row list`);
+  return rows;
+}
+
+/** Preserve pipeline order and first-match incident routing. Inline maps remain valid. */
 export function resolveLiaisonPolicy(text: string, path = LIAISON_MAP_PATH): Record<string, unknown> {
   const policy = obj(parse(text));
+  if ('stage_imports' in policy) {
+    const files = policy.stage_imports;
+    const tree = obj(policy.kpi_tree);
+    if (!Array.isArray(files) || !files.length || !Array.isArray(tree.stages)) {
+      throw new Error('stage_imports requires a nonempty list and kpi_tree.stages');
+    }
+    const stages = [...tree.stages, ...files.flatMap(file => readRows(path, file))];
+    const names = stages.map(row => obj(row).stage);
+    if (new Set(names).size !== names.length) throw new Error('duplicate KPI stage across liaison modules');
+    tree.stages = stages;
+    delete policy.stage_imports;
+  }
+  if ('board_import' in policy) {
+    if ('situation_board' in policy) throw new Error('board_import conflicts with inline situation_board');
+    policy.situation_board = readRows(path, policy.board_import);
+    delete policy.board_import;
+  }
   if (!('event_imports' in policy)) return policy;
   const imports = policy.event_imports;
   if ('events' in policy || !Array.isArray(imports) || imports.length === 0) {
@@ -71,12 +102,11 @@ export function resolveLiaisonPolicy(text: string, path = LIAISON_MAP_PATH): Rec
 
   const events: Record<string, unknown> = Object.create(null);
   for (const file of imports) {
-    if (typeof file !== 'string' || !/^[\w-]+\.yaml$/u.test(file)) {
-      throw new Error('event_imports entries must be sibling YAML filenames');
-    }
-    const module = obj(parse(readFileSync(join(dirname(path), file), 'utf8')));
+    const module = obj(readLeaf(path, file));
     const entries = Object.entries(module);
-    if (!entries.length || 'event_imports' in module) throw new Error(`${file}: expected a flat incident mapping`);
+    if (!entries.length || 'event_imports' in module || 'stage_imports' in module || 'board_import' in module) {
+      throw new Error(`${file}: expected a flat incident mapping`);
+    }
     for (const [kind, event] of entries) {
       if (kind in events) throw new Error(`${file}: duplicate incident ${kind}`);
       events[kind] = event;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/DESKTOP-DAILY-WIN-SIGN-SILENT-FAIL": {
+      "expect": "green",
+      "reason": "Daily desktop build/signing failures record secret-masked cause lines, raise a release blocker card without waiving win-sign, and reject non-windows-signed builder paths.",
+      "greenSince": "2026-12-18 DESKTOP-DAILY-WIN-SIGN-SILENT-FAIL"
+    }
+  }
+}

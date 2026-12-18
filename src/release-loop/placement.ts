@@ -262,7 +262,10 @@ export function placeCell(input: PlacementCell, deps: PlacementDeps = {}): Place
   const decision = { id: input.id, from, version: chosen.version, reason, displaced };
   if (!deps.dryRun) {
     const by = deps.by ?? 'OP';
-    const newCell = { origin: { by: 'hand' as const, via: 'placement' }, id: input.id, title: input.title, owner: input.owner, doneProof: deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` },
+    // PLACEHOLDER-PROOF-CELL-CREATORS (Terra must 2) — a contract carries its own proof: an explicit doneProof never replaces it.
+    const doneProof = input.contract ? undefined : deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` };
+    const newCell = { origin: { by: 'hand' as const, via: 'placement' }, id: input.id, title: input.title, owner: input.owner,
+      ...(doneProof ? { doneProof } : {}),
       ...(input.dispatchKind ? { dispatchKind: input.dispatchKind } : {}), ...(input.contract ? { contract: input.contract } : {}) };
     // CELL-DOOR-NO-KIND-MEANS-CODE (terra r1): the door judges a NEW cell before any displaced cell is moved — a refused cell leaves
     // the board as it was (no P2 moved for a cell that never lands)
@@ -271,7 +274,7 @@ export function placeCell(input: PlacementCell, deps: PlacementDeps = {}): Place
     if (from && from !== chosen.version) move(input.id, from, chosen.version, by, undefined, undefined, reason);
     if (from && (existing?.priority !== input.priority || JSON.stringify(existing.predecessors ?? []) !== JSON.stringify(input.predecessors) || (input.deadlineVersion !== undefined && existing.deadlineVersion !== input.deadlineVersion) || (input.ceoMinutes !== undefined && existing.ceoMinutes !== input.ceoMinutes) || (input.ceoDate !== undefined && existing.ceoDate !== input.ceoDate) || (input.accelerator !== undefined && (existing?.accelerator === true) !== (input.accelerator === true))))
       setItem(chosen.version, input.id, { priority: input.priority, predecessors: input.predecessors, ...(input.deadlineVersion ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator !== undefined ? { accelerator: input.accelerator === true ? true : null } : {}) }, by);
-    if (!from) addItem(chosen.version, { ...newCell, priority: input.priority, predecessors: input.predecessors, deadlineVersion, ...(load.ceoMinutes !== undefined ? { ceoMinutes: load.ceoMinutes } : {}), ...(load.ceoDate !== undefined ? { ceoDate: load.ceoDate } : {}), ...(accelerator ? { accelerator: true } : {}) });
+    if (!from) addItem(chosen.version, { ...newCell, origin: newCell.origin, priority: input.priority, predecessors: input.predecessors, deadlineVersion, ...(load.ceoMinutes !== undefined ? { ceoMinutes: load.ceoMinutes } : {}), ...(load.ceoDate !== undefined ? { ceoDate: load.ceoDate } : {}), ...(accelerator ? { accelerator: true } : {}) });
   }
   return decision;
 }

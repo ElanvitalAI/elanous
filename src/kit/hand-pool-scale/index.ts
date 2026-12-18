@@ -99,7 +99,11 @@ function providerRates(raw: unknown): Readonly<Record<string, number>> {
  *  an old row without one · a provider the table does not name — the conservative single rate, as before). */
 export function handHourRate(o: Pick<OpenedHand, 'provider'>, laneRateUsd: number, rates: Readonly<Record<string, number>> = {}): number {
   const key = o.provider?.trim().toLowerCase();
-  return key && Object.prototype.hasOwnProperty.call(rates, key) ? rates[key]! : laneRateUsd;
+  if (!key) return laneRateUsd;
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(rates, k);
+  // HAND-BUDGET-PROVIDER-ALIAS-MISCOUNT: `<provider>:<model>` (agy:claude-opus-5-5) prices at its provider's row.
+  const head = key.includes(':') ? key.slice(0, key.indexOf(':')) : '';
+  return has(key) ? rates[key]! : head && has(head) ? rates[head]! : laneRateUsd;
 }
 
 // ── the pool's own rows on the fed-state ledger (type hand) ─────────────────────────────────────────────────────────

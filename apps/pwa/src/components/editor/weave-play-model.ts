@@ -147,7 +147,7 @@ export function playOverlay(result: PlayResult, uptoSeq?: number): RunOverlay {
 }
 
 const CANVAS_STATUS: Record<OverlayNodeState, NodeRunStatus | null> = {
-  waiting: null, running: 'running', done: 'done', rework: 'running', 'needs-human': 'awaiting_approval', failed: 'failed', skipped: 'skipped',
+  waiting: null, blocked: 'blocked', running: 'running', done: 'done', rework: 'running', 'needs-human': 'awaiting_approval', failed: 'failed', skipped: 'skipped',
 };
 
 /** Pure: the overlay's node states in the canvas's colour words (the same `onRunStatus` path as «데모 실행»).

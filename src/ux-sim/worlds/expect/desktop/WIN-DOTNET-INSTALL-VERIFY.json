@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOTNET-INSTALL-VERIFY": {
+      "expect": "green",
+      "greenSince": "WIN-DOTNET-INSTALL-VERIFY",
+      "reason": "Lines shaped like Elanous.Win.Verify output reach the real judge through the shared PowerShell child (bundled pwsh 7 · module by full path · RemoteSigned): a valid signed, timestamped installer with its Uninstall row and the build's manifest digest passes; an invalid or missing signature, another publisher, no timestamp, no or an old Uninstall row, a different or forged manifest, a «valid» summary over a failing module line, a legacy line, unparsable, two-line or empty output, a throwing child and a relative module path all FAIL with their reason."
+    }
+  }
+}

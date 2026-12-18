@@ -11,6 +11,7 @@ import { BESPOKE_AGENTS, hasBody, loadBody, VOICE_DOORS } from './registry.js';
 import { livePorts, liveStateRoot, refreshHome } from './live.js';
 import { listedOf } from './tick-cli.js';
 import { levelOf } from './runtime.js';
+import { readStatusTick, statusKpiLine, statusStaleTickMin } from './status-kpi-line.js';
 import { formatKstStamp } from '../tui/widgets/scenes/loop-agent-view.js';
 
 interface AgentOpts { all?: boolean; today?: boolean; since?: string; json?: boolean; by?: string; grep?: string; reason?: string; title?: string; situation?: string; prescription?: string; measure?: string; kind?: string; text?: string; dryRun?: boolean }
@@ -104,7 +105,10 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const lessons = mem.lessons(); const kh = mem.knowhow();
       // JUDGE-BUTLER-V3-LISTED: an agent.yaml without a v2 card (judge-butler · land-steward · guardian) reads its KPIs from its tick file (kpis[].from)
       const v3 = c ? null : await listedOf(id, stateRoot);
-      const k = { id, level: lvl, lastTickAt: s.lastTickAt ?? v3?.lastTickAt ?? null, ticks: s.ticks, kpi: s.lastKpi, kpiOk: s.kpiOk ?? v3?.kpiOk ?? null, breachSince: s.breachSince, kpiLine: c ? kpiLine(c.kpi, s.lastKpi) : v3?.kpi ?? null, ...(v3 ? { kpis: v3.kpis, runtime: 'v3', supervisor: v3.supervisor, node: v3.body } : {}),
+      // TM-STATUS-FLOW-BREACH-LINE: a v3 flow verdict (last-tick.json) leads the line · «위반 시작» only under a breach in force
+      const kl = statusKpiLine({ cardLine: c ? kpiLine(c.kpi, s.lastKpi) : v3?.kpi ?? null, lastKpi: s.lastKpi, kpiOk: s.kpiOk ?? v3?.kpiOk ?? null, breachSince: s.breachSince,
+        lastTickAt: s.lastTickAt ?? v3?.lastTickAt ?? null, history: s.kpiHistory.map(h => h.v), tick: readStatusTick(agentHome(stateRoot, id)), nowMs: now.getTime(), staleTickMin: statusStaleTickMin() });
+      const k = { id, level: lvl, lastTickAt: s.lastTickAt ?? v3?.lastTickAt ?? null, ticks: s.ticks, kpi: s.lastKpi, kpiOk: kl.kpiOk, breachSince: kl.breachSince, kpiLine: kl.kpiLine, ...(v3 ? { kpis: v3.kpis, runtime: 'v3', supervisor: v3.supervisor, node: v3.body } : {}),
         lessons: { active: lessons.filter(l => l.status === 'active').length, candidate: lessons.filter(l => l.status === 'candidate').length }, knowhow: { items: kh.items.length, version: kh.meta.version }, policy: pol, body: hasBody(id), bespoke: BESPOKE_AGENTS[id] ?? null };
       const recent = mem.cases(10);
       // LOOP-VOICE-MODEL: the voice chain (agent.yaml voice.model ⊕ uses.yaml loop-voice) and the model the last voice turn used
@@ -115,7 +119,7 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const lastVoice = mem.cases(200).filter(r => r.kind === 'voice').pop() as { extra?: { model?: unknown } } | undefined;
       const voiceLine = `voice ${vpick.override ? `agent.yaml ${vpick.override}` : 'policy'}${vpick.grade ? ` · grade ${vpick.grade}` : ''} · chain ${vchain.map(v => `${v.id}(${v.model})`).join(' → ') || 'role default'} · last used ${typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : '—'}`;
       print({ ...k, voice: { override: vpick.override, grade: vpick.grade, chain: vchain.map(v => v.id), lastUsed: typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : null }, recent }, o.json, [`${c?.name ?? v3?.name ?? id} (${id}) · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${k.lastTickAt ?? '—'} · ticks ${s.ticks} · body ${hasBody(id) ? 'yes' : v3 ? `v3 ${v3.body} · L0 ${v3.supervisor}` : BESPOKE_AGENTS[id] ? `bespoke (${BESPOKE_AGENTS[id]})` : 'none'}`,
-        `${k.kpiLine ?? `KPI ${s.lastKpi ?? '?'}`}${s.breachSince ? ` · 위반 시작 ${s.breachSince}` : ''} · 이력 ${s.kpiHistory.slice(-8).map(h => h.v ?? '?').join(' ')}`,
+        kl.line,
         voiceLine,
         `lessons active ${k.lessons.active} · candidate ${k.lessons.candidate} · knowhow ${k.knowhow.items} items v${k.knowhow.version}${pol.focus ? ` · focus «${pol.focus}»` : ''}${Object.keys(pol.values).length ? ` · policy ${JSON.stringify(pol.values)}` : ''}${pol.disabled.length ? ` · disabled ${pol.disabled.join(',')}` : ''}`,
         ...recent.map(r => `  ${formatKstStamp(r.at)} ${r.kind} ${r.subject} — ${r.why.slice(0, 110)}`)].join('\n'));

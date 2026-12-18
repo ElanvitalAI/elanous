@@ -27,7 +27,7 @@ const T0 = new Date('2026-12-17T05:30:00.000Z'); // 14:30 KST
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 const iso = (min: number) => at(min).toISOString();
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
-const lands = (v: number): FlowRead => ({ kpi: 'lands_per_hour', dir: 'at_least', value: v, target: 30 });
+const lands = (v: number): FlowRead => ({ kpi: 'train_throughput', dir: 'at_least', value: v, target: 30 });
 type Pr = { number: number; head: string; base: string; draft: boolean; state: 'OPEN'; title: string; files: string[]; labels?: string[] };
 const pr = (number: number, files: string[], o: Partial<Pr> = {}): Pr => ({ number, head: `h${number}`, base: 'main', draft: false, state: 'OPEN', title: `[OP] PR ${number}`, files, ...o });
 

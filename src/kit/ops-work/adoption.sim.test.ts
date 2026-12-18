@@ -120,7 +120,7 @@ describe('d) daily adoption measure (guardian node)', () => {
     adoptionTick(base({ entries: [entry('rail', [], 'RELEASE-ROCKET')], runs: () => ({ runs: 16, okRuns: 0, lastRunAt: '2026-12-10T04:03:05Z', ledgerRuns: 16 }), legacy: () => ({ count: 0, sources: [] }) }), p);
     expect(raised.map(r => `${r.key} → ${r.owner}`)).toEqual(['graph-adoption:failing:rail → RELEASE-ROCKET']);
   });
-  test('an allow row close to expiry → one incident to the replacing graph owner, before the ratchet turns every PR red', () => {
+  test('an allow row close to expiry → fallback to the replacing graph owner when the cell is unknown', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gac-'));
     const { raised, p } = ports(dir);
     const soon = { ...policy, references: { ...policy.references, allow: [{ file: 'src/a.ts', script: 'op-direct-land-v2.sh', reason: 'r', cell: 'C-1', expires: '2026-12-12' }, { file: 'src/b.ts', script: 'rail-now.sh', reason: 'r', cell: 'C-2', expires: '2027-01-30' }] } };

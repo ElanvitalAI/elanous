@@ -584,7 +584,8 @@ export function elanOrganObserveWith(io: { readonly mail?: () => import('../../k
     const now = nowMs !== undefined ? new Date(nowMs) : new Date();
     const { liveOwnerLiveness } = await import('../../kit/elan-ledger/owner-liveness.js');
     const o = await observeCoordinatorOrgan({ stateRoot, agentId, ...(mail ? { mail } : {}), ...(io.organs ? { organs: io.organs() } : {}),
-      now, liveness: liveOwnerLiveness(stateRoot, now), ...(picks?.length ? { brainPick: picks[0]! } : {}) });
+      now, liveness: liveOwnerLiveness(stateRoot, now), proxyCard: (await import('../../kit/owner-body/index.js')).liveProxyCardPort((await import('../../msg/msg-path.js')).defaultMsgStorePath(stateRoot)),
+      ...(picks?.length ? { brainPick: picks[0]! } : {}) });
     return { summary: o, outcome: o.outcome, acted: o.prescribedNew === true,
       ...(o.brainPick ? { picked: { [o.brainPick.pick]: { ok: o.brainPick.row !== null, line: `${o.brainPick.why}${o.brainPick.row ? ` · ${o.brainPick.row}` : ''}` } } } : {}),
       text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.mail?.read ? ` · 우편 ${o.mail.read} 접수` : ''}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}${o.brainPick ? ` · 두뇌 고름 ${o.brainPick.pick} → ${o.brainPick.row ?? o.brainPick.why}` : ''}` };

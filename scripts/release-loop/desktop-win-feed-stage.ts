@@ -12,7 +12,7 @@ import { finishNode, readGraphContext, type GraphContext } from './node-verdict.
 import type { FeedPolicy, PublishPlan } from './desktop-feed-publish.js';
 import type { GraphRunOptions } from '../../src/graph-runner/runner-types.js';
 
-export type WinReceipt = Pick<DesktopWinSignResult, 'outcome' | 'verdict' | 'signed' | 'version' | 'assetsDir' | 'assets' | 'commit' | 'verification'>;
+export type WinReceipt = Pick<DesktopWinSignResult, 'outcome' | 'verdict' | 'signed' | 'version' | 'assetsDir' | 'assets' | 'commit' | 'verification'> & { readonly signing?: string };
 type App = 'elanous' | 'atelier';
 
 function atelierProduct(policy: FeedPolicy) {
@@ -174,6 +174,9 @@ function stageInstaller(receipt: InstallerLocation, policy: FeedPolicy, app: App
   const { version, assetsDir } = receipt;
   const installers = receipt.assets.filter(a => a.name.endsWith('.exe'));
   const asset = installers[0];
+  if (rail && 'signing' in rail && rail.signing !== undefined && (typeof rail.signing !== 'string' || !/(?:^|\/)windows-signed$/.test(rail.signing.trim()))) {
+    throw new Error('Invalid Windows signing receipt: unsigned builder path');
+  }
   if ((rail && (rail.outcome !== 'ok' || rail.verdict !== 'pass' || rail.signed !== true ||
       evidence?.signature !== 'valid' || evidence.timestamped !== true || evidence.publisherCn !== publisher || asset?.sha256 !== evidence.sha256)) ||
       !isAbsolute(assetsDir) || installers.length !== 1 || !asset || !valid(version) ||

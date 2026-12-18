@@ -1,0 +1,14 @@
+# ── KPI-ORPHAN-CLEANUP 이음 — 지원 KPI(기존 구현·레일 중복 제외) 상황판 미측정(measure:null · want:null → 가장 모자란 단계 계산에서 빠짐 · 리뷰/레일과 같은 선례) · 각 처분 근거는 PR 본문 표 ──
+- { stage: op-대기열,     owner: COS,           kpi: op_queue_depth,               sign: '-', measure: null, want: null }
+- { stage: op-결정비율,   owner: COS,           kpi: op_inbound_decision_ratio,    sign: '+', measure: null, want: null }
+- { stage: op-자동닫힘,   owner: COS,           kpi: auto_closed_share,            sign: '+', measure: null, want: null }
+- { stage: op-깨움,       owner: COS,           kpi: op_wakes_per_hour,            sign: '-', measure: null, want: null }
+- { stage: op-차단자동답, owner: COS,           kpi: block_auto_answer_share,      sign: '+', measure: null, want: null }
+- { stage: op-COS유입,    owner: COS,           kpi: op_inbound_from_cos_per_hour, sign: '-', measure: null, want: null }
+- { stage: 자원-정규화,   owner: GUARDIAN,      kpi: unnormalized_cases,           sign: '-', measure: null, want: null }   # 미측정 — 사건 원장(kit/case-ledger) 숫자를 상황판에 아직 안 올림(GUARDIAN-CAPACITY-DOOR 는 부하·구독·버스트 셋만 연결)
+- { stage: 자원-부하,     owner: GUARDIAN,      kpi: host_load_per_cpu,            sign: '-', measure: resLoadPerCpuMax, want: { at_most: 1 } }   # 수호자 맥박 world 호스트 load/ncpu 최댓값(guardian agent.yaml host_load_per_cpu_max)
+- { stage: 자원-고아,     owner: GUARDIAN,      kpi: orphans_over_2h,              sign: '-', measure: null, want: null }
+- { stage: 자원-구독KPI,  owner: GUARDIAN,      kpi: subs_kpi_breached,            sign: '-', measure: resSubsBreached, want: { at_most: 0 } }   # 맥박 kpi[] 중 ok:false 서브 수
+- { stage: 자원-손준비,   owner: GUARDIAN,      kpi: hand_ready_per_idle,          sign: '-', measure: null, want: null }
+- { stage: 자원-첫턴,     owner: GUARDIAN,      kpi: hand_first_turn_fail_rate,    sign: '-', measure: null, want: null }
+- { stage: 자원-버스트,   owner: GUARDIAN,      kpi: burst_hosts_ready,            sign: '+', measure: resBurstReady, want: { at_least: 1 } }   # res-burst-lease mark 노드 burst-ready.json ready

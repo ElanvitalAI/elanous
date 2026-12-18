@@ -6,6 +6,7 @@ import { gt, lt, prerelease, valid } from 'semver';
 import { readWindowsFeedSecrets, validateWindowsFeed, windowsPolicy } from './desktop-win-feed-stage.js';
 import { parse } from 'yaml';
 import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
+import { userConfigPath } from '../../src/user-config/path.js';
 
 export interface FeedPolicy {
   windows_authenticode: {
@@ -25,6 +26,11 @@ export interface FeedPolicy {
   feed_prefix: string;
   public_feed_base: string;
   releases_prefix: string;
+  /** Names (never values) of the upload principal: config ledger paths and per-run env overrides. */
+  upload_identity?: {
+    service_account_config: string; account_config: string;
+    service_account_env: string; account_env: string;
+  };
   cache_control: { metadata: string; artifact: string };
   keep_versions: number;
   rollout_percent: number;
@@ -270,10 +276,91 @@ export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upl
   }
 }
 
-export async function gcloudUpload(policy: FeedPolicy, object: Upload, run: CommandRunner = runCommand): Promise<void> {
+/** The principal every feed gcloud call runs as (DESKTOP-FEED-UPLOAD-SA). */
+export interface UploadIdentity {
+  /** The gcloud account that makes the call (`--account`). */
+  account?: string;
+  /** The service account the call impersonates (`--impersonate-service-account`). */
+  serviceAccount?: string;
+  /** Where each value came from, for the receipt. */
+  source: { account: 'env' | 'config' | 'none'; serviceAccount: 'env' | 'config' | 'none' };
+  /** Non-empty when the call falls back to the active gcloud account. */
+  warnings: string[];
+}
+
+const SERVICE_ACCOUNT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
+const ACCOUNT = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Reads one dotted path from the active elanous config (`eln config get <path>`). Absent or unreadable = undefined. */
+export function readConfigPath(path: string, configPath: string = userConfigPath()): unknown {
+  try {
+    if (!existsSync(configPath)) return undefined;
+    let value: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
+    for (const key of path.split('.')) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+      value = (value as Record<string, unknown>)[key];
+    }
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves the upload principal. The policy names where the values live (config ledger path ⊕ env override);
+ * the values themselves are operational. A missing value keeps the active gcloud account and reports a warning.
+ */
+export function resolveUploadIdentity(policy: FeedPolicy, env: Record<string, string | undefined> = process.env,
+  readConfig: (path: string) => unknown = readConfigPath): UploadIdentity {
+  const names = policy.upload_identity;
+  if (!names) {
+    return { source: { account: 'none', serviceAccount: 'none' },
+      warnings: ['upload_identity is missing from the feed policy; gcloud uses its active account'] };
+  }
+  const pick = (envName: string, configName: string) => {
+    const fromEnv = env[envName]?.trim();
+    if (fromEnv) return { value: fromEnv, source: 'env' as const };
+    const fromConfig = readConfig(configName);
+    if (typeof fromConfig === 'string' && fromConfig.trim()) return { value: fromConfig.trim(), source: 'config' as const };
+    return { value: undefined, source: 'none' as const };
+  };
+  const serviceAccount = pick(names.service_account_env, names.service_account_config);
+  const account = pick(names.account_env, names.account_config);
+  if (serviceAccount.value && !SERVICE_ACCOUNT.test(serviceAccount.value)) {
+    throw new FeedFailure('invalid-upload-identity', `${names.service_account_config} is not a service account email`);
+  }
+  if (account.value && !ACCOUNT.test(account.value)) {
+    throw new FeedFailure('invalid-upload-identity', `${names.account_config} is not an account email`);
+  }
+  const warnings: string[] = [];
+  if (!serviceAccount.value) {
+    warnings.push(`No upload service account (${names.service_account_config}); gcloud uses its active account`);
+  }
+  if (!account.value) {
+    warnings.push(`No caller account (${names.account_config}); gcloud uses its active account`);
+  }
+  return { account: account.value, serviceAccount: serviceAccount.value,
+    source: { account: account.source, serviceAccount: serviceAccount.source }, warnings };
+}
+
+export function gcloudIdentityArgs(identity: UploadIdentity): string[] {
+  return [
+    ...(identity.account ? [`--account=${identity.account}`] : []),
+    ...(identity.serviceAccount ? [`--impersonate-service-account=${identity.serviceAccount}`] : []),
+  ];
+}
+
+/** Writes fallback warnings where operators read them: stderr of the node run. */
+export function reportUploadIdentity(identity: UploadIdentity, write: (line: string) => void = line => process.stderr.write(line)): void {
+  for (const warning of identity.warnings) write(`[desktop-feed] warning: ${warning}\n`);
+}
+
+export async function gcloudUpload(policy: FeedPolicy, object: Upload, run: CommandRunner = runCommand,
+  identity: UploadIdentity = resolveUploadIdentity(policy)): Promise<void> {
   const destination = `${policy.bucket}/${object.object}`;
   const generation = object.immutable ? '0' : object.generation;
-  const result = run('gcloud', ['storage', 'cp', '--cache-control', object.cacheControl,
+  const principal = gcloudIdentityArgs(identity);
+  const result = run('gcloud', ['storage', 'cp', ...principal, '--cache-control', object.cacheControl,
     ...(generation === undefined ? [] : [`--if-generation-match=${generation}`]),
     object.file, destination]);
   if (result.status === 0) return;
@@ -281,7 +368,7 @@ export async function gcloudUpload(policy: FeedPolicy, object: Upload, run: Comm
   // An interrupted run may already have written an immutable object. Accept a
   // retry only after checking its bytes and cache policy against the staged file.
   if (object.immutable) {
-    const existing = run('gcloud', ['storage', 'objects', 'describe', destination, '--format=json']);
+    const existing = run('gcloud', ['storage', 'objects', 'describe', ...principal, destination, '--format=json']);
     if (existing.status === 0) {
       const metadata = JSON.parse(existing.stdout) as { md5_hash?: string; cache_control?: string };
       const hash = createHash('md5');
@@ -302,8 +389,9 @@ export async function readLivePointer(policy: FeedPolicy, fetchFeed: FetchFeed):
   return { pointer: parsePointer(await response.text()), generation };
 }
 
-async function planFingerprint(plan: PublishPlan, policy: FeedPolicy, live?: LivePointer): Promise<string> {
-  const fingerprint = createHash('sha256').update(JSON.stringify({ plan, policy, live }));
+async function planFingerprint(plan: PublishPlan, policy: FeedPolicy, live?: LivePointer, identity?: UploadIdentity): Promise<string> {
+  const principal = identity ? gcloudIdentityArgs(identity) : [];
+  const fingerprint = createHash('sha256').update(JSON.stringify({ plan, policy, live, principal }));
   for (const file of new Set(plan.uploads.map(upload => upload.file))) {
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -332,6 +420,11 @@ export async function verifyUntilVisible(policy: FeedPolicy, plan: ExpectedFeed,
   }
 }
 
+function identityReceipt(identity: UploadIdentity) {
+  return { uploadAccount: identity.account ?? null, uploadServiceAccount: identity.serviceAccount ?? null,
+    uploadIdentitySource: identity.source, uploadArgs: gcloudIdentityArgs(identity), identityWarnings: identity.warnings };
+}
+
 interface Context {
   graphId: string;
   nodeId: string;
@@ -345,6 +438,7 @@ export async function runDesktopFeedGraphNode({
   /** The feed policy reader (default graphs/policies/desktop-update-feed.yaml) — scenes narrow the standing approvals. */
   feedPolicy?: () => FeedPolicy } = {}): Promise<number> {
   let node = '';
+  let identity: UploadIdentity | undefined;
   try {
     const location = env.ELANOUS_GRAPH_CONTEXT;
     if (!location) throw new Error('Graph context is required');
@@ -371,17 +465,20 @@ export async function runDesktopFeedGraphNode({
     if (typeof stagedDir !== 'string' || !isAbsolute(stagedDir)) {
       throw new FeedFailure('invalid-input', 'stagedDir must be an absolute path');
     }
+    identity = resolveUploadIdentity(policy, env);
+    reportUploadIdentity(identity);
     const live = await readLivePointer(policy, fetchFeed);
     const secrets = existsSync(resolve(stagedDir, policy.windows_stable_path, policy.windows_manifest))
       ? readWindowsFeedSecrets(policy, runSecret, app) : undefined;
     const plan = planFeedPublish(stagedDir, policy, live, secrets, app);
     if (plan.manifests.some(m => m.path.includes('/win-') && !m.fullInstaller))
       throw new FeedFailure('unsigned-installer', 'Missing trusted Windows signing receipt');
-    const fingerprint = await planFingerprint(plan, policy, live);
+    const fingerprint = await planFingerprint(plan, policy, live, identity);
     if (node === 'plan') {
       return finish(node, '', { outcome: 'ok', verdict: 'pass', eligible: true,
         rollback: plan.rollback, stable: plan.stable, standing: Boolean(plan.approvalId), approvalId: plan.approvalId, fingerprint, channels: plan.pointer.channels,
-        summary: 'Desktop feed upload plan validated' });
+        ...identityReceipt(identity),
+        summary: 'Desktop feed upload plan validated' + (identity.warnings.length ? ` · warning: ${identity.warnings.join(' · ')}` : '') });
     }
     if (node !== 'upload') throw new Error(`Unexpected desktop feed node: ${node}`);
     if (context.outputs.plan?.fingerprint !== fingerprint) {
@@ -392,12 +489,13 @@ export async function runDesktopFeedGraphNode({
       (choice === 'rollback-approval' && context.outputs['desktop-feed-approval']?.outcome !== 'approved')) {
       throw new FeedFailure('approval-required', 'The upload requires the matching route and approval');
     }
-    await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run));
+    const principal = identity;
+    await executeFeedPublish(plan, upload => gcloudUpload(policy, upload, run, principal));
     const expected = { pointer: plan.pointer, manifests: plan.manifests };
     return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId, summary: 'Desktop feed pointer uploaded' });
   } catch (error) {
     const failureClass = error instanceof FeedFailure ? error.reason : 'feed-operation-error';
-    return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass,
+    return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass, ...(identity ? identityReceipt(identity) : {}),
       summary: error instanceof Error ? error.message : String(error) });
   }
 }

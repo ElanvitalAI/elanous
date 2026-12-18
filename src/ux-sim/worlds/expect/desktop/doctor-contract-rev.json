@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DOCTOR-CONTRACT-REV": {
+      "expect": "green",
+      "greenSince": "2026-12-18 DOCTOR-CONTRACT-REV",
+      "reason": "A Windows installation upgraded from 0.4.18 (no doctor contract record) runs elanous doctor --upgrade: only the contract items whose rev moved are looked at; pwsh-runtime (rev = lock version) is unpacked in process with no administrator run and recorded only after a re-check says ok; a failed download records an attempt, never a pass, never fails the caller, raises one card on the third failure and is retried next time; a person's step is shown once, never run; a moved lock version makes the item pending again."
+    }
+  }
+}

@@ -126,6 +126,52 @@ test('fresh HOME failure paths and concurrent same-slot requests do not output s
 });
 
 
+test('config-dir metadata write failure is refused without a lease record or secret output', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fresh-home-meta-write-'));
+  const canary = 'synthetic-canary-not-a-real-credential';
+  try {
+    const issuer = join(root, 'issuer'); const target = join(root, 'home', '.elanous');
+    mkdirSync(issuer, { recursive: true }); mkdirSync(target, { recursive: true });
+    // A regular file in place of the metadata directory deterministically fails even as root.
+    mkdirSync(join(target, 'secrets-lease'), { recursive: true });
+    writeFileSync(join(target, 'secrets-lease', 'meta'), 'blocked');
+    const events: unknown[] = [];
+    const result = await issueStaticLease({ id: 'cred:openrouter.api_key', to: target }, {
+      configDir: () => issuer, knownConfigRoots: () => [root], readSourceValue: async () => canary,
+      log: (_category, event, data) => { events.push({ event, data }); },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'write-failed' });
+    expect(readStaticLeaseRecords(issuer)).toHaveLength(0);
+    expect(JSON.stringify([result, events])).not.toContain(canary);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('config-dir copy read failure fails closed without leaking the value or falling back', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fresh-home-copy-read-'));
+  const canary = 'synthetic-canary-not-a-real-credential';
+  try {
+    const issuer = join(root, 'issuer'); const target = join(root, 'home', '.elanous');
+    mkdirSync(issuer, { recursive: true }); mkdirSync(target, { recursive: true });
+    const result = await issueStaticLease({ id: 'cred:openrouter.api_key', to: target }, {
+      configDir: () => issuer, knownConfigRoots: () => [root], readSourceValue: async () => canary, log: () => {},
+    });
+    expect(result.ok).toBe(true);
+    const copy = staticLeaseCopyPath(target, 'openrouter_api_key');
+    const events: unknown[] = [];
+    let error: unknown;
+    try {
+      resolveStaticLeaseCopy('openrouter_api_key', {
+        roots: [target], cacheFilePath: join(root, 'fallback'),
+        readFile: (path) => { if (path === copy) throw new Error(canary); return readFileSync(path, 'utf8'); },
+        log: (_category, event, data) => { events.push({ event, data }); },
+      });
+    } catch (e) { error = e; }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { reason?: string }).reason).toBe('invalid');
+    expect(String(error) + JSON.stringify(events)).not.toContain(canary);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('empty source key is refused without producing a copy or leaking logs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fresh-home-empty-key-'));
   try {

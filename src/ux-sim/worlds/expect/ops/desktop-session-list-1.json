@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESKTOP-SESSION-LIST-1": {
+      "expect": "green",
+      "reason": "The desktop sidebar renders both chats newest first and removes both after an empty refresh.",
+      "greenSince": "2026-12-18 DESKTOP-SESSION-LIST-1"
+    }
+  }
+}

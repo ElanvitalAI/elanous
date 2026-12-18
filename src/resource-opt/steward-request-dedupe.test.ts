@@ -90,4 +90,19 @@ describe('steward request dedupe (ledger)', () => {
     expect(l.posted).toHaveLength(1);
     expect(new Set(events)).toEqual(new Set(['steward-dedupe-failed']));
   });
+
+  test('PREGATE-RESUBMIT-ORPHAN-HEAD: with a desk, a pregate row is a desk job (by = seat · UNKNOWN → steward) and no mail', () => {
+    const l = ledger();
+    const jobs: string[] = [];
+    const desk = (j: { pr: number; head: string; by: string }) => { jobs.push(`${j.pr}@${j.head} ${j.by}`); return { key: `k${j.pr}`, status: 'queued', reused: false, requeued: false }; };
+    const s = liveStewardRequests(l.post, 'OP', {}, { sent: l.sent, policy: () => ({ pregateWindowMs: 60_000, judgeWindowMs: 60_000 }) }, desk);
+    const full = 'a'.repeat(40);
+    expect(s.requestPregate!({ id: 'r1', kind: 'pregate', seat: 'JUD-A', pr: 1, head: full.slice(0, 12), headSha: full } as never)).toBe(true);
+    expect(s.requestPregate!({ id: 'r2', kind: 'pregate', seat: 'UNKNOWN', pr: 2, head: full.slice(0, 12), headSha: full } as never)).toBe(true);
+    expect(jobs).toEqual([`1@${full} JUD-A`, `2@${full} steward`]);
+    expect(l.posted).toHaveLength(0);
+    // no full head (an old row) → the old mail
+    s.requestPregate!(row(3, 'h3'));
+    expect(l.posted).toHaveLength(1);
+  });
 });

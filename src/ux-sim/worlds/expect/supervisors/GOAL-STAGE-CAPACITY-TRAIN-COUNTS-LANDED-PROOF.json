@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-CAPACITY-TRAIN-COUNTS-LANDED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "At the real stage-capacity tick the train stage reads max(take/h, lands/h): 1 take with 12 lands/h → 12 (the single-PR land graph loads off the same queue) · a lumpy 9-car take with 4 lands → 9 · lands unmeasured → the take alone · both unmeasured → unmeasured."
+    }
+  }
+}

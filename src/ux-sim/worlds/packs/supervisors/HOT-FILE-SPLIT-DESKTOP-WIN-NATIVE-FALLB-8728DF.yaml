@@ -1,0 +1,10 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-DESKTOP-WIN-NATIVE-FALLB-8728DF
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-DESKTOP-WIN-NATIVE-FALLB-8728DF.ts
+fixture:
+  blocked: [virtualization]
+  sharedFailure: [virtualization, network]
+  stage: 'Installed elanous '
+  percent: 75

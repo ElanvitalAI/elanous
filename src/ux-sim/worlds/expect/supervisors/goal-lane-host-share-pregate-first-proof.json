@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LANE-HOST-SHARE-PREGATE-FIRST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 LANE-HOST-SHARE-PREGATE-FIRST",
+      "reason": "Shared four-slot host allocates three pregates before one test-run; also checks idle, replay, overload and shifted priority."
+    }
+  }
+}

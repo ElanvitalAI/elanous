@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-CEO-TICK-TIMEOUT-1218
+    module: src/ux-sim/sim-world/ops/op-ceo-tick-timeout-1218.ts

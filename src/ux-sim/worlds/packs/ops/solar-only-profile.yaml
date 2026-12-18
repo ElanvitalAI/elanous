@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SOLAR-ONLY-PROFILE
+    module: src/ux-sim/sim-world/ops/solar-only-profile.ts

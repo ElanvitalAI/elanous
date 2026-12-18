@@ -41,6 +41,10 @@ export interface AdaptivePolicy {
   readonly minHours: number;
   /** A window with no reset fact counts this many hours. */
   readonly unknownResetHours: number;
+  /** REVIEW-AMPLE-SUBSCRIPTION-FLOOR (12-18 지시 «구독은 안 쓰면 사라진다»): a member whose best live account still holds at least
+   *  `minHeadroom` (cap − used, 0–1) keeps at least `floorPercent` of the split however far its reset is — %/h alone never starves an
+   *  ample subscription. Absent = the plain floor only. */
+  readonly ample?: { readonly minHeadroom: number; readonly floorPercent: number };
 }
 
 export interface AccountPaceRow {
@@ -95,13 +99,17 @@ export function pickAccountByPace(accounts: readonly SupplyAccount[], now: numbe
 
 /** Exact bounded shares (water-filling): find t with Σ clamp(s_i·t, floor, ceil) = 1 by bisection — every live share ends in
  *  [floor, ceil] and they sum to 1. Zero shares stay zero. The bounds are widened when infeasible (floor × live > 1 · ceil × live < 1). */
-function bounded(shares: readonly number[], p: Pick<AdaptivePolicy, 'floorPercent' | 'ceilingPercent'>): { real: number[]; floorPct: number; ceilPct: number } {
+function bounded(shares: readonly number[], p: Pick<AdaptivePolicy, 'floorPercent' | 'ceilingPercent'>, floors?: readonly number[]): { real: number[]; floorPct: number; ceilPct: number } {
   const live = shares.filter((x) => x > 0).length;
   if (live === 0) return { real: shares.map(() => 0), floorPct: 0, ceilPct: 100 }; // 출처: #47055 review.yaml adaptive / scene value
   const floorPct = Math.min(p.floorPercent, Math.floor(100 / live));
   const ceilPct = Math.max(p.ceilingPercent, Math.ceil(100 / live));
-  const lo0 = floorPct / 100; const hi0 = ceilPct / 100;
-  const at = (t: number) => shares.map((x) => (x > 0 ? Math.min(hi0, Math.max(lo0, x * t)) : 0));
+  // per-member floors (ample subscriptions) · infeasible (Σ > 100) → scaled down so they still fit · never above the ceiling
+  const want = shares.map((x, i) => (x > 0 ? Math.min(ceilPct, Math.max(floorPct, floors?.[i] ?? floorPct)) : 0));
+  const wantSum = want.reduce((a, b) => a + b, 0);
+  const lows = want.map((f) => (wantSum > 100 ? (f * 100) / wantSum : f) / 100);
+  const hi0 = ceilPct / 100;
+  const at = (t: number) => shares.map((x, i) => (x > 0 ? Math.min(hi0, Math.max(lows[i]!, x * t)) : 0));
   const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
   let lo = 0; let hi = 1;
   while (sum(at(hi)) < 1 && hi < 1e300) hi *= 2;
@@ -138,10 +146,12 @@ export function splitByPace<K extends string>(input: { base: Readonly<Record<K, 
       : `no account with room (${pick.rows.map((r) => `${r.account}: ${r.why}`).join(' · ') || 'no account'})`;
     return { member, base: w, pace: pace * w, account: pick.account, accounts: pick.rows, why };
   });
-  const b = bounded(rows0.map((r) => r.pace), policy);
+  const ampleFloors = rows0.map((r) => (policy.ample && r.pace > 0 && r.accounts.some((a) => a.pace > 0 && a.headroom >= policy.ample!.minHeadroom)
+    ? policy.ample.floorPercent : policy.floorPercent));
+  const b = bounded(rows0.map((r) => r.pace), policy, ampleFloors);
   const percents = toPercents(b.real, b.ceilPct);
   const rows: MemberSupplyRow<K>[] = rows0.map((r, i) => ({ ...r, pace: r3(r.pace * 100), percent: percents[i]! }));
   const shares = Object.fromEntries(rows.map((r) => [r.member, r.percent])) as Record<K, number>;
-  const line = rows.map((r) => `${r.member} ${r.percent}${r.percent === 0 ? ` (${r.why})` : ''}`).join(' · ');
+  const line = rows.map((r, i) => `${r.member} ${r.percent}${r.percent === 0 ? ` (${r.why})` : ampleFloors[i]! > policy.floorPercent && r.percent <= ampleFloors[i]! ? ' (ample floor)' : ''}`).join(' · ');
   return { shares, rows, line };
 }

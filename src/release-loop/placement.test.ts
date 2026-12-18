@@ -11,6 +11,7 @@ import { mergedPrsLast24h, placeCell as placeCellAt, planPullForward, rebalance,
 import { move } from './feature-store.js';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { listSchedules, setSchedule } from './release-schedule.js';
+import { simCellContract } from '../ux-sim/sim-world/fleet/cell-contract.js';
 
 let dir = '';
 const now = new Date('2026-10-04T00:00:00.000Z');
@@ -820,3 +821,12 @@ test('CELL-DOOR-NO-KIND-MEANS-CODE: a kind-less new cell without a contract is r
   expect(listChecklist('0.2.16').items.map((item) => item.id)).toEqual(['dependent']);
   expect(checklistHistory('flex').filter((row) => row.field === 'move')).toHaveLength(0);
 }, 60_000);
+
+test('PLACEHOLDER-PROOF-CELL-CREATORS — a placed cell with a contract stores the contract proof, not deps.doneProof', async () => {
+  setup();
+  const contract = simCellContract('PLACED-BOTH');
+  placeCell({ ...cell('PLACED-BOTH', 'P2'), dispatchKind: 'code', contract }, { ...deps(), doneProof: { universe: 'ops-synthetic', command: 'eln work who PLACED-BOTH' } });
+  const stored = ['0.2.14', '0.2.15', '0.2.16', '0.2.17'].flatMap(v => listChecklist(v).items).find(x => x.id === 'PLACED-BOTH');
+  expect(stored?.doneProof?.command).toBe("eln sim run 'fleet/PLACED-BOTH'");
+  expect(stored?.doneProof?.command).not.toBe('eln work who PLACED-BOTH');
+});

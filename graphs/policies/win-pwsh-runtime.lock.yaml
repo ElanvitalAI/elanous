@@ -1,0 +1,25 @@
+# WIN-BUNDLED-PWSH7-RUNTIME (대표 12-16 «PowerShell 7 = 선택지 아님 · Elanous 전용 런타임» · 12-18 «제안대로»)
+# 🔗 내부 문서 `WINDOWS-PS-AUTOMATION` §0 ① ⑤ · §0.1
+# Elanous-owned PowerShell 7: the official release ZIP per architecture, pinned version, SHA256-locked, unpacked into
+# %LOCALAPPDATA%\Elanous\runtime\pwsh\<version>\ (user scope · UAC 0 · never on PATH). The system pwsh 7 is left alone.
+# A ZIP carries no Authenticode signature — the unpacked core_files are checked instead (Status Valid ⊕ signer below).
+# sha256 provenance (12-18): the release asset digest (GitHub API) ⊕ the release's hashes.sha256 ⊕ our own download,
+# recomputed — all three agreed before the value was written here. Change the version only with all three again.
+# Line: 7.6.x (latest 7.6.11 · published 2026-12-08).
+version: '7.6.11'
+source: 'https://github.com/PowerShell/PowerShell/releases/tag/v7.6.11'
+url: 'https://github.com/PowerShell/PowerShell/releases/download/v{version}/PowerShell-{version}-win-{arch}.zip'
+dir: pwsh
+signer: 'CN=Microsoft Corporation'
+core_files: ['pwsh.exe', 'pwsh.dll', 'System.Management.Automation.dll']
+arch:
+  x64:
+    sha256: 6be9b24d7675e053209e4c7a388f01524d95c8eb083523b45ee40523d91a463a
+    size: 109631526
+  arm64:
+    sha256: ae726960c8259f5423cae95a2043c45550320077f4f24df5d75affc5f4d1e268
+    size: 102314695
+# Floor (§0 ②): Windows PowerShell 5.1 ⊕ .NET Framework 4.8 (Release ≥ 528040) — below it: needs-os-baseline, an honest stop.
+baseline:
+  powershell: '5.1'
+  dotnet_release: 528040

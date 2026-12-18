@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEBCHAT-STORE-ONE-BARE-ALLOW": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The client denies explicitly unadvertised paths but restores the same session with the legacy default capabilities."
+    }
+  }
+}

@@ -161,8 +161,12 @@ export function recordTestStageSignal(store: DeskStore, report: DispatchReport, 
             const ev = JSON.parse(line) as { ev?: string; key?: string; at?: string };
             const atMs = ev.at ? Date.parse(ev.at) : NaN;
             if (!Number.isFinite(atMs) || atMs <= sinceMs || atMs > nowMs) continue;
-            if (ev.ev === 'host-overload') overloads++;
-            else if (ev.ev === 'busy' && typeof ev.key === 'string' && ev.key.startsWith('pregate-light-')) deskBusy++;
+            // GUARDIAN-SLOT-STALE-GH-BUDGET (12-18 13:54 KST: test cap pinned at floor 6 «충돌 거절 81% (13/16)» with 22 waiting and host
+            // room 22): `host-overload` events are a host STATE the room read writes on every desk pass (laneRoomByHost · minih 18–30/14 ·
+            // minim5 — both already reserved, outside the lane) — that host already gives room 0. Counting each pass as a lost pregate
+            // was a loss with no run behind it (one hot host = 1–3 «losses» per pass) → the down rule held the floor. A real overload
+            // loss is a pregate job that FAILED on overload (the job loop above); the state stays in the desk events only.
+            if (ev.ev === 'busy' && typeof ev.key === 'string' && ev.key.startsWith('pregate-light-')) deskBusy++;
           } catch { /* ignore torn events.jsonl line */ }
         }
       }
@@ -594,6 +598,7 @@ interface RemotePregatePayload {
   readonly failureTail?: string;
   readonly changedTscRaw?: string;
   readonly failure?: string | null;
+  readonly focusedBaseline?: unknown;
 }
 
 /**
@@ -665,6 +670,68 @@ export function withSharedRatchetTests(src: string, root: string): string {
   return stringifyYaml({ ...d, ratchet: { ...ratchet, tests: loadAlwaysRatchetPatterns(root) } });
 }
 
+/**
+ * PREGATE-FOCUSED-BASELINE-SUBTRACT (P0 · 12-18 #47870 · #47880 · #47920 · #47893 went RED on tests already red on main): when the
+ * head's focused step fails, the remote script runs the failing test files that exist on origin/main in a detached main worktree
+ * (node_modules linked, not installed) and keeps only failures main does not have — the meaning of pregate.py focused_vs_main. A
+ * failure is `<file> > <name>` from bun's `(fail)` lines (duration suffix dropped, as norm_fail_name) or `<file> > # Unhandled error
+ * between tests`. head ⊆ main → the focused step passes with `rawExit` ⊕ `baseline: preexisting-only`; any new failure stays RED.
+ * Anything the baseline cannot measure (no parsed failure, no main, worktree refused, main run unparsed) returns `{ error }` → RED
+ * (fail closed). The receipt carries `focusedBaseline: { newRed, preexisting, mainSha, mainFiles } | { error }`.
+ */
+export const FOCUSED_BASELINE_JS = String.raw`
+const parseFocusedFails = (raw) => {
+  const out = new Set();
+  let file = '';
+  for (const line of String(raw || '').replace(/\x1b\[[0-9;]*m/gu, '').split('\n')) {
+    const t = line.trim();
+    const h = /^(\S+\.test\.[cm]?[jt]sx?):$/u.exec(t);
+    if (h) { file = h[1]; continue; }
+    if (t.startsWith('(fail)')) out.add(file + ' > ' + t.slice(6).replace(/\s*\[\s*\d+(?:\.\d+)?\s*(?:ms|s|m)\s*\]\s*$/u, '').replace(/\s+/gu, ' ').trim());
+    else if (t === '# Unhandled error between tests') out.add(file + ' > # Unhandled error between tests');
+  }
+  return out;
+};
+const measureFocusedBaseline = (headRaw) => {
+  try {
+    const fbFs = require('node:fs');
+    const mine = parseFocusedFails(headRaw);
+    if (!mine.size) return { error: 'head focused failed without a parsed (fail) line' };
+    const mainSha = main.status === 0 ? main.stdout.trim() : '';
+    if (!mainSha) return { error: 'origin/main unavailable' };
+    const failFiles = [...new Set([...mine].map((k) => k.split(' > ')[0]))];
+    if (failFiles.some((f) => !f)) return { error: 'a failure without its test file' };
+    const mainFiles = failFiles.filter((f) => run('git', ['cat-file', '-e', mainSha + ':' + f]).status === 0).sort();
+    let baseFails = new Set();
+    if (mainFiles.length) {
+      const tmp = fbFs.mkdtempSync(join(require('node:os').tmpdir(), 'pregate-main-'));
+      try {
+        const add = run('git', ['worktree', 'add', '--detach', tmp, mainSha]);
+        if (add.status !== 0) return { error: 'main worktree add failed: ' + ((add.stderr || '') + (add.stdout || '')).trim().slice(-200) };
+        const dirs = new Set(['.']);
+        for (const f of mainFiles) for (let d = dirname(f); d && d !== '.' && d !== '/'; d = dirname(d)) dirs.add(d);
+        for (const d of dirs) {
+          const src = join(process.cwd(), d, 'node_modules');
+          const dst = join(tmp, d, 'node_modules');
+          if (fbFs.existsSync(src) && fbFs.existsSync(join(tmp, d)) && !fbFs.existsSync(dst)) fbFs.symlinkSync(src, dst);
+        }
+        const bRun = spawnSync('bun', ['test', ...mainFiles], { cwd: tmp, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: process.env });
+        if (bRun.error || bRun.status === null) return { error: 'main focused run did not finish: ' + String(bRun.error || bRun.signal).slice(0, 200) };
+        baseFails = parseFocusedFails((bRun.stdout || '') + (bRun.stderr || ''));
+        if (bRun.status !== 0 && !baseFails.size) return { error: 'main focused failed without a parsed (fail) line' };
+      } finally {
+        run('git', ['worktree', 'remove', '--force', tmp]);
+        try { fbFs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+      }
+    }
+    const newRed = [...mine].filter((k) => !baseFails.has(k)).sort();
+    const preexisting = [...mine].filter((k) => baseFails.has(k)).sort();
+    return { newRed, preexisting, mainSha, mainFiles };
+  } catch (e) {
+    return { error: 'baseline threw: ' + String(e && e.message || e).slice(0, 200) };
+  }
+};`;
+
 /** Remote script in the isolated checkout: focused tests stay on head; changed-tsc checks clean main ⊕ head against main. */
 function failureTailLimit(): number {
   const policy = parseYaml(readFileSync(pregateLightPolicyPath(), 'utf8')) as { failure_tail_chars?: unknown };
@@ -684,6 +751,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     "if (!base || base === head) base = run('git', ['rev-parse', 'HEAD~1']).stdout.trim();",
     `const tailLimit = ${failureTailLimit()};`,
     "const outputTail = r => ((r.stdout || '') + (r.stderr || '')).slice(-tailLimit);",
+    FOCUSED_BASELINE_JS,
     ...deltaPregateScript(delta),
     "const range = base ? `${base}..${head}` : 'HEAD~1..HEAD';",
     "const files = (run('git', ['diff', '--name-only', range]).stdout || '').split('\\n').map(s => s.trim()).filter(Boolean);",
@@ -707,6 +775,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     "let focusedRaw = '';",
     "let changedTscRaw;",
     "let failure = steps[0].exit !== 0 ? 'diff-check' : null;",
+    "let focusedBaseline;",
     // AUTOPSY-LAND-NO-FOCUSED-STAGE: a code diff with no runnable focused test used to stay grade L2 and skip the
     // focused step (empty set → land refuses «no-focused-stage» after a green light receipt, seven repeats). The
     // stage is missing here, before changed-tsc, so the receipt is RED no-focused-stage instead of a skipped stage.
@@ -716,7 +785,12 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
     "  focusedRaw = `${fRun.stdout || ''}${fRun.stderr || ''}`;",
     "  outputs.focused = outputTail(fRun);",
     "  steps.push({ name: 'focused', exit: fRun.status ?? 1 });",
-    "  if ((fRun.status ?? 1) !== 0 && !failure) failure = 'focused';",
+    // PREGATE-FOCUSED-BASELINE-SUBTRACT: a red the same tests already have on origin/main is not this PR's red (pregate.py focused_vs_main)
+    "  if ((fRun.status ?? 1) !== 0 && !failure) {",
+    "    focusedBaseline = measureFocusedBaseline(focusedRaw);",
+    "    if (focusedBaseline.newRed && focusedBaseline.newRed.length === 0) steps[steps.length - 1] = { name: 'focused', exit: 0, rawExit: fRun.status ?? 1, baseline: 'preexisting-only' };",
+    "    else failure = 'focused';",
+    "  }",
     "}",
     // PREGATE-LIGHT-TSC-MISSES-TRAIN-PRETSC (12-11 #45167): the train pre-tsc checks main ⊕ car against main, so a main-side type
     // change the head never saw went RED there while light (head alone) was GREEN · changed-tsc runs on the same main ⊕ head tree
@@ -768,7 +842,7 @@ export function buildPregateLightScript(ratchet: PregateRatchet | null = null, d
       "}",
     ] : []),
     "console.log('__GATE_DESK_PREGATE_BEGIN__');",
-    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && main.stdout.trim() === base ? base : null, grade, files, focused, steps, focusedRaw, changedTscRaw, failure, failureTail: failure ? outputs[failure] : undefined }));",
+    "console.log(JSON.stringify({ head, base, measuredMain: main.status === 0 && main.stdout.trim() === base ? base : null, grade, files, focused, steps, focusedRaw, changedTscRaw, failure, failureTail: failure ? outputs[failure] : undefined, focusedBaseline }));",
     "console.log('__GATE_DESK_PREGATE_END__');",
     "process.exit(failure ? 1 : 0);",
   ].join('\n');
@@ -810,12 +884,14 @@ function deltaPregateScript(delta: PregateDeltaLink | null): string[] {
     "  const diff = run('git', ['diff', '--check', candidate.parentHead, head]);",
     "  steps.push({ name: 'diff-check', exit: diff.status ?? 1 });",
     "  const fRun = run('bun', ['test', ...deltaFocused]);",
-    "  steps.push({ name: 'focused', exit: fRun.status ?? 1 });",
+    "  let focusedBaseline;",
+    "  if ((fRun.status ?? 1) !== 0 && steps[0].exit === 0) focusedBaseline = measureFocusedBaseline((fRun.stdout || '') + (fRun.stderr || ''));",
+    "  steps.push(focusedBaseline && focusedBaseline.newRed && focusedBaseline.newRed.length === 0 ? { name: 'focused', exit: 0, rawExit: fRun.status ?? 1, baseline: 'preexisting-only' } : { name: 'focused', exit: fRun.status ?? 1 });",
     "  const tRun = run('bun', ['run', 'scripts/ci-typecheck-changed.ts', '--local'], { TSC_BASE_REF: candidate.parentHead });",
     "  steps.push({ name: 'changed-tsc', exit: tRun.status ?? 1 });",
     "  const failure = steps.find(step => step.exit !== 0)?.name ?? null;",
     "  console.log('__GATE_DESK_PREGATE_BEGIN__');",
-    "  console.log(JSON.stringify({ head, measuredMain: base, grade: 'L2', focused: deltaFocused, steps, focusedRaw: (fRun.stdout || '') + (fRun.stderr || ''), changedTscRaw: (tRun.stdout || '') + (tRun.stderr || ''), failure, failureTail: failure ? outputTail(failure === 'diff-check' ? diff : failure === 'focused' ? fRun : tRun) : undefined, deltaParent: candidate.parentHead }));",
+    "  console.log(JSON.stringify({ head, measuredMain: base, grade: 'L2', focused: deltaFocused, steps, focusedRaw: (fRun.stdout || '') + (fRun.stderr || ''), changedTscRaw: (tRun.stdout || '') + (tRun.stderr || ''), failure, failureTail: failure ? outputTail(failure === 'diff-check' ? diff : failure === 'focused' ? fRun : tRun) : undefined, deltaParent: candidate.parentHead, focusedBaseline }));",
     "  console.log('__GATE_DESK_PREGATE_END__');",
     "  process.exit(failure ? 1 : 0);",
     "}",
@@ -860,6 +936,8 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
   const unmeasured = pregateUnmeasuredWhy(steps, failure, typeof parsed.changedTscRaw === 'string' ? parsed.changedTscRaw : undefined, ratchetPolicy?.timeoutSec ?? null);
   if (unmeasured) return { rc: null, why: `infra pregate-unmeasured on ${job.host}: ${unmeasured}`, outTail: tail(typeof parsed.failureTail === 'string' ? parsed.failureTail : '', 400), failed: true };
   const passed = !failure && steps.length > 0 && steps.every((s) => s.exit === 0);
+  const fb = parsed.focusedBaseline as { newRed?: unknown; preexisting?: unknown } | undefined;
+  const preexistingOnly = passed && Array.isArray(fb?.newRed) && fb.newRed.length === 0 && Array.isArray(fb.preexisting) && fb.preexisting.length > 0;
   const lane: PregateLane = passed ? 'PREGATE-GREEN' : 'PREGATE-RED';
   const status = passed ? 'LIGHT_PASS_NOT_FULL_GATE' : 'RED';
   const dirName = `${prNum}-${resolvedHead.slice(0, headPrefixLen)}-${job.host}`;
@@ -909,6 +987,7 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     mode: 'light',
     mergedOk: true,
     status,
+    ...(preexistingOnly ? { reason: 'FOCUSED_PREEXISTING_ONLY' } : {}),
     grade,
     focused,
     rawDir: pregateDir,
@@ -921,6 +1000,7 @@ export function runPregateLightJob(job: Job, deps: PregateLightDeps): ExecOutcom
     ...(failure ? { failure } : {}),
     ...(failureTail !== undefined ? { failureTail } : {}),
     ...(changedTscPlan ? { changedTscPlan } : {}),
+    ...(parsed.focusedBaseline && typeof parsed.focusedBaseline === 'object' ? { focusedBaseline: parsed.focusedBaseline } : {}),
     // RECEIPT-WRITE-IDENTITY: base ⊕ the PR-own patch-id — without `base` no reader may carry this GREEN to a main-merge head.
     ...(() => { try { return deps.identity?.(prNum, resolvedHead) ?? {}; } catch (e) { return { identityError: String(e).slice(0, 120) }; } })(),
     by: job.by,
@@ -1063,9 +1143,16 @@ export function runOffloadJob(job: Job, deps: OffloadJobDeps): ExecOutcome {
   mkdirSync(dirname(out.stdout), { recursive: true });
   writeFileSync(out.stdout, o.stdout); writeFileSync(out.stderr, o.stderr);
   const path = receiptPathOf(deps.stateRoot, job.key);
-  writeReceipt(path, { kind: job.kind, key: job.key, attempt: job.attempt, host: job.host, commit: o.commit, rc: o.rc, ms: o.ms, stdout: out.stdout, stderr: out.stderr,
+  const output = `${o.stdout.toString('utf8')}\n${o.stderr.toString('utf8')}`;
+  // A completed remote command can report a slot refusal; it is not an SSH exit.
+  // Do not hide a compiler diagnostic or a ledger-lock refusal as a memory shortage.
+  const memWait = o.rc !== 0 && !/\berror TS\d+/u.test(output) &&
+    /TSC_SLOT refused [^\n]*reason=no-free-slot[^\n]*why="[^"\n]*(?:avail|memory|memavailable)[^"\n]*"/iu.test(output);
+  writeReceipt(path, { kind: job.kind, key: job.key, attempt: job.attempt, host: job.host, commit: o.commit, rc: memWait ? null : o.rc, ms: o.ms, stdout: out.stdout, stderr: out.stderr,
+    ...(memWait ? { reason: 'remote-mem-wait' } : {}),
     stdoutTail: tail(o.stdout.toString('utf8'), 400), stderrTail: tail(o.stderr.toString('utf8'), 400) });
-  return { rc: o.rc, outTail: tail(`${o.stdout.toString('utf8')}${o.stderr.toString('utf8')}`, 300), receiptPath: path };
+  if (memWait) return { rc: null, why: 'infra remote-mem-wait', failed: true, outTail: tail(output, 300), receiptPath: path };
+  return { rc: o.rc, outTail: tail(output, 300), receiptPath: path };
 }
 function execOffload(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
   const gr = require('../../self-implement/gate-remote.js') as typeof import('../../self-implement/gate-remote.js');
@@ -1289,11 +1376,97 @@ function appendCapRows(stateRoot: string, rows: readonly CapRow[]): void {
 }
 const atomicJson = (path: string, v: unknown) => { mkdirSync(dirname(path), { recursive: true }); const tmp = `${path}.${process.pid}.tmp`; writeFileSync(tmp, JSON.stringify(v)); renameSync(tmp, path); };
 
-export interface ScaleTickReport { readonly at: string; readonly lanes: ScalePlan['lanes']; readonly requested: Array<{ id: string; kind: string; lane: string; slots: number }>; readonly pending: number; readonly budget: { limitSec: number; usedSec: number } }
+export interface ScaleTickReport { readonly at: string; readonly lanes: ScalePlan['lanes']; readonly requested: Array<{ id: string; kind: string; lane: string; slots: number }>; readonly pending: number; readonly budget: { limitSec: number; usedSec: number; phasesSec?: Readonly<Partial<Record<ScaleTickPhase, number>>> } }
+/** GATE-DESK-TICK-SUBTHREAD-TIMEOUT: the tick's own steps, timed into last-scale.json (`budget.phasesSec`) — the next over-budget tick
+ *  names its slow step instead of «sub-thread timed out». */
+export type ScaleTickPhase = 'jobs' | 'room' | 'plan';
+/**
+ * GATE-DESK-TICK-SUBTHREAD-TIMEOUT r1: the tick writes `<desk>/tick-progress.json` on every step entry and exit — a tick the 120 s
+ * watchdog kills (SIGKILL · nothing after it runs) still leaves the step it was in and when it entered it. The next tick (and
+ * `eln job capacity`) reads it: an unfinished record whose process is gone is an abandoned tick → one `tick-diag.jsonl` row.
+ */
+export interface TickProgress {
+  readonly v: 1; readonly pid: number; readonly host: string; readonly startedAt: string;
+  readonly phase: ScaleTickPhase | 'done' | 'failed'; readonly phaseStartedAt: string;
+  readonly phasesSec: Partial<Record<ScaleTickPhase, number>>; readonly error?: string; readonly failedIn?: ScaleTickPhase;
+}
+export interface TickDiagRow {
+  readonly at: string; readonly kind: 'tick-abandoned' | 'tick-failed'; readonly startedAt: string; readonly phase: ScaleTickPhase;
+  /** seconds from entering the step to the moment this row was written (a killed tick: an upper bound · its kill time is unknown) */
+  readonly phaseSec: number; readonly tickSec: number; readonly phasesSec: Partial<Record<ScaleTickPhase, number>>; readonly pid: number; readonly error?: string;
+}
+export const tickProgressPath = (stateRoot: string): string => join(deskRoot(stateRoot), 'tick-progress.json');
+export const tickDiagPath = (stateRoot: string): string => join(deskRoot(stateRoot), 'tick-diag.jsonl');
+export function readTickProgress(stateRoot: string): TickProgress | null {
+  try { return JSON.parse(readFileSync(tickProgressPath(stateRoot), 'utf8')) as TickProgress; } catch { return null; }
+}
+const secBetween = (fromIso: string, toMs: number): number => Math.max(0, Math.round((toMs - Date.parse(fromIso)) / 100) / 10); // not-policy: ms → 0.1 s
+/** Pure: where a progress record stands now — null = done (or none) · running = its process is alive · abandoned = its process is gone
+ *  mid-step (killed) · failed = it threw (the record says so). `alive(pid, host)` decides liveness. */
+export function tickProgressState(p: TickProgress | null, nowMs: number, alive: (pid: number, host: string) => boolean):
+  { state: 'running' | 'abandoned' | 'failed'; phase: ScaleTickPhase; phaseSec: number; tickSec: number } | null {
+  if (!p || p.phase === 'done') return null;
+  const phase = p.phase === 'failed' ? p.failedIn ?? 'jobs' : p.phase;
+  const state = p.phase === 'failed' ? 'failed' : alive(p.pid, p.host) ? 'running' : 'abandoned';
+  return { state, phase, phaseSec: secBetween(p.phaseStartedAt, nowMs), tickSec: secBetween(p.startedAt, nowMs) };
+}
+/** Pure: the diagnostic row for a progress record that did not finish (null = finished · still running · not a desk record). */
+export function tickDiagRow(p: TickProgress | null, nowMs: number, alive: (pid: number, host: string) => boolean): TickDiagRow | null {
+  const st = tickProgressState(p, nowMs, alive);
+  if (!p || !st || st.state === 'running') return null;
+  return { at: new Date(nowMs).toISOString(), kind: st.state === 'failed' ? 'tick-failed' : 'tick-abandoned', startedAt: p.startedAt, phase: st.phase,
+    phaseSec: st.phaseSec, tickSec: st.tickSec, phasesSec: p.phasesSec, pid: p.pid, ...(p.error ? { error: p.error } : {}) };
+}
+const pidAliveHere = (pid: number, host: string): boolean => {
+  if (host !== hostname()) return true; // another host's run: never judged dead from here
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+/** One-line note for an unfinished tick (`eln job capacity`) · '' = nothing unfinished. */
+export function tickProgressNote(p: TickProgress | null, nowMs: number, alive: (pid: number, host: string) => boolean = pidAliveHere): string {
+  const st = tickProgressState(p, nowMs, alive);
+  if (!st) return '';
+  const word = st.state === 'running' ? '틱 진행 중' : st.state === 'failed' ? '마지막 틱 실패' : '마지막 틱 끊김';
+  return `${word}: ${st.phase} 단계 (단계 진입 후 ${st.phaseSec}s · 틱 시작 후 ${st.tickSec}s${p?.error ? ` · ${p.error.slice(0, 120)}` : ''})`; // not-policy: display truncation
+}
+
+/**
+ * GATE-DESK-TICK-SUBTHREAD-TIMEOUT · GATE-DESK-CAPACITY-LINE-STALE (12-18: «room 1» stood for 30+ min while 13 pregates ran — the
+ * line carried no age, so a dead tick read as the present). Pure: the `eln job capacity` desk line — the tick time, its age in
+ * minutes and the tick's step timings, then the lanes. A null `last` = no tick yet.
+ */
+export function deskCapacityLine(last: Pick<ScaleTickReport, 'at' | 'lanes'> & { budget?: Partial<ScaleTickReport['budget']> } | null, nowMs: number, progressNote = ''): string {
+  if (!last) return progressNote ? `desk: no tick yet · ${progressNote}` : 'desk: no tick yet';
+  const atMs = Date.parse(last.at);
+  const age = Number.isFinite(atMs) ? `${Math.max(0, Math.round((nowMs - atMs) / 60_000))}분 전` : '시각 불명'; // not-policy: ms → min
+  const b = last.budget;
+  const tick = b && typeof b.usedSec === 'number' ? ` · 틱 ${b.usedSec}s/${b.limitSec ?? '-'}s${b.phasesSec ? ` (${Object.entries(b.phasesSec).map(([k, v]) => `${k} ${v}s`).join(' · ')})` : ''}` : '';
+  return `desk ${last.at} (${age}${tick})${progressNote ? ` · ${progressNote}` : ''}: ${last.lanes.map((l) => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ')}`;
+}
 /** The gate-desk loop agent's main tick (node kind gate-desk.scale): demand → request rows only — never a lease, never a run. */
 export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number } = {},
   boundary?: { room(lane: string): readonly RoomHost[]; laneCap(lane: string): number | null }): ScaleTickReport {
   const t0 = Date.now(); const now = o.nowMs ?? t0;
+  // r1: an earlier tick that never finished (killed at the watchdog · threw) → one diagnostic row naming its step, before this tick
+  // overwrites the progress record
+  try {
+    const row = tickDiagRow(readTickProgress(stateRoot), t0, pidAliveHere);
+    if (row) { mkdirSync(deskRoot(stateRoot), { recursive: true }); appendFileSync(tickDiagPath(stateRoot), `${JSON.stringify(row)}\n`); }
+  } catch { /* the diagnostic is a side channel — the tick goes on */ }
+  const phasesSec: Partial<Record<ScaleTickPhase, number>> = {};
+  const startedAt = new Date(t0).toISOString();
+  let mark = t0;
+  let current: ScaleTickPhase = 'jobs';
+  const progress = (phase: TickProgress['phase'], error?: string) => {
+    try { atomicJson(tickProgressPath(stateRoot), { v: 1, pid: process.pid, host: hostname(), startedAt, phase, phaseStartedAt: new Date(mark).toISOString(), phasesSec, ...(error ? { error, failedIn: current } : {}) } satisfies TickProgress); }
+    catch { /* progress is observation only */ }
+  };
+  const enter = (phase: ScaleTickPhase) => { current = phase; progress(phase); };
+  const lap = (phase: ScaleTickPhase, next: ScaleTickPhase | 'done') => {
+    const at = Date.now(); phasesSec[phase] = Math.round((at - mark) / 100) / 10; mark = at; // not-policy: ms → 0.1 s
+    if (next === 'done') progress('done'); else enter(next);
+  };
+  enter('jobs');
+  try {
   // same kinds as dispatch (the phase may change a kind's slots / lane) — else the «one room» drifts apart again
   const kinds = liveDeskPhase(stateRoot, now).kinds(loadJobKinds()); const policy = loadCapacityPolicy();
   // same running set as dispatch after its reap: a running job whose runner on this host is gone holds no slot
@@ -1301,6 +1474,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
   const jobs = liveDeskStore(stateRoot).list().filter((j) => !(j.status === 'running' && j.runner?.host === runnerHost && j.runner.pid !== null && !alive(j.runner.pid)));
   const rows = readCapRows(capacityLedgerPath(stateRoot));
+  lap('jobs', 'room');
   const lanes = [...new Set([...kinds.kinds.values()].filter((k) => k.room !== 'requester').map((k) => k.lane))];
   const room: Record<string, number> = {}; const hostRoom: Record<string, number> = {}; const capRoom: Record<string, number | null> = {};
   const capacity = boundary ?? liveDispatchRoom(stateRoot, now);
@@ -1325,6 +1499,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
     capRoom[lane] = r.budget ?? null;
     laneHostFree[lane] = Object.fromEntries(r.free);
   }
+  lap('room', 'plan');
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');
   let state: ScaleState = { lanes: {} };
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as ScaleState; } catch { /* first tick */ }
@@ -1332,9 +1507,17 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   appendCapRows(stateRoot, plan.requests);
   atomicJson(statePath, plan.state);
   const report: ScaleTickReport = { at: new Date(now).toISOString(), lanes: plan.lanes, requested: plan.requests.map((r) => ({ id: r.id, kind: r.kind, lane: r.lane, slots: r.slots })),
-    pending: unanswered([...rows, ...plan.requests]).filter((r) => Date.parse(r.expiresAt) > now).length, budget: { limitSec: o.tickBudgetSec ?? 0, usedSec: Math.round((Date.now() - t0) / 100) / 10 } };
-  atomicJson(join(deskRoot(stateRoot), 'last-scale.json'), report);
-  return report;
+    pending: unanswered([...rows, ...plan.requests]).filter((r) => Date.parse(r.expiresAt) > now).length, budget: { limitSec: o.tickBudgetSec ?? 0, usedSec: 0, phasesSec } };
+  lap('plan', 'done');
+  const done: ScaleTickReport = { ...report, budget: { ...report.budget, usedSec: Math.round((Date.now() - t0) / 100) / 10 } }; // not-policy: ms → 0.1 s
+  atomicJson(join(deskRoot(stateRoot), 'last-scale.json'), done);
+  return done;
+  } catch (error) {
+    // a thrown step: the record names it at once (a killed one is found by the next tick through its dead pid)
+    phasesSec[current] = Math.round((Date.now() - mark) / 100) / 10; // not-policy: ms → 0.1 s
+    progress('failed', String(error).slice(0, 300)); // not-policy: display truncation
+    throw error;
+  }
 }
 
 /**

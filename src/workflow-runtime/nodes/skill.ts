@@ -1,3 +1,4 @@
+import type { SkillNodeResult, SkillNodeRunOptions } from '../../skills/runner.js';
 // Archon-port T2.1 (2026-05-08) — skill node executor.
 //
 // Delegates to the elanous skill registry via `deps.runSkill(slug, args)`.
@@ -40,4 +41,23 @@ export async function executeSkillNode(
       durationMs: Date.now() - startedAt,
     };
   }
+}
+
+export type GraphSkillRunner = (
+  slug: string,
+  ask: string,
+  options: SkillNodeRunOptions,
+) => Promise<string | SkillNodeResult>;
+
+export async function executeSkillNodeEnvelope(
+  slug: string,
+  ask: string,
+  options: SkillNodeRunOptions,
+  run?: GraphSkillRunner,
+): Promise<SkillNodeResult> {
+  const execute = run ?? (await import('../../skills/runner.js')).runSkillEnvelope;
+  const result = await execute(slug, ask, options);
+  return typeof result === 'string'
+    ? { outcome: 'done', result, evidence: { files: [] } }
+    : result;
 }

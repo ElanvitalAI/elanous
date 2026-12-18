@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DESKTOP-GRAPH-VIEW-1": {
+      "expect": "green",
+      "reason": "The delivery graph shows completed stages and a distinct blocked landing badge.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

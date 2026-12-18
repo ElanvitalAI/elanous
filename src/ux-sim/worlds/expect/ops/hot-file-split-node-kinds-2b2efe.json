@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-NODE-KINDS-2B2EFE": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Three leaf modules load in catalog order, match the inline format and reject a back-reference."
+    }
+  }
+}

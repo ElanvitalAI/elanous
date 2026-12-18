@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46081-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-46081-PROOF",
+      "reason": "RUN-DOCTOR and BRD exercise both behavior table paths. The simulated land tick admits a current receipt and rejects missing, stale, failing, or conflicting evidence."
+    }
+  }
+}

@@ -31,7 +31,7 @@ import {
   holdVerdict,
   landHome,
   readHolds,
-  readLedger,
+  readLedgerIndex,
   refusalContext,
   reviewHoldOf,
   contractUnknownOf,
@@ -231,6 +231,8 @@ export function mergeSinglePrCacheEntry(
   updatedAt: string,
 ): void {
   const current = readDecideCache(stateRoot);
+  // A tick can checkpoint after a newer single-PR event has already committed.
+  if (current.entries[String(entry.pr)]?.decidedAt > entry.decidedAt) return;
   writeDecideCache(stateRoot, {
     schema: DECIDE_CACHE_SCHEMA,
     mainSha: mainSha ?? current.mainSha,
@@ -324,7 +326,7 @@ export function redecideSinglePr(
       why: off.why, trigger: opts.trigger, elapsedMs: Date.now() - started,
     };
   }
-  const rows = readLedger(d.stateRoot).filter((r) => !!r.synthetic === !!d.synthetic);
+  const rows = readLedgerIndex(d.stateRoot).rows(!!d.synthetic);
   const holds = readHolds(d.stateRoot);
   const landedBefore = d.mode === 'live' && rows.some((r) => r.event === 'landed' && r.pr === pr.number);
 

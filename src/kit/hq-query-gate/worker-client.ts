@@ -62,7 +62,21 @@ export function createWorkerRunner(policy: () => HqGatePolicy, opts: { url?: URL
     const id = ++seq;
     let w: Worker;
     try { w = ensure(); } catch (e) { reject(e instanceof Error ? e : new Error(String(e))); return; }
-    const timer = setTimeout(() => { if (pending.delete(id)) reject(new Error(`no answer in ${timeoutMs} ms`)); }, timeoutMs);
+    // A walk whose caller already timed out can still occupy the serial lane for minutes.
+    // Don't spend another caller's entire budget queued behind it: preserve the 503/CLI fallback.
+    if (req.op === 'query' && req.q.query === 'work-next' && running && !pending.has(running.id)) {
+      log('walk-busy', { runningMs: Date.now() - running.since });
+      reject(new Error('walk busy: previous caller timed out'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (pending.delete(id)) {
+        if (req.op === 'query' && req.q.query === 'work-next' && running?.id === id) {
+          log('walk-timeout', { runningMs: Date.now() - running.since, timeoutMs });
+        }
+        reject(new Error(`no answer in ${timeoutMs} ms`));
+      }
+    }, timeoutMs);
     timer.unref?.();
     pending.set(id, { at: Date.now(), resolve: (r) => { clearTimeout(timer); resolve(r as Answered); }, reject: (e) => { clearTimeout(timer); reject(e); } });
     outstanding.add(id);

@@ -1,0 +1,203 @@
+// OPS-VALUES-LEDGER-DOORS (0.4.20 P0 · 대표 12-18 19:2x «운영값은 운영 DB(원장)를 보는 구조로 · YAML 은 규칙·범위만 · 운영 DB 로 조정
+// 가능한 것은 PR 이 생기지 않게» ⊕ 19:3x «원장 → 캐시 YAML(병합 스냅샷) → 독자»). Rule = graphs/policies/ops-values.yaml.
+//
+// Pure core: the registry (which keys · type · range · deferred keys) · a write check · the overlay (YAML default ← ledger value) ·
+// the expiry points a transition must stay valid across. No I/O here — store.ts (the world.db tables) and live.ts (reader hook · door).
+// Scope (OP 12-18 r1d split): throughput keys only. Money keys (budgets · $/h · Claude hand scale) are `deferred` — refused by the door
+// (still YAML-canonical) until OPS-VALUES-MONEY-KEYS adds signed writes and the remote cache.
+// 세 얼굴: 관측 = `eln ops-value show/history` · 판단 근거 = the registry ⊕ the ledger row · 수복과 인계 = refusal named (key · range).
+
+export const OPS_VALUE_TYPES = ['int', 'number', 'bool', 'string', 'map-int', 'map-number'] as const;
+export type OpsValueType = (typeof OPS_VALUE_TYPES)[number];
+export type OpsValue = number | boolean | string | Readonly<Record<string, number>>;
+export interface OpsKeyRule {
+  /** the registry key as written (`burst-actuators.yaml#hand_pool.max_hands` · `llm/mix.yaml#mix.*.*`) */
+  readonly pattern: string;
+  readonly file: string;
+  readonly path: readonly string[];
+  readonly type: OpsValueType;
+  readonly min?: number;
+  readonly max?: number;
+  readonly sum?: number;
+  readonly owner?: string;
+}
+export interface OpsRegistry {
+  readonly writers: readonly string[];
+  readonly keys: readonly OpsKeyRule[];
+  /** keys that are operating values but NOT ledger-adjustable yet (money · OPS-VALUES-MONEY-KEYS) → the door refuses them by name */
+  readonly deferred: Readonly<Record<string, string>>;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Split `<file>#<a.b.c>` · null when malformed. */
+export function splitKey(key: string): { file: string; path: string[] } | null {
+  const i = key.indexOf('#');
+  if (i <= 0 || i === key.length - 1) return null;
+  const file = key.slice(0, i).trim();
+  const path = key.slice(i + 1).split('.').map(s => s.trim());
+  if (!file || path.some(s => !s)) return null;
+  return { file, path };
+}
+
+/** Parse graphs/policies/ops-values.yaml. Throws naming the key on any invalid row (a broken rule is never half-read). */
+export function parseOpsRegistry(doc: unknown): OpsRegistry {
+  if (!isObj(doc) || doc.version !== 1) throw new Error('ops-values.yaml: version must be 1');
+  const writers = Array.isArray(doc.writers) ? doc.writers.filter((w): w is string => typeof w === 'string').map(w => w.toUpperCase()) : [];
+  if (!writers.length) throw new Error('ops-values.yaml: writers must list at least one seat');
+  const keys: OpsKeyRule[] = [];
+  for (const [pattern, raw] of Object.entries(isObj(doc.keys) ? doc.keys : {})) {
+    const sp = splitKey(pattern);
+    if (!sp) throw new Error(`ops-values.yaml: key ${pattern} must be <file>#<dotted.path>`);
+    const r = isObj(raw) ? raw : {};
+    if (!(OPS_VALUE_TYPES as readonly string[]).includes(String(r.type))) throw new Error(`ops-values.yaml: keys.${pattern}.type must be ${OPS_VALUE_TYPES.join(' | ')}`);
+    const num = (k: string): number | undefined => {
+      if (r[k] === undefined) return undefined;
+      if (typeof r[k] !== 'number' || !Number.isFinite(r[k])) throw new Error(`ops-values.yaml: keys.${pattern}.${k} must be a number`);
+      return r[k] as number;
+    };
+    const rule: OpsKeyRule = { pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min: num('min'), max: num('max'), sum: num('sum'), owner: typeof r.owner === 'string' ? r.owner : undefined };
+    if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) throw new Error(`ops-values.yaml: keys.${pattern} min above max`);
+    keys.push(rule);
+  }
+  const deferred: Record<string, string> = {};
+  for (const [k, why] of Object.entries(isObj(doc.deferred) ? doc.deferred : {})) {
+    if (!splitKey(k)) throw new Error(`ops-values.yaml: deferred ${k} must be <file>#<dotted.path>`);
+    if (keys.some(r => r.pattern === k)) throw new Error(`ops-values.yaml: ${k} is both a key and deferred`);
+    deferred[k] = String(why ?? '');
+  }
+  return { writers, keys, deferred };
+}
+
+/** The rule a concrete key falls under (exact first, then a `*` pattern of the same length) · null = not an operating value. */
+export function ruleFor(reg: OpsRegistry, key: string): OpsKeyRule | null {
+  const sp = splitKey(key);
+  if (!sp) return null;
+  const exact = reg.keys.find(k => k.pattern === key);
+  if (exact) return exact;
+  return reg.keys.find(k => k.file === sp.file && k.path.length === sp.path.length && k.path.every((s, i) => s === '*' || s === sp.path[i])) ?? null;
+}
+
+/** Pure: the value at `path` in a parsed YAML document (undefined = absent). */
+export function getPath(doc: unknown, path: readonly string[]): unknown {
+  let cur: unknown = doc;
+  for (const seg of path) { if (!isObj(cur)) return undefined; cur = cur[seg]; }
+  return cur;
+}
+
+/** Pure: a copy of `doc` with `path` set to `value` (only along existing objects — the overlay never adds structure). */
+export function setPath(doc: unknown, path: readonly string[], value: unknown): unknown {
+  if (!path.length) return value;
+  if (!isObj(doc)) return doc;
+  const [head, ...rest] = path as [string, ...string[]];
+  if (!(head in doc)) return doc;
+  return { ...doc, [head]: setPath(doc[head], rest, value) };
+}
+
+/** Parse a CLI value for a rule's type: numbers · true/false · JSON maps. Throws with the expected shape. */
+export function parseValueText(rule: OpsKeyRule, text: string): OpsValue {
+  const t = text.trim();
+  switch (rule.type) {
+    case 'int': case 'number': { const n = Number(t); if (t === '' || !Number.isFinite(n)) throw new Error(`${rule.pattern}: ${text} is not a number`); return n; }
+    case 'bool': if (t === 'true' || t === 'false') return t === 'true'; throw new Error(`${rule.pattern}: expects true | false`);
+    case 'string': return t;
+    default: {
+      let v: unknown;
+      try { v = JSON.parse(t); } catch { throw new Error(`${rule.pattern}: expects a JSON map like '{"a":1,"b":2}'`); }
+      if (!isObj(v)) throw new Error(`${rule.pattern}: expects a JSON map`);
+      return v as Record<string, number>;
+    }
+  }
+}
+
+/** Pure: is `value` acceptable for `rule` given the YAML default at that path? error null = valid. Never clamps silently. */
+export function checkValue(rule: OpsKeyRule, key: string, value: unknown, yamlDefault: unknown): string | null {
+  if (yamlDefault === undefined) return `${key}: no such path in graphs/policies/${rule.file} (the overlay never adds structure) — refused`;
+  const range = (n: number, what: string): string | null => {
+    if (rule.type.endsWith('int') && !Number.isInteger(n)) return `${what}=${n} must be a whole number — refused`;
+    if ((rule.min !== undefined && n < rule.min) || (rule.max !== undefined && n > rule.max)) return `${what}=${n} outside [${rule.min ?? '-∞'}, ${rule.max ?? '∞'}] (ops-values.yaml ${rule.pattern}) — refused`;
+    return null;
+  };
+  switch (rule.type) {
+    case 'int': case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) return `${key} must be a number`;
+      return range(value, key);
+    case 'bool': return typeof value === 'boolean' ? null : `${key} must be true | false`;
+    case 'string': return typeof value === 'string' && value.length > 0 ? null : `${key} must be a non-empty string`;
+    default: {
+      if (!isObj(value)) return `${key} must be a map`;
+      let total = 0;
+      for (const [k, v] of Object.entries(value)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) return `${key}.${k} must be a number`;
+        const e = range(v, `${key}.${k}`); if (e) return e;
+        total += v;
+      }
+      if (rule.sum !== undefined && Math.abs(total - rule.sum) > 1e-9) return `${key}: members sum to ${total}, must be ${rule.sum} — refused`;
+      return null;
+    }
+  }
+}
+
+/** One ledger value as the overlay and the cache carry it. */
+export interface OpsValueRow {
+  readonly key: string;
+  readonly value: OpsValue;
+  readonly rev: number;
+  readonly by: string;
+  readonly why: string;
+  readonly until: string | null;
+  readonly setAt: string;
+}
+
+/** Pure: a row is live at `nowMs` (no until, or until still ahead). */
+export const rowLive = (r: Pick<OpsValueRow, 'until'>, nowMs: number): boolean => r.until === null || Date.parse(r.until) > nowMs;
+
+/** The cache snapshot — a derived artifact of the ledger (observation · the follow-up remote path reads it). Readers read the ledger. */
+export interface OpsCache {
+  readonly rev: number;
+  readonly fetchedAt: string;
+  readonly source: string;
+  readonly checksum: string;
+  readonly values: readonly OpsValueRow[];
+}
+
+export { cacheChecksum } from './checksum.js';
+
+export interface OverlayResult {
+  readonly doc: unknown;
+  /** keys whose ledger value replaced the YAML default */
+  readonly applied: readonly { key: string; rev: number; value: OpsValue }[];
+  /** rows skipped (no longer registered · range narrowed · path gone) — the YAML default wins */
+  readonly notes: readonly string[];
+}
+
+/** Pure: the YAML document of `file` with every live ledger value of that file on top (never adds structure · never throws). */
+export function applyOverlay(reg: OpsRegistry, file: string, doc: unknown, rows: readonly OpsValueRow[], nowMs: number): OverlayResult {
+  let out = doc;
+  const applied: { key: string; rev: number; value: OpsValue }[] = [];
+  const notes: string[] = [];
+  for (const r of rows) {
+    const sp = splitKey(r.key);
+    if (!sp || sp.file !== file || !rowLive(r, nowMs)) continue;
+    const rule = ruleFor(reg, r.key);
+    if (!rule) { notes.push(`${r.key}: no longer registered — YAML default`); continue; }
+    const err = checkValue(rule, r.key, r.value, getPath(doc, sp.path));
+    if (err) { notes.push(`${err.replace(/ — refused$/, '')} — ledger rev ${r.rev} skipped, YAML default`); continue; }
+    out = setPath(out, sp.path, r.value);
+    applied.push({ key: r.key, rev: r.rev, value: r.value });
+  }
+  return { doc: out, applied, notes };
+}
+
+/** Pure: the moments the effective values of `file` change by themselves (each live row's until) — a transition must leave the
+ *  policy valid now AND after every one of them (r1 must 3). */
+export function expiryPoints(rows: readonly OpsValueRow[], file: string, nowMs: number): number[] {
+  const out = new Set<number>();
+  for (const r of rows) {
+    if (splitKey(r.key)?.file !== file || r.until === null) continue;
+    const t = Date.parse(r.until);
+    if (Number.isFinite(t) && t > nowMs) out.add(t + 1);
+  }
+  return [...out].sort((a, b) => a - b);
+}

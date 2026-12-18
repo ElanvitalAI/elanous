@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELAN-GAP-GUARDIAN-1177C1E5A34B26E7
+    module: src/ux-sim/sim-world/ops/elan-gap-guardian-1177c1e5a34b26e7.ts

@@ -6,7 +6,6 @@ import {
 } from './codex-account-pick';
 import {
   CODEX_VAULT_ITEM_KIND,
-  CODEX_VAULT_ITEM_OWNER_HOST,
   CODEX_VAULT_ITEM_TRANSFER,
   codexVaultItemId,
 } from './codex-vault-items';
@@ -102,6 +101,5 @@ describe('codex-vault-items — 금고 항목 식별 상수', () => {
     expect(codexVaultItemId('team')).toBe('oauth:codex:team');
     expect(CODEX_VAULT_ITEM_KIND).toBe('oauth-refresh-owner');
     expect(CODEX_VAULT_ITEM_TRANSFER).toBe('mirror-lease');
-    expect(CODEX_VAULT_ITEM_OWNER_HOST).toBe('mshq');
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-GRAPH-NODES-649644": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The smaller graph reaches the extracted modules without a local cycle and preserves account selection and batch outcomes through a fake SSH hop."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONBOARD-MEMBER-SKIP": {
+      "expect": "green",
+      "reason": "Member session writes, skips, failures and restart are observed on desktop setup.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

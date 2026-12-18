@@ -252,7 +252,7 @@ pipeline-check:
 # PR-TRIAGE (graphs/triggers/pr-triage.yaml): count prints {"outcome":"due"|"idle","kpi":…} · run prints {"outcome":"ok",…} · exit ≠ 0 → failed
 pr-triage-count:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage count --json'
-  timeout_ms: 300000 # snapshot read (one gh page set when stale) + receipt folders + board · no writes to GitHub.
+  timeout_ms: 900000 # snapshot read (one gh page set when stale) + receipt folders + board · no writes to GitHub. · ORG-SUPPLY-UNDER-TC 12-18: 300 s killed it 12-17 21:31Z · 12-18 03:30Z (observe 218 s measured on a loaded HQ) → 900 s until PR-TRIAGE-OBSERVE-INCREMENTAL
 pr-triage-run:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land triage run --json'
   timeout_ms: 1200000 # ≤ per_run ready 30 + close 10 gh writes (≤ 60 s each through the governed door) + 3 detached pregate launches.
@@ -587,7 +587,7 @@ bottleneck-doctor-node:
 # BRD-PR-TRIAGE-MISSION (graphs/triggers/brd-pr-triage.yaml · BRD · 4×/day): one operation per node (observe · classify · judge · act · human · autopsy-record).
 pr-triage-node:
   command: 'ELANOUS_ACTOR=BRD bun "$ELANOUS_GRAPH_DIR/../../src/kit/pr-triage/node.ts"'
-  timeout_ms: 300000 # observe reads every open PR's receipts once · act runs one door per new key
+  timeout_ms: 900000 # observe reads every open PR's receipts once · act runs one door per new key · ORG-SUPPLY-UNDER-TC 12-18: 300 s killed brd-pr-triage twice (observe 218 s) → triage + pr-triage-fleet.json stopped 24 h+ · 900 s until PR-TRIAGE-OBSERVE-INCREMENTAL
 
 # COS-PIPELINE-COUNCIL (graphs/triggers/pipeline-council.yaml · one operation per node · gather reads two CLI sources in parallel ≤ 45 s).
 pipeline-council-node:
@@ -609,8 +609,10 @@ fed-health-autopsy:
   timeout_ms: 30000
 # HAND-PREGATE-RECEIPT-HQ-SYNC: hand hosts' PASS lanes → HQ PREGATE-GREEN (graphs/triggers/pregate-receipt-collect.yaml · owner GATE-DESK) — LLM 0 · ssh reads only.
 pregate-receipt-collect-tick:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work pregate-receipt --collect --since-min 180 && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
-  timeout_ms: 150000 # one ssh listing per worker host ⊕ one read per missing lane
+  # PREGATE-RESUBMIT-ORPHAN-HEAD: after the pull, the steward's pregate-only pass (non-draft PR · no same-head receipt → gate desk ·
+  # resource-steward-requests.yaml pregate_sweep_max_per_tick) — its own rc does not fail the collect tick.
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" work pregate-receipt --collect --since-min 180 && { bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" resource steward-pregate >/dev/null 2>&1; echo "{\"outcome\":\"ok\"}"; } || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 180000 # one ssh listing per worker host ⊕ one read per missing lane ⊕ one gh pr list (≤ 30 s) for the steward pass
 res-vm-lease-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/vm-lease-tick.ts"'
   timeout_ms: 1800000 # LEASE-PROVIDER-ADAPTER-AZURE: ≤ caps.max_live (3) rows × (vm create ≤ 6 min or group delete ≤ 6 min) measured 12-10 koreacentral.
@@ -644,3 +646,8 @@ host-schedule-run:
 job-overrun-node:
   command: 'ELANOUS_ACTOR=GATE-DESK bun "$ELANOUS_GRAPH_DIR/../../src/kit/job-overrun/node.ts"'
   timeout_ms: 300000 # observe: one ps ⊕ registry read per ledger host (ssh ≤ 20 s each) · reap: per overrun group TERM ⊕ grace(10 s) ⊕ KILL
+
+# PIPELINE-STAGE-CAPACITY-OWNER (graphs/triggers/capacity-council.yaml · the 2 h pipeline capacity council · TC flow owner · file reads ⊕ ledger rows).
+capacity-council-node:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-capacity/council-node.ts"'
+  timeout_ms: 60000 # gather: the doctor's table (≤ 15 min old) or one measure over three ledger tails · act/minutes: file writes only.

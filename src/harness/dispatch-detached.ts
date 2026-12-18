@@ -17,6 +17,7 @@ import { makeLineBuffer, handleHitlReqLine, HITL_REQ_PREFIX, type HitlRelay } fr
 import type { UnifiedWorkerRegistry } from '../els/worker-registry.js';
 import { capsuleDoneFromDetachedRun } from '../turn-capsule/capsule-sources.js';
 import type { CapsuleDoneEvent } from '../turn-capsule/contract.js';
+import { decodeDetachedFrame, encodeDetachedFrame } from './detached-frame.js';
 import {
   spawnHarnessWorker,
   type HarnessSurfaceBus,
@@ -56,7 +57,6 @@ export type DetachedProgressFrame = DetachedPlanProgressFrame | DetachedStepProg
 
 /** Dedicated prefix so structured frames cannot be mistaken for legacy progress or results. */
 export const DETACHED_PROGRESS_FRAME_PREFIX = 'PROGRESS_FRAME:';
-const STRICT_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 /** Normalize the sole supported structured-progress schema for both producers and consumers. */
 function normalizeDetachedProgressFrame(value: unknown): DetachedProgressFrame | null {
@@ -87,24 +87,7 @@ function normalizeDetachedProgressFrame(value: unknown): DetachedProgressFrame |
   };
 }
 
-/** Shared complete-line framing: a dedicated prefix followed by canonical base64 JSON. */
-export function encodeDetachedFrame<T>(prefix: string, value: T): string {
-  return `${prefix}${Buffer.from(JSON.stringify(value), 'utf-8').toString('base64')}`;
-}
-
-/** Decode a complete prefixed base64 JSON line and normalize it without throwing. */
-export function decodeDetachedFrame<T>(line: string, prefix: string, normalize: (value: unknown) => T | null): T | null {
-  if (!line.startsWith(prefix)) return null;
-  const payload = line.slice(prefix.length);
-  if (!payload || !STRICT_BASE64_PATTERN.test(payload)) return null;
-  try {
-    const decoded = Buffer.from(payload, 'base64');
-    if (decoded.toString('base64') !== payload) return null;
-    return normalize(JSON.parse(decoded.toString('utf-8')));
-  } catch {
-    return null;
-  }
-}
+export { decodeDetachedFrame, encodeDetachedFrame };
 
 /** Structured progress serialization reuses the detached payload's base64 JSON transport. */
 export function encodeDetachedProgressFrame(frame: DetachedProgressFrame): string {

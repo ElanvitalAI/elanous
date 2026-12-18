@@ -34,6 +34,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { parse } from 'yaml';
 import { hostLayoutHomeDirs } from '../../worker/host-layout.js';
+import { DecisionLedger } from '../../decisions/decision-ledger.js';
 import type { CheckObs } from './resource-check.js';
 
 // ── vocabulary ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -46,8 +47,13 @@ export type FixKind = typeof FIX_KINDS[number];
 export type DenyCategory = typeof DENY_CATEGORIES[number];
 
 export interface Sense { readonly kind: SenseKind; readonly file?: string; readonly var?: string; readonly key?: string; readonly argv?: readonly string[]; readonly count?: string; readonly read?: 'stdout' | 'ok' | 'count';
-  /** dirs: the top-level DIRECTORIES of a root (default ~) whose name is outside `allow` and whose mtime is inside `window_h` (touched = new) → 0 | «N: names» */
-  readonly root?: string; readonly allow?: readonly string[]; readonly window_h?: number }
+  /** dirs: top-level directories outside `allow`; when present, `window_h` restricts by mtime, otherwise all ages are scanned → 0 | «N: names» */
+  readonly root?: string; readonly allow?: readonly string[]; readonly window_h?: number; readonly protected_registry?: string;
+  readonly fingerprints?: readonly { readonly file?: string; readonly argv?: readonly string[]; readonly guard_file?: string; readonly contains: string }[]; readonly live_cwd_argv?: readonly string[];
+  readonly owner_argv?: readonly string[]; readonly unowned_to?: string;
+  readonly salvage_dir?: string; readonly salvage_probe_argv?: readonly string[]; readonly salvage_argv?: readonly string[];
+  readonly quarantine_dir?: string; readonly quarantine_after_h?: number; readonly quarantine_argv?: readonly string[]; readonly quarantine_revert_argv?: readonly string[];
+  readonly delete_after_h?: number; readonly delete_argv?: readonly string[]; readonly delete_approval_ref?: string; readonly delete_approval_title?: string }
 export interface Expect { readonly equals?: string | number | boolean; readonly absent?: boolean; readonly present?: boolean; readonly contains?: string; readonly atLeast?: number; readonly equalsOn?: { readonly target: string; readonly sense: Sense } }
 export interface Fix {
   readonly kind: FixKind; readonly file?: string; readonly var?: string; readonly key?: string; readonly value?: string; readonly unset?: boolean;
@@ -112,12 +118,21 @@ function parseSense(raw: unknown, at: string, errors: string[]): Sense | null {
     if (!Array.isArray(o.allow) || !o.allow.length || !o.allow.every(x => typeof x === 'string' && s(x))) errors.push(`${at}.dirs.allow (a list of allowed top-level names) is required`);
     if (o.allow_from !== undefined && o.allow_from !== 'host_layout') errors.push(`${at}.dirs.allow_from must be host_layout`);
     if (o.allow_from === 'host_layout' && s(o.root) && s(o.root) !== '~') errors.push(`${at}.dirs.allow_from host_layout requires root ~`);
-    if (typeof o.window_h !== 'number' || !(o.window_h > 0)) errors.push(`${at}.dirs.window_h (hours, > 0 — the «new dir» window) is required`);
+    if (o.window_h !== undefined && (typeof o.window_h !== 'number' || !(o.window_h > 0))) errors.push(`${at}.dirs.window_h (hours, > 0) must be positive when provided`);
+    if (o.protected_registry !== undefined && (typeof o.protected_registry !== 'string' || !s(o.protected_registry))) errors.push(`${at}.dirs.protected_registry must be a non-empty path`);
+    if (o.live_cwd_argv !== undefined && (!Array.isArray(o.live_cwd_argv) || !o.live_cwd_argv.length || !o.live_cwd_argv.every(x => typeof x === 'string' && !!x))) errors.push(`${at}.dirs.live_cwd_argv must be a non-empty argv`);
+    if (o.owner_argv !== undefined && (!Array.isArray(o.owner_argv) || !o.owner_argv.every(x => typeof x === 'string' && !!x) || !o.owner_argv.includes('{dir}') || !s(o.unowned_to))) errors.push(`${at}.dirs.owner_argv needs {dir} and unowned_to`);
+    if (o.salvage_dir !== undefined && (!s(o.salvage_dir) || !Array.isArray(o.salvage_probe_argv) || !o.salvage_probe_argv.every(x => typeof x === 'string' && !!x) || !o.salvage_probe_argv.includes('{dir}') || !Array.isArray(o.salvage_argv) || !o.salvage_argv.every(x => typeof x === 'string' && !!x) || !o.salvage_argv.includes('{dir}') || !o.salvage_argv.includes('{bundle}'))) errors.push(`${at}.dirs.salvage needs a directory and probe/bundle argv`);
+    if (o.quarantine_dir !== undefined && (!s(o.quarantine_dir) || !s(o.salvage_dir) || !o.owner_argv || typeof o.quarantine_after_h !== 'number' || o.quarantine_after_h <= 0 || ![o.quarantine_argv, o.quarantine_revert_argv].every(a => Array.isArray(a) && a.every(x => typeof x === 'string' && !!x) && a.includes('{dir}') && a.includes('{quarantine}')))) errors.push(`${at}.dirs.quarantine needs salvage, owner, delay and reversible argv`);
+    if (o.delete_after_h !== undefined && (!o.quarantine_dir || typeof o.delete_after_h !== 'number' || o.delete_after_h <= 0 || !s(o.delete_approval_ref) || !s(o.delete_approval_title) || !Array.isArray(o.delete_argv) || !o.delete_argv.every(x => typeof x === 'string' && !!x) || !o.delete_argv.includes('{quarantine}'))) errors.push(`${at}.dirs.delete needs quarantine, delay, approval and argv`);
+    if (o.fingerprints !== undefined && (!Array.isArray(o.fingerprints) || !o.fingerprints.length || !o.fingerprints.every(x => isObj(x) && typeof x.contains === 'string' && !!x.contains && ((typeof x.file === 'string' && !!x.file && !isAbsolute(x.file) && !normalize(x.file).startsWith('..') && x.argv === undefined) || (x.file === undefined && typeof x.guard_file === 'string' && !!x.guard_file && !isAbsolute(x.guard_file) && !normalize(x.guard_file).startsWith('..') && Array.isArray(x.argv) && x.argv.length > 0 && x.argv.every((a: unknown) => typeof a === 'string' && !!a) && x.argv.includes('{dir}')))))) errors.push(`${at}.dirs.fingerprints must be non-empty relative file/contains or argv/contains pairs`);
   }
   const read = o.count !== undefined ? 'count' : o.read === 'ok' ? 'ok' : 'stdout';
+  const allow = (Array.isArray(o.allow) ? o.allow : []).map(x => s(x)).filter(Boolean);
+  if (k.kind === 'dirs' && o.allow_from === 'host_layout') allow.push(...hostLayoutHomeDirs());
   return { kind: k.kind, ...(s(o.file) ? { file: s(o.file) } : {}), ...(s(o.var) ? { var: s(o.var) } : {}), ...(s(o.key) ? { key: s(o.key) } : {}),
     ...(argvOf(o.argv) ? { argv: argvOf(o.argv)! } : {}), ...(o.count !== undefined ? { count: s(o.count) } : {}), ...(k.kind === 'run' ? { read } : {}),
-    ...(k.kind === 'dirs' ? { root: s(o.root) || '~', allow: [...new Set([...(Array.isArray(o.allow) ? o.allow : []).map(x => s(x)).filter(Boolean), ...(o.allow_from === 'host_layout' ? hostLayoutHomeDirs() : [])])], window_h: typeof o.window_h === 'number' ? o.window_h : 24 } : {}) };
+    ...(k.kind === 'dirs' ? { root: s(o.root) || '~', allow: [...new Set(allow)], ...(typeof o.window_h === 'number' ? { window_h: o.window_h } : {}), ...(s(o.protected_registry) ? { protected_registry: s(o.protected_registry) } : {}), ...(Array.isArray(o.fingerprints) ? { fingerprints: o.fingerprints.filter(isObj).map(x => ({ ...(s(x.file) ? { file: s(x.file) } : {}), ...(argvOf(x.argv) ? { argv: argvOf(x.argv)! } : {}), ...(s(x.guard_file) ? { guard_file: s(x.guard_file) } : {}), contains: s(x.contains) })) } : {}), ...(argvOf(o.live_cwd_argv) ? { live_cwd_argv: argvOf(o.live_cwd_argv)! } : {}), ...(argvOf(o.owner_argv) ? { owner_argv: argvOf(o.owner_argv)!, unowned_to: s(o.unowned_to) } : {}), ...(s(o.salvage_dir) ? { salvage_dir: s(o.salvage_dir), salvage_probe_argv: argvOf(o.salvage_probe_argv), salvage_argv: argvOf(o.salvage_argv) } : {}), ...(s(o.quarantine_dir) ? { quarantine_dir: s(o.quarantine_dir), quarantine_after_h: o.quarantine_after_h as number, quarantine_argv: argvOf(o.quarantine_argv), quarantine_revert_argv: argvOf(o.quarantine_revert_argv) } : {}), ...(typeof o.delete_after_h === 'number' ? { delete_after_h: o.delete_after_h, delete_argv: argvOf(o.delete_argv), delete_approval_ref: s(o.delete_approval_ref), delete_approval_title: s(o.delete_approval_title) } : {}) } : {}) };
 }
 function parseExpect(raw: unknown, at: string, errors: string[]): Expect | null {
   if (!isObj(raw)) { errors.push(`${at} (equals · absent · present · contains · at_least · equals_on) is required`); return null; }
@@ -234,7 +249,7 @@ export function denied(r: RightsProfile, text: string): DenyRule | null {
 // ── the target program (python3 · one op per call · values never leave except the sensed one) ──────────────────────────
 
 export const CONVERGE_PY = String.raw`
-import json, os, sys, base64, re, shutil, subprocess, plistlib, time
+import json, os, sys, base64, re, shutil, subprocess, plistlib, time, hashlib, tempfile
 A = json.loads(base64.b64decode(sys.argv[1] if len(sys.argv) > 1 else ARGS).decode())
 X = lambda p: os.path.expanduser(p)
 def env_re(var): return re.compile(r'^\s*(export\s+)?' + re.escape(var) + r'=(.*)$')
@@ -269,21 +284,97 @@ def run_argv(argv, timeout=60):
         r = subprocess.run([X(argv[0])] + argv[1:], capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout, r.stderr
     except Exception as e: return 127, '', str(e)
-def dirs_outside(sn):
+def dirs_outside(sn, details=False):
     root = X(sn.get('root') or '~')
     allow = set(str(x) for x in sn.get('allow', []))
-    win = float(sn.get('window_h') or 24) * 3600.0   # parse enforces > 0 — the 24 is only a fail-soft floor
-    now = time.time(); bad = []
+    win = float(sn['window_h']) * 3600.0 if 'window_h' in sn else None
+    now = time.time(); bad = []; protected = []; live = []
+    if sn.get('protected_registry'):
+        registry = X(sn['protected_registry'])
+        registries = [registry]
+        state = os.environ.get('ELANOUS_STATE_DIR', '').strip()
+        if state: registries.append(os.path.join(X(state), os.path.basename(registry)))
+        for registry_path in set(registries):
+            try:
+                with open(registry_path) as f:
+                    for line in f:
+                        if not line.strip(): continue
+                        row = json.loads(line)
+                        path = row.get('path')
+                        if not isinstance(path, str) or not path or not os.path.isabs(X(path)): return None
+                        protected.append(os.path.realpath(X(path)))
+            except FileNotFoundError: pass
+            except Exception: return None
+    if sn.get('live_cwd_argv'):
+        rc, output, _ = run_argv(sn['live_cwd_argv'])
+        if rc != 0 or not output.strip(): return None
+        live = [line[1:] for line in output.splitlines() if line.startswith('n/')]
+        if not live: return None
+        live = [os.path.realpath(p) for p in live]
     try: names = os.listdir(root)
     except Exception: return None                      # unreadable root = not measured (never drift)
     for n in names:
-        if n.startswith('.') or n in allow: continue   # dot entries = tool state · allow = 허용 뿌리
+        if n in allow or (n.startswith('.') and sn.get('fingerprints') is None): continue
         p = os.path.join(root, n)
+        real = os.path.realpath(p)
+        if any(q == real or q.startswith(real + os.sep) or real.startswith(q + os.sep) for q in protected): continue
+        if any(q == real or q.startswith(real + os.sep) for q in live): continue
         try:
             if os.path.islink(p) or not os.path.isdir(p): continue   # files·links are not created dirs
             st = os.stat(p)
         except Exception: continue
-        if now - st.st_mtime <= win: bad.append(n)   # mtime = 창 안 손질(생성 포함) — 낡은 얼룩은 카드 없다(사람의 정리)
+        fingerprints = sn.get('fingerprints')
+        if fingerprints is not None:
+            matched = False
+            for fp in fingerprints:
+                if fp.get('argv'):
+                    guard = os.path.join(p, fp['guard_file'])
+                    if os.path.islink(guard) or not os.path.isfile(guard) or not os.path.realpath(guard).startswith(real + os.sep): continue
+                    rc, output, _ = run_argv([a.replace('{dir}', p) for a in fp['argv']])
+                    if rc == 0 and fp['contains'] in output: matched = True; break
+                    continue
+                path = os.path.realpath(os.path.join(p, fp['file']))
+                if not path.startswith(real + os.sep): continue
+                try:
+                    with open(path, encoding='utf-8') as f:
+                        if fp['contains'] in f.read(): matched = True; break
+                except (OSError, UnicodeError): continue
+            if not matched: continue
+        if win is None or now - st.st_mtime <= win: bad.append(n)
+    if details:
+        rows = []
+        for name in sorted(bad):
+            path = os.path.join(root, name)
+            rc, out, _ = run_argv([a.replace('{dir}', path) for a in sn['owner_argv']])
+            owner = out.strip() if rc == 0 else ''
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}', owner): owner = sn['unowned_to']
+            try:
+                identity = str(os.lstat(path).st_dev) + ':' + str(os.lstat(path).st_ino)
+            except OSError:
+                continue
+            row = {'name': name, 'owner': owner, 'identity': identity}
+            if sn.get('salvage_dir'):
+                rc, commits, err = run_argv([a.replace('{dir}', path) for a in sn['salvage_probe_argv']])
+                if rc != 0:
+                    row['salvage_error'] = 'commit probe failed'
+                elif commits.strip():
+                    try:
+                        dest = X(sn['salvage_dir']); os.makedirs(dest, exist_ok=True)
+                        key = hashlib.sha256((path + '\n' + commits).encode()).hexdigest()
+                        bundle = os.path.join(dest, key + '.bundle')
+                        if not os.path.exists(bundle):
+                            fd, tmp = tempfile.mkstemp(dir=dest, prefix=key + '.', suffix='.tmp'); os.close(fd); os.unlink(tmp)
+                            try:
+                                rc, _, _ = run_argv([a.replace('{dir}', path).replace('{bundle}', tmp) for a in sn['salvage_argv']], 120)
+                                if rc != 0: raise RuntimeError('bundle failed')
+                                os.replace(tmp, bundle)
+                            finally:
+                                if os.path.exists(tmp): os.unlink(tmp)
+                        row['salvage'] = bundle
+                    except Exception:
+                        row['salvage_error'] = 'bundle failed'
+            rows.append(row)
+        return rows
     return len(bad) if not bad else str(len(bad)) + ': ' + ', '.join(sorted(bad))
 def sense(sn):
     k = sn['kind']
@@ -338,16 +429,53 @@ def fix(f, stamp, tag):
         if rc != 0: out['error'] = 'rc=' + str(rc) + ' ' + out['line']
     return out
 def revert(e):
+    if e.get('quarantine_origin'):
+        if os.path.lexists(e['quarantine_origin']) or not os.path.isdir(e.get('quarantine_destination', '')) or os.path.islink(e['quarantine_destination']):
+            return {'reverted': False}
     for p, b in e.get('backup', []): shutil.copy2(b, p)
     if e.get('created') and os.path.exists(e['created']): os.remove(e['created'])
     if e.get('kind') == 'launchctl-env':
         a = ['launchctl', 'setenv', e['var'], e['prev']] if e.get('prev') is not None else ['launchctl', 'unsetenv', e['var']]
         subprocess.run(a, capture_output=True, text=True, timeout=10)
-    if e.get('kind') == 'run' and e.get('revert'): run_argv(e['revert'], 120)
+    if e.get('kind') == 'run' and e.get('revert'):
+        rc, _, _ = run_argv(e['revert'], 120)
+        if rc != 0: return {'reverted': False}
     return {'reverted': True}
+def quarantine(sn, name, owner, identity):
+    if not isinstance(name, str) or name in ('', '.', '..') or os.path.basename(name) != name: return {'error': 'invalid name'}
+    rows = dirs_outside(sn, True)
+    row = next((r for r in rows or [] if r['name'] == name and r['owner'] == owner and r['identity'] == identity), None)
+    if not row or row.get('salvage_error'): return {'error': 'directory no longer eligible or salvage failed'}
+    origin = os.path.abspath(os.path.join(X(sn['root']), name))
+    destroot = os.path.abspath(X(sn['quarantine_dir']))
+    if destroot == origin or destroot.startswith(origin + os.sep): return {'error': 'quarantine inside source'}
+    os.makedirs(destroot, exist_ok=True)
+    dest = os.path.join(destroot, hashlib.sha256(origin.encode()).hexdigest())
+    if os.path.lexists(dest): return {'error': 'quarantine destination exists'}
+    fill = lambda argv: [a.replace('{dir}', origin).replace('{quarantine}', dest) for a in argv]
+    rc, _, err = run_argv(fill(sn['quarantine_argv']), 120)
+    if rc != 0: return {'error': 'quarantine failed: ' + err[:120]}
+    st = os.lstat(dest)
+    return {'origin': origin, 'destination': dest, 'identity': str(st.st_dev) + ':' + str(st.st_ino), 'revert': fill(sn['quarantine_revert_argv'])}
+def quarantine_delete(sn, origin, dest, identity, delete):
+    root = os.path.abspath(X(sn['quarantine_dir']))
+    expected = os.path.join(root, hashlib.sha256(origin.encode()).hexdigest())
+    if dest != expected or os.path.islink(root) or os.path.realpath(os.path.dirname(dest)) != os.path.realpath(root) or os.path.islink(dest) or not os.path.isdir(dest): return {'eligible': False}
+    st = os.lstat(dest)
+    if str(st.st_dev) + ':' + str(st.st_ino) != identity: return {'eligible': False}
+    rc, output, _ = run_argv(sn['live_cwd_argv'])
+    live = [os.path.realpath(line[1:]) for line in output.splitlines() if line.startswith('n/')]
+    realdest = os.path.realpath(dest)
+    if rc != 0 or not live or any(p == realdest or p.startswith(realdest + os.sep) for p in live): return {'eligible': False}
+    if not delete: return {'eligible': True}
+    rc, _, _ = run_argv([a.replace('{quarantine}', dest) for a in sn['delete_argv']], 120)
+    return {'eligible': True, 'deleted': rc == 0 and not os.path.lexists(dest)}
 op = A['op']
 if op == 'hello': r = {'ok': True}
 elif op == 'sense': r = {'value': sense(A['sense'])}
+elif op == 'dirs_details': r = {'value': dirs_outside(A['sense'], True)}
+elif op == 'quarantine': r = quarantine(A['sense'], A['name'], A['owner'], A['identity'])
+elif op == 'quarantine_delete': r = quarantine_delete(A['sense'], A['origin'], A['destination'], A['identity'], A.get('delete', False))
 elif op == 'senses': r = {'values': [sense(x) for x in A['senses']]}
 elif op == 'fix': r = fix(A['fix'], A['stamp'], A['tag'])
 elif op == 'revert': r = revert(A['entry'])
@@ -378,6 +506,8 @@ export interface ConvergePorts {
   ladder?(detector: string, obs: readonly CheckObs[], o: { complete: boolean; ownCard: boolean }): void;
   /** ledger append (default: the file) */
   appendLedger?(path: string, line: string): void;
+  /** Decision storage for quarantine approval (default: the local decision ledger). */
+  readonly quarantineDecisions?: Pick<DecisionLedger, 'list' | 'raise'>;
 }
 export type ItemStatus = 'ok' | 'converged' | 'pending-restart' | 'deferred' | 'denied' | 'no-fix' | 'fix-failed' | 'retry-wait';
 export interface ItemResult { readonly target: string; readonly item: string; readonly status: ItemStatus; readonly before: unknown; readonly after: unknown; readonly why: string }
@@ -385,7 +515,7 @@ export interface ConvergeReport { readonly targets: number; readonly unreachable
 export interface LedgerEntry {
   readonly at: string; readonly target: string; readonly item: string; readonly kind: FixKind; readonly text: string;
   readonly backup: ReadonlyArray<readonly [string, string]>; readonly prev: string | null; readonly created: string | false;
-  readonly var?: string; readonly revert?: readonly string[]; readonly ok: boolean; readonly line: string; readonly applies: 'now' | 'next-restart';
+  readonly var?: string; readonly revert?: readonly string[]; readonly quarantine_origin?: string; readonly quarantine_destination?: string; readonly quarantine_identity?: string; readonly ok: boolean; readonly line: string; readonly applies: 'now' | 'next-restart';
 }
 
 const show = (v: unknown): string => (v === null || v === undefined ? '∅' : String(v));
@@ -426,11 +556,37 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
   };
   const sense = (t: ConvergeTarget, sn: Sense) => { const r = call(t, { op: 'sense', sense: sn }); return r ? { value: r.value ?? null } : null; };
   const writeLedger = (e: LedgerEntry) => { const line = JSON.stringify(e); if (ports.appendLedger) ports.appendLedger(ledgerPath, line); else { mkdirSync(dirname(ledgerPath), { recursive: true }); appendFileSync(ledgerPath, `${line}\n`); } };
-  const card = (key: string, to: string, body: string) => {
-    const last = ports.sent[`card:${key}`]; if (last && ports.nowMs - Date.parse(last) < spec.cardEveryH * 3_600_000) return;
-    ports.mark(`card:${key}`, ports.at); if (ports.post(`state-converge:${key}:${day}`, to, body) !== null) actions.push(`card ${key} → ${to}`);
+  const card = (key: string, to: string, body: string): boolean => {
+    const last = ports.sent[`card:${key}`]; if (last && ports.nowMs - Date.parse(last) < spec.cardEveryH * 3_600_000) return true;
+    if (ports.post(`state-converge:${key}:${day}`, to, body) === null) return false;
+    ports.mark(`card:${key}`, ports.at); actions.push(`card ${key} → ${to}`); return true;
   };
   const ctxOf = (t: ConvergeTarget): Record<string, string> => ({ target: t.id, self: self.id, day });
+  let quarantineLedger: LedgerEntry[] = [];
+  try { if (existsSync(ledgerPath)) quarantineLedger = readFileSync(ledgerPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as LedgerEntry); } catch { quarantineLedger = []; }
+  const purgeQuarantine = (t: ConvergeTarget, it: Item) => {
+    const sn = it.sense;
+    if (!sn.delete_after_h || !sn.delete_approval_ref || !sn.delete_approval_title) return;
+    for (const entry of quarantineLedger) {
+      if (!entry.ok || entry.line !== 'quarantined' || entry.target !== t.id || entry.item !== it.id || !entry.quarantine_origin || !entry.quarantine_destination || !entry.quarantine_identity || !Number.isFinite(Date.parse(entry.at)) || ports.nowMs - Date.parse(entry.at) < sn.delete_after_h * 3_600_000) continue;
+      const args = { op: 'quarantine_delete', sense: fillSense(sn, ctxOf(t)), origin: entry.quarantine_origin, destination: entry.quarantine_destination, identity: entry.quarantine_identity };
+      if (call(t, args)?.eligible !== true) continue;
+      try {
+        const ledger = ports.quarantineDecisions ?? new DecisionLedger({ stateDir: ports.stateRoot });
+        const cards = ledger.list({ status: 'all' }).filter(e => e.refs?.includes(sn.delete_approval_ref!));
+        const decision = cards.find(e => e.decidedBy?.kind === 'human' && typeof e.choice === 'string');
+        if (!decision && cards.length === 0) {
+          ledger.raise({ title: sn.delete_approval_title, category: 'irreversible', scqa: { s: `Quarantine retention expired for ${entry.quarantine_origin}`, c: 'The first quarantine deletion requires human approval.' }, options: [{ key: 'a', label: 'Approve', consequence: 'Delete expired quarantined directories now and on subsequent sweeps' }, { key: 'b', label: 'Decline', consequence: 'Keep quarantined directories' }], recommendation: { skipped: true, reason: 'Human decision required' }, raisedBy: { agent: 'guardian' }, refs: [sn.delete_approval_ref] });
+          actions.push(`crown card ${sn.delete_approval_ref}`);
+        }
+        if (decision?.choice !== 'a') continue;
+        if (call(t, { ...args, delete: true })?.deleted === true) {
+          writeLedger({ at: ports.at, target: t.id, item: it.id, kind: 'run', text: `delete ${entry.quarantine_destination} (origin ${entry.quarantine_origin})`, backup: [], prev: null, created: false, ok: true, line: 'quarantine deleted', applies: 'now' });
+          actions.push(`delete ${t.id}:${entry.quarantine_destination}`);
+        }
+      } catch { actions.push(`quarantine approval unavailable ${t.id}:${it.id}`); }
+    }
+  };
   const doFix = (t: ConvergeTarget, it: Item, f: Fix, kindTag: string): { ok: boolean; line: string } => {
     const ctx = ctxOf(t);
     const fx: Fix = { ...f, ...(f.value !== undefined ? { value: fillT(f.value, ctx) } : {}), ...(f.argv ? { argv: f.argv.map(a => fillT(a, ctx)) } : {}), ...(f.revert ? { revert: f.revert.map(a => fillT(a, ctx)) } : {}) };
@@ -463,9 +619,33 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
       const other = it.expect.equalsOn ? refOf(it.expect.equalsOn) : undefined;
       if (it.expect.equalsOn && (other === null || other === undefined)) { results.push({ target: t.id, item: it.id, status: 'ok', before: before.value, after: before.value, why: 'reference not measured — not judged' }); continue; }
       const push = (status: ItemStatus, after: unknown, why: string) => results.push({ target: t.id, item: it.id, status, before: before.value, after, why });
+      if (it.sense.kind === 'dirs' && before.value === null) { push('deferred', null, 'directory scan not measured'); continue; }
+      if (it.sense.kind === 'dirs') purgeQuarantine(t, it);
       if (expectHolds(it.expect, before.value, other)) { push('ok', before.value, `${show(before.value)}`); continue; }
       if (it.when && !gateOpen(t, it.when)) { push('ok', before.value, 'not applicable here (when)'); continue; }
       const drift = `${it.id} on ${t.id}: ${show(before.value)} (want ${JSON.stringify(it.expect).slice(0, 80)})`;
+      if (!it.fix && it.sense.kind === 'dirs' && it.sense.owner_argv) {
+        const details = call(t, { op: 'dirs_details', sense: fillSense(it.sense, ctxOf(t)) });
+        if (!details || !Array.isArray(details.value)) { push('deferred', before.value, 'directory ownership not measured'); continue; }
+        for (const row of details.value) {
+          if (!isObj(row) || typeof row.name !== 'string' || typeof row.owner !== 'string' || typeof row.identity !== 'string') continue;
+          if (typeof row.salvage === 'string') actions.push(`salvage ${t.id}:${row.name} ${row.salvage}`);
+          const key = `${t.id}:${it.id}:${row.name}`;
+          const seenKey = `home-tidy-seen:${key}:${row.owner}:${row.identity}`;
+          const firstSeen = ports.sent[seenKey];
+          if (it.sense.quarantine_dir && firstSeen && !row.salvage_error && ports.nowMs - Date.parse(firstSeen) >= it.sense.quarantine_after_h! * 3_600_000) {
+            const moved = call(t, { op: 'quarantine', sense: fillSense(it.sense, ctxOf(t)), name: row.name, owner: row.owner, identity: row.identity });
+            if (moved && typeof moved.origin === 'string' && typeof moved.destination === 'string' && typeof moved.identity === 'string' && Array.isArray(moved.revert) && moved.revert.every(x => typeof x === 'string')) {
+              writeLedger({ at: ports.at, target: t.id, item: it.id, kind: 'run', text: `quarantine ${moved.origin} → ${moved.destination}`, backup: [], prev: null, created: false, quarantine_origin: moved.origin, quarantine_destination: moved.destination, quarantine_identity: moved.identity, revert: moved.revert as string[], ok: true, line: 'quarantined', applies: 'now' });
+              ports.mark(seenKey, '');
+              actions.push(`quarantine ${t.id}:${moved.origin} → ${moved.destination}`); continue;
+            }
+          }
+          const delivered = card(key, row.owner, `[state-converge · work directory] ${t.id}: ${row.name} · ${it.why}${typeof row.salvage === 'string' ? ` · salvage ${row.salvage}` : typeof row.salvage_error === 'string' ? ` · salvage check failed: ${row.salvage_error}` : ''}`);
+          if (delivered && !firstSeen && !row.salvage_error) ports.mark(seenKey, ports.at);
+        }
+        push('no-fix', before.value, `${drift} — owner notified`); continue;
+      }
       if (!it.fix) { push('no-fix', before.value, `${drift} — no fix declared`); card(`${t.id}:${it.id}:nofix`, spec.cardTo, `[state-converge · 수렴 수단 없음] ${drift}${it.why ? ` · ${it.why}` : ''} — 이 항목에는 fix 가 선언되지 않았다(플러그인 YAML 에 한 줄 추가 또는 손).`); continue; }
       const ctx = ctxOf(t); const text = fixText(it.fix, ctx); const hit = denied(spec.rights, text);
       if (hit) { push('denied', before.value, `${drift} — denied ${hit.category}: ${hit.why}`); card(`${t.id}:${it.id}:deny`, spec.rights.decider[hit.category], `[state-converge · 거부 목록(${hit.category}) — 결정 필요] ${drift} · 하려던 변경 «${text.slice(0, 160)}» · 규칙 ${hit.why}. 돈·보안·비가역은 사람이 정한다.`); continue; }

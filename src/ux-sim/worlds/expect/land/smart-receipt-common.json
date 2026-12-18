@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SMART-RECEIPT-COMMON": {
+      "expect": "green",
+      "greenSince": "2026-12-16 SMART-RECEIPT-COMMON",
+      "reason": "A clean main merge preserves Windows evidence and baseline waivers only outside Windows paths."
+    }
+  }
+}

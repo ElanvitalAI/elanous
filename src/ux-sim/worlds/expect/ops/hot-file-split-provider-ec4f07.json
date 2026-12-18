@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-PROVIDER-EC4F07": {
+      "expect": "green",
+      "reason": "Replaying 41 synthetic ACP feature pairs reduces seven-day provider overlap from 19.12 to 4.6.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-REVIEW-STALL-INFINITE-RETRY-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-review-stall-infinite-retry-proof.ts

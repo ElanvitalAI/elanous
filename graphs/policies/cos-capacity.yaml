@@ -120,23 +120,52 @@ doctor:
   # Rung 1 is the original draft. Retry failed causes at most once per due window.
   escalation:
     escalate_after_min: 30
-    # BD-LADDER-EXHAUSTED-ESCALATES: a ladder with no rung left raises one request to the cause's liaison-map
-    # primary_kpi owner and to OP (exhausted_request_owner). It does not write another ladder-exhausted row to COS.
-    # The owner's own action row (one JSON line {at, cause, action} in <state>/<action_ledger>) closes the case.
-    exhausted_request_owner: OP
+    # ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x «병목 의사 = TC 의 눈 · 사다리 = 단계 주인(하위 조율자) → TC(지렛대 발사) → OP 는 crown·예산·
+    # 조직 사안일 때만»): 12-18 실측 rung 4 «previous_owner COS → new_owner OP» 로 land-ratchet 58h · merge-conflict 59h 가 OP 에 주차.
+    # The TC rung fires the stage lever FIRST (tc_levers → one TC Rx row to the stage's sub-coordinator · rx-levers.yaml · its shared
+    # tick door pulls it) and then mails TC. An exhausted ladder asks the cause's primary_kpi owner and TC — OP only for op_causes.
+    # BD-LADDER-EXHAUSTED-ESCALATES: one request for the life of the case · the owner's own action row (one JSON line {at, cause,
+    # action} in <state>/<action_ledger>) closes the case.
+    exhausted_request_owner: TC
     action_ledger: loop-agents/bottleneck-doctor/actions.jsonl
+    tc_owner: TC
+    # stage → the sub-coordinator ⊕ the rx-levers.yaml cause its lever answers (a stage absent here = the TC mail only).
+    # #47893 r1u m1: the lever is keyed by (stage, cause_key) — `causes:` names the doctor cause keys (checks metric · risk-phase
+    # bottleneck id) whose lever differs from the stage default; a cause not listed falls back to the stage default.
+    tc_levers:
+      supply:
+        actor: BRD
+        cause: ready-starved
+        causes:
+          # hands idle beside ready cells = assignment, not supply. The key is the doctor's REAL cause_key: the idle_with_work check names
+          # `risk: idle-hands`, so decide() keys the episode «idle-hands» (#47893 r1v m1) · the metric name stays for a check without risk
+          idle-hands: { actor: DSP, cause: hands-idle-with-work }
+          idle_with_work: { actor: DSP, cause: hands-idle-with-work }
+      impl: { actor: RUN-DOCTOR, cause: hands-stalled }
+      test: { actor: GATE-DESK, cause: pregate-queue }   # #47893 r1t m3 — the pregate stage (doctor stage test) → gate-room-request
+      review: { actor: REVIEW-LOOP, cause: review-held }
+      judge: { actor: JUDGE-BUTLER, cause: judge-queue-jam }
+      land:
+        actor: TRAIN-MANAGER
+        cause: land-queue-jam
+        causes:
+          land-merge-conflict: { actor: TRAIN-MANAGER, cause: land-merge-conflict }   # churn → the repair lane re-wake
+          land-park-conflict: { actor: TRAIN-MANAGER, cause: land-merge-conflict }
+          land-ratchet: { actor: TRAIN-MANAGER, cause: land-ratchet }                 # a main ratchet RED — no train door (rx-levers none → TC)
+          land-park-review-hold: { actor: REVIEW-LOOP, cause: review-held }
+    # cause_key → crown | budget | org — only these exhausted causes also ask OP (host load = spend: VM · spot · budget)
+    op_causes:
+      host_load_per_cpu: budget
     default:
       rungs:
         - action: Compare the failed prescription with the latest reading and try a different recovery action at the blocked stage.
-        - owner: RUN-DOCTOR
-          action: Take over the stalled recovery and verify that the blocked stage resumes.
-        - owner: COS
-          action: Convene OP to decide recovery ownership and unblock the stage.
+        - owner: TC
+          action: TC fires the stage's sub-coordinator lever (rx-levers.yaml) and verifies the stage resumes — OP only for crown · budget · org.
     causes:
       review-hold:
         rungs:
           - action: Launch a manual repair round for R1 core FAIL PRs and smart-merge clear PRs blocked only by merge conflicts.
           - owner: TRAIN-MANAGER
             action: Take over the review-hold queue and route each held PR to repair or landing.
-          - owner: COS
-            action: Convene OP to resolve the persistent review hold and assign recovery ownership.
+          - owner: TC
+            action: TC fires the review lever (REVIEW-LOOP reviewer-swap) and verifies the held queue drains — OP only for crown · budget · org.

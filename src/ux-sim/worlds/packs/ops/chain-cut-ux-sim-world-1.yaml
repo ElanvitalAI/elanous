@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CHAIN-CUT-UX-SIM-WORLD-1
+    module: src/ux-sim/sim-world/ops/chain-cut-ux-sim-world-1.ts

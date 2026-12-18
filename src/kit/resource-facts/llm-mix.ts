@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = `eln usage` 페이스 table ⊕ `eln llm policy show` mix lines ⊕ debug `llm-mix` · 판단 근거 = mix.yaml ⊕ usage snapshot ⊕
 //          eln phase · 수복과 인계 = no mix.yaml / no fact → factor 1 and the reader's own order (never a silent block).
 import { readFileSync, statSync } from 'node:fs';
+import { opsValuesSig, withOpsValues } from '../ops-values/live.js';
 import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 
@@ -476,12 +477,13 @@ let fileCache: { key: string; policy: MixPolicy | null; errors: string[] } | nul
 export function loadMix(dir?: string): { policy: MixPolicy | null; errors: string[]; present: boolean } {
   const path = llmMixPath(dir);
   let key = '-';
-  try { const s = statSync(path); key = `${path}|${s.mtimeMs}|${s.size}`; } catch { return { policy: null, errors: [], present: false }; }
+  try { const s = statSync(path); key = `${path}|${s.mtimeMs}|${s.size}|${opsValuesSig()}`; } catch { return { policy: null, errors: [], present: false }; }
   if (fileCache?.key !== key) {
     try {
       const doc = parseDocument(readFileSync(path, 'utf8'), { uniqueKeys: true });
       if (doc.errors.length) fileCache = { key, policy: null, errors: [`${path}: ${doc.errors.map(e => e.message).join('; ').slice(0, 200)}`] };
-      else { const r = parseMix(doc.toJS(), path); fileCache = { key, policy: r.errors.length ? null : r.policy, errors: r.errors }; }
+      // OPS-VALUES-LEDGER-DOORS: mix.<use>.<column> base shares read the ledger overlay (`eln ops-value set llm/mix.yaml#mix.…`).
+      else { const r = parseMix(withOpsValues('llm/mix.yaml', doc.toJS()), path); fileCache = { key, policy: r.errors.length ? null : r.policy, errors: r.errors }; }
     } catch (e) { fileCache = { key, policy: null, errors: [`${path}: ${String(e).slice(0, 160)}`] }; }
   }
   return { policy: fileCache.policy, errors: fileCache.errors, present: true };

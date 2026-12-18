@@ -1,0 +1,74 @@
+schema: 1
+world: desktop
+# DOCTOR-REMEDY-CHAOS — chaos battery for install → first run → auto-update → doctor remedy → network preflight.
+# Real-machine only (Parallels Win11 · OP assigns): power cut during NSIS overwrite · real Defender EBUSY lock · real MITM proxy with a corporate root CA.
+scenarios:
+  - id: DRC-AU-NET-ALL-BLOCKED
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-NET-DNS-FAIL
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-NET-MITM-CERT
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-NET-SLOW-HANG
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-NET-PARTIAL-DOWNLOAD
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-INT-BYTE-TAMPER
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-INT-SIZE-MISMATCH
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-INT-SIGNER-FORGED
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-INT-ROLLBACK-REPLAY
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-LOCAL-NO-WRITE
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-LOCAL-FILE-LOCKED
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-LOCAL-KILLED-MID-UPDATE
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-LOCAL-CLOCK-SKEW
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-LOCAL-CACHE-DELETED
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-LOCAL-SECOND-INSTANCE
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-FLOW-QUIT-MID-CHECK
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-FLOW-THREE-UPDATES
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-FLOW-NO-RETRY-STORM
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-AU-GUIDANCE-ONE-LINE
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-REMEDY-MANIFEST
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-REMEDY-MIRRORS
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-REMEDY-PREFLIGHT
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]
+  - id: DRC-REMEDY-OFFLINE-KIT
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CHAOS.ts
+    packages: [apps/desktop]

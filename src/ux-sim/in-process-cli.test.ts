@@ -5,6 +5,38 @@ import { join, resolve } from 'node:path';
 import { simCli } from './in-process-cli.js';
 
 
+test('land train queue override does not leak into either simulation boundary', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-queue-isolation-'));
+  const previous = process.env.LAND_TRAIN_QUEUE;
+  const sentinel = join(root, 'parent-queue');
+  const explicit = join(root, 'child-queue');
+  const wrapper = join(root, 'env.ts');
+  writeFileSync(sentinel, 'untouched');
+  writeFileSync(wrapper, 'console.log(JSON.stringify({queue: process.env.LAND_TRAIN_QUEUE ?? null}));\n');
+  try {
+    process.env.LAND_TRAIN_QUEUE = sentinel;
+    for (const mode of ['in-process', 'spawn'] as const) {
+      for (const override of [undefined, explicit]) {
+        let seen: string | undefined;
+        const result = await simCli(['where'], {
+          mode, ...(mode === 'spawn' ? { entrypoint: wrapper, injectTestFlag: false } : {}),
+          ...(override ? { env: { LAND_TRAIN_QUEUE: override } } : {}),
+          beforeParse: () => { seen = process.env.LAND_TRAIN_QUEUE; },
+        });
+        expect(result.exitCode).toBe(0);
+        expect(mode === 'spawn' ? JSON.parse(result.stdout).queue : seen ?? null).toBe(override ?? null);
+        expect(process.env.LAND_TRAIN_QUEUE).toBe(sentinel);
+      }
+    }
+    expect(await Bun.file(sentinel).text()).toBe('untouched');
+  } finally {
+    if (previous === undefined) delete process.env.LAND_TRAIN_QUEUE;
+    else process.env.LAND_TRAIN_QUEUE = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+
 test('in-process CLI restores process.exitCode after a command failure', async () => {
   const previousExitCode = process.exitCode;
   try {

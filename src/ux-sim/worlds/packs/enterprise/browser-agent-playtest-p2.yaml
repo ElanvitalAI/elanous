@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: BROWSER-AGENT-PLAYTEST-P2
+    module: src/ux-sim/sim-world/enterprise/browser-agent-playtest-p2.ts

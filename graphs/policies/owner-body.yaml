@@ -1,0 +1,30 @@
+# OWNER-BODY-RESOLVE (0.4.20 P0 · OP 12-18 22:5x · 대표 23:0x «지금 바로 구현») — policy of the ONE owner-body resolver
+# (src/kit/owner-body · every assignment door reads it: prescription Rx · review-FAIL repair · «미회신» re-route · cell assignment).
+#
+# S: 12-18 an assignment named an ADDRESS, not a body that acts. TC (tc-super-agent · body = elan-organ.observe) ticks, so liveness
+#    passed, yet it acts on nothing — Rx and asks to TC stayed for days. 31 LAND-REPAIR cells of review-FAILed PRs sat on owner OP
+#    with no writer · 2/3 of 37 FAIL PRs had no authoring body left (seat-state/OP/내부 문서).
+# C: two half-checks lived apart — loop-liveness (does it tick?) and act-body (#48048 · does its body act?) — and each door walked
+#    deputy / up its own way.
+# Q: which body receives an assignment, and what when there is none?
+# A: one verdict per address (acting · observe-only · silent · no-body) ⊕ one breadth-first walk over liaison-map deputy ⊕ up ⊕ one
+#    stand-in when the walk finds nobody: a «대행 요청» ledger row ⊕ one OP card (no formal Claude-OP sub-agent door exists yet —
+#    when one lands, name it in proxy.door and the resolver hands the row to it). Every assignment row records `resolved_body`.
+# Read by name; change a value here, not in TS. The tick window is NOT here — it is the shared loop-liveness rule
+# (mail-readers.yaml deputy_liveness · silent_after_sla × liaison-map sla_min), one window for every door.
+version: 1
+# Loop body entry-node kinds that observe and never act on an assignment (12-18 TC = tc-super-agent · elan-organ.observe).
+observe_only_bodies: [elan-organ.observe]
+# Addresses with no loop body are seats (a person · Claude OP · a hand tab): they act on what they are handed — except these,
+# which name no body at all (a retired seat · a group). An assignment to one walks on to its deputy / up.
+seats_without_body: []
+proxy:
+  # The stand-in body recorded as `resolved_body` when the walk finds nobody (the Claude OP sub-agent «대행» body).
+  body: CLAUDE-OP-PROXY
+  # The formal door that runs a stand-in (empty = none yet → ledger row ⊕ card only).
+  door: ""
+  # The «대행 요청» ledger, relative to the state root (one row per key — idempotent).
+  ledger: owner-body/proxy-requests.jsonl
+  # Who gets the one card per request key (intent request · needs-ack · the mail store's provenance key keeps it once).
+  card_to: OP
+  card_from: OWNER-BODY

@@ -1,0 +1,84 @@
+# NETWORK-PREFLIGHT-CHECK (대표 12-18 14:1x «막히면 조치 방법도 미리 알고, 우리도 대응하고, 정책 풀어 달라는 근거도 되게»)
+# S: the Windows first run stalled 16 min+ on the npm registry (12-18 Azure D2s), and a company network can block the
+#    registry, our own domain, GitHub and the AI services the app needs — found only on the day it is needed.
+# C: one check, run a week before (by the customer's IT) or any time (doctor), names each place the app reaches, whether it
+#    passes, is blocked or slow, the automatic alternative the app has for it, and the allow-list request to send IT.
+# Q: which places, for what, how slow is «slow», which alternative covers which place?
+# A: this file — ONE target list. Readers: src/cli/network-preflight.ts (`elanous doctor network`) and
+#    scripts/network-preflight.ps1 (standalone · its embedded copy is tested equal to this list).
+#    Azure Blob joins when a doctor-remedy mirror lives there (0.4.20).
+#    Nothing is sent anywhere: the result is a file next to the script / a doctor report. («send to us» = 0.4.20 · consent button.)
+version: 1
+network_preflight:
+  version: 1
+  # A request that has not answered (headers) in timeout_ms is «blocked»; one that answered later than slow_ms is «slow».
+  timeout_ms: 8000
+  slow_ms: 2500
+  # Alternatives the app has besides another target (the offline repair kit arrives the way the installer did).
+  kit_alternative:
+    ko: "오프라인 수리 키트 파일(.elanous-kit) — 설치 파일을 받은 경로(예: Google Drive)로 받아 앱의 «수리 키트 파일로 설치»로 가져오기"
+    en: "Offline repair kit file (.elanous-kit) — get it the way the installer arrived (e.g. Google Drive) and import it with «Install from a repair kit file»"
+  targets:
+    - id: updates-cdn
+      host: updates.elanous.ai
+      url: https://updates.elanous.ai/feed/pointer.json
+      port: 443
+      purpose: { ko: "데스크톱 업데이트 · 수리 부품(주 미러)", en: "Desktop updates · repair parts (primary mirror)" }
+      required: true
+      alternatives: [github-mirror, kit]
+    - id: github-mirror
+      host: github.com
+      url: https://github.com/ElanvitalAI/elanous/releases/download/doctor-remedy/manifest.json
+      port: 443
+      purpose: { ko: "doctor-remedy 수리 부품 보조 미러(GitHub Releases) · bun 런타임 내려받기", en: "Repair parts secondary mirror (GitHub Releases) · bun runtime download" }
+      required: false
+      alternatives: [updates-cdn, kit]
+    - id: github-assets
+      host: release-assets.githubusercontent.com
+      url: https://release-assets.githubusercontent.com/
+      port: 443
+      purpose: { ko: "GitHub Releases 파일 내려받기(리다이렉트 대상)", en: "GitHub Releases file downloads (redirect target)" }
+      required: false
+      alternatives: [updates-cdn, kit]
+    - id: github-objects
+      host: objects.githubusercontent.com
+      url: https://objects.githubusercontent.com/
+      port: 443
+      purpose: { ko: "GitHub 파일 내려받기(옛 리다이렉트 대상)", en: "GitHub file downloads (legacy redirect target)" }
+      required: false
+      alternatives: [updates-cdn, kit]
+    - id: npm-registry
+      host: registry.npmjs.org
+      url: https://registry.npmjs.org/elanous
+      port: 443
+      purpose: { ko: "CLI 의존성 내려받기(npm 레지스트리 · 수리 부품이 없을 때의 마지막 경로)", en: "CLI dependency download (npm registry · last road when no repair part)" }
+      required: false
+      alternatives: [updates-cdn, github-mirror, kit]
+    - id: grant-relay
+      host: grant.elanous.ai
+      url: https://grant.elanous.ai/
+      port: 443
+      purpose: { ko: "Codex 체험 좌석·코드 중계", en: "Codex trial seats · codes relay" }
+      required: true
+      alternatives: []
+    - id: chatgpt
+      host: chatgpt.com
+      url: https://chatgpt.com/
+      port: 443
+      purpose: { ko: "ChatGPT 앱·Codex 로그인", en: "ChatGPT app · Codex sign-in" }
+      required: true
+      alternatives: []
+    - id: openai-auth
+      host: auth.openai.com
+      url: https://auth.openai.com/
+      port: 443
+      purpose: { ko: "OpenAI 계정 로그인", en: "OpenAI account sign-in" }
+      required: true
+      alternatives: []
+    - id: openai-api
+      host: api.openai.com
+      url: https://api.openai.com/v1/models
+      port: 443
+      purpose: { ko: "OpenAI API(Codex 실행)", en: "OpenAI API (Codex runs)" }
+      required: true
+      alternatives: []

@@ -1,0 +1,54 @@
+// The receipt cards lack ordered land events. Keep one active ledger's history and
+// PR lookups in process. Rotation, truncation or a changed fingerprint rebuilds it.
+import { readJsonlTail, type JsonlTailState } from '../kit/incremental-tail/index.js';
+import type { LedgerRow } from './land-graph.js';
+
+function decode(line: string): LedgerRow | null {
+  try { return JSON.parse(line) as LedgerRow; } catch { return null; }
+}
+
+function emptyIndex() {
+  return {
+    live: [] as LedgerRow[], synthetic: [] as LedgerRow[],
+    landed: new Map<number, string>(), decisions: new Map<number, LedgerRow>(),
+  };
+}
+
+type Index = ReturnType<typeof emptyIndex>;
+let cached: { path: string; state: JsonlTailState<LedgerRow>; index: Index } | undefined;
+
+function add(index: Index, row: LedgerRow) {
+  if (row.synthetic) { index.synthetic.push(row); return; }
+  index.live.push(row);
+  if (row.event === 'landed') index.landed.set(row.pr, row.head);
+  if (row.event === 'decision') index.decisions.set(row.pr, row);
+}
+
+export function indexLandLedger(path: string) {
+  const prior = cached?.path === path ? cached : undefined;
+  const tail = readJsonlTail(path, prior?.state, { decode });
+  const index = prior && tail.kind !== 'full' && tail.state ? prior.index : emptyIndex();
+  for (let i = tail.rows.length - tail.added; i < tail.rows.length; i++) add(index, tail.rows[i]!);
+  cached = tail.state ? { path, state: tail.state, index } : undefined;
+
+  // Match split('\n') even for valid JSON without a newline. Never commit
+  // that fragment to the index until the next append completes the line.
+  const last = tail.state?.partial.length ? decode(tail.state.partial.toString('utf8')) : null;
+  return {
+    kind: tail.kind, bytesRead: tail.bytesRead,
+    rows(synthetic?: boolean): LedgerRow[] {
+      const rows = synthetic === undefined ? tail.rows : synthetic ? index.synthetic : index.live;
+      return last && (synthetic === undefined || !!last.synthetic === synthetic) ? [...rows, last] : rows.slice();
+    },
+    landedHeads() {
+      const heads = new Map(index.landed);
+      if (last?.event === 'landed' && !last.synthetic) heads.set(last.pr, last.head);
+      return heads;
+    },
+    lastDecisions() {
+      const decisions = new Map(index.decisions);
+      if (last?.event === 'decision' && !last.synthetic) decisions.set(last.pr, last);
+      return decisions;
+    },
+  };
+}

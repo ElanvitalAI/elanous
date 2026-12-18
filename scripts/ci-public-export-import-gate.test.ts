@@ -131,3 +131,58 @@ test('a replaced private original is not scanned as an importer, even if it impo
     expect(await exportImportCheck(['src/decisions/proact-meter.ts'], root)).toMatchObject({ measured: true, hits: [] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('pre-cut rejects a committed PWA import of an excluded file and a JS specifier for a shipped TS file', async () => {
+  const root = fixture();
+  try {
+    mkdirSync(join(root, 'apps/pwa/src'), { recursive: true });
+    writeFileSync(join(root, 'release/public-export.yaml'), [
+      'include: [src/**, apps/pwa/**]',
+      'exclude: [src/directives/directive-index*]',
+    ].join('\n'));
+    writeFileSync(join(root, 'apps/pwa/src/page.tsx'), [
+      "import {",
+      "  index,",
+      "} from '../../../src/directives/directive-index';",
+      "export { kept } from '../../../src/directives/kept.js';",
+    ].join('\n'));
+    expect(spawnSync('git', ['add', '-A'], { cwd: root }).status).toBe(0);
+    expect(spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], { cwd: root }).status).toBe(0);
+    const errors: string[] = [];
+    expect(await runPublicExportImportGate({
+      args: ['--pre-cut'], cwd: root, log: () => {}, error: (line) => errors.push(line),
+    })).toBe(1);
+    expect(errors.join('\n')).toContain("apps/pwa/src/page.tsx:3");
+    expect(errors.join('\n')).toContain("../../../src/directives/directive-index");
+    expect(errors.join('\n')).toContain("apps/pwa/src/page.tsx:4");
+    expect(errors.join('\n')).toContain("../../../src/directives/kept.js");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('LAND-REPAIR-43371 — pre-cut scans the replacement source written at a public PWA path', async () => {
+  const root = fixture();
+  try {
+    mkdirSync(join(root, 'apps/pwa/src'), { recursive: true });
+    mkdirSync(join(root, 'release/public'), { recursive: true });
+    writeFileSync(join(root, 'release/public-export.yaml'), [
+      'include: [src/**, apps/pwa/**]',
+      'exclude: [src/directives/directive-index*, apps/pwa/src/private-page.tsx]',
+      'replace:',
+      '  apps/pwa/src/private-page.tsx: release/public/page.tsx',
+    ].join('\n'));
+    writeFileSync(join(root, 'apps/pwa/src/private-page.tsx'), "export const page = 1;\n");
+    // the replacement (shipped at apps/pwa/src/private-page.tsx) imports an excluded module, resolved at the public path
+    writeFileSync(join(root, 'release/public/page.tsx'), "import { index } from '../../../src/directives/directive-index';\nexport const page = index;\n");
+    expect(spawnSync('git', ['add', '-A'], { cwd: root }).status).toBe(0);
+    expect(spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], { cwd: root }).status).toBe(0);
+    const errors: string[] = [];
+    expect(await runPublicExportImportGate({ args: ['--pre-cut'], cwd: root, log: () => {}, error: (line) => errors.push(line) })).toBe(1);
+    expect(errors.join('\n')).toContain('apps/pwa/src/private-page.tsx:1');
+    expect(errors.join('\n')).toContain('[replace release/public/page.tsx]');
+    expect(errors.join('\n')).toContain('src/directives/directive-index.ts (excluded from public export)');
+    // a clean replacement passes
+    writeFileSync(join(root, 'release/public/page.tsx'), "export const page = 1;\n");
+    expect(spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qam', 'clean'], { cwd: root }).status).toBe(0);
+    expect(await runPublicExportImportGate({ args: ['--pre-cut'], cwd: root, log: () => {}, error: () => {} })).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

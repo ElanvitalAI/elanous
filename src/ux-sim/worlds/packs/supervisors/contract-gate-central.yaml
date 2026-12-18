@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CONTRACT-GATE-CENTRAL
+    module: src/ux-sim/sim-world/supervisors/contract-gate-central.ts

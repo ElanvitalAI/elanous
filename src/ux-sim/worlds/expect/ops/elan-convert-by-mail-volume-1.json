@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-CONVERT-BY-MAIL-VOLUME-1": {
+      "expect": "green",
+      "reason": "Run and external LAND-GRAPH events reach TRAIN-MANAGER. Only control events reach OP.",
+      "greenSince": "2026-12-18 ELAN-CONVERT-BY-MAIL-VOLUME-1"
+    }
+  }
+}

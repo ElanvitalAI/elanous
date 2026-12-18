@@ -90,6 +90,8 @@ models:
   or-glm-flash: { route: or-glm-flash, uses: { review: false } }
   # 대표 12-02 17:1x «난이도 낮은 건 luna» — luna on OpenRouter credits while the codex subscription is out (the codex luna row above otherwise).
   or-luna: { route: or-luna }
+  # HAND-OR-HAIKU (OP 12-18 · 대표 18:3x): OpenRouter haiku for implement hands only (credits stage after every subscription).
+  or-haiku: { route: or-haiku, uses: { review: false } }
   # NEON-TO-HYDROGEN (CEO 12-02 09:4x «모두 hydrogen 으로 · neon 이 토큰을 너무 많이 씀») ⊕ LLM-CATALOG-ONE (대표 12-03): the row that was
   # `or-neon` ran google/gemini-4-hydrogen — renamed to the model it runs. `or-neon` stays a deprecated alias in the catalog
   # (catalog.yaml or-hydrogen.deprecated_aliases) so an old ledger / directive name still resolves.

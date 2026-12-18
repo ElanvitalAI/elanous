@@ -158,6 +158,9 @@ models:
       - { name: claude-haiku, provider: anthropic, channel: api, billing: credit }
       # brain-base 의 Claude 경로 id(#42144 FU «Claude haiku 는 route id 없음») — Claude 구독 ACP
       - { name: claude-haiku-acp, provider: claude, channel: acp, billing: subscription, model_id: haiku }
+      # HAND-OR-HAIKU (OP 12-18 18:4x · 대표 18:3x «구현은 구독 여유 없으면 OpenRouter 종량 GLM·luna·haiku»): implement only — the hand
+      # tier's OpenRouter stage (prepaid_last) · never review / author (uses below in hands.yaml).
+      - { name: or-haiku, provider: openrouter, channel: api, billing: credit, model_id: anthropic/claude-haiku-5.5 }
     notes: 'CEO 12-03 «haiku 최신 5.5» · ≤100K 토큰 가격(초과 구간 0.5/2.5)'
   claude-opus-4-7:
     family: claude

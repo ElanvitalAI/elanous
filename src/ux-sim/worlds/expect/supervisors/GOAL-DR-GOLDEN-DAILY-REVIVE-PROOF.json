@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DR-GOLDEN-DAILY-REVIVE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "The real daily bake with --refresh-warm and the real hq-cloud-up over a fake gcloud: a standby that rejoins the tailnet is re-provisioned from today's image with one ledger row; a refused or missing join is never ready — the new standby is deleted, the rollback is tried and the bake fails."
+    }
+  }
+}

@@ -6,6 +6,10 @@ title: 흐름 위반 중 BRD 트리거 굶주림(틱 0) 3틱 → silence 경보
 agent: brd
 assumptions: { seed: 1, clock: "2026-12-11T12:00:00+09:00", llm: stub }
 tick_min: 60
+# Replay the historical flow trigger with the original claim-rate measurements.
+overlay:
+  merge:
+    card: { control_kpi: ready_to_claim_per_hour }
 ticks:
   - measures: { readyToClaimPerH: 11, readyCells: 52 }
     boards: { current: "0.4.12", next: "0.4.13", ready: { "0.4.12": [{ id: SUPPLY-CELL-A, priority: P1 }], "0.4.13": [] } }

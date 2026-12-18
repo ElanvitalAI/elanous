@@ -117,6 +117,8 @@ export interface DoctorExternalCommand {
   breaks_broken?: string;
   fix_broken?: string;
   platform?: string;
+  /** Catalog `platforms:` — the only platforms where this command applies. Elsewhere it is «not applicable» (`skipped`), never «missing». */
+  platforms?: string[];
 }
 
 export interface DoctorCapability {
@@ -220,6 +222,8 @@ export interface DoctorOptions extends Pick<DoctorFixDeps, 'home' | 'lstat'> {
 
 export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'readdir' | 'appendFile' | 'writeFile' | 'mkdir' | 'chmod' | 'rename' | 'remove' | 'temporaryPath' | 'installStaticTool' | 'smokeCheck' | 'pythonSetup' | 'recheckPythonEnv' | 'runCommand' | 'verifyNodePty' | 'runWindowsPython'> {
   queryWslService?: import('../../apps/desktop/src/daemon-probe.js').ServiceQuery;
+  /** NETWORK-PREFLIGHT-CHECK seam — tests inject the report. */
+  networkPreflight?: () => Promise<import('./network-preflight.js').PreflightReport>;
   confirmWindowsMode?: (question: string) => Promise<boolean>;
   windowsHost?: import('../../apps/desktop/src/first-run-win-native.js').WindowsFallbackHost;
   /** WIN-ONBOARD-DOCTOR-NATIVE-WSL seams — tests inject the probe and the fix runner. */
@@ -228,6 +232,14 @@ export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'readd
   onboardingFixRunner?: (line: string) => { code: number; output: string };
   /** ONBOARD-ELEVATE-ONCE: the one elevated run (tests pass their own; default = liveAdminRunner on an interactive Windows session). */
   onboardingAdminRunner?: import('./doctor-onboarding.js').AdminRunner | null;
+  /** DOCTOR-CONTRACT-REV: where doctor-contract.state.json lives (default = the Elanous config dir). */
+  doctorContractDir?: string;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER scenes: the contract a NEWER release would ship (default = this release's policy). */
+  doctorContract?: import('./doctor-contract.js').DoctorContract;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER scenes: the POSIX flock loader (default = libc via bun:ffi). */
+  doctorContractFlock?: () => Promise<import('./doctor-contract-kick.js').FlockLib>;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER scenes: the lock's platform and win32 pipe listen boundary (default = this host · real listen). */
+  doctorContractPipe?: { platform: NodeJS.Platform; listen: import('./doctor-contract-kick.js').PipeListen };
   /** Git install-only seams; all other doctor repairs retain their existing consent rules. */
   gitInteractive?: boolean;
   confirmGitInstall?: (display: string) => Promise<boolean>;
@@ -1039,11 +1051,13 @@ function loadExternalCommands(path: string, readFile: (path: string) => string, 
   const commands: DoctorExternalCommand[] = [];
   for (const item of parsed.commands) {
     if (typeof item !== 'object' || item === null) continue;
-    const entry = item as { name?: unknown; tier?: unknown; breaks?: unknown; breaks_broken?: unknown; fix?: unknown; fix_broken?: unknown; platform?: unknown; probe?: unknown };
+    const entry = item as { name?: unknown; tier?: unknown; breaks?: unknown; breaks_broken?: unknown; fix?: unknown; fix_broken?: unknown; platform?: unknown; platforms?: unknown; probe?: unknown };
     if (typeof entry.name !== 'string' || typeof entry.tier !== 'string') continue;
     const platformName = typeof entry.platform === 'string' ? entry.platform : undefined;
     const platformOnly = entry.tier === 'platform' && platformName !== undefined;
-    const skipped = platformOnly && platformName !== platform;
+    // `platforms:` (any tier) — a POSIX-only tool such as crontab is «not applicable» on win32, not «not installed» (WIN-DOCTOR-HIDE-POSIX-TOOLS)
+    const platforms = Array.isArray(entry.platforms) ? entry.platforms.filter((p): p is string => typeof p === 'string') : undefined;
+    const skipped = (platformOnly && platformName !== platform) || (platforms !== undefined && !platforms.includes(platform));
     const probe = entry.probe === undefined ? 'path' : entry.probe;
     const chromePath = !skipped && probe === 'chrome-discovery' ? discoverChrome() : null;
     const nativeStatus = !skipped && probe === 'native-module'
@@ -1072,6 +1086,7 @@ function loadExternalCommands(path: string, readFile: (path: string) => string, 
       ...(typeof entry.fix === 'string' && !skipped ? { fix: entry.fix } : {}),
       ...(typeof entry.fix_broken === 'string' && !skipped ? { fix_broken: entry.fix_broken } : {}),
       ...(platformName !== undefined ? { platform: platformName } : {}),
+      ...(platforms !== undefined ? { platforms } : {}),
     });
   }
   return { commands, available: true };
@@ -1356,7 +1371,7 @@ export function formatDoctorReport(report: DoctorReport, options: { credentials?
       const visibleBreaks = breaks === undefined ? undefined : humanBreaks(breaks);
       const fix = command.status === 'broken' ? command.fix_broken ?? command.fix : command.fix;
       return [
-        `${command.name}: ${command.status === 'skipped' ? `skipped (${command.platform}-only)` : `${command.status} (${command.tier})`}${command.detail === undefined ? '' : ` — ${command.detail}`}`,
+        `${command.name}: ${command.status === 'skipped' ? `skipped (${command.platforms?.join('/') ?? command.platform}-only)` : `${command.status} (${command.tier})`}${command.detail === undefined ? '' : ` — ${command.detail}`}`,
         ...((command.status === 'missing' || command.status === 'broken') && visibleBreaks !== undefined ? [`  Breaks: ${visibleBreaks}`] : []),
         ...((command.status === 'missing' || command.status === 'broken') && fix !== undefined ? [`  Fix: ${fix}`] : []),
       ].join('\n');
@@ -1534,6 +1549,66 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       await out.log(json ? JSON.stringify(opts.all ? checks : checks[0], null, 2) : checks.map(formatNodeModulesCheck).join('\n'));
       if (checks.some((check) => check.status !== 'ok')) setExitCode(1);
     });
+  // DOCTOR-REMEDY-CATALOG — the doctor's door to the signed remedy catalog (the same module the desktop first run uses).
+  doctor.command('remedy')
+    .description('Signed remedy catalog: each mirror\'s manifest (verified or why not), or fetch a symptom\'s part into the verified store')
+    .option('--symptom <code>', 'fetch this symptom\'s part (e.g. FIRSTRUN_DEPS_MISSING)')
+    .option('--package <tgz>', 'the CLI package the part must fit (its sha256 selects the part)')
+    .option('--app-version <v>', 'the desktop app version (default: this Elanous release)')
+    .option('--store <dir>', 'verified parts store (default: the desktop app\'s parts store on Windows, else <state root>/parts)')
+    .option('--json', 'structured output')
+    .action(async (opts: { symptom?: string; package?: string; appVersion?: string; store?: string; json?: boolean }, command: Command) => {
+      const json = opts.json || command.parent?.opts().json === true;
+      const remedy = await import('../../apps/desktop/src/doctor-remedy.js');
+      // review r1 ④: the app ships with the same release as this CLI — a guessed 0.0.0 would hide parts gated by min_app_version
+      const appVersion = opts.appVersion ?? (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8')) as { version: string }).version;
+      const policy = remedy.repairPolicy();
+      // the app's own store on Windows (policy store_dir under %LOCALAPPDATA%) · elsewhere under the isolated state root
+      const store = opts.store ?? (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, ...policy.storeDir.split('\\'))
+        : join((await import('../autopilot/state-paths.js')).elanousStateRoot(), 'parts'));
+      if (!opts.symptom) {
+        const mirrors = [];
+        for (const m of policy.mirrors) {
+          try {
+            const res = await fetch(m.base + policy.manifestName, { signal: AbortSignal.timeout(policy.manifestTimeoutMs) });
+            if (!res.ok) { mirrors.push({ id: m.id, status: `http-${res.status}` }); continue; }
+            const manifest = remedy.verifyManifest(await res.text(), policy.trustedKeys);
+            mirrors.push({ id: m.id, status: 'verified', published_at: manifest.published_at, parts: manifest.parts.length });
+          } catch (error) {
+            mirrors.push({ id: m.id, status: error instanceof remedy.RepairError ? error.code : 'REPAIR_MANIFEST_UNREACHABLE' });
+          }
+        }
+        const catalog = Object.entries(policy.catalog).map(([symptom, row]) => ({ symptom, title: row.title, remedies: row.remedies }));
+        await out.log(json ? JSON.stringify({ mirrors, catalog, store }, null, 2)
+          : [...mirrors.map((m) => `mirror ${m.id}: ${m.status}${'parts' in m ? ` · ${m.parts} parts · ${m.published_at}` : ''}`),
+            ...catalog.map((c) => `${c.symptom}: ${c.remedies.join(' → ')}`)].join('\n'));
+        if (!mirrors.some((m) => m.status === 'verified')) setExitCode(1);
+        return;
+      }
+      const packageSha256 = opts.package ? await remedy.sha256File(resolve(opts.package)) : undefined;
+      const lines: string[] = [];
+      const found = await remedy.findPart({ symptom: opts.symptom, packageSha256, appVersion }, { store, policy, onLine: (l) => lines.push(l) });
+      await out.log(json ? JSON.stringify({ ...found, lines }, null, 2) : [...lines, found.ok ? `ok: ${found.path}` : remedy.repairMissLine(found, policy)].join('\n'));
+      if (!found.ok) setExitCode(1);
+    });
+  // NETWORK-PREFLIGHT-CHECK — each place the app reaches: pass / blocked / slow · alternatives · the IT allow-list request.
+  doctor.command('network')
+    .description('Network preflight: updates, doctor-remedy mirrors, Codex trial relay, ChatGPT/OpenAI, npm, GitHub — pass/blocked/slow, alternatives and an IT allow-list request (nothing is sent)')
+    .option('--json', 'structured output')
+    .option('--save <dir>', 'also write network-preflight.json and network-preflight.txt (Korean summary) into this folder')
+    .action(async (opts: { json?: boolean; save?: string }, command: Command) => {
+      const json = opts.json === true || command.parent?.opts().json === true;
+      const { runNetworkPreflight, formatPreflightKo } = await import('./network-preflight.js');
+      const report = await (deps.networkPreflight ?? runNetworkPreflight)();
+      const text = formatPreflightKo(report);
+      if (opts.save) {
+        mkdirSync(opts.save, { recursive: true });
+        writeFileSync(join(opts.save, 'network-preflight.json'), `${JSON.stringify(report, null, 2)}\n`);
+        writeFileSync(join(opts.save, 'network-preflight.txt'), `${text}\n`);
+      }
+      await out.log(json ? JSON.stringify(report, null, 2) : text);
+      if (report.results.some((r) => r.required && r.status === 'blocked')) setExitCode(1);
+    });
   doctor.command('host')
     .description('Check fleet host readiness (membership needs a repository checkout and a named remote worker)')
     .argument('<host>', "SSH name in fleet intent; an unknown name fails membership; 'local' checks readiness without membership")
@@ -1594,7 +1669,8 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           ...(deps.doctorVisitLedgerDir !== undefined ? { dir: deps.doctorVisitLedgerDir } : {}) });
         await out.log(json ? JSON.stringify(result) : `doctor auto-long-run: runId=${runId} status=${result.status}`);
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
+        const detail = error instanceof Error ? error.message : String(error);
+        const reason = `doctor visit not recorded: ${detail}`;
         if (json) await out.log(JSON.stringify({ status: 'rejected', reason }));
         else err.error(reason);
         setExitCode(1);
@@ -1777,7 +1853,8 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
     .option('--onboarding', 'can this machine use its AI tools now? env ⊕ one row per tool on this side (Windows native · WSL · macOS · Linux) — installed · version · signed in · fix · person step (graphs/policies/onboarding-tools.yaml) · with --fix --yes runs the fix lines')
     .option('--classroom', 'same as --onboarding')
     .option('--events', 'with --onboarding: print progress as JSON lines (step · approval waiting/approved/declined · restart) for the setup screens')
-    .action(async (opts: { json?: boolean; credentials?: boolean; bundle?: boolean; upload?: boolean; out?: string; add?: string; fix?: boolean; setupTools?: boolean; advise?: boolean; yes?: boolean; sudo?: boolean; restart?: boolean; onboarding?: boolean; classroom?: boolean; events?: boolean }) => {
+    .option('--upgrade', 'after an update: carry out only the doctor contract items that are new or moved since this installation last passed (graphs/policies/doctor-contract.yaml · user scope only · never asks for administrator)')
+    .action(async (opts: { json?: boolean; credentials?: boolean; bundle?: boolean; upload?: boolean; out?: string; add?: string; fix?: boolean; setupTools?: boolean; advise?: boolean; yes?: boolean; sudo?: boolean; restart?: boolean; onboarding?: boolean; classroom?: boolean; events?: boolean; upgrade?: boolean }) => {
       // WIN-ONBOARD-USER-PATH-EXPAND-SZ — the onboarding PATH fix line, runnable by hand; the one door is ensureWinUserPathDir.
       const userPathDir = (opts as { userPath?: string }).userPath;
       if (userPathDir !== undefined) {
@@ -1793,6 +1870,26 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         await out.log(opts.json ? JSON.stringify(added)
           : added.ok ? `user PATH ${added.updated ? '+=' : 'has'} ${userPathDir}` : `user PATH: ${added.error}`);
         if (!added.ok) setExitCode(1);
+        return;
+      }
+      if (opts.add === 'powershell-7') {
+        // WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE — the system-wide PowerShell 7 is the person's choice (대표 12-16 · additive): this row only.
+        const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
+        const probe = deps.onboardingDeps ?? onboarding.liveOnboardingDeps();
+        const added = probe.platform === 'win32' && !Object.keys(opts).some(key => key !== 'add' && key !== 'json')
+          ? onboarding.addOnboardingTool(probe, opts.add, deps.onboardingFixRunner ?? onboarding.liveOnboardingFixRunner(probe.platform)) : null;
+        if (!added) {
+          err.error('usage: elanous doctor --add powershell-7 [--json]  (Windows · optional system-wide PowerShell 7 · Elanous uses its own)');
+          setExitCode(1);
+          return;
+        }
+        const { row, ran } = added;
+        if (opts.json) await out.log(JSON.stringify({ tool: row.tool, status: row.status, path: row.path, version: row.version, ran }));
+        else {
+          for (const r of ran) await out.log(`fix ${r.id}: ${r.code === 0 ? 'ok' : `exit ${r.code}`} — ${r.line}`);
+          await out.log(`${row.label}: ${row.status === 'ok' ? `${row.version ?? 'installed'} · ${row.path}` : row.status}${row.human && row.status !== 'ok' ? ` — ${row.human}` : ''}`);
+        }
+        if (row.status !== 'ok') setExitCode(1);
         return;
       }
       if (opts.add !== undefined) {
@@ -1822,13 +1919,57 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         const mode = windowsModeRequest(switches);
         if (mode) return modeAction(mode, opts);
       }
+      if (opts.upgrade) {
+        // DOCTOR-CONTRACT-REV (대표 12-18 08:2x): the upgrade doors (desktop first run after an update · daemon start · after `eln update`)
+        // call this — only the contract items whose rev moved, each through its own onboarding row. A failure never fails the caller.
+        const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
+        const contractMod = await import('./doctor-contract.js');
+        const probe = deps.onboardingDeps ?? onboarding.liveOnboardingDeps();
+        const policy = onboarding.loadOnboardingPolicy();
+        const contractDir = deps.doctorContractDir ?? (await import('../elanous-config-dir.js')).getElanousConfigDir();
+        // DOCTOR-CONTRACT-CLI-TRIGGER: two doors at once (daemon start ⊕ after update) — the second ends as busy, never twice.
+        (await import('node:fs')).mkdirSync(contractDir, { recursive: true });
+        const kickMod = await import('./doctor-contract-kick.js');
+        let lock: Awaited<ReturnType<typeof kickMod.takeDoctorContractLock>>;
+        try { lock = await kickMod.takeDoctorContractLock(contractDir, deps.doctorContractPipe?.platform, deps.doctorContractFlock, deps.doctorContractPipe?.listen); }
+        catch (error) {
+          // no OS lock here (e.g. musl without libc.so.6 · FU): an honest «unavailable», never a pass without the lock · rc 0
+          if (!(error instanceof kickMod.DoctorContractLockUnavailable)) throw error;
+          debug.log('doctor.contract', 'lock-unavailable', { reason: error.message }, { level: 'warn' });
+          // ledger row WITHOUT the lock: append-only, never the shared state file (a holder may be writing it — #47783 r1e must ②).
+          // The state is untouched, so every pending item is simply pending again on the next door.
+          try { (await import('./doctor-contract.js')).appendDoctorContractAttempt(contractDir, { status: 'lock-unavailable', reason: error.message }); }
+          catch { /* the honest line below still goes out */ }
+          await out.log(opts.json || opts.events ? JSON.stringify({ unavailable: 'lock', reason: error.message }) : `doctor --upgrade: ${error.message} — nothing was changed`);
+          return;
+        }
+        if (!lock) { await out.log(opts.json || opts.events ? JSON.stringify({ busy: true }) : 'doctor --upgrade: another run is in progress'); return; }
+        let result: import('./doctor-contract.js').DoctorUpgradeResult;
+        try {
+          const contract = deps.doctorContract ?? contractMod.loadDoctorContract(undefined, { toolIds: policy.tools.map(t => t.id) });
+          result = contractMod.runDoctorUpgrade({
+            probe, policy, contract, buildReport: onboarding.buildOnboardingReport,
+            run: deps.onboardingFixRunner ?? onboarding.liveOnboardingFixRunner(probe.platform),
+            statePath: contractMod.doctorContractStatePath(contractDir),
+          });
+        } catch (error) {
+          err.error(`doctor --upgrade: ${error instanceof Error ? error.message : String(error)}`);
+          setExitCode(1);
+          return;
+        } finally { await lock.release(); }
+        debug.log('doctor.contract', 'upgrade', { rev: result.contractRev, from: result.fromRev ?? null, pending: result.pending,
+          outcomes: result.outcomes.map(o => `${o.id}:${o.result}`) });
+        if (opts.json || opts.events) await out.log(JSON.stringify(opts.events ? { t: 'upgrade', ...result } : result, null, opts.events ? 0 : 2));
+        else for (const line of contractMod.formatDoctorUpgrade(result)) await out.log(line);
+        return;
+      }
       if (opts.onboarding || opts.classroom) {
         // WIN-ONBOARD-DOCTOR-NATIVE-WSL: its own report — the credential/readiness doctor is a different question.
         const onboarding = await (deps.loadOnboarding ?? (() => import('./doctor-onboarding.js')))();
         const baseProbe = deps.onboardingDeps ?? onboarding.liveOnboardingDeps();
         const probe = switches.wsl ? { ...baseProbe, wsl: true } : baseProbe;
         let report = onboarding.buildOnboardingReport(probe);
-        let ran: { id: string; line: string; code: number; admin?: boolean }[] | undefined;
+        let ran: import('./doctor-onboarding.js').OnboardingFixRan[] | undefined;
         let approval: string | undefined;
         if (opts.fix && opts.yes) {
           // ONBOARD-ELEVATE-ONCE: user-level lines first, then every administrator line in ONE elevated run (one approval)
@@ -1843,13 +1984,20 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
           ran = applied.ran;
           approval = applied.approval;
           report = applied.report;
+          // WIN-DOCTOR-FIX-ROW-ISOLATION 후속: a failed line (threw or exited non-zero) → rc 1 — every other line still ran
+          if (applied.exitCode) setExitCode(applied.exitCode);
         }
         debug.log('doctor.onboarding', 'report', { side: report.side, platform: report.platform, todo: report.todo, ran: ran?.length ?? 0,
           tools: report.tools.map((t) => `${t.tool}:${t.status}`) });
         if (opts.events) { await out.log(JSON.stringify({ t: 'report', todo: report.todo, ...(approval ? { approval } : {}), report })); return; }
         if (opts.json) await out.log(JSON.stringify({ ...report, ...(ran ? { ran } : {}), ...(approval ? { approval } : {}) }, null, 2));
         else {
-          for (const r of ran ?? []) await out.log(`fix ${r.id}${r.admin ? ' (approved once)' : ''}: ${r.code === 0 ? 'ok' : `exit ${r.code}`} — ${r.line}`);
+          for (const r of ran ?? []) {
+            await out.log(`fix ${r.id}${r.admin ? ' (approved once)' : ''}: ${r.code === 0 ? 'ok' : `exit ${r.code}`} — ${r.line}`);
+            // the same cause / leftover `--events` and `--json` carry (12-18 x64: text mode showed neither)
+            if (r.error) await out.log(`  reason: ${r.error}`);
+            if (r.warning) await out.log(`  warning: ${r.warning}`);
+          }
           if (approval === 'declined') await out.log('The Windows approval was declined — nothing changed. Run the same command again when ready.');
           if (approval === 'unavailable') await out.log('Steps that need one Windows approval were not run here (run this on the PC itself, not over a remote session).');
           for (const line of onboarding.formatOnboardingReport(report)) await out.log(line);

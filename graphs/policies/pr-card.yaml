@@ -1,0 +1,22 @@
+max_bytes: 1500
+next_chars: 120
+metadata_chars: 80
+head_chars: 12
+identity_chars: 8
+sources:
+  green: RES/evidence/PREGATE-GREEN
+  red: RES/evidence/PREGATE-RED
+  receipt: receipt.json
+  review: review-results
+  land: land-graph/ledger.jsonl
+  train: land-graph/train.jsonl
+routes:
+  landed: { next: "Landing complete.", owner: null }
+  edgeFail: { next: "Add the missing edge proof, then request a review delta.", owner: HAND }
+  reviewFail: { next: "Resolve open review findings, then request a review delta.", owner: HAND }
+  noReceipt: { next: "Run pregate for the PR and publish its receipt.", owner: HAND }
+  red: { next: "Fix the pregate failure and run pregate again.", owner: HAND }
+  boarded: { next: "Wait for the train verdict.", owner: TC }
+  reviewPending: { next: "Request review of the measured change.", owner: JUD }
+  ready: { next: "Wait for a train slot.", owner: TC }
+live_seat_root: elanous-hq/seat-state

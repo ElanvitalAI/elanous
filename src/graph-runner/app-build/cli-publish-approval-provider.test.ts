@@ -142,3 +142,30 @@ test('late approved poll leaves the parent run live for publish while approval w
   expect(await shortWindow.invoke(context)).toMatchObject({ ok: false, outcome: 'failed' });
   expect(signal.aborted).toBe(false);
 });
+
+for (const scenario of ['start', 'resumed-first-poll', 'continued-poll'] as const) {
+  test(`owner denial at ${scenario} remains terminal and never becomes retryable`, async () => {
+    const signal = new AbortController().signal;
+    const expiry = new Date(Date.now() + 60_000).toISOString();
+    const actions: string[] = [];
+    const registry = withCliAppBuildApprovalProvider(createSourceBuildWithApprovalRegistry(), {
+      ownerId: 'owner-a', runId: 'run-a', appSlug: 'owner-slot', signal,
+      ...(scenario === 'resumed-first-poll' ? { resumePendingExpiresAt: expiry } : {}),
+      pollIntervalMsForTesting: 10, presentUrl: () => {},
+      transport: async action => {
+        actions.push(action);
+        return scenario === 'continued-poll' && actions.length < 3
+          ? { status: 'approval-pending', approvalUrl, pendingExpiresAt: expiry }
+          : { status: 'approval-denied' };
+      },
+    });
+    const provider = registry.providers.find(item => item.provides.includes('app-build.publish-approval@1'))!;
+    const result = await provider.invoke({ graphId: 'app-build', runId: 'run-a', nodeId: 'publish-approval',
+      input: {}, outputs: {}, graphInput: { context: { memberId: 'owner-a' } },
+      nodeInput: { action: 'start', appSlug: 'owner-slot', requireOwner: 'owner-a' },
+      verifiedOwnerId: 'owner-a', signal });
+    expect(result).toEqual({ ok: false, outcome: 'failed', error: 'APP_BUILD_APPROVAL_DENIED' });
+    expect(actions).toEqual(scenario === 'start' ? ['approval-start'] : scenario === 'resumed-first-poll'
+      ? ['approval-poll'] : ['approval-start', 'approval-poll', 'approval-poll']);
+  });
+}

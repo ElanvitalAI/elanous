@@ -4,6 +4,15 @@ feed_prefix: feed/
 public_feed_base: https://updates.elanous.ai/feed/
 windows_stable_path: stable/win-x64/
 releases_prefix: releases/
+# Upload principal for every gcloud call (DESKTOP-FEED-UPLOAD-SA). The values are
+# operational: they live in the config ledger (`eln config set <path> <value>`),
+# never here. A set env var with the named key overrides the ledger for one run.
+# With no value the active gcloud account is used and the plan receipt warns.
+upload_identity:
+  service_account_config: release.desktopFeed.uploadServiceAccount
+  account_config: release.desktopFeed.uploadAccount
+  service_account_env: ELANOUS_DESKTOP_FEED_UPLOAD_SA
+  account_env: ELANOUS_DESKTOP_FEED_UPLOAD_ACCOUNT
 cache_control:
   metadata: public,max-age=60,must-revalidate
   artifact: public,max-age=31536000,immutable
@@ -15,6 +24,10 @@ verify:
   request_timeout_ms: 10000
   timeout_ms: 90000
   retry_interval_ms: 2000
+# Desktop app side (apps/desktop/src/auto-update.ts): a feed check (the latest.yml request · not the installer
+# download) that has not answered by then ends as kind «timeout» — the updater frees itself, reports one menu line,
+# and the next interval checks again (DOCTOR-REMEDY-CHAOS DRC-AU-NET-SLOW-HANG · AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT).
+client_check_timeout_ms: 60000
 atelier_paths:
   win32: '{key}/stable/win-x64/'
   darwin: '{key}/stable/mac-arm64/'

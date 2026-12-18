@@ -6,10 +6,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTestStateRoot } from '../../nexus/paths.js';
-import { decideSet, divergingActors, parseLedger, proposalRow, proposalStats, renderShow, showReport, type ObservedRow, type PhaseRow } from './index.js';
+import { deciderTargets, decideSet, divergingActors, parseLedger, proposalRow, proposalStats, renderShow, showReport, type ObservedRow, type PhaseRow } from './index.js';
 import {
   adoptCalibration, appendRow, measuredOf, requestRecovery, resolveRecovery, cosTick, liveActive, liveAgentDefs, liveCaps, liveFastFromPhase, livePhasePolicy, liveTargetsInForce, liveVerdicts, phaseLedgerPath, phaseTickBegin,
-  readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
+  liveDeciderTargets, readRows, resourcePlanRow, runDryrunJob, signResourcePlans, standingTargets,
 } from './live.js';
 import { calibrate, capacityBottleneck, suppressedByRecentReject } from './calibrate.js';
 import { routeCalibration } from './delegate.js';
@@ -371,5 +371,46 @@ describe('판정식 — 시험 우주 합성 (칸 OP-PHASE-LEDGER · 0.4.3): 가
     expect(rows().slice(0, before.length).map(r => JSON.stringify(r))).toEqual(before); // 보존 실측
     expect(rows().filter(r => r.type === 'desired').length).toBe(2); // 원장 행 보존 — 가속·평시
     expect(rows().filter(r => r.type === 'refusal').length).toBe(1); // 거부 행 보존
+  });
+});
+
+// PHASE-TARGET-CARRY (QW-1 · 12-18 실측: 목표 작성자 여럿 — OP ACCEL --land 30 06:28Z until 08:28Z 뒤 GUARDIAN KPI-TARGET-CAPACITY 가
+// 숫자 없이 ACCEL 재개하며 표준값을 복사 → 목표가 매시 30/50 진동). 결정자(OP)의 마지막 값을 자동 재개가 승계한다 — 값이 무엇이든(시험은
+// 표준 50 과 구별되게 30 을 쓴다). 기대값은 리터럴(30 · 10 · 45 · 60 · 50).
+describe('PHASE-TARGET-CARRY — an automatic re-open carries the decider targets, never the standing copy', () => {
+  test('GUARDIAN re-open without a number carries OP 30 · after the OP window ends the phase in force still reads 30', () => {
+    const policy = livePhasePolicy();
+    set('ACCEL', { land: 30, green: 10, untilMs: T0 + 120 * MIN });
+    const carry = liveDeciderTargets(root);
+    expect(carry).toEqual({ landsPerHour: 30, greensPerHour: 10 });
+    const g = decideSet({ phase: 'ACCEL', budgets: {}, untilMs: T0 + 167 * MIN, by: 'GUARDIAN', why: 'KPI-TARGET-CAPACITY' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + 47 * MIN), carry);
+    expect(g.ok).toBe(true);
+    if (!g.ok) return;
+    expect(g.row.targets).toEqual({ landsPerHour: 30, greensPerHour: 10 });
+    appendRow(root, g.row);
+    // 08:32Z 꼴: OP 창(120분) 지난 뒤 GUARDIAN 창 안 — 목표 30 그대로
+    expect(liveTargetsInForce(standingTargets(), root, T0 + 125 * MIN)).toEqual({ landsPerHour: 30, greensPerHour: 10 });
+  });
+
+  test('an explicit number wins · the decider without a number takes the standing · a phase with its own targets is never carried', () => {
+    const policy = livePhasePolicy();
+    set('ACCEL', { land: 30, green: 10 });
+    const carry = deciderTargets(rows(), policy);
+    const g = decideSet({ phase: 'ACCEL', land: 45, budgets: {}, by: 'GUARDIAN', why: 'explicit' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + MIN), carry);
+    expect(g.ok && g.row.targets.landsPerHour).toBe(45);
+    const op = decideSet({ phase: 'ACCEL', budgets: {}, by: 'OP', why: 'OP without a number' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + MIN), carry);
+    expect(op.ok && op.row.targets.landsPerHour).toBe(50);
+    const surge = decideSet({ phase: 'SURGE', budgets: {}, by: 'GUARDIAN', why: 'surge' }, policy, standingTargets(), liveCaps(policy), new Date(T0 + MIN), carry);
+    expect(surge.ok && surge.row.targets.landsPerHour).toBe(60);
+    // OP SURGE (own targets 60) is not a carry source — the earlier OP ACCEL 30 stays the carried number
+    set('SURGE', {}, T0 + 2 * MIN);
+    expect(deciderTargets(rows(), policy)).toEqual({ landsPerHour: 30, greensPerHour: 10 });
+  });
+
+  test('no decider row → null → the standing numbers', () => {
+    const policy = livePhasePolicy();
+    expect(liveDeciderTargets(root)).toBeNull();
+    const g = decideSet({ phase: 'ACCEL', budgets: {}, by: 'GUARDIAN', why: 'KPI-TARGET-CAPACITY' }, policy, standingTargets(), liveCaps(policy), new Date(T0), liveDeciderTargets(root));
+    expect(g.ok && g.row.targets.landsPerHour).toBe(50);
   });
 });

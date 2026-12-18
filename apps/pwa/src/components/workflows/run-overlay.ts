@@ -16,7 +16,7 @@
 import type { RunStep } from '../../../../../src/self-implement/run-step-types';
 import type { StageState } from '../../../../../src/work-canvas/elan-stage';
 
-export type OverlayNodeState = 'waiting' | 'running' | 'done' | 'rework' | 'needs-human' | 'failed' | 'skipped';
+export type OverlayNodeState = 'waiting' | 'running' | 'done' | 'rework' | 'needs-human' | 'blocked' | 'failed' | 'skipped';
 
 /** The run ledger as the overlay reads it (the step projection ⊕ facts the ledger recorded beside it). */
 export interface RunOverlayLedger {
@@ -115,6 +115,7 @@ const RUN_FINISHED = new Set(['done', 'failed', 'budget-exceeded', 'cancelled', 
 export function outcomeState(outcome: string): OverlayNodeState {
   const o = outcome.trim().toLowerCase();
   if (NEEDS_HUMAN.has(o)) return 'needs-human';
+  if (o === 'blocked') return 'blocked';
   if (FAILED.has(o)) return 'failed';
   if (REWORK.has(o)) return 'rework';
   return 'done';
@@ -243,6 +244,7 @@ export const OVERLAY_MARK: Record<OverlayNodeState, { mark: string; label: strin
   done: { mark: '✓', label: 'done' },
   rework: { mark: '↺', label: 'rework' },
   'needs-human': { mark: '✋', label: 'needs-human' },
+  blocked: { mark: '⛔', label: 'blocked' },
   failed: { mark: '✗', label: 'failed' },
   skipped: { mark: '⤼', label: '건너뜀' },
 };

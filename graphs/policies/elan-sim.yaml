@@ -37,6 +37,8 @@ pack:
 # (agent name = policy basename · a card that names the path) still applies beside this map.
 gate:
   watch:
+    graphs/policies/brd-cells.yaml: [brd]
+    graphs/policies/brd-communications.yaml: [brd]
     graphs/triggers/brd-agent.yaml: [brd]
     graphs/triggers/supervisor-auditor-agent.yaml: [fleet-audit]
     # #45212 · #45324 · #45493 (12-11~12): start-share / reserve edits starved 55 triggers 17 h and pushed fleet-conductor 13 of 17 windows

@@ -272,3 +272,73 @@ test('first-step timeout keeps the verified last frame and only known snapshot s
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
+
+test('does not return stale lastFrame on collectTimeline fetch failure and accepts distinct snapshot reasons', async () => {
+  for (const mode of ['timeline-fetch', 'frame-fetch'] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'stale-fetch-'));
+    try {
+      const args = replay(root, 13, [good[0], JSON.stringify({ id: 'first-window', result: 'timeout', ms: 2000 })]);
+      const result = await runScenario({
+        ...args,
+        capture: true,
+        transport(alias, dir) {
+          const ssh = args.transport(alias, dir);
+          return {
+            ...ssh,
+            async fetch(files) {
+              if (files.includes('timeline.json')) {
+                if (mode === 'timeline-fetch') throw Error('timeline fetch failed');
+                writeFileSync(join(dir, 'timeline.json'), JSON.stringify({
+                  complete: false,
+                  steps: [
+                    { id: 'install', start_ms: 0, end_ms: 17, frames: [1, 1], masks: [] },
+                    { id: 'first-window', start_ms: 17, end_ms: 2017, frames: null, masks: [], snapshot_source: 'none', snapshot_reason: 'uia-frozen', snapshot_ms: 2017 },
+                  ],
+                }));
+              } else if (mode === 'frame-fetch' && files.some(f => f.startsWith('frames/'))) {
+                throw Error('frame fetch failed');
+              } else {
+                await ssh.fetch(files);
+              }
+            },
+          };
+        },
+      });
+      expect(result.result).toBe('fail');
+      expect(result.reason).toBe('timeout');
+      expect(result.lastFrame).toBeUndefined();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  for (const reason of ['dpi-unavailable', 'scale-mismatch', 'save-failed', 'save-timeout', 'capture-failed', 'capture-timeout'] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'snapshot-reason-'));
+    try {
+      const args = replay(root, 14, [good[0], JSON.stringify({ id: 'first-window', result: 'timeout', ms: 2000 })]);
+      const result = await runScenario({
+        ...args,
+        capture: true,
+        transport(alias, dir) {
+          const ssh = args.transport(alias, dir);
+          return {
+            ...ssh,
+            async fetch(files) {
+              if (files.includes('timeline.json')) {
+                writeFileSync(join(dir, 'timeline.json'), JSON.stringify({
+                  complete: false,
+                  steps: [
+                    { id: 'install', start_ms: 0, end_ms: 17, frames: [1, 1], masks: [] },
+                    { id: 'first-window', start_ms: 17, end_ms: 2017, frames: null, masks: [], snapshot_source: 'none', snapshot_reason: reason, snapshot_ms: 2017 },
+                  ],
+                }));
+              } else {
+                await ssh.fetch(files);
+              }
+            },
+          };
+        },
+      });
+      expect(result).toMatchObject({ result: 'fail', reason: 'timeout', recording: reason });
+      expect(result.lastFrame).toBeUndefined();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});

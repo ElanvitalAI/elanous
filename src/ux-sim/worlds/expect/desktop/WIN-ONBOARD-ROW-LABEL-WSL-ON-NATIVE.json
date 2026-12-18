@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ONBOARD-ROW-LABEL-WSL-ON-NATIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-ONBOARD-ROW-LABEL-WSL-ON-NATIVE",
+      "reason": "Native onboarding rows come from the mode, and a finished doctor has no leftover partial line."
+    }
+  }
+}

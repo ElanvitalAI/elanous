@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-PROVIDER-EC4F07
+    module: src/ux-sim/sim-world/ops/hot-file-split-provider-ec4f07.ts

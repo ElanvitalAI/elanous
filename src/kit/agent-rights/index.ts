@@ -14,8 +14,8 @@
 //
 // 세 얼굴: 관측 = record 포트의 사건(kind rights) ⊕ 각 단계의 ref(msg:/case:/eln:) · 판단 근거 = 그 YAML 표 하나 ·
 //   수복과 인계 = 단계 실패 = 그 줄로 멈춤(앞 단계 ref 는 남는다) · 거부 = L0 카드 · 모르는 명령 = null(부르는 쪽의 옛 «권한 밖» 길).
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
 /** Argument kinds — each a closed pattern (a value that does not match is refused before any port runs). */
@@ -117,7 +117,24 @@ export function loadRights(ref: string, repoRoot = resolve(import.meta.dir, '../
   const path = join(repoRoot, file!);
   if (!existsSync(path)) throw new Error(`agent-rights: no ${ref}`);
   const doc = parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
-  const r = parseRights(doc?.[key]);
+  const section = doc?.[key];
+  // Expand sibling lists once, in place. Validate the combined IDs and guards in parseRights.
+  if (isObj(section) && Array.isArray(section.actions)) {
+    section.actions = section.actions.flatMap((row: unknown) => {
+      if (!isObj(row) || !Object.hasOwn(row, 'include')) return [row];
+      const name = row.include;
+      if (Object.keys(row).length !== 1 || typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]*\.yaml$/u.test(name))
+        throw new Error(`agent-rights ${ref}: invalid include`);
+      const dir = dirname(realpathSync(path));
+      const sibling = realpathSync(join(dir, name));
+      if (dirname(sibling) !== dir) throw new Error(`agent-rights ${ref}: invalid include ${name}`);
+      const rows: unknown = parse(readFileSync(sibling, 'utf8'));
+      if (!Array.isArray(rows) || !rows.length || rows.some(r => !isObj(r) || Object.hasOwn(r, 'include')))
+        throw new Error(`agent-rights ${ref}: ${name} must be a non-empty leaf action list`);
+      return rows;
+    });
+  }
+  const r = parseRights(section);
   if (!r.table) throw new Error(`agent-rights ${ref}: ${r.errors.join(' · ')}`);
   return r.table;
 }

@@ -2,6 +2,7 @@
 // Every family is read once per pulse; a reader that throws becomes `{ unobservable: why }` (the pure side turns it into an incident).
 // The guardian's own ledgers here: host-seen.json (last probe that reached each host) · spot-onboard.json (last onboarding verdict) ·
 // clamp-watch.json (what a clamp was cut from) · world-actions.jsonl (acts ⊕ outcomes).
+import type { HostFact } from '../resource-facts/types.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -74,23 +75,26 @@ function readSpotGraph(resRoot: string | null): SpotGraphView {
 export interface LiveHostInputs { readonly probes: ReadonlyArray<{ host: string; reachable: boolean; load1: number | null; ncpu: number | null }>; readonly leases: ReadonlyArray<{ host: string; state: string; requestedAt: string; stoppedAt?: string }> }
 function readHosts(stateRoot: string, i: LiveHostInputs, at: string, record = true): HostView[] {
   const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
-  const f = rf.resourceFacts();
+  return hostViews(stateRoot, i, at, rf.resourceFacts().hosts, record);
+}
+
+export function hostViews(stateRoot: string, i: LiveHostInputs, at: string, hosts: readonly (Pick<HostFact, 'host'> & Partial<HostFact>)[], record = true): HostView[] {
   const seen = record ? recordSeen(stateRoot, i.probes, at) : readJson<Record<string, string>>(hostSeenPath(stateRoot), {});
   const probed = new Set(i.probes.map(p => p.host));
   const onboard = readJson<Record<string, { at: string; ok: boolean; failed: string[] }>>(spotOnboardPath(stateRoot), {});
   const leaseOf = new Map<string, { state: string; requestedAt: string; stoppedAt?: string }>();
   for (const l of i.leases) { const o = leaseOf.get(l.host); if (!o || o.requestedAt < l.requestedAt) leaseOf.set(l.host, l); }
-  return f.hosts.map((h): HostView => {
-    const tags = (h as { tags?: string[] }).tags ?? [];
+  return hosts.map((h): HostView => {
+    const tags = h.tags ?? [];
     const probe = i.probes.find(p => p.host === h.host);
-    const loadAt = (h as { loadAt?: string }).loadAt ?? null;
+    const loadAt = h.loadAt ?? null;
     const lastSeenAt = [seen[h.host] ?? null, probe?.reachable ? at : null].filter((x): x is string => !!x).sort().pop() ?? (probed.has(h.host) ? null : loadAt);
     return {
-      host: h.host, spot: h.host.startsWith('spot-') || tags.includes('billing:spot'), hq: (h as { hq?: boolean }).hq === true,
-      state: (h as { state?: string }).state ?? 'active', health: (h as { registryHealth?: string }).registryHealth ?? 'unmeasured', // RCA-1211 R4 c: no reading is never a false «ready» (out of every lane)
-       liveHealth: (h as { health?: string }).health,
-      lastSeenAt, probed: probed.has(h.host), leaseState: leaseOf.get(h.host)?.state ?? null, leaseAt: leaseOf.get(h.host)?.stoppedAt ?? leaseOf.get(h.host)?.requestedAt ?? null,
-      load1: probe?.load1 ?? (h as { load1?: number }).load1 ?? null, ncpu: probe?.ncpu ?? (h as { ncpu?: number }).ncpu ?? null,
+      host: h.host, spot: h.host.startsWith('spot-') || tags.includes('billing:spot'), hq: h.hq === true,
+      state: h.state ?? 'active', health: h.registryHealth ?? 'unmeasured', // RCA-1211 R4 c: no reading is never a false «ready» (out of every lane)
+      liveHealth: h.health,
+      lastSeenAt, probed: probed.has(h.host), reachable: probe?.reachable, leaseState: leaseOf.get(h.host)?.state ?? null, leaseAt: leaseOf.get(h.host)?.stoppedAt ?? leaseOf.get(h.host)?.requestedAt ?? null,
+      load1: probe?.load1 ?? h.load1 ?? null, ncpu: probe?.ncpu ?? h.ncpu ?? null,
       onboard: onboard[h.host] ?? null,
     };
   });

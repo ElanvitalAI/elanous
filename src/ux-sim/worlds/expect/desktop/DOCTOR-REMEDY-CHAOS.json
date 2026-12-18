@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DRC-AU-NET-ALL-BLOCKED": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-NET-DNS-FAIL": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-NET-PARTIAL-DOWNLOAD": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-INT-BYTE-TAMPER": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-INT-SIZE-MISMATCH": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-INT-SIGNER-FORGED": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-INT-ROLLBACK-REPLAY": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-LOCAL-NO-WRITE": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-LOCAL-FILE-LOCKED": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-LOCAL-KILLED-MID-UPDATE": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-LOCAL-CLOCK-SKEW": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-LOCAL-CACHE-DELETED": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-LOCAL-SECOND-INSTANCE": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-FLOW-QUIT-MID-CHECK": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-FLOW-THREE-UPDATES": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-FLOW-NO-RETRY-STORM": {
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
+    },
+    "desktop/DRC-AU-NET-MITM-CERT": {
+      "expect": "red",
+      "reason": "TLS interception (net::ERR_CERT_*) is classified network = offline; a corporate-proxy cert problem gets offline guidance. Swapped unsigned installer is still refused.",
+      "redReason": "baseline-red"
+    },
+    "desktop/DRC-AU-NET-SLOW-HANG": {
+      "expect": "red",
+      "reason": "checkNow has no own bound: a feed that never answers leaves inFlight pending forever with no status.",
+      "redReason": "baseline-red"
+    },
+    "desktop/DRC-AU-GUIDANCE-ONE-LINE": {
+      "expect": "red",
+      "reason": "ENOSPC/EBUSY/EACCES collapse to error and cert to network; the menu shows one generic line for every cause.",
+      "redReason": "baseline-red"
+    },
+    "desktop/DRC-REMEDY-MANIFEST": {
+      "expect": "red",
+      "reason": "No signed parts-manifest verifier on main yet (port verifyManifest not wired).",
+      "redReason": "baseline-red"
+    },
+    "desktop/DRC-REMEDY-MIRRORS": {
+      "expect": "red",
+      "reason": "No multi-mirror part fetcher on main yet (port fetchPart not wired).",
+      "redReason": "baseline-red"
+    },
+    "desktop/DRC-REMEDY-PREFLIGHT": {
+      "expect": "red",
+      "reason": "No network preflight on main yet (port preflight not wired).",
+      "redReason": "baseline-red"
+    },
+    "desktop/DRC-REMEDY-OFFLINE-KIT": {
+      "expect": "red",
+      "reason": "No offline repair kit reader on main yet (port openOfflineKit not wired).",
+      "redReason": "baseline-red"
+    }
+  }
+}

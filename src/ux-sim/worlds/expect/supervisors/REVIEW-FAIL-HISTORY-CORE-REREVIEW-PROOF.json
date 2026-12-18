@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-FAIL-HISTORY-CORE-REREVIEW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 REVIEW-FAIL-HISTORY-CORE-REREVIEW",
+      "reason": "Inside the absence window a core / security PR with a review FAIL on an earlier head and no review of its new own diff is review-required (FAIL-HISTORY-CORE-REREVIEW); a PASS on the new head admits it and a main-merge-only head keeps that PASS (clear_scope own-diff · head scope re-reviews); an edge-only PR and a PR with no FAIL history stay not-required; an unreadable file list fails closed; a live policy without the rule fails closed."
+    }
+  }
+}

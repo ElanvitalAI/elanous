@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-FINDINGS-HAND-DOOR": { "expect": "green", "greenSince": "0.4.19", "reason": "The remote HQ door returns the latest matching review and repair preserves must-fix findings." }
+  }
+}

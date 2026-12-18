@@ -128,6 +128,11 @@ function check(args: string[]): number {
   const tail = `main=${main} head=${head} integ=${integ} radius=${plan.mode} src=${src}`;
   if (plan.mode === 'skip') { say(`TSC_PREFLIGHT result=passed ${tail} new_errors=0 reason=${plan.reason} baseCache=none`); return 0; }
   const kind: SlotKind = plan.mode === 'affected' ? 'affected' : 'land-full';
+  // Match changed-tsc on full promotions too. Keep unrelated desktop packages out of the program.
+  const desktop = plan.mode === 'full'
+    ? git(cwd, ['diff', '--name-only', '--diff-filter=AM', '--no-renames', main, 'HEAD', '--', 'apps/desktop/src/'])
+      .split('\n').filter(file => file.endsWith('.ts'))
+    : [];
   const primary = resolveCompiler(cwd, policy);
   const tscJudge: Judge = { compiler: { name: 'tsc', fallback: 'tsgo-crashed' }, script: join(cwd, 'node_modules/typescript/bin/tsc') };
   const first = judgeWith(primary);
@@ -145,14 +150,16 @@ function check(args: string[]): number {
     const dts = plan.mode === 'affected' ? ensureDts(main!, cwd, src, judge, policy, say) : null;
     const dtsTail = plan.mode === 'affected' ? ` dts=${dts ? `${dts.kind}:${dts.main.slice(0, 12)}+${dts.extraRoots.length}` : 'none'}` : '';
     const runProgram = (tree: string, roots: string[] | null, owner: string): { run: TscOut; trees: string[] } => {
-      if (roots === null) return { run: runTsc(tree, policy.radius.landConfig, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] };
-      if (dts) {
+      if (roots === null && !desktop.length) return { run: runTsc(tree, policy.radius.landConfig, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] };
+      if (dts && roots) {
         const ov = buildOverlay(tree, dts, roots, policy);
         try { return { run: runTsc(ov.dir, ov.config, kind, owner, policy, judge), trees: [tree, realpathSync(tree), ov.dir, realpathSync(ov.dir)] }; }
         finally { rmSync(ov.dir, { recursive: true, force: true }); }
       }
       const config = `tsconfig.radius.${process.pid}.json`;
-      writeFileSync(join(tree, config), radiusTsconfig({ mode: 'affected', reason: '', changed: 0, roots }, policy.radius));
+      writeFileSync(join(tree, config), roots
+        ? radiusTsconfig({ mode: 'affected', reason: '', changed: 0, roots }, policy.radius)
+        : JSON.stringify({ extends: `./${policy.radius.landConfig}`, files: desktop.filter(file => existsSync(join(tree, file))) }));
       try { return { run: runTsc(tree, config, kind, owner, policy, judge), trees: [tree, realpathSync(tree)] }; }
       finally { rmSync(join(tree, config), { force: true }); }
     };
@@ -167,7 +174,8 @@ function check(args: string[]): number {
     // Base side — same program and compiler, cached per (main · program · compiler) on this host, computed once (single-flight).
     const dir = expandHome(policy.baseCache.dir);
     mkdirSync(dir, { recursive: true });
-    const key = `${baseCacheKey(main!, plan)}-${label}${dts ? `-dts-${dts.main.slice(0, 12)}` : ''}`;
+    const program = desktop.length ? { ...plan, mode: 'affected' as const, roots: desktop } : plan;
+    const key = `${desktop.length ? 'full-' : ''}${baseCacheKey(main!, program)}-${label}${dts ? `-dts-${dts.main.slice(0, 12)}` : ''}`;
     const body = join(dir, `${key}.diag`); const ok = join(dir, `${key}.ok`);
     const read = () => readBaseCache(existsSync(body) ? readFileSync(body, 'utf8') : null, existsSync(ok) ? readFileSync(ok, 'utf8') : null);
     let baseCache = 'hit';

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-FLEET-433B3F
+    module: src/ux-sim/sim-world/ops/hot-file-split-fleet-433b3f.ts

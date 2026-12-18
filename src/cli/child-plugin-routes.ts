@@ -236,7 +236,7 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
         if (base.providers.filter(provider => provider.id === 'app-build-owner-publish-approval'
           && provider.provides.includes('app-build.publish-approval@1')).length !== 1)
           throw new Error('APP_BUILD_APPROVAL_REGISTRY_REQUIRED');
-        const { createAppBuildPublishApprovalProvider, createAppBuildPublishApprovalTransport } = await import('../graph-runner/capability-providers/app-build-publish-approval.js');
+        const { APP_BUILD_APPROVAL_DENIED, createAppBuildPublishApprovalProvider, createAppBuildPublishApprovalTransport } = await import('../graph-runner/capability-providers/app-build-publish-approval.js');
         const productTransport = options.publishApprovalTransport ?? createAppBuildPublishApprovalTransport();
         approvalRegistry = { ...base, providers: base.providers.map(provider =>
           provider.id === 'app-build-owner-publish-approval' ? { ...provider,
@@ -273,6 +273,7 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
                 if (expiry === undefined) throw error;
                 return { ok: false, outcome: 'failed' as const, error: `APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE:${expiry}` };
               }
+              if (result.ok === false && result.error === APP_BUILD_APPROVAL_DENIED) return result;
               const expiry = result.ok === false ? retryable() : undefined;
               return expiry === undefined ? result
                 : { ...result, error: `APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE:${expiry}` };

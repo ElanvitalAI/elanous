@@ -1328,6 +1328,30 @@ await program.parseAsync(['doctor', '--fix', '--yes', '--json'], { from: 'user' 
     expect(formatted).toContain('mac-command: skipped (darwin-only)');
   });
 
+  test('WIN-DOCTOR-HIDE-POSIX-TOOLS: POSIX-only catalog tools (crontab · zsh) are «not applicable» on win32, never «missing»', () => {
+    const catalog = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'catalog', 'external-commands.yaml'), 'utf8');
+    const run = (platform: NodeJS.Platform) => runDoctor(options({
+      readFile: (path) => path === '/repo/.env.example' ? example : path === '/repo/catalog/resources.yaml' ? resources : path === '/repo/catalog/external-commands.yaml' ? catalog : '',
+      commandExists: () => false,
+      platform,
+    }));
+    // the desktop «Can wait» list = externalCommands with status missing|broken (apps/desktop startup diagnostics)
+    const canWait = (report: ReturnType<typeof run>) => report.externalCommands.filter(c => c.tier !== 'required' && (c.status === 'missing' || c.status === 'broken')).map(c => c.name);
+    const win = run('win32');
+    for (const name of ['crontab', 'zsh']) {
+      expect(win.externalCommands.find(c => c.name === name)).toMatchObject({ status: 'skipped', platforms: ['darwin', 'linux'] });
+      expect(canWait(win)).not.toContain(name);
+    }
+    expect(canWait(win)).toEqual(expect.arrayContaining(['gh', 'rg', 'codex']));
+    expect(formatDoctorReport(win)).toContain('crontab: skipped (darwin/linux-only)');
+    expect(formatDoctorReport(win)).not.toContain('crontab: missing');
+    for (const platform of ['darwin', 'linux'] as const) {
+      const report = run(platform);
+      expect(canWait(report)).toEqual(expect.arrayContaining(['crontab', 'zsh']));
+      expect(report.externalCommands.find(c => c.name === 'crontab')?.status).toBe('missing');
+    }
+  });
+
   test('missing commands omit development Breaks notes in human output but retain them in --json', async () => {
     const catalog = `commands:
   - name: unmeasured-tool
@@ -2762,7 +2786,7 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
   });
 
   function seedDoctorVisitLedger(): string {
-    const root = mkdtempSync(join(tmpdir(), 'doctor-visit-'));
+    const root = mkdtempSync(join(process.cwd(), '.doctor-visit-'));
     seededRoots.push(root);
     const dir = join(root, 'run-ledger');
     mkdirSync(dir, { recursive: true });
@@ -2794,6 +2818,22 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
 
   const ledgerEntries = (dir: string, runId: string) =>
     readFileSync(join(dir, `${runId}.jsonl`), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { event: string; data: Record<string, unknown> });
+
+  test('visit rejects a refused ledger write instead of claiming it was recorded', async () => {
+    const dir = seedDoctorVisitLedger();
+    const previous = process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS;
+    process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS = dir;
+    try {
+      const cli = visitCli(dir);
+      await cli.program.parseAsync(['doctor', 'visit', canonicalRunId, '--symptom', 'oom', '--from', 'child', '--json'], { from: 'user' });
+      expect(JSON.parse(cli.outputs.at(-1)!)).toMatchObject({ status: 'rejected' });
+      expect(cli.exitCodes).toEqual([1]);
+      expect(ledgerEntries(dir, canonicalRunId).filter((entry) => entry.event === 'doctor-visit')).toHaveLength(0);
+    } finally {
+      if (previous === undefined) delete process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS;
+      else process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS = previous;
+    }
+  });
 
   test('visit records one doctor-visit line per closed-list symptom and status shows every symptom', async () => {
     const dir = seedDoctorVisitLedger();
@@ -3073,7 +3113,7 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
   });
 
   test('review-brief observation survives across isolated production CLI processes and status projects one review-loop row', () => {
-    const root = mkdtempSync(join(tmpdir(), 'doctor-review-brief-live-'));
+    const root = mkdtempSync(join(process.cwd(), '.doctor-review-brief-live-'));
     seededRoots.push(root);
     const stateRoot = join(root, 'instance');
     const fakeBin = join(root, 'bin');
@@ -3089,7 +3129,7 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
     writeFileSync(ghPath, `#!/bin/sh\ncat '${metadataPath}'\n`);
     chmodSync(ghPath, 0o755);
     const cliPath = join(process.cwd(), 'bin/elanous.mjs');
-    const env = { ...process.env, NODE_ENV: 'production', PATH: `${fakeBin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: stateRoot };
+    const env = { HOME: root, TMPDIR: root, NODE_ENV: 'production', PATH: `${fakeBin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: stateRoot };
     const args = [cliPath, `--test=${stateRoot}`, 'doctor'];
     const issue = spawnSync(process.execPath, [...args, 'review-brief', '--pr', '78', '--json'], { cwd: process.cwd(), env, encoding: 'utf8', timeout: 60_000 });
     expect(issue.status).toBe(0);
@@ -3112,7 +3152,7 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
   }, 60_000);
 
   test('production PR lookup does not treat another author’s split comment as the PR owner’s disposition', () => {
-    const root = mkdtempSync(join(tmpdir(), 'doctor-review-brief-author-'));
+    const root = mkdtempSync(join(process.cwd(), '.doctor-review-brief-author-'));
     seededRoots.push(root);
     const stateRoot = join(root, 'instance');
     const fakeBin = join(root, 'bin');
@@ -3125,7 +3165,7 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
     writeFileSync(ghPath, `#!/bin/sh\nprintf '%s\\n' '${metadata}'\n`);
     chmodSync(ghPath, 0o755);
     const cliPath = join(process.cwd(), 'bin/elanous.mjs');
-    const env = { ...process.env, NODE_ENV: 'production', PATH: `${fakeBin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: stateRoot };
+    const env = { HOME: root, TMPDIR: root, NODE_ENV: 'production', PATH: `${fakeBin}:${process.env.PATH ?? ''}`, ELANOUS_STATE_DIR: stateRoot };
     const issued = spawnSync(process.execPath, [cliPath, `--test=${stateRoot}`, 'doctor', 'review-brief', '--pr', '79', '--json'],
       { cwd: process.cwd(), env, encoding: 'utf8', timeout: 60_000 });
     expect(issued.status).toBe(0);
@@ -3164,7 +3204,7 @@ describe('doctor visit (DOCTOR-VISIT)', () => {
 
   test('visit links recorded incident precedents for the same symptom into the ledger and output', async () => {
     const dir = seedDoctorVisitLedger();
-    const incidentRoot = mkdtempSync(join(tmpdir(), 'doctor-visit-incidents-'));
+    const incidentRoot = mkdtempSync(join(process.cwd(), '.doctor-visit-incidents-'));
     seededRoots.push(incidentRoot);
     recordRunExit({
       runId: 'run-1a2b3c4d-0000-4000-8000-00000000abcd',

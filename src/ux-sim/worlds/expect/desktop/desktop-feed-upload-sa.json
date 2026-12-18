@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FEED-UPLOAD-SA": {
+      "expect": "green",
+      "greenSince": "DESKTOP-FEED-UPLOAD-SA",
+      "reason": "The plan reads both principals from config without warnings, rejects identity drift and pins both flags on copy and retry inspection."
+    }
+  }
+}

@@ -3,6 +3,9 @@ id: BRD-FLOW-MISS-ACTS
 title: 흐름 KPI 미달 → DSP 배정 요청
 agent: brd
 assumptions: { seed: 1, clock: "2026-12-12T12:00:00+09:00", llm: stub }
+overlay:
+  merge:
+    card: { control_kpi: ready_to_claim_per_hour }
 ticks:
   - measures: { readyToClaimPerH: 11, readyCells: 52 }
     boards: { current: "0.4.12", next: null, ready: { "0.4.12": [{ id: SUPPLY-CELL-A, priority: P1 }] } }

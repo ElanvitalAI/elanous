@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-HOST-REGISTRY-C0E1CF": {
+      "expect": "green",
+      "reason": "Seven synthetic feature pairs yield a seven-day feature-overlap.hot-split measured receipt of 6.70 → 2.00.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

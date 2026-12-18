@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/APP-BUILD-RESUME-DOC-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "General resume executes a node after a pre-approval failure; only a restart that begins at the approval node is refused."
+    }
+  }
+}

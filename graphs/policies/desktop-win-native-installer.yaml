@@ -1,0 +1,31 @@
+# Windows native installer shell selection, startup retry and progress reporting.
+version: 1
+installer:
+  # Prefer PowerShell 7 from PATH, then its MSI location or the Store execution alias.
+  install_shells: [pwsh.exe, powershell.exe]
+  install_shell_paths:
+    - '%ProgramFiles%\PowerShell\7\pwsh.exe'
+    - '%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe'
+  # Retry only a startup failure before the installer reports work.
+  install_startup_ms: 5000
+  install_progress:
+    start: 5
+    daemon: 95
+    clock_max: 80
+    clock_interval_ms: 5000
+    clock_timeout_percent: 50
+    legacy_line_percent: 90
+    # These are the English stage lines in scripts/install.ps1 (ELANOUS_INSTALL_LANG=en).
+    stages:
+      - { prefix: 'dependencies not in the local bun cache', percent: 45 }
+      # WIN-FIRSTRUN-BUN-ADD-HANG: dependencies came from the app's bundled cache (resources\cli\elanous-deps-cache.tgz).
+      - { prefix: 'Installed dependencies from the bundled cache', percent: 70 }
+      - { prefix: 'Installed elanous ', percent: 75 }
+      - { prefix: 'ELN command:', percent: 80 }
+      - { prefix: 'ELN available on current PATH:', percent: 84 }
+      - { prefix: 'Install summary:', percent: 88 }
+      - { prefix: 'Next:', percent: 90 }
+    # This many streaming lines cover half the distance to the next stage.
+    line_half_count: 3
+    # A retry covers half the remaining distance to the next boundary in this time.
+    fallback_clock_half_ms: 60000

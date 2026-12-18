@@ -1,7 +1,8 @@
 // STAGE-SLOTS-TICK-TIMEOUT-BUSY — A stale guardian snapshot never makes pregate unlimited · desk busy is no test conflict ·
 // one stage-slots tick reads each ledger once (the 12-15 tick ran past its 240 s node budget parsing stage-signals 3–4×).
 // Done-when (observable): ① stageSlotsOrBound answers a number for stale / future / absent snapshots (lastGoodCap · floor · start)
-// ② recordTestStageSignal writes a desk `busy` as `desk-busy` and a `host-overload` event as `host-overload` (never mixed)
+// ② recordTestStageSignal writes a desk `busy` as `desk-busy` · a `host-overload` desk event is a host STATE (the room read writes it
+//    every pass) — never a test loss (GUARDIAN-SLOT-STALE-GH-BUDGET · 12-18 one hot host pinned the test cap at the floor)
 // ③ inside withTickReads N signal reads ⊕ M signal writes parse the stage-signals ledger once.
 // Real code under test against files in ctx.universeRoot · compared against literals.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -78,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         staleNoGood: 2,
         absent: 4,
         staleOverCeiling: 16,
-        refused: { 'host-overload': 1, 'desk-busy': 1 },
+        refused: { 'desk-busy': 1 },
         tickRows: 3,
         signalParses: 1,
       };

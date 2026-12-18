@@ -1,15 +1,19 @@
 // 관측 = prlctl 상태 줄 · 게스트 결과 파일(UTF-8, base64 로 회수) · 되돌림 기록.
-// 판단 근거 = 명시 대상(--prl-host · --prl-vm · --prl-snapshot)만 · VM 은 세계 원장에 넣지 않는다.
+// 판단 근거 = 명시 대상(--prl-host · --prl-vm · --prl-snapshot) 또는 원장의 «VM 을 품은 호스트» 행(태그 prl-vm · prl-snapshot ·
+//   WIN-TEST-HOST-PARALLELS-REGISTER) — VM 자체는 세계 원장 행이 아니다 · 기준 스냅샷은 이름으로 찾고 없으면 만들지 않는다.
 // 수복과 인계 = 성공·실패 무관 스냅샷 되돌림 → suspended 확인 · 못 하면 restore.ok=false 로 OP 에게 정직하게.
+// PRL-TRANSPORT-DEPLOY-RETRY (P0 · 감독14 실측 12-18): resume 직후 `prlctl exec` 가 간헐적으로 «PrlJob_GetResult: Invalid argument» —
+//   파일은 전용 공유 폴더로 넘겨 exec 수를 줄이고(파일당 복사 1회), 멱등 호출만 그 오류에 한해 지수 대기 재시도 · 나머지는 fail-closed.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DeploySettings, ScenarioTransport } from './win-scenario-runner.js';
 
 export type PrlTarget = { host: string; vm: string; snapshot: string };
 /** One prlctl call. `host` 'local' runs prlctl here, otherwise over ssh BatchMode. */
-export type PrlRun = (args: string[], timeoutMs: number) => { status: number | null; stdout: string; timedOut?: boolean };
+export type PrlRun = (args: string[], timeoutMs: number) => { status: number | null; stdout: string; stderr?: string; timedOut?: boolean };
 
 const NAME = /^[\w{}][\w .{}-]{0,79}$/; // no leading '-': never read as a prlctl option
 const HOST = /^(local|[a-zA-Z0-9][\w.-]{0,62})$/;
@@ -29,52 +33,111 @@ export function prlRun(host: string, spawn: typeof spawnSync = spawnSync): PrlRu
       : spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, ['prlctl', ...args].map(sh).join(' ')],
         { timeout: timeoutMs, encoding: 'utf8', maxBuffer: PRL_MAX_BUFFER });
     const timedOut = (r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
-    return { status: r.error ? null : r.status, stdout: r.stdout ?? '', ...(timedOut ? { timedOut } : {}) };
+    return { status: r.error ? null : r.status, stdout: r.stdout ?? '', stderr: String(r.stderr ?? ''), ...(timedOut ? { timedOut } : {}) };
+  };
+}
+
+/** The one transient prlctl answer seen right after resume (감독14 12-18 · 3 runs in a row), in both forms the SDK prints —
+ *  «PrlJob_GetResult» and «PrlJob_GetRetCode» (감독15 12-18 mshq: the first exec after resume). Only this, nothing else, is retried. */
+export const PRL_TRANSIENT = /PrlJob_Get(?:Result|RetCode):\s*Invalid argument/i;
+export type ExecRetry = { tries: number; baseMs: number; maxMs: number };
+export const NO_RETRY: ExecRetry = { tries: 1, baseMs: 0, maxMs: 0 };
+const sleepSync = (ms: number) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+/** Run an IDEMPOTENT prlctl call; on the transient answer only, wait baseMs·2^n (capped) and run it again, up to `tries` calls. */
+export function retryTransient(call: () => ReturnType<PrlRun>, r: ExecRetry = NO_RETRY, sleep = sleepSync) {
+  for (let i = 1; ; i++) {
+    const out = call();
+    const transient = out.status !== 0 && !out.timedOut && PRL_TRANSIENT.test((out.stderr ?? '') + '\n' + out.stdout);
+    if (!transient || i >= r.tries) return transient ? { ...out, transientExhausted: true } : out;
+    sleep(Math.min(r.maxMs, r.baseMs * 2 ** (i - 1)));
+  }
+}
+
+/** The carrier's dedicated shared folder (policy host_share ↔ guest_share · never the home share): one private sub-folder per run.
+ *  Bytes go in on the carrier side (ssh `cat >` · local write), the guest copies them out with one exec per file. */
+export type CarrierShare = { guestDir: string; put(name: string, bytes: Buffer): void; cleanup(): void };
+export function carrierShare(host: string, o: { hostShare: string; guestShare: string; home?: string }, spawn: typeof spawnSync = spawnSync,
+  id = randomUUID()): CarrierShare {
+  if (!HOST.test(host) || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(o.hostShare) || o.hostShare.split('/').some(x => x === '..' || x === '.') ||
+      !/^\\\\[\w.-]+(?:\\[\w.-]+)+$/.test(o.guestShare)) throw Error('carrier share');
+  const rel = o.hostShare + '/' + id;
+  const local = host === 'local' ? join(o.home ?? homedir(), rel) : null;
+  const ssh = (cmd: string, input?: Buffer) => spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, cmd],
+    { timeout: 120_000, encoding: 'utf8', ...(input ? { input } : {}) });
+  return {
+    guestDir: o.guestShare + '\\' + id,
+    put(name, bytes) {
+      if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
+      if (local) { mkdirSync(local, { recursive: true, mode: 0o700 }); writeFileSync(join(local, name), bytes, { mode: 0o644 }); return; }
+      const r = ssh(`mkdir -p -- ${sh(rel)} && cat > ${sh(rel + '/' + name)}`, bytes);
+      if (r.error || r.status !== 0) throw Error('share put');
+    },
+    cleanup() { if (local) rmSync(local, { recursive: true, force: true }); else ssh(`rm -rf -- ${sh(rel)}`); },
   };
 }
 
 /** Guest-side helper bound to one VM and one private temp folder. Every value crosses as ASCII
  *  (base64): prlctl breaks long or quoted arguments and the console answers in the guest code page. */
-export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUID()) {
+export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUID(),
+  opts: { retry?: ExecRetry; share?: CarrierShare; settle?: number; sleep?: (ms: number) => void } = {}) {
   const dir = `(Join-Path $env:TEMP 'eln-prl-${id}')`;
-  const ps = (body: string, ms = timeoutMs) =>
+  const raw = (body: string, ms = timeoutMs) =>
     run(['exec', vm, '--current-user', 'powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-Command', body], ms);
-  const must = (r: ReturnType<PrlRun>, what: string) => {
+  /** Idempotent bodies only (mkdir · write a numbered part · combine · copy · read): retried on the transient answer. */
+  const ps = (body: string, ms = timeoutMs) => retryTransient(() => raw(body, ms), opts.retry, opts.sleep);
+  const must = (r: ReturnType<PrlRun> & { transientExhausted?: boolean }, what: string) => {
     if (r.timedOut) throw Object.assign(Error(what + ' timeout'), { code: 'ETIMEDOUT' });
-    if (r.status !== 0) throw Error(what);
+    if (r.status !== 0) throw Error(r.transientExhausted ? what + ' (prlctl transient, retries exhausted)' : what);
     return r;
   };
   return {
     dir,
-    /** Right after resume the guest tools answer late; poll a no-op until they do. */
+    /** Right after resume the guest tools answer late (and flap): poll a no-op until it answers `settle` times in a row. */
     async ready(maxMs = 90_000, gapMs = 2_000) {
+      let ok = 0;
       for (const end = Date.now() + maxMs; ;) {
-        if (ps('exit 0', 30_000).status === 0) return;
+        ok = raw('exit 0', 30_000).status === 0 ? ok + 1 : 0;
+        if (ok >= (opts.settle ?? 1)) return;
         if (Date.now() >= end) throw Object.assign(Error('guest not ready'), { code: 'ETIMEDOUT' });
-        await new Promise(r => setTimeout(r, gapMs));
+        if (!ok) await new Promise(r => setTimeout(r, gapMs));
       }
     },
     mkdir() { must(ps(`New-Item -ItemType Directory -Force -Path ${dir} | Out-Null`), 'guest mkdir'); },
+    /** Read-only: does any of these guest paths exist? (the carrier's home share must not be exposed) */
+    visible(paths: readonly string[]) {
+      if (!paths.every(x => /^\\\\[\w.-]+(?:\\[\w.-]+)+$/.test(x))) throw Error('guest path');
+      const r = must(ps(`if (${paths.map(x => `(Test-Path -LiteralPath '${x}')`).join(' -or ')}) { 'yes' } else { 'no' }`), 'guest check');
+      return r.stdout.trim().split(/\s+/).at(-1) === 'yes';
+    },
+    /** With a carrier share: one host-side write ⊕ one guest copy. Without: numbered base64 parts (each write idempotent, so a
+     *  transient retry never doubles a chunk) combined once after a part-count check. */
     put(name: string, bytes: Buffer, chunk = 1000) {
       if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
+      if (opts.share) {
+        opts.share.put(name, bytes);
+        must(ps(`Copy-Item -Force -LiteralPath '${opts.share.guestDir}\\${name}' -Destination (Join-Path ${dir} '${name}')`), 'guest put');
+        return;
+      }
       const b64 = bytes.toString('base64');
-      const part = `(Join-Path ${dir} '${name}.b64')`;
-      for (let i = 0; i < b64.length || i === 0; i += chunk)
-        must(ps(`Add-Content -NoNewline -Encoding ascii -LiteralPath ${part} -Value '${b64.slice(i, i + chunk)}'`), 'guest put');
-      must(ps(`[IO.File]::WriteAllBytes((Join-Path ${dir} '${name}'), [Convert]::FromBase64String((Get-Content -Raw -LiteralPath ${part}).Trim()))`), 'guest put');
+      let n = 0;
+      for (let i = 0; i < b64.length || i === 0; i += chunk, n++)
+        must(ps(`Set-Content -NoNewline -Encoding ascii -LiteralPath (Join-Path ${dir} '${name}.b64.${n}') -Value '${b64.slice(i, i + chunk)}'`), 'guest put');
+      must(ps(`$p = 0..${n - 1} | % { Get-Content -Raw -LiteralPath (Join-Path ${dir} ('${name}.b64.' + $_)) }; ` +
+        `[IO.File]::WriteAllBytes((Join-Path ${dir} '${name}'), [Convert]::FromBase64String(($p -join '').Trim()))`), 'guest put');
     },
     get(name: string): Buffer {
       if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
       const r = must(ps(`[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path ${dir} '${name}')))`), 'guest get');
       return Buffer.from(r.stdout.trim(), 'base64');
     },
-    /** Run a pushed .ps1 as the logged-in user. Output goes to files, never to the console. */
+    /** Run a pushed .ps1 as the logged-in user. Output goes to files, never to the console. NOT retried (not idempotent). */
     script(name: string, ms = timeoutMs) {
       if (!/^[\w][\w.-]*\.ps1$/.test(name)) throw Error('guest name');
-      return must(ps(`Set-Location ${dir}; & (Join-Path ${dir} '${name}')`, ms), 'guest script');
+      return must(raw(`Set-Location ${dir}; & (Join-Path ${dir} '${name}')`, ms), 'guest script');
     },
-    exec(body: string, ms = timeoutMs) { return must(ps(`Set-Location ${dir}; ${body}`, ms), 'guest exec'); },
+    /** Arbitrary guest code — NOT retried (fail-closed: a transient answer may hide a half-run command). */
+    exec(body: string, ms = timeoutMs) { return must(raw(`Set-Location ${dir}; ${body}`, ms), 'guest exec'); },
   };
 }
 
@@ -111,6 +174,70 @@ export function prlUnstick(host: string, spawn: typeof spawnSync = spawnSync): P
   };
 }
 
+/** A shell command on the carrier (ssh BatchMode, or `sh -c` for 'local'). */
+export type CarrierSh = (cmd: string) => { status: number | null; stdout: string };
+export function carrierSh(host: string, spawn: typeof spawnSync = spawnSync): CarrierSh {
+  return cmd => {
+    const r = host === 'local'
+      ? spawn('sh', ['-c', cmd], { timeout: 30_000, encoding: 'utf8' })
+      : spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, cmd], { timeout: 30_000, encoding: 'utf8' });
+    return { status: r.error ? null : r.status, stdout: String(r.stdout ?? '') };
+  };
+}
+
+/** The VM's UUID (lowercase, no braces) from `prlctl list -i` — the lock key, so a name and its UUID are one VM. */
+export function vmUuid(run: PrlRun, vm: string): string | null {
+  const r = run(['list', '-i', vm], 30_000);
+  if (r.status !== 0 || r.timedOut) return null;
+  return /^ID:\s*\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?\s*$/im.exec(r.stdout)?.[1]?.toLowerCase() ?? null;
+}
+
+/** WIN-TEST-HOST-PARALLELS-REGISTER C2: one run per VM, whoever asks (receipt runner · scenario · fanout · vm-probe · another HQ).
+ *  The lock lives ON THE CARRIER (`$HOME/<dir>/<vm uuid>` · one `mkdir` = the only atomic step) with an owner token; release removes it
+ *  only when the token is still ours. Fail-closed: a lock is never reclaimed automatically — one older than ttlSec answers
+ *  `prl-lock-stale` (the caller waits and the runner journal hands it to OP · `rm -rf` by hand after checking no run is alive).
+ *  'vm-busy' = the caller waits and never touches the snapshots. */
+export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; dir: string; ttlSec: number }):
+  { unlock: () => void; key: string } | { reason: 'vm-busy' | 'prl-lock-stale' | 'prl-lock-unreadable' | 'prl-vm-unknown' | 'prl-lock' } {
+  if (!/^[\w.-]+$/.test(o.dir) || !Number.isSafeInteger(o.ttlSec) || o.ttlSec < 60) return { reason: 'prl-lock' };
+  const id = vmUuid(o.run, t.vm);
+  if (!id) return { reason: 'prl-vm-unknown' };
+  const token = randomUUID();
+  const l = `"$HOME/${o.dir}/${id}"`;
+  const r = o.sh(prlVmLockScript(o.dir, id, token, o.ttlSec));
+  const word = r.stdout.trim().split(/\s+/).at(-1);
+  if (r.status !== 0 || !['got', 'busy', 'stale', 'unreadable'].includes(word ?? '')) return { reason: 'prl-lock' };
+  if (word === 'busy') return { reason: 'vm-busy' };
+  if (word === 'stale') return { reason: 'prl-lock-stale' };
+  if (word === 'unreadable') return { reason: 'prl-lock-unreadable' };
+  return { key: id, unlock: () => { o.sh(`[ "$(cat ${l}/owner 2>/dev/null)" = ${token} ] && rm -rf ${l}; exit 0`); } };
+}
+/** The acquire step alone (exported for the multi-process race proof): mkdir wins or reports busy/stale — it never moves or deletes. */
+export function prlVmLockScript(dir: string, id: string, token: string, ttlSec: number) {
+  const l = `"$HOME/${dir}/${id}"`;
+  return `mkdir -p "$HOME/${dir}" || exit 3
+if mkdir ${l} 2>/dev/null; then printf %s ${token} > ${l}/owner && echo got; exit 0; fi
+# OP 12-18 r1f: never hide an error — a lock whose age cannot be read is «unreadable» (fail now), not «busy» (wait forever).
+old=$(find ${l} -maxdepth 0 -mmin +${Math.ceil(ttlSec / 60)} 2>/dev/null); rc=$?
+if [ ! -e ${l} ]; then echo busy; exit 0; fi
+if [ $rc -ne 0 ]; then echo unreadable; exit 0; fi
+if [ -n "$old" ]; then echo stale; else echo busy; fi`;
+}
+
+/** The base snapshot by NAME (`prlctl snapshot-list <vm> -j` · id → { name }). Exactly one match = its id. Never creates, deletes or
+ *  switches anything — a missing base is OP's one-time job (the user's own snapshots stay untouched). */
+export function baseSnapshot(run: PrlRun, vm: string, name: string): { id: string } | { reason: 'prl-base-snapshot-missing' | 'prl-base-snapshot-ambiguous' | 'prl-snapshot-list' } {
+  const r = run(['snapshot-list', vm, '-j'], 30_000);
+  if (r.status !== 0 || r.timedOut) return { reason: 'prl-snapshot-list' };
+  let list: Record<string, { name?: unknown }>;
+  try { list = JSON.parse(r.stdout.trim() || '{}'); } catch { return { reason: 'prl-snapshot-list' }; }
+  if (!list || typeof list !== 'object' || Array.isArray(list)) return { reason: 'prl-snapshot-list' };
+  const ids = Object.entries(list).filter(([, v]) => v && typeof v === 'object' && v.name === name).map(([id]) => id);
+  if (!ids.length) return { reason: 'prl-base-snapshot-missing' };
+  if (ids.length > 1 || !NAME.test(ids[0]!)) return { reason: 'prl-base-snapshot-ambiguous' };
+  return { id: ids[0]! };
+}
+
 /** Snapshot → resume → fn → snapshot again, whatever fn did. The VM ends suspended or the result says so. A VM stuck in a
  *  transitional state is unstuck once (exact PID) and switched again — the restore row names what was killed. */
 export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick) {
@@ -143,14 +270,18 @@ const ps1 = (text: string) => Buffer.concat([BOM, Buffer.from(text, 'utf8')]);
 /** ScenarioTransport for a Parallels guest. The UIA runner runs directly in the logged-in session
  *  (`--current-user`), so no scheduled task, password or elevation is involved. */
 export function prlctlTransport(o: { run: PrlRun; vm: string; dir: string; timeoutMs: number;
-  config: (steps: unknown[], settings?: DeploySettings) => unknown; python: string }): ScenarioTransport {
-  const g = guest(o.run, o.vm, o.timeoutMs);
+  config: (steps: unknown[], settings?: DeploySettings) => unknown; python: string;
+  /** PRL-TRANSPORT-DEPLOY-RETRY: files through the dedicated share · transient retry for idempotent calls · ready settle count ·
+   *  guest paths that must not be visible (the carrier's home share). */
+  share?: CarrierShare; retry?: ExecRetry; settle?: number; denyGuestPaths?: readonly string[]; sleep?: (ms: number) => void }): ScenarioTransport {
+  const g = guest(o.run, o.vm, o.timeoutMs, undefined, { share: o.share, retry: o.retry, settle: o.settle, sleep: o.sleep });
   let ids: string[] = [];
   return {
     async deploy(steps, settings) {
       ids = steps.map(s => s.id);
       await g.ready();
       g.mkdir();
+      if (o.share && o.denyGuestPaths?.length && g.visible(o.denyGuestPaths)) throw Error('home share visible in guest');
       g.put('uia_runner.py', readFileSync(resolve(import.meta.dir, '../../scripts/win-scenario/uia_runner.py')));
       g.put('scenario.json', Buffer.from(JSON.stringify(o.config(steps, settings))));
     },
@@ -194,13 +325,15 @@ try {
 [IO.File]::WriteAllText((Join-Path (Get-Location) 'probe.json'), ($facts | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding $false))
 `;
 
-export async function vmProbe(t: PrlTarget, dir: string, run: PrlRun = prlRun(t.host), timeoutMs = 120_000) {
+export async function vmProbe(t: PrlTarget, dir: string, run: PrlRun = prlRun(t.host), timeoutMs = 120_000,
+  opts: { retry?: ExecRetry; share?: CarrierShare; settle?: number; denyGuestPaths?: readonly string[] } = {}) {
   const steps: { step: string; ms: number }[] = [];
   const timed = <T>(step: string, fn: () => T) => { const t0 = Date.now(); const v = fn(); steps.push({ step, ms: Date.now() - t0 }); return v; };
   const out = await withSnapshot(t, run, async () => {
-    const g = guest(run, t.vm, timeoutMs);
+    const g = guest(run, t.vm, timeoutMs, undefined, opts);
     const t0 = Date.now(); await g.ready(); steps.push({ step: 'ready', ms: Date.now() - t0 });
     timed('mkdir', () => g.mkdir());
+    if (opts.share && opts.denyGuestPaths?.length && g.visible(opts.denyGuestPaths)) throw Error('home share visible in guest');
     timed('put', () => g.put('probe.ps1', ps1(PROBE_PS1)));
     timed('script', () => g.script('probe.ps1'));
     const facts = timed('get', () => JSON.parse(g.get('probe.json').toString('utf8')));

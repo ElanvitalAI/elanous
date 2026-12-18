@@ -72,7 +72,7 @@ export function isBareWebChatOrigin(
  * OP #113435 — what the bare surface forwards, SERVER-DELIVERED (the same
  * channel as the bare meta). Not bare (no bare meta) => everything is
  * forwarded (daemon-direct, unchanged). Bare => only the paths in the
- * `elanous-bare-capabilities` meta (a bare meta WITHOUT it fails closed).
+ * `elanous-bare-capabilities` meta (a bare meta WITHOUT it falls back to the shared defaults).
  * Single source of the set: src/relay/bare-surface.ts. Gated centrally in
  * DaemonClient and the debug forwarder — pollers carry no bare check.
  */
@@ -90,8 +90,10 @@ export function surfaceForwards(
   }
   const pathname = path.split('?')[0]!.split('#')[0]!;
   // A bare host whose HTML carries the bare meta but no capabilities meta (an older Nexus) falls back to the shared
-  // default set: pollers stay gated and the chat pair keeps working — never a dead chat.
-  const forwarded: readonly string[] = content == null ? BARE_WEBCHAT_FORWARDED_API_PATHS : parseBareCapabilities(content);
+  // default capabilities: pollers stay gated while chat and single-session restoration can reach the relay.
+  const forwarded: readonly string[] = content == null
+    ? [...BARE_WEBCHAT_FORWARDED_API_PATHS, BARE_WEBCHAT_SESSION_ITEM_CAPABILITY]
+    : parseBareCapabilities(content);
   return forwarded.includes(pathname)
     || (forwarded.includes(BARE_WEBCHAT_SESSION_ITEM_CAPABILITY) && /^\/v1\/sessions\/store\/[^/]+$/.test(pathname));
 }

@@ -38,3 +38,9 @@ retarget:
   test_proves: [core, universe]
 # Default world for a planned scene when `--world` is not given (a contract's sim.device wins).
 default_world: supervisors
+# CONTRACT-GATE-CENTRAL (OP 12-18 20:1x · 대표 «요구사항은 중앙화 로직을 통과해 진행») — registered is not proved: core-proof (the pregate
+# launcher) also plans the bound cells' present core scenes («contract-scene: <CELL>·<world>/<SCENE>») and the pregate worker RUNS
+# them on the gate tree (`eln work cell contract-scenes`) · red = PREGATE RED · could not run = unmeasured (named · never a pass).
+# S: 12-18 32 landed PRs' cells were refused by the judge after landing — nothing before landing ran the contract's scene.
+contract_gate:
+  run_core_scenes: true

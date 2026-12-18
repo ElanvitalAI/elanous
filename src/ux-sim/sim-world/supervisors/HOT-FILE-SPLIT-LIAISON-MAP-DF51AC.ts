@@ -21,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const path = join(ctx.universeRoot, basename(LIAISON_MAP_PATH));
     copyFileSync(LIAISON_MAP_PATH, path);
-    for (const file of imports) copyFileSync(join(dirname(LIAISON_MAP_PATH), file), join(ctx.universeRoot, file));
+    for (const file of [...imports, ...manifest.stage_imports, manifest.board_import]) copyFileSync(join(dirname(LIAISON_MAP_PATH), file), join(ctx.universeRoot, file));
 
     const load = () => loadLiaisonMap(path);
     const owner = (map: ReturnType<typeof loadLiaisonMap>, key: string) =>

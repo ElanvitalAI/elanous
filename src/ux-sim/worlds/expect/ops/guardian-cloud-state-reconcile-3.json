@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GUARDIAN-CLOUD-STATE-RECONCILE-3": {
+      "expect": "green",
+      "reason": "GUARDIAN-CLOUD-STATE-RECONCILE-3: complete census retires the missing spot and clears host-unreachable.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

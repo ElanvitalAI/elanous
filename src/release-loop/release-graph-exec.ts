@@ -21,10 +21,11 @@ import { hostsFor } from '../kit/resource-facts/route.js';
  * State: <stateRoot>/release-graph/<version>/{state.json, ledger.jsonl, logs/}. One tick = `tickRelease`.
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createReadStream, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { gte } from 'semver';
 import { parse as parseYaml } from 'yaml';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -297,6 +298,9 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
   const N = q(files.notesFile); const NP = q(files.notesFile.replace(/\.md$/, '') + '.public.md');
   const SHA = q(join(home, 'cut.sha'));
   const D = q(files.prepDir);
+  // Run against the checkout that will be committed. Remove a rejected worktree so a
+  // resumed cut can fetch a fix and does not wait for a nonexistent hand-cut receipt.
+  const preCut = `(bun install --frozen-lockfile && bun scripts/ci-public-export-import-gate.ts --pre-cut) || (rc=$?; cd ${q(repo)} && git worktree remove --force ${W}; exit "$rc")`;
   const NT = q((opts as { npmTokenFile?: string }).npmTokenFile ?? join(getElanousConfigDir(), 'secrets', 'npm-token'));
   const tree = `cd ${W} && bun bin/elanous.mjs${paths.instanceRoot ? ` --config-dir ${q(paths.instanceRoot)}` : ''}`;
   const pollLedger = join(seat, 'REL', `poll-${v}.jsonl`);
@@ -334,7 +338,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'cut', phase: 'L-1', label: `cut: worktree from origin/main · version bump in 3 files · commit`, needs: [], clock: at('cut'), host: 'mshq', hard: true, expectMin: 2,
       checks: [{ id: 'rehearsal-receipt', onMiss: 'advisory', predicate: { kind: 'json-field', path: join(home, 'rehearsal-receipt.json'), field: 'ok', equals: true },
         waive: 'rehearsal missing / partial → advisory input only (CEO 11-25 19:5x: never a stop)' }],
-      cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))} && bun install --frozen-lockfile` }),
+      cmd: `cd ${q(repo)} && git fetch -q origin main && git worktree add --detach ${W} origin/main && cd ${W} && (${preCut}) && ${releaseCutVersionBumpCommand(v, ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])} && git commit -qam ${q(`release: ${v}`)} && mkdir -p ${q(home)} && git rev-parse HEAD > ${SHA} && printf '{"sha":"%s"}\\n' "$(cat ${SHA})" > ${q(join(home, 'cut.json'))}` }),
     s({ id: 'cut-push', phase: 'L-1', label: `push release/${v} (rejected → adopt or keep local SHA)`, needs: ['cut'], expectMin: 0.5,
       cmd: `cd ${W} && git push -q origin HEAD:refs/heads/release/${v}` }),
     s({ id: 'pregate', phase: 'L-2', label: 'light pregate on the cut (advisory side branch)', needs: ['cut-push'], host: pregateHost ?? 'none', expectMin: 20,
@@ -369,7 +373,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'verify', phase: 'L-7', label: 'verify (install · self-update · uninstall · notes page) — RC≠0 is a known-issue', needs: ['publish', 'docs'], expectMin: 1,
       cmd: `${tree} release verify --version ${v} --public-repo ${pub} --docs-result ${DR}` }),
     ...(gte(v, windows_first_stable) ? desktopPlan.steps : []).map(({ id, needs, minutes }) => s({
-      id, phase: 'L-7', label: id, needs: [needs], expectMin: minutes,
+      id, phase: 'L-7', label: id, needs: [needs], hard: true, expectMin: minutes,
       cmd: `cd ${W} && ${desktopPlan.command} ${q(id)} ${q(v)} ${D} ${SHA}`,
     })),
     // RELEASE-DOCS-ZERO-CHANGE (0.4.10): nothing in this table ever put the public notes on main, so `docs` deployed origin/main with
@@ -923,6 +927,21 @@ export async function tickRelease(version: string, deps: ExecDeps): Promise<Tick
 
 function fileSize(path: string): number { try { return statSync(path).size; } catch { return 0; } }
 
+async function firstCutImportDiagnostic(logPath: string): Promise<string | undefined> {
+  const input = createReadStream(logPath);
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (line.startsWith('Public tree import check:') && !line.startsWith('Public tree import check: skipped ')) return line;
+    }
+  } catch {
+    // The cut's exit code still drives NO-GO if its log cannot be read.
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
 async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary> {
   const now = deps.now(); const nowMs = now.getTime(); const at = now.toISOString();
   const state = loadRun(deps.stateRoot, version);
@@ -1105,9 +1124,26 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       continue;
     }
     if (step.hard) {
+      let causeKind: string | undefined;
+      let cause: string | undefined;
+      const receiptPath = join(logs, `${step.id}.receipt.json`);
+      if (existsSync(receiptPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
+          if (typeof parsed?.causeKind === 'string' && parsed.causeKind) causeKind = parsed.causeKind;
+          if (typeof parsed?.cause === 'string' && parsed.cause) cause = parsed.cause;
+        } catch { /* ignore unreadable failure receipt */ }
+      }
+      // Never promote raw child logs to public blocker cards: they can contain credentials.
+      const causeDetail = cause ? ` (${causeKind ? `${causeKind}: ` : ''}${cause})` : '';
       st.status = 'failed';
-      log({ kind: 'step-failed', step: step.id, exit, log: join(logs, `${step.id}.log`), hard: true });
-      stop(step.id, 'graph', `${step.id} exited ${exit}${rc === null ? ' (process gone without rc)' : ''}`);
+      const logPath = join(logs, `${step.id}.log`);
+      log({
+        kind: 'step-failed', step: step.id, exit, log: logPath, hard: true,
+        ...(causeKind ? { causeKind } : {}), ...(cause ? { cause } : {}),
+      });
+      const diagnostic = step.id === 'cut' ? await firstCutImportDiagnostic(logPath) : undefined;
+      stop(step.id, 'graph', `${step.id} exited ${exit}${rc === null ? ' (process gone without rc)' : ''}${causeDetail}${diagnostic ? ` · ${diagnostic} (see ${logPath})` : ''}`);
     } else if (strict) {
       st.status = 'failed';
       log({ kind: 'step-failed', step: step.id, exit, hard: false, noncritical: true });

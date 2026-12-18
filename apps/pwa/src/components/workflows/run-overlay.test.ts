@@ -91,6 +91,20 @@ describe('U1 — synthetic ledger with a retry and a needs-human → matching ba
 });
 
 describe('C1 — projection only · replay · organ → stage · appended nodes', () => {
+  test('delivery progress distinguishes a blocked landing from completed stages', () => {
+    seq = 0;
+    const steps = [enter('implementation', 1), exit('implementation', 'pass'), edge('implementation', 'review'),
+      enter('review', 1), exit('review', 'pass'), edge('review', 'judgment'),
+      enter('judgment', 1), exit('judgment', 'pass'), edge('judgment', 'landing'),
+      enter('landing', 1), exit('landing', 'blocked')];
+    const ledger = { runId: 'delivery', graphVersion: null, status: 'blocked', steps };
+    const { nodes } = runOverlay(ledger);
+    expect(Object.values(nodes).map(b => [b.node, nodeBadgeText(b)])).toEqual([
+      ['implementation', '✓ done'], ['review', '✓ done'], ['judgment', '✓ done'], ['landing', '⛔ blocked'],
+    ]);
+    expect(runOverlay(ledger, { uptoSeq: 10 }).nodes.landing!.state).toBe('running');
+  });
+
   test('running · failed · skipped from the ledger words', () => {
     seq = 0;
     const steps = [enter('a', 1), exit('a', 'fail'), edge('a', 'b'), enter('b', 1),

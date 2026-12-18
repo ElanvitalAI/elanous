@@ -1,0 +1,14 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: HOT-FILE-SPLIT-SEAMS-B9A40F
+    module: src/ux-sim/sim-world/self-implement/HOT-FILE-SPLIT-SEAMS-B9A40F.ts
+fixture:
+  goal: "Build the synthetic feature"
+  diagnostic: "error: provisionDerivedUniverse unavailable"
+  ordinaryTranscript: "The child reported progress"
+  completion:
+    timedOut: false
+    reachedCompletion: true
+    toolCalls: 1
+    changed: false

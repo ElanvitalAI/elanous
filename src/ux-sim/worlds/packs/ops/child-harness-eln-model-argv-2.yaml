@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+seeds: [1, 2, 3]
+scenarios:
+  - id: CHILD-HARNESS-ELN-MODEL-ARGV-2
+    module: src/ux-sim/sim-world/ops/child-harness-eln-model-argv-2.ts

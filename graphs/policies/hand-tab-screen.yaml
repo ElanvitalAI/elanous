@@ -48,7 +48,22 @@ classes:
 # First-run dialogs handled only by hand spawn. Keys use els pane send-keys.
 first_run:
   max_transitions: 8
+  # 판정 근거 아님 — 이 줄이 보이면 LLM 을 부르지 않는 캐시 씨앗(옛 서명). 처음 보는 입력줄·배너는 judge 가 판정한다.
   prompt_signatures: ["›", "Type your message", "Ask anything"]
+  # HAND-SCREEN-SELF-HEAL (대표 12-18 «LLM 을 써야 · 정해진 텍스트를 기대하면 안 됨»): 위 규칙(screens)에 안 걸린 화면 = 저가 LLM 분류기
+  # {ready·banner·consent·login·error·busy} ⊕ 허용 키 · 위험 낱말이 보이면 어떤 키·입력도 보내지 않는다(거절) · 판정은 화면 해시로
+  # 캐시하되 그 spawn 이 첫 줄까지 간 뒤에만 승격(카나리) · LLM 시간초과·실패·상한 초과 = 구조 폴백(화면이 stable_reads 번 그대로 ·
+  # 선택 메뉴 없음 → 입력 대기로 본다).
+  judge:
+    llm_role: classify          # user-config 역할 라우터(저가 tier) — 모델은 코드에 없다
+    max_calls_per_spawn: 3
+    timeout_ms: 30000
+    max_tokens: 200
+    allowed_keys: [Enter, Down, Up, Tab, Space]   # els send-keys 가 받는 것만(esc·ctrl 거부)
+    # 판정 결과와 상관없이 거절(자동 키 0). «approve» 는 넣지 않는다 — agy 1.6 입력줄 «auto-approved» 가 걸린다.
+    danger_terms: ["paid", "credits", "billing", "purchase", "payment", "upgrade", "subscribe", "charge", "authorize", "grant access",
+      "grant permission", "data collection", "usage statistics", "유료", "결제", "과금", "구매", "권한 승인"]
+    stable_reads: 2
   screens:
     first-run-data-collection-yes-selected:
       signatures: ["❯ Yes\n  No", "› Yes\n  No"]

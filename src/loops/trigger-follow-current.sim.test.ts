@@ -82,7 +82,7 @@ loop:
     const [launch] = listLaunches(db);
     expect(launch?.graphPath).toBe(join(next, file));
     expect({ status: launch?.status, error: launch?.error, events: events.map(event => event.event) }).toEqual({
-      status: 'done', error: null, events: ['launched', 'fired'],
+      status: 'done', error: null, events: ['launched', 'fired', 'launch-cap'],
     });
     expect(readGraphRun('follow-current', launch!.runId, stateRoot).path).toContain('done');
   } finally {

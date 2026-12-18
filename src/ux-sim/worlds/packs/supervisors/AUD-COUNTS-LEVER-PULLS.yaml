@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: AUD-COUNTS-LEVER-PULLS, module: src/ux-sim/sim-world/supervisors/AUD-COUNTS-LEVER-PULLS.ts }

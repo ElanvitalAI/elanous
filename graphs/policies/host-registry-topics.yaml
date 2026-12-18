@@ -1,0 +1,57 @@
+# Topics: one consumer per row · its selector · what the tag does there. A retire/rm makes the host leave every topic at once.
+topics:
+  browser-fleet:
+    select: 'role:browser'
+    consumer: src/nexus/worker-registry/browser-fleet.ts
+    effect: offers this host to browser fleet visits.
+  gate-desk:
+    select: 'state:active health:ready|health:degraded'
+    consumer: src/kit/gate-desk/live.ts (host_registry kinds)
+    effect: narrows lane room to eligible world registry hosts.
+  rail-global-pin:
+    select: 'os:linux role:hq'
+    consumer: eln rail run (src/cli/rail-ledger-cli.ts)
+    effect: allows a partial rail targeting an eligible Linux headquarters to advance the global desired SHA.
+  # CODEX-MIRROR-HAND-HOSTS (대표 12-10 · OP): `role:codex-mirror` alone had 0 tagged hosts in the world registry (12-10 run.json
+  # targets [] · minim5 kept one device login). Every hand host runs codex hands → every role:hand host is a target too.
+  codex-mirror:
+    select: 'role:codex-mirror | role:hand'
+    consumer: graphs/triggers/codex-mirror.yaml (graphs/loop-agents/guardian/nodes/codex-mirror.ts)
+    effect: receives `eln codex mirror push` (access tokens only · refresh never · the token owner = HQ alone refreshes) every 30 min.
+  test-shard:
+    select: 'role:test-shard'
+    consumer: land train check shards (src/land-graph/land-check-hosts.ts liveCapacityRanking → hostsFor('tsc'))
+    effect: runs the land-time tsc / isolation / ratchet shards, ranked by capacity.
+  release-traffic:
+    select: 'role:release-host | role:release-absorb'
+    consumer: graphs/triggers/release-traffic.yaml (src/res-graphs/release-traffic.ts)
+    effect: release-host is held to few pregate slots in the release window; release-absorb takes the rest.
+    params:
+      release_host_slots: 1
+      release_host_restore_slots: 5
+      absorb_slots: 5
+  job-overrun-reaper:
+    select: 'role:gate|role:test|role:hand|role:hq health:*'
+    consumer: graphs/triggers/job-overrun-reaper.yaml (src/kit/job-overrun/live.ts)
+    effect: the host's registered jobs are measured against their kind's cap · unreachable = «측정 불가» and out of the desk room.
+  gate-review-hand:
+    select: 'role:gate | role:test | role:review | role:hand | role:burst'
+    consumer: every purpose route (eln route host <purpose> · src/kit/resource-facts/route.ts)
+    effect: pregate · full-gate · test-run · review · ta-launch · hand-placement · burst candidates.
+  els:
+    select: 'role:els'
+    consumer: els host list (~/.elanous/els/hosts.json → derived view · HOSTS-HARDCODE-INVENTORY row)
+    effect: els remote panes and update-all targets.
+  golden-image:
+    select: 'role:golden-image'
+    consumer: guardian daily golden image (graphs/triggers/guardian-*.yaml · inventory row)
+    effect: the one host the daily golden image is cut from.
+  shell-keys:
+    # Any health: a machine that is «down» for work routing still gets its shell keys refreshed when it is reachable.
+    select: 'shell:keys health:ready|health:degraded|health:down|health:onboarding'
+    consumer: the ssot shell-sync door (src/cli/secret-ssot-cli.ts · graphs/policies/secret-ssot.yaml)
+    effect: receives <cache_dir>/<file> (0600) for every key in secret-ssot.yaml from the HQ mirror of the GCP SSOT.
+  cost:
+    select: 'billing:spot | billing:ondemand'
+    consumer: guardian cost reports (src/resource-ledger/host-cost-per-hour.ts)
+    effect: counted in the paid VM cost table.

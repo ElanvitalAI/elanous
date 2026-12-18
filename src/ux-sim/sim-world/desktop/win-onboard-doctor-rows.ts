@@ -4,9 +4,10 @@
 //   WIN-ONBOARD-DOCTOR-ROWS-2 `--fix --yes` runs each fix line once (never a person step) · the WSL side reports agy off PATH as
 //                             installed with a PATH fix and keeps the personal-Google-account note
 import assert from 'node:assert/strict';
+import { win32 } from 'node:path';
 import { Command } from 'commander';
 import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
-import type { OnboardingDeps } from '../../../cli/doctor-onboarding.js';
+import { expandPath, loadOnboardingPolicy, type OnboardingDeps } from '../../../cli/doctor-onboarding.js';
 import type { SimWorldScenario } from '../types.js';
 
 const WIN_ENV = { LOCALAPPDATA: 'C:\\Users\\student\\AppData\\Local', APPDATA: 'C:\\Users\\student\\AppData\\Roaming', USERPROFILE: 'C:\\Users\\student', PATH: 'C:\\Windows' };
@@ -67,6 +68,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.ok(pwsh && !pwsh.optional && /PowerShell\\7/.test(pwsh.fix ?? ''), 'PowerShell 7 row: required, ZIP into the user folder when winget is missing');
       const human = await runDoctor(['--classroom'], cleanWindows());
       assert.ok(human.at(-1)?.startsWith('To do:'), 'the --classroom alias prints the same report with a to-do line');
+      const spec = loadOnboardingPolicy().tools.find(t => t.id === 'claude-code')!;
+      const exe = expandPath(spec.paths!.win32![0]!, cleanWindows())!;
+      const lines: string[] = [];
+      const fixed = JSON.parse((await runDoctor(['--onboarding', '--fix', '--yes', '--json'], cleanWindows([exe]), line => {
+        lines.push(line);
+        return { code: 0, output: '' };
+      })).join('\n')) as Report;
+      const claude = fixed.tools.find(t => t.tool === spec.id);
+      assert.ok(claude?.installed && claude.onPath === false && claude.status === 'human');
+      assert.equal(claude.fix, undefined);
+      assert.ok(claude.human?.includes(win32.dirname(exe)) && claude.human.includes('open a new terminal'));
+      assert.ok(lines.length > 0);
+      assert.deepEqual(lines.filter(line => /--user-path|SetEnvironmentVariable/i.test(line)), []);
+      assert.ok(!fixed.ran?.some(step => step.id === spec.id));
       ctx.recorder.event('onboarding.doctor.rows', { side: r.side, todo: r.todo, tools: r.tools.map((t) => `${t.tool}:${t.status}`) });
       return { ok: true };
     },

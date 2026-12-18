@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEBCHAT-SESSION-HANDOFF": {
+      "expect": "green",
+      "reason": "Runs the existing synthetic member-home handoff and webchat API reply test in an isolated child process.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

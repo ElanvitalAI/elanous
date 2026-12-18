@@ -145,7 +145,11 @@ export function recordDoctorVisit(visit: RecordDoctorVisitInput): DoctorVisit {
   const data: Record<string, unknown> = { from: visit.from, symptom: visit.symptom };
   if (typeof visit.evidence === 'string' && visit.evidence.length > 0) data.evidence = visit.evidence;
   if (incidentPrecedents.length > 0) data.incidentPrecedents = incidentPrecedents;
-  appendRunLedgerEntry({ timestamp, runId: visit.runId, event: 'doctor-visit', data }, visit.dir);
+  const outcome = appendRunLedgerEntryChecked(visit.runId, (entries) => {
+    if (entries === null) throw new Error(`run-ledger-missing: ${visit.runId}`);
+    return { append: true, entry: { timestamp, runId: visit.runId, event: 'doctor-visit', data } };
+  }, visit.dir);
+  if (!outcome.appended) throw new Error(`run-ledger-write-refused: ${visit.runId}`);
   debug.log('run-doctor', 'visit', { runId: visit.runId, from: visit.from, symptom: visit.symptom, incidentPrecedents: incidentPrecedents.length });
   return {
     runId: visit.runId,

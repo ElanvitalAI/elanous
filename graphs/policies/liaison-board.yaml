@@ -1,0 +1,23 @@
+# 상황판 줄 정의 (SITUATION-AWARE · 대표 12-01 07:4x) — 상황판(<snapshots>/situation.json · kit/liaison situationLine)의 줄마다 이름·뜻·주인을
+# 여기 한 곳에만 적는다. 모든 루프 에이전트 판단 프롬프트의 고정 앞부분(kit/liaison/agent-situation situationPrimer)이 이 표를 그대로
+# 싣는다(프롬프트 캐시 — 뜻은 짧게 · 표 전체 600자 이하 · 시험이 잰다). 새 줄(착지 천장 · 클라우드 오늘 $ · 원격 탭 판 지연 · 대기 본부
+# 지연 …)이 생기면 여기 한 줄 → 모두에게 퍼진다. stage = kpi_tree 단계(주인 = 그 단계 주인 = R&R A) · owner = 단계 밖 줄의 주인.
+# 사람용 설명: 상황판은 연방 전체가 같은 숫자를 보는 한 장(원천 situation.json · pulse throughput 이 쓴다). 에이전트 턴 맨 끝 «## 연방
+#   상황» 에 ① 상황 한 줄(10분 버킷 · 구간 숫자 «10~14») ② 가장 모자란 단계 → 주인(A) ③ «너(주소)의 영역 줄»(⚠ = 그 단계 A 가 너)이
+#   들어간다. 직접 보기 eln pulse throughput · eln fed snapshot · 내 영역 eln rnr show <주소>. «?» = 못 읽음(0 아님).
+#   캐시 검증 = eln usage cache --site loop-agent: --since 24h (SITUATION-CACHE-VERIFY).
+- { key: lands,     label: 착지,       stage: 착지,          means: '1h 착지 PR/목표' }
+- { key: greens,    label: 초록,       stage: 판정,          means: '1h 판정 통과 칸/목표' }
+- { key: slots,     label: 슬롯,       owner: GUARDIAN,      means: '빈 착지·게이트 슬롯' }
+- { key: ready_prs, label: ready PR,   owner: TRAIN-MANAGER, means: '착지 가능 PR' }
+- { key: review_w,  label: 리뷰 대기,  owner: REVIEW-LOOP,   means: '리뷰 기다리는 PR' }
+- { key: review_s,  label: 리뷰 슬롯,  owner: REVIEW-LOOP,   means: '동시 리뷰 수' }
+- { key: idle,      label: 쉬는 손,    stage: 배정,          means: '준비 칸 두고 쉬는 손(0 이어야)' }
+- { key: blocked,   label: 막힌 손,    owner: DSP,           means: '✋·대기로 멈춘 손(괄호=누구 때문)' }
+- { key: ready,     label: 준비 칸,    stage: 공급,          means: '바로 집을 칸' }
+- { key: incidents, label: 열린 사건,  owner: OP,            means: '연락 지도 사건 중 열린 것' }
+- { key: switch,    label: 손 전환,    stage: 배정-전환,     means: '손이 다음 칸 잡기까지 p50분' }
+# 대기 본부 = 대기 본부 호스트의 승격 준비도 한 줄: 거울 지연 ≤30분 · 무결성(dbs N/N) · lint(본부보다 나빠지지 않음) · 자격(agy·claude·codex) · 승격 도구 · 마지막 연습 ≤7일
+#   → 준비됨/안 됨(빨강 칸 이름) · 원천 seat-state/RES/evidence/hq-backup/{LEDGER,DRILL}.tsv · 빨강 = 사건 hq-standby-not-ready(수호자)
+- { key: hq_standby, label: 대기 본부, owner: GUARDIAN,    means: '승격 준비도' }
+- { key: weakest,   label: 가장 모자란 단계, owner: OP,      means: '목표를 가장 깎는 단계→주인(A) · 너면 그것부터' }

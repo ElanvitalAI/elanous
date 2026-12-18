@@ -35,7 +35,7 @@ expect: [{kind: acted}]
   expect(parsed.errors).toEqual([]);
   const receipt = await runElanSimScene(parsed.scene!);
   expect(receipt.verdict).toBe('unsupported');
-  expect(receipt.reason).toBe('unsupported-kind dsp.observe — M0 바인더: elan-organ.observe, rights-turn.observe');
+  expect(receipt.reason).toBe('unsupported-kind dsp.observe — M0 바인더: coord-homeostasis.observe, elan-organ.observe, rights-turn.observe, run-doctor.observe');
 });
 
 test('the registered DSP scene proves assignment, reclamation, and actual refill injection', async () => {

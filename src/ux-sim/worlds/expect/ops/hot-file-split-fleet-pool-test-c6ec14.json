@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-FLEET-POOL-TEST-C6EC14": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Separate placement and scheduler suites preserve universe isolation and dispatch once after maintenance ends."
+    }
+  }
+}

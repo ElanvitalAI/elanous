@@ -42,7 +42,7 @@ supervisor:
 # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
 # its view tab (`els loop open dsp`) live there · absent = the space of the L0 seat. 대표 11-30 10:1x: DSP is OP's direct
 # loop agent → space OP (like COS) · HND = workers only · SUP = infra loop agents (내부 문서 `FEDERATION-ORG` 공간 원칙).
-space: OP
+space: TC
 # v2 card fields that live only here — graphs/loop-agents/dsp/goal.yaml is GENERATED from this file (eln loop agent gen dsp)
 card:
   control_kpi: idle_hands_with_ready_cells

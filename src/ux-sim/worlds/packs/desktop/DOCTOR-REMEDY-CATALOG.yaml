@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DOCTOR-REMEDY-CATALOG
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CATALOG.ts
+    packages: [apps/desktop]
+  - id: DRC-INSTALLED-PARTS
+    module: src/ux-sim/sim-world/desktop/DOCTOR-REMEDY-CATALOG.ts
+    packages: [apps/desktop]

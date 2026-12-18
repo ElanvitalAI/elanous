@@ -4,7 +4,7 @@ import { readScreenSignatures, screenClass } from '../../../kit/tab-health/index
 
 import type { SimWorldScenario } from '../types.js';
 
-export async function runFirstRun(screens: string[], model = 'agy', readSequence?: string[]) {
+export async function runFirstRun(screens: string[], model = 'agy', readSequence?: string[], judge?: SpawnDeps['screenJudge']) {
   const actions: string[] = [];
   let index = 0;
   let reads = 0;
@@ -27,7 +27,7 @@ export async function runFirstRun(screens: string[], model = 'agy', readSequence
     hqSsh: () => 'hq', gateDomain: () => undefined, hqSeatsRoot: () => '/sim/hq',
     registry: { rows: () => [], bind: () => {}, remove: () => {} },
     federation: { read: () => fed, write: x => { fed = x; }, lint: async () => [] },
-    panes: async () => [], readScreen: async () => screen(),
+    panes: async () => [], readScreen: async () => screen(), ...(judge ? { screenJudge: judge } : {}),
     screenClass: s => screenClass(s, readScreenSignatures()), workEvents: () => [],
     paceById: () => ({}), codexAccountOrder: () => [], releaseCell: async () => '',
   };
@@ -52,5 +52,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ok = result.outcome === 'refused' && result.refusals[0]?.includes('first-run-stuck') === true && actions.length === 1 && actions[0] === 'Down Enter';
     ctx.recorder.event('first-run-stuck', { outcome: result.outcome, refusals: result.refusals, actions });
     return ok ? { ok: true } : { ok: false, reason: 'first-run refusal', diff: JSON.stringify({ result, actions }) };
+  },
+}, {
+  id: 'HAND-SCREEN-SELF-HEAL',
+  title: 'An unseen CLI first screen (agy 1.6 banner ⊕ new input line) spawns with no new literal — cheap-LLM judge, then cache',
+  async run(ctx) {
+    const screen = ['Antigravity CLI 1.6.0', ' ┃ Auto is now the default agent mode', ' ┃ esc to dismiss', '> Auto mode: edits & safe commands auto-approved', '? for shortcuts'].join('\n');
+    const store = new Map<string, unknown>();
+    let calls = 0;
+    const judge: SpawnDeps['screenJudge'] = () => ({
+      classify: async () => { calls++; return JSON.stringify({ state: 'banner', keys: [], why: 'notice · input visible' }); },
+      cache: { get: h => (store.get(h) as never) ?? null, put: (h, v) => { store.set(h, v); } },
+    });
+    const first = await runFirstRun([screen], 'agy', undefined, judge);
+    const second = await runFirstRun([screen], 'agy', undefined, judge);
+    const ok = first.result.outcome === 'spawned' && second.result.outcome === 'spawned' && calls === 1 && second.result.steps.some(s => s.includes('(cache)'));
+    ctx.recorder.event('screen-self-heal', { first: first.result.steps, second: second.result.steps, calls });
+    return ok ? { ok: true } : { ok: false, reason: 'screen self-heal', diff: JSON.stringify({ first: first.result, second: second.result, calls }) };
   },
 }];

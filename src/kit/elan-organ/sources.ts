@@ -196,15 +196,10 @@ async function fedHealthSweepSource(stateRoot: string, now: Date): Promise<Sourc
  *  (graphs/policies/coordinator-organs.yaml board_window: the first N boards not yet cut, in cut order = current..current+N-1) ·
  *  ordered board → priority (priority_order) → longest wait · unit id `<cell>@<board>` · since = the assignment's updated_at.
  *  Read from <state>/release/features.sqlite (the file the coordinators' wake watches). No ledger = a quiet organ (no units). */
-export interface CoordinatorOrganPolicy { readonly boardWindow: number; readonly priorityOrder: readonly string[] }
-export function loadCoordinatorOrganPolicy(path = join(import.meta.dir, '../../../graphs/policies/coordinator-organs.yaml')): CoordinatorOrganPolicy {
-  const { parse } = require('yaml') as typeof import('yaml');
-  const doc = (parse(readFileSync(path, 'utf8')) ?? {}) as { board_window?: unknown; priority_order?: unknown };
-  const w = doc.board_window;
-  if (typeof w !== 'number' || !Number.isSafeInteger(w) || w < 1) throw new Error(`${path}: board_window must be a positive integer`);
-  const order = Array.isArray(doc.priority_order) ? doc.priority_order.filter((x): x is string => typeof x === 'string') : [];
-  return { boardWindow: w, priorityOrder: order };
-}
+// #47893 pregate release-build-gate: the policy loader lives in coordinator-organ-policy.ts (this file holds a main-guarded await —
+// a require() of it breaks the bundle) · re-exported here for its readers
+export { loadCoordinatorOrganPolicy, type CoordinatorOrganPolicy } from './coordinator-organ-policy.js';
+import { loadCoordinatorOrganPolicy, type CoordinatorOrganPolicy } from './coordinator-organ-policy.js';
 export function seatCellRows(stateRoot: string, seat: string, now: Date, policy: CoordinatorOrganPolicy = loadCoordinatorOrganPolicy()): Pending | string {
   const p = join(stateRoot, 'release', 'features.sqlite');
   if (!existsSync(p)) return [];
@@ -219,11 +214,41 @@ export function seatCellRows(stateRoot: string, seat: string, now: Date, policy:
         JOIN features f ON f.id = a.feature_id WHERE a.status = 'yellow' AND COALESCE(NULLIF(a.owner, ''), f.owner) = ?1
         AND a.version IN (${boards.map(() => '?').join(', ')})`).all(seat, ...boards) as { id: string; version: string; since: string; priority: string | null }[];
       const rank = (pr: string | null): number => { const k = pr ? policy.priorityOrder.indexOf(pr) : -1; return k < 0 ? policy.priorityOrder.length : k; };
+      // TC-STALE-PRESCRIPTION-CLOSE (12-18): a cell whose PR already landed carries `landed` — it waits on its judge receipt, not a hand
+      const landed = (require('./cell-landed.js') as typeof import('./cell-landed.js')).landedCellsOf(stateRoot, rows.map(r => ({ id: r.id, version: r.version })));
       return rows.filter(r => Number.isFinite(Date.parse(r.since)))
         .sort((a, b) => boards.indexOf(a.version) - boards.indexOf(b.version) || rank(a.priority) - rank(b.priority) || Date.parse(a.since) - Date.parse(b.since) || a.id.localeCompare(b.id))
-        .map(r => ({ id: `${r.id}@${r.version}`, since: new Date(Date.parse(r.since)).toISOString() }));
+        .map(r => { const pr = landed.get(`${r.id}@${r.version}`); return { id: `${r.id}@${r.version}`, since: new Date(Date.parse(r.since)).toISOString(), ...(pr !== undefined ? { landed: pr } : {}) }; });
     } finally { db.close(); }
   } catch (e) { return `seat-cells:${seat}: ${(e as Error).message}`; }
+}
+
+/** #47893 r1t m5 (TC-STALE-PRESCRIPTION-CLOSE): one cell's own state for the stale-close check — read directly, never inferred from
+ *  «not in pending» · inWindow = its board is one of the window's uncut boards · null = the cell is not on the ledger (never closed). */
+export interface SeatCellState { readonly status: string; readonly owner: string | null; readonly inWindow: boolean; readonly landed?: number }
+export function seatCellStates(stateRoot: string, units: readonly string[], now: Date, policy: CoordinatorOrganPolicy = loadCoordinatorOrganPolicy(),
+  confirm?: (pr: number) => boolean): Map<string, SeatCellState> {
+  const out = new Map<string, SeatCellState>();
+  const p = join(stateRoot, 'release', 'features.sqlite');
+  if (!units.length || !existsSync(p)) return out;
+  const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+  const db = new Database(p, { readonly: true });
+  const cells: Array<{ id: string; version: string; unit: string; status: string; owner: string | null; inWindow: boolean }> = [];
+  try {
+    const boards = new Set((db.query('SELECT version FROM release_schedules WHERE cut_at > ?1 ORDER BY cut_at, version LIMIT ?2')
+      .all(now.toISOString(), policy.boardWindow) as { version: string }[]).map(b => b.version));
+    const q = db.query(`SELECT a.status AS status, COALESCE(NULLIF(a.owner, ''), f.owner) AS owner FROM assignments a JOIN features f ON f.id = a.feature_id
+      WHERE a.feature_id = ?1 AND a.version = ?2`);
+    for (const unit of units) {
+      const at = unit.lastIndexOf('@'); if (at <= 0) continue;
+      const id = unit.slice(0, at); const version = unit.slice(at + 1);
+      const r = q.get(id, version) as { status: string; owner: string | null } | null;
+      if (r) cells.push({ id, version, unit, status: r.status, owner: r.owner, inWindow: boards.has(version) });
+    }
+  } finally { db.close(); }
+  const landed = (require('./cell-landed.js') as typeof import('./cell-landed.js')).landedCellsOf(stateRoot, cells.map(c => ({ id: c.id, version: c.version })), ...(confirm ? [confirm] : []));
+  for (const c of cells) { const pr = landed.get(c.unit); out.set(c.unit, { status: c.status, owner: c.owner, inWindow: c.inWindow, ...(pr !== undefined ? { landed: pr } : {}) }); }
+  return out;
 }
 
 /** DESIGN-DEBUG-ORGAN-SPLIT — open immune cases whose antigen id (`<zone>.<antigen>` · graphs/policies/immune.yaml) starts with

@@ -44,10 +44,13 @@ describe('RX real entry on a fake universe', () => {
     expect(out.steps.map(s => [s.id, s.to])).toEqual([['rx-land-1', 'verified']]);
     const ledger = join(universeRoot, 'elan/train-manager/rx.jsonl');
     const written = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(written[0]).toEqual(expected);
+    // OWNER-BODY-RESOLVE: the stored row names the body that receives it
+    expect(written[0]).toEqual({ ...expected, resolved_body: 'TRAIN-MANAGER', resolved_via: 'self' });
     expect(written[1]).toMatchObject({
       id: 'rx-land-1', status: 'done', actor: 'role:TRAIN-MANAGER/park', why: 'TRAIN-MANAGER-DEPUTY: done',
+      resolved_body: 'TRAIN-MANAGER', resolved_via: 'self',
     });
+    expect(written[2]).toMatchObject({ status: 'verified', resolved_body: 'TRAIN-MANAGER', resolved_via: 'self' });
     expect(readRx(ledger)[0]?.status).toBe('verified');
   });
 });

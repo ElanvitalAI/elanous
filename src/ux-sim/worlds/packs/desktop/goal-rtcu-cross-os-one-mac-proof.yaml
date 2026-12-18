@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-RTCU-CROSS-OS-ONE-MAC-PROOF
+    module: src/ux-sim/sim-world/desktop/goal-rtcu-cross-os-one-mac-proof.ts

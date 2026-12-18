@@ -1,5 +1,5 @@
 enabled: true
-carry: patch_id
+carry: receipt-carry
 # Relative to the active instance (~/.elanous by default).
 receipt_dir: land-graph/win-real-machine
 actor: OP
@@ -50,6 +50,37 @@ runner:
   handoff:
     ko: 실기 불가 · OP waive 필요
     en: Machine unavailable · OP waiver required
+  # WIN-TEST-HOST-PARALLELS-REGISTER (대표 12-18 «Windows 실기 기본 = Parallels · Azure 비용 절약»): a ledger host with role:win-test
+  # ⊕ <vm_tag>:<VM name or UUID> ⊕ <snapshot_tag>:<base snapshot NAME> is a VM carrier — the runner reverts the base snapshot, runs
+  # through `prlctl exec` (files cross the carrier's shared folder), reverts again and leaves the VM suspended. The VM is never a
+  # ledger row of its own. A missing base snapshot is refused (OP makes it once) · user snapshots are never touched.
+  prl:
+    vm_tag: prl-vm
+    snapshot_tag: prl-snapshot
+    # One dedicated shared folder only (OP 12-18: the carrier is a person's laptop — never expose its home to the guest).
+    # Carrier: `prlctl set <vm> --shf-host-defined off --shf-host-add eln-prl-share --path ~/eln-prl-share --mode ro`.
+    host_share: eln-prl-share          # under the carrier's ssh login home
+    guest_share: '\\Mac\eln-prl-share'   # the same folder as the guest sees it (a named host share)
+    # Guest paths that must NOT exist: a visible home/all-disks share = host-not-prepared:home_share (refused · exposure).
+    deny_guest_paths: ['\\Mac\Home', '\\psf\Home']
+    pwsh: pwsh
+    # C2 · one run per VM: an atomic mkdir lock ON THE CARRIER ($HOME/<lock_dir>/<vm uuid>) shared by every runner/scenario/fanout/
+    # vm-probe on any HQ · fail-closed: a lock older than lock_ttl_sec (longer than any run) is never reclaimed automatically — the
+    # run reports prl-lock-stale (journaled → OP hand-off after max_attempts) and OP removes it by hand.
+    lock_dir: .eln-prl-locks
+    lock_ttl_sec: 7200
+    # PRL-TRANSPORT-DEPLOY-RETRY (감독14 12-18): right after resume `prlctl exec` answers «PrlJob_GetResult: Invalid argument» now and
+    # then. Only IDEMPOTENT guest calls (mkdir · numbered part write · combine · share copy · read) retry, only on that answer,
+    # waiting base_ms·2^n up to max_ms, at most `tries` calls · guest scripts/exec never retry. The guest counts as ready after
+    # `ready_settle` no-op answers in a row.
+    exec_retry: { tries: 5, base_ms: 500, max_ms: 8000 }
+    ready_settle: 2
+    # A PR matching any of these waits for an x64 host (arm64 VM proof is not x64 proof): x64-native · low-level UIA ·
+    # timing/performance · first-run network.
+    x64_sensitive:
+      paths: ['**/*{x64,amd64,x86_64}*']
+      labels: [x64-sensitive]
+      markers: ['[x64-sensitive]']
 scenario:
   # Dedicated logged-in test account. Stage the signed, auto-start installer by commit.
   # Never the product exe name (WIN-INSTALLER-NAME-SELF-KILL): an NSIS installer first runs `taskkill /IM <product>.exe /T /F`

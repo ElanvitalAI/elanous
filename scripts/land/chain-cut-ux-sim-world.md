@@ -84,3 +84,47 @@ commands so the graph includes it. Confirm that `fake-gh.ts` leaves the
 largest SCC and run the existing fake GitHub and release checklist tests.
 If the SCC membership persists, trace the remaining return path before
 expanding the cut.
+
+## DSP supply-refill investigation (CHAIN-CUT-UX-SIM-WORLD-1 · 0.4.13)
+
+Measured on clean main `bdb74765ecacfbc926b7570aadeed13036652e8b` before adding the scene.
+The R2 trial above predates this baseline. Both commands exited 0.
+
+```text
+$ bun scripts/land/tsc-radius.ts graph
+TSC_GRAPH files=12257 edges=49786 buildMs=2138 closureMs=64 sccs=10156 largestScc=1882 closure p50=168 p75=4550 mean=2230 p90=4553 max=6744
+$ bun scripts/land/tsc-radius.ts graph --why src/ux-sim/world.ts
+TSC_GRAPH files=12257 edges=49786 buildMs=2803 closureMs=60 sccs=10156 largestScc=1882 closure p50=168 p75=4550 mean=2230 p90=4553 max=6744
+TSC_WHY src/ux-sim/world.ts closure=4549 inLargestScc=true fanIn=28 fanOut=50
+TSC_WHY_EDGE src/ux-sim/world.ts → src/ux-sim/real-target-sandbox.ts closure=39 inLargestScc=false
+```
+
+### Which consumers can break a cycle?
+
+The 50 edges printed by `--why` point outward. To find incoming edges, inspect
+`g.inn[g.index.get("src/ux-sim/world.ts")]` on the same `landGraph` and compare
+each importer's `sccOf(g).comp` with world's component. Only two of 28 importers
+share it. Both are eligible for investigation within UX Sim.
+
+| Consumer → src/ux-sim/world.ts | Finding | Source evidence and possible cut |
+| --- | --- | --- |
+| src/ux-sim/rla-event-response-scorecard.ts | eligible | Line 4 imports only the SimWorld type for the scorecard. Move the required shape to a leaf contract. |
+| src/ux-sim/sim-world/kernel.ts | eligible | Line 16 imports sandboxedRunnerCommand and sandboxIsolationEvents for runner launch and isolation reporting. Extract both helpers together and preserve their events. |
+| src/ux-sim/simkit/run.ts | outside SCC | sandboxedRunnerCommand probes sandbox availability. |
+| src/ux-sim/world-snapshot.ts | outside SCC | parseSimWorld validates the forked spec. |
+| src/ux-sim/world-regression-suite.ts | outside SCC | The default runner dynamically imports createWorld, destroyWorldById and runWorldScenario. The static type edge is absent and out of scope. |
+| src/ux-sim/pod-reuse-world.ts | outside SCC | createWorld, destroyWorld and runWarmPoolReuseWorldScenario drive reuse. |
+| src/cli/sim-cli.ts | outside SCC | Static world lifecycle and scenario imports. |
+| src/tui/entry.ts | outside SCC | Dynamic loadWorld import. |
+| src/ux-sim/real-target-sandbox.ts | absent — out of scope | SuiteCase and SuiteReceipt come from world-contract.ts. The reverse direction appears above. |
+| src/github/remote-call.ts | absent — out of scope | No direct world dependency. |
+| src/github/gh-governor.ts | absent — out of scope | No direct world dependency. |
+| src/self-implement/app-api-budget.ts | absent — out of scope | No direct world dependency. |
+| src/loop-agent/v3/graph-body.ts | absent — out of scope | No direct world dependency. |
+| src/git-fs/git-cli.ts | absent — out of scope | No direct world dependency. |
+| src/ux-sim/git-push-timeout-partial-outcome-remote-verify.ts | absent — out of scope | The fault device has no world import. |
+
+The other 20 incoming edges belong to the runner script and individual scenes
+outside the SCC. Leave them unchanged. The consumer list here follows the
+world contract and sibling cells 3–5, with the two SCC importers identified
+by the graph. No reduction is claimed. Rerun both commands after any cut.

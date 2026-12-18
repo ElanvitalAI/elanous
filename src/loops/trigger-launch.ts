@@ -170,6 +170,7 @@ export function openLaunches(db: Database): LaunchRow[] {
  * runs (exact pid ⊕ start time) and cards `cardTo`. Absent block = no reservation (tests and old packs keep the shared cap only).
  */
 export interface SupervisorReserve {
+  slotsRange?: readonly [number, number];
   slots: number; graphs: readonly string[]; lagMin: number; shedMax: number; cardTo: string;
   /** SUPERVISOR-RESERVE-DERIVED (OP 12-09 19:0x KST): agent.yaml `authority:` values whose loop agents join the reserve by their
    *  wake.registered_as trigger — membership follows the definition, not a hand list (empty = the listed graphs only). */
@@ -198,7 +199,13 @@ export interface SupervisorReserve {
    *  (12-17: the spot door joined the 11 slots · a 10/11 reserve let it take the 11th ahead of land-graph · judge-butler). Absent = one rank. */
   yieldLast?: { graphs: readonly string[]; keepFree: number };
 }
+type TriggerKnobNotice =
+  | { event: 'trigger-knob-clamped'; knob: string; requested: number; effective: number }
+  | { event: 'trigger-knob-read-failed'; level: 'warn'; error: string };
+
 export interface RunTimeoutPolicy {
+  perGraphRange?: readonly [number, number];
+  knobNotices?: readonly TriggerKnobNotice[];
   defaultSec: number; perGraph: Readonly<Record<string, number>>; lagWarnSec: number; deferSec: number; hqMax: number;
   reserve?: SupervisorReserve;
   /** TWO-TIER-CLOCK-REFLEX-THINK: the reflex lane (absent = every trigger is a think run · old packs and sims keep one pool). */
@@ -560,19 +567,46 @@ function parseLandingCritical(raw: unknown): SupervisorReserve['landingCritical'
   return { graphs, slotsRange: [lo, hi], slots: Math.min(hi, Math.max(lo, DEFAULT_LANDING_CRITICAL_SLOTS)) };
 }
 
-function readLandingCriticalSlots(stateRoot: string, landing: NonNullable<SupervisorReserve['landingCritical']>): number {
+function knobRange(raw: unknown, key: string, defaults: number[]): [number, number] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length !== 2 || !raw.every(Number.isSafeInteger) || raw[0] <= 0 ||
+      raw[0] > raw[1] || defaults.some(n => n < raw[0] || n > raw[1])) {
+    throw new Error(`trigger-registry policy: ${key} must be a positive integer range containing the defaults`);
+  }
+  return [raw[0], raw[1]];
+}
+
+/** One GUARDIAN snapshot per tick. Resolve against the unmodified pack so a failed read cannot retain a prior override. */
+function tickKnobs(policy: RunTimeoutPolicy, stateRoot: string): RunTimeoutPolicy {
+  const notices: TriggerKnobNotice[] = [];
+  const r = policy.reserve;
+  const values = new Map<string, number>();
   try {
     const ledger = readKnobs(knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy()));
-    // Map order tracks the original change. A later verification of an older change cannot supersede a newer change.
-    const changes = new Map(ledger.filter(r => r.elan === 'GUARDIAN' && r.knob === 'trigger.landing_critical_slots').map(r => [r.id, r]));
-    const row = [...changes.values()].pop();
-    const value = row?.status === 'applied' || row?.status === 'kept' ? row.to : row?.from;
-    const [lo, hi] = landing.slotsRange;
-    if (typeof value === 'number' && Number.isFinite(value)) return Math.min(hi, Math.max(lo, Math.trunc(value)));
+    // Preserve original change order when verification of an older change arrives late.
+    const changes = new Map(ledger.filter(row => row.elan === 'GUARDIAN').map(row => [row.id, row]));
+    for (const row of changes.values()) {
+      values.set(row.knob, row.status === 'applied' || row.status === 'kept' ? row.to : row.from);
+    }
   } catch (error) {
-    debug.log('loops.trigger-registry', 'landing-critical-knob-read-failed', { error: String(error), slots: landing.slots });
+    notices.push({ event: 'trigger-knob-read-failed', level: 'warn', error: String(error) });
   }
-  return landing.slots;
+  function resolveKnob(knob: string, fallback: number, range?: readonly [number, number]): number {
+    const requested = values.get(knob);
+    if (!range || requested === undefined || !Number.isFinite(requested)) return fallback;
+    const effective = Math.min(range[1], Math.max(range[0], Math.trunc(requested)));
+    if (requested !== effective) notices.push({ event: 'trigger-knob-clamped', knob, requested, effective });
+    return effective;
+  }
+  const perGraph = { ...policy.perGraph };
+  for (const id of Object.keys(perGraph)) {
+    perGraph[id] = resolveKnob(`trigger.per_graph.${id}`, perGraph[id]!, policy.perGraphRange);
+  }
+  const landing = r?.landingCritical;
+  const reserve = r && { ...r, slots: resolveKnob('trigger.supervisor_reserve.slots', r.slots, r.slotsRange),
+    ...(landing ? { landingCritical: { ...landing, slots: resolveKnob('trigger.landing_critical_slots', landing.slots, landing.slotsRange) } } : {}) };
+  for (const notice of notices) debug.log('loops.trigger-registry', notice.event, notice, { level: 'warn' });
+  return { ...policy, perGraph, ...(reserve ? { reserve } : {}), ...(notices.length ? { knobNotices: notices } : {}) };
 }
 
 function parseReserve(raw: unknown): SupervisorReserve | undefined {
@@ -600,7 +634,9 @@ function parseReserve(raw: unknown): SupervisorReserve | undefined {
   const landingCritical = parseLandingCritical(r.landing_critical);
   if (landingCritical && mode !== 'partition') fail('landing_critical', 'used with partition mode');
   const yieldLast = parseYieldLast(r.yield_last, int('slots'));
-  return { slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive' | 'partition',
+  const slotsRange = knobRange(r.slots_range, 'supervisor_reserve.slots_range', [int('slots')]);
+  if (slotsRange && slotsRange[0] <= (yieldLast?.keepFree ?? 0)) fail('slots_range', 'above yield_last.keep_free');
+  return { ...(slotsRange ? { slotsRange } : {}), slots: int('slots'), graphs: graphs as string[], lagMin: int('lag_min'), shedMax: int('shed_max'), cardTo: cardTo as string, mode: mode as 'carve' | 'additive' | 'partition',
     ...((derive as string[]).length ? { deriveAuthority: derive as string[] } : {}), ...(kpiInputs ? { deriveKpiInputs: 'primary' as const } : {}),
     ...(batch !== undefined ? { batchOverSec: batch } : {}), ...(landingCritical ? { landingCritical } : {}), ...(yieldLast ? { yieldLast } : {}) };
 }
@@ -640,7 +676,8 @@ export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
   const reflex = parseReflexLane(y.run_concurrency?.reflex_lane);
   const parsedRate = parseStartRate(y.run_concurrency?.start_rate);
   const startRate = parsedRate && reserve?.mode === 'partition' ? { ...parsedRate, partition: true } : parsedRate;
-  return { hqMax, defaultSec, perGraph: per, lagWarnSec: pos(block.lag_warn_sec, 'lag_warn_sec'),
+  const perGraphRange = knobRange(block.per_graph_range, 'run_timeout.per_graph_range', Object.values(per));
+  return { hqMax, defaultSec, ...(perGraphRange ? { perGraphRange } : {}), perGraph: per, lagWarnSec: pos(block.lag_warn_sec, 'lag_warn_sec'),
     deferSec: pos(block.defer_sec, 'defer_sec'), ...(reserve ? { reserve } : {}), ...(reflex ? { reflex } : {}), ...(startRate ? { startRate } : {}) };
 }
 
@@ -700,6 +737,9 @@ export interface ReserveDecl { graphId: string; lane?: 'reflex'; goalDeadlineMin
  * registered declaration stays (an id not registered yet simply never matches). `excluded` names why, for the roll-up.
  */
 export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly ReserveDecl[], stateRoot?: string): RunTimeoutPolicy {
+  if (stateRoot !== undefined && (policy.perGraphRange || policy.reserve?.slotsRange || policy.reserve?.landingCritical)) {
+    policy = tickKnobs(policy, stateRoot);
+  }
   const r = policy.reserve;
   if (!r) return policy;
   const byId = new Map(decls.map(d => [d.graphId, d]));
@@ -716,7 +756,6 @@ export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly Reserv
   const landingCritical = landing && {
     ...landing,
     graphs: landing.graphs.filter(id => !graphs.includes(id) && byId.get(id)?.lane !== 'reflex'),
-    slots: stateRoot === undefined ? landing.slots : readLandingCriticalSlots(stateRoot, landing),
   };
   return { ...policy, reserve: { ...r, graphs, ...(inputs.size ? { inputs: [...inputs].sort() } : {}), ...(Object.keys(excluded).length ? { excluded } : {}),
     ...(landingCritical ? { landingCritical } : {}) } };

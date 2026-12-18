@@ -328,3 +328,24 @@ describe('BENCH-ISOLATED-ARMS harness ask --bench (CLI 배선)', () => {
     }
   });
 });
+
+describe('scenario reaction receipts', () => {
+  test('compares runs without turning failed measurements into zero', async () => {
+    const { runReactionBench, renderReactionComparison } = await import('./bench.js');
+    const rows = await runReactionBench([
+      { provider: 'alpha', os: 'desktop', speedTier: 'fast' },
+      { provider: 'beta', os: 'desktop', speedTier: 'fast' },
+    ], 3, async (arm, round) => {
+      if (arm.provider === 'beta' && round === 2) throw new Error('offline');
+      return { stages: [{ stage: 'notice', latencyMs: round * 10 }], misjudgments: round === 3 ? 1 : 0, completed: round !== 3 };
+    });
+    expect(rows).toHaveLength(6);
+    expect(rows[4]!.measurement).toBeNull();
+    const table = renderReactionComparison(rows);
+    expect(table).toContain('측정 불가');
+    expect(table).toContain('alpha');
+    expect(table).toContain('beta');
+    expect(table).toContain('2/3');
+    expect(table).toContain('notice');
+  });
+});

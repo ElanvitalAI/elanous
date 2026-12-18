@@ -3,7 +3,7 @@
 //   eln land train run <pr…>    build ⊕ ONE combined check ⊕ back-to-back lands (single writer) · red → riskiest-first isolation
 // Queue order = the order given (landing order). Ledger = <stateRoot>/land-graph/train.jsonl.
 import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
-import { acquireLock, graphLandingClaims, readLedger } from '../land-graph/land-graph.js';
+import { graphLandingClaims, readLedger, withClaimLock } from '../land-graph/land-graph.js';
 import type { LandTrainPolicy } from '../land-graph/train/plan.js';
 import type { ServeDeps, fileQueueStore } from '../land-graph/train/queue.js';
 import type { GreenGitHub, LivePaths } from '../land-graph/train/live.js';
@@ -32,17 +32,14 @@ export function trainIdentityPorts(live: Pick<typeof import('../land-graph/train
 }
 
 /** Serialize train reservation with the single-PR tick's decision and landing reservation. */
-export function liveClaimTake(stateRoot: string): NonNullable<ServeDeps['claimTake']> {
-  return (cars, take) => {
-    const release = acquireLock(stateRoot);
-    if (!release) return [];
-    try {
-      const claims = graphLandingClaims(readLedger(stateRoot));
-      const accepted = cars.filter(car => claims.get(car.pr) !== car.head);
-      take(accepted);
-      return accepted;
-    } finally { release(); }
-  };
+/** TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: the short claim lock (withClaimLock), not the tick's tick.lock held for a whole tick. */
+export function liveClaimTake(stateRoot: string, lock: Parameters<typeof withClaimLock>[2] = {}): NonNullable<ServeDeps['claimTake']> {
+  return (cars, take) => withClaimLock(stateRoot, () => {
+    const claims = graphLandingClaims(readLedger(stateRoot));
+    const accepted = cars.filter(car => claims.get(car.pr) !== car.head);
+    take(accepted);
+    return accepted;
+  }, lock) ?? [];
 }
 
 export async function serveLandTrain(policy: LandTrainPolicy, paths: LivePaths,

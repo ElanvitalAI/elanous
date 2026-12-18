@@ -42,7 +42,7 @@ describe('runDashboardSkillByName foldMode seam', () => {
       foldMode: 'task-unit',
       executeSkill: async (_manifest, _args, _onDelta, opts) => {
         captured = opts;
-        return { provider: 'demo', model: 'demo', fullResponse: '' };
+        return { provider: 'demo', model: 'demo', finalResponse: '', fullResponse: '' };
       },
     }));
 
@@ -55,7 +55,7 @@ describe('runDashboardSkillByName foldMode seam', () => {
     const ran = await runDashboardSkillByName('demo-skill', '', baseDeps({
       executeSkill: async (_manifest, _args, _onDelta, opts) => {
         captured = opts;
-        return { provider: 'demo', model: 'demo', fullResponse: '' };
+        return { provider: 'demo', model: 'demo', finalResponse: '', fullResponse: '' };
       },
     }));
 

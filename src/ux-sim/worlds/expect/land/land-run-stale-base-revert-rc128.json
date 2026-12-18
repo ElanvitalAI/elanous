@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-RUN-STALE-BASE-REVERT-RC128": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The main archive and guard accept 21 additions and refuse a stale copy of owned.txt."
+    }
+  }
+}

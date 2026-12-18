@@ -48,9 +48,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           beat();
         }
         probe.dispose();
-        const p90 = repair.claim(sessionId);
+        const p90 = repair.claim(sessionId)?.p90;
         equal(p90, 3400);
-        ok(p90 !== null);
+        ok(p90 !== undefined);
         const before = loadSession(sessionId, root)?.messages;
         const outcome = await repairInputLag({ stateRoot: ctx.universeRoot, sessionId, p90 }, {
           config: { ...CHAT_DEFAULTS.autoCompact, preserveLastN: 4 },

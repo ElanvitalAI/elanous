@@ -240,7 +240,8 @@ async function exportFrame(frameId: unknown, id: string, deps: DesignBoardsRoute
     const files = await exportDesignFrame(p.repoRoot!, id, frameId);
     const rows = files.map((file) => relative(p.repoRoot!, file));
     debug.log('design.boards', 'frame-exported', { boardId: id, frameId, files: rows });
-    return jsonResponse({ ok: true, files: rows }, 200);
+    // DESKTOP-SHARP-LAZY: no PNG in the export = sharp could not load here — SVG/HTML exported, PNG reported unavailable
+    return jsonResponse({ ok: true, files: rows, ...(rows.some((row) => row.endsWith('.png')) ? {} : { unavailable: ['png'] }) }, 200);
   } catch (error) {
     const text = errorText(error);
     const status = text === 'design frame not found' ? 404 : text === 'empty frame' ? 422 : 400;

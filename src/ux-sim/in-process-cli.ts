@@ -259,7 +259,7 @@ function isolatedEnvironment(
   overrides: InProcessCliOptions['env'] = {},
 ): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith('ELANOUS_')) delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith('ELANOUS_') || key.startsWith('LAND_TRAIN_')) delete env[key];
   // A caller that names PATH means that PATH, not the parent process PATH plus the override.
   if (overrides?.PATH !== undefined) delete env.PATH;
   for (const [key, value] of Object.entries(overrides ?? {})) {
@@ -381,7 +381,7 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
     let exitCode = 0;
     const isolatedEnv = isolatedEnvironment(stateRoot, options.env);
     try {
-      for (const key of Object.keys(process.env)) if (key.startsWith('ELANOUS_')) delete process.env[key];
+      for (const key of Object.keys(process.env)) if (key.startsWith('ELANOUS_') || key.startsWith('LAND_TRAIN_')) delete process.env[key];
       for (const [key, value] of Object.entries(options.env ?? {})) if (value === undefined) delete process.env[key];
       Object.assign(process.env, isolatedEnv);
       setTestStateRoot(stateRoot);
@@ -392,7 +392,16 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
       options.beforeParse?.();
       // Import after selecting the test universe: some CLI modules resolve
       // paths at module initialization. This is the real registered CLI tree.
-      const { program } = await import('../index.js');
+      // The singleton is reused across different commands, so it must not be
+      // permanently initialized with the first command's fast-root subset.
+      const savedFastRoot = process.env.ELANOUS_FAST_ROOT;
+      process.env.ELANOUS_FAST_ROOT = '0';
+      let program: (typeof import('../index.js'))['program'];
+      try { ({ program } = await import('../index.js')); }
+      finally {
+        if (savedFastRoot === undefined) delete process.env.ELANOUS_FAST_ROOT;
+        else process.env.ELANOUS_FAST_ROOT = savedFastRoot;
+      }
       const command = program as unknown as MutableCommand & {
         exitOverride: () => void;
         _exitCallback?: (error: unknown) => void;

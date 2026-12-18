@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,7 +23,7 @@ import { appPolicy, commandFlag, studioRequestDir, studioResultPath, type Studio
 import productPolicy from '../../../../graphs/policies/atelier-product.yaml';
 import grant from '../../../../graphs/policies/compute-grant.yaml';
 import studio from '../../../../graphs/policies/studio-mcp.yaml';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 const imagePngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const renderPng = Buffer.from(
@@ -35,8 +34,11 @@ const renderPng = Buffer.from(
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'ATELIER-WEAVE-CARD-PLACE-RENDER',
   title: 'Canvas runs prompt through image, 3D, booth.place and booth.render via app-shell reopening a closed studio window; MCP calls the same booth.render; timeout fails placement',
-  async run(ctx) {
-    const dir = await mkdtemp(join(tmpdir(), 'canvas-place-render-'));
+  run: ctx => runPlacementScene(ctx, 'all'),
+}];
+
+export async function runPlacementScene(ctx: SimWorldScenarioContext, target: 'all' | 'render') {
+    const dir = await mkdtemp(join(ctx.universeRoot, 'canvas-place-render-'));
     const home = join(dir, 'home');
     const userData = join(dir, 'userdata');
     const downloads = join(dir, 'downloads');
@@ -72,7 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await writeFile(executable, '', { mode: 0o700 });
       await writeFile(join(userData, productPolicy.code_entry.skip_marker), '');
       await writeFile(seats, JSON.stringify({
-        seats: [{ relay: relay.url.origin, token: 'fixture', llm: true, jobs: [studio.seat_jobs[0].id] }],
+        seats: [{ grant: 'grant_0123456789ab', relay: relay.url.origin, token: 'fixture', llm: true, jobs: [studio.seat_jobs[0].id] }],
       }));
 
       const appEvents = new EventEmitter();
@@ -181,6 +183,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
                 }) as unknown as HTMLCanvasElement,
                 canvasBlob: async () => new Blob([renderPng], { type: 'image/png' }),
                 renderPng: async (view?: BoothExportView) => {
+                  // Both Canvas and MCP must render with the placed GLB already attached.
+                  assert.equal(props.props.length, 1);
+                  assert.ok(attached.has(props.props[0]!.id), 'the placed prop must be attached before rendering');
                   renderedViews.push(view?.view);
                   return new Blob([renderPng], { type: 'image/png' });
                 },
@@ -260,12 +265,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await send('input', prompt);
       // C3 requires panel headline so the brand panel card passes before render.
       await send('panel-text', prompt);
-      await click('all');
+      // Video is runnable now. Select render to stop before submitting a video job.
+      if (target === 'render') await send('select', 'render');
+      await click(target === 'render' ? 'selected' : 'all');
 
       // C3 inserts panel at index 4 (render=5, video=6).
       assert.deepEqual(state.model.cards.slice(0, 6).map(c => c.state), ['done', 'done', 'done', 'done', 'done', 'done']);
-      assert.equal(state.model.cards[6].state, 'failed');
-      assert.equal(state.model.cards[6].reason, studio.video.refusals['no-credit'].ko);
+      assert.deepEqual(state.model.cards.map(c => c.kind), ['prompt', 'image', 'gen3d', 'placement', 'panel', 'render', 'video']);
+      if (target === 'render') {
+        assert.equal(state.model.cards[6].state, 'empty');
+      } else {
+        assert.equal(state.model.cards[6].state, 'failed');
+        assert.equal(state.model.cards[6].reason, studio.video.refusals['no-credit'].ko);
+      }
       assert.equal(studioWindows.length, 2, 'app-shell must reopen the closed studio window once for place+panel+render');
       assert.equal(studioWindows[1].isDestroyed(), false);
       assert.equal(props.props.length, 1);
@@ -276,6 +288,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(firstPlacementNote?.includes('m'), 'placement size note must be visible in snapshot');
       const renderFile = state.model.cards[5].output?.path;
       assert.ok(renderFile, 'render card must produce a PNG filename');
+      assert.match(renderFile, /\.png$/);
       const savedCanvasPng = await readFile(join(saveDir, renderFile));
       assert.deepEqual(savedCanvasPng, renderPng);
       assert.deepEqual(Array.from(root.querySelectorAll('article.pending span'), n => n.textContent), []);
@@ -305,7 +318,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(typeof mcpResult.png_path, 'string');
       assert.deepEqual(await readFile(mcpResult.png_path as string), renderPng);
       assert.deepEqual(await readdir(studioRequestDir(home)), []);
-      assert.deepEqual(renderedViews, [policy.export.views[0], 'front']);
+      assert.deepEqual(renderedViews, ['corner', 'front']);
+      assert.notEqual(mcpResult.png_path, join(saveDir, renderFile));
+      if (target === 'render') {
+        ctx.recorder.event('desktop.check', {
+          remaining: firstRun.filter(card => card.state !== 'done').map(card => card.kind),
+          props: props.props.length, renderedViews, pngBytes: savedCanvasPng.length,
+        });
+        return { ok: true } as const;
+      }
 
       // Unresponsive studio window -> placement fails with app-timeout text, render waits (queued).
       respond = false;
@@ -331,11 +352,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       ctx.recorder.event('desktop.check', check);
       assert.equal(check.placementNote, firstRun.find(card => card.kind === 'placement')?.output?.left);
-      return { ok: true };
+      return { ok: true } as const;
     } finally {
       for (const win of openWindows) win.close();
       await relay.stop(true);
       await rm(dir, { recursive: true, force: true });
     }
-  },
-}];
+}

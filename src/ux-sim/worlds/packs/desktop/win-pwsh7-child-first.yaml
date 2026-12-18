@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-PWSH7-CHILD-FIRST
+    module: src/ux-sim/sim-world/desktop/win-pwsh7-child-first.ts

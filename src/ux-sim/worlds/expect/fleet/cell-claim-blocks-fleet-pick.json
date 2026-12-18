@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CELL-CLAIM-BLOCKS-FLEET-PICK": {
+      "expect": "green",
+      "greenSince": "2026-12-18 CELL-CLAIM-BLOCKS-FLEET-PICK",
+      "reason": "The conductor records claim, lease and open PR skips, picks the free cell, and admits all four after expiry and closure."
+    }
+  }
+}

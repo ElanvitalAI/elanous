@@ -111,5 +111,14 @@ export function parseAdaptive(raw: unknown, reviewers: readonly MixReviewer[], b
     bad('adaptive.equal_pair (two distinct reviewers)');
   }
   const snapshotMaxAgeMin = v.snapshot_max_age_min === undefined ? undefined : pct('snapshot_max_age_min', 1, 1440);
-  return { floorPercent, ceilingPercent, minHours, unknownResetHours, supply, ...(pair ? { equalPair: pair as MixReviewer[] } : {}), ...(snapshotMaxAgeMin !== undefined ? { snapshotMaxAgeMin } : {}) };
+  // REVIEW-AMPLE-SUBSCRIPTION-FLOOR (12-18 지시): ample_floor { min_headroom_percent · floor_percent } — both in [0, 100] · floor ≤ ceiling
+  let ample: AdaptivePolicy['ample'];
+  if (v.ample_floor !== undefined) {
+    const a = v.ample_floor && typeof v.ample_floor === 'object' && !Array.isArray(v.ample_floor) ? v.ample_floor as Record<string, unknown> : bad('adaptive.ample_floor');
+    const n = (k: string): number => { const x = a[k]; return typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 100 ? x : bad(`adaptive.ample_floor.${k}`); };
+    const minHeadroomPct = n('min_headroom_percent'); const ampleFloor = n('floor_percent');
+    if (ampleFloor > ceilingPercent) bad('adaptive.ample_floor.floor_percent (above ceiling_percent)');
+    ample = { minHeadroom: minHeadroomPct / 100, floorPercent: ampleFloor };
+  }
+  return { floorPercent, ceilingPercent, minHours, unknownResetHours, supply, ...(ample ? { ample } : {}), ...(pair ? { equalPair: pair as MixReviewer[] } : {}), ...(snapshotMaxAgeMin !== undefined ? { snapshotMaxAgeMin } : {}) };
 }

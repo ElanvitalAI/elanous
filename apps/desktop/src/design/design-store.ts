@@ -13,14 +13,34 @@ export {
 
 import { writeFileSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import sharp from 'sharp';
 import policy from '../../../../graphs/policies/desktop-design-element-menu.yaml';
 import { createDesignStore } from '../../../../src/design/design-store.js';
 import { layerLayout, layerPaint } from '../../../../src/design/layer-style-edit.js';
 import { projectArtifactDirectory } from './project-components.js';
 import type { DesignBoard, DesignFrame, DesignLayer } from './design-model.js';
+import { debug } from '../../../../src/debug/log.js';
+
+type SharpFactory = typeof import('sharp');
+/**
+ * DESKTOP-SHARP-LAZY — sharp (native) loads only when a PNG export runs, never at module load: the 0.4.18 Windows installer
+ * shipped without sharp's native parts and a static import crashed the app on first launch. When sharp cannot load, the export
+ * still writes SVG and HTML and leaves the PNG out (PNG export unavailable); app start never depends on it.
+ */
+let sharpLoad: Promise<SharpFactory | null> | null = null;
+function loadSharpForExport(): Promise<SharpFactory | null> {
+  sharpLoad ??= import('sharp').then((module) => (module.default ?? module) as SharpFactory, (error: unknown) => {
+    debug.log('design', 'png-export-unavailable', { reason: error instanceof Error ? error.message.split('\n')[0] : String(error) });
+    return null;
+  });
+  return sharpLoad;
+}
 
 const EXPORT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+/** Any entry at the path (file, folder or symlink, dangling included) takes the name. */
+function takenName(path: string): boolean {
+  try { lstatSync(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+
 const EXPORT_NAME_ATTEMPTS = 1000; // not-policy: bound on «-<n>» suffixes tried before a re-export gives up
 const escapeXml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -89,7 +109,8 @@ export async function exportDesignFrame(projectRoot: string, boardId: string, fr
   if (!board || !frame) throw new Error('design frame not found');
   if (!frame.layers.length) throw new Error('empty frame');
   const svg = renderDesignFrameSvg(board, frame);
-  const png = await sharp(Buffer.from(svg)).png().toBuffer();
+  const sharp = await loadSharpForExport();
+  const png = sharp ? await sharp(Buffer.from(svg)).png().toBuffer() : null;
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeXml(frame.title)}</title></head><body style="margin:0">${svg}</body></html>`;
   const folder = projectArtifactDirectory(projectRoot, policy.project.outputs_directory, true);
   const ignore = join(folder, policy.project.ignore_filename);
@@ -100,11 +121,15 @@ export async function exportDesignFrame(projectRoot: string, boardId: string, fr
   }
   for (let attempt = 1; attempt <= EXPORT_NAME_ATTEMPTS; attempt += 1) {
     const stem = attempt === 1 ? `${boardId}-${frameId}` : `${boardId}-${frameId}-${attempt}`;
-    const paths = ['png', 'svg', 'html'].map((extension) => join(folder, `${stem}.${extension}`));
+    const outputs: Array<readonly ['png' | 'svg' | 'html', string | Buffer]> = [...(png ? [['png', png] as const] : []), ['svg', svg], ['html', html]];
+    const paths = outputs.map(([extension]) => join(folder, `${stem}.${extension}`));
+    // A stem is free only when none of the three formats exists — also when no PNG is written (sharp unavailable), so an
+    // earlier export's lone PNG is never paired with this frame's SVG/HTML (DESKTOP-SHARP-LAZY r1c).
+    if ((['png', 'svg', 'html'] as const).some((extension) => takenName(join(folder, `${stem}.${extension}`)))) continue;
     // Exclusive creation never overwrites tracked files, symlinks, or earlier exports; a taken name moves to the next suffix.
     const created: string[] = [];
     try {
-      for (const [index, data] of [png, svg, html].entries()) {
+      for (const [index, [, data]] of outputs.entries()) {
         writeFileSync(paths[index]!, data, { flag: 'wx' });
         created.push(paths[index]!);
       }

@@ -72,6 +72,7 @@ policies:   # tier ① — the loop numbers (the kind reads them through pn())
   # REVIEW-POOL-NO-VERDICT (12-13 #45628: 한 head 에 terra 77회 · 73 failed — 실패·거절 런이 상한에 안 세졌다): 같은 키(PR 고유 diff)에서
   # 결과 없이 끝난 실행(실패·정체·과부하·거절 · 릴레이 배치 거절 제외)이 이만큼이면 그 키는 보류(L0 사건) — 새 diff 전까지 재리뷰 0.
   same_head_run_max: 3
+  stall_max_per_head: 3      # Stop after three timeouts on this PR head, independently of reviewer failures.
   review_waiting_max: 0       # KPI: 리뷰가 돌지도 결과도 없는 review-required PR
   # TRAIN-REVIEW-SELF-DISPATCH (12-06 · «security-4 review gave no verdict» 14×/h · Claude OP ran `self review` by hand): the land
   # train asks for a held head's review in the ONE review ledger (via land-train) — served here inside the same slot cap · a request

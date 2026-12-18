@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/IMMUNE-TRIGGER-TICK-ANTIGEN-1": {
+      "expect": "green",
+      "reason": "Real DSP refill reclaims the stale lock, defers to a live writer and rejects an ineligible cell.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

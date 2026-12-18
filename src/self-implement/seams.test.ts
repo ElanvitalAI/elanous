@@ -1,3 +1,5 @@
+import * as seamsPrompt from './seams-prompt.js';
+import * as seamsOutcome from './seams-child-outcome.js';
 // self-implement seam — worktreeHasChanges(버그A·self-commit 감지) + featurePrompt(버그B·PR 금지).
 import { setDefaultTimeout, test, expect, describe, beforeEach, afterEach, spyOn } from 'bun:test';
 import { withTestEnv } from '../../test/helpers/with-test-home.js';
@@ -31,6 +33,14 @@ import { getAskUserQuestionResolver, setAskUserQuestionResolver } from '../ask-u
 function git(cwd: string, ...argv: string[]) {
   return spawnSync('git', argv, { cwd, encoding: 'utf8' });
 }
+
+test('prompt and child outcome seams live in independent modules with the same public behavior', async () => {
+  expect(seamsPrompt.composeFeaturePrompt('sample goal', undefined, undefined, [], '')).toContain('sample goal');
+  expect(seamsOutcome.resolveBootFailureReason('error: provisionDerivedUniverse unavailable', false, 0))
+    .toBe(resolveBootFailureReason('error: provisionDerivedUniverse unavailable', false, 0));
+  expect(seamsOutcome.resolveCompletionDisposition({ timedOut: false, reachedCompletion: true, toolCalls: 1, changed: false }))
+    .toBe('completed-without-changes');
+});
 
 test('Pod child worktree dependency opt-in follows the Job manifest marker', () => {
   expect(podChildDependenciesRequired({})).toBe(false);

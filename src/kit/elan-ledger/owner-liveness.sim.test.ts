@@ -46,6 +46,11 @@ describe('OWNER-LIVENESS-GATE', () => {
     expect(resolveLiveOwner('DSP', fake({ DSP: false, BRD: true }, MAP))).toEqual({ owner: 'BRD', why: 'owner DSP silent → BRD' });
     expect(resolveLiveOwner('DSP', fake({ DSP: false, BRD: false }, MAP))).toEqual({ owner: 'OP', why: 'owner DSP silent → BRD · owner BRD silent → OP' });
   });
+  test('BFS (OWNER-BODY-RESOLVE r1): a dead deputy branch never hides an acting up', () => {
+    // A → deputy B (silent · B → up D) · A → up C (live): C, found before D
+    expect(resolveLiveOwner('A', fake({ A: false, B: false, C: true, D: true }, { A: { deputy: 'B', up: 'C' }, B: { up: 'D' } })))
+      .toEqual({ owner: 'C', why: 'owner A silent → B · owner B silent → C' });
+  });
   test('KEEP: live · not a loop', () => {
     expect(resolveLiveOwner('DSP', fake({ DSP: true }, MAP))).toEqual({ owner: 'DSP', why: null });
     expect(resolveLiveOwner('HAND-02', fake({}, MAP))).toEqual({ owner: 'HAND-02', why: null });

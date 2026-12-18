@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SHARP-LAZY": {
+      "expect": "green",
+      "reason": "The desktop design module loads under Node when sharp cannot load; a frame export writes SVG and HTML and leaves only the PNG out; a static sharp import is RED.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

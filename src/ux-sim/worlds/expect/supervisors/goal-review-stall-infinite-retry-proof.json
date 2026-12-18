@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-STALL-INFINITE-RETRY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Three stalls release all slots and route one incident to OP. A new head gets a fresh budget."
+    }
+  }
+}

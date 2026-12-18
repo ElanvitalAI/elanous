@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DOCTOR-REMEDY-CATALOG-ROLLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Desktop first-run mirror and kit recovery and fail-closed signed kit rollback."
+    }
+  }
+}

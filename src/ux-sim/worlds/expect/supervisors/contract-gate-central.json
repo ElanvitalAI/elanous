@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CONTRACT-GATE-CENTRAL": {
+      "expect": "green",
+      "greenSince": "2026-12-18 CONTRACT-GATE-CENTRAL (this PR)",
+      "reason": "The pregate launcher's core-proof step plans the bound cells' present core contract scenes and the gate worker runs them on the gate tree: a red or expected-red scene is RED contract-scene-red, a scene that cannot run or an unreadable plan is RED CONTRACT_SCENES_UNMEASURED (never a pass) — proved through the real pregate worker entry running real registered scenes, a shared scene runs once, and cells without contracts or PRs without cells plan nothing."
+    }
+  }
+}

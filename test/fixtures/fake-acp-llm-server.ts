@@ -20,8 +20,9 @@
 // such a session leaves `slow-open-prompted` in FAKE_ACP_LLM_STATE (ACP-ABORT-HONOR: an abort while the session opens).
 // PR 2 scenes (ACP-LLM-PR2): MARK:mcp (the agent calls the session's MCP tools: get_weather, then get_time),
 // MARK:attach (echo the prompt block kinds), MARK:late-cancel (late chunk after cancel), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { sessions, persist, restore, type FakeSession, type McpEntry } from './fake-acp-llm-sessions';
+import { mcpRequest, stdioClients } from './fake-acp-llm-mcp-transport';
 import { join } from 'node:path';
 
 const CLAUDE = process.env.FAKE_ACP_LLM_FLAVOR === 'claude';
@@ -34,53 +35,6 @@ const answer = (id: unknown, result: unknown): void => out({ jsonrpc: '2.0', id,
 const fail = (id: unknown, code: number, message: string): void => out({ jsonrpc: '2.0', id, error: { code, message } });
 
 let sessionSeq = 0;
-type McpEntry = { type?: string; name: string; url?: string; headers?: Array<{ name: string; value: string }>; command?: string; args?: string[]; env?: Array<{ name: string; value: string }> };
-type FakeSession = { meta: unknown; model: string; prompts: number; first?: string; mcp: McpEntry[]; history: string[]; how: string; goal?: string; effort?: string; steer?: (text: string) => void; cancel?: () => void; forkedFrom?: string; noMcp?: boolean };
-const sessions = new Map<string, FakeSession>();
-const persist = (sid: string, s: FakeSession): void => { if (STATE) writeFileSync(join(STATE, `session-${sid}.json`), JSON.stringify({ history: s.history, goal: s.goal ?? null })); };
-const restore = (sid: string): { history: string[]; goal: string | null } | null => {
-  const file = STATE ? join(STATE, `session-${sid}.json`) : '';
-  return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-};
-
-// ── minimal MCP client over the session's servers (http or stdio) ──
-const stdioClients = new Map<string, { child: ChildProcessWithoutNullStreams; waiting: Map<number, (v: unknown) => void>; seq: number }>();
-async function mcpRequest(entry: McpEntry, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-  if (entry.url) {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
-    for (const h of entry.headers ?? []) headers[h.name] = h.value;
-    const res = await fetch(entry.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }) });
-    return await res.json() as Record<string, unknown>;
-  }
-  const key = `${entry.command} ${(entry.args ?? []).join(' ')} ${JSON.stringify(entry.env)}`;
-  let c = stdioClients.get(key);
-  if (!c) {
-    const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-    for (const e of entry.env ?? []) env[e.name] = e.value;
-    const child = spawn(entry.command!, entry.args ?? [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
-    const client = { child, waiting: new Map<number, (v: unknown) => void>(), seq: 0 };
-    let buf = '';
-    child.stdout.on('data', (d: Buffer) => {
-      buf += d.toString('utf8');
-      let i = buf.indexOf('\n');
-      while (i >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); i = buf.indexOf('\n');
-        if (!line) continue;
-        const m = JSON.parse(line) as { id?: number };
-        const w = typeof m.id === 'number' ? client.waiting.get(m.id) : undefined;
-        if (w) { client.waiting.delete(m.id!); w(m); }
-      }
-    });
-    stdioClients.set(key, client);
-    c = client;
-  }
-  const id = ++c.seq;
-  return await new Promise((resolve) => {
-    c!.waiting.set(id, resolve as (v: unknown) => void);
-    c!.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
-  });
-}
-
 let mcpDrops = Number(process.env.FAKE_ACP_LLM_MCP_DROP ?? 0);
 /** claude flavor: connect to the session's MCP servers while the session opens (Claude Code 2.1.333). False = started without them. */
 async function attachMcp(entries: McpEntry[]): Promise<boolean> {

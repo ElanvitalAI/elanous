@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-ELAN-INSPECTOR-1": {
+      "expect": "green",
+      "reason": "Live intake narrows at three, stops at five, suppresses replay cards and preserves ordinary routing until the owner deadline.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

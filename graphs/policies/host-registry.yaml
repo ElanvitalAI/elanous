@@ -43,45 +43,7 @@ route_to_health:
 # capacity facts GUARDIAN writes (numbers · each optional)
 capacity_fields: [cores, memGb, memAvailGb, diskFreeGb, load1]
 
-# GUARDIAN-CAPACITY-KNOBS-IN-LEDGER (0.4.14 P0 · 대표 12-13 16:4x «로컬 msb1 을 검사 후보로 — 이렇게 리터럴을 쓰는 구조가 문제 · DB 로
-# 컨트롤 · YAML 로 관리해도 결국 PR 이 생긴다»). This block is the RULE (which knobs exist · their allowed range · what reads them);
-# the VALUE per host lives in the host's world-registry row (meta.capacity.<knob>) and GUARDIAN writes it through the one door:
-#   eln world host set <host> --cap <knob>=<value> --by GUARDIAN --reason "…"      (`--cap <knob>=-` = back to the YAML default)
-# A write outside [min, max] is refused whole (named knob · range) — never clamped silently. Every applied write is one audited
-# `world-actor` row (by · at · reason · the knob). Readers resolve «ledger value → else the owning policy's YAML default»
-# (src/kit/resource-facts/cap-knobs.ts) — no PR to move a host in or out of a pool, or to give it its own load line.
-capacity_knobs:
-  load_line:
-    min: 0.3
-    max: 1.5
-    default: land-checks-remote.yaml capacity.max_load_per_cpu (land tsc · heavy hostsFor) · stage-slots overload line (desk)
-    means: load1 ÷ ncpu above this = the host is busy for capacity ranking (routed last / out). Raise it for a host whose load
-      average counts disk-bound work (macOS) while its CPU is idle.
-  min_free_cores:
-    min: 0
-    max: 32
-    integer: true
-    default: land-checks-remote.yaml capacity.min_free_cores
-    means: ncpu − load1 below this = busy for capacity ranking.
-  mem_reserve_gb:
-    min: 2
-    max: 128
-    default: land-checks-remote.yaml slots.mem_reserve_gb
-    means: RAM the host keeps for itself (OS ⊕ its own seats / hands) — never handed to land checks. A gate-only spot needs less.
-  # JOB-OVERRUN-REAPER (0.4.18 P1): a job past its kind's cap × this factor is reaped on this host (graphs/policies/job-overrun-reaper.yaml).
-  overrun_factor:
-    min: 1
-    max: 3
-    default: job-overrun-reaper.yaml overrun.factor_default
-    means: a loaded or slow host may get a wider margin (never below the declared cap · never more than 3× it).
-  # eligible.<purpose> (route purposes · src/kit/resource-facts/route.ts ROUTE_PURPOSES): 1 = the host takes this purpose even without
-  # the role/tag · 0 = never (health · state · HQ · paid approval still apply on top). Absent = the role/tag decides (as before).
-  eligible:
-    min: 0
-    max: 1
-    per_purpose: true             # a switch: 0 or 1 only (a fraction is refused)
-    default: the role / purpose tag (role:gate · role:test-shard …)
-    means: per-purpose admission override.
+capacity_knobs_file: host-registry-capacity.yaml
 
 # Tag axes: `<axis>:<value>`. A closed axis lists its values; an open axis gives a value pattern.
 axes:
@@ -117,6 +79,12 @@ axes:
   # (graphs/policies/host-liveness.yaml `recovered:` · a person's own machine without this tag gets the notice only).
   experiment:
     values: [allowed]
+  # WIN-TEST-HOST-PARALLELS-REGISTER: a host carrying a Parallels Windows VM for the win-receipt runner — the VM (name or UUID)
+  # and its base snapshot NAME (graphs/policies/land-win-real-machine.yaml runner.prl). The VM itself is not a registry row.
+  prl-vm:   # a name may hold spaces («Windows 11» · passed to prlctl as one quoted argument) · a UUID is safest
+    pattern: '^[\w{}][\w .{}-]{0,79}$'
+  prl-snapshot:
+    pattern: '^[\w{}][\w.{}-]{0,79}$'
 
 # Implications, applied when tags are read (never written back). The legacy route roles (types.ts HOST_ROLES) read as
 # role:<r> without a rule. role:gate → role:test-shard keeps today's land-train shard pool (hostsFor('tsc')) unchanged.
@@ -127,63 +95,7 @@ implies:
 purpose_tags:
   tsc: 'role:test-shard'
 
-# Topics: one consumer per row · its selector · what the tag does there. A retire/rm makes the host leave every topic at once.
-topics:
-  browser-fleet:
-    select: 'role:browser'
-    consumer: src/nexus/worker-registry/browser-fleet.ts
-    effect: offers this host to browser fleet visits.
-  gate-desk:
-    select: 'state:active health:ready|health:degraded'
-    consumer: src/kit/gate-desk/live.ts (host_registry kinds)
-    effect: narrows lane room to eligible world registry hosts.
-  rail-global-pin:
-    select: 'os:linux role:hq'
-    consumer: eln rail run (src/cli/rail-ledger-cli.ts)
-    effect: allows a partial rail targeting an eligible Linux headquarters to advance the global desired SHA.
-  # CODEX-MIRROR-HAND-HOSTS (대표 12-10 · OP): `role:codex-mirror` alone had 0 tagged hosts in the world registry (12-10 run.json
-  # targets [] · minim5 kept one device login). Every hand host runs codex hands → every role:hand host is a target too.
-  codex-mirror:
-    select: 'role:codex-mirror | role:hand'
-    consumer: graphs/triggers/codex-mirror.yaml (graphs/loop-agents/guardian/nodes/codex-mirror.ts)
-    effect: receives `eln codex mirror push` (access tokens only · refresh never · the token owner = HQ alone refreshes) every 30 min.
-  test-shard:
-    select: 'role:test-shard'
-    consumer: land train check shards (src/land-graph/land-check-hosts.ts liveCapacityRanking → hostsFor('tsc'))
-    effect: runs the land-time tsc / isolation / ratchet shards, ranked by capacity.
-  release-traffic:
-    select: 'role:release-host | role:release-absorb'
-    consumer: graphs/triggers/release-traffic.yaml (src/res-graphs/release-traffic.ts)
-    effect: release-host is held to few pregate slots in the release window; release-absorb takes the rest.
-    params:
-      release_host_slots: 1
-      release_host_restore_slots: 5
-      absorb_slots: 5
-  job-overrun-reaper:
-    select: 'role:gate|role:test|role:hand|role:hq health:*'
-    consumer: graphs/triggers/job-overrun-reaper.yaml (src/kit/job-overrun/live.ts)
-    effect: the host's registered jobs are measured against their kind's cap · unreachable = «측정 불가» and out of the desk room.
-  gate-review-hand:
-    select: 'role:gate | role:test | role:review | role:hand | role:burst'
-    consumer: every purpose route (eln route host <purpose> · src/kit/resource-facts/route.ts)
-    effect: pregate · full-gate · test-run · review · ta-launch · hand-placement · burst candidates.
-  els:
-    select: 'role:els'
-    consumer: els host list (~/.elanous/els/hosts.json → derived view · HOSTS-HARDCODE-INVENTORY row)
-    effect: els remote panes and update-all targets.
-  golden-image:
-    select: 'role:golden-image'
-    consumer: guardian daily golden image (graphs/triggers/guardian-*.yaml · inventory row)
-    effect: the one host the daily golden image is cut from.
-  shell-keys:
-    # Any health: a machine that is «down» for work routing still gets its shell keys refreshed when it is reachable.
-    select: 'shell:keys health:ready|health:degraded|health:down|health:onboarding'
-    consumer: the ssot shell-sync door (src/cli/secret-ssot-cli.ts · graphs/policies/secret-ssot.yaml)
-    effect: receives <cache_dir>/<file> (0600) for every key in secret-ssot.yaml from the HQ mirror of the GCP SSOT.
-  cost:
-    select: 'billing:spot | billing:ondemand'
-    consumer: guardian cost reports (src/resource-ledger/host-cost-per-hour.ts)
-    effect: counted in the paid VM cost table.
+topics_file: host-registry-topics.yaml
 
 # GUARDIAN's cloud reconcile (graphs/triggers/host-registry-reconcile.yaml runs it on its own cron).
 reconcile:

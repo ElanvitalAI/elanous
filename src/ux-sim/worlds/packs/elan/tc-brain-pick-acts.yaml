@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: TC-BRAIN-PICK-ACTS
+    module: src/ux-sim/sim-world/elan/tc-brain-pick-acts.ts

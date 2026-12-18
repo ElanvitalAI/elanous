@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LIVE-176200": {
+      "expect": "green",
+      "reason": "The live doctor diagnoses a synthetic review failure and preserves unmeasured input.",
+      "greenSince": "HOT-FILE-SPLIT-LIVE-176200"
+    }
+  }
+}

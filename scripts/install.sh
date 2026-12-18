@@ -387,6 +387,7 @@ TMP=""
 # versions/<name>/ holding only package.json stayed behind. Signals now exit through cleanup, which puts the checkout back
 # and removes a version dir this run created but never activated — `current` only ever points at a complete install.
 PACK_RESTORE_PENDING=0
+STAGE_DIR=""
 VERSION_DIR_CREATED=0
 VERSION_ACTIVATED=0
 cleanup() {
@@ -397,6 +398,7 @@ cleanup() {
   if [ "$VERSION_DIR_CREATED" = 1 ] && [ "$VERSION_ACTIVATED" = 0 ] && [ -n "${VERSION_DIR:-}" ]; then
     rm -rf "$VERSION_DIR" 2>/dev/null || true
   fi
+  [ -z "${STAGE_DIR:-}" ] || rm -rf "$STAGE_DIR" 2>/dev/null || true
   [ -z "$TMP" ] || rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -737,22 +739,32 @@ if [ -n "$INSTALLED_VERSION" ]; then
 fi
 VERSION_NAME="$PACKAGE_VERSION${VERSION_SUFFIX:-}"
 VERSION_DIR="$PREFIX/versions/$VERSION_NAME"
+# LAND-RUN-NO-RESULT-VERSION-DIR-SWAP (12-17 21:20 · 4 land jobs «no land result»): reinstalling the same name used to
+# `bun add` into the live folder, and land-run/finisher jobs started from it died on ENOENT (land-desk.ts · uv_cwd ·
+# a missing module). An installed folder is never rewritten in place: the new copy is built in a staging folder, the
+# old folder is renamed aside (running jobs keep their cwd and open files · prune removes it once nothing holds it),
+# and the staging folder takes the name in one atomic exchange — paths inside versions/<name>/ never go missing.
+INSTALL_DIR="$VERSION_DIR"
 [ -d "$VERSION_DIR" ] || VERSION_DIR_CREATED=1
-mkdir -p "$VERSION_DIR"
-if [ ! -f "$VERSION_DIR/package.json" ]; then
-  printf '{"private":true}\n' > "$VERSION_DIR/package.json"
+if [ -f "$VERSION_DIR/node_modules/elanous/package.json" ]; then
+  STAGE_DIR="$PREFIX/versions/.stage-$VERSION_NAME-$$"
+  INSTALL_DIR="$STAGE_DIR"
+fi
+mkdir -p "$INSTALL_DIR"
+if [ ! -f "$INSTALL_DIR/package.json" ]; then
+  printf '{"private":true}\n' > "$INSTALL_DIR/package.json"
 fi
 # 🩸 2026-09-24 빈 GCP VM 실측: `--offline` 만 쓰면 bun 캐시가 빈 새 기계에서 의존성이 «전부» failed to resolve — 어떤
 #    새 기계에서도 설치가 안 됐다(이 맥은 캐시가 차 있어 가려졌다). ⇒ 캐시로 먼저(빠르고 네트워크 없음) ⊕ 실패하면 레지스트리.
 # Bun is the only runtime prerequisite. Skip lifecycle scripts: Bun otherwise runs optional
 # utf-8-validate native builds on bare Ubuntu and fails without Python/compiler. Optional prebuilt
 # packages (for example sharp) remain in the dependency graph.
-if ! (cd "$VERSION_DIR" && bun add --no-save --ignore-scripts --offline "$INSTALL_TARBALL" >/dev/null 2>&1); then
+if ! (cd "$INSTALL_DIR" && bun add --no-save --ignore-scripts --offline "$INSTALL_TARBALL" >/dev/null 2>&1); then
   echo "dependencies not in the local bun cache — fetching them from the npm registry" >&2
   # bun prints «Blocked N postinstalls» and progress noise here — keep it out of the screen unless this step fails.
   ADD_LOG="$(mktemp "${TMPDIR:-/tmp}/elanous-bun-add.XXXXXX")"
   ADD_RC=0
-  (cd "$VERSION_DIR" && bun add --no-save --ignore-scripts "$INSTALL_TARBALL") >"$ADD_LOG" 2>&1 || ADD_RC=$?
+  (cd "$INSTALL_DIR" && bun add --no-save --ignore-scripts "$INSTALL_TARBALL") >"$ADD_LOG" 2>&1 || ADD_RC=$?
   if [ "$ADD_RC" -ne 0 ]; then
     tail -n 20 "$ADD_LOG" >&2
     rm -f "$ADD_LOG"
@@ -761,6 +773,43 @@ if ! (cd "$VERSION_DIR" && bun add --no-save --ignore-scripts --offline "$INSTAL
   rm -f "$ADD_LOG"
 fi
 echo "If an optional native feature is unavailable, run 'elanous doctor --fix --yes' for repair guidance. The Bun TUI needs no system Node.js, Python, or compiler." >&2
+if [ -n "${STAGE_DIR:-}" ]; then
+  if [ ! -f "$STAGE_DIR/node_modules/elanous/package.json" ] || [ ! -f "$STAGE_DIR/node_modules/elanous/bin/elanous.mjs" ]; then
+    echo "⛔ incomplete install in $STAGE_DIR (package or bin/elanous.mjs missing) — $VERSION_DIR and current were not changed" >&2
+    exit 1
+  fi
+  RETIRED_DIR="$PREFIX/versions/.retired-$VERSION_NAME-$(date -u '+%Y%m%dT%H%M%SZ')-$$"
+  # One atomic exchange (macOS renamex_np RENAME_SWAP · Linux renameat2 RENAME_EXCHANGE) so versions/<name>/ is never
+  # absent; where neither exists, two renames back to back in one process (a microsecond gap, not a whole `bun add`).
+  if ! SWAP_MODE="$("$BUN_EXEC" -e '
+    const { renameSync } = require("node:fs");
+    const [live, stage, retired] = process.argv.slice(-3);
+    const z = (s) => Buffer.from(s + "\0");
+    let swapped = false;
+    try {
+      const { dlopen, FFIType } = require("bun:ffi");
+      if (process.platform === "darwin") {
+        const lib = dlopen("/usr/lib/libSystem.B.dylib", { renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });
+        swapped = lib.symbols.renamex_np(z(stage), z(live), 2) === 0;
+      } else if (process.platform === "linux") {
+        const lib = dlopen("libc.so.6", { renameat2: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });
+        swapped = lib.symbols.renameat2(-100, z(stage), -100, z(live), 2) === 0;
+      }
+    } catch { swapped = false; }
+    // After the exchange the old copy sits at the staging name; a failed rename leaves it there for prune (never deleted here).
+    if (swapped) { try { renameSync(stage, retired); } catch {} process.stdout.write("exchange"); }
+    else {
+      renameSync(live, retired);
+      try { renameSync(stage, live); } catch (error) { renameSync(retired, live); throw error; }
+      process.stdout.write("rename");
+    }
+  ' "$VERSION_DIR" "$STAGE_DIR" "$RETIRED_DIR")"; then
+    echo "⛔ could not swap the new copy into $VERSION_DIR — the running copy stays · current was not changed" >&2
+    exit 1
+  fi
+  STAGE_DIR=""
+  echo "kept the running copy of $VERSION_NAME aside as versions/$(basename "$RETIRED_DIR") ($SWAP_MODE · removed by self-update prune once no process holds it)" >&2
+fi
 # PWA-RUNTIME-LEAN: the package carries the static PWA (apps/pwa/out) built from this commit.
 # Turn it into the .pwa-generations symlink layout so `nexus build` and later swaps work in place
 # without moving it aside, and without installing apps/pwa/node_modules. Never fails the install:

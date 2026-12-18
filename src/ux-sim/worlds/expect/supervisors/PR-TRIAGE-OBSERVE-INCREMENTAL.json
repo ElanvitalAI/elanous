@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-TRIAGE-OBSERVE-INCREMENTAL": {
+      "expect": "green",
+      "greenSince": "2026-12-18 PR-TRIAGE-OBSERVE-INCREMENTAL",
+      "reason": "One changed PR refreshes its receipts. A broken cursor triggers one full read and closed PRs leave the snapshot."
+    }
+  }
+}

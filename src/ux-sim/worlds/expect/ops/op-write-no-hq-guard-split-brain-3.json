@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN-3": {
+      "expect": "green",
+      "reason": "The same host refuses msg post before the HQ handoff and persists exactly one message after it.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

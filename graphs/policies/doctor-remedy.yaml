@@ -1,0 +1,109 @@
+# DOCTOR-REMEDY-CATALOG (WIN-FIRSTRUN-BUN-ADD-HANG · 12-18 14:0x~14:3x «출처 무관 · 모든 사용자 공통 doctor 즉시 대응»)
+# S: when an install, a first run, an update or a connection fails, the person waits or reads an error — the same for anyone
+#    installing at home or at a company. 12-18 measured: the Windows first run's CLI dependencies (~700 packages · 1.4 GB)
+#    took 16 min+ from the npm registry on a fresh Windows 11, and a managed network can block the registry and our domain.
+# C: each known failure shape gets a symptom code and ordered remedies (automatic first, no UAC); the parts a remedy needs
+#    are content-addressed (sha256) and listed in a manifest signed with the desktop feed's Ed25519 key, staged in advance on
+#    several public mirrors — where the bytes come from does not matter. One repair kit file carries manifest + parts for a
+#    PC where every mirror is blocked. The signed manifest can add remedies, so the catalog grows without reinstalling.
+# Q: which symptoms, which remedies in which order, which mirrors, how fast to give up, which keys to trust?
+# A: this file (the base catalog shipped in the app). Readers: apps/desktop/src/doctor-remedy.ts (app · fail-closed) ·
+#    scripts/release-loop/doctor-remedy-publish.ts (publisher). Network preflight = NETWORK-PREFLIGHT-CHECK (own policy).
+version: 1
+doctor_remedy:
+  version: 1
+  # Mirrors in the order the app tries them (first verified wins). {file} = manifest.json or a part's file name.
+  # Each carries the same bytes; a mirror is only a place, never a trust anchor.
+  mirrors:
+    - { id: elanous-cdn, base: 'https://updates.elanous.ai/feed/doctor-remedy/' }
+    - { id: github-releases, base: 'https://github.com/ElanvitalAI/elanous/releases/download/doctor-remedy/' }
+  # Optional public replicas. Release engineering supplies provisioned HTTPS directory
+  # URLs here. Never ship storage credentials, private feeds or customer identifiers.
+  replica_hosts:
+    azure-blob: .blob.core.windows.net
+    npm: unpkg.com
+    oss-cdn: cdn.jsdelivr.net
+  replicas: []
+  manifest_name: manifest.json
+  # A part's file name on every mirror (flat: GitHub release assets have no folders).
+  part_name: '{sha256}-{name}'
+  # Fail fast on a blocked mirror (company proxies often black-hole instead of refusing).
+  connect_timeout_ms: 8000
+  manifest_timeout_ms: 15000
+  # A whole part (the dependency cache is ~360 MB): the next mirror gets its turn after this.
+  part_timeout_ms: 900000
+  manifest_max_bytes: 262144
+  # Trusted signers: kid = sha256(SPKI DER) hex · spki = base64 DER. Same key as the desktop update feed (pointer.json).
+  trusted_keys:
+    - kid: b3608568b752067657b408d0ab2f0f7be0ab44724af0223017c808cf08a46900
+      spki: MCowBQYDK2VwAyEARVAMDKh/Khpy/1QJ4swG3WEjImPg03mlYGxQKMAom70=
+  # Symptom codes → the part kind that repairs them (manifest entries carry symptom, kind, match, min_app_version).
+  symptoms:
+    FIRSTRUN_DEPS_MISSING: cli-deps-cache
+    # 12-18 14:5x: the runtimes the first run fetched from github.com (bun) and nodejs.org (node) — now the same signed
+    # parts, our Seoul-region CDN first (ASIA-NORTHEAST3), GitHub next, the official source only as the last fallback.
+    BUN_RUNTIME_MISSING: bun-runtime
+    NODE_RUNTIME_MISSING: node-runtime
+    INSTALL_FAILED: script-replacement
+    UPDATE_FAILED: config-patch
+    CODEX_APPLY_FAILED: hotfix
+    PERMISSION_FAILED: hotfix
+    WSL_LINE_FAILED: script-replacement
+    BLACK_WINDOW: hotfix
+  # The base catalog: symptom → remedies in order. kinds: part (fetch + verify + apply, automatic) · mirror-order (prefer
+  # the mirrors a network preflight found open) · registry (the package manager's own road) · kit (a repair kit file the
+  # person picks) · reinstall (download the latest installer) · ask-it (the domains to allow — a line to copy to IT).
+  # A signed manifest's `remedies` entries replace a symptom's list (min_app_version gates them).
+  catalog:
+    INSTALL_FAILED:
+      title: Windows installation failed
+      remedies: [mirror-order, part, kit, ask-it]
+    UPDATE_FAILED:
+      title: The update feed configuration is broken
+      remedies: [mirror-order, part, kit, ask-it]
+    CODEX_APPLY_FAILED:
+      title: Codex could not apply its managed settings
+      remedies: [mirror-order, part, kit, ask-it]
+    PERMISSION_FAILED:
+      title: Doctor could not check private file permissions
+      remedies: [mirror-order, part, kit, ask-it]
+    WSL_LINE_FAILED:
+      title: The WSL setup command failed
+      remedies: [mirror-order, part, kit, ask-it]
+    BLACK_WINDOW:
+      title: A PowerShell console appeared during startup
+      remedies: [mirror-order, part, kit, ask-it]
+    FIRSTRUN_DEPS_MISSING:
+      title: The first run could not install Elanous's components
+      remedies: [mirror-order, part, registry, kit, ask-it]
+    NETWORK_BLOCKED:
+      title: A download site is blocked on this network
+      remedies: [mirror-order, kit, ask-it]
+    BUN_RUNTIME_MISSING:
+      title: The Elanous runtime (Bun) is not installed yet
+      remedies: [mirror-order, part, registry, kit, ask-it]
+    NODE_RUNTIME_MISSING:
+      title: Node.js for the tools is not installed yet
+      remedies: [mirror-order, part, registry, kit, ask-it]
+    AU_CONFIG_URL_MISMATCH:
+      # 0.4.18 installs carry an update config that points at GitHub, so a feed download is refused before install
+      # (WIN-AU-CONFIG-URL-MISMATCH): until a fixed build is installed, the remedy is the latest installer.
+      title: Automatic update cannot install this download
+      remedies: [reinstall]
+  # The latest signed installer: the feed's own signed pointer (stable win32.url).
+  reinstall_pointer: https://updates.elanous.ai/feed/pointer.json
+  # The offline repair kit: one file = magic line + JSON header (signed manifest + part index) + part bytes.
+  kit:
+    extension: .elanous-kit
+    magic: ELANOUS-KIT 1
+  # Where verified parts live on the PC (under %LOCALAPPDATA%), and how many package generations stay (current + previous).
+  store_dir: Elanous\parts
+  keep_generations: 2
+  # The publisher (scripts/release-loop/doctor-remedy-publish.ts): bucket from desktop-update-feed.yaml + this prefix, and the
+  # GitHub release that mirrors it (prerelease, never «Latest»).
+  publish:
+    bucket_prefix: feed/doctor-remedy/
+    github_repo: ElanvitalAI/elanous
+    github_tag: doctor-remedy
+    manifest_cache_control: public,max-age=60,must-revalidate
+    part_cache_control: public,max-age=31536000,immutable

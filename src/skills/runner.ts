@@ -9,6 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { recordSkillRunSafe, type SkillRun } from './skill-feedback.js';
 import { readFileSync, readdirSync, existsSync, statSync } from 'fs';
 import { join } from 'path';
+import { mkdir, mkdtemp, readdir } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { LOCAL_SKILLS_DIR } from '../config.js';
 import { parseSkillMd } from './skill-manifest.js';
 export { parseSkillMd, frontmatterText } from './skill-manifest.js';
@@ -248,7 +250,72 @@ import {
   renderPromptInjectionForSystemAddendum,
 } from '../prompt-bank/index.js';
 
+export const SKILL_NODE_CONTRACT = 'skill-envelope@1';
+export const SKILL_NODE_OUTCOMES = ['done', 'rework', 'needs-human', 'failed'] as const;
+
+export interface SkillNodeRunOptions {
+  with: Readonly<Record<string, unknown>>;
+  artifactsDir: string;
+  skillsDir?: string;
+  pluginScoped?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface SkillNodeResult {
+  outcome: typeof SKILL_NODE_OUTCOMES[number];
+  result: unknown;
+  evidence: { files: readonly string[] };
+}
+
+async function skillArtifactRefs(dir: string): Promise<string[]> {
+  const refs: string[] = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) refs.push(...await skillArtifactRefs(path));
+    else if (entry.isFile()) refs.push(pathToFileURL(path).href);
+  }
+  return refs.sort();
+}
+
+export async function runSkillEnvelope(
+  slug: string,
+  ask: string,
+  options: SkillNodeRunOptions,
+): Promise<SkillNodeResult> {
+  const manifest = (options.skillsDir ? parseSkillMd(slug, options.skillsDir) : null)
+    ?? (options.pluginScoped ? null : parseSkillMd(slug, LOCAL_SKILLS_DIR));
+  if (!manifest) throw new Error(`unknown skill '${slug}'`);
+
+  await mkdir(options.artifactsDir, { recursive: true });
+  const dir = await mkdtemp(join(options.artifactsDir, 'skill-'));
+  const declared = manifest.contract === SKILL_NODE_CONTRACT;
+  const context = [
+    `Write deliverable files under this directory: ${dir}`,
+    declared
+      ? `Return a JSON object with result and outcome (${SKILL_NODE_OUTCOMES.join(', ')}).`
+      : 'Return your result as text.',
+  ].join('\n');
+  const response = await executeSkill(manifest, ask, () => {}, {
+    systemContext: context,
+    graphInputs: options.with,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  const evidence = { files: await skillArtifactRefs(dir) };
+  // A hook-stopped turn is a failure for every skill, contract or not — never an empty `done`.
+  if (response.aborted) return { outcome: 'failed', result: `Skill turn aborted by hook: ${response.aborted.reason}`, evidence };
+  if (!declared) return { outcome: 'done', result: response.finalResponse, evidence };
+
+  let output: { outcome?: unknown; result?: unknown } | undefined;
+  try { output = JSON.parse(response.finalResponse); } catch { /* handled below */ }
+  const outcome = SKILL_NODE_OUTCOMES.find(exit => exit === output?.outcome);
+  if (!outcome || !output || !Object.hasOwn(output, 'result')) {
+    return { outcome: 'failed', result: 'Skill returned an invalid skill-envelope@1 result', evidence };
+  }
+  return { outcome, result: output.result, evidence };
+}
+
 export interface SkillManifest {
+  contract?: typeof SKILL_NODE_CONTRACT;
   name: string;          // slug (directory name)
   description: string;
   model?: string;        // routing hint, e.g. 'claude-haiku-4-5', 'gpt-4o-mini', 'grok-4', 'local:llama3'
@@ -430,6 +497,8 @@ export interface AgentBatchStatusInfo {
 }
 
 export interface ExecuteSkillOpts {
+  /** Structured arguments for a graph skill invocation. */
+  graphInputs?: Readonly<Record<string, unknown>>;
   /** Conversation selected by the host, never derived from model tool arguments. */
   sessionId?: string;
   /** Override the provider (by name or model string). */
@@ -511,6 +580,8 @@ export interface ExecuteSkillResult {
   finalResponse: string;
   /** Rendered skill transcript used by interactive surfaces. */
   fullResponse: string;
+  /** SKILL-NODE-ENVELOPE (Terra must) — set when a Turn hook stopped the turn: the empty answer is not a result. */
+  aborted?: { reason: string; from: string };
 }
 
 /** RenderOpts for this skill run's foldable log entries.
@@ -634,7 +705,7 @@ function resolveFilteredSkillCatalog(opts: {
 export function buildSkillMessages(
   manifest: SkillManifest,
   args: string,
-  opts: Pick<ExecuteSkillOpts, 'systemContext' | 'context' | 'priorConversation' | 'promptBankContext'> & { modelId?: string; cwd?: string } = {},
+  opts: Pick<ExecuteSkillOpts, 'systemContext' | 'context' | 'priorConversation' | 'promptBankContext' | 'graphInputs'> & { modelId?: string; cwd?: string } = {},
 ): LLMMessage[] {
   const chatPromptVariant = resolveChatSystemPrompt({
     model: opts.modelId,
@@ -713,6 +784,7 @@ export function buildSkillMessages(
   })();
   const userText = [
     convoBlock,
+    opts.graphInputs ? `Graph inputs: ${JSON.stringify({ ask: args, with: opts.graphInputs })}` : '',
     args ? `Arguments: ${args}\n\n${userPrompt}` : userPrompt,
   ].filter(Boolean).join('\n');
 
@@ -964,6 +1036,7 @@ async function executeSkillUnrecorded(
     : '';
   const messages = buildSkillMessages(manifest, args, {
     systemContext: opts.systemContext,
+    graphInputs: opts.graphInputs,
     context: opts.context,
     modelId: activeModelId,
     priorConversation: opts.priorConversation,
@@ -1041,6 +1114,7 @@ async function executeSkillUnrecorded(
           model: modelHint || provider.defaultModel,
           finalResponse: '',
           fullResponse: display,
+          aborted: outcome.abort,
         };
       }
       if (outcome.output.systemPromptInject && messages[0]?.role === 'system') {

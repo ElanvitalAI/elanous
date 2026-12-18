@@ -154,6 +154,34 @@ describe('scripts/install.ps1', () => {
     expect(source).toMatch(/& bun add --no-save \$installTarball/);
   });
 
+  // WIN-FIRSTRUN-BUN-ADD-HANG (12-18 Azure D2s · fresh Windows 11: the registry road stalled 25 min+) — the desktop app ships
+  // the dependency cache next to its package; the offline try uses it, the registry road stays the fallback.
+  test('installs dependencies from the bundled cache next to -Source before any registry road', () => {
+    const source = readFileSync(installer, 'utf8');
+    const desktopPolicy = readFileSync(resolve(import.meta.dir, '..', 'graphs/policies/desktop-win-native-fallback.yaml'), 'utf8');
+    expect(source).toContain("Join-Path (Split-Path -Parent $Source) 'elanous-deps-cache.tgz'");
+    expect(source).toContain('tar -xzf $depsCacheArchive -C $bundledDepsCache');
+    const setCache = source.indexOf('$env:BUN_INSTALL_CACHE_DIR = $bundledDepsCache');
+    const offline = source.indexOf('bun add --no-save --offline $installTarball');
+    const registry = source.search(/& bun add --no-save \$installTarball/);
+    expect(setCache).toBeGreaterThan(0);
+    expect(setCache).toBeLessThan(offline);
+    expect(offline).toBeLessThan(registry);
+    // a company registry mirror must not make the offline try miss: the try names the registry the cache was filled against,
+    // and the person's registry comes back before the registry road
+    const pin = source.indexOf("$env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/'");
+    expect(pin).toBeGreaterThan(setCache);
+    expect(pin).toBeLessThan(offline);
+    expect(source).toMatch(/finally \{ \$env:BUN_CONFIG_REGISTRY = \$registryBefore \}/);
+    expect(source.indexOf('$env:BUN_CONFIG_REGISTRY = $registryBefore')).toBeLessThan(registry);
+    // the person's own cache setting comes back whatever happened
+    expect(source).toMatch(/finally \{\s*\$env:BUN_INSTALL_CACHE_DIR = \$cacheDirBefore/);
+    // the desktop progress reads the end of the bundled road as a stage
+    expect(source).toContain("Write-Output 'Unpacking bundled dependencies");
+    expect(source).toContain("Write-Output 'Installed dependencies from the bundled cache'");
+    expect(desktopPolicy).toContain("prefix: 'Installed dependencies from the bundled cache'");
+  });
+
   // Bare English Windows Server 2025 (2026-09-25): PowerShell 5.1 reads a BOM-less script in the ANSI code page — the
   // UTF-8 bytes of a non-ASCII sign include 0x94, a cp1252 closing quote, and the whole script failed to parse.
   test('standalone release download uses the selected URL and verifies SHA256SUMS before installing', () => {

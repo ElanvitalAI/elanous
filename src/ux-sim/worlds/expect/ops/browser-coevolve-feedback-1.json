@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BROWSER-COEVOLVE-FEEDBACK-1": {
+      "expect": "green",
+      "reason": "Browser-world repairs a selector but lacks Aside profile research, isolated ego lite capture and persisted provider recovery. Desktop demonstrates all three.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

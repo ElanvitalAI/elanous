@@ -1179,7 +1179,7 @@ function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: R
 /** Observation threshold only: a large affected program is still narrower than the whole repository. */
 export const TSC_GATE_ROOT_LIMIT = 400;
 /** Files tsconfig.gate.json compiles as roots (its `include`); other changed .ts files are never part of that program. */
-const GATE_ROOT_SOURCE = /^(?:src|scripts|test)\/.*\.ts$/;
+const GATE_ROOT_SOURCE = /^(?:src|scripts|test|apps\/desktop\/src)\/.*\.ts$/;
 
 export type RootPlan =
   | { mode: 'affected'; roots: string[]; changedCount: number }
@@ -1271,8 +1271,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     log(`[tsc-gate] PASS — 변경된 .ts 파일 없음 · base=${base} · head=${head} · 전체 diff 파일 ${diffCount}개 · diff .ts ${diffTsCount}개 · 수집 .ts 0개; tsc 실행 없이 통과.`);
     return;
   }
-  // apps/desktop/** is its own Electron package, outside every config this gate runs (root and pwa-env exclude it), so an
-  // export shape change there cannot break anything this gate checks — it must not promote the repository-wide run.
+  // Keep desktop edits in the affected program without promoting the entire repository.
   // (DESKTOP-BROWSER-SPACES-HANDOFF: a desktop-only policy field promoted to full tsc and timed out at 900 s on gcp3/gcp4.)
   const promotionCandidates = new Set([...changed].filter((file) => !file.startsWith('apps/desktop/')));
   const fieldCheck = requiredExportFields(promotionCandidates, base);
@@ -1313,15 +1312,15 @@ export function runGate(io: Partial<GateIo> = {}): void {
     for (const removal of literalRemovals) warn(`  ${removal.referenceFile}:${removal.line}: ${removal.typeName} -= '${removal.literal}' (${removal.file})`);
   }
   const pwaChanged = new Set([...changed].filter((file) => file.startsWith('apps/pwa/')));
-  const desktopChanged = new Set([...changed].filter((file) => file.startsWith('apps/desktop/')));
-  const rootChanged = new Set([...changed].filter((file) => !pwaChanged.has(file) && !desktopChanged.has(file)));
+  const desktopChanged = new Set([...changed].filter((file) => file.startsWith('apps/desktop/src/')));
+  const rootChanged = new Set([...changed].filter((file) => !pwaChanged.has(file) && !file.startsWith('apps/desktop/')));
   let wholeRepository = requiredFields.length > 0 || removedSymbols.length > 0 || parameterIncreases.length > 0;
   const typeChanges = Array.isArray(fieldCheck) ? undefined : fieldCheck.typeChanges;
   const typeSeeds = new Set([...(typeChanges ?? [])].filter((file) => GATE_ROOT_SOURCE.test(file)));
   let typeImporters: string[] = [];
   let wideningFallback: string | undefined;
   let rootPlan = planRootCheck({
-    wholeRepository, rootChanged, env: io.env ?? process.env, cwd,
+    wholeRepository, rootChanged: new Set([...rootChanged, ...desktopChanged]), env: io.env ?? process.env, cwd,
     affectedRoots: (root, files) => {
       const result = io.affectedRoots?.(root, files) ?? reverseImportAffectedRoots(root, files, {}, typeSeeds);
       if (result.roots) {
@@ -1353,10 +1352,11 @@ export function runGate(io: Partial<GateIo> = {}): void {
   }
   // 앱 파일은 각 앱 설정만 소유한다. 전체 승격은 root 설정만 저장소 전체로 올리고,
   // PWA 설정은 언제나 자기 소유 범위만 판정해 진단이 중복 귀속되지 않게 한다.
-  // apps/desktop/** 은 별도 Electron 패키지(apps/desktop/package.json)이므로 root·pwa-env 범위에서 제외한다.
-  const rootExcludes = ['apps/pwa/**', 'apps/desktop/**'];
-  const rootExcludedPrefixes = ['apps/pwa/', 'apps/desktop/'];
-  const rootScope = wholeRepository ? new Set(['**']) : new Set([...rootChanged, ...typeImporters]);
+  // Desktop source belongs to the root program only. Keep Next's environment separate.
+  const rootExcludes = ['apps/pwa/**'];
+  const rootExcludedPrefixes = ['apps/pwa/'];
+  const envExcludedPrefixes = ['apps/pwa/', 'apps/desktop/'];
+  const rootScope = wholeRepository ? new Set(['**']) : new Set([...rootChanged, ...desktopChanged, ...typeImporters]);
   // The root import graph cannot prove that the PWA project has no affected consumers.
   // Use the PWA config's full diagnostic delta while keeping the root check scoped.
   const hasChangedRootExports = [...(typeChanges ?? [])].some((file) => rootChanged.has(file));
@@ -1390,7 +1390,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     removedExportedSymbolCount: removedSymbols.length,
     addedFunctionParameterCount: parameterIncreases.length,
   }, { level: 'info' });
-  log(`[tsc-gate] root 설정 범위 ${rootScope.size}개 관측 (apps/pwa/**, apps/desktop/** 제외).`);
+  log(`[tsc-gate] root 설정 범위 ${rootScope.size}개 관측 (apps/pwa/** 제외).`);
   if (runsPwa) log(`[tsc-gate] PWA 설정 범위 ${pwaScope.size}개 관측.`);
   // K-OP-039: partial installations without PWA dependencies produce fake type errors.
   // A checkout with no root node_modules can instead be measured by the installed compiler;
@@ -1431,7 +1431,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
   // TSC-RADIUS slot ledger (graphs/policies/tsc-radius.yaml): every real tsc of this gate holds a per-host slot sized by its kind, so
   // pregate · land preflight · fleet children on one host never start more typecheck than its RAM holds (12-04 gcp4 OOM · 39 tsc).
   // An injected runTscCmd (unit seams) runs without the ledger.
-  const slotKind = (config: string): SlotKind => config === TYPECHECK_GATE_CONFIG ? 'gate-full'
+  const slotKind = (config: string): SlotKind => config === TYPECHECK_GATE_CONFIG || config.startsWith('tsconfig.gate-desktop.') ? 'gate-full'
     : config === 'tsconfig.pwa-env.json' || config === 'apps/pwa/tsconfig.json' ? 'pwa-env' : 'affected';
   const slottedRun = (config: string) => (cmd: string): TscRun => {
     if (io.runTscCmd) return runTscCmd(cmd);
@@ -1508,7 +1508,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
     rootsConfig = cacheEnabled ? 'tsconfig.gate-roots.incremental.json' : `tsconfig.gate-roots.${process.pid}.${Date.now()}.json`;
     try {
       // `include` is replaced (not merged) so only the listed roots plus ambient declarations enter the program.
-      writeFileSync(join(cwd, rootsConfig), JSON.stringify({ extends: `./${TYPECHECK_GATE_CONFIG}`, include: ['src/**/*.d.ts', 'scripts/**/*.d.ts', 'test/**/*.d.ts'], files: rootPlan.roots }, null, 2), { flag: 'wx' });
+      writeFileSync(join(cwd, rootsConfig), JSON.stringify({ extends: `./${TYPECHECK_GATE_CONFIG}`, include: ['src/**/*.d.ts', 'scripts/**/*.d.ts', 'test/**/*.d.ts', 'apps/desktop/src/**/*.d.ts'], files: rootPlan.roots }, null, 2), { flag: 'wx' });
     } catch (cause) {
       if (rootsConfig && (cause as NodeJS.ErrnoException).code !== 'EEXIST') {
         try { rmSync(join(cwd, rootsConfig), { force: true }); }
@@ -1517,6 +1517,12 @@ export function runGate(io: Partial<GateIo> = {}): void {
       rootsConfig = undefined;
       rootPlan = { mode: 'full', fallbackReason: `임시 tsconfig 쓰기 실패: ${cause instanceof Error ? cause.message : String(cause)}`, roots: rootPlan.roots.length };
     }
+  }
+  // The full config includes desktop declarations only. Add touched sources without pulling in
+  // every optional desktop dependency and test on hosts that install only the root package.
+  if (rootPlan.mode === 'full' && desktopChanged.size) {
+    rootsConfig = `tsconfig.gate-desktop.${process.pid}.${Date.now()}.json`;
+    writeFileSync(join(cwd, rootsConfig), JSON.stringify({ extends: `./${TYPECHECK_GATE_CONFIG}`, files: [...desktopChanged] }), { flag: 'wx' });
   }
   log(`[tsc-gate] root-plan ${JSON.stringify({ mode: rootPlan.mode, roots: rootPlan.mode === 'affected' ? rootPlan.roots.length : rootPlan.roots ?? null, promoted: rootPlan.mode === 'full', reason: rootPlan.mode === 'full' ? rootPlan.fallbackReason : rootPlan.roots.length > TSC_GATE_ROOT_LIMIT ? 'large-affected-kept' : null })}`);
   if (rootPlan.mode === 'affected') {
@@ -1588,13 +1594,13 @@ export function runGate(io: Partial<GateIo> = {}): void {
     if (pwaEnvConfig) log(`[tsc-gate] PWA env 범위 = 영향 루트 ${envRoots!.length}개 (저장소 전체 대신).`);
     let pwaEnvTsc: TscRun & { promotionBaseline?: BaselineDiagnostics };
     const envOverlay = pwaEnvConfig && envRoots ? overlayFor?.(envRoots, 'tsconfig.pwa-env.json', []) : undefined;
-    try { pwaEnvTsc = checkedTsc(envOverlay ? inOverlay(envOverlay) : pwaEnvConfig ? `${tscBin} --noEmit -p ${pwaEnvConfig}` : pwaEnvCommand, envOverlay ? 'tsconfig.overlay.json' : pwaEnvConfig ?? 'tsconfig.pwa-env.json', pwaEnvScope, rootExcludedPrefixes, [], pwaEnvPromotion, true); }
+    try { pwaEnvTsc = checkedTsc(envOverlay ? inOverlay(envOverlay) : pwaEnvConfig ? `${tscBin} --noEmit -p ${pwaEnvConfig}` : pwaEnvCommand, envOverlay ? 'tsconfig.overlay.json' : pwaEnvConfig ?? 'tsconfig.pwa-env.json', pwaEnvScope, envExcludedPrefixes, [], pwaEnvPromotion, true); }
     finally {
       if (pwaEnvConfig) rmSync(join(cwd, pwaEnvConfig), { force: true });
       if (envOverlay) rmSync(envOverlay.dir, { recursive: true, force: true });
     }
     unmeasured = unmeasured || !pwaEnvTsc.ran;
-    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], pwaEnvTsc.promotionBaseline, true, installedCompilerCanMeasure, changed) && passed;
+    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, envExcludedPrefixes, [], pwaEnvTsc.promotionBaseline, true, installedCompilerCanMeasure, changed) && passed;
   }
   if (passed && installedCompilerCanMeasure && missing.includes('apps/pwa/node_modules')) {
     const quotedCwd = `'${cwd.replaceAll("'", "'\\''")}'`;

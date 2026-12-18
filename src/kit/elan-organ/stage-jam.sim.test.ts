@@ -22,7 +22,7 @@ const T = { lands_per_hour: 30, greens_per_hour: 10 };
 
 test('the shipped table parses · only the tc organ reads it · every stage ends on a default cause', () => {
   const p = shipped();
-  expect(p.stages.map(s => s.id)).toEqual(['impl', 'review', 'pregate', 'judge', 'land']);
+  expect(p.stages.map(s => s.id)).toEqual(['supply', 'impl', 'review', 'pregate', 'judge', 'land']);   // ORG-SUPPLY-UNDER-TC: supply first
   expect(loadStageJamPolicy('ux')).toBeNull();
   for (const s of p.stages) expect(s.causes.at(-1)!.when.length).toBe(0);
 });

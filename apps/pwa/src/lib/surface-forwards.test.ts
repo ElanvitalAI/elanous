@@ -66,7 +66,7 @@ test('bare meta without capabilities meta (older server): falls back to the shar
   expect(surfaceForwards('/v1/seat-requests')).toBe(false);
   expect(surfaceForwards('/v1/prompt/stream')).toBe(true);
   expect(surfaceForwards('/v1/chat/events?sessionId=s1')).toBe(true);
-  expect(surfaceForwards('/v1/sessions/store/one?ifExists=1')).toBe(false);
+  expect(surfaceForwards('/v1/sessions/store/one?ifExists=1')).toBe(true);
 });
 
 test('bare: debug batch forwarder makes zero fetches and drains its queue (handled)', async () => {

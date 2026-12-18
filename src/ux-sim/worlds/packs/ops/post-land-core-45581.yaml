@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: POST-LAND-CORE-45581
+    module: src/ux-sim/sim-world/ops/post-land-core-45581.ts

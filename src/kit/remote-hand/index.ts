@@ -289,7 +289,11 @@ export function remoteHandCommand(
   const suffix = extraExports.length ? ` ${extraExports.join(' ')}` : '';
   // ELANOUS_HQ_ELN = the same wrapper for the TUI's in-process idle knock (REMOTE-HAND-KNOCK-HQ · tui/seat-work-pull): without
   // it the knock walked this host's empty board and the hand never took a first turn on HQ.
-  return [shell, '-lc', `export PATH=${dir}/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=${seat} ELANOUS_HQ_ELN=${dir}/.hq-bin/eln${suffix}; exec eln`];
+  // BRAIN-SUPPLIER-BYPASS (대표 12-18 18:2x): the env exports above are read by attribution only — the eln LLM config never reads
+  // ELANOUS_PROVIDER/ELANOUS_MODEL, so a remote hand ran the remote host's own default (codex terra on msb1/minim5). The supplied
+  // brain rides the eln argv (the same `--provider … --model …` form as seat-open seatLaunchCommand).
+  const brain = opts.provider ? ` --provider ${opts.provider}${opts.model ? ` --model ${opts.model}` : ''}` : '';
+  return [shell, '-lc', `export PATH=${dir}/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=${seat} ELANOUS_HQ_ELN=${dir}/.hq-bin/eln${suffix}; exec eln${brain}`];
 }
 
 /** Probe a remote host's OS platform and `$HOME` so Linux VMs never receive a macOS `/Users/...` path. */

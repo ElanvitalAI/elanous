@@ -15,6 +15,10 @@ test('both BYOK scenes complete across all seeds', async () => {
         seed, recorder: { event: (_event: string, payload: typeof events[number]) => events.push(payload) },
       } as unknown as SimWorldScenarioContext);
       expect(events.length).toBeGreaterThan(0);
+      if (scene.id.endsWith('-EDGES')) {
+        expect(events).toContainEqual({ name: 'vault write failure reaches renderer and preserves prior key', pass: true });
+        expect(events).toContainEqual({ name: 'overlapping saves serialize and reach vault', pass: true });
+      }
       expect(events.filter(event => !event.pass)).toEqual([]);
       expect(result).toEqual({ ok: true });
     }
@@ -25,4 +29,13 @@ test('E3: saveWhileBusy is deterministic across 10 consecutive runs', async () =
   for (let run = 0; run < 10; run++) {
     expect(await saveWhileBusy()).toBe(true);
   }
+});
+
+test('BYOK edge scene observes write failure and overlapping saves', async () => {
+  const scene = simWorldScenarios.find(item => item.id.endsWith('-EDGES'))!;
+  const events: { name: string; pass: boolean }[] = [];
+  const result = await scene.run({ seed: 1, recorder: { event: (_: string, payload: typeof events[number]) => events.push(payload) } } as unknown as SimWorldScenarioContext);
+  expect(events).toContainEqual({ name: 'vault write failure reaches renderer and preserves prior key', pass: true });
+  expect(events).toContainEqual({ name: 'overlapping saves serialize and reach vault', pass: true });
+  expect(result).toEqual({ ok: true });
 });

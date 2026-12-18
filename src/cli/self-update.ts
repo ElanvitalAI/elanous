@@ -80,6 +80,10 @@ export interface SelfUpdateDeps {
   cliRoot?: string;
   /** 설치 성공 직후 문서 색인 따라잡기 킥(분리 자식 · 기다리지 않음). 기본 = `<prefix>/bin/elanous docs index`. */
   kickDocsIndex?: (prefix: string) => void | Promise<void>;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER: 설치 성공 직후 doctor 계약 이행 킥(분리 자식 · 기다리지 않음). 기본 = `<prefix>/bin/elanous doctor --upgrade --json`. */
+  kickDoctorUpgrade?: (prefix: string) => void | Promise<void>;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER test seam — the spawn boundary INSIDE the real post-install hook (config dir · spawn · live · exists). */
+  doctorUpgradeHook?: DoctorUpgradeHook;
   git?: (cwd: string, args: string[]) => { status: number | null; stdout: string; stderr: string };
   decide?: (opts: { to: string; cwd: string; out: { log: (s: string) => void; error: (s: string) => void } }) => Promise<RestartNeededResult>;
   run?: (command: string, args: string[], cwd: string, options?: { timeout?: number; env?: Record<string, string> }) => { status: number | null; stderr: string; stdout?: string };
@@ -298,6 +302,25 @@ async function kickDocsIndexAfterInstall(result: SelfUpdateResult, prefix: strin
     if (kick) await kick(prefix);
     else await (await import('../knowledge/docs-index-refresh.js')).kickDocsIndexRefresh(prefix);
   } catch { /* 색인 킥 실패가 갱신을 막지 않는다 — 검색 시 증분이 잇는다 */ }
+}
+
+/** DOCTOR-CONTRACT-CLI-TRIGGER (T3): 새 판이 깔렸으면 그 판의 `bin/elanous doctor --upgrade --json` 을 분리 자식으로 «시작»만 한다 —
+ *  차이 판단은 새 판 자식이 자기 계약으로 한다(구판 계약으로 미리 거르지 않음 · 차이 없으면 자식이 바로 끝남) · 실패해도 갱신 결과는 바뀌지 않는다(다음 데몬 기동 T2 가 잇는다). */
+export interface DoctorUpgradeHook { configDir?: string; spawn?: (command: string, args: string[]) => Promise<void>; live?: boolean; exists?: (path: string) => boolean }
+export async function kickDoctorUpgradeAfterInstall(result: SelfUpdateResult, prefix: string, kick?: (prefix: string) => void | Promise<void>,
+  hook: DoctorUpgradeHook = {}): Promise<void> {
+  if (result.exitCode !== 0 || !result.installedVersion) return;
+  try {
+    if (kick) { await kick(prefix); return; }
+    const [{ kickDoctorUpgrade }, { defaultSpawnDetached }, { getElanousConfigDir }] = await Promise.all([
+      import('./doctor-contract-kick.js'), import('../knowledge/docs-index-refresh.js'), import('../elanous-config-dir.js')]);
+    const command = join(prefix, 'bin', 'elanous');
+    if (!(hook.exists ?? existsSync)(command)) return;
+    // the installing process is the OLD release: the new release's own contract decides what is pending (#47783 r1 must ②)
+    await kickDoctorUpgrade('after-update', { configDir: hook.configDir ?? getElanousConfigDir(), precheck: false,
+      ...(hook.live !== undefined ? { live: hook.live } : {}),
+      spawnDetached: args => (hook.spawn ?? defaultSpawnDetached)(command, [...args]) });
+  } catch { /* 계약 이행 킥 실패가 갱신을 막지 않는다 — 데몬 기동이 잇는다 */ }
 }
 
 /** 갱신 함수가 끝나기 전에 걸어 둔 색인 킥(spawn 시작)을 기다린다 — CLI 가 process.exit 하기 전에 자식이 떠 있게. */
@@ -1510,6 +1533,10 @@ export interface ReleaseUpdateDeps {
   verifyRestart?: (expectedCommit: string) => Promise<VerifyRestartResult>;
   /** 설치 성공 직후 문서 색인 따라잡기 킥 — SelfUpdateDeps.kickDocsIndex 와 같다. */
   kickDocsIndex?: (prefix: string) => void | Promise<void>;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER: 설치 성공 직후 doctor 계약 이행 킥(분리 자식 · 기다리지 않음). 기본 = `<prefix>/bin/elanous doctor --upgrade --json`. */
+  kickDoctorUpgrade?: (prefix: string) => void | Promise<void>;
+  /** DOCTOR-CONTRACT-CLI-TRIGGER test seam — the spawn boundary INSIDE the real post-install hook (config dir · spawn · live · exists). */
+  doctorUpgradeHook?: DoctorUpgradeHook;
   exists?: (path: string) => boolean;
   shell?: Pick<ShellAdapterDeps, 'env' | 'existsSync'>;
   fetchInstaller?: (url: string) => Promise<string>;
@@ -1589,6 +1616,7 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
     result = { ...result, ...selection, ...(winFileLockSteps ? { winFileLockSteps } : {}) };
     if (options.alert && result.exitCode !== 0) (deps.alert ?? defaultAlert)(`⛔ elanous self-update 실패(exit ${result.exitCode}): ${result.reason}`);
     if (installPrefix) kicks.push(kickDocsIndexAfterInstall(result, installPrefix, deps.kickDocsIndex));
+    if (installPrefix) kicks.push(kickDoctorUpgradeAfterInstall(result, installPrefix, deps.kickDoctorUpgrade, deps.doctorUpgradeHook));
     if (options.json) out.log(JSON.stringify(result));
     else out.log(`release-update: installed=${result.installedVersion ?? 'none'} restarted=${result.restarted} reason=${result.reason}`);
     return result;
@@ -2175,6 +2203,7 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
     } catch { /* 관측 실패가 갱신을 막지 않는다 */ }
     if (options.alert && result.exitCode !== 0 && !alerted) alertOnce(`⛔ elanous self-update 실패(exit ${result.exitCode}): ${result.reason}`);
     if (!options.rollback) kicks.push(kickDocsIndexAfterInstall(result, deps.installRoot ?? defaultInstallRoot(), deps.kickDocsIndex));
+    if (!options.rollback) kicks.push(kickDoctorUpgradeAfterInstall(result, deps.installRoot ?? defaultInstallRoot(), deps.kickDoctorUpgrade, deps.doctorUpgradeHook));
     if (result.exitCode === 0) {
       const notice = formatUpdateNotice(result);
       if (notice) (deps.notice ?? defaultNotice)(notice);

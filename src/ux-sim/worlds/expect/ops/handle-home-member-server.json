@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HANDLE-HOME-MEMBER-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "An active public handle needs no host pin. Private data and existing relay routes stay isolated."
+    }
+  }
+}

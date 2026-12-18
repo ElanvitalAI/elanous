@@ -62,7 +62,7 @@ export interface Hypothesis { readonly id: string; readonly text: string; readon
 export interface OutputExpect { readonly measure: string; readonly atLeast: number; readonly owner: string; readonly hypotheses: readonly Hypothesis[] }
 export interface TickExpect { readonly graph: string; readonly maxAgeMin: number; readonly owner: string; readonly hypotheses: readonly Hypothesis[] }
 export interface PipelinePolicy { readonly snapshotMaxAgeMin: number; readonly expect: readonly OutputExpect[]; readonly ticks: readonly TickExpect[]; readonly unconfirmed: readonly string[]; readonly verifyTimeoutSec: number }
-export const WORLD_ACTIONS = ['spot-launch', 'spot-retire', 'host-quarantine', 'spot-onboard', 'account-lease', 'clamp-clear', 'registry-reconcile', 'suspect', 'body-sweep', 'worktree-reclaim'] as const;
+export const WORLD_ACTIONS = ['spot-launch', 'spot-retire', 'host-quarantine', 'host-revive', 'spot-onboard', 'account-lease', 'clamp-clear', 'registry-reconcile', 'suspect', 'body-sweep', 'worktree-reclaim'] as const;
 export type WorldAction = typeof WORLD_ACTIONS[number];
 
 export function parseWorldRowsPolicy(text: string, vars: Readonly<Record<string, string>> = {}): { policy: WorldRowsPolicy | null; errors: string[] } {
@@ -78,7 +78,7 @@ export function parseWorldRowsPolicy(text: string, vars: Readonly<Record<string,
   const rawDoors = isObj(j.doors) ? j.doors : {};
   for (const a of WORLD_ACTIONS) {
     const d = rawDoors[a];
-    if (a === 'clamp-clear' || a === 'suspect') continue;   // clamp-clear: in-process (the guardian's own file) · suspect: the hypotheses below are its steps
+    if (a === 'clamp-clear' || a === 'suspect' || a === 'host-revive') continue;   // clamp-clear: in-process (the guardian's own file) · suspect: the hypotheses below are its steps
     if (!isObj(d) || !Array.isArray(d.steps) || !d.steps.length) { errors.push(`doors.${a}: steps required`); continue; }
     const steps: DoorStep[] = [];
     for (const [i, s] of d.steps.entries()) {
@@ -156,6 +156,7 @@ export interface HostView {
   readonly lastSeenAt: string | null;
   /** this guardian probes the host (a host outside the probe set is never judged unseen — no reading is not «down») */
   readonly probed: boolean;
+  readonly reachable?: boolean; // current probe, independent of the last successful reading
   /** the host's newest RES lease state (stopped · failed · active …) · null = no lease (an owned machine) */
   readonly leaseState: string | null;
   /** when that lease reached its state (stoppedAt · else requestedAt) — a probe that reached the host after it means the host is back */
@@ -283,6 +284,11 @@ export function worldRows(input: WorldInput, p: WorldRowsPolicy): WorldRowsResul
       } else if (h.spot && inLane && !leaseDown && !unseen && (!h.onboard || !h.onboard.ok)) {
         status = 'onboard-incomplete'; unboarded++;
         add({ action: 'spot-onboard', target: h.host, why: `스팟 ${h.host} 편입 미완 — ${h.onboard ? `실패 ${h.onboard.failed.join('·')}` : '검사 기록 없음'} (정의 = guardian-spot-workers.yaml onboard.done · 릴레이 호스트)` });
+      }
+      // A failed probe can precede quarantine. Keep recovery available after the registry marks the host down.
+      if (h.probed && h.reachable === false && !h.spot && !h.hq && !leaseDown && (inLane || p.brokenHealth.includes(h.health))) {
+        if (status === 'ok') status = 'unreachable';
+        add({ action: 'host-revive', target: h.host, why: `${h.host} did not answer. Repair its tailnet route and verify the load probe.` });
       }
       if (h.hq && ratio !== null && ratio > p.hqLoadPerCpuMax) { hot++; incidents.push(`hq-overload: 본부 ${h.host} load/ncpu ${ratio.toFixed(2)} > ${p.hqLoadPerCpuMax}`); }
       if (status !== 'ok' || h.spot || h.hq) rows.push({ kind: 'world-host', id: h.host, owner: 'GUARDIAN', status, lastSeen: h.lastSeenAt,

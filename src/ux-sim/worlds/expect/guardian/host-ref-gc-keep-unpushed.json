@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-REF-GC-KEEP-UNPUSHED": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Host hygiene keeps loose unpushed tips and their folded aliases, logs skips and permits merged branch and stale worktree cleanup."
+    }
+  }
+}

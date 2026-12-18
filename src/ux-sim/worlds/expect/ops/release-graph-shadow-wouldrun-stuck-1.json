@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RELEASE-GRAPH-SHADOW-WOULDRUN-STUCK-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A would-run cut remains pending or late in live mode and counts as started in shadow mode."
+    }
+  }
+}

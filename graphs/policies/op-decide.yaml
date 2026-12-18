@@ -65,9 +65,27 @@ per_tick_max: 5
 # hq-overload:worktrees → OP's own lever: remove a seat worktree only when every condition holds (the 12-18 hand sweep's rules):
 #   clean (git status --porcelain empty) · unused (newest mtime of the dir and its git HEAD/index older than unused_min) · no process
 #   has its cwd inside · not the seat's primary checkout · the branch is kept (git worktree remove, never -f, never branch -D)
+# OP-CEO-TICK-TIMEOUT-1218: the sweep runs inside op-ceo-tick-run (recipes.yaml timeout 180 s) — 12-18 04:46 KST onward every tick died
+# at 180 s with no row: reading 114 OP worktrees one by one (3 git calls each) took 45 s at load 55, then up to 20 `eln git worktree
+# remove` doors (60 s bound each) ran past the timeout, so the row · the ledger · the next tick's retry never landed.
+#   read_budget_sec — wraps lsof and every git probe (each call's timeout = min(20 s, what is left)) · oldest dir first · a dir whose own
+#                     mtime is inside unused_min is «recent» without a probe · probing stops once per_tick_max candidates are found;
+#                     the rest is kept as read-budget/not-probed (next tick).
+#   act_budget_sec  — the removes' share · remove_min_sec: a remove starts only with this much left on the act budget AND the tick
+#                     deadline (never a remove cut half-way by the tick's kill) · the rest is kept as act-budget (next tick).
 worktree_sweep:
   unused_min: 360
   per_tick_max: 20
+  read_budget_sec: 30
+  act_budget_sec: 60
+  remove_min_sec: 20
+# one deadline for every blocking eln call of one op-ceo-tick (op-mandate/live tickCalls · #47710 r1 must 1): a call's timeout =
+# min(its own bound, what is left) · under min_call_sec left the call is not started (a read → null · a door → rc null) · the row is
+# appended after. source: recipe timeout 180 s − 30 s for bun start ⊕ the in-process work ⊕ the append (measured --plan 31 s of which
+# 13 s eln calls at load 82).
+tick:
+  budget_sec: 150
+  min_call_sec: 2
 # «선 수습 · 후 보고»: one digest mail per every_min with the decisions since the last one (none since → no mail)
 digest:
   every_min: 60

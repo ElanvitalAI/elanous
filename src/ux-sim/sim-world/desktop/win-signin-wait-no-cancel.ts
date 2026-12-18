@@ -84,6 +84,8 @@ async function scene(path: 'cancel' | 'retry' | 'complete' | 'timeout') {
       choose();
       await run;
       assert.equal(element('#fix').hidden, false);
+      assert.equal(element('#fix-log').hidden, false);
+      assert.equal(element('#toggle-log').hidden, true);
       assert.equal(element('#fix-reason').textContent, 'Sign-in did not finish (the sign-in stopped).');
       assert.equal(opened, 0);
     } else {

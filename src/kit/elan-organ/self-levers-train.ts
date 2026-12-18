@@ -130,6 +130,29 @@ export function landOrderPinLever(ports: OrderPinPorts, by = 'TRAIN-MANAGER'): S
   };
 }
 
+/** ORDER-PIN-PHASE-LIMIT (QW-2 · 12-18 TRAIN-MANAGER 진단): the order-pin lever's limits are the body's agent.yaml policies OVERLAID by the
+ *  OP phase ledger in force (graphs/loop-agents/train-manager/phase.yaml knobs · the same overlay the body's own tick runs with) — 12-18
+ *  under ACCEL (pins_active_max 6 · pin_ttl_min 90) the lever read the raw base 4 while the body held 5–6 runtime pins, so every pull
+ *  failed «runtime pins at pins_active_max 4 — nothing more to pin» (self-breach 05:52 · 08:18Z). `overlay` = the phase read (tests pass
+ *  their own) · a failing overlay keeps the base (fail-open — the base is still a limit) · null = the base itself is unreadable. */
+export function liveOrderPinLimits(stateRoot: string, nowMs = Date.now(),
+  overlay: (base: Record<string, number>) => Record<string, number> = (base) => (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).phasePolicies('TRAIN-MANAGER', base, stateRoot, nowMs)): { ttlMin: number; activeMax: number } | null {
+  let base: Record<string, number>;
+  try {
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    const { join } = require('node:path') as typeof import('node:path');
+    const { parse } = require('yaml') as typeof import('yaml');
+    const p = (parse(readFileSync(join(import.meta.dir, '../../../graphs/loop-agents/train-manager/agent.yaml'), 'utf8')) as { policies?: Record<string, unknown> }).policies ?? {};
+    if (typeof p.pin_ttl_min !== 'number' || typeof p.pins_active_max !== 'number') return null;
+    base = { pin_ttl_min: p.pin_ttl_min, pins_active_max: p.pins_active_max };
+  } catch { return null; }
+  let eff = base;
+  try { eff = overlay(base); } catch { /* fail-open: the base */ }
+  const ttl = typeof eff.pin_ttl_min === 'number' && eff.pin_ttl_min > 0 ? eff.pin_ttl_min : base.pin_ttl_min!;
+  const max = typeof eff.pins_active_max === 'number' && eff.pins_active_max >= 0 ? eff.pins_active_max : base.pins_active_max!;
+  return { ttlMin: ttl, activeMax: max };
+}
+
 export function liveOrderPinPorts(stateRoot: string): OrderPinPorts {
   const lp = require('../lane-pins/index.js') as typeof import('../lane-pins/index.js');
   return {
@@ -146,15 +169,7 @@ export function liveOrderPinPorts(stateRoot: string): OrderPinPorts {
     },
     runtimePins: (nowMs) => lp.readRuntimePins(stateRoot, nowMs),
     putPin: (pin, nowMs) => { lp.putRuntimePin(stateRoot, pin, nowMs); },
-    limits: () => {
-      try {
-        const { readFileSync } = require('node:fs') as typeof import('node:fs');
-        const { join } = require('node:path') as typeof import('node:path');
-        const { parse } = require('yaml') as typeof import('yaml');
-        const p = (parse(readFileSync(join(import.meta.dir, '../../../graphs/loop-agents/train-manager/agent.yaml'), 'utf8')) as { policies?: Record<string, unknown> }).policies ?? {};
-        return typeof p.pin_ttl_min === 'number' && typeof p.pins_active_max === 'number' ? { ttlMin: p.pin_ttl_min, activeMax: p.pins_active_max } : null;
-      } catch { return null; }
-    },
+    limits: () => liveOrderPinLimits(stateRoot),
   };
 }
 

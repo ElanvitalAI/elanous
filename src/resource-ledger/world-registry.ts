@@ -72,11 +72,14 @@ export interface WorldView { actors: WorldActor[]; sweeps: SweepRecord[] }
 type FoldedWorldEvent = Extract<WorldLedgerEvent, { event: 'world-actor' | 'world-sweep' | 'world-control' }>;
 const isWorld = (e: ResourceLedgerEvent | WorldLedgerEvent): e is FoldedWorldEvent => e.event === 'world-actor' || e.event === 'world-sweep' || e.event === 'world-control';
 
-/** Pure: fold the lease ledger into the world (state judged against `now`). */
-export function foldWorld(events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[], now: Date): WorldView {
-  const m = new Map<string, Mutable>();
-  const lastOk = new Map<string, string>();
-  const sweeps = new Map<string, SweepRecord>();
+/** GATE-DESK-ROOM-PHASE-SLOW: the fold before it is judged against `now` — advanced by appended events only (kit room view) and
+ *  JSON-serializable (`worldFoldToJson` / `worldFoldFromJson`) so a later process continues it from a byte offset. */
+export interface WorldFold { readonly m: Map<string, Mutable>; readonly lastOk: Map<string, string>; readonly sweeps: Map<string, SweepRecord> }
+export const emptyWorldFold = (): WorldFold => ({ m: new Map(), lastOk: new Map(), sweeps: new Map() });
+
+/** Advance `fold` (mutated in place) by `events` in ledger order. */
+export function foldWorldInto(fold: WorldFold, events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[]): WorldFold {
+  const { m, lastOk, sweeps } = fold;
   for (const e of events) {
     if (!isWorld(e)) continue;
     if (e.event === 'world-actor') { m.set(e.actor.id, applyActor(m.get(e.actor.id), e.actor, e.at, e.by)); continue; }
@@ -84,10 +87,16 @@ export function foldWorld(events: readonly (ResourceLedgerEvent | WorldLedgerEve
     applySweep(m, lastOk, e);
     sweeps.set(e.scope, { scope: e.scope, at: e.at, ok: e.ok, error: e.error ?? null, counts: e.counts });
   }
+  return fold;
+}
+
+/** Judge a fold against `now` — never mutates the fold (each actor is copied before its seen/heartbeat is settled). */
+export function finishWorld(fold: WorldFold, now: Date): WorldView {
   const actors: WorldActor[] = [];
-  for (const a of m.values()) {
+  for (const a0 of fold.m.values()) {
+    const a = { ...a0 };
     if (a.present && a.scope) {
-      const seen = lastOk.get(a.scope) ?? a.seenAt;
+      const seen = fold.lastOk.get(a.scope) ?? a.seenAt;
       a.seenAt = seen;
       if (a.heartbeatSource === 'seen' && seen && (!a.heartbeatAt || Date.parse(seen) > Date.parse(a.heartbeatAt))) a.heartbeatAt = seen;
     }
@@ -96,7 +105,21 @@ export function foldWorld(events: readonly (ResourceLedgerEvent | WorldLedgerEve
     actors.push({ ...rest, state: j.state, reason: j.reason });
   }
   actors.sort((x, y) => x.kind.localeCompare(y.kind) || x.id.localeCompare(y.id));
-  return { actors, sweeps: [...sweeps.values()].sort((x, y) => x.scope.localeCompare(y.scope)) };
+  return { actors, sweeps: [...fold.sweeps.values()].sort((x, y) => x.scope.localeCompare(y.scope)) };
+}
+
+/** Pure: fold the lease ledger into the world (state judged against `now`). */
+export function foldWorld(events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[], now: Date): WorldView {
+  return finishWorld(foldWorldInto(emptyWorldFold(), events), now);
+}
+
+export interface WorldFoldJson { readonly m: [string, Record<string, unknown>][]; readonly lastOk: [string, string][]; readonly sweeps: [string, SweepRecord][] }
+export const worldFoldToJson = (fold: WorldFold): WorldFoldJson => ({ m: [...fold.m] as [string, Record<string, unknown>][], lastOk: [...fold.lastOk], sweeps: [...fold.sweeps] });
+/** Throws on a shape that is not a fold (the caller then folds from the head). */
+export function worldFoldFromJson(j: unknown): WorldFold {
+  const o = j as Partial<WorldFoldJson> | null;
+  if (!o || !Array.isArray(o.m) || !Array.isArray(o.lastOk) || !Array.isArray(o.sweeps)) throw new Error('world fold: not a fold');
+  return { m: new Map(o.m as unknown as [string, Mutable][]), lastOk: new Map(o.lastOk), sweeps: new Map(o.sweeps) };
 }
 
 function applySweep(m: Map<string, Mutable>, lastOk: Map<string, string>, e: WorldSweepEvent): void {

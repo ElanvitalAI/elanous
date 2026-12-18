@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RESOURCE-LADDER-STAGE-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Sustained pressure admits only the local deficit. Desk refusal, capacity limits and all five M4 scenarios hold."
+    }
+  }
+}

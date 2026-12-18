@@ -2,7 +2,8 @@
 // log lines), mail is captured, detection is injected. Expectations are independent literals (QUICKPASS-GOLDEN ids,
 // commands, counts). The golden-ledger scenario suite (48 assertions) runs through seat-state/REL/evidence/quickpass-sim.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { knobLedgerPath, readGraphKnob } from './release-graph-knob.js';
@@ -12,7 +13,7 @@ import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/rel
 import { loadFeedPolicy } from '../../scripts/release-loop/desktop-feed-publish.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import {
-  desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
+  desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
 
@@ -97,6 +98,74 @@ test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL
   expect(mail.filter(m => m.to === 'REL' && m.kind === 'request' && m.body.includes('dev-bump exited 1'))).toHaveLength(1);
   expect(mail.some(m => m.to === 'OP' && m.body.includes('dev-bump'))).toBe(true);
   expect(started).not.toContain('publish');
+});
+
+test('the live graph refuses a cut with an invalid public PWA import', async () => {
+  const candidate = join(root, 'candidate');
+  mkdirSync(candidate);
+  const put = (path: string, text: string) => {
+    const file = join(candidate, path);
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: candidate, encoding: 'utf8' }).trim();
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  put('package.json', '{"name":"cut-fixture","version":"0.4.7-dev.0"}\n');
+  put('server.json', '{"version":"0.4.7-dev.0"}\n');
+  put('integrations/acp-registry/elanous/agent.json', '{"version":"0.4.7-dev.0"}\n');
+  put('release/public-export.yaml', 'include: [apps/pwa/**, src/**]\nexclude: [src/hidden.ts]\n');
+  put('src/hidden.ts', 'export const hidden = 1;\n');
+  put('src/visible.ts', 'export const visible = 1;\n');
+  const importLine = "import { hidden } from '../../../src/hidden';";
+  const laterImports = "import '../../../src/visible.js';\n".repeat(256);
+  put('apps/pwa/src/page.ts', `${importLine}\n${laterImports}`);
+  mkdirSync(join(candidate, 'scripts'));
+  symlinkSync(join(import.meta.dir, '../../scripts/ci-public-export-import-gate.ts'), join(candidate, 'scripts/ci-public-export-import-gate.ts'));
+  execFileSync(process.execPath, ['install', '--lockfile-only'], { cwd: candidate, stdio: 'pipe' });
+  git('add', '-A');
+  git('commit', '-qm', 'candidate');
+  git('remote', 'add', 'origin', candidate);
+
+  const worktree = cutWorktree('0.4.7', { repo: candidate });
+  const prepDir = join(root, 'release', 'prep');
+  createRun(root, { version: '0.4.7', quick: true, clock: CLOCK, notesFile: join(root, 'notes.md'), prepDir }, now);
+  let cutOutput = '';
+  const live: ExecDeps = {
+    ...deps('live'),
+    planOptions: { ...OPTS, repo: candidate },
+    start: (step, cmd, logPath, rcPath) => {
+      started.push(step.id);
+      if (step.id !== 'cut') return 1;
+      const result = spawnSync('sh', ['-c', cmd], { encoding: 'utf8' });
+      cutOutput = result.stdout + result.stderr;
+      writeFileSync(logPath, cutOutput);
+      writeFileSync(rcPath, String(result.status ?? -1));
+      return 1;
+    },
+  };
+  at(CLOCK.cutAt);
+  await tickRelease('0.4.7', live);
+  const result = await tickRelease('0.4.7', live);
+  expect(result.hardStop?.step).toBe('cut');
+  const firstDiagnostic = cutOutput.indexOf(`apps/pwa/src/page.ts:1: ${importLine}`);
+  expect(firstDiagnostic).toBeGreaterThanOrEqual(0);
+  expect(Buffer.byteLength(cutOutput.slice(firstDiagnostic))).toBeGreaterThan(16_384);
+  expect(result.hardStop?.reason).toContain(`apps/pwa/src/page.ts:1: ${importLine}`);
+  expect(mail.some(message => message.body.includes('NO-GO') && message.body.includes(importLine))).toBe(true);
+  expect(started).not.toContain('cut-push');
+  expect(existsSync(join(root, 'release', 'cut.sha'))).toBe(false);
+  expect(existsSync(worktree)).toBe(false);
+
+  put('apps/pwa/src/page.ts', "export { visible } from '../../../src/visible';\n");
+  git('commit', '-qam', 'fix imports');
+  resumeFrom(root, '0.4.7', 'cut', 'REL', now);
+  await tickRelease('0.4.7', live);
+  await tickRelease('0.4.7', live);
+  expect(loadRun(root, '0.4.7')?.steps.cut?.status).toBe('done');
+  expect(existsSync(join(root, 'release', 'cut.sha'))).toBe(true);
+  expect(started).toContain('cut-push');
 });
 
 test('notes waits for the recorded cut and blocks publication on failure', () => {
@@ -908,7 +977,7 @@ describe('board-flip activates the next roster (RELEASE-ROSTER-NEXT-AUTO)', () =
   });
 });
 
-test('quick surgery retains the Windows signing warning after the advisory exit', async () => {
+test('quick surgery treats desktop signing failure as a release blocker card, never advisory soft-fail', async () => {
   const version = loadFeedPolicy().windows_first_stable;
   const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
   for (const [id, step] of Object.entries(run.steps)) {
@@ -918,10 +987,45 @@ test('quick surgery retains the Windows signing warning after the advisory exit'
   exits['desktop-win-sign'] = 1;
   await tickRelease(version, deps('live'));
   await tickRelease(version, deps('live'));
-  expect(readLedger(root, version).some(row => row.step === 'desktop-win-sign' && row.kind === 'step-warn')).toBe(true);
-  expect(desktopReleaseWarning(loadRun(root, version)!)).toContain('desktop-win-sign');
+  const updated = loadRun(root, version)!;
+  const rows = readLedger(root, version);
+  expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'step-warn')).toBe(false);
+  expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'step-failed' && row.hard === true)).toBe(true);
+  expect(rows.some(row => row.step === 'desktop-win-sign' && row.kind === 'card' && row.key === 'hard:desktop-win-sign')).toBe(true);
+  expect(updated.steps['desktop-win-sign']!.status).toBe('failed');
+  expect(updated.hardStop?.step).toBe('desktop-win-sign');
+  expect(desktopReleaseWarning(updated)).toContain('desktop-win-sign');
   expect(started).toEqual(['desktop-win-sign']);
-  expect(loadRun(root, version)!.steps['desktop-feed-publish']!.status).toBe('skipped');
+  expect(updated.steps['desktop-feed-publish']!.status).toBe('pending');
+});
+
+test('desktop-build failure surfaces sanitized cause from receipt into hard-stop blocker card without skipping win-sign', async () => {
+  const version = loadFeedPolicy().windows_first_stable;
+  const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
+  for (const [id, step] of Object.entries(run.steps)) {
+    if (!['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish'].includes(id)) {
+      step.status = 'done';
+    }
+  }
+  saveRun(root, run);
+  exits['desktop-build'] = 1;
+  await tickRelease(version, deps('live'));
+  const receiptFile = join(runDir(root, version), 'logs', 'desktop-build.receipt.json');
+  writeFileSync(receiptFile, JSON.stringify({
+    nodeId: 'desktop-build',
+    outcome: 'fail',
+    verdict: 'fail',
+    causeKind: 'mac-signing',
+    cause: 'Mac signing configuration missing: APPLE_SIGN_KEYCHAIN_PASSWORD',
+  }));
+  await tickRelease(version, deps('live'));
+  const updated = loadRun(root, version)!;
+  const rows = readLedger(root, version);
+  const card = rows.find(row => row.step === 'desktop-build' && row.kind === 'card');
+  expect(updated.hardStop?.reason).toContain('mac-signing: Mac signing configuration missing');
+  expect(String(card?.body ?? '')).toContain('mac-signing');
+  expect(updated.steps['desktop-win-sign']!.status).toBe('pending');
+  expect(updated.hardStop?.step).toBe('desktop-build');
 });
 
 test('published advances live approval once and the original tail still runs', async () => {

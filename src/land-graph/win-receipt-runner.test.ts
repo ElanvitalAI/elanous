@@ -50,12 +50,12 @@ const junit = `<testsuites name="bun test" tests="2" failures="0" skipped="1">
   </testsuite>
 </testsuites>`;
 
-test('describe-only file earns a pass receipt and all-skipped describe stays uncovered', () => {
+test("describe-only file earns a pass receipt and all-skipped describe stays uncovered", async () => {
   const root = mkdtempSync(join(tmpdir(), 'win-runner-'));
   const { document, XPathResult } = new JSDOM(junit, { contentType: 'text/xml' }).window;
   const measured = new Map<string, number>();
   try {
-    const result = exerciseRunner(root, (script, file) => {
+    const result = await exerciseRunner(root, (script, file) => {
       const suites = script.match(/\$report\.SelectNodes\('([^']+)'\)/)![1];
       const cases = script.match(/\$suite\.SelectNodes\('([^']+)'\)/)![1];
       const files = document.evaluate(suites, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE);

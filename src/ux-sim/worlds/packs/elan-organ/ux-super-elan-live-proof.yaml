@@ -1,0 +1,4 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - { id: UX-SUPER-ELAN-LIVE-PROOF, module: src/ux-sim/sim-world/elan-organ/ux-super-elan-live-proof.ts }

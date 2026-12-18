@@ -63,6 +63,13 @@ webterm:
   powershell_utf8: [-NoExit, -Command, '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)']
 
 powershell_child:
-  runtime: ''
+  # WIN-PWSH7-CHILD-FIRST — the Elanous-owned pwsh 7 comes first: the desktop's bundled folder (this env var · set by the
+  # desktop main for its children) → the user-scope folder %LOCALAPPDATA%\Elanous\runtime\<lock dir>\<lock version>.
+  # Either is used only when its .elanous-runtime.json marker names the lock's version · this machine's arch · the lock's
+  # ZIP SHA256 (graphs/policies/win-pwsh-runtime.lock.yaml). Then the system pwsh 7 → Windows PowerShell 5.1.
+  # (Replaces the old `runtime: ''` slot — the marker ⊕ lock are now the one place that says which pwsh is ours.)
+  bundled_env: ELANOUS_BUNDLED_PWSH_DIR
+  signature_timeout_ms: 120000
+  bundled_skip: .bundled-rejected  # doctor owns this flag in the user runtime root; never modify app resources
   system_root: 'C:\Windows'
   probe_timeout_ms: 15000

@@ -7,7 +7,7 @@ import { executeDecisionNodeStep } from '../../src/graph-runner/decision-node.js
 import { assertReleaseGraphSourceAllowed, loadReleaseGraphManifest } from '../../src/graph-runner/release-graph-manifest.js';
 import { loadGraphPluginFromDir } from '../../src/graph-runner/graph-manifest-loader.js';
 import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
-import { executeFeedPublish, loadFeedPolicy, planFeedPublish, runDesktopFeedGraphNode, verifyLiveFeed } from './desktop-feed-publish.js';
+import { executeFeedPublish, gcloudIdentityArgs, gcloudUpload, loadFeedPolicy, planFeedPublish, readConfigPath, reportUploadIdentity, resolveUploadIdentity, runDesktopFeedGraphNode, verifyLiveFeed } from './desktop-feed-publish.js';
 
 const policy = loadFeedPolicy();
 const roots: string[] = [];
@@ -240,4 +240,103 @@ test('rejects a manifest whose sha512 does not match the staged artifact', () =>
   const { root, ymlPath } = fixture();
   writeFileSync(join(root, ymlPath), `version: 1.0.0-dev.4\npath: ${zip}\nsha512: ${Buffer.alloc(64).toString('base64')}\n`);
   expect(() => planFeedPublish(root, policy)).toThrow('artifact-digest-mismatch');
+});
+
+// DESKTOP-FEED-UPLOAD-SA — every gcloud call names its caller account and the feed service account.
+const SA = 'feed-publisher@example-proj.iam.gserviceaccount.com';
+const CALLER = 'operator@example.com';
+const names = policy.upload_identity!;
+
+test('upload identity reads ledger config, lets env override, and builds the gcloud principal flags', () => {
+  const config: Record<string, string> = { [names.service_account_config]: SA, [names.account_config]: CALLER };
+  const fromConfig = resolveUploadIdentity(policy, {}, path => config[path]);
+  expect(fromConfig.source).toEqual({ account: 'config', serviceAccount: 'config' });
+  expect(fromConfig.warnings).toEqual([]);
+  expect(gcloudIdentityArgs(fromConfig)).toEqual([`--account=${CALLER}`, `--impersonate-service-account=${SA}`]);
+  const other = 'other-publisher@example-proj.iam.gserviceaccount.com';
+  const fromEnv = resolveUploadIdentity(policy, { [names.service_account_env]: other }, path => config[path]);
+  expect(fromEnv.serviceAccount).toBe(other);
+  expect(fromEnv.source).toEqual({ account: 'config', serviceAccount: 'env' });
+  expect(() => resolveUploadIdentity(policy, {}, () => 'not-an-email')).toThrow('invalid-upload-identity');
+});
+
+test('upload identity reads a dotted config path from the config file', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-feed-config-'));
+  roots.push(root);
+  const file = join(root, 'config.json');
+  writeFileSync(file, JSON.stringify({ release: { desktopFeed: { uploadServiceAccount: SA } } }));
+  expect(readConfigPath('release.desktopFeed.uploadServiceAccount', file)).toBe(SA);
+  expect(readConfigPath('release.desktopFeed.uploadAccount', file)).toBeUndefined();
+  expect(readConfigPath('release.desktopFeed', join(root, 'missing.json'))).toBeUndefined();
+});
+
+test('without identity values gcloud keeps the active account and the fallback is reported, not silent', async () => {
+  const identity = resolveUploadIdentity(policy, {}, () => undefined);
+  expect(gcloudIdentityArgs(identity)).toEqual([]);
+  expect(identity.warnings).toHaveLength(2);
+  const lines: string[] = [];
+  reportUploadIdentity(identity, line => lines.push(line));
+  expect(lines.join('')).toContain(names.service_account_config);
+  const { root } = fixture();
+  const plan = planFeedPublish(root, policy);
+  const calls: string[][] = [];
+  await gcloudUpload(policy, plan.uploads[0]!, (_cmd, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; }, identity);
+  expect(calls[0]!.some(arg => arg.startsWith('--account') || arg.startsWith('--impersonate'))).toBe(false);
+  const missing = resolveUploadIdentity({ ...policy, upload_identity: undefined }, {}, () => SA);
+  expect(missing.warnings[0]).toContain('upload_identity is missing');
+});
+
+test('immutable retry check uses the same principal as the upload', async () => {
+  const { root } = fixture();
+  const plan = planFeedPublish(root, policy);
+  const identity = resolveUploadIdentity(policy, { [names.service_account_env]: SA, [names.account_env]: CALLER }, () => undefined);
+  const calls: string[][] = [];
+  await expect(gcloudUpload(policy, plan.uploads[0]!, (_cmd, args) => {
+    calls.push(args);
+    return args[1] === 'cp' ? { status: 1, stdout: '', stderr: 'precondition' }
+      : { status: 0, stdout: JSON.stringify({ md5_hash: 'other', cache_control: plan.uploads[0]!.cacheControl }), stderr: '' };
+  }, identity)).rejects.toThrow('immutable-object-conflict');
+  expect(calls.map(args => args.slice(0, 2).join(' '))).toEqual(['storage cp', 'storage objects']);
+  for (const args of calls) {
+    expect(args).toContain(`--account=${CALLER}`);
+    expect(args).toContain(`--impersonate-service-account=${SA}`);
+  }
+});
+
+test('scene: graph plan receipt carries the principal and the upload runs as the feed service account', async () => {
+  const { root } = fixture();
+  const objects = new Map<string, Buffer>();
+  const commands: string[][] = [];
+  const contextPath = join(root, 'graph-context.json');
+  const outputs: Record<string, Record<string, unknown>> = {};
+  const env = { [names.service_account_env]: SA, [names.account_env]: CALLER };
+  const simulate = async (nodeId: string) => {
+    writeFileSync(contextPath, JSON.stringify({ graphId: 'desktop-feed-publish', nodeId, input: { stagedDir: root }, outputs }));
+    return runDesktopFeedGraphNode({
+      env: { ...env, ELANOUS_GRAPH_CONTEXT: contextPath },
+      finish: (_node, _version, result) => { outputs[nodeId] = result; return result.outcome === 'ok' ? 0 : 1; },
+      run: (command, args) => {
+        expect(command).toBe('gcloud');
+        commands.push(args);
+        objects.set(args.at(-1)!.slice(policy.bucket.length + 1), readFileSync(args.at(-2)!));
+        return { status: 0, stdout: '', stderr: '' };
+      },
+      fetchFeed: async () => new Response(null, { status: 404 }),
+    });
+  };
+  expect(await simulate('plan')).toBe(0);
+  expect(outputs.plan?.uploadArgs).toEqual([`--account=${CALLER}`, `--impersonate-service-account=${SA}`]);
+  expect(outputs.plan?.identityWarnings).toEqual([]);
+  outputs.route = { choice: 'publish' };
+  expect(await simulate('upload')).toBe(0);
+  expect(commands.length).toBeGreaterThan(0);
+  for (const args of commands) expect(args.slice(2, 4)).toEqual([`--account=${CALLER}`, `--impersonate-service-account=${SA}`]);
+  expect([...objects.keys()].at(-1)).toBe(policy.feed_prefix + 'pointer.json');
+
+  // A principal change between plan and upload is a different plan.
+  commands.length = 0;
+  env[names.service_account_env] = 'other-publisher@example-proj.iam.gserviceaccount.com';
+  expect(await simulate('upload')).toBe(1);
+  expect(outputs.upload?.failureClass).toBe('plan-changed');
+  expect(commands).toHaveLength(0);
 });

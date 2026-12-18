@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HOST-REF-GC-KEEP-UNPUSHED
+    module: src/ux-sim/sim-world/guardian/host-ref-gc-keep-unpushed.ts

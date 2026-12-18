@@ -35,7 +35,7 @@ rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent
 # LOOP-AGENT-SPACE: a member of the OP space (대표 12-01 — DSP · COS 와 같이 OP 스페이스 · the BRD tab sat there) · L0 = OP by duty
-space: OP
+space: TC
 rights_turn:
   brain: { model: brain-high }
   rights: graphs/policies/brd.yaml#rights          # the hands (kit/agent-rights) — the KPI turn and the voice pick from it

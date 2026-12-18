@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-15",
       "reason": "Slot-capacity lookups for 30 hosts x 2 lanes walk the RES ledger once (index memoized by array identity) with answers equal to the naive latest-RES-row reference; the active-slot fold runs once for both lanes; a grown ledger gets its own index."
+    },
+    "ops/GATE-DESK-TICK-SUBTHREAD-TIMEOUT": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Lane lookups for 30 hosts x 2 lanes on the shared ledger snapshot match the naive reference with zero Object.isFrozen walks of the snapshot; a grown snapshot folds its appended rows on top of the old index with the same answers and leaves the old snapshot untouched."
     }
   }
 }

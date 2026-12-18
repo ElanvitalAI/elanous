@@ -9,6 +9,7 @@ import { join, win32 } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { codexMcpPaths } from '../kit/compute-grant/codex-mcp-setup.js';
 import { detectLocale } from '../expression/locale.js';
+import { findPartSync } from '../../apps/desktop/src/doctor-remedy.js';
 
 export type WinNodeArch = 'x64' | 'arm64';
 export type WinNodeSource = 'system' | 'nvm-windows' | 'elanous' | 'none';
@@ -81,6 +82,10 @@ export interface WinNodeInstallDeps {
   pathAdded?: readonly string[];
   policyPath?: string;
   locale?: 'en' | 'ko';
+  /** DOCTOR-REMEDY-CATALOG (12-18 14:5x): the node zip as a signed repair part (our Seoul CDN → GitHub) before nodejs.org.
+   *  Returns the verified zip (sha256 from the Ed25519-signed manifest) or null → the official road. Default: the shared
+   *  door over curl.exe when no fetch is injected. */
+  remedyZip?: (arch: WinNodeArch, policy: WinNativeNodePolicy) => { path: string; sha256: string; from: string } | null;
 }
 
 export type WinNodeFailureReason =
@@ -907,6 +912,29 @@ export function installWinNativeNode(
   const writeFile = deps.writeFile ?? ((p: string, data: Uint8Array | string) => writeFileSync(p, data));
 
   try {
+    // 0. The same zip as a signed repair part from the mirrors (fast in Korea, open where nodejs.org is blocked).
+    const remedyZipFn = deps.remedyZip ?? (deps.fetchBytes || deps.fetchText ? undefined : (a: WinNodeArch, pol: WinNativeNodePolicy) => {
+      const store = env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Elanous', 'parts') : null;
+      if (!store) return null;
+      const found = findPartSync({ symptom: 'NODE_RUNTIME_MISSING', appVersion: '0.0.0', match: { version: pol.version, arch: a } }, {
+        store, download: (url, out) => defaultFetchToFile(dlRun, env, url, out).ok,
+      });
+      return found ? { path: found.path, sha256: found.part.sha256, from: found.from } : null;
+    });
+    let remedy: { path: string; sha256: string; from: string } | null = null;
+    try { remedy = remedyZipFn?.(arch, policy) ?? null; } catch { remedy = null; }
+    const remedyPinned = policy.sha256[arch];
+    if (remedy && remedyPinned && remedy.sha256 !== remedyPinned) remedy = null;
+
+    let signatureVerified: boolean | null = null;
+    let expectedSha: string;
+    let zipPath = join(workDir, urls.archiveName);
+    let zipBytes: Uint8Array;
+    if (remedy) {
+      zipPath = remedy.path;
+      zipBytes = readFileSync(zipPath);
+      expectedSha = remedy.sha256;
+    } else {
     // 1. Fetch SHASUMS256.txt over HTTPS.
     let shasumsText: string;
     const shasumsLocalPath = join(workDir, policy.shasumsFile);
@@ -921,7 +949,6 @@ export function installWinNativeNode(
     }
 
     // 2. Verify SHASUMS256.txt.sig when a verifier or GPG keyring is available.
-    let signatureVerified: boolean | null = null;
     if (deps.verifySignature) {
       const sigGot = deps.fetchBytes
         ? deps.fetchBytes(urls.shasumsSigUrl)
@@ -957,10 +984,11 @@ export function installWinNativeNode(
       }
     }
 
-    const expectedSha = parseShasums256(shasumsText, urls.archiveName);
-    if (!expectedSha) {
+    const listedSha = parseShasums256(shasumsText, urls.archiveName);
+    if (!listedSha) {
       return fail('shasums-failed', `no SHASUMS256 entry for ${urls.archiveName}`, 'checksum', { installDir, signatureVerified });
     }
+    expectedSha = listedSha;
     const pinnedSha = policy.sha256[arch];
     if (pinnedSha && expectedSha !== pinnedSha) {
       return fail(
@@ -972,8 +1000,6 @@ export function installWinNativeNode(
     }
 
     // 3. Download zip into staging and verify SHA-256 before extraction.
-    const zipPath = join(workDir, urls.archiveName);
-    let zipBytes: Uint8Array;
     if (deps.fetchBytes) {
       const got = deps.fetchBytes(urls.archiveUrl);
       if (!got.ok) return fail('download-failed', `failed to download ${urls.archiveUrl}: ${got.error}`, 'download', { installDir, signatureVerified });
@@ -983,6 +1009,7 @@ export function installWinNativeNode(
       const got = defaultFetchToFile(dlRun, env, urls.archiveUrl, zipPath);
       if (!got.ok) return fail('download-failed', `failed to download ${urls.archiveUrl}: ${got.error}`, 'download', { installDir, signatureVerified });
       zipBytes = readFileSync(zipPath);
+    }
     }
 
     const actualSha = createHash('sha256').update(zipBytes).digest('hex').toLowerCase();

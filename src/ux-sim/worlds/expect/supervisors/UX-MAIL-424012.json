@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UX-MAIL-424012": {
+      "expect": "green",
+      "greenSince": "0.4.19 UX-MAIL-424012",
+      "reason": "The synthetic supply-hole incident is delegated with evidence and safe resolution boundaries."
+    }
+  }
+}

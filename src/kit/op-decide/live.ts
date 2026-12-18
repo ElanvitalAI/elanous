@@ -21,7 +21,11 @@ export interface OpDecidePorts {
   /** the registry trigger of a loop address (relaunch door) · null = unknown (→ critical) */
   readonly triggerOf: (address: string) => string | null;
   /** a seat's worktrees and the repo the remove runs in · null = unreadable (→ the sweep does nothing) */
-  readonly worktrees: (seat: string) => { readonly repo: string; readonly list: readonly WorktreeFact[] } | null;
+  readonly worktrees: (seat: string) => { readonly repo: string; readonly list: readonly WorktreeFact[]; readonly skipped?: Readonly<Record<string, number>> } | null;
+  /** monotonic ms for the sweep's act budget (default Date.now · tests inject a fake clock) */
+  readonly clock?: () => number;
+  /** ms left on the tick's one deadline (op-mandate/live tickCalls · default unbounded) — a remove starts only with remove_min_sec left */
+  readonly remainingMs?: () => number;
 }
 
 const p0 = (root: string, rel: string) => join(root, rel);
@@ -178,33 +182,89 @@ function sweep(d: Decision, p: OpDecidePolicy, o: { nowMs: number; door: Door | 
   const w = o.ports.worktrees(d.subject);
   if (!w) return [{ ...d, at, tier: 'act', reason: `${reason} · worktrees unreadable — nothing removed`, argv: [], undo, rc: null }];
   const plan = planWorktreeSweep(w.list, p, o.nowMs);
+  const keep: Record<string, number> = { ...plan.keep };
+  for (const [k, n] of Object.entries(w.skipped ?? {})) keep[k] = (keep[k] ?? 0) + n;
   const door = p.doors[p.acts['worktree-sweep']!.door!]!;
-  const rows = plan.remove.map(t => run({ ...d, key: `${d.key}:${t.path}`, at, tier: 'act', reason: `${reason} · clean · unused · no cwd · branch ${t.branch} kept`,
-    argv: door.map(a => a.replace('{repo}', w.repo).replace('{path}', t.path)), undo: `git -C ${w.repo} worktree add ${t.path} ${t.branch}` }, o.door));
-  if (!rows.length) rows.push({ ...d, at, tier: 'act', reason: `${reason} · nothing safe to remove · keep ${JSON.stringify(plan.keep)}`, argv: [], undo, rc: 0 });
+  // OP-CEO-TICK-TIMEOUT-1218: a remove door starts only while the sweep is under act_budget_sec — the rest waits for the next tick
+  // (the tick's row and this ledger must land inside the recipe timeout; a killed tick leaves neither)
+  const clock = o.ports.clock ?? Date.now;
+  const t0 = clock();
+  const rows: DecisionRow[] = [];
+  for (const [i, t] of plan.remove.entries()) {
+    // a remove is never started without remove_min_sec left on both the act budget and the tick deadline (#47710 r1 must 1 — a remove
+    // cut by the tick's kill would leave a half-removed checkout)
+    const left = Math.min(p.worktree_sweep.act_budget_sec * 1000 - (clock() - t0), o.ports.remainingMs ? o.ports.remainingMs() : Infinity); // not-policy: unit conversion
+    if (left < p.worktree_sweep.remove_min_sec * 1000) { keep['act-budget'] = plan.remove.length - i; break; } // not-policy: unit conversion
+    rows.push(run({ ...d, key: `${d.key}:${t.path}`, at, tier: 'act', reason: `${reason} · clean · unused · no cwd · branch ${t.branch} kept`,
+      argv: door.map(a => a.replace('{repo}', w.repo).replace('{path}', t.path)), undo: `git -C ${w.repo} worktree add ${t.path} ${t.branch}` }, o.door));
+  }
+  if (!rows.length) rows.push({ ...d, at, tier: 'act', reason: `${reason} · nothing safe to remove · keep ${JSON.stringify(keep)}`, argv: [], undo, rc: 0 });
+  else if (keep['act-budget'] || keep['read-budget']) rows.push({ ...d, key: `${d.key}:budget`, at, tier: 'act', reason: `${reason} · budget spent — the rest waits for the next tick · keep ${JSON.stringify(keep)}`, argv: [], undo: 'nothing executed', rc: 0 });
   return rows;
 }
 
 // ── live readers ──
-/** the seat's worktrees under <HQ>/seats/<seat>/.claude/wt (hq_overload.worktrees) · read-only git · one lsof for every process cwd */
-export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, seat: string): { repo: string; list: WorktreeFact[] } | null {
+export interface ReadWorktreesOpts {
+  /** git probes stop once this many ms passed (worktree_sweep.read_budget_sec) */
+  readonly budgetMs: number;
+  /** a dir whose own mtime is newer than this is «recent» without a probe (lastUsed ≥ the dir's mtime · worktree_sweep.unused_min) */
+  readonly unusedMin: number;
+  /** probing stops once this many removable candidates are found (worktree_sweep.per_tick_max) */
+  readonly want: number;
+  readonly nowMs: number;
+  /** Recheck the shared tick deadline and minimum call time before each probe. */
+  readonly tickBound?: (ms: number) => number | null;
+  /** test seams (default: spawnSync git / one lsof · Date.now) — each gets its timeout: min(20 s, what is left of budgetMs) */
+  readonly git?: (cwd: string, args: readonly string[], timeoutMs: number) => string | null;
+  readonly cwds?: (timeoutMs: number) => readonly string[] | null;
+  readonly clock?: () => number;
+}
+
+/** the seat's worktrees under <HQ>/seats/<seat>/.claude/wt (hq_overload.worktrees) · read-only git · one lsof for every process cwd.
+ *  OP-CEO-TICK-TIMEOUT-1218: bounded — oldest dir first · a recently touched dir is skipped as «recent» without git · probing stops at
+ *  the read budget or once `want` candidates are found · whatever was not probed is counted in `skipped` (kept · the next tick reads it). */
+export function readSeatWorktrees(hqRoot: string, seats: string, sub: string, seat: string, o: ReadWorktreesOpts): { repo: string; list: WorktreeFact[]; skipped: Record<string, number> } | null {
   const repo = join(hqRoot, seats, seat);
   const dir = join(repo, sub);
   if (!existsSync(dir)) return null;
-  const ls = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: 20_000 }); // not-policy: one probe bound
-  if (ls.status === null) return null;
-  const cwds = String(ls.stdout ?? '').split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1));
-  const git = (cwd: string, args: string[]) => { const r = spawnSync('git', [...(args[0] === '--no-optional-locks' ? ['--no-optional-locks', '-C', cwd, ...args.slice(1)] : ['-C', cwd, ...args])], { encoding: 'utf8', timeout: 20_000 }); return r.status === 0 ? String(r.stdout) : null; }; // not-policy: one probe bound
+  // #47710 r1 must 1: the budget wraps every blocking call — lsof included · each call's timeout = min(its bound, what is left)
+  const clock = o.clock ?? Date.now;
+  const t0 = clock();
+  const left = (bound: number) => {
+    const ms = Math.min(bound, o.budgetMs - (clock() - t0));
+    return o.tickBound ? (o.tickBound(ms) ?? 0) : ms;
+  };
+  const PROBE_MS = 20_000; // not-policy: one probe bound
+  const lsofMs = left(PROBE_MS);
+  if (lsofMs <= 0) return null;
+  const cwds = o.cwds ? o.cwds(lsofMs) : (() => {
+    const ls = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fn'], { encoding: 'utf8', timeout: lsofMs });
+    return ls.status === null ? null : String(ls.stdout ?? '').split('\n').filter(l => l.startsWith('n')).map(l => l.slice(1));
+  })();
+  if (cwds === null) return null;
+  const run = o.git ?? ((cwd: string, args: readonly string[], timeout: number) => { const r = spawnSync('git', [...(args[0] === '--no-optional-locks' ? ['--no-optional-locks', '-C', cwd, ...args.slice(1)] : ['-C', cwd, ...args])], { encoding: 'utf8', timeout }); return r.status === 0 ? String(r.stdout) : null; });
+  // a call with nothing left is not started — its fact is unreadable (null) and the worktree is kept (fail closed)
+  const git = (cwd: string, args: readonly string[]) => { const ms = left(PROBE_MS); return ms > 0 ? run(cwd, args, ms) : null; };
   const mtime = (f: string) => { try { return statSync(f).mtimeMs; } catch { return null; } };
-  const list = readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => {
-    const path = join(dir, e.name);
+  const dirs = readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => ({ path: join(dir, e.name), m: mtime(join(dir, e.name)) }))
+    .sort((a, b) => (a.m ?? Infinity) - (b.m ?? Infinity));
+  const skipped: Record<string, number> = {};
+  const skip = (why: string) => { skipped[why] = (skipped[why] ?? 0) + 1; };
+  const list: WorktreeFact[] = [];
+  let found = 0;
+  for (const { path, m } of dirs) {
+    if (m !== null && o.nowMs - m < o.unusedMin * 60_000) { skip('recent'); continue; } // not-policy: unit conversion
+    if (found >= o.want) { skip('not-probed'); continue; }
+    if (clock() - t0 >= o.budgetMs) { skip('read-budget'); continue; }
     // the times first, then a status that never refreshes the index (--no-optional-locks) — the read itself is not a «use»
     const gitDir = git(path, ['rev-parse', '--absolute-git-dir'])?.trim() ?? null;
-    const times = [mtime(path), gitDir ? mtime(join(gitDir, 'HEAD')) : null, gitDir ? mtime(join(gitDir, 'index')) : null];
+    const times = [m, gitDir ? mtime(join(gitDir, 'HEAD')) : null, gitDir ? mtime(join(gitDir, 'index')) : null];
     const status = git(path, ['--no-optional-locks', 'status', '--porcelain']);
     const branch = git(path, ['symbolic-ref', '--short', '-q', 'HEAD'])?.trim() || null;
-    return { path, branch, clean: status === null ? null : status.trim() === '', lastUsedMs: times.some(t => t === null) ? null : Math.max(...(times as number[])),
+    const f: WorktreeFact = { path, branch, clean: status === null ? null : status.trim() === '', lastUsedMs: times.some(t => t === null) ? null : Math.max(...(times as number[])),
       cwdInside: cwds.some(c => c === path || c.startsWith(`${path}/`)), primary: path === repo };
-  });
-  return { repo, list };
+    list.push(f);
+    if (f.branch && f.clean === true && !f.cwdInside && !f.primary && f.lastUsedMs !== null && o.nowMs - f.lastUsedMs >= o.unusedMin * 60_000) found++; // not-policy: unit conversion
+  }
+  return { repo, list, skipped };
 }

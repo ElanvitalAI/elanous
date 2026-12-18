@@ -67,7 +67,11 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
   const me = idOf(address);
   if (me === 'train-manager') return { 'land-repair-lane': b.landRepairLaneLever(b.liveLandRepairPorts(stateRoot)) };
   if (me === 'review-loop') return { 'reviewer-swap': b.reviewerSwapLever(b.liveReviewSwapPorts(stateRoot)) };
-  if (me === 'run-doctor') return { relaunch: b.relaunchLever(b.liveRelaunchPorts(stateRoot)) };
+  if (me === 'run-doctor') return { relaunch: b.relaunchLever(b.liveRelaunchPorts(stateRoot)), 'hand-tab-restart': b.handTabRestartLever({ graph: 'hand-tab-health', fire: b.liveRelaunchPorts(stateRoot).fire }) };
+  // ORG-SUPPLY-UNDER-TC (지시 12-18): the supply organs' levers
+  if (me === 'brd') return { 'brd-ready-refill': b.brdReadyRefillLever(b.liveBrdRefillPorts(stateRoot)) };
+  if (me === 'dsp') return { 'dsp-reassign': b.dspReassignLever(b.liveDspReassignPorts(stateRoot)) };
+  if (me === 'gate-desk') return { 'gate-room-request': b.gateRoomRequestLever(b.liveGateRoomPorts(stateRoot)) };
   if (address.toUpperCase() !== BUTLER_SEAT) return {};
   const { butlerHome } = require('../../judge-butler/memory.js') as typeof import('../../judge-butler/memory.js');
   const send = post ?? ((key: string, to: string, body: string) => {

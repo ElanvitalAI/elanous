@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { loadGraphTemplatesFrom, defaultGraphsDir } from '../src/self-implement/graph-templates.js';
+import type { OffDiffEvidenceParse } from '../src/self-implement/off-diff-evidence.js';
 
 // Public metrics for release/public/tech/tech1.json. Log metrics read the installed `elanous`
 // (operational universe) over --since/--until; `--all` adds every registered instance incl. test.
-const key = process.argv[2];
+const key = import.meta.main ? process.argv[2] : undefined;
 const flag = (name: string): string | undefined => {
   const at = process.argv.indexOf(name);
   return at < 0 ? undefined : process.argv[at + 1];
@@ -45,7 +45,29 @@ function unionCount(categories: string, events?: string): Map<string, number> {
 
 const at = (counts: Map<string, number>, k: string): number => counts.get(k) ?? 0;
 
-if (key === 'graph.templates') {
+/** One arm's serialized measuresFromRunEvents result. Never publish receipt text or commands. */
+export function publicDiffMeasures(source: string | number): Record<keyof OffDiffEvidenceParse, number> {
+  const result = JSON.parse(readFileSync(source, 'utf8')) as OffDiffEvidenceParse;
+  if (!Array.isArray(result?.items)) throw new Error('Invalid live results: items');
+  const counts = {
+    items: result.items.length,
+    discardedMissingVerify: result.discardedMissingVerify,
+    discardedEmptyClaim: result.discardedEmptyClaim,
+    missingResult: result.missingResult,
+    orphanResult: result.orphanResult,
+    anchoredEvidence: result.anchoredEvidence,
+    truncatedResult: result.truncatedResult,
+  };
+  for (const [name, value] of Object.entries(counts)) {
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid live results: ${name}`);
+  }
+  return counts;
+}
+
+if (key === 'diff.measures') {
+  console.log(JSON.stringify(publicDiffMeasures(0)));
+} else if (key === 'graph.templates') {
+  const { loadGraphTemplatesFrom, defaultGraphsDir } = await import('../src/self-implement/graph-templates.js');
   const result = loadGraphTemplatesFrom(defaultGraphsDir());
   console.log(Object.keys(result.templates).length);
 } else if (key === 'loop-agents.loops') {
@@ -89,6 +111,6 @@ if (key === 'graph.templates') {
   const { rows, limitReached } = logRows([...window(), '--all', '--include-test', '--limit', String(PAGE), '--category', 'agent-mission']);
   if (limitReached) throw new Error(`truncated at ${PAGE} rows`);
   console.log(new Set(rows.map((row) => (row.data as { missionId?: string } | undefined)?.missionId).filter(Boolean)).size);
-} else {
+} else if (import.meta.main) {
   throw new Error(`Unknown public metric: ${key ?? '(missing)'}`);
 }

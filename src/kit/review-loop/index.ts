@@ -8,7 +8,7 @@ import { coreProofSettled, openCore, type ReviewProof, type ScenePass } from './
 // 세 얼굴: 관측 = the land graph's review-required rows ⊕ the slot ledger ⊕ <home>/review-loop.json (runs · overload streaks ·
 //          retries · verdict rows) / 판단 근거 = review-mix.yaml ⊕ the agent.yaml policies / 수복과 인계 = overload ×N → the other
 //          half · both halves out → grok (usage < cap) · grok out too → one 판정국 delta-waiver card to the L0 (JUD) · no result
-//          past no_result_min → stop that run, retry once · again → incident to the L0. GLM is never a reviewer (refused here too).
+//          past no_result_min → stop that run · at stall_max_per_head → one supervisor incident. GLM is never a reviewer (refused here too).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REVIEWERS, type ReviewDecision, type Reviewer } from '../review-mix/index.js';
@@ -23,6 +23,7 @@ export interface ReviewLoopPolicy {
   readonly retryMax: number;
   /** REVIEW-POOL-NO-VERDICT: runs of one key (PR-own diff) that may end with no result before the key is held (0 = no cap). */
   readonly sameHeadRunMax: number;
+  readonly stallMaxPerHead?: number;
   readonly retryExpireMin: number;
   readonly reviewWaitingMax: number;
   /** TRAIN-REVIEW-SELF-DISPATCH: a land-train request older than this (first asked) is no longer served (the train re-asks while it
@@ -31,7 +32,7 @@ export interface ReviewLoopPolicy {
 }
 export function reviewLoopPolicy(pn: (name: string) => number): ReviewLoopPolicy {
   return { overloadStreakMax: pn('overload_streak_max'), overloadCoolMin: pn('overload_cool_min'), noResultMin: pn('no_result_min'),
-    retryMax: pn('retry_max'), sameHeadRunMax: pn('same_head_run_max'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
+    retryMax: pn('retry_max'), sameHeadRunMax: pn('same_head_run_max'), stallMaxPerHead: pn('stall_max_per_head'), retryExpireMin: pn('retry_expire_min'), reviewWaitingMax: pn('review_waiting_max'), trainRequestMaxAgeMin: pn('train_request_max_age_min') };
 }
 
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
@@ -139,6 +140,8 @@ export function rekeyStaleWaits<W extends { pr: number; head: string }>(waits: r
 export const runKey = (pr: number, head: string, identity?: string | null): string => `${pr}@${identity ? `id:${identity}` : head.slice(0, 12)}`;
 
 export interface RunRow {
+  /** Keep the timeout classification across ticks while SIGTERM takes effect or needs retrying. */
+  stopPending?: boolean;
   readonly pr: number; readonly head: string; readonly reviewer: Reviewer;
   readonly token: string | null; readonly pid: number | null; readonly startedAt: string; readonly attempt: number; readonly log: string;
   /** JUD-KINGDOM-LOOP-TAKEOVER: a security-only judgment for the judge butler. */
@@ -185,6 +188,8 @@ export interface ReviewLoopState {
    *  stalled · overload · refused). At `same_head_run_max` the key is held (no slot · an L0 incident) until a new PR-own diff gives
    *  the PR a new key — a same-head re-review with no new diff is 0. */
   headRuns?: Record<string, { n: number; at: string }>;
+  /** Timeouts follow the actual PR head, even when the review key uses diff identity. */
+  stalls?: Record<string, number>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
   picks: { at: string; pr: number; reviewer: string }[];
   kpi?: { review_waiting: number; review_stuck?: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
@@ -280,6 +285,9 @@ export const OVERLOAD_RE = /overload|rate[ _-]?limit|too many requests|\b429\b|\
 
 export type RunState = 'running' | 'done' | 'overload' | 'failed' | 'stalled';
 export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultView | null; logTail: string; now: Date; policy: ReviewLoopPolicy }): RunState {
+  // A late verdict wins after exit. While the writer is alive, keep its slot without signalling it again.
+  if (run.stopPending && o.result && o.alive) return 'running';
+  if (run.stopPending && !o.result) return 'stalled';
   if (o.result) return 'done';
   if (o.alive) return o.now.getTime() - Date.parse(run.startedAt) >= o.policy.noResultMin * 60_000 ? 'stalled' : 'running';
   return OVERLOAD_RE.test(o.logTail) ? 'overload' : 'failed';
@@ -325,6 +333,17 @@ export function countsSameHeadRun(refused: string | null): boolean {
   const kind = refused?.split(':', 1)[0] ?? '';
   return kind !== 'waiver-needed' && kind !== 'review-placement-unavailable';
 }
+export function stallBudgetSpent(st: ReviewLoopState, pr: number, head: string, policy: ReviewLoopPolicy): boolean {
+  const max = policy.stallMaxPerHead;
+  return max !== undefined && max > 0 && (st.stalls?.[runKey(pr, head)] ?? 0) >= max;
+}
+
+export function chargeReviewStall(st: ReviewLoopState, run: RunRow): void {
+  const key = runKey(run.pr, run.head);
+  const stalls = st.stalls ??= {};
+  stalls[key] = (stalls[key] ?? 0) + 1;
+}
+
 /** REVIEW-POOL-NO-VERDICT: is this key at the same-head cap (held · never dispatched by any path) ? Pure. */
 export function sameHeadSpent(st: Pick<ReviewLoopState, 'headRuns'>, key: string, max: number): boolean {
   return max > 0 && (st.headRuns?.[key]?.n ?? 0) >= max;
@@ -519,6 +538,16 @@ export function planReviewTick(i: PlanInput): Plan {
       || i.state.runs.some(r => r.pr === w.pr && same(r.head))
       || Object.values(i.state.settled).some(r => r.pr === w.pr && answers(r.head, r.verdict))) continue;
     if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
+    if (stallBudgetSpent(i.state, w.pr, w.head, i.policy)) {
+      const headKey = runKey(w.pr, w.head);
+      const incident = `review-loop:stalled:${headKey}`;
+      const detail = `#${w.pr} @${w.head.slice(0, 12)} stalled ${i.state.stalls?.[headKey]} times. Check reviewer capacity before retrying on a new head.`;
+      lines.push(detail);
+      held.push({ target: k, pr: w.pr, why: detail });
+      stuck.push({ target: k, pr: w.pr, head: w.head, why: detail });
+      if (!i.state.incidents.includes(incident)) incidents.push({ key: incident, detail });
+      waiting += 1; continue;
+    }
     const count = i.state.retries[k] ?? 0;
     const { exhausted, resetReason } = classifyReviewRetry(count, i.state.retryFailedAt?.[k], w.trainAskedAt, i.now, i.policy);
     if (resetReason) retryResets.push({ target: k, count, reason: resetReason, ...(i.state.retryFailedAt?.[k] ? { failedAt: i.state.retryFailedAt[k] } : {}) });

@@ -1535,7 +1535,10 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       }
       if (!worldNow) return { ok: false, line: '세계 표 없음(이번 맥박)' };
       const door = worldNow.policy.doors[action];
-      if (!door && action !== 'suspect') return { ok: false, line: `문 없음 ${action}` };   // suspect = its hypotheses (the child reads them)
+      if (action === 'host-revive' && !wr.worldRows(worldNow.input, worldNow.policy).choices.some(c => c.action === action && c.target === target)) {
+        return { ok: false, line: 'Host is no longer a recovery target' };
+      }
+      if (!door && action !== 'suspect' && action !== 'host-revive') return { ok: false, line: `문 없음 ${action}` };   // suspect = its hypotheses (the child reads them)
       const acc = 'leases' in worldNow.input.accounts ? worldNow.input.accounts : null;
       const lease = acc?.leases.find(l => l.host === target && l.provider === 'codex') ?? null;
       const best = acc ? wr.healthiestAccount(acc.usage, 'codex', worldNow.policy.accountSwitchMaxPct, action === 'account-lease' ? lease?.account ?? null : null) : null;

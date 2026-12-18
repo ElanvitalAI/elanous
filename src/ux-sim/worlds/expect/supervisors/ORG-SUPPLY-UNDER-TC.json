@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORG-SUPPLY-UNDER-TC": {
+      "expect": "green",
+      "greenSince": "2026-12-18 ORG-SUPPLY-UNDER-TC",
+      "reason": "TC owns the flow from cell supply to landing: BRD · DSP · RUN-DOCTOR · BOTTLENECK-DOCTOR climb to TC. Claimable 0 with hands asking → a TC supply row to BRD whose brd-ready-refill clears a landed predecessor (undo first) → verified; nothing stale → the row climbs to TC with the facts; hands idle beside ready cells → DSP re-fires the fleet conductor. A front-red row whose cell landed (12-18 WIN-BUNDLED-PWSH7-RUNTIME · #47711 · 3355 min) closes done and the next red is prescribed. The bottleneck doctor's TC rung fires the stage lever (TRAIN-MANAGER land-queue-jam row) before its mail and a spent flow ladder asks TC, not OP."
+    }
+  }
+}

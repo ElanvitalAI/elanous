@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PIPELINE-STAGE-CAPACITY-OWNER": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Real ledger stage capacity and council scenario"
+    }
+  }
+}

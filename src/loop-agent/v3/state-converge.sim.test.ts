@@ -2,11 +2,14 @@
 // a fake `launchctl` keeps its env in $HOME/.launchctl-env, a fake install (~/.local/share/elanous/bin/elanous) prints the codex
 // account list from $HOME/.accounts and pushes mirrors into the target's file. Expected values are literals (rule 11).
 import { afterAll, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import workdirPolicy from '../../../graphs/policies/elan-workdir.yaml';
 import { lintAgentDir, lintAgentYaml } from './agent-yaml.js';
+import { DecisionLedger } from '../../decisions/decision-ledger.js';
 import { parseStateConverge, revertConvergeEntry, runStateConverge, type ConvergePorts, type ConvergeSpec, type ConvergeTarget, type LedgerEntry } from './state-converge.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
@@ -50,7 +53,8 @@ exit 0
   }
   const exec = (t: ConvergeTarget, program: string): string | null => {
     if (!hosts.includes(t.id)) return null; // a host that does not answer (ssh down)
-    const r = spawnSync('python3', ['-'], { input: program, encoding: 'utf8', timeout: 20_000, env: { ...process.env, HOME: join(root, t.id), PATH: `${bin}:${process.env.PATH}`, SIMROOT: root } });
+    // Minimal gate environments omit macOS lsof. Keep per-world probes first.
+    const r = spawnSync('python3', ['-'], { input: program, encoding: 'utf8', timeout: 20_000, env: { ...process.env, HOME: join(root, t.id), PATH: `${bin}:${process.env.PATH}:/usr/sbin`, SIMROOT: root } });
     return r.status === 0 ? r.stdout : null;
   };
   const home = (h: string, ...p: string[]) => join(root, h, ...p);
@@ -69,6 +73,312 @@ function ports(w: ReturnType<typeof world>, at: string, ledgerHosts: string[], s
   return { p, posts, ladders, sent };
 }
 const ledgerOf = (root: string): LedgerEntry[] => { const f = join(root, 'loop-agents', 'guardian', 'host-baseline', 'LEDGER.jsonl'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l) as LedgerEntry) : []; };
+
+test('home-tidy: shipped guardian baseline activates the full-scan producer', () => {
+  const lint = lintAgentDir(GUARDIAN);
+  expect(lint.errors).toEqual([]);
+  const spec = lint.compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  expect(spec.items.some(item => item.id === 'home-tidy')).toBe(true);
+  expect(spec.items.some(item => item.id === 'home-dirs-new')).toBe(false);
+});
+
+test('home-tidy: shipped policy scans old fingerprinted directories', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  w.put('box', 'old-work/.git/config', 'elanous');
+  w.put('box', '.hidden-work/.git/config', 'elanous');
+  w.put('box', '.cache/.git/config', 'elanous');
+  const old = Date.now() / 1000 - 48 * 3600;
+  utimesSync(w.home('box', 'old-work'), old, old);
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n');
+  chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+  expect(result.results[0]!.before).toBe('2: .hidden-work, old-work');
+});
+
+test('home-tidy: host-layout policy roots are protected', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const layout = workdirPolicy.host_layout;
+  expect(item.sense.allow).toContain(layout.root.slice(2).split('/')[0]!);
+  for (const name of layout.tool_dotdirs) expect(item.sense.allow).toContain(name);
+  const w = world(['box']);
+  w.put('box', `${layout.root.slice(2)}/work/HAND-11/pr1/.git/config`, 'elanous');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n');
+  chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+  expect(result.results[0]).toMatchObject({ before: 0, status: 'ok' });
+  expect(a.posts).toEqual([]);
+  expect(w.read('box', `${layout.root.slice(2)}/work/HAND-11/pr1/.git/config`)).toBe('elanous');
+});
+
+test('home-tidy: an unmarked user folder produces no card or filesystem change', () => {
+  const lint = lintAgentDir(GUARDIAN);
+  expect(lint.errors).toEqual([]);
+  const compiled = lint.compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const spec = { ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] };
+  const w = world(['box']);
+  w.put('box', 'PersonalNotes/note.md', 'user data');
+  const a = ports(w, new Date().toISOString(), [], {}, 'box');
+  const result = runStateConverge(spec, a.p);
+  expect(result.results.find(r => r.item === item.id)).toMatchObject({ before: 0, status: 'ok' });
+  expect(a.posts).toEqual([]);
+  expect(w.read('box', 'PersonalNotes/note.md')).toBe('user data');
+});
+
+test('home-tidy: registered workspace outside layout remains untouched', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  w.put('box', 'legacy-work/.git/config', '[remote "origin"]\nurl = https://example.test/elanous/repo.git\n');
+  w.put('box', 'legacy-work/pr1/data', 'keep');
+  w.put('box', '.elanous/workspaces.jsonl', JSON.stringify({ path: w.home('box', 'legacy-work', 'pr1'), owner: 'HAND-11', purpose: 'active work', ttl: null }) + '\n');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n');
+  chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+  expect(result.results[0]).toMatchObject({ before: 0, status: 'ok' });
+  expect(a.posts).toEqual([]);
+  expect(w.read('box', 'legacy-work/pr1/data')).toBe('keep');
+});
+
+test('home-tidy: state-dir workspace registry protects its paths', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  w.put('box', 'legacy-work/.git/config', 'elanous');
+  const state = join(w.root, 'state'); mkdirSync(state);
+  writeFileSync(join(state, 'workspaces.jsonl'), JSON.stringify({ path: w.home('box', 'legacy-work'), owner: 'HAND-11', purpose: 'work', ttl: null }) + '\n');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const exec: ConvergePorts['exec'] = (_target, program) => {
+    const r = spawnSync('python3', ['-'], { input: program, encoding: 'utf8', env: { ...process.env, HOME: w.home('box'), ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'explicit', PATH: `${join(w.root, 'fakebin')}:${process.env.PATH}`, SIMROOT: w.root } });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, { ...a.p, exec });
+  expect(result.results[0]).toMatchObject({ before: 0, status: 'ok' });
+  expect(a.posts).toEqual([]);
+});
+
+test('home-tidy: git worktree fingerprint is detected', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  const repo = join(w.root, 'repo'); mkdirSync(repo);
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
+    expect(r.status).toBe(0);
+  };
+  git('init');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'initial');
+  git('remote', 'add', 'origin', 'https://example.test/elanous/repo.git');
+  git('worktree', 'add', '--detach', w.home('box', 'stray'));
+  expect(spawnSync('git', ['-C', w.home('box'), 'init'], { encoding: 'utf8' }).status).toBe(0);
+  expect(spawnSync('git', ['-C', w.home('box'), 'remote', 'add', 'origin', 'https://example.test/elanous/repo.git'], { encoding: 'utf8' }).status).toBe(0);
+  w.put('box', 'personal/note', 'keep');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+  expect(result.results[0]!.before).toBe('1: stray');
+});
+
+test('home-tidy: a fingerprinted work directory does not send its card to OP', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  w.put('box', 'stray/.git/config', '[remote "origin"]\nurl = https://example.test/elanous/repo.git\n');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n');
+  chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+  expect(result.results[0]!.before).toBe('1: stray');
+  expect(a.posts.filter(post => post.to === 'OP')).toEqual([]);
+});
+
+test('home-tidy: unpushed commits are salvaged before owner notification', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  const path = w.home('box', 'stray'); mkdirSync(path);
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', path, ...args], { encoding: 'utf8' }).status).toBe(0);
+  git('init');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'unpushed');
+  git('checkout', '-b', 'other-work');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'other branch');
+  git('checkout', '--detach', 'HEAD^');
+  git('config', 'extensions.worktreeConfig', 'true');
+  git('config', '--worktree', 'elanous.harness.owner', 'HAND-11');
+  git('remote', 'add', 'origin', 'https://example.test/elanous/repo.git');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const observed: boolean[] = [];
+  const salvage = w.home('box', 'elanous', 'evidence', 'guardian', 'home-tidy');
+  const result = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, {
+    ...a.p, post: (key, to, body) => {
+      observed.push(existsSync(salvage) && readdirSync(salvage).some(name => name.endsWith('.bundle')));
+      return a.p.post(key, to, body);
+    },
+  });
+  expect(observed).toEqual([true]);
+  expect(a.posts.map(post => post.to)).toEqual(['HAND-11']);
+  expect(result.actions.some(action => action.includes('salvage'))).toBe(true);
+  const bundle = join(salvage, readdirSync(salvage).find(name => name.endsWith('.bundle'))!);
+  expect(spawnSync('git', ['-C', path, 'bundle', 'verify', bundle], { encoding: 'utf8' }).status).toBe(0);
+  const heads = spawnSync('git', ['bundle', 'list-heads', bundle], { encoding: 'utf8' });
+  expect(heads.status).toBe(0);
+  expect(heads.stdout).toContain('refs/heads/other-work');
+});
+
+test('home-tidy: two ticks quarantine a salvaged checkout and revert its ledger entry', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  const path = w.home('box', 'stray'); mkdirSync(path);
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', path, ...args], { encoding: 'utf8' }).status).toBe(0);
+  git('init');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'unpushed');
+  git('config', 'extensions.worktreeConfig', 'true');
+  git('config', '--worktree', 'elanous.harness.owner', 'HAND-11');
+  git('remote', 'add', 'origin', 'https://example.test/elanous/repo.git');
+  w.put('box', 'Obsidian/personal.md', 'private');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const spec = { ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] };
+  const sent: Record<string, string> = {};
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], sent, 'box');
+  const tick1 = runStateConverge(spec, a.p);
+  expect(a.posts.map(post => post.to)).toEqual(['HAND-11']);
+  expect(tick1.actions.filter(action => action.startsWith('salvage '))).toHaveLength(1);
+  expect(existsSync(path)).toBe(true);
+  const early = ports(w, '2026-12-02T09:59:59.000Z', [], sent, 'box');
+  runStateConverge(spec, early.p);
+  expect(existsSync(path)).toBe(true);
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box" "$SIMROOT/box/stray/.git"\n'); chmodSync(probe, 0o755);
+  const active = ports(w, '2026-12-02T10:00:01.000Z', [], sent, 'box');
+  runStateConverge(spec, active.p);
+  expect(existsSync(path)).toBe(true);
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const b = ports(w, '2026-12-02T10:00:02.000Z', [], sent, 'box');
+  runStateConverge(spec, b.p);
+  expect(existsSync(path)).toBe(false);
+  const entry = ledgerOf(w.root).find(row => row.item === 'home-tidy' && row.ok)!;
+  expect(entry.text).toContain(path);
+  w.put('box', 'stray/replacement.txt', 'do not overwrite');
+  expect(revertConvergeEntry(entry, program => w.exec({ id: 'box', self: true }, program))).toBe(false);
+  expect(w.read('box', 'stray/replacement.txt')).toBe('do not overwrite');
+  rmSync(path, { recursive: true });
+  expect(revertConvergeEntry(entry, program => w.exec({ id: 'box', self: true }, program))).toBe(true);
+  expect(existsSync(path)).toBe(true);
+  expect(w.read('box', 'Obsidian/personal.md')).toBe('private');
+  expect([...a.posts, ...b.posts].some(post => post.body.includes('Obsidian'))).toBe(false);
+});
+
+test.each(['human', 'agent'] as const)('home-tidy: quarantine deletion waits fourteen days and a single crown decision (%s)', approvalKind => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  const path = w.home('box', 'stray'); mkdirSync(path);
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', path, ...args], { encoding: 'utf8' }).status).toBe(0);
+  git('init'); git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'work');
+  git('config', 'extensions.worktreeConfig', 'true'); git('config', '--worktree', 'elanous.harness.owner', 'HAND-11');
+  git('remote', 'add', 'origin', 'https://example.test/elanous/repo.git');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const spec = { ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] };
+  const sent: Record<string, string> = {};
+  const decisions = new DecisionLedger({
+    stateDir: w.root,
+    resolveVersion: () => ({ released: '0.4.13', dev: '0.4.14', codename: null }),
+    pointToBus: () => {},
+  });
+  const tick = (at: string) => runStateConverge(spec, { ...ports(w, at, [], sent, 'box').p, quarantineDecisions: decisions });
+  tick('2026-12-01T10:00:00.000Z'); tick('2026-12-02T10:00:01.000Z');
+  const entry = ledgerOf(w.root).find(row => row.quarantine_origin === path)!;
+  expect(entry).toBeDefined();
+  const dest = entry.quarantine_destination!;
+  expect(existsSync(dest)).toBe(true);
+  tick('2026-12-16T10:00:00.000Z');
+  expect(decisions.list({ status: 'all' })).toHaveLength(0);
+  tick('2026-12-16T10:00:01.000Z');
+  tick('2026-12-16T10:01:01.000Z');
+  expect(existsSync(dest)).toBe(true);
+  const cards = decisions.list({ status: 'all' });
+  expect(cards).toHaveLength(1);
+  if (approvalKind === 'human') decisions.decide(cards[0]!.id, 'a', { kind: 'human' });
+  else decisions.decide(cards[0]!.id, 'a', { kind: 'auto', agent: 'guardian', delegation: 'Test delegation' });
+  writeFileSync(probe, `#!/bin/sh\nprintf 'n%s\\n' "$SIMROOT/box" '${dest}/.git'\n`); chmodSync(probe, 0o755);
+  tick('2026-12-16T10:02:01.000Z');
+  expect(existsSync(dest)).toBe(true);
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  tick('2026-12-16T10:03:01.000Z');
+  expect(existsSync(dest)).toBe(approvalKind !== 'human');
+  expect(decisions.list({ status: 'all' })).toHaveLength(1);
+}, 60_000);
+
+test('home-tidy: routes each worktree card to its recorded owner', () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  const path = w.home('box', 'stray'); mkdirSync(path);
+  const git = (...args: string[]) => expect(spawnSync('git', ['-C', path, ...args], { encoding: 'utf8' }).status).toBe(0);
+  git('init');
+  git('config', 'extensions.worktreeConfig', 'true');
+  git('config', '--worktree', 'elanous.harness.owner', 'HAND-11');
+  git('remote', 'add', 'origin', 'https://example.test/elanous/repo.git');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box"\n'); chmodSync(probe, 0o755);
+  const a = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+  expect(a.posts.map(post => post.to)).toEqual(['HAND-11']);
+  expect(a.posts[0]!.body).toContain('stray');
+});
+
+test('home-tidy: revert reports a failed restore instead of claiming success', () => {
+  const w = world(['box']);
+  const entry: LedgerEntry = { at: '2026-12-01T00:00:00Z', target: 'box', item: 'home-tidy', kind: 'run', text: 'restore', backup: [], prev: null, created: false, revert: ['python3', '-c', 'import sys; sys.exit(3)'], ok: true, line: 'ok', applies: 'now' };
+  expect(revertConvergeEntry(entry, prog => w.exec({ id: 'box', self: true }, prog))).toBe(false);
+  w.put('box', 'quarantine/active/data.txt', 'preserved');
+  const restore: LedgerEntry = { ...entry, revert: ['python3', '-c', 'import os,sys; os.rename(sys.argv[1],sys.argv[2])', w.home('box', 'quarantine', 'active'), w.home('box', 'active')] };
+  expect(revertConvergeEntry(restore, prog => w.exec({ id: 'box', self: true }, prog))).toBe(true);
+  expect(w.read('box', 'active/data.txt')).toBe('preserved');
+  expect(existsSync(w.home('box', 'quarantine', 'active'))).toBe(false);
+});
+
+test('home-tidy: real process cwd inside candidate prevents a card', async () => {
+  const compiled = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
+  const item = compiled.items.find(i => i.id === 'home-tidy')!;
+  const w = world(['box']);
+  w.put('box', 'active/child/.keep', '');
+  w.put('box', 'active/.git/config', '[remote "origin"]\nurl = https://example.test/elanous/repo.git\n');
+  const withoutCwd = { ...item, sense: { ...item.sense, live_cwd_argv: undefined } };
+  const control = ports(w, new Date().toISOString(), [], {}, 'box');
+  const observed = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [withoutCwd] }, control.p);
+  expect(observed.results[0]!.before).toBe('1: active');
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: w.home('box', 'active', 'child'), stdio: 'ignore' });
+  await once(child, 'spawn');
+  try {
+    const a = ports(w, new Date().toISOString(), [], {}, 'box');
+    const r = runStateConverge({ ...compiled, targets: { self: 'box', ledger: null, hosts: [] }, items: [item] }, a.p);
+    expect(r.results[0]!.before).toBe(0);
+    expect(a.posts).toEqual([]);
+    expect(existsSync(w.home('box', 'active', 'child', '.keep'))).toBe(true);
+  } finally {
+    const exited = once(child, 'exit');
+    child.kill();
+    await exited;
+  }
+});
 
 test('guardian host-baseline (the shipped plugin YAML): synthetic drift on three hosts → converged E4 · backup · ledger · revert · down host = incident only', () => {
   const lint = lintAgentDir(GUARDIAN);
@@ -240,17 +550,18 @@ test('deny list blocks money · security · irreversible (lint error ⊕ never r
 
 // ── dirs sense (HOST-DIR-POLICY-YAML · 대표 12-01 09:4x «원격 디렉토리 정책부터» — cc2·cx4 류 루트 얼룩 방지) ──
 
-test('dirs sense: 허용 뿌리·dot·파일·심볼릭 건너뛰고 창 밖 낡은 것 무시 — 새 루트 디렉토리 «N: 이름» no-fix 카드 · 스로틀 · shipped home-dirs-new', () => {
+test('dirs sense: 허용 뿌리·dot·파일·심볼릭 건너뛰고 창 밖 낡은 것 무시 — 새 루트 디렉토리 «N: 이름» no-fix 카드 · 스로틀 · shipped home-tidy', () => {
   const lint = lintAgentDir(GUARDIAN);
   expect(lint.errors).toEqual([]);   // shipped 정책 YAML 을 포함한 lint
   const shipped = lint.compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
-  const shippedItem = shipped.items.find(i => i.id === 'home-dirs-new')!;
+  const shippedItem = shipped.items.find(i => i.id === 'home-tidy')!;
   expect(shippedItem.on).toBe('all');   // 전 호스트(본부 ⊕ 연방 원장)
-  expect(shippedItem.sense).toMatchObject({ kind: 'dirs', root: '~', window_h: 24 });
+  expect(shippedItem.sense).toMatchObject({ kind: 'dirs', root: '~' });
+  expect(shippedItem.sense.window_h).toBeUndefined();
   expect(shippedItem.sense.allow).toContain('worktrees');
   expect(shippedItem.sense.allow).toContain('Library');   // macOS 기본 뿌리 — 첫 시험의 hostc 픽스처도 Library
   expect(shippedItem.fix).toBe(null);   // fix 없음 = 살아 있는 작업 보존 · 칸마다 사람/수호자 처분
-  // parse 엄격: allow 필수 · window_h 양수 필수
+  // The allowlist is required, and a supplied window must be positive.
   const dir = mkdtempSync(join(tmpdir(), 'dirpol-')); roots.push(dir);
   writeFileSync(join(dir, 'rights.yaml'), JANITOR_RIGHTS);
   const parse = (item: string) => {
@@ -296,20 +607,65 @@ test('dirs sense: 허용 뿌리·dot·파일·심볼릭 건너뛰고 창 밖 낡
   const r3 = runStateConverge(spec, c.p);
   expect(Object.fromEntries(r3.results.map(x => [`${x.target}:${x.item}`, x.status]))['box:root-dirs']).toBe('ok');
   expect(c.posts).toEqual([]);
+  const fullScan = parse(item(`{ root: '~', allow: [worktrees, Library] }`));
+  expect(fullScan.errors).toEqual([]);
+  expect(fullScan.spec!.items[0]!.sense.window_h).toBeUndefined();
+  const d = ports(w, '2026-12-01T07:00:00.000Z', [], {}, 'box');
+  const r4 = runStateConverge(fullScan.spec!, d.p);
+  expect(r4.results.find(x => x.target === 'box' && x.item === 'root-dirs')!.before).toBe('2: cc2-axisG, old-bench');
+  expect(r4.results.find(x => x.target === 'far' && x.item === 'root-dirs')!.before).toBe('1: cx4-scratch');
+  const protectedScan = parse(item(`{ root: '~', allow: [worktrees, Library], protected_registry: '~/.elanous/workspaces.jsonl' }`));
+  expect(protectedScan.errors).toEqual([]);
+  w.put('box', '.elanous/workspaces.jsonl', JSON.stringify({ path: w.home('box', 'old-bench', 'HAND-11', 'pr1'), owner: 'HAND-11', purpose: 'work', ttl: null }) + '\n');
+  const e = ports(w, '2026-12-01T08:00:00.000Z', [], {}, 'box');
+  const r5 = runStateConverge({ ...protectedScan.spec!, targets: { self: 'box', ledger: null, hosts: [] } }, e.p);
+  expect(r5.results.find(x => x.item === 'root-dirs')!.before).toBe('1: cc2-axisG');
+  w.put('box', '.elanous/workspaces.jsonl', '{invalid json}\n');
+  const f = ports(w, '2026-12-01T09:00:00.000Z', [], {}, 'box');
+  const r6 = runStateConverge({ ...protectedScan.spec!, targets: { self: 'box', ledger: null, hosts: [] } }, f.p);
+  expect(r6.results.find(x => x.item === 'root-dirs')).toMatchObject({ before: null, status: 'deferred', why: 'directory scan not measured' });
+  expect(f.posts).toEqual([]);
+  expect(r6.kpi.ok).toBe(false);
+  expect(parse(item(`{ root: '~', allow: [worktrees], fingerprints: [{ file: '../escape', contains: example }] }`)).errors.join(' | ')).toContain('fingerprints');
+  const fingerprintScan = parse(item(`{ root: '~', allow: [worktrees, Library], fingerprints: [{ file: .git/config, contains: example-project }] }`));
+  expect(fingerprintScan.errors).toEqual([]);
+  w.put('box', 'cc2-axisG/.git/config', 'remote=example-project');
+  w.put('box', 'old-bench/.git/config', 'remote=unrelated-project');
+  w.put('box', 'foreign-repo/.git/.keep', '');
+  symlinkSync(w.home('box', 'cc2-axisG', '.git', 'config'), w.home('box', 'foreign-repo', '.git', 'config'));
+  const g = ports(w, '2026-12-01T10:00:00.000Z', [], {}, 'box');
+  const r7 = runStateConverge({ ...fingerprintScan.spec!, targets: { self: 'box', ledger: null, hosts: [] } }, g.p);
+  expect(r7.results.find(x => x.item === 'root-dirs')!.before).toBe('1: cc2-axisG');
+  const liveProbe = join(w.root, 'fakebin', 'live-cwds');
+  writeFileSync(liveProbe, '#!/bin/sh\nprintf "n%s\\n" "$SIMROOT/box" "$SIMROOT/box/cc2-axisG/.git"\n');
+  chmodSync(liveProbe, 0o755);
+  const liveScan = parse(item(`{ root: '~', allow: [worktrees, Library, foreign-repo], live_cwd_argv: [live-cwds] }`));
+  expect(liveScan.errors).toEqual([]);
+  const h = ports(w, '2026-12-01T11:00:00.000Z', [], {}, 'box');
+  const r8 = runStateConverge({ ...liveScan.spec!, targets: { self: 'box', ledger: null, hosts: [] } }, h.p);
+  expect(r8.results.find(x => x.item === 'root-dirs')!.before).toBe('1: old-bench');
+  writeFileSync(liveProbe, '#!/bin/sh\nexit 1\n');
+  const j = ports(w, '2026-12-01T12:00:00.000Z', [], {}, 'box');
+  const r9 = runStateConverge({ ...liveScan.spec!, targets: { self: 'box', ledger: null, hosts: [] } }, j.p);
+  expect(r9.results.find(x => x.item === 'root-dirs')).toMatchObject({ before: null, status: 'deferred' });
+  expect(j.posts).toEqual([]);
 });
 
-test('guardian home dirs merges shipped host layout without hiding a new violation', () => {
+test('home-tidy protects shipped migration roots and still reports a marked directory', () => {
   const spec = lintAgentDir(GUARDIAN).compiled!.subs.find(s => s.id === 'host-baseline')!.stateConverge!;
-  const item = spec.items.find(i => i.id === 'home-dirs-new')!;
+  const item = spec.items.find(i => i.id === 'home-tidy')!;
   expect(item.sense.allow).toContain('elanous');
   expect(item.sense.allow).toContain('fleet-repo');
   expect(item.sense.allow).toContain('fleet-work');
   expect(item.sense.allow).toContain('.codex');
   const w = world(['box']);
-  w.put('box', 'elanous/.keep', '');
-  w.put('box', 'fleet-repo/.keep', '');
-  w.put('box', 'fleet-work/.keep', '');
-  w.put('box', 'unexpected-new-dir/.keep', '');
+  w.put('box', 'elanous/.git/config', 'elanous');
+  w.put('box', 'fleet-repo/.git/config', 'elanous');
+  w.put('box', 'fleet-work/.git/config', 'elanous');
+  w.put('box', 'unexpected-new-dir/.git/config', 'elanous');
+  const probe = join(w.root, 'fakebin', 'lsof');
+  writeFileSync(probe, '#!/bin/sh\nprintf "n%s\n" "$SIMROOT/box"\n');
+  chmodSync(probe, 0o755);
   const p = ports(w, '2026-12-01T04:00:00.000Z', [], {}, 'box');
   const r = runStateConverge({ ...spec, items: [item] }, p.p);
   expect(r.results[0]!.before).toBe('1: unexpected-new-dir');

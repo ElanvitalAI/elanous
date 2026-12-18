@@ -500,6 +500,8 @@ export interface LadderResult {
 }
 
 export interface RefillResult {
+  /** Supervisor classification is independent of the queue action (idle-host gating can be off). */
+  readonly alarm?: 'unknown-signal';
   readonly status: 'above-line' | 'no-idle-host' | 'unknown' | 'filled' | 'partial' | 'exhausted' | 'deferred' | 'promote-pending';
   readonly queue: number | null;
   readonly need: number | null;
@@ -700,5 +702,6 @@ export function formatRefill(r: RefillResult): string {
   return `supply refill · ${r.status} · 큐 ${r.queue ?? '?'}/${r.need ?? '?'} · 빈 호스트 ${r.idleHosts ?? '?'} · 주입 ${r.injected.length}`
     + ` · pin 높음 ${r.pins.high}·중간 ${r.pins.medium}·낮음 ${r.pins.low}`
     + (r.ladder && (r.ladder.promoted.length || r.ladder.lowBrief.length || r.ladder.pending.length) ? ` · 사다리 승급 ${r.ladder.promoted.length}·낮음주입 ${r.ladder.lowBrief.length}·대기 ${r.ladder.pending.length}` : '')
+    + (r.alarm ? ` · alarm: ${r.alarm}` : '')
     + ` · ${r.reason}`;
 }

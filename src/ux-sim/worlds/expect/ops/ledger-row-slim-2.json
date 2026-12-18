@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEDGER-ROW-SLIM-2": {
+      "expect": "green",
+      "reason": "Both ledgers replay two refused decisions and one successful landing.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

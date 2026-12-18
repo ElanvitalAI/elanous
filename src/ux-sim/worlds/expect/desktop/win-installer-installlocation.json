@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-INSTALLER-INSTALLLOCATION-EMPTY": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-INSTALLER-INSTALLLOCATION-EMPTY",
+      "reason": "A per-user install writes HKCU Uninstall InstallLocation as $INSTDIR, and the verifier rejects a row whose DisplayIcon folder differs."
+    }
+  }
+}

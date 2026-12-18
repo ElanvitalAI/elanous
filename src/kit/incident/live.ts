@@ -2,6 +2,7 @@
 // port (or the msg store, `from` = the detector) and the 대표 rung through `elanous decisions raise`.
 // Failed delivery leaves the pending notice in the case ledger for the next tick.
 import type { IncidentIo, IncidentMailKind, IncidentNotice } from './index.js';
+import { loadLiaisonMap } from '../liaison/index.js';
 import { recordIntake } from '../cos-capacity/live.js';
 import { loadIncidentPolicy } from './index.js';
 
@@ -126,7 +127,7 @@ export function liveIncidentIo(
           }) : null;
           // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
           // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
-          // ownerless row (no real liaison actor) keeps the original recipient instead of an unread placeholder inbox.
+          // unregistered owner (including a stale intake decision) keeps the original recipient instead of an unread placeholder inbox.
           const to = incidentMailRecipient(n.to, row, health !== null);
           const related = row?.decision === 'fold' && row.related ? ` (related: ${row.related})` : '';
           const accepted = (mail.accept ?? mail)(n.dedupeKey, to, to === n.to ? n.body : `Forwarded from OP${related}: ${n.body}`, {
@@ -146,10 +147,10 @@ export function liveIncidentIo(
 }
 
 /** Who gets an incident notice: the intake row may reroute it to its owner, except a federation health incident (joint ledger row
- *  written) — that line always stays with the original recipient (OP · review core health-intake-reroute). Pure. */
+ *  written) — that line always stays with the original recipient (OP · review core health-intake-reroute). */
 export function incidentMailRecipient(to: string, row: { decision?: string; reason?: string; owner?: string | null } | null, health: boolean): string {
-  const owner = !health && row && row.decision !== 'op' && row.reason !== 'ownerless' && row.owner && row.owner !== to ? row.owner : null;
-  return owner ?? to;
+  const owner = !health && row && row.decision !== 'op' && row.owner && row.owner !== to ? row.owner : null;
+  return owner && loadLiaisonMap()?.actors.has(owner) ? owner : to;
 }
 
 /** FED-HEALTH-JOINT-LEDGER: an OP-bound incident whose key is a health class → one observe row (idempotent per incident key ·

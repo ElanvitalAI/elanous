@@ -88,8 +88,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
   const cells = items.map(cellInput);
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
   const lg = require('../land-graph/land-graph.js') as typeof import('../land-graph/land-graph.js');
-  const landed = new Map<number, string>();
-  for (const r of lg.readLedger(stateRoot)) if (r.event === 'landed' && !r.synthetic) landed.set(r.pr, r.head);
+  const landed = lg.readLedgerIndex(stateRoot).landedHeads();
   const landDeps = (require('../cli/land-graph-cli.js') as typeof import('../cli/land-graph-cli.js')).defaultLandDeps();
   let reviewCarry: ReturnType<typeof reviewCarryDoor> | undefined;
   // JUDGE-GREEN-PR-BINDING: the cells each merged PR's own post-merge sweep bound it to (cell-link.jsonl) ⊕ the cells' evidence

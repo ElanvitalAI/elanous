@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GUARDIAN-CLOUD-STATE-RECONCILE-1": {
+      "expect": "green",
+      "reason": "Confirmed absence closes the draining aws3 lease. Failed or unavailable census leaves it unknown and open.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

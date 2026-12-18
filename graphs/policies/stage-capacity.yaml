@@ -1,0 +1,136 @@
+# STAGE CAPACITY · 단계별 처리량 표 (PIPELINE-STAGE-CAPACITY-OWNER · 0.4.19 P0 · 대표 12-18 13:0x «출력 속도는 누가 측정하나 · 2시간마다
+# 회의해서 간격이 문제면 누군가 파이프라인별 용량을 보고 있어야» · 13:1x «용량은 COS·수호자 사이였는데 TC 가 서브 조율자 헤드로 개입해야»).
+#
+# S: 12-18 착지 28 → 7/h 동안 어떤 기관도 위반을 못 올렸다. 병목 의사는 착지 거절 원장만 읽고 «병합 충돌» 로 오진했다 — 실제는 구현 손 pregate
+#    제출 0/h · 리뷰 처리 48 → 4/h. DSP KPI = hand_switch_p50 · RUN-DOCTOR KPI = block_resolve_p50 → 노는 손 9 인데 둘 다 초록.
+# C: 단계마다 «처리량 vs 목표» 를 재는 주인이 없었다 — 목표는 착지 하나뿐이고, 앞 단계 목표는 사람 머릿속에서 역산했다.
+# Q: 착지 목표 하나에서 단계 목표를 매 틱 역산하고, 처리량이 미달인 가장 앞 단계를 그 단계 주인에게 바로 넘기려면?
+# A: 이 파일이 유일한 정본: 단계 순서 · 단계 주인(liaison-map 주소) · 전환율의 측정 창과 범위(clamp) · 기관 KPI 와 위반선 · 2h 용량 회의.
+#    흐름 주인 = TC · 계산 = TC 소속 코드 기관(병목 의사 확장 «흐름 설계자» — src/kit/stage-capacity) → TC 몸 부재와 무관하게 매 틱 돈다.
+#    산출 = 원장 desired 행(<stateRoot>/stage-capacity/desired.jsonl ⊕ latest.json) — 우편 아님. 서브 조율자(REVIEW-LOOP·GATE-DESK·
+#    TRAIN-MANAGER) ⊕ OP 직속(BRD·DSP·RUN-DOCTOR)이 이 행을 읽어 자기 주 KPI(자기 단계 처리량 ≥ 역산 목표)로 쓴다(self-breach 문).
+#    단계 목표는 고정 숫자가 아니다 — 최상위 목표(착지/h · throughput-targets.yaml ⊕ OP 국면 원장)를 실측 전환율로 역산한다.
+#    여기 숫자는 규칙(창 · 범위 · 위반선)뿐이고 운영 값(목표 · 전환율)은 원장에 있다.
+# 세 얼굴: 관측 = desired.jsonl ⊕ latest.json(단계 표 · 전환율 · 기관 KPI) · 판단 근거 = 이 파일 ⊕ 착지 목표 · 수복과 인계 = 병목 의사
+#   처방(가장 앞 빨강 단계 → 그 단계 주인) ⊕ 기관 self-breach 레버 ⊕ 2h 용량 회의 Rx 행(원인 · 행동 · 주인 · 기한). No shadow mode.
+schema: stage-capacity@1
+# 주소는 여기 적지 않는다(대표 12-18 13:2x «하드코딩 금지») — 모든 주인은 liaison-map.yaml rnr.domains.<domain>.A 를 읽어 정한다.
+owner_domain: TC 기술 파이프라인 조율   # 흐름 주인(대표 12-18 13:1x) = 산출 행의 owner 필드
+writer: bottleneck-doctor               # TC 소속 코드 기관(흐름 설계자 · loop-agent id) — 매 틱 표를 쓴다
+
+# 전환율 — 최근 window_h 이동값 · 매 틱 재계산 · 범위 밖은 clamp · 표본이 min_samples 미만이면 default(그 행에 rate_source: default).
+# Source(범위·기본값): 12-17~18 실측 — 열차 take→landed 0.7~0.9 · 리뷰 pass+warn 0.35~0.45 · pregate rc0 0.5~0.8 · 손 1개 PR 주기 1~3h.
+rates:
+  window_h: 6
+  min_samples: 5
+  train_success:  { min: 0.3,  max: 1,  default: 0.8 }   # 착지 PR ÷ 열차에 오른(take) PR
+  review_pass:    { min: 0.2,  max: 1,  default: 0.5 }   # 통과 판정(pass_verdicts) ÷ 리뷰 결과
+  pregate_green:  { min: 0.2,  max: 1,  default: 0.6 }   # rc 0 ÷ 끝난 작성자 pregate(인프라 실패 제외)
+  hand_pr_cycle_h: { min: 0.25, max: 8, default: 1.5 }   # 손 1개가 PR 하나(pregate 제출)를 내는 시간 = 평균 일하는 손 ÷ 제출/h
+  claimable_per_working_hand: 2                          # 대표 12-18 «칸 공급(claimable) ≥ 일하는 손 × 2» — 비율 규칙(측정값 아님)
+  # claimable 목표의 소비 기준 상한(12-18 겹침 시험 구멍 ⑧: 손실을 곱한 역산이 claimable 목표를 ~110 까지 부풀려 S2·S4 에서도 supply 를
+  # 빨강으로 판정) — 목표 = min(역산 손 목표 × 2, 살아 있는 손 × claimable_cap_per_live_hand): 손이 소비할 수 있는 양 이상은 목표가 아니다
+  claimable_cap_per_live_hand: 2
+
+# 측정원 규칙 — 1급 원장만(⛔ logs.db). 꼬리만 읽는다(창 6h 를 덮는 크기 · 12-18 실측 desk 6 MB ≈ 44h · review 2 MB ≈ 10h · train 3 MB ≈ 10h).
+sources:
+  desk_tail_bytes: 8000000       # <stateRoot>/gate-desk/events.jsonl
+  review_tail_bytes: 3000000     # <stateRoot>/stage-ledger/review.jsonl
+  train_tail_bytes: 4000000      # <stateRoot>/land-graph/train.jsonl
+  pregate_kind: pregate-light
+  # 작성자(손) 제출이 아닌 pregate 요청자 — 옛 PR 영수 공급(rehome) · 판정 재의뢰는 «구현 산출» 이 아니다
+  not_author_requesters: [land-graph-rehome, JUDGE-BUTLER]
+  pass_verdicts: [pass, warn]    # 리뷰 결과 중 열차로 가는 판정(warn = 엣지만 · must 없음)
+  max_snapshot_age_min: 30       # situation.json · 연방 스냅샷이 이보다 오래면 미측정
+
+# 단계 순서(앞 → 뒤 · 대표 12-18 «구현 → pregate → 리뷰 → 열차» ⊕ 공급·손 두 재고 단계). target = 역산 식의 이름(코드 한 곳 · index.ts).
+# queue = 그 단계 앞 대기열(가장 앞 빨강 판정의 둘째 조건 · 12-18 구멍 ⑧): supply = 노는 손(살아 있는 손 − 일하는 손) · hands = claimable ·
+#   impl = 일하는 손(진행 중 칸) · pregate = pregate 대기 · review = 리뷰 대기(같은 head 결과 없는 요청 ⊕ 의사 review_waiting · 열차 리뷰 대기 중 큰 값)
+#   · train·land = 열차 큐. 쌓임 = queue ≥ min ∧ (queue ≥ ratio × 기준 ∨ 가장 오래된 대기 ≥ age_min) · 기준 = 그 단계 목표(hands 는 claimable
+#   목표 = 평소 버퍼) · Source(ratio 0.25 · age 30): 15분치 목표 물량 또는 반 시간 넘게 기다린 첫 줄 = 12-18 실측 리뷰 대기 108 · pregate 대기 ≥ 30 꼴
+# domain = liaison-map rnr 영역(그 A 가 단계 주인 · 그 단계 처리량을 주 KPI 로 읽는 기관) · doctor_stage = 병목 의사의 단계 이름(cos-capacity.yaml doctor.order).
+stages:
+  - { id: supply,  label: 칸 공급(claimable),   unit: 칸,   domain: 공급,      queue: { min: 3, ratio: 0 }, doctor_stage: supply, action: 'claimable 칸을 일하는 손 목표 × 2 까지 채운다(분해 · 선행 풀기 · 다음 판 당겨오기) — 지시→칸 수요는 COS→BRD' }
+  - { id: hands,   label: 일하는 손,           unit: 손,   domain: 배정,      queue: { min: 1, ratio: 1, of: supply }, doctor_stage: supply, action: '노는 손에 준비 칸을 대신 잡아 준다(claim-for) — 손이 모자라면 수호자에게 용량 요청 행' }
+  - { id: impl,    label: 구현(pregate 제출/h), unit: PR/h, domain: 구현-공급, queue: { min: 1, ratio: 0.8, of: hands }, doctor_stage: impl,   action: '일하는 손의 산출(pregate 제출)이 목표 미달 — 손별 마지막 push·제출을 읽고 멈춘 손은 RUN-DOCTOR, 칸 없는 손은 재배정' }
+  - { id: pregate, label: pregate GREEN/h,     unit: PR/h, domain: pregate,   queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: test,   action: 'GREEN/h 미달 — 대기·room 을 읽고 room 이 묶음이면 수호자 증설 요청 행 · RED 상위 사유는 작성자에게' }
+  - { id: review,  label: 리뷰 처리/h,         unit: PR/h, domain: 리뷰,      queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: review, action: '리뷰 처리/h 미달 — 0건 리뷰어 교체(reviewer-swap) · 리뷰어 용량(구독 pace)은 수호자 요청 행' }
+  - { id: train,   label: 열차 적재/h,         unit: PR/h, domain: 착지,      queue: { min: 3, ratio: 0.25 }, doctor_stage: land,   action: '적재/h 미달 — green intake 건너뜀 사유 상위를 읽고 막힌 차를 수리 레인으로' }
+  - { id: land,    label: 착지/h,              unit: PR/h, domain: 착지,      queue: { min: 3, ratio: 0.25 }, doctor_stage: land,   action: '착지/h 미달 — 거절 사유 상위 1위를 그 시간 안에 수리(순서 핀 · 수리 레인)' }
+
+# 판정: 착지/h 가 목표 미달일 때만 «가장 앞 빨강 = 처리량이 목표 미달 ∧ 앞에 대기열이 쌓인 가장 앞 단계». 처리량만 미달이고 대기열이
+# 비면 «굶주림»(starved · 빨강 아님 — 원인은 그 앞 단계). 판정이 갈리는 단계(처리량 미달)의 처리량·대기열이 미측정이면 판정 보류
+# (미측정 = 초록도 빨강도 아님 · 표에 이름이 남는다). 쌓인 대기열이 있는 미달 단계가 하나도 없으면 가장 앞의 미달 단계(굶주림의 원천)가
+# 가장 앞 빨강이다(r1n Ⓑ · 12-18 OP 결정).
+verdict:
+  only_when_land_below_target: true
+
+# 기관 KPI(기관 = 영역의 A) — 각 기관의 주 KPI = 자기 단계 처리량 ≥ 역산 목표(기존 KPI 는 보조로 그대로). self-breach-levers.yaml 의 같은 kpi 이름이
+# 이 행을 읽어 자기 레버를 당긴다. violate_at = 위반선(규칙) · 목표는 표에서 온다.
+# 앞 단계 억제(모든 단계 공통 · 12-18 TC 흐름 시뮬: TRAIN-MANAGER 가 끝 KPI(착지/h)로 앞 단계 빨강마다 6h 에 ~40회 헛당김): 가장 앞 빨강이
+# 기관 자기 단계(stage · 기본 from_stage)보다 앞이면 그 KPI 는 억제(suppressed · 행동 0) — 처방은 가장 앞 빨강 주인에게만 간다.
+# 단 기관 자기 단계가 빨강(미달 ∧ 대기열 쌓임)이면 억제하지 않는다(QW-3 · 12-18 09:26Z 열차 10 < 56.6 · 대기 25 가 hands 뒤에 묶였다) ·
+# 억제·미측정 KPI 는 self-breach 원장에 held 행(사유)을 held_every_min 마다 남긴다 · 손 목표가 살아 있는 손보다 크면 판정은 살아 있는 손 기준
+# (requests.resource_bound live_hands_below_target · 역산 숫자는 정보 줄 ⊕ 수호자 자원 요청).
+organs:
+  - domain: 배정            # DSP
+    kpis:
+      - { kpi: idle_with_work, dir: at_most, violate_at: 3 }              # 대표 12-18 «idle-with-work = 0 목표 · ≥3 이면 위반»
+      - { kpi: working_hand_ratio, dir: at_least, stage: hands }           # 일하는 손 ÷ 살아 있는 손 ≥ 손 목표 ÷ 살아 있는 손
+      - { kpi: impl_throughput, dir: at_least, from_stage: impl }
+  - domain: 손 정지         # RUN-DOCTOR
+    kpis:
+      - { kpi: working_hand_ratio, dir: at_least, stage: hands }
+      - { kpi: idle_with_work, dir: at_most, violate_at: 3 }
+  - domain: 리뷰            # REVIEW-LOOP — 자기 위반 문(self-breach) = review_oldest_queued_min(대표 13:5x) · review_throughput·dead_reviewers 는
+                            # 의사 처방 ⊕ 회의 Rx 행 → rx-levers.yaml stage-capacity 가족 → reviewer-swap (r1n Ⓐ · OP 결정)
+    kpis:
+      - { kpi: review_throughput, dir: at_least, from_stage: review }
+      - { kpi: dead_reviewers, dir: at_most, violate_at: 1 }               # 대표 12-18 «리뷰어 0건 30분이면 위반»
+      # 대표 12-18 13:5x «리뷰 요청 안 하는 것 자체가 KPI·조직·역할·설계 오류» (실측 #47568: 열차 review-ask-ahead queued 14h+ · 실행 0):
+      # 열차가 물은 리뷰 중 요청 행이 없는 것 = 0 · 가장 오래된 queued(요청됐는데 아무도 안 집음 ⊕ 물었는데 요청 없음) 나이 ≤ 30분
+      - { kpi: review_requests_missing, dir: at_most, limit: 0 }
+      - { kpi: review_oldest_queued_min, dir: at_most, limit: 30 }
+  - domain: pregate         # GATE-DESK
+    kpis: [{ kpi: pregate_throughput, dir: at_least, from_stage: pregate }]
+  - domain: 착지            # TRAIN-MANAGER
+    kpis:
+      # 주 KPI = 열차 단계 처리량(적재된 차의 착지/h ≥ 착지 목표) · 자기 단계 = train(적재부터 TRAIN-MANAGER) — 앞 단계가 가장 앞 빨강이면
+      # 억제(순서 핀·수리 레인·스택 재결합 헛당김 0) · 착지/h(liaison primary)는 보조
+      - { kpi: train_throughput, dir: at_least, from_stage: land, stage: train }
+  - domain: 공급            # BRD
+    kpis: [{ kpi: claimable_supply, dir: at_least, from_stage: supply }]
+
+# 기관 레버의 규칙(self-breach-levers.yaml 의 레버 몸 · src/kit/stage-capacity/levers.ts) — 값이 아니라 한 번 당김의 범위.
+levers:
+  idle_claim_max_per_pull: 5     # 한 번 당김에 대신 잡는 노는 손 수(Source: assign per_hour_max 30 ÷ settle 3회/h ÷ 2 — 한 시간 상한 안에서 두 번 당김)
+  review_refire_max_per_pull: 3   # 한 번 당김에 재발사하는 queued 리뷰 PR 수(가장 오래된 순 · Source: reviewer-swap per_hour_max 10 ÷ settle 2회/h ÷ 3 ≈ 한 시간 상한 안)
+
+# 리뷰어 생존 — 창 안에 배정(assigned)이 있었는데 결과가 dead_after_min 동안 0건인 리뷰어 = 죽은 리뷰어.
+reviewers:
+  dead_after_min: 30            # 배정 후 유예(r1n Ⓒ②): 그 배정 이후 결과 0 으로 이만큼 지난 배정이 있어야 죽음 — 방금 배정 · 배정 전 결과만 = 산 리뷰어
+  assigned_window_min: 120
+
+# 용량 요청 — 단계 목표 대비 자원 부족은 수호자에게 원장 요청 행 · 수요(지시 → 칸)는 COS → BRD. 한 단계 한 시간 한 행.
+requests:
+  resource_domain: 파이프라인 공급    # GUARDIAN
+  demand_domain: 파이프라인 용량      # COS
+  demand_next_domain: 공급            # BRD
+  # 자원이 묶인 단계: 단계가 빨강이고 이 읽기가 참이면 «자원 부족»(그 밖은 주인의 흐름 문제)
+  resource_bound:
+    pregate: room_zero_with_waiting     # pregate 대기 ≥ 1 ⊕ desk room 0
+    review: dead_or_no_reviewer         # 죽은 리뷰어 ≥ 1 또는 창 안 결과 0
+    hands: live_hands_below_target      # 살아 있는 손 < 손 목표
+  due_min: 60
+
+# 2h 파이프라인 용량 회의 — 발행 직후 계획 회의(SUPPLY-PLANNING §3)와 같은 꼴: 공유 원장 안건 · 고정 안건 · 산출 = 원장 행(우편 아님).
+# 트리거 = graphs/triggers/capacity-council.yaml(매시 깨움 · 이 값이 실제 주기 — 직전 회의가 every_min 안이면 건너뜀).
+council:
+  every_min: 120
+  slack_min: 10                 # 깨움 지터 — every_min − slack 이 지났으면 연다
+  # 참석 = 의장(owner_domain A) ⊕ 단계·기관 KPI·요청 주인 전부(liaison-map 에서 풀림) ⊕ also(영역 A) — 12-18 기준 OP·TC·BRD·DSP·RUN-DOCTOR·
+  # TRAIN-MANAGER·REVIEW-LOOP·GATE-DESK·GUARDIAN·COS
+  also_domains: [연락]               # OP
+  agenda: [stage_table, front_red, organ_kpis, capacity_requests]
+  due_min: 120                  # 회의 Rx 의 기한 = 다음 회의(검증 창)
+  table_max_age_min: 15         # 의사 표가 이보다 오래면 회의가 직접 다시 잰다

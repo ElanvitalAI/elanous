@@ -1,3 +1,6 @@
+import { liveClaudeAccounts } from './claude-fuel.js';
+import { loadClaudeHandsPolicy } from '../claude-hands/index.js';
+import { pickClaudeAccount } from './index.js';
 // REVIEW-SUPPLY-ADAPTIVE scenes (대표 12-17 02:2x~02:5x): the review split follows each subscription's headroom ÷ hours to reset — rich ·
 // one side spent · all tight · all blocked (the review waits) · an account spent → the same provider's other account · a new login
 // joins on the next reading · grok in the split under its 70 % review cap · never GLM.
@@ -75,11 +78,12 @@ describe('REVIEW-SUPPLY-ADAPTIVE · the split follows the supply', () => {
     expect(sum(s.mix)).toBe(0);
     expect(s.line).toContain('fail-closed');
   });
-  test('the shipped policy: adaptive on · the allowed set has all four · GLM refused anywhere', () => {
+  test('the shipped policy: adaptive on · the allowed set = terra · ACP pair · agy-claude (grok out 12-18 지시) · GLM refused anywhere', () => {
     const p = loadReviewMixPolicy();
     expect(p.adaptive).toBeDefined();
-    // either phase column: the ACP pair ⊕ grok always · terra only with a codex subscription
-    expect(Object.entries(p.mix).filter(([, w]) => (w ?? 0) > 0).map(([r]) => r)).toEqual(expect.arrayContaining(['claude-acp', 'gemini-acp', 'agy-claude', 'grok']));
+    // either phase column: the ACP pair ⊕ agy-claude always · terra only with a codex subscription · grok never (REVIEW-MIX-DROP-GROK 12-18 지시)
+    expect(Object.entries(p.mix).filter(([, w]) => (w ?? 0) > 0).map(([r]) => r)).toEqual(expect.arrayContaining(['claude-acp', 'gemini-acp', 'agy-claude']));
+    expect(p.mix.grok ?? 0).toBe(0);
     expect(p.whenBlocked).toEqual([]);
     expect(Object.keys(p.mix).some((r) => /glm/i.test(r))).toBe(false);
     const doc = { version: 1, review_mix: { terra: 50, glm: 50 }, forbid: ['glm'] };
@@ -159,4 +163,27 @@ describe('REVIEW-AGY-CLAUDE · old fixed column stays byte-identical', () => {
     expect(zero.fingerprint).toBe(decideReviewer({ pr: 47301, policy: fixed, signals: sig }).fingerprint);
     expect(zero.line).toBe(decideReviewer({ pr: 47301, policy: fixed, signals: sig }).line);
   });
+});
+
+test('same logged-in identity across homes contributes one Claude pace', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'supply-identity-'));
+  try {
+    const policy = loadReviewMixPolicy();
+    const hands = { ...loadClaudeHandsPolicy(), accounts: { default: { hands: false, review: true, resetHint: null }, other: { hands: false, review: true, resetHint: null } } };
+    const accounts = liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: () => ({ email: 'same@example.test', orgId: 'org' }), door: null,
+      probe: (account) => ({ account, at: NOW, overage: false, status: 'allowed', windows: { seven_day: { used: 0.3, resetsAt: NOW + 10 * H, status: 'allowed' } } }) }, policy, hands, NOW);
+    const picked = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: 60, now: NOW });
+    expect(picked.looked.find(x => x.account === 'other')?.verdict).toBe('same account as default');
+    const signals: ReviewSignals = { codexLevel: 'L0', grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, claude: picked };
+    const supply = adaptiveReviewPolicy({ policy, signals, claudeAccounts: accounts, stopAt: 0.8, paceRows: [], now: NOW }).supply!;
+    const row = supply.rows.find(x => x.member === 'claude-acp')!;
+    // one account's 0.05/h × 100 × the member's base weight (the shipped column moves — REVIEW-MIX-DROP-GROK 12-18 지시 · #47894) · two homes counted = 10 × base
+    expect(row.base).toBe(policy.mix['claude-acp']);
+    expect(row.pace).toBe(5 * row.base);
+    expect(row.accounts.find(x => x.account === "default")?.pace).toBeCloseTo(0.05);
+    expect(row.accounts.find(x => x.account === 'other')?.why).toContain('same account as default');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

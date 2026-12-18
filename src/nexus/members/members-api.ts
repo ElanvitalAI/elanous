@@ -53,6 +53,7 @@ import {
 import { runKcbTryWithinDeadline } from "./kcb-try-deadline.js";
 import { debug } from "../../debug/log.js";
 import { renderMemberHomePage } from "./member-home-page.js";
+import { PUBLIC_HANDLE_HOME, publicHandleHome } from "./public-handle-home.js";
 import { renderMemberHandlePage } from "./member-handle-page.js";
 import { nexusRootDir } from "../paths.js";
 import { sessionRoot } from "../../session/index.js";
@@ -1458,6 +1459,10 @@ export function createMembersApi(options: MembersApiOptions): MembersApi {
           }),
           webOrigin,
         );
+      }
+      if (path === PUBLIC_HANDLE_HOME) {
+        if (request.method !== "GET") return json({ error: "method-not-allowed" }, 405);
+        return publicHandleHome(options.store, url);
       }
       if (path === "/v1/members/home") {
         if (request.method !== "GET")

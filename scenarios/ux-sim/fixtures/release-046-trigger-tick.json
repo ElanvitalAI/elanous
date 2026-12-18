@@ -1,0 +1,4 @@
+{"at":"2026-12-05T19:12:02.816Z","events":[
+      {"graphId":"release-rocket","window":"2026-12-05T19:10:00.000Z","event":"fired","detail":"attempt 1 run 8b1714cb-d6ea-4154-9560-9610c1859d2e (collected)"},
+      {"graphId":"release-rocket-agent","window":"2026-12-05T19:10:00.000Z","event":"fired","detail":"attempt 1 run 497455c6-b54d-4f65-8dff-c1ff1a74928f (collected)"}
+]}

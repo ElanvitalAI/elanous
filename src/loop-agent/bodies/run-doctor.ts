@@ -28,6 +28,8 @@ import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subj
 import { agentHome } from '../memory.js';
 import { admittedPregateHosts, pregateLane, readJsonlFile, scanPregateLane, scanRunLedgers, seatStateRoot } from './run-lifecycle-shared.js';
 import { pregateFailedStage } from '../../kit/failure-class/pregate.js';
+import { tryLoadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
+import { readPipelineReading, type PipelineReading } from '../../kit/pipeline-check/owner-contract.js';
 import { pn } from '../policy-context.js';
 import { deskRepeatDiagnosis, type RepeatedWhy } from '../../kit/gate-desk/index.js';
 import { LOOP_CASE_DOMAIN, liveLoopDeps, loopCardBody, loopCardKey, loopDecision, loopFactLine, loopTarget, reconcileLoopCases, type LoopExceptionDeps, type LoopFault, type LoopScan } from './loop-exceptions.js';
@@ -63,6 +65,8 @@ export interface Diagnosis { readonly cls: string; readonly kind: DiagKind; read
 export interface DiagnosisRow { readonly id: string; readonly at: string; readonly subject: string; readonly cls: string; readonly kind: DiagKind; readonly rx: string; readonly removed?: boolean }
 export interface RetryRow { readonly key: string; readonly at: string; readonly host: string; readonly pid?: number }
 
+const CAPSULE_OUTAGE = 'pipeline:capsules-zero';
+
 type ReadHandScreens = (addresses: readonly string[], concurrency?: number) => Promise<ReadonlyMap<string, string | null>>;
 
 interface RedGateScan {
@@ -76,8 +80,8 @@ type SpawnReceipt = (command: string, args: string[], options: SpawnSyncOptionsW
 const RED_PENDING = 'pending:red-receipts';
 const RED_FACTS = 'red:receipt-facts';
 const STALL_PENDING = 'pending:stall-screens';
-
 export interface RunDoctorDeps {
+  pipeline?(now: Date): PipelineReading | null;
   monotonicNow?(): number;
   readHandScreen?(address: string): Promise<string | null>;
   redGates(now: Date, scan: RedGateScan): RedGate[] | null;
@@ -223,6 +227,14 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
     } catch { return missingReceipt; }
   };
   return {
+    pipeline(now) {
+      const loaded = tryLoadPipelineCheckPolicy();
+      if (!loaded.ok) return null;
+      const { policy } = loaded;
+      const { reading } = readPipelineReading(stateRoot, policy);
+      const age = now.getTime() - Date.parse(reading?.at ?? '');
+      return age >= 0 && age <= policy.kpiLine.staleMin * 60_000 ? reading : null;
+    },
     async stalledHands(_now) {
       if (!tickHasTime()) return null;
       try {
@@ -910,6 +922,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const rows = accountKpis(readings, [], ELAN_SERVES, organs);
     return { ...out, facts: [...out.facts, rows.length ? 'KPI accountability pending tick outcome' : accountLine(rows), `엘란 활성 — run-doctor 상주 엘란 build ${build ? build.slice(0, 12) : '모름'}`] };
   };
+  // One diagnosis per observed outage. A missing or stale sample cannot close the episode.
+  let capsuleOutage: Subject | null = null;
   const observeSync = (ctx: BodyCtx): Observation => {
     const nowMs = ctx.now.getTime();
     let reds: RedGate[] | null = null;
@@ -943,6 +957,26 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       kpi = settled.length ? Math.round((recovered / settled.length) * 100) / 100 : 1;
       facts.push(`RED ${reds.length}(PR ${first.size}) · 재성공 ${recovered}/${settled.length} (창 ${pn('window_h')}h · 1h 지난 것)`);
     } else if (!reds || !greens) facts.push(`pregate 증거 읽기 실패(${reds ? '' : 'RED '}${greens ? '' : 'GREEN'}) — 모름`);
+    capsuleOutage = null;
+    if (deps.pipeline) {
+      const reading = deps.pipeline(ctx.now);
+      const ready = reading?.measures.conductor_queue;
+      const capsules = reading?.measures.capsules;
+      if (ready == null || capsules == null || ready < 0 || capsules < 0 || !reading?.at) {
+        facts.push('캡슐·대기 큐 관측 미정 — 최신 pipeline-check 측정 없음');
+      } else {
+        facts.push(`대기 큐 ${ready} · 캡슐 ${capsules}`);
+        const marks = ctx.state.marks ??= {};
+        if (ready > 0 && capsules === 0) {
+          const since = marks[CAPSULE_OUTAGE] ??= reading.at;
+          const id = `${CAPSULE_OUTAGE}:${since}`;
+          capsuleOutage = { id, kind: CAPSULE_OUTAGE, summary: `대기 큐 ${ready} · 캡슐 0 (pipeline-check ${reading.at})` };
+          if (!diagnosed.has(id)) subjects.push(capsuleOutage);
+        } else {
+          delete marks[CAPSULE_OUTAGE];
+        }
+      }
+    }
     // Count new failures and any older receipts that the previous tick deferred.
     const lastTick = ctx.state.lastTickAt ? Date.parse(ctx.state.lastTickAt) : 0;
     for (const g of reds ?? []) {
@@ -1331,7 +1365,10 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
         let d: Diagnosis | null = null; let subject = target;
         let runFound: FailedRun | undefined;
         try {
-          if (target.startsWith('red:')) {
+          if (capsuleOutage?.id === target) {
+            subject = capsuleOutage.summary;
+            d = { cls: 'capsules-zero', kind: 'infra', rx: 'DSP 배정 및 캡슐 실행 원장 확인' };
+          } else if (target.startsWith('red:')) {
             const g = observedReds.get(ctx.state)?.get(target);
             if (g) { d = diagnoseRed(g); subject = `#${g.pr ?? '?'} ${g.head.slice(0, 12)} @${g.host} ${g.stage}`; }
           } else if (target.startsWith('run:')) {

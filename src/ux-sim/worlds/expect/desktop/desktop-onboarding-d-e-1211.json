@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-ONBOARDING-D-E-1211": {
+      "expect": "green",
+      "reason": "The NSIS hook raises the wizard and joining or cancelling account sign-in preserves the running AI step.",
+      "greenSince": "DESKTOP-ONBOARDING-D-E-1211"
+    }
+  }
+}

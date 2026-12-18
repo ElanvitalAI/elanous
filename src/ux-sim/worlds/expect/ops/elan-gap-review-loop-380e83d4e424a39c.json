@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-GAP-REVIEW-LOOP-380E83D4E424A39C": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A repeated r5 breach offers a working permission request and OP approval releases the wait."
+    }
+  }
+}

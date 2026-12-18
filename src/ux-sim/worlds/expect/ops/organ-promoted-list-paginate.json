@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ORGAN-PROMOTED-LIST-PAGINATE": {
+      "expect": "green",
+      "reason": "Overview renders every stored promotion with its exact pane IDs while the ordinary list stays capped.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

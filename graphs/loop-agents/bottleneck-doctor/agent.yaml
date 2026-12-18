@@ -4,7 +4,7 @@ mode: resident
 manifest:
   name: bottleneck-doctor
   version: 1.0.0
-  description: First red stage diagnosis and owner prescription for COS
+  description: First red stage diagnosis and owner prescription — TC's eyes (ORG-SUPPLY-UNDER-TC · ladder stage owner → TC lever → OP only for crown · budget · org)
   requires:
     executor: loop-agent@3
     kits: [bottleneck-doctor]
@@ -21,7 +21,7 @@ identity:
   soul: soul.md
 rights: { profile: coordinator }
 supervisor: { duty: escalation-parent }
-space: SUP
+space: TC
 goal: Deliver one actionable prescription for the first red stage and verify recovery.
 done_when: [COS can inspect the prescription and its verification result]
 never_auto: [Wake OP directly]

@@ -133,6 +133,8 @@ export const PUBLIC_ROUTES: Array<PublicRoute> = [
     why: 'organization affiliations are read only for the authenticated member' },
   { method: 'POST', match: 'exact', path: MEMBER_ORG_CODE_PATH, selfVerified: true,
     why: 'the authenticated member provides a company code and explicit consent' },
+  { method: 'GET', match: 'exact', path: '/v1/members/public-home', selfVerified: true,
+    why: 'only an active, confirmed public handle is rendered, without account or session data' },
   {
     method: 'GET', match: 'exact', path: '/v1/members/home', selfVerified: true,
     why: 'member home verifies the revocable HttpOnly member-session cookie before rendering private profile data',

@@ -1,0 +1,12 @@
+schema: elan-sim-scene@1
+id: RUN-DOCTOR-CAPSULES-ZERO
+title: 대기 큐가 있고 캡슐 0이면 한 번 진단
+agent: run-doctor
+start: "2026-12-13T08:00:00Z"
+brain: stub
+world: { behavior: capsules-zero-diagnose }
+expect: [{ kind: tick-stop, none: true }]
+ticks:
+  - measures: { conductor_queue: 2, capsules: 0 }
+    context: { hands: [] }
+  - measures: { conductor_queue: 3 }

@@ -25,6 +25,13 @@
 #    blocker is the build toolchain (make, g++), NOT node-gyp (bunx fetches it);
 #    on macOS the module loads but spawn-helper ships non-executable.
 #
+# ⛔ `platforms` — the ONLY platforms where a command applies (any tier). On any
+#    other platform doctor reports it `skipped` («not applicable»), never
+#    `missing`. crontab and zsh are POSIX-only: on Windows native the desktop
+#    showed «crontab is not installed · You can do this later with Fix it» —
+#    a fix that cannot exist (Windows schedules with Task Scheduler).
+#    Measured 2026-12-18 on elangram (#47895 head 3cdef24a · WIN-DOCTOR-HIDE-POSIX-TOOLS).
+#
 meta:
   version: 0
   measured_at: "2026-09-20"
@@ -95,6 +102,7 @@ commands:
 
   - name: crontab
     tier: capability
+    platforms: [darwin, linux]   # POSIX-only — Windows schedules with Task Scheduler
     spawn_sites: 6
     used_for: scheduled missions
     breaks: unmeasured
@@ -139,6 +147,7 @@ commands:
 
   - name: zsh
     tier: capability
+    platforms: [darwin, linux]   # POSIX-only — Windows native shell is PowerShell
     spawn_sites: 0
     resolved_via: shell-shape tests and some skill scripts
     used_for: shell compatibility checks

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORDER-PIN-PHASE-LIMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-18 ORDER-PIN-PHASE-LIMIT",
+      "reason": "The order-pin lever reads its limits through the OP phase overlay: under ACCEL (pins_active_max 6 · pin_ttl_min 90) with 5 live runtime pins it pins the hog's lane (room 1 · until +90 min) instead of failing «pins_active_max 4»; with no phase it keeps the base 4/120 and refuses; a broken phase read keeps the base."
+    }
+  }
+}

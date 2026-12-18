@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TM-STATUS-FLOW-BREACH-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 TM-STATUS-FLOW-BREACH-LINE",
+      "reason": "status shows the v3 flow verdict first with the control line after it; «위반 시작» appears only while the verdict in force is a breach."
+    }
+  }
+}

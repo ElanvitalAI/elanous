@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-RED-DOCTOR-VISIT-GATE-ENV, module: src/ux-sim/sim-world/supervisors/main-red-doctor-visit-gate-env.ts }

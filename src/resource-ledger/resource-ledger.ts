@@ -283,6 +283,17 @@ function deepFreeze<T>(v: T): T {
   return v;
 }
 
+/**
+ * GATE-DESK-TICK-SUBTHREAD-TIMEOUT (12-18): every frozen snapshot this reader handed out → the snapshot it grew from (null = read
+ * from the head). Memo readers ask `isLedgerSnapshot` instead of `Object.isFrozen`: on JavaScriptCore `Object.isFrozen` walks every
+ * element of an array, so on the ~650k-row HQ ledger one call cost ~0.2 s and the memo check alone was paid per lane host per pass.
+ */
+const sharedSnapshots = new WeakMap<readonly ResourceLedgerEvent[], readonly ResourceLedgerEvent[] | null>();
+/** True when `events` is immutable: a snapshot of the shared reader (O(1)) or another frozen array (checked only when not one). */
+export function isLedgerSnapshot(events: readonly unknown[]): boolean {
+  return sharedSnapshots.has(events as readonly ResourceLedgerEvent[]) || Object.isFrozen(events);
+}
+
 /** The shared, read-only view for hot readers (#43194 review: the plain reader keeps fresh objects per call — 84 callers, some may
  *  mutate). Events are deep-frozen and shared across calls of this process; only appended whole lines are parsed. */
 export function readResourceLedgerShared(path = resourceLedgerPath()): readonly ResourceLedgerEvent[] {
@@ -312,6 +323,7 @@ export function readResourceLedgerShared(path = resourceLedgerPath()): readonly 
     const events = from === 0 ? parsed : base.concat(parsed);
     const end = from + whole;
     Object.freeze(events);
+    sharedSnapshots.set(events, from === 0 ? null : base);
     tailCache.set(path, { dev: st.dev, ino: st.ino, size: end, tailSig: sigOf(end), events });
     return events;
   } finally { closeSync(fd); }
@@ -831,11 +843,16 @@ type SlotCapacityIndex = Map<SlotLeaseKind, Map<string, SlotCapacityPolicyRow>>;
 // at the same length, so it is folded again on every lookup — one pass, never a stale cap.
 const slotCapacityIndexes = new WeakMap<readonly ResourceLedgerEvent[], SlotCapacityIndex>();
 export function slotCapacityPolicyIndex(events: readonly ResourceLedgerEvent[]): SlotCapacityIndex {
-  const frozen = Object.isFrozen(events);
-  const cached = frozen ? slotCapacityIndexes.get(events) : undefined;
+  // GATE-DESK-TICK-SUBTHREAD-TIMEOUT: the memo is read first (only immutable arrays are ever stored) — the immutability check runs on
+  // a miss only, and a grown shared snapshot folds just its new rows on top of the index of the snapshot it grew from.
+  const cached = slotCapacityIndexes.get(events);
   if (cached) return cached;
-  const index: SlotCapacityIndex = new Map();
-  for (const event of events) {
+  const frozen = isLedgerSnapshot(events);
+  const base = frozen ? sharedSnapshots.get(events) : undefined;
+  const baseIndex = base ? slotCapacityIndexes.get(base) : undefined;
+  const index: SlotCapacityIndex = new Map([...(baseIndex ?? new Map())].map(([kind, byHost]) => [kind, new Map(byHost)] as const));
+  const start = baseIndex && base ? base.length : 0;
+  for (const event of start > 0 ? events.slice(start) : events) {
     if (event.event !== 'slot-capacity-policy' || event.writer !== 'RES') continue;
     let byHost = index.get(event.policy.kind);
     if (!byHost) index.set(event.policy.kind, byHost = new Map());

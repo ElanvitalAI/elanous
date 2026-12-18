@@ -1103,8 +1103,11 @@ export function registerGraphCommands(program: Command, runsDeps: {
           return;
         }
         const state = matches[0]!;
-        const detail = { ...row(state), nodes: state.nodes.map((node) => {
-          const summary = lastJsonObject(node.output)?.summary;
+        const failedVerb = state.status === 'failed' && state.graphId.startsWith('verb-');
+        const reason = failedVerb ? state.reason : undefined;
+        const detail = { ...row(state), ...(reason ? { reason } : {}), nodes: state.nodes.map((node) => {
+          const report = lastJsonObject(node.output);
+          const summary = report?.summary ?? (failedVerb && report?.outcome === 'failed' ? node.reason : undefined);
           return { nodeId: node.nodeId, ok: node.ok, exit: node.exit,
             ...(node.reason === undefined ? {} : { reason: node.reason }),
             summary: typeof summary === 'string' ? summary.slice(0, 300) : null };
@@ -1112,6 +1115,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
         if (opts.json) await writeStdoutJson(JSON.stringify(detail) + '\n');
         else {
           console.log(`${detail.runId} · ${detail.graphId} · ${detail.status} · alive=${detail.alive}`);
+          if (reason) console.log(`reason: ${reason}`);
           for (const node of detail.nodes) console.log(`  ${node.nodeId} · ok=${node.ok} · exit=${node.exit ?? '-'} · ${node.reason ?? node.summary ?? '-'}`);
           console.log(`pending: ${JSON.stringify(detail.pending)}`);
           console.log(`resume: ${JSON.stringify(detail.resume)}`);

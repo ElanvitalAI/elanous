@@ -8,13 +8,15 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join, resolve } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import {
-  ambiguousBrief, fill, applyBrain, checkPlan, classify, emptyLedger, parsePrTriagePolicy, planCounts, planEffects,
+  ambiguousBrief, fill, applyBrain, checkPlan, classify, emptyLedger, parsePrTriagePolicy, planCounts, planEffects, receiptCursor,
   type JobEffect, type MissionLedger, type PrFacts, type PrTriagePolicy, type TriageRow,
 } from './index.js';
 
 export const policyPath = (repo = resolve(import.meta.dir, '../../..')): string => join(repo, 'graphs', 'policies', 'pr-triage.yaml');
 export const loadPolicy = (path = policyPath()): PrTriagePolicy => parsePrTriagePolicy(readFileSync(path, 'utf8'));
 export const missionHome = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'brd', 'pr-triage');
+
+const factsPath = (root: string) => join(missionHome(root), 'facts.json');
 
 export interface Ports {
   readonly facts: (stateRoot: string, nowMs: number) => Promise<PrFacts[]>;
@@ -92,7 +94,7 @@ export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTr
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
   const io = ports ?? await livePorts();
   const home = missionHome(root);
-  const files = { facts: join(home, 'facts.json'), plan: join(home, 'plan.json'), ledger: join(home, 'ledger.json'),
+  const files = { facts: factsPath(root), plan: join(home, 'plan.json'), ledger: join(home, 'ledger.json'),
     triage: join(home, 'triage.jsonl'), outbox: join(home, 'outbox.jsonl'), last: join(home, 'last-run.json'), hitl: join(home, 'hitl.jsonl'), autopsy: join(home, 'autopsy.jsonl') };
   const op = context.nodeInput.operation;
   if (op === 'observe') {
@@ -181,8 +183,11 @@ export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTr
   }
 }
 
-/** The live world: the organs' own files (API 0) · the governed doors. Imported lazily — the sim never loads it. */
-export async function livePorts(): Promise<Ports> {
+/** The live world: the organs' own files (API 0) · the governed doors. The observe sim supplies a local snapshot and receipt source. */
+export async function livePorts(
+  over?: Parameters<typeof import('../../cli/land-graph-cli.js').defaultLandDeps>[0],
+  source?: Parameters<typeof import('../../cli/land-graph-cli.js').triageInputs>[1],
+): Promise<Ports> {
   /* eslint-disable @typescript-eslint/consistent-type-imports */
   const cli = await import('../../cli/land-graph-cli.js');
   const { livePrTriagePolicy } = await import('../pr-aging/index.js');
@@ -197,13 +202,14 @@ export async function livePorts(): Promise<Ports> {
   const { openMsgStore } = await import('../../msg/msg-store.js');
   const { appendOnce } = await import('../../msg/append-once.js');
   const { spawnElanousSync } = await import('../../instance/spawn-elanous.js');
-  const deps = cli.defaultLandDeps();
+  const deps = cli.defaultLandDeps(over);
   return {
     now: () => Date.now(),
     async facts(stateRoot, nowMs) {
       const tri = livePrTriagePolicy();
       if (!tri) throw new Error('pr-aging triage policy unreadable (green statuses)');
-      const { prs, inputs } = await cli.triageInputs(deps);
+      const previous = readJson<FactsFile | null>(factsPath(stateRoot), null);
+      const { prs, inputs } = await cli.triageInputs(deps, source, receiptCursor(previous?.prs));
       const byNo = new Map(prs.map(p => [p.number, p] as const));
       const fleet = readJson<{ rows?: { pr: number; head: string; cls: string; why: string }[] }>(join(deps.stateRoot, 'land-graph', 'pr-triage-fleet.json'), {});
       const inMain = new Map((fleet.rows ?? []).filter(r => r.cls === 'in-main').map(r => [`${r.pr}:${r.head}`, r.why] as const));
@@ -216,6 +222,7 @@ export async function livePorts(): Promise<Ports> {
         const item = m ? items.find(i => i.id === m.id) : undefined;
         const owner = incident ? resolveOwner({ body: t.body ?? '', headRef: t.headRef ?? '' }, incident, item ? { writer: item.writer?.seat ?? null, owner: item.owner ?? null } : null).seat : 'BRD';
         return {
+          ...(info?.updatedAt ? { updatedAt: info.updatedAt } : {}), receiptStatus: t.green,
           pr: t.pr, head: t.head, title: t.title, base: t.base, branch: t.headRef ?? '', draft: t.draft, body: t.body ?? '', labels: t.labels,
           pushedAtMs: t.headAt?.at ?? null, green: t.green !== null && tri.greenStatuses.includes(t.green), olderReceipt: t.olderReceipt,
           review: (() => { try { return readLandReviewLive(stateRoot, t.pr, t.head)?.verdict ?? null; } catch { return null; } })(),

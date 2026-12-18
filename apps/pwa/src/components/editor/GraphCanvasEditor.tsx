@@ -67,6 +67,7 @@ export const RUN_STATUS_LOOK: Record<NodeRunStatus, { word: string; ring: string
   done: { word: '✓ 끝', ring: '#10b981', chip: 'bg-emerald-500/15 text-emerald-400' },
   failed: { word: '✗ 실패', ring: '#ef4444', chip: 'bg-red-500/15 text-red-400' },
   skipped: { word: '– 건너뜀', ring: '#6b7280', chip: 'bg-muted text-muted-foreground' },
+  blocked: { word: '⛔ blocked', ring: '#f97316', chip: 'bg-orange-500/15 text-orange-400' },
   awaiting_approval: { word: '⏸ 승인 대기', ring: '#f59e0b', chip: 'bg-amber-500/15 text-amber-400' },
 };
 
@@ -79,7 +80,7 @@ const UNIT_STATE_LOOK: Record<GroupState, { word: string; tint: string }> = {
 };
 /** CGE-RUN node status → the unit state graph-groups aggregates over (a member with no run counts as 대기). */
 const NODE_STATUS_TO_UNIT: Record<NodeRunStatus, GroupState> = {
-  running: 'running', done: 'passed', failed: 'failed', skipped: 'pending', awaiting_approval: 'running',
+  running: 'running', done: 'passed', blocked: 'failed', failed: 'failed', skipped: 'pending', awaiting_approval: 'running',
 };
 
 export function CanvasNodeCard({ data, selected }: NodeProps) {

@@ -805,7 +805,7 @@ export function recheckOutsideScopeFailures(
   relatedTestFiles: readonly string[],
   runOne: (dir: string, file: string, name: string) => TimeoutRerunObservation | undefined =
     (dir, file, name) => rerunBunSingleTest(dir, file, name, 60_000),
-  runBase: (dir: string, ref: string, cases: readonly { file: string; name: string }[], run: typeof runOne) =>
+  runBase: (dir: string, ref: string, cases: readonly { file: string; name: string }[], run: (dir: string, file: string, name: string) => TimeoutRerunObservation | undefined) =>
     ReadonlyMap<string, TimeoutRerunObservation | undefined> | undefined = defaultInterferenceBaseRecheck,
 ): GateBaselineReport {
   const related = new Set(relatedTestFiles);

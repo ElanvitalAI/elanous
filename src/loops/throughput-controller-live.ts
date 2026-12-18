@@ -20,7 +20,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { evidencePrRefs } from '../release-loop/green-triage.js';
-import { readLedger } from '../land-graph/land-graph.js';
+import { readLedgerIndex } from '../land-graph/land-graph.js';
 import { readHolds } from '../hold-ledger/hold-ledger.js';
 import { namedByHold } from '../judge-butler/body.js';
 import { ageMin, HOUR_MS, inWindow } from '../kit/kpi/index.js';
@@ -244,7 +244,7 @@ export function readLandLedger(
 } {
   let data: LandRow[];
   let readFailed = false;
-  try { data = readLedger(stateRoot); } catch { data = []; readFailed = true; }
+  try { data = readLedgerIndex(stateRoot).rows(false); } catch { data = []; readFailed = true; }
   const rows = data.filter(r => r && !r.synthetic && typeof r.pr === 'number' && typeof r.at === 'string');
   const t = (r: LandRow) => Date.parse(r.at!);
   const graphLands = rows.filter(r => r.event === 'landed' && inWindow(r.at, nowMs, HOUR)).length;

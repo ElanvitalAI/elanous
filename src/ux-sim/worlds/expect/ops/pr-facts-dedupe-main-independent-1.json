@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PR-FACTS-DEDUPE-MAIN-INDEPENDENT-1": {
+      "expect": "green",
+      "greenSince": "0.4.13 PR-FACTS-DEDUPE-MAIN-INDEPENDENT-1",
+      "reason": "Main changes preserve the queued job and its basis. A new head cancels the old job once."
+    }
+  }
+}

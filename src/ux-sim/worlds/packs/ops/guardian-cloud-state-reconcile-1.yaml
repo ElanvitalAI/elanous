@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GUARDIAN-CLOUD-STATE-RECONCILE-1
+    module: src/ux-sim/sim-world/ops/guardian-cloud-state-reconcile-1.ts

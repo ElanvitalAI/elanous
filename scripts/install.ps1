@@ -544,7 +544,21 @@ if (-not $pinnedBunAvailable) {
     $githubChecksumUrl = "https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/SHASUMS256.txt"
     $githubChecksumFile = Join-Path $bunTemp 'SHASUMS256.txt'
     $bunExecutable = $null
-    if ((Invoke-DownloadWithRetry $githubUrl $githubArchive) -and (Invoke-DownloadWithRetry $githubChecksumUrl $githubChecksumFile)) {
+    # DOCTOR-REMEDY-CATALOG: the desktop app may hand over the same zip as a signed repair part (our Seoul CDN / GitHub mirror,
+    # verified against its Ed25519 manifest) with its sha256; it is hashed again here, and the version check below still applies.
+    if ($env:ELANOUS_BUN_ARCHIVE -and $env:ELANOUS_BUN_ARCHIVE_SHA256 -and (Test-Path -LiteralPath $env:ELANOUS_BUN_ARCHIVE -PathType Leaf)) {
+      try {
+        if ($PSVersionTable.PSEdition -eq 'Core') { $partHash = (Get-FileHash -LiteralPath $env:ELANOUS_BUN_ARCHIVE -Algorithm SHA256).Hash }
+        else { $partHash = Get-InstallerSha256 $env:ELANOUS_BUN_ARCHIVE }
+        if ($partHash -ieq $env:ELANOUS_BUN_ARCHIVE_SHA256) {
+          $partExtract = Join-Path $bunTemp 'part'
+          Expand-Archive -LiteralPath $env:ELANOUS_BUN_ARCHIVE -DestinationPath $partExtract -Force
+          $bunExecutable = Get-ChildItem -LiteralPath $partExtract -Filter 'bun.exe' -File -Recurse | Select-Object -First 1 -ExpandProperty FullName
+          if ($bunExecutable) { Write-Output 'Bun runtime from the verified repair part' }
+        }
+      } catch { $bunExecutable = $null }
+    }
+    if (-not $bunExecutable -and (Invoke-DownloadWithRetry $githubUrl $githubArchive) -and (Invoke-DownloadWithRetry $githubChecksumUrl $githubChecksumFile)) {
       try {
         $checksumLine = [regex]::Match((Read-Text $githubChecksumFile), '(?m)^([0-9a-fA-F]{64})[ \t]+(?:\*)?bun-windows-x64\.zip\s*$')
         if ($checksumLine.Success) {
@@ -748,15 +762,51 @@ $versionSuffix = ''
   if (-not (Test-Path -LiteralPath $packagePath)) { Set-Content -LiteralPath $packagePath -Value '{"private":true}' -NoNewline }
 
   # The bun cache is empty on a fresh machine, so `--offline` alone fails there - cache first, then the registry.
+  # WIN-FIRSTRUN-BUN-ADD-HANG: a package that ships with its dependency cache (elanous-deps-cache.tgz next to -Source: the
+  # desktop app's resources\cli) installs with no registry at all - a company proxy or a slow link no longer stalls the first run.
+  # An incomplete or unreadable cache only fails the offline try; the registry road below stays the fallback.
+  # The desktop app may hand over a cache it fetched and verified itself (DOCTOR-REMEDY-CATALOG: signed manifest + sha256 from a
+  # mirror or a repair kit file) through ELANOUS_DEPS_CACHE_ARCHIVE; a cache next to -Source (a build that bundles it) also counts.
+  $bundledDepsCache = $null
+  $depsCacheArchive = $null
+  if ($env:ELANOUS_DEPS_CACHE_ARCHIVE -and (Test-Path -LiteralPath $env:ELANOUS_DEPS_CACHE_ARCHIVE -PathType Leaf)) {
+    $depsCacheArchive = $env:ELANOUS_DEPS_CACHE_ARCHIVE
+  } elseif ($Source -and -not ($Source -match '^https?://')) {
+    $depsCacheArchive = Join-Path (Split-Path -Parent $Source) 'elanous-deps-cache.tgz'
+  }
+  if ($depsCacheArchive) {
+    if (Test-Path -LiteralPath $depsCacheArchive -PathType Leaf) {
+      $bundledDepsCache = Join-Path $tempDirectory 'bun-cache'
+      New-Item -ItemType Directory -Force -Path $bundledDepsCache | Out-Null
+      Write-Output 'Unpacking bundled dependencies (no network needed)'
+      $unpacked = Invoke-Quiet { tar -xzf $depsCacheArchive -C $bundledDepsCache }
+      if (-not $unpacked.ok) {
+        [Console]::Error.WriteLine('bundled dependency cache could not be unpacked - using the local bun cache and the npm registry')
+        $bundledDepsCache = $null
+      }
+    }
+  }
   Push-Location $versionDirectory
+  $cacheDirBefore = $env:BUN_INSTALL_CACHE_DIR
+  $registryBefore = $env:BUN_CONFIG_REGISTRY
   try {
-    $offline = Invoke-Quiet { bun add --no-save --offline $installTarball }
+    # With the bundled cache the registry road (below) only fetches what the cache lacks.
+    if ($bundledDepsCache) { $env:BUN_INSTALL_CACHE_DIR = $bundledDepsCache }
+    # bun keys cached package lists by registry URL: a company mirror (.npmrc / NPM_CONFIG_REGISTRY) would miss every entry of
+    # a cache filled against the public registry. The offline try names that registry; the registry road keeps the person's.
+    if ($bundledDepsCache) { $env:BUN_CONFIG_REGISTRY = 'https://registry.npmjs.org/' }
+    try { $offline = Invoke-Quiet { bun add --no-save --offline $installTarball } }
+    finally { $env:BUN_CONFIG_REGISTRY = $registryBefore }
+    if ($bundledDepsCache -and $offline.ok) { Write-Output 'Installed dependencies from the bundled cache' }
     if (-not $offline.ok) {
       [Console]::Error.WriteLine('dependencies not in the local bun cache - fetching them from the npm registry')
       & bun add --no-save $installTarball
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-  } finally { Pop-Location }
+  } finally {
+    $env:BUN_INSTALL_CACHE_DIR = $cacheDirBefore
+    Pop-Location
+  }
 
   $installedEntrypoint = Join-Path $versionDirectory 'node_modules\elanous\bin\elanous.mjs'
   if (-not (Test-Path -LiteralPath $installedEntrypoint -PathType Leaf)) { Fail "installed elanous entrypoint missing: $installedEntrypoint" 1 }

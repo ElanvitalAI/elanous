@@ -25,8 +25,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 function refuse(): never { throw new Error('APP_BUILD_PUBLISH_APPROVAL_REFUSED'); }
 /** A registry without a trusted owner window (generic resume, dashboard default) reached approval. */
 export const APP_BUILD_APPROVAL_UNTRUSTED_RESUME = 'APP_BUILD_APPROVAL_UNTRUSTED_RESUME';
+// A terminal owner denial must never look like a legacy masked failure eligible for restart.
+export const APP_BUILD_APPROVAL_DENIED = 'APP_BUILD_APPROVAL_DENIED';
+const denied = { ok: false, outcome: 'failed', error: APP_BUILD_APPROVAL_DENIED } as const;
 /** Codes contract dispatch must not mask; the trusted CLI resume keys on them. */
-export const APP_BUILD_APPROVAL_PRESERVED_FAILURES = [APP_BUILD_APPROVAL_UNTRUSTED_RESUME,
+export const APP_BUILD_APPROVAL_PRESERVED_FAILURES = [APP_BUILD_APPROVAL_UNTRUSTED_RESUME, APP_BUILD_APPROVAL_DENIED,
   'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE', BUILD_MEMBER_SESSION_EXPIRING] as const;
 const TRUSTED_RESUME_REQUIRED = 'APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE: Trusted resume required:';
 export function requiresTrustedApprovalResume(error?: string): boolean {
@@ -146,6 +149,7 @@ export function createAppBuildPublishApprovalProvider(options: {
         AbortSignal.timeout(Math.max(1, window.deadlineAtMs - Date.now()))]);
       let value = await bounded(hostSignal, () => options.transport(action === 'start'
         ? 'approval-start' : 'approval-poll', appSlug, context.runId, ownerId, hostSignal));
+      if (value.status === 'approval-denied') return denied;
       if (action === 'poll' && value.status === 'approval-approved')
         return { ok: true, outcome: 'done', result: { status: 'approved' } };
       if (value.status !== 'approval-pending' || typeof value.approvalUrl !== 'string'
@@ -165,6 +169,7 @@ export function createAppBuildPublishApprovalProvider(options: {
         value = await bounded(signal, () => options.transport('approval-poll', appSlug, context.runId,
           ownerId, signal));
         if (signal.aborted) refuse();
+        if (value.status === 'approval-denied') return denied;
         if (value.status === 'approval-approved')
           return { ok: true, outcome: 'done', result: { status: 'approved' } };
         if (value.status !== 'approval-pending' || value.approvalUrl !== approvalUrl

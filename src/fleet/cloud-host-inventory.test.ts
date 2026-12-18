@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { hostRegistryPolicyPath, loadHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { cloudHostInventory, policyGcpDoor } from './cloud-host-inventory.js';
 
@@ -71,6 +71,9 @@ test('GUARDIAN-GCP-SA: the shipped policy names the guardian census door', () =>
 test('GUARDIAN-GCP-SA: an unreadable or unparsable census policy reports GCP unavailable — never a measured default-project census', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gcp-door-'));
   try {
+    for (const file of ['host-registry-capacity.yaml', 'host-registry-topics.yaml']) {
+      copyFileSync(join(dirname(hostRegistryPolicyPath()), file), join(root, file));
+    }
     const shipped = readFileSync(hostRegistryPolicyPath(), 'utf8');
     const aws = { status: 0, stdout: JSON.stringify({ Reservations: [] }) };
     const census = async (door: ReturnType<typeof policyGcpDoor>) => {

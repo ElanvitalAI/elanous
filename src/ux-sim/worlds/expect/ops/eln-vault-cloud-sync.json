@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELN-VAULT-CLOUD-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Two devices verify member isolation, encrypted history and newest-generation recovery."
+    }
+  }
+}

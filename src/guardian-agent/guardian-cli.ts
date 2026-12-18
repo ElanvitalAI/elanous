@@ -155,7 +155,9 @@ export function registerGuardianCommands(loop: Command): void {
       const wr = await import('../kit/res-organs/world-rows.js');
       // PIPELINE-OUTPUT-DROP-ESCALATION: a suspicion runs its hypotheses (verify → act on the confirmed · none = the owner gets it)
       const sus = action === 'suspect' ? wr.hypothesesFor(policy, vars.target ?? '') : null;
-      const r = action === 'suspect'
+      const r = action === 'host-revive'
+        ? await (await import('../kit/res-organs/host-revive.js')).reviveHost(vars.target ?? '', { probe: (await import('./hosts.js')).probeHost })
+        : action === 'suspect'
         ? (sus ? ((x) => ({ ok: x.confirmed.length > 0, line: x.line, failed: x.confirmed.length ? [] : ['unconfirmed'] }))(wr.runSuspect(sus.hypotheses, { ...vars, owner: sus.owner, graph: (vars.target ?? '').replace(/^tick:/u, ''), measure: (vars.target ?? '').replace(/^pipeline:/u, '') }, policy.forbidArgv, wl.liveDoorExec, policy.pipeline.verifyTimeoutSec, policy.pipeline.unconfirmed))
           : { ok: false, line: `가설 없음 ${vars.target}`, failed: [action] })
         : door ? wl.runDoor(door, vars, policy.forbidArgv, wl.liveDoorExec) : { ok: false, line: `문 없음 ${action}`, failed: [action] };

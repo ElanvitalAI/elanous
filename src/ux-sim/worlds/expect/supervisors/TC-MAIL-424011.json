@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424011": {
+      "expect": "green",
+      "greenSince": "0.4.19 TC-MAIL-424011",
+      "reason": "The synthetic supply-hole incident is delegated with evidence and safe resolution boundaries."
+    }
+  }
+}

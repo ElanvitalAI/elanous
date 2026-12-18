@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-MAC-HELPER-SCREEN": {
+      "expect": "green",
+      "greenSince": "RTCU-NATIVE-MAC-HELPER-SCREEN",
+      "reason": "A scripted line child answering the Swift helper's frame and permissions ops drives lineHelper('macos'): a focused password field comes back as one masked area in the screen ledger's shape, an unjudged focus holds the frame, a stale grant surfaces staleGrant with permission_screen, a normal frame names a 0600 file by path and sha256, and replies that carry pixels or break the size, path or mask contract are refused."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHECKLIST-CONTRACT-AMEND": {
+      "expect": "green",
+      "greenSince": "2026-12-18 CHECKLIST-CONTRACT-AMEND",
+      "reason": "set --contract --reason amends a registered cell's goal-contract@1 in place (id, evidence, owner, lease row and prior history kept) and writes one «계약 개정 rev N · core/edges id diff · by · 사유» history row; a contract the principles-lint cell door refuses leaves the cell untouched; amending a signed cell reopens it to yellow and without a reason stays the judge's door."
+    }
+  }
+}
