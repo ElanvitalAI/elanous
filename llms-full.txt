@@ -6571,6 +6571,32 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 
 ---
 
+# 0.4.19
+
+Source: https://docs.elanous.ai/releases/0-4-19/
+
+## What you get
+
+- New members are taken to their home board after signing up.
+- See clearer desktop setup and troubleshooting feedback, including sign-in failures, successful code redemption, and actionable “Fix it” messages.
+- Windows setup includes a dedicated PowerShell runtime and signed repair options. Network checks can also identify common connection problems and suggest recovery steps.
+- Windows update checks fail with a retry option instead of opening a console window, and updates preserve your setup choices after restarting.
+- Export project canvases as PNG images, with image support loaded only when needed.
+- Share browser page context with chat, with clearer limits on how much page content is shared.
+- Desktop sessions clear correctly when a refresh returns no sessions, and stalled sessions can be compacted automatically.
+- Expired practice settings are restored to your installed Codex configuration when the app starts.
+- Review findings are easier to understand, with failure reasons shown in status and ledger views.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
 # 0.4.18
 
 Source: https://docs.elanous.ai/releases/0-4-18/
@@ -6611,6 +6637,33 @@ Source: https://docs.elanous.ai/releases/0-4-17/
 - If Meshy class credits run out, you’ll get a clear notice instead of an unexpected charge.
 - Class access codes are issued securely, and class credentials are cleaned up when access is returned.
 - Mac releases are signed and notarized for a more trustworthy installation experience.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
+# 0.4.16
+
+Source: https://docs.elanous.ai/releases/0-4-16/
+
+## What you get
+
+- Create 3D models from photos, generate and edit images, and turn booth renders into videos using connected providers, personal keys, or classroom credits.
+- Build and run visual workflows on a canvas, save them to reopen later, and create storyboards with editable shots and exportable shot lists.
+- Create branded booth panels and banners with print-sized artwork, then export editable Photoshop files that preserve text and logo layers.
+- Connect studio tools to Codex or Claude Desktop, so you can use image, 3D, booth, and panel tools from your assistant.
+- Use the desktop app on Windows even when WSL is unavailable, with clear indicators for features that still require WSL.
+- Keep saved credentials protected by your Windows account, and restore encrypted vault backups on a new environment.
+- Get a more general-purpose home screen when you start the desktop app, with stock indicators tucked away in settings.
+- Save memory when you leave browser tabs idle; tabs wake when you return to them.
+- Inspect selected webpage elements, copy their styles as CSS or design tokens, and bring website assets into the design canvas.
+- Recover completed 3D models and videos when a provider response is delayed, without submitting a new paid job.
 
 ## Feat
 
