@@ -81,7 +81,7 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
         command: 'gh pr view 40931 --json state,mergeCommit',
       });
       addItem(V, { ...plan.input, origin: { by: 'generator', generator: 'land-graph', purpose: 'work' } });
-      expect(listChecklist(V).items.find((i) => i.id === plan.input.id)?.doneProof).toEqual(plan.input.doneProof);
+      expect(listChecklist(V).items.find((i) => i.id === plan.input.id)).toMatchObject({ disposition: 'block', doneProof: plan.input.doneProof });
     }
   });
 
@@ -166,9 +166,9 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
       },
       deps,
     );
-    expect(listChecklist(V).items.find((i) => i.id === 'PLACE-PROOF-2')?.doneProof).toEqual({
-      universe: 'ops-synthetic',
-      command: 'eln work who PLACE-PROOF-2',
+    expect(listChecklist(V).items.find((i) => i.id === 'PLACE-PROOF-2')).toMatchObject({
+      disposition: 'block',
+      doneProof: { universe: 'ops-synthetic', command: 'eln work who PLACE-PROOF-2' },
     });
   });
 
@@ -196,6 +196,7 @@ describe('PR #40931 post-expiry Option 2: six generators carry doneProof without
       dispatchKind: 'ops',
     }, { fence });
     expect(fallback.ok).toBe(true);
+    expect(fallback.item?.disposition).toBe('block');
     expect(fallback.item?.doneProof).toEqual({
       universe: 'ops-synthetic',
       command: 'eln work who OPS-ADD-FALLBACK',

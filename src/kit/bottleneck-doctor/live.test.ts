@@ -10,7 +10,9 @@ import { diagnoseBottleneck } from '../../cli/op-elan-bottleneck-doctor.js';
 import { evalSignal, foldTable, frontRed, minutesLine } from '../pipeline-council/index.js';
 import { loadCouncil } from '../pipeline-council/node.js';
 import { MINUTE, type Facts } from './index.js';
-import { loadDoctor, observe, reviewHealth } from './live.js';
+import { brain, loadDoctor, observe, reviewHealth } from './live.js';
+import { brain as routeBrain } from './live-brain.js';
+import { loadDoctor as loadPolicy } from './live-policy.js';
 
 const config = loadDoctor();
 // The production budgets live in cos-capacity.yaml. A pending fixture only needs one timer turn.
@@ -325,4 +327,11 @@ test('BOTTLENECK-DOCTOR-PROBE-FAIL-CACHE: a failed slow probe with fail_ttl_min 
     await observe(root, at + 2 * MINUTE + 1, bounded, io);
     expect(idle).toHaveBeenCalledTimes(2);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// Structural regression: policy loading and brain routing must not drift back into the live adapter.
+test('live entrypoint delegates policy and brain responsibilities to separate modules', () => {
+  expect(loadDoctor).toBe(loadPolicy);
+  expect(brain).toBe(routeBrain);
+  expect(reviewHealth(null, null, 599, config.policy)).toBe(0);
 });

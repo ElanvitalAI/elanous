@@ -11,6 +11,8 @@ export interface Episode extends Draft {
   checked: number | null;
   notified?: boolean;
   rung?: number;
+  /** #47893 r1t m4: the TC rung's lever row could not be written — retried on every later tick of this episode (one TC notice) */
+  tc_lever_pending?: { actor: string; cause: string; why: string };
   /** Set once the exhausted ladder has raised its one request — a later exhausted tick adds no mail. */
   exhausted_requested?: boolean;
   state: 'open' | 'ongoing' | 'verified' | 'failed';
@@ -29,6 +31,9 @@ export interface Ports {
   notice(key: string, to: string, body: string, note?: { intent?: 'request' | 'info'; deadlineAt?: string; doneWhen?: string }): void;
   /** the due passed and the owner did not close it: the same tick hands it to the stand-in (absent = no succession port) */
   succeed?(row: Episode): void;
+  /** ORG-SUPPLY-UNDER-TC: a rung owned by the TC address fires this first — one TC Rx row to the stage's sub-coordinator (its lever
+   *  fires on its own tick · rx-levers.yaml) · returns the row id, or null when not written (absent port = mail only). */
+  tcLever?(row: Episode, lever: { actor: string; cause: string }): { ok: true; id: string } | { ok: false; why: string };
 }
 export const doctorHome = (root: string) => join(root, 'loop-agents', 'bottleneck-doctor');
 
@@ -83,7 +88,8 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
 
     let outcome = 'clear';
     let rx: ObservationRx | undefined;
-    let escalation: { rung: number; previous_owner: string; new_owner: string; deadline_at: string } | undefined;
+    let escalation: { rung: number; previous_owner: string; new_owner: string; deadline_at: string; tc_lever?: string | null; tc_lever_failed?: string; also_op?: string } | undefined;
+    let tcLeverRetry: { id: string } | { failed: string } | undefined;
     let latency: number | null = null;
     const selected = candidate ?? draft;
     const validDraft = draft?.action.trim() && draft.owner.trim() && draft.metric.trim()
@@ -96,6 +102,13 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
       const existing = state.episodes.find(row => row.cause_key === draft.cause_key && row.state !== 'verified');
       if (existing) {
         outcome = 'ongoing';
+        // #47893 r1t m4: a TC lever row that failed to write is retried every tick of the episode until it lands (never dropped)
+        if (existing.tc_lever_pending && ports.tcLever) {
+          const { why: _w, ...lever } = existing.tc_lever_pending;
+          const r = ports.tcLever(existing, lever);
+          if (r.ok) { delete existing.tc_lever_pending; tcLeverRetry = { id: r.id }; }
+          else { existing.tc_lever_pending = { ...lever, why: r.why }; tcLeverRetry = { failed: r.why }; }
+        }
         if (existing.state === 'open') {
           ports.settle({ ...existing, state: 'ongoing' });
           existing.state = 'ongoing';
@@ -114,8 +127,23 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
               rung: nextRung, owner: next.owner ?? existing.owner, action: next.action,
               due_at: new Date(at + policy.due_min * MINUTE).toISOString(), opened: at, checked: null,
               failures: 0, state: 'open', hosts: facts.overloadedHosts };
+            // ORG-SUPPLY-UNDER-TC: the TC rung fires the stage's lever FIRST (a TC Rx row the sub-coordinator's hook pulls on its tick)
+            // — the mail to TC that follows is the record, not the act
+            delete row.tc_lever_pending; // a new rung starts clean (Object.assign below would carry the old rung's pending lever)
+            if (existing.tc_lever_pending) delete existing.tc_lever_pending;
+            // #47893 r1u m1: (stage, cause_key) first — the stage default only when the cause has no row of its own
+            const byStage = ladder.tc_owner && row.owner === ladder.tc_owner ? ladder.tc_levers?.[row.stage] : undefined;
+            const pick = byStage ? (byStage.causes?.[row.cause_key] ?? byStage) : undefined;
+            const lever = pick ? { actor: pick.actor, cause: pick.cause } : undefined;
+            const tcLever = lever && ports.tcLever ? ports.tcLever(row, lever) : undefined;
+            // #47893 r1t m4: a failed lever write is kept on the episode (retried next ticks) ⊕ one TC notice with the reason
+            if (tcLever && !tcLever.ok) {
+              row.tc_lever_pending = { ...lever!, why: tcLever.why };
+              ports.notice(`doctor:tc-lever-failed:${row.id}`, ladder.tc_owner!, `TC lever row not written for ${row.cause_key} at ${row.stage} (${lever!.actor}.${lever!.cause}): ${tcLever.why} — retried every tick of this episode`, { intent: 'info' });
+            }
             const deliveredTo = ports.prescribe(row);
-            escalation = { rung: nextRung, previous_owner: existing.owner, new_owner: row.owner, deadline_at: row.due_at };
+            escalation = { rung: nextRung, previous_owner: existing.owner, new_owner: row.owner, deadline_at: row.due_at,
+              ...(tcLever ? (tcLever.ok ? { tc_lever: tcLever.id } : { tc_lever: null, tc_lever_failed: tcLever.why }) : {}) };
             rx = { action: row.action, owner: row.owner, deadline_at: row.due_at, signal: row.metric,
               ...(deliveredTo && deliveredTo !== row.owner ? { delivered_to: deliveredTo } : {}),
               evidence: { reading: facts.metrics[row.metric] ?? null, bound: row.bound, reason: row.cause_reason, verify: row.verify } };
@@ -127,7 +155,9 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
             // One request for the life of the case: the metric's liaison-map primary_kpi owner (when one exists) and OP.
             // A later exhausted tick — the 54 ladder-exhausted rows of 12-15 — adds no mail and never parks the case at COS.
             const deadlineAt = new Date(at + policy.due_min * MINUTE).toISOString();
-            escalation = { rung, previous_owner: existing.owner, new_owner: ladder.exhausted_request_owner, deadline_at: deadlineAt };
+            // ORG-SUPPLY-UNDER-TC: the ladder ends at TC (exhausted_request_owner) — OP is asked too only for a crown · budget · org cause
+            const opClass = ladder.op_causes?.[existing.cause_key];
+            escalation = { rung, previous_owner: existing.owner, new_owner: ladder.exhausted_request_owner, deadline_at: deadlineAt, ...(opClass ? { also_op: opClass } : {}) };
             if (!existing.exhausted_requested) {
               const kpiOwner = policy.kpi_owners?.[existing.metric];
               const backedUp = kpiOwner ? mailboxBackedUp(root, kpiOwner, at) : null;
@@ -137,6 +167,7 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
               const note = { intent: 'request' as const, deadlineAt, doneWhen: existing.verify };
               if (kpiOwner) ports.notice(`doctor:exhausted:${existing.cause_key}:${kpiOwner.address}`, kpiOwner.address, body, note);
               ports.notice(`doctor:exhausted:${existing.cause_key}:${ladder.exhausted_request_owner}`, ladder.exhausted_request_owner, body, note);
+              if (opClass && ladder.exhausted_request_owner !== 'OP') ports.notice(`doctor:exhausted:${existing.cause_key}:OP`, 'OP', `[${opClass}] ${body}`, note);
               existing.exhausted_requested = true;
             }
           }
@@ -194,6 +225,7 @@ export function cycle(root: string, facts: Facts, candidate: Candidate | undefin
       ...(open.length ? { open } : {}),
       ...(rx ? { rx } : {}),
       ...escalation,
+      ...(tcLeverRetry ? { tc_lever_retry: tcLeverRetry } : {}),
       ...(causeReason ? { cause_reason: causeReason } : {}),
       ...(missing.length ? { missing } : {}), ...(trouble.failed.length || trouble.slow.length ? { probe_trouble: trouble } : {}),
       kpi: { bottleneck_detect_to_prescription_min: latency, missed_kpi_drops: state.missed } };

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: AUTOPSY-PR-REFUSED-THEN-CLOSED-GH-ERROR
+    module: src/ux-sim/sim-world/ops/autopsy-pr-refused-then-closed-gh-error.ts

@@ -1,0 +1,44 @@
+// REVIEW-FAIL-HISTORY-CORE-REREVIEW (0.4.19 P1 · 대표 12-18 12:5x 결정 B) — the rule's parser, path classifier and need (pure).
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { FAIL_HISTORY_REREVIEW_CODE, LAND_REVIEW_HOLD_POLICY_FILE, failHistoryCoreHit, failHistoryRereviewNeed, parseReviewHoldPolicy, type ReviewRecord } from './review-hold.js';
+
+const shipped = readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8');
+const policy = parseReviewHoldPolicy(shipped);
+const RULE = /( {2}fail_history_rereview:\n)( {4}\S.*\n)+/;
+const withRule = (body: string) => parseReviewHoldPolicy(shipped.replace(RULE, `$1${body}`));
+const fail = (head: string): ReviewRecord => ({ head, verdict: 'FAIL', reviewer: 'terra', at: '2026-12-18T03:00:00Z', security: 0, must: 1 });
+
+describe('REVIEW-FAIL-HISTORY-CORE-REREVIEW policy', () => {
+  test('the shipped policy names the three existing path tables and clear_scope own-diff', () => {
+    expect(policy.failHistoryRereview).toEqual({ pathSets: ['security4', 'gate_code', 'review_core'], clearScope: 'own-diff' });
+  });
+  test('an unknown path set or clear scope is refused (no silent widening)', () => {
+    expect(() => withRule('    path_sets: [security4, docs]\n    clear_scope: own-diff\n')).toThrow(/unknown: docs/);
+    expect(() => withRule('    path_sets: [security4]\n    clear_scope: exact\n')).toThrow(/clear_scope/);
+    expect(() => withRule('    path_sets: []\n    clear_scope: head\n')).toThrow(/path_sets/);
+    expect(withRule('    path_sets: [gate_code]\n    clear_scope: head\n').failHistoryRereview).toEqual({ pathSets: ['gate_code'], clearScope: 'head' });
+  });
+});
+
+describe('failHistoryCoreHit', () => {
+  test('each set reads its own table · edge paths are null · empty list fails closed', () => {
+    expect(failHistoryCoreHit(['src/auth/x.ts'], policy)).toBe('security4:auth:src/auth/x.ts');
+    expect(failHistoryCoreHit(['src/land-graph/plan.ts'], policy)).toBe('gate_code:src/land-graph/plan.ts');
+    expect(failHistoryCoreHit(['src/harness/run.ts'], policy)).toBe('review_core:src/harness/run.ts');
+    expect(failHistoryCoreHit(['.\\src\\harness\\run.ts'], policy)).toBe('review_core:src/harness/run.ts');
+    expect(failHistoryCoreHit(['apps/desktop/src/x.ts', 'docs/a.md'], policy)).toBeNull();
+    expect(failHistoryCoreHit([], policy)).toBe('files unknown (fail closed)');
+  });
+});
+
+describe('failHistoryRereviewNeed', () => {
+  const H0 = 'a'.repeat(40); const H1 = 'b'.repeat(40);
+  test('binds only with a FAIL on ANOTHER head and a core / security path', () => {
+    expect(failHistoryRereviewNeed({ head: H1, files: ['src/harness/run.ts'], reviews: [fail(H0)] }, policy)).toStartWith(FAIL_HISTORY_REREVIEW_CODE);
+    expect(failHistoryRereviewNeed({ head: H1, files: ['apps/desktop/x.ts'], reviews: [fail(H0)] }, policy)).toBeNull();
+    expect(failHistoryRereviewNeed({ head: H1, files: ['src/harness/run.ts'], reviews: [fail(H1)] }, policy)).toBeNull();
+    expect(failHistoryRereviewNeed({ head: H1, files: ['src/harness/run.ts'], reviews: [{ ...fail(H0), verdict: 'pass' }] }, policy)).toBeNull();
+    expect(failHistoryRereviewNeed({ head: H1, files: ['src/harness/run.ts'], reviews: [fail(H0)] }, { ...policy, failHistoryRereview: null })).toBeNull();
+  });
+});

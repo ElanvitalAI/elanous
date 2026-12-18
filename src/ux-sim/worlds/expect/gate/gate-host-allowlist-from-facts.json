@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/GATE-HOST-ALLOWLIST-FROM-FACTS": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Direct-land dispatch reads the live gate role before creating a bundle and refuses non-gate hosts, an empty gate pool and unreadable resource facts."
+    }
+  }
+}

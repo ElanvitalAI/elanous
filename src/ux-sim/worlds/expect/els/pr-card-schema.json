@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "els/PR-CARD-SCHEMA": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "Three PR cards fold live-format receipt, review and train evidence with resolvable raw pointers."
+    }
+  }
+}

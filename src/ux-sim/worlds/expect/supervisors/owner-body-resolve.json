@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OWNER-BODY-RESOLVE": {
+      "expect": "green",
+      "greenSince": "OWNER-BODY-RESOLVE",
+      "reason": "An assignment goes to a body that acts: a live body keeps it, a silent / observe-only body hands it to the nearest acting deputy / up breadth-first, nobody on the map writes one stand-in row and one OP card; the Rx door reads the same verdict."
+    }
+  }
+}

@@ -1,0 +1,58 @@
+// Policy loading and validation for the live doctor.
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { type Signal } from '../pipeline-council/index.js';
+import { parseRiskPolicy } from '../risk-phase/index.js';
+import { liveThroughputTargets } from '../stage-slots/live.js';
+import { organStallMetric, type DoctorPolicy } from './index.js';
+
+export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
+  const path = (file: string) => join(root, 'graphs', 'policies', file);
+  const read = (file: string) => parse(readFileSync(path(file), 'utf8'));
+  const policy = read('cos-capacity.yaml').doctor as DoctorPolicy;
+  for (const limit of Object.values(policy?.probe_limits ?? {})) {
+    if (!Number.isFinite(limit.timeout_ms) || limit.timeout_ms <= 0 || !Number.isFinite(limit.ttl_min) || limit.ttl_min < 0) {
+      throw new Error('Invalid bottleneck doctor probe limit');
+    }
+  }
+  if (!policy?.order?.length || !policy.checks || !policy.brain_grades?.length) throw new Error('Invalid cos-capacity doctor policy');
+  const council = read('pipeline-council.yaml') as { selection: Omit<NonNullable<DoctorPolicy['selection']>, 'signals'>; signals: Signal[] };
+  const signalOf = (id: string) => council.signals.find(signal => signal.id === id)!;
+  policy.selection = { ...council.selection, signals: Object.fromEntries(council.signals.map(signal => [signal.id, signal])) };
+  for (const id of ['test_run_oldest_wait', 'test_run_queued_not_running']) {
+    const signal = signalOf(id);
+    const atLeast = signal.all[0]?.red.at_least;
+    if (atLeast === undefined) throw new Error(`Missing at_least bound for ${id}`);
+    policy.checks[id] = { stage: signal.stage, at_least: atLeast, liaison: signal.domain, action: signal.action, signal };
+  }
+  const risk = parseRiskPolicy(read('risk-phase.yaml'));
+  const map = read('liaison-map.yaml') as { actors?: Record<string, { primary_kpi?: unknown; sla_min?: unknown }>; rnr: { domains: Record<string, { A: string }> } };
+  // BD-LADDER-EXHAUSTED-ESCALATES: the exhausted ladder asks the metric's primary_kpi owner (liaison-map), not COS.
+  const kpiOwners: NonNullable<DoctorPolicy['kpi_owners']> = {};
+  for (const [address, actor] of Object.entries(map.actors ?? {})) {
+    if (typeof actor?.primary_kpi !== 'string' || !actor.primary_kpi) continue;
+    const sla = actor.sla_min;
+    if (typeof sla !== 'number' || !Number.isFinite(sla) || sla < 0) throw new Error(`liaison-map actor ${address}: sla_min required for primary_kpi ${actor.primary_kpi}`);
+    if (kpiOwners[actor.primary_kpi]) throw new Error(`liaison-map primary_kpi ${actor.primary_kpi} has two owners`);
+    kpiOwners[actor.primary_kpi] = { address, sla_min: sla };
+  }
+  policy.kpi_owners = kpiOwners;
+  const ladder = policy.escalation;
+  if (ladder && (typeof ladder.exhausted_request_owner !== 'string' || !ladder.exhausted_request_owner || typeof ladder.action_ledger !== 'string' || !ladder.action_ledger)) {
+    throw new Error('Invalid bottleneck doctor escalation: exhausted_request_owner and action_ledger required');
+  }
+  const owners = Object.fromEntries(Object.entries(map.rnr.domains).filter(([, row]) => typeof row.A === 'string').map(([key, row]) => [key, row.A]));
+  for (const [organ, receiver] of Object.entries(policy.receivers ?? {})) {
+    if (receiver.stalled_after_min === undefined) continue;
+    const { stalled_after_min: bound, stage, liaison } = receiver;
+    if (!Number.isFinite(bound) || bound <= receiver.fresh_min || !stage || !policy.order.includes(stage) ||
+      !liaison || owners[liaison] !== organ || !policy.organ_stall_action) {
+      throw new Error(`Invalid bottleneck doctor stall policy for ${organ}`);
+    }
+    policy.checks[organStallMetric(organ)] = { stage, max: bound, liaison,
+      action: `${organ}: ${policy.organ_stall_action}` };
+  }
+  return { policy, risk, owners, targets: liveThroughputTargets(path('throughput-targets.yaml')) };
+}
+export type Config = ReturnType<typeof loadDoctor>;

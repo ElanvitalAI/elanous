@@ -1189,6 +1189,10 @@ const prCommandOrder = program.commands.length;
 const prShell = program.command('pr').description('PR landing commands');
 // The exported Commander tree is also the public entrance inventory. Keep its
 // lightweight declarations visible without importing the CI/landing graph.
+// PR-CARD-SCHEMA — the same spec as registerPrCommands' `pr card` (declared there right before supersede-drafts).
+prShell.command('card <pr>').description('Read the compact PR lifecycle card and optionally expand its raw evidence')
+  .option('--json', 'Print compact JSON')
+  .option('--expand [part]', 'Expand all evidence, or goal, receipt, review, train or proof');
 prShell.command('supersede-drafts').description('확인된 병합 PR의 명시 Supersedes 같은 칸 draft만 정리')
   .requiredOption('--pr <number>', '병합 PR 번호')
   .option('--cwd <path>', '저장소 경로');
@@ -1858,6 +1862,8 @@ stewardCmd.command('mode [mode]').description('Show or set the steward mode: off
 (await import('./loops/op-pulse-cli.js')).registerPulseCommands(program);
 // OP-PHASE-LEDGER — `eln phase set|show|capacity|explain|propose|calibrate|resource-plan|sign|cos-tick` (내부 문서 `OP-PHASE`).
 (await import('./cli/op-phase-cli.js')).registerPhaseCommands(program);
+// OPS-VALUES-LEDGER-DOORS — `eln ops-value set|unset|show|history|sync|export|import` (operating values in the ledger · never a PR).
+(await import('./cli/ops-value-cli.js')).registerOpsValueCommands(program);
 (await import('./cli/risk-phase-cli.js')).registerRiskCommands(program); // RISK-PHASE-PROTOCOL — `eln risk tick · status · snapshot · report`
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
 // COACH-CONTEXT-AUTO-INJECT — `eln coach act|list` · `eln op world [--write]`.
@@ -6870,7 +6876,7 @@ selfCmd
           const { effectiveInstanceRoot: reviewStateRoot } = await import('./instance/resolve.js');
           const selection = pr ? reviewBrainRequest(pr, opts, process.env, (p) => liveAdaptivePolicy(p, reviewStateRoot())) : {};
           if (selection.refusal) {
-            results.push({ pr, reviewed: false, refusal: 'reviewer-mix-none', failureReason: selection.refusal });
+            results.push({ pr, reviewed: false, refusal: selection.refusal.startsWith('reviewer-outside-policy') ? 'reviewer-outside-policy' : 'reviewer-mix-none', failureReason: selection.refusal });
             if (!opts.json) ui.error(selection.refusal);
             exitCode ||= 1;
             continue;

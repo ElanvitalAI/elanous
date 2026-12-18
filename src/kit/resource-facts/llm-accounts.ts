@@ -19,23 +19,11 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import { composeLlmAccounts, llmPackDir, llmPackMtime, llmPackViewSig, readLlmPackRaw } from './llm-pack.js';
 import { currentSubscriptionPhase } from './llm-roles.js';
+import { isLevelAction, isResourceId, LEVELS, PLAIN_ACTIONS, type Level, type LevelAction } from './llm-level-vocab.js';
 
 export const PACK_NAME = 'llm-accounts';
-export const LEVELS = ['L0', 'L1', 'L2', 'L3'] as const;
-export type Level = typeof LEVELS[number];
-export const levelRank = (l: Level): number => LEVELS.indexOf(l);
-
-/** Closed action vocabulary of levels, phases and overrides. */
-export const PLAIN_ACTIONS = ['demote', 'skip', 'tier_down', 'credits_deny', 'credits_allow'] as const;
-export type PlainAction = typeof PLAIN_ACTIONS[number];
-export type LevelAction = PlainAction | `fallback:${number}` | `mode:${string}`;
-export function isLevelAction(v: unknown, phases?: readonly string[]): v is LevelAction {
-  if (typeof v !== 'string') return false;
-  if ((PLAIN_ACTIONS as readonly string[]).includes(v)) return true;
-  if (/^fallback:\d+$/u.test(v)) return true;
-  const m = /^mode:([a-z0-9-]+)$/u.exec(v);
-  return !!m && (!phases || phases.includes(m[1]!) || m[1] === 'normal');
-}
+export { isLevelAction, LEVELS, levelRank, PLAIN_ACTIONS } from './llm-level-vocab.js';
+export type { Level, LevelAction, PlainAction } from './llm-level-vocab.js';
 
 /** May this account go on with paid credits once its subscription window is full? `until_reset` = yes, but only while
  *  its subscription stays exhausted (level L3) — the moment the window resets it is back to subscription only. */
@@ -157,9 +145,7 @@ const nonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const str = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every(str);
 const FALLBACK_STEP_NAMES = ['codex-rotate', 'grok', 'zai', 'claude-pty', 'openrouter', 'codex-credits']; // = oauth/fallback-chain FALLBACK_STEPS
-// FUEL-BUDGET-ENFORCE: `:credits:pace` = the account's hourly spend-trend resource (the 연료관 writes its level).
-const RESOURCE_RE = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]*(?::credits(?::pace)?)?$/u;
-export const isResourceId = (v: unknown): v is string => typeof v === 'string' && RESOURCE_RE.test(v);
+export { isResourceId } from './llm-level-vocab.js';
 
 function unknownKeys(node: Obj, allowed: readonly string[], path: string, errors: string[]): void {
   for (const k of Object.keys(node)) if (!allowed.includes(k)) errors.push(`unknown field ${path}.${k}`);

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: STAGE-OWN-RED-NOT-SUPPRESSED, module: src/ux-sim/sim-world/supervisors/STAGE-OWN-RED-NOT-SUPPRESSED.ts }

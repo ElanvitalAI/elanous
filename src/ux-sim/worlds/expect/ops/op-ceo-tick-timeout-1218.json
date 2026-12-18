@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-CEO-TICK-TIMEOUT-1218": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The live tick writes both ledgers within 150 seconds and respects the two-second call and twenty-second removal thresholds."
+    }
+  }
+}

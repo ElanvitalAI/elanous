@@ -24,6 +24,8 @@ function tree(dir: string, source: string, policyText?: string): void {
   mkdirSync(join(dir, 'graphs/policies'), { recursive: true });
   copyFileSync(source, join(dir, 'src/platform/win-powershell-child.cjs'));
   writeFileSync(join(dir, 'graphs/policies/shell-profiles.yaml'), policyText ?? readFileSync(join(repo, 'graphs/policies/shell-profiles.yaml'), 'utf8'));
+  // WIN-PWSH7-CHILD-FIRST: the module also embeds (bundle) or reads (plain Node) the pwsh runtime lock beside it.
+  copyFileSync(join(repo, 'graphs/policies/win-pwsh-runtime.lock.yaml'), join(dir, 'graphs/policies/win-pwsh-runtime.lock.yaml'));
   symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'), 'dir'); // the `yaml` package the plain-Node branch needs
 }
 

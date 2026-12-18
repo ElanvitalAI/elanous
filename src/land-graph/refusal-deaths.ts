@@ -74,7 +74,8 @@ function extractLandRefusalDeathsCore(
     const atMs = Date.parse(r.at);
     const healedPregate = cls === 'pregate-red' && isHealablePregateMergeMain(r.why)
       && Number.isFinite(atMs) && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || (healedAtByHead.get(`${r.pr}:${r.head}`) ?? -Infinity) >= atMs);
-    if (cls && !healedPregate) lastRefusal.set(r.pr, cls);
+    // Report retryable GitHub failures below, but they cannot explain why a PR closed.
+    if (cls && cls !== 'gh-error' && !healedPregate) lastRefusal.set(r.pr, cls);
     if (!Number.isFinite(atMs) || atMs < sinceMs) continue;
     const healableConflict = !!cls && (HEALABLE_LAND_CONFLICTS.has(cls) || (cls === 'pregate-red' && isHealablePregateMergeMain(r.why)));
     if (cls === 'pregate-red' ? healedPregate : healableConflict && ((landedAtByPr.get(r.pr) ?? -Infinity) >= atMs || healedHeads.has(`${r.pr}:${r.head}`))) continue;

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELS-SEAT-MODEL-AGY
+    module: src/ux-sim/sim-world/ops/els-seat-model-agy.ts

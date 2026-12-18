@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-MAC-HELPER-INPUT": {
+      "expect": "green",
+      "greenSince": "RTCU-NATIVE-MAC-HELPER-INPUT",
+      "reason": "A scripted line child answering the Swift helper's apply and release ops with Input.swift's decisions drives launchNativeHand('darwin') → macGateBackend → the native host: with the execution gate open one click is applied with begin and applied ledger rows and release names the held key; with the gate closed the helper is never asked; Secure Input, a point outside the bound window and a password field are refused before any input; the user's own key mid-way stops with a user-input nack and applied-unknown; a failed post after some input is applied-unknown and the session fails closed."
+    }
+  }
+}

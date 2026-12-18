@@ -89,7 +89,7 @@ export interface SimForwardChecklistPort {
   setItem(
     version: string,
     id: string,
-    patch: { evidence?: string; provenance?: Provenance; status?: ChecklistStatus },
+    patch: { evidence?: string; provenance?: Provenance; status?: ChecklistStatus; disposition?: 'block' },
     by: string,
   ): Checklist;
 }
@@ -205,6 +205,9 @@ export function buildLiveDebtChecklistInput(
   const provLine = provenanceEvidenceLine(provenance);
   return {
     id: debtId,
+    origin: { by: 'generator', generator: 'sim-forward-hole', purpose: 'work' },
+    disposition: 'block',
+    dispatchKind: 'ops',
     title: `[H6 -LIVE 빚] ${spec.cellId} 실물 경계(${spec.boundary}) 재판정 — 장치(${spec.device}) 선행 통과`,
     ...(spec.owner ? { owner: spec.owner } : {}),
     priority: spec.priority ?? 'P1',
@@ -366,6 +369,8 @@ export async function runSimForwardHoleChain(input: {
         {
           evidence: `H6 sim-forward re-run (${input.hole.device}) · ${mixVector}`,
           provenance: holeProvenance,
+          // PLACEHOLDER-PROOF-CELL-CREATORS (Terra must 1) — an older proofless -LIVE row is re-judged, not just refreshed.
+          ...(!existingDebt.contract && !existingDebt.doneProof && existingDebt.disposition !== 'block' ? { disposition: 'block' as const } : {}),
         },
         actor,
       );

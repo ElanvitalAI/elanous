@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-CHILD-FAILED-AUTOCLOSE-1": {
+      "expect": "green",
+      "reason": "Failed refill reports once and closes at ten minutes. Success closes at ten seconds.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

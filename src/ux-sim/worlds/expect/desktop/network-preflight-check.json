@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NETWORK-PREFLIGHT-CHECK": {
+      "expect": "green",
+      "reason": "With the npm registry and updates.elanous.ai blocked, the network preflight names both as blocked, offers the GitHub mirror and the offline repair kit, and one IT request names exactly those domains; a policy without alternatives is RED.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

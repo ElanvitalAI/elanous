@@ -1283,9 +1283,10 @@ describe('release checklist ledger', () => {
       expect(listChecklist(version).history.at(-1)).toMatchObject({ field: 'claim', from: 'TC', to: 'TC/rel' });
       const same = listChecklist(version);
       claimItem(version, 'A', 'TC/rel', { actor: 'TC' });
-      // CELL-CLAIM-BLOCKS-FLEET-PICK C1: a claim of the owner the cell already has changes no item but is recorded — one claim row
+      // CELL-CLAIM-BLOCKS-FLEET-PICK C1: renewing a claim refreshes its timestamp without changing ownership
       const after = listChecklist(version);
-      expect(after.items).toEqual(same.items);
+      expect(after.items.find(item => item.id === 'A')).toMatchObject({ owner: 'TC/rel', claimedBy: 'TC/rel', claimedAt: after.history.at(-1)!.at });
+      expect(after.items.map(({ claimedAt, ...rest }) => rest)).toEqual(same.items.map(({ claimedAt, ...rest }) => rest));
       expect(after.history.length).toBe(same.history.length + 1);
       expect(after.history.at(-1)).toMatchObject({ field: 'claim', by: 'TC/rel', from: 'TC/rel', to: 'TC/rel' });
       for (const [id, by, current] of [['B', 'TC/docs', 'TC/rel'], ['C', 'TC/rel', 'MK'], ['A', 'TC', 'TC/rel']] as const) {

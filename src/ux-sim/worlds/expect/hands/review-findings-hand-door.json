@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/REVIEW-FINDINGS-HAND-DOOR": {
+      "expect": "green",
+      "greenSince": "0.4.19",
+      "reason": "The remote hand receives the exact latest head review and the live repair-cell pass preserves its verbatim must-fix; absent and clean reviews never return stale findings."
+    }
+  }
+}

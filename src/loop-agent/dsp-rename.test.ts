@@ -32,7 +32,7 @@ describe('one package · one ticker', () => {
     expect(existsSync(join(REPO, 'graphs/triggers/hand-steward-agent.yaml'))).toBe(false);
     expect(existsSync(join(REPO, 'plugins/hand-steward'))).toBe(false);
     const a = parse(readFileSync(join(REPO, 'graphs/loop-agents/dsp/agent.yaml'), 'utf8')) as { identity: { id: string; address: string; voices?: unknown }; wake: { registered_as: string }; space: string; card: { name: string } };
-    expect([a.identity.id, a.identity.address, a.wake.registered_as, a.space, a.card.name]).toEqual(['dsp', 'DSP', 'dsp-agent', 'OP', 'DSP (배정자)']);
+    expect([a.identity.id, a.identity.address, a.wake.registered_as, a.space, a.card.name]).toEqual(['dsp', 'DSP', 'dsp-agent', 'TC', 'DSP (배정자)']);
     expect(a.identity.voices).toBeUndefined();
     const recipes = parse(readFileSync(join(REPO, 'graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
     expect(recipes['hand-steward-agent-tick']).toBeUndefined();

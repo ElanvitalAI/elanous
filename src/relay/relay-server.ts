@@ -28,6 +28,7 @@ import {
 } from "./mux.js";
 import {
   buildPublicDispatchRoutes,
+  type createPublicHomeDispatch,
   type PublicDispatchRoute,
 } from "./public-dispatch.js";
 import { isAnonymousPublicAppRead } from "./public-app-read.js";
@@ -613,6 +614,7 @@ export interface RelayServerOptions {
   publicServerId?: string;
   /** Legacy single-user public label. */
   publicUserId?: string;
+  publicHomeDispatch?: ReturnType<typeof createPublicHomeDispatch>;
   /** Operator-pinned public labels for multiple authenticated Nexus hosts. */
   publicDispatchRoutes?: ReadonlyMap<string, PublicDispatchRoute>;
   /** Verified custom hostnames from the domain/certificate control plane; absent entries fail closed. */
@@ -1334,6 +1336,10 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       // that single public app (the member webchat) instead of 308-redirecting, so the
       // member's own address serves the chat directly and write routes flow through
       // the same per-method gates as the app host.
+      if (multiUser && options.publicDomain === "elanous.app" && options.publicHomeDispatch) {
+        const home = await options.publicHomeDispatch(req, user => !!resolvePublicRoute(user));
+        if (home) return home;
+      }
       const suffix = `.${options.publicDomain}`;
       const bareUser =
         options.publicDomain && normalizedHost.endsWith(suffix)

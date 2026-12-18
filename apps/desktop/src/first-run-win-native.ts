@@ -16,13 +16,15 @@
 import { spawnWindowsPowerShell } from '../../../src/platform/win-powershell-child.cjs';
 import { writePs1File } from '../../../src/platform/win-ps1-write.js';
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../../../src/nexus/default-port.js';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bundledGitPolicy } from '../../../src/platform/default-shell.js';
+import { withBundledPwsh } from './bundled-pwsh.js';
+import installerPack from '../../../graphs/policies/desktop-win-native-installer.yaml';
 import nativePolicyPack from '../../../graphs/policies/desktop-win-native-fallback.yaml';
 import installScript from '../../../scripts/install.ps1' with { type: 'text' };
 import bunPinText from '../../../.bun-version' with { type: 'text' };
@@ -31,6 +33,8 @@ import { parseNexusShow, parseRuntimeSidecar, type DaemonConnection } from './da
 import { LIMITED_MODE_ENV, limitedModeLocale } from '../../../src/ui/windows-limited-mode.js';
 import { sanitizeLogLine, FirstRunSetup, type SetupDeps, firstRunPolicy, installerProgress, type CliOpts, type Detected, type FirstRunPolicy, type HealthAnswer, type KitResult, type KitRun, type RunResult, type SignInProcess } from './first-run-setup.js';
 import { windowsToWslPath } from './wsl-path.js';
+import { findPart, pruneStore, repairMissLine, repairPolicy, sha256File, type FetchLike, type RepairPolicy } from './doctor-remedy.js';
+import { armInstallDeadline, attemptVerdict, type GuardSpawn } from './firstrun-install-guard.js';
 import { createWindowsHost, parseInstallJsonVersion, type WindowsHostDeps } from './first-run-win.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────
@@ -49,6 +53,8 @@ export interface NativeFallbackPolicy {
   readonly wakeWaitMs: number;
   readonly runtimeFile: string;
   readonly installTimeoutMs: number;
+  /** How long ending the installer's tree may take before the attempt is reported as «could not be stopped». */
+  readonly killCapMs: number;
   readonly readyLine: string;
   readonly installShells: readonly [streaming: string, legacy: string];
   readonly installShellPaths: readonly string[];
@@ -93,7 +99,7 @@ export function parseNativeFallbackPolicy(raw: unknown): NativeFallbackPolicy {
     stateDir: s('state_dir'), markerFile: s('marker_file'), daemonLog: s('daemon_log'),
     installPrefix: s('install_prefix'), shim: s('shim'),
     startArgs: l('start_args'), stopArgs: l('stop_args'),
-    wakeWaitMs: n('wake_wait_ms'), runtimeFile: s('runtime_file'), installTimeoutMs: n('install_timeout_ms'),
+    wakeWaitMs: n('wake_wait_ms'), runtimeFile: s('runtime_file'), installTimeoutMs: n('install_timeout_ms'), killCapMs: n('kill_cap_ms'),
     readyLine: s('ready_line'),
     installShells: need(isList(shells) && shells.length === 2, shells as [string, string], 'install_shells'),
     installShellPaths: l('install_shell_paths'),
@@ -121,7 +127,12 @@ export function parseNativeFallbackPolicy(raw: unknown): NativeFallbackPolicy {
 
 let cachedPolicy: NativeFallbackPolicy | null = null;
 export function nativeFallbackPolicy(): NativeFallbackPolicy {
-  cachedPolicy ??= parseNativeFallbackPolicy(nativePolicyPack);
+  cachedPolicy ??= parseNativeFallbackPolicy({
+    desktop_win_native_fallback: {
+      ...nativePolicyPack.desktop_win_native_fallback,
+      ...installerPack.installer,
+    },
+  });
   return cachedPolicy;
 }
 
@@ -168,6 +179,9 @@ export function parseShim(text: string, shimPath: string): { bun: string; entry:
   return { bun: line[1]!, entry: win32.normalize(win32.join(win32.dirname(shimPath), line[2]!)) };
 }
 
+// The attempt's deadline, tree kill and verdict live in firstrun-install-guard.ts (re-exported for existing callers).
+export { installKillFailedDetail, installTimeoutDetail, killInstallTree, type KillOutcome } from './firstrun-install-guard.js';
+
 // ── the native host ────────────────────────────────────────────────────────────────
 
 /** `handover`: WSL is being added and Windows restarts to finish it (the kit resumes after sign-in) — the app follows WSL. */
@@ -194,6 +208,11 @@ export interface NativeHostDeps {
   resourcesPath?: string;
   shellExists?: (path: string) => boolean;
   installClock?: { now: () => number; every: (fn: () => void, ms: number) => () => void };
+  /** DOCTOR-REMEDY-CATALOG: the fetch for repair parts (the app passes Electron's net.fetch — the system proxy applies). */
+  remedyFetch?: FetchLike;
+  remedyPolicy?: RepairPolicy;
+  /** Mirrors a network preflight found open (mirror-order remedy); none = policy order. */
+  openMirrors?: () => readonly string[] | undefined;
 }
 
 function pidAlive(pid: number): boolean {
@@ -212,6 +231,50 @@ export function createNativeHost(deps: NativeHostDeps) {
   const prefix = join(deps.localAppData, native.installPrefix);
   const shimPath = join(prefix, ...native.shim.split('\\'));
   const runtimePath = join(deps.home, ...native.runtimeFile.split('\\'));
+
+  let remedyMiss: string | undefined;
+  /** FIRSTRUN_DEPS_MISSING: the app's package has no dependency cache beside it → a verified part from the PC's store or a
+   *  mirror (DOCTOR-REMEDY-CATALOG). None → the installer's registry road, and the line says what to allow or import. */
+  const remedyDepsCache = async (run: KitRun): Promise<string | undefined> => {
+    remedyMiss = undefined;
+    const tarball = run.cliPackage?.tarball;
+    if (!tarball || !existsSync(tarball) || existsSync(join(tarball, '..', 'elanous-deps-cache.tgz'))) return undefined;
+    try {
+      const policy = deps.remedyPolicy ?? repairPolicy();
+      const store = join(deps.localAppData, ...policy.storeDir.split('\\'));
+      const packageSha256 = await sha256File(tarball);
+      const found = await findPart({ symptom: 'FIRSTRUN_DEPS_MISSING', packageSha256, appVersion: run.cliPackage!.version }, {
+        store, policy, onLine: run.onLine, ...(deps.remedyFetch ? { fetchImpl: deps.remedyFetch } : {}),
+        ...(deps.openMirrors?.() ? { openMirrors: deps.openMirrors() } : {}),
+      });
+      if (!found.ok) { remedyMiss = repairMissLine(found, policy); run.onLine(remedyMiss); return undefined; }
+      // the PC keeps the current part and one earlier generation (roll back) — never user files
+      const keep = [found.part.sha256, ...readdirSync(store).filter((n) => /^[0-9a-f]{64}$/.test(n) && n !== found.part.sha256)
+        .sort((a, b) => statSync(join(store, b)).mtimeMs - statSync(join(store, a)).mtimeMs).slice(0, policy.keepGenerations - 1)];
+      for (const gone of pruneStore(store, keep)) run.onLine(`[repair] removed an older part ${gone.slice(0, 12)}…`);
+      return found.path;
+    } catch (error) {
+      run.onLine(`[repair] dependency cache lookup failed: ${String((error as Error)?.message ?? error).slice(0, 160)}`);
+      return undefined;
+    }
+  };
+
+  /** BUN_RUNTIME_MISSING (12-18 14:5x): the pinned Bun zip as a signed part (our Seoul CDN → GitHub mirror) instead of
+   *  github.com/oven-sh — install.ps1 hashes it again and checks `bun --version`. None → install.ps1's own GitHub/npm road. */
+  const remedyBunRuntime = async (run: KitRun): Promise<{ path: string; sha256: string } | undefined> => {
+    if (!run.cliPackage) return undefined;
+    // install.ps1 keeps the pinned runtime at %LOCALAPPDATA%\Elanous\runtime\bun\<version>\bun.exe — present = nothing to fetch
+    if (existsSync(join(deps.localAppData, 'Elanous', 'runtime', 'bun', bunPinText.trim(), 'bun.exe'))) return undefined;
+    try {
+      const policy = deps.remedyPolicy ?? repairPolicy();
+      const store = join(deps.localAppData, ...policy.storeDir.split('\\'));
+      const found = await findPart({ symptom: 'BUN_RUNTIME_MISSING', appVersion: run.cliPackage.version, match: { version: bunPinText.trim(), arch: 'x64' } }, {
+        store, policy, onLine: run.onLine, ...(deps.remedyFetch ? { fetchImpl: deps.remedyFetch } : {}),
+        ...(deps.openMirrors?.() ? { openMirrors: deps.openMirrors() } : {}),
+      });
+      return found.ok ? { path: found.path, sha256: found.part.sha256 } : undefined;
+    } catch { return undefined; }
+  };
 
   const marker = (): NativeMarker | null => {
     try {
@@ -324,6 +387,8 @@ export function createNativeHost(deps: NativeHostDeps) {
           const git = bundledGitPolicy();
           const root = win32.join(resources, git.dir);
           daemonEnv[git.root] = root;
+          // WIN-PWSH7-DESKTOP-BUNDLE — the daemon's PowerShell children take the bundled pwsh 7 first (marker permitting).
+          withBundledPwsh(daemonEnv, resources);
           const key = Object.keys(daemonEnv).find(k => k.toUpperCase() === 'PATH') ?? 'PATH';
           const path = daemonEnv[key] ?? '';
           const exists = deps.shellExists ?? ((file: string) => {
@@ -398,6 +463,8 @@ export function createNativeHost(deps: NativeHostDeps) {
       };
       let progress = marks.start;
       run.onProgress(progress, 'Installing Elanous on Windows (≈6 min)');
+      const depsCache = await remedyDepsCache(run);
+      const bunPart = await remedyBunRuntime(run);
       const [streamingShell, legacyShell] = native.installShells;
       const shellExists = deps.shellExists ?? existsSync;
       // The desktop main process runs on Electron's Node runtime. Bun is available in the test runner.
@@ -427,22 +494,36 @@ export function createNativeHost(deps: NativeHostDeps) {
         let timedOut = false;
         let stopClock: (() => void) | undefined;
         try {
-          return await new Promise<{ code: number | null; retry: boolean }>((resolve) => {
+          return await new Promise<{ code: number | null; retry: boolean; timedOut: boolean; killFailed?: string }>((resolve) => {
             let child: ReturnType<Spawn>;
             try {
               child = spawnWindowsPowerShell((exe, args, childEnv) => spawnImpl(exe, args, {
                 cwd: deps.home, env: childEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-              }), nativeInstallArgs(scriptPath, run.cliPackage?.tarball), { ...env, ELANOUS_INSTALL_LANG: 'en' }, shell);
+              }), nativeInstallArgs(scriptPath, run.cliPackage?.tarball),
+                { ...env, ELANOUS_INSTALL_LANG: 'en', ...(depsCache ? { ELANOUS_DEPS_CACHE_ARCHIVE: depsCache } : {}),
+                  ...(bunPart ? { ELANOUS_BUN_ARCHIVE: bunPart.path, ELANOUS_BUN_ARCHIVE_SHA256: bunPart.sha256 } : {}) }, shell);
             } catch {
-              resolve({ code: null, retry: true });
+              resolve({ code: null, retry: true, timedOut: false });
               return;
             }
-            const timer = setTimeout(() => { timedOut = true; child.kill(); }, attemptTimeout);
+            // WIN-FIRSTRUN-BUN-ADD-HANG: ending only PowerShell left its bun.exe child fetching from the registry for
+            // 25 min+ (12-18 Azure D2s) — end the whole tree, so a Retry never races an orphaned install.
+            // After the timeout `close` may never come (an orphan holding the pipes, a kill that failed): the guard ends the
+            // attempt itself (firstrun-install-guard.ts armInstallDeadline).
+            let killFailed: string | undefined;
+            let done = false;
             const finish = (code: number | null, spawnError = false) => {
-              clearTimeout(timer);
+              if (done) return;
+              done = true;
+              deadline.disarm();
               const early = now() - started <= Math.min(attemptTimeout, native.installStartupMs);
-              resolve({ code, retry: code !== 0 && !began && !timedOut && (spawnError || early) });
+              resolve({ code, retry: code !== 0 && !began && !timedOut && (spawnError || early), timedOut, ...(killFailed ? { killFailed } : {}) });
             };
+            const deadline = armInstallDeadline({
+              child, spawnImpl: spawnImpl as unknown as GuardSpawn, timeoutMs: attemptTimeout, killCapMs: native.killCapMs,
+              onTimedOut: () => { timedOut = true; },
+              onKillFailed: (why) => { killFailed = why; finish(null); },
+            });
             child.once('error', () => finish(null, true));
             child.once('close', (code) => finish(code));
             if (!streaming) {
@@ -511,7 +592,8 @@ export function createNativeHost(deps: NativeHostDeps) {
         run.onLine(`[setup] native installer: ${streamingShell} failed at startup (exit ${r.code ?? 'unavailable'}); retrying with ${legacyShell}`);
         r = await install(legacyShell, false, progress);
       }
-      if (r.code !== 0) return { ok: false, restartPending: false, detail: `Installing Elanous on Windows stopped (exit ${r.code ?? 'timeout'}). See the log for its last lines.` };
+      const failed = attemptVerdict(r, attemptTimeout, remedyMiss);
+      if (failed) return failed;
       if (!shim()) return { ok: false, restartPending: false, detail: `Installing Elanous on Windows finished, but ${shimPath} is missing.` };
       const previous = marker();
       const m: NativeMarker = { mode: 'native', since: previous?.since || (deps.now?.() ?? new Date()).toISOString(), codes: [...new Set([...(previous?.codes ?? []), ...codes])] };
@@ -598,7 +680,12 @@ export async function requestWindowsMode(runCli: NativeHost['runCli'], mode: 'na
   const result = await runCli(['doctor', '--' + mode, '--yes', '--json', ...(continueNative ? ['--continue-native'] : [])], {
     timeoutMs: policy.windowsKit.timeoutMs + policy.windowsKit.timeoutMs + policy.member.cliTimeoutMs,
   });
-  const reply = JSON.parse(result.stdout);
+  // A crashed or interrupted doctor may not have written its JSON receipt.
+  // Keep the menu usable and offer a retry rather than throwing into IPC.
+  let parsed: unknown;
+  try { parsed = JSON.parse(result.stdout); } catch { return 'retry'; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'retry';
+  const reply = parsed as Record<string, unknown>;
   if (result.code === 0 && reply.ok === true && (reply.status === mode || reply.status === 'pending')) {
     return reply.status === 'pending' ? 'pending' : mode;
   }

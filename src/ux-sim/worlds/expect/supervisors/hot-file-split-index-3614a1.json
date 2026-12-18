@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-INDEX-3614A1": {
+      "expect": "green",
+      "greenSince": "2026-12-18 HOT-FILE-SPLIT-INDEX-3614A1",
+      "reason": "C1 and E1: elan-ledger index splits into policy, verify, rx, knob and kpi with a shorter barrel, an acyclic reference graph and unchanged public behavior"
+    }
+  }
+}

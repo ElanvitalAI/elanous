@@ -15,7 +15,8 @@ import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triageP
 import { loadTickBudgetPolicy } from '../../kit/loop-tick-budget/index.js';
 import { ReviewSlotLedger } from '../../agent-substrate/review-runner-guard.js';
 import { emptyReviewLoopState, readReviewLoopState, withReviewLoopStateLock, writeReviewLoopState } from '../../kit/review-loop/index.js';
-import { loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
+import { fileReviewLedgerStore } from '../../kit/stage-ledger/review.js';
+import { decideReviewer, loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 import { livePrHeadRetrySpent, liveReviewFailureBlocks } from '../../kit/review-mix/live.js';
 
 const policies = loadCard('review-loop').policies;
@@ -40,7 +41,13 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
     result: (pr, head) => { if (pr === o.throwFor) throw new Error('corrupt review result (synthetic)'); return readReviewResultView(results, pr, head); },
     alive: () => false,
     logTail: () => '',
-    start: pr => { if (o.refuseStart) return { ok: false, why: 'synthetic slot refusal' }; started.push(pr); return { ok: true, token: `t${pr}`, pid: 7000 + started.length }; },
+    start: pr => {
+      if (o.refuseStart) return { ok: false, why: 'synthetic slot refusal' };
+      // The ledger deduplicates results by slot token. Each new attempt owns a fresh slot.
+      const token = started.includes(pr) ? `t${pr}-${started.length}` : `t${pr}`;
+      started.push(pr);
+      return { ok: true, token, pid: 7000 + started.length };
+    },
     release: () => {},
     heartbeat: () => {},
     stop: () => true,
@@ -65,6 +72,189 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
   });
   return { tick, save, results, home, started, triaged, body, card, stateRoot, deps, state: () => readReviewLoopState(home) };
 }
+
+describe('REVIEW-DISPATCH-SINGLE-DOOR', () => {
+  const pr = 51420;
+  const head = headOf(pr);
+  const receipt = { pr, head, since: now.toISOString() };
+
+  test('P0 receipt queues once under the loop seat before the mix selects the reviewer', async () => {
+    const w = world([]);
+    w.deps.p0GreenWaits = () => [receipt];
+    const store = fileReviewLedgerStore(w.stateRoot);
+    const policy = { ...loadReviewMixPolicy(), mix: { terra: 0, 'claude-acp': 0, 'gemini-acp': 0, 'agy-claude': 0, grok: 1 } };
+    w.deps.decide = n => {
+      const read = store.read();
+      if (!read.ok) throw new Error(read.error);
+      expect(read.rows.map(r => [r.phase, r.subject, r.actor])).toEqual([['request', `${pr}@${head}`, w.card.address.toUpperCase()]]);
+      return decideReviewer({ pr: n, policy, signals: null });
+    };
+    await w.tick();
+    expect(w.started).toEqual([pr]);
+    const read = store.read();
+    if (!read.ok) throw new Error(read.error);
+    expect(read.rows.map(r => r.meta?.state)).toEqual(['requested', 'assigned', 'running']);
+    expect(read.rows.at(-1)?.meta?.reviewer).toBe('grok');
+    expect(new Set(read.rows.map(r => r.id)).size).toBe(1);
+  });
+
+  test('unwritable queue defers dispatch until the next tick', async () => {
+    const w = world([]);
+    w.deps.p0GreenWaits = () => [receipt];
+    mkdirSync(w.stateRoot, { recursive: true });
+    const obstacle = join(w.stateRoot, 'stage-ledger');
+    writeFileSync(obstacle, 'blocked');
+    const { obs } = await w.tick();
+    expect(w.started).toEqual([]);
+    expect(obs.facts.join(' ')).toContain('리뷰 큐 등록 실패');
+    rmSync(obstacle);
+    await w.tick();
+    expect(w.started).toEqual([pr]);
+  });
+
+  test('a waived wait with no eligible reviewer cannot force a recovery start', async () => {
+    const w = world([{ pr, head }]);
+    const state = w.state();
+    state.waived.push(k(pr, head));
+    writeReviewLoopState(w.home, state);
+    const decide = w.deps.decide;
+    w.deps.decide = n => ({ ...decide(n), order: [] });
+    const { obs } = await w.tick();
+    const choices = (obs as { elan?: { organChoices?: Array<{ action: string }> } }).elan?.organChoices ?? [];
+    expect(choices.some(c => c.action === 'review')).toBe(false);
+    expect(w.started).toEqual([]);
+  });
+});
+
+describe('stalled review ownership and dispatch', () => {
+  const pr = 51420;
+  const head = headOf(pr);
+  const key = k(pr, head);
+  const later = new Date(now.getTime() + 16 * 60_000);
+
+  test('failed signal and delayed exit keep the slot until a later tick confirms death', async () => {
+    const w = world([{ pr, head }]);
+    const released: Array<string | null> = [];
+    const beats: Array<string | null> = [];
+    let live = true;
+    const stops: number[] = [];
+    w.deps.alive = () => live;
+    w.deps.stop = pid => { stops.push(pid); return stops.length > 1; };
+    w.deps.release = token => { released.push(token); };
+    w.deps.heartbeat = token => { beats.push(token); };
+    await w.tick();
+    for (const offset of [0, 1]) {
+      beats.length = 0;
+      const tick = await w.tick(new Date(later.getTime() + offset * 60_000));
+      expect(tick.lines.join()).toContain('종료 미확인');
+      expect(beats).toContain(`t${pr}`);
+      expect(w.state().runs.map(r => r.pid)).toEqual([7001]);
+      expect(released).toEqual([]);
+      expect(w.state().stalls?.[key]).toBeUndefined();
+      expect(w.state().headRuns?.[key]).toBeUndefined();
+    }
+    live = false;
+    await w.tick(new Date(later.getTime() + 2 * 60_000));
+    expect(stops).toEqual([7001, 7001]);
+    expect(w.started).toEqual([pr]);
+    expect(released).toEqual([`t${pr}`]);
+    expect(w.state().runs).toEqual([]);
+    expect(w.state().stalls?.[key]).toBe(1);
+    expect(w.state().headRuns?.[key]?.n).toBe(1);
+  });
+
+  test('a late verdict while termination is pending keeps the slot through exit without charging a timeout', async () => {
+    const w = world([{ pr, head }]);
+    let live = true;
+    let stops = 0;
+    let releases = 0;
+    w.deps.alive = () => live;
+    w.deps.stop = () => { stops++; return true; };
+    w.deps.release = () => { releases++; };
+    await w.tick();
+    await w.tick(later);
+    w.save(pr, head, 'pass');
+    await w.tick(new Date(later.getTime() + 60_000));
+    expect(stops).toBe(1);
+    expect(releases).toBe(0);
+    expect(w.state().runs).toHaveLength(1);
+    live = false;
+    await w.tick(new Date(later.getTime() + 2 * 60_000));
+    expect(releases).toBe(1);
+    expect(w.state().settled[key]?.verdict).toBe('pass');
+    expect(w.state().stalls?.[key]).toBeUndefined();
+    expect(w.state().headRuns?.[key]).toBeUndefined();
+  });
+
+  for (const recovery of [false, true]) test(`crossed ticks cannot duplicate a start or bypass the last stall (recovery=${recovery})`, async () => {
+    const w = world([{ pr, head }], { freeSlots: recovery ? 0 : 1 });
+    const seed = w.state();
+    seed.stalls = { [key]: 2 };
+    writeReviewLoopState(w.home, seed);
+    let live = true;
+    w.deps.alive = () => live;
+    w.deps.stop = () => { live = false; return true; };
+    const start = w.deps.start;
+    w.deps.start = (...args) => {
+      expect(() => withReviewLoopStateLock(w.home, () => {}, { waitMs: 0 })).toThrow('state lock busy');
+      return start(...args);
+    };
+    await withPolicies(policies, async () => {
+      const ctx = { now, card: w.card } as unknown as BodyCtx;
+      const stale = createReviewLoopBody(w, w.deps);
+      const obs = await stale.observe(ctx) as Observation;
+      stale.plan(obs, ctx);
+      const act = () => stale.actions.review!.run(key, { ...ctx, obs, by: 'test' });
+      w.deps.freeSlots = () => 1;
+      await w.tick();
+      expect((await act()).line).toContain('이미 리뷰 진행 중');
+      await w.tick(later);
+      expect(w.state().stalls?.[key]).toBe(3);
+      expect(w.state().headRuns?.[key]?.n).toBe(1);
+      expect((await act()).line).toContain('stall limit');
+      expect(w.started).toEqual([pr]);
+      expect(w.state().runs).toEqual([]);
+    });
+  });
+
+  test('recovery keeps a live stall, then charges its diff once and holds a new head with that diff', async () => {
+    const next = headOf(pr, 'cd');
+    const id = 'f'.repeat(64);
+    const diff = `${pr}@id:${id}`;
+    const w = world([{ pr, head: next }], { freeSlots: 0 });
+    w.deps.identityKey = () => id;
+    w.deps.sameIdentity = () => true;
+    let live = true;
+    let signals = 0;
+    const released: Array<string | null> = [];
+    w.deps.alive = () => live;
+    w.deps.stop = () => { if (++signals === 2) live = false; return true; };
+    w.deps.release = token => { released.push(token); };
+    await withPolicies(policies, async () => {
+      const ctx = { now: later, card: w.card } as unknown as BodyCtx;
+      const obs = await w.body.observe(ctx) as Observation;
+      w.body.plan(obs, ctx);
+      // Another tick published a run after this recovery choice was offered.
+      const state = w.state();
+      state.headRuns = { [diff]: { n: 2, at: now.toISOString() } };
+      state.runs.push({ pr, head, runKey: diff, reviewer: 'terra', token: 'old', pid: 42, log: 'old.log', startedAt: now.toISOString(), attempt: 1 });
+      writeReviewLoopState(w.home, state);
+      w.deps.freeSlots = () => 1;
+      const act = () => w.body.actions.review!.run(diff, { ...ctx, obs, by: 'test' });
+      await act();
+      expect(w.state().runs.map(r => r.token)).toEqual(['old']);
+      expect(released).toEqual([]);
+      expect(w.state().headRuns?.[diff]?.n).toBe(2);
+      expect((await act()).line).toContain('같은 head 결과 없는 실행 상한');
+    });
+    expect(released).toEqual(['old']);
+    expect(w.state().stalls).toEqual({ [key]: 1 });
+    expect(w.state().headRuns?.[diff]?.n).toBe(3);
+    const tick = await w.tick(later);
+    expect(tick.obs.facts.join()).toContain('같은 head 결과 없는 실행 3회');
+    expect(w.started).toEqual([]);
+  });
+});
 
 test('the deadline after planning cannot starve eight planned reviews', async () => {
   const w = world(Array.from({ length: 8 }, (_, i) => ({ pr: 51000 + i, head: headOf(51000 + i) })));

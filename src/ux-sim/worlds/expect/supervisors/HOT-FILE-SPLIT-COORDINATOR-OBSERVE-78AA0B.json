@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-COORDINATOR-OBSERVE-78AA0B": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Mail intake is a separate active module and the live unknown-agent entrypoint persists its reason."
+    }
+  }
+}

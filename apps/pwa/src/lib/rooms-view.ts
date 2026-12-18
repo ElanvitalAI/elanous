@@ -89,3 +89,34 @@ export function quickSwitch<T extends { readonly title: string; readonly unread?
 export function lastOwnMessage<T extends { readonly from: string; readonly deleted?: true; readonly card?: unknown }>(messages: readonly T[], me: string | undefined): T | undefined {
   return me ? [...messages].reverse().find((m) => m.from === me && !m.deleted && !m.card) : undefined;
 }
+
+/** A single source row for a council-room projection. Input order is the ledger order. */
+export interface CouncilUtterance {
+  readonly speaker: string;
+  readonly at: string;
+  readonly evidence: string;
+  readonly prescription: string;
+  readonly owner: string;
+  readonly stage: string;
+}
+
+/**
+ * Project a ledger into matching dialogue and 2D scene cues. The caller must supply
+ * its approved redactor: raw ledger text must never be displayed by default.
+ * Unknown speakers invalidate the meeting rather than inventing an identity.
+ */
+export function councilRoomView(rows: readonly CouncilUtterance[], redact: (text: string) => string): {
+  status: 'empty' | 'meeting';
+  turns: { speaker: string; at: string; stage: string; bubble: string }[];
+  minutes: string[];
+} {
+  if (!rows.length || rows.some(row => !row.speaker.trim())) return { status: 'empty', turns: [], minutes: [] };
+  const turns = rows.map(row => {
+    const speaker = redact(row.speaker);
+    const at = redact(row.at);
+    const stage = redact(row.stage);
+    const bubble = `${speaker} (${at}): ${redact(row.evidence)} · ${redact(row.prescription)} → ${redact(row.owner)}`;
+    return { speaker, at, stage, bubble };
+  });
+  return { status: 'meeting', turns, minutes: turns.map(turn => turn.bubble) };
+}

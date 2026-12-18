@@ -7,7 +7,7 @@
 #   gcp-dream 은 SA hq-cloud-starter(커스텀 역할 hqCloudStarter = compute.instances.start/get · 이 인스턴스에만 바인딩)로 start 만 할 수 있다.
 #   온디맨드(스팟 금지) · 마지막 줄 JSON {"vm","tailnet","ready","boot_sec",...}
 # 하는 일: start 또는 생성 → ssh 대기 → 홈 uid 보정(이미지 주인 uid ≠ 게스트 에이전트 uid · 12-13 리허설 실측)
-#          → linger → eln --version 확인 → tailnet 합류 훅(있을 때만 · 비밀은 이 스크립트가 다루지 않는다 = DR-CREDENTIAL-VAULT 몫).
+#          → linger → eln --version 확인 → tailnet 합류 훅(필수 · hq-cloud-tailnet-join.sh — 금고 복원·합류·판단 당기기 길 확인 · 비밀은 이 스크립트가 다루지 않는다).
 # 하지 않는 것: 원장 복원(dr-restore.sh) · 임대·승격(dr-promote.sh) · 비밀 출력.
 set -u
 T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -72,11 +72,16 @@ BOOT=$(( $(date +%s)-T0 ))
 gssh "sudo bash -c 'u=\$(id -u $U); g=\$(id -g $U); { [ \"\$(stat -c %u /home/$U)\" = \"\$u\" ] || chown -R \$u:\$g /home/$U; } && loginctl enable-linger $U && hostnamectl set-hostname $NAME'" >/dev/null \
   || bad $BOOT "uid fix / linger failed"
 ELNV=$(gssh "sudo -u $U -H bash -lc 'export PATH=\$HOME/.bun/bin:\$HOME/.local/bin:\$PATH; eln --version'" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+[^ ]* [^ ]+ [0-9a-f]{12,40}$' | tail -1 | awk '{print $3}' | cut -c1-12)   # only a real «version build sha» line counts (stderr is merged)
-TN=pending
+# DR-GOLDEN-DAILY-REVIVE: the join hook is required, not optional — a re-provisioned standby from a sanitized image is off the tailnet
+# and has no ssh key to dream until the hook restores both and proves the decision pull path (hq-cloud-tailnet-join.sh).
 JOIN=${DR_TAILNET_JOIN:-$T/hq-cloud-tailnet-join.sh}
-if [ -x "$JOIN" ]; then "$JOIN" "$NAME" >/dev/null 2>&1 && TN=hq-cloud || TN=join-failed; fi
+if [ ! -x "$JOIN" ]; then TN=join-missing
+elif DR_JOIN_PROJECT=$PROJECT DR_JOIN_ZONE=$ZONE DR_JOIN_USER=$U DR_JOIN_HQD=$HQD DR_JOIN_ACCOUNT=$DR_GCP_ACCOUNT DR_JOIN_IMP=$IMP "$JOIN" "$NAME" >/dev/null 2>&1; then TN=hq-cloud
+else TN=join-failed; fi
 if [ $PROV = 1 ]; then
   [ -n "$ELNV" ] || bad $BOOT "provision: eln missing — failed VM deleted"
+  # a warm standby that cannot rejoin the tailnet and pull a decision is no standby (the unattended move would fail at boot)
+  [ "$TN" = hq-cloud ] || bad $BOOT "provision: tailnet $TN — failed VM deleted"
   G compute instances stop $NAME --zone $ZONE --quiet >/dev/null || bad $BOOT "provision: stop failed"
   # --final-machine: provision small (fits today's vCPU quota), then resize while STOPPED — a stopped VM holds no vCPU quota;
   # the quota is checked again at start (promotion) — 12-13 regional quota 100 < 208.
@@ -84,5 +89,5 @@ if [ $PROV = 1 ]; then
   json stopped true $BOOT "provisioned+stopped (warm standby) total_sec=$(( $(date +%s)-T0 ))"; exit 0
 fi
 [ -n "$ELNV" ] || { json "$TN" false $BOOT "mode=$MODE eln missing"; exit 1; }
-[ "$TN" != join-failed ] || { json "$TN" false $BOOT "mode=$MODE tailnet join failed"; exit 1; }
+[ "$TN" = hq-cloud ] || { json "$TN" false $BOOT "mode=$MODE tailnet $TN"; exit 1; }
 json "$TN" true $BOOT "mode=$MODE ready=eln-ok total_sec=$(( $(date +%s)-T0 ))"

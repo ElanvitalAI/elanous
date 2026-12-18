@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/WIN-TEST-HOST-PARALLELS-REGISTER": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-TEST-HOST-PARALLELS-REGISTER",
+      "reason": "A ledger Parallels VM carrier runs the Windows receipt: base snapshot revert, resume, tests, revert, suspended, receipt arch arm64. A busy VM waits without spending an attempt. An x64-sensitive PR waits for a confirmed x86_64 host (no attempt spent) and a missing base snapshot is refused, both without touching the VM. The VM lock lives on the carrier, keyed by VM UUID. A guest that sees the carrier's home share is refused (dedicated share only). A failed restore writes no receipt and hands off to OP."
+    }
+  }
+}

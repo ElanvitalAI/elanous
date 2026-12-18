@@ -84,9 +84,14 @@ test('live claim lock excludes an in-flight head and release makes it boardable'
     row('refused');
     claim(cars, accepted => { taken = accepted.map(c => c.pr); });
     expect(taken).toEqual([1, 2]);
-    const release = acquireLock(root)!;
+    // TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: a running land tick (tick.lock) no longer blocks the take — only the short claim lock does
+    const tick = acquireLock(root)!;
     taken = [];
-    try { claim(cars, accepted => { taken = accepted.map(c => c.pr); }); expect(taken).toEqual([]); }
+    try { claim(cars, accepted => { taken = accepted.map(c => c.pr); }); expect(taken).toEqual([1, 2]); }
+    finally { tick(); }
+    const release = acquireLock(root, Date.now(), undefined, 'claim.lock')!;
+    taken = [];
+    try { liveClaimTake(root, { tries: 1 })(cars, accepted => { taken = accepted.map(c => c.pr); }); expect(taken).toEqual([]); }
     finally { release(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

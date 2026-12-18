@@ -11,9 +11,16 @@ export function e4ReceiptOf(line: string): { universe: string; command: string }
   return match ? { universe: match[1]!, command: match[2]! } : null;
 }
 
-function registeredScene(ref: string): boolean {
+/** The running build's scene registry by world (absent world = no set) — the judge butler's port may inject another. */
+export type SceneWorlds = (world: string) => ReadonlySet<string> | undefined;
+
+function registeredSceneIn(ref: string, byWorld: SceneWorlds): boolean {
   const [world, scene, extra] = ref.split('/');
-  return !!world && !!scene && extra === undefined && simWorldScenes(world)?.has(scene) === true;
+  return !!world && !!scene && extra === undefined && byWorld(world)?.has(scene) === true;
+}
+/** Unary on purpose — it is passed to Array#filter (a second parameter would receive the index). */
+function registeredScene(ref: string): boolean {
+  return registeredSceneIn(ref, simWorldScenes);
 }
 
 /** The parser-reserved row records device availability. Feature proofs still require their own receipts.
@@ -92,6 +99,14 @@ export function contractEvidence(
  *  no receipt can ever pass them, so the refusal names them as supply instead of a bare «Complete core». */
 export function contractUnregisteredScenes(contract: GoalContract): string[] {
   return requiredSceneRefs(contract).filter(ref => !registeredScene(ref));
+}
+
+/** JUDGE-REFUSAL-KEY-SCENE-REGISTRY: the judge-time registration state of the contract's scene proofs — the set of required refs
+ *  not yet registered in the running build's sim world packs. A rail update that registers a scene changes this value for THAT
+ *  cell only (the install commit is not keyed — JUDGE-DOOR-BLOCK-REPEAT), so a carried «계약 장면 미등록» refusal and its door
+ *  re-open on the next tick instead of riding the 180-min ceiling. '' = no contract or every scene registered. */
+export function contractSceneRegistrationKey(contract: GoalContract | null | undefined, byWorld: SceneWorlds = simWorldScenes): string {
+  return contract ? requiredSceneRefs(contract).filter(ref => !registeredSceneIn(ref, byWorld)).sort().join(',') : '';
 }
 
 /** JUDGE-GREEN-ZERO-1209 ⊕ SECURITY-REVIEW-POST-LAND-ALIGN (대표 12-09 14:5x · #44674): the contract's security slot under the

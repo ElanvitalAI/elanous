@@ -98,9 +98,17 @@ tools:
   # latest release into %LOCALAPPDATA%\Programs\PowerShell\7 + the user PATH 3) both fail → Windows PowerShell 5.1 keeps working
   # (Claude Code falls back to powershell.exe — code.claude.com/docs/en/tools-reference). 7.7 ships no MSI (Learn «Install PowerShell
   # on Windows» 2026-09-21); latest stable 7.7.1 (github.com/PowerShell/PowerShell/releases/latest · 12-08).
+  # 대표 12-16 «PowerShell 7 = 선택지 아님 · Elanous 전용 런타임 · 시스템 전체 pwsh 7 = 추가형» (WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE ·
+  # 12-18 Azure x64: one clean-user `--fix` left two PowerShell 7s): while doctor has a `pwsh-runtime` row this system-wide install is
+  # NOT a default `--fix` line — the runtime ok / repairable in process → Elanous uses its own 7; below the floor or without an app
+  # folder → Windows PowerShell 5.1 + the runtime row's person step. The install lines below run only on `elanous doctor --add
+  # powershell-7` (or for a caller with no runtime row). An installed system 7 is reported, never touched.
   - id: powershell-7
     label: PowerShell 7
     platforms: [win32]
+    additive_when: pwsh-runtime
+    additive_human: 'optional (additive) — Elanous uses its own PowerShell 7 · to add the system-wide PowerShell 7 too: elanous doctor --add powershell-7'
+    additive_human_ko: '선택(추가형) — Elanous 는 전용 PowerShell 7 을 씁니다 · 시스템 전체 PowerShell 7 도 원하면: elanous doctor --add powershell-7'
     command: pwsh
     version_args: [--version]
     paths:
@@ -109,7 +117,7 @@ tools:
       win32: 'winget install --id Microsoft.PowerShell --source winget --scope user --accept-package-agreements --accept-source-agreements'
     install_fallback:
       win32: >-
-        powershell -NoProfile -ExecutionPolicy Bypass -Command "$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }; $r = Invoke-RestMethod https://api.github.com/repos/PowerShell/PowerShell/releases/latest; $u = ($r.assets | Where-Object { $_.name -like ('*-win-' + $arch + '.zip') } | Select-Object -First 1).browser_download_url; $d = Join-Path $env:LOCALAPPDATA 'Programs\PowerShell\7'; $z = Join-Path $env:TEMP 'pwsh7.zip'; Invoke-WebRequest -UseBasicParsing $u -OutFile $z; Unblock-File $z; Expand-Archive $z $d -Force; Remove-Item $z; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (($p -split ';') -notcontains $d) { [Environment]::SetEnvironmentVariable('Path', ($d + ';' + $p), 'User') }"
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }; $r = Invoke-RestMethod https://api.github.com/repos/PowerShell/PowerShell/releases/latest; $u = ($r.assets | Where-Object { $_.name -like ('*-win-' + $arch + '.zip') } | Select-Object -First 1).browser_download_url; $d = Join-Path $env:LOCALAPPDATA 'Programs\PowerShell\7'; $z = Join-Path $env:TEMP 'pwsh7.zip'; Invoke-WebRequest -UseBasicParsing $u -OutFile $z; Unblock-File $z; Expand-Archive $z $d -Force; Remove-Item $z"
     human: 'PowerShell 7 is required first. Version unverified. Setup continues with Windows PowerShell 5.1.'
     human_ko: '첫 필수 단계인 PowerShell 7 버전을 확인하지 못했습니다. Windows PowerShell 5.1로 나머지 설치를 계속합니다.'
   - id: elanous-cli

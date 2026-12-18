@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ALL-ELANOUS-DIFF-PAGE-1": {
+      "expect": "green",
+      "greenSince": "2026-12-17T23:15:00.000Z",
+      "reason": "Public counts follow live receipt JSON and ignore progress-only events."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHILD-HARNESS-BATCH-REMOTE-SPAWN-4-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The fleet -4 handler verifies remote completion, unreachable host fallback, lease expiry and one oversized receipt in the isolated HQ."
+    }
+  }
+}

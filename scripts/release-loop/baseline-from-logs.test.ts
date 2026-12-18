@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { baselineFromCutLogs } from './baseline-from-logs';
+import { baselineFromCutLogs, triggerFiresFromLogs } from './baseline-from-logs';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -135,4 +135,16 @@ test('corrupt shard metadata, missing junit file count and mismatched commit eac
   writeFileSync(junitPath, junit('src/a.test.ts', 'A', true));
   writeFileSync(path, '{invalid');
   expect(baselineFromCutLogs(dir, commit)?.complete).toBe(false);
+});
+
+test('trigger fires use the half-open tick interval, preserving the collected event', () => {
+  const lines = [
+    '{"at":"2026-12-05T18:59:59Z","events":[{"event":"fired","graphId":"early"}]}',
+    '{"at":"2026-12-05T19:00:00Z","events":[{"event":"deduped"},{"graphId":"release-rocket","window":"2026-12-05T18:58:00Z","event":"fired"}]}',
+    '{"at":"2026-12-05T19:01:00Z","runLaunch":"other"}',
+    '{"at":"2026-12-05T21:00:00Z","events":[{"event":"fired","graphId":"late"}]}',
+  ];
+  expect([...triggerFiresFromLogs(lines, new Date('2026-12-05T19:00Z'), new Date('2026-12-05T21:00Z'))]).toEqual([
+    { at: '2026-12-05T19:00:00Z', graphId: 'release-rocket', line: '{"graphId":"release-rocket","window":"2026-12-05T18:58:00Z","event":"fired"}' },
+  ]);
 });

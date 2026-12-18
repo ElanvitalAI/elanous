@@ -117,7 +117,7 @@ export interface TrainPorts {
   /** ONE combined check (ratchet ⊕ tsc ⊕ isolation) of a commit against main · used when no shard ports exist and for main probes. */
   check(commit: string, main: string, cars: readonly Car[], opts: { isolation: boolean; signal?: AbortSignal }): Promise<CheckResult>;
   /** Land one car with the batch receipt of the passing check (main · commit · pr → head). Never merges anything else. */
-  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; refLock?: boolean }>;
+  land(car: Car, receipt: LandReceipt, signal?: AbortSignal, beforeLand?: () => boolean, drillAdmission?: DepartureLease): Promise<{ landed: boolean; detail: string; mergeSha?: string; /** not landed for a transport reason (merge API · timeout) — requeue, never a refusal */ held?: boolean; guardInfra?: boolean; refLock?: boolean }>;
   now(): number;
   /** Run ledger line (one JSON object per event). */
   ledger(event: Record<string, unknown>): void;
@@ -785,6 +785,11 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           else { out.refused.push({ pr: car.pr, head: car.head, why: r.detail.slice(0, 300) }); failures.push({ car, kind: 'refused', why: r.detail.slice(0, 300) }); }
         }
         ports.ledger({ event: r.landed ? 'train.landed' : r.held ? 'train.land-held' : 'train.land-refused', run: runTag, train: c.id, pr: car.pr, head: car.head, detail: r.detail.slice(0, 300), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) });
+        if (r.guardInfra) {
+          for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, why: 'land guard infrastructure failure — train stopped' });
+          dropSpeculation('land guard infrastructure failure');
+          return ok({ landed, cars: c.cars.length });
+        }
       }
       if (spec) {
         // Kept only when every car landed and main is now exactly the tree the next train was built on.
@@ -1084,4 +1089,22 @@ export async function runLandTrain(queue: readonly Car[], ports: TrainPorts, pol
     out.status = state.status; out.path = state.path; out.runId = state.runId;
     return out;
   } finally { slim?.finish(); }
+}
+
+/** Replay synthetic queue snapshots in observation order. Only the slim writer's
+ * ledgerRun rows use seen as multiplicity. Headers and graph output are not ticks.
+ * Supply isolated train ports: each observation executes the actual landing graph. */
+export async function* replayTrainTicks(
+  rows: Iterable<{ event: string; cars?: readonly Car[]; ledgerRun?: string; seen?: number }>,
+  ports: TrainPorts, policy: LandTrainPolicy, opts: RunLandTrainOptions,
+): AsyncGenerator<TrainRunResult> {
+  for (const row of rows) {
+    if (row.event !== 'train.tick' || !row.cars) continue;
+    const count = row.ledgerRun ? row.seen ?? 1 : 1;
+    if (!Number.isSafeInteger(count) || count < 1) throw new Error('Invalid train.tick observation count');
+    for (let i = 0; i < count; i++) {
+      if (opts.signal?.aborted) return;
+      yield await runLandTrain(row.cars, ports, policy, opts);
+    }
+  }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-LS-HQ-CACHE-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The live reporter skips a cached offline host, registers it at TTL expiry and probes it again while online."
+    }
+  }
+}

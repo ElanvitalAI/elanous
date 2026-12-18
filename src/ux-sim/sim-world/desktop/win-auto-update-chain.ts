@@ -147,9 +147,24 @@ async function chain(root: string) {
     });
     return outputs.stage!;
   }
-  const failed = await stage(() => ({ status: 1, stdout: '', stderr: '' }));
+  const missingCalls: string[][] = [];
+  const failed = await stage((command, args) => {
+    assert.equal(command, 'eln');
+    missingCalls.push(args);
+    if (args[0] === 'secret') {
+      assert.deepEqual(args, ['secret', 'env', '--names', Object.keys(env).join(',')]);
+      return { status: 1, stdout: '', stderr: 'missing fixture key' };
+    }
+    assert.equal(args[0], 'decisions');
+    assert.equal(args[args.indexOf('--once-ref') + 1], `windows-feed:elanous:${commit}`);
+    return { status: 0, stdout: '{"id":"fixture"}', stderr: '' };
+  }, 'elanous');
   assert.equal(failed.outcome, 'partial');
   assert.equal(failed.warning, true);
+  assert.equal(missingCalls.filter(args => args[0] === 'secret').length, 1);
+  assert.equal(missingCalls.filter(args => args[0] === 'decisions').length, 1);
+  assert.deepEqual(failed.refused, ['elanous']);
+  assert.deepEqual(failed.decisions, [{ app: 'elanous', action: 'reverify', raised: true }]);
   const atelierStage = await stage(runSecret, 'atelier');
   assert.equal(atelierStage.outcome, 'ok', String(atelierStage.summary));
   const atelierDir = join(root, 'release-atelier');

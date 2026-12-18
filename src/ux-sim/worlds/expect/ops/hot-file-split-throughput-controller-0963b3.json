@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-THROUGHPUT-CONTROLLER-0963B3": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The extracted board classifier excludes other releases and preserves unknown counts on ledger corruption."
+    }
+  }
+}

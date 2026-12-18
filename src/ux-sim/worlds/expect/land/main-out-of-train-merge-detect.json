@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-OUT-OF-TRAIN-MERGE-DETECT": {
+      "expect": "green",
+      "reason": "The carrier tick compares first-parent main with ledger.jsonl/train.jsonl: a direct push and a gh pr merge outside the ledger are alerted once, the PR one is re-gated (pregate-light · ratchets), a fresh merge stays pending, an unreadable ledger holds.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

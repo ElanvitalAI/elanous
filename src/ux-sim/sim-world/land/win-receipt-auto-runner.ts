@@ -12,7 +12,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const isMainArchive = (arg: string) => win32.basename(arg) === 'main.tar';
 
-export function exerciseRunner(root: string, junitCount?: (script: string, file: string) => number): { cleanups: number; transfers: number; locked: boolean } {
+export async function exerciseRunner(root: string, junitCount?: (script: string, file: string) => number): Promise<{ cleanups: number; transfers: number; locked: boolean }> {
   const repo = join(root, 'repository');
   mkdirSync(repo, { recursive: true });
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
@@ -75,7 +75,7 @@ export function exerciseRunner(root: string, junitCount?: (script: string, file:
   let cleanups = 0;
   let transfers = 0;
   let runnerScript = '';
-  const locks: boolean[] = [];
+  const locks: Promise<{ reason: string }>[] = [];
   const shared = join(root, 'shared_modules');
   const sourceDir = join(root, 'source');
   mkdirSync(shared);
@@ -91,7 +91,7 @@ export function exerciseRunner(root: string, junitCount?: (script: string, file:
       const body = Buffer.from(argv.at(-1)!, 'base64').toString('utf16le');
       if (cmd === 'scp') {
         transfers++;
-        locks.push(runOnce(args).reason === 'locked');
+        locks.push(runOnce(args));   // async runOnce takes its lock before the first await: a nested call answers «locked» at once
         const archive = argv.at(-3)!;
         const source = execFileSync('tar', ['-xOf', archive, file], { encoding: 'utf8' });
         assert.equal(source, 'export const device = true;');
@@ -142,48 +142,48 @@ export function exerciseRunner(root: string, junitCount?: (script: string, file:
   const large = hold(105);
   large.files = [file, ...extra.map(name => name + '.ts')];
   for (const [pr, expected] of [[104, 'uncovered:1'], [105, 'over-cap:' + (extra.length + 2)]] as const) {
-    const row = runOnce({ ...args, pr });
+    const row = await runOnce({ ...args, pr });
     assert.equal(row.reason, expected);
     assert('handoff' in row && row.handoff);
     assert.equal(store.show(pr).length, 0);
-    assert.equal(runOnce({ ...args, pr }).reason, 'idle');
+    assert.equal((await runOnce({ ...args, pr })).reason, 'idle');
   }
   assert.equal(transfers, 0);
   const unprepared = hold(106);
   for (const key of ['shared_modules', 'main_root', 'bun_exe']) {
     mode = 'missing:' + key;
-    assert.equal(runOnce({ ...args, pr: unprepared.number }).reason, 'host-not-prepared:' + key);
-    assert.equal(runOnce({ ...args, pr: unprepared.number }).reason, 'idle');
+    assert.equal((await runOnce({ ...args, pr: unprepared.number })).reason, 'host-not-prepared:' + key);
+    assert.equal((await runOnce({ ...args, pr: unprepared.number })).reason, 'idle');
     clock += policy.backoff_sec * 1000;
   }
   assert.equal(store.show(106).length, 0);
   assert.equal(transfers, 0);
   mode = 'pass';
-  const pass = runOnce(args);
+  const pass = await runOnce(args);
   assert.equal(pass.reason, 'pass');
-  assert.equal(locks[0], true);
+  assert.equal((await locks[0])?.reason, 'locked');
   assert.equal(store.show(101)[0]?.result, 'pass');
   assert.equal(gate.admission(first, null, null).admit, true);
-  assert.equal(runOnce({ ...args, pr: 101 }).reason, 'idle');
+  assert.equal((await runOnce({ ...args, pr: 101 })).reason, 'idle');
   assert.equal(transfers, 1);
   mode = 'fail';
-  assert.equal(runOnce(args).reason, 'fail');
+  assert.equal((await runOnce(args)).reason, 'fail');
   assert.equal(store.show(102)[0]?.result, 'fail');
   assert.deepEqual(gate.admission(second, null, null), { admit: false, cls: 'held', why: 'win-real-machine-fail' });
   hold(103);
   mode = 'absent';
-  assert.equal(runOnce(args).reason, 'no-host');
-  assert.equal(runOnce(args).reason, 'idle');
+  assert.equal((await runOnce(args)).reason, 'no-host');
+  assert.equal((await runOnce(args)).reason, 'idle');
   for (mode of ['ssh', 'timeout']) {
     clock += policy.backoff_sec * 1000;
-    assert.equal(runOnce(args).reason, mode);
+    assert.equal((await runOnce(args)).reason, mode);
   }
   clock += policy.backoff_sec * 1000;
-  assert.equal(runOnce(args).reason, 'idle');
+  assert.equal((await runOnce(args)).reason, 'idle');
   const partial = hold(107);
   partial.files.push('src/platform/win-extra-0.ts');
   mode = 'mixed-skip';
-  const skipped = runOnce({ ...args, pr: partial.number });
+  const skipped = await runOnce({ ...args, pr: partial.number });
   assert.equal(skipped.reason, 'uncovered:1');
   assert('handoff' in skipped && skipped.handoff);
   assert.equal(store.show(107).length, 0);
@@ -199,14 +199,14 @@ export function exerciseRunner(root: string, junitCount?: (script: string, file:
   assert(journal.includes('실기 불가 · OP waive 필요') && journal.includes('no-host'));
   assert(!['secret', 'username'].some(s => (journal + JSON.stringify([pass, store.show(101), store.show(102)])).includes(s)));
   assert(!journal.includes('"host"') && !JSON.stringify(store.show(101)).includes('"' + alias + '"'));
-  return { cleanups, transfers, locked: locks.every(Boolean) };
+  return { cleanups, transfers, locked: (await Promise.all(locks)).every(r => r.reason === 'locked') };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-WIN-RECEIPT-AUTO-RUNNER-PROOF',
   title: 'Windows receipt runner releases only measured passes',
   async run(ctx) {
-    ctx.recorder.event('land.win-receipt-runner', exerciseRunner(ctx.universeRoot));
+    ctx.recorder.event('land.win-receipt-runner', await exerciseRunner(ctx.universeRoot));
     return { ok: true };
   },
 }];

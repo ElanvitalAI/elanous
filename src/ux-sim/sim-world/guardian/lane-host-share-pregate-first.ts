@@ -44,7 +44,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const signal = stageSignals(readStageSignals(stageSignalsPath(root)), 'test').at(-1);
         ctx.recorder.event('guardian.overload', { reason, signal });
         return report.room.pregate === 0 && !order && reason?.host === host && reason.load_line === 0.5 &&
-          reason.why === 'load per CPU exceeds load_line' && signal?.refused['host-overload'] === 1;
+          reason.why === 'load per CPU exceeds load_line' &&
+          // GUARDIAN-SLOT-STALE-GH-BUDGET: the hot host's room 0 is the overload answer — its STATE event is never a test loss
+          signal?.refused['host-overload'] === undefined;
       }
       return claim === 0 && order;
     };

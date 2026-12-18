@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-DESKTOP-WIN-NATIVE-FALLB-8728DF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Windows native setup loads independent installer and WSL prompt policies and preserves the shared-failure veto."
+    }
+  }
+}

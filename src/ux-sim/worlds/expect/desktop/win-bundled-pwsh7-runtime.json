@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-BUNDLED-PWSH7-RUNTIME": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-BUNDLED-PWSH7-RUNTIME",
+      "reason": "The Elanous-owned PowerShell 7 unpacks only a lock-matching ZIP, deletes an unpacked tree whose pwsh.exe is not Valid ⊕ Microsoft, reports pwsh-runtime in doctor and unpacks again after tampering; below the 5.1 ⊕ .NET 4.8 floor it stops with needs-os-baseline."
+    }
+  }
+}

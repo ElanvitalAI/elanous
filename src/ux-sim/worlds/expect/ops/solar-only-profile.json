@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SOLAR-ONLY-PROFILE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 SOLAR-ONLY-PROFILE",
+      "reason": "Role-scope green(test) candidate only. Nine pinned Solar roles and three config-role resolutions match fake OpenRouter calls. CHAT onboarding, LIVE Solar calls and end-to-end Solar-only operation remain unmeasured and yellow under TC."
+    }
+  }
+}

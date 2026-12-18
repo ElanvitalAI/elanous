@@ -1,0 +1,16 @@
+schema: elan-sim-scene@1
+id: RUN-DOCTOR-HEALTHY-QUIET
+title: 진행 중인 손과 정상 캡슐에는 조치 0
+agent: run-doctor
+start: "2026-12-13T08:00:00Z"
+brain: stub
+world: { behavior: healthy-quiet }
+expect: [{ kind: tick-stop, none: true }]
+ticks:
+  - measures: { conductor_queue: 2, capsules: 6 }
+    context:
+      hands:
+        - seat: HAND-01
+          address: sim-node:w/t/p01
+          activity: working
+          lastOutputAtMs: 1797148770000

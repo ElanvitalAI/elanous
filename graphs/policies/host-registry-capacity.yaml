@@ -1,0 +1,39 @@
+# GUARDIAN-CAPACITY-KNOBS-IN-LEDGER (0.4.14 P0 · 대표 12-13 16:4x «로컬 msb1 을 검사 후보로 — 이렇게 리터럴을 쓰는 구조가 문제 · DB 로
+# 컨트롤 · YAML 로 관리해도 결국 PR 이 생긴다»). This block is the RULE (which knobs exist · their allowed range · what reads them);
+# the VALUE per host lives in the host's world-registry row (meta.capacity.<knob>) and GUARDIAN writes it through the one door:
+#   eln world host set <host> --cap <knob>=<value> --by GUARDIAN --reason "…"      (`--cap <knob>=-` = back to the YAML default)
+# A write outside [min, max] is refused whole (named knob · range) — never clamped silently. Every applied write is one audited
+# `world-actor` row (by · at · reason · the knob). Readers resolve «ledger value → else the owning policy's YAML default»
+# (src/kit/resource-facts/cap-knobs.ts) — no PR to move a host in or out of a pool, or to give it its own load line.
+capacity_knobs:
+  load_line:
+    min: 0.3
+    max: 1.5
+    default: land-checks-remote.yaml capacity.max_load_per_cpu (land tsc · heavy hostsFor) · stage-slots overload line (desk)
+    means: load1 ÷ ncpu above this = the host is busy for capacity ranking (routed last / out). Raise it for a host whose load
+      average counts disk-bound work (macOS) while its CPU is idle.
+  min_free_cores:
+    min: 0
+    max: 32
+    integer: true
+    default: land-checks-remote.yaml capacity.min_free_cores
+    means: ncpu − load1 below this = busy for capacity ranking.
+  mem_reserve_gb:
+    min: 2
+    max: 128
+    default: land-checks-remote.yaml slots.mem_reserve_gb
+    means: RAM the host keeps for itself (OS ⊕ its own seats / hands) — never handed to land checks. A gate-only spot needs less.
+  # JOB-OVERRUN-REAPER (0.4.18 P1): a job past its kind's cap × this factor is reaped on this host (graphs/policies/job-overrun-reaper.yaml).
+  overrun_factor:
+    min: 1
+    max: 3
+    default: job-overrun-reaper.yaml overrun.factor_default
+    means: a loaded or slow host may get a wider margin (never below the declared cap · never more than 3× it).
+  # eligible.<purpose> (route purposes · src/kit/resource-facts/route.ts ROUTE_PURPOSES): 1 = the host takes this purpose even without
+  # the role/tag · 0 = never (health · state · HQ · paid approval still apply on top). Absent = the role/tag decides (as before).
+  eligible:
+    min: 0
+    max: 1
+    per_purpose: true             # a switch: 0 or 1 only (a fraction is refused)
+    default: the role / purpose tag (role:gate · role:test-shard …)
+    means: per-purpose admission override.

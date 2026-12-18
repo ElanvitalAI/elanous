@@ -179,10 +179,8 @@ export function prepareOverlapWalk(o: LiveOverlapOpts, remainingMs?: () => numbe
   const localBase = o.gitSnapshot?.mainSha ?? (localLatest?.ok ? localLatest.state.mainRef : base);
   const localPrefix = localLatest?.ok ? localLatest.state.prRefPrefix : null;
 
-  let ledger: Array<import('../../land-graph/land-graph.js').LedgerRow> = [];
-  try { ledger = req<typeof import('../../land-graph/land-graph.js')>('../../land-graph/land-graph.js').readLedger(stateRoot).filter(r => !r.synthetic); } catch (e) { miss('land-ledger', e); }
-  const lastDecision = new Map<number, import('../../land-graph/land-graph.js').LedgerRow>();
-  for (const r of ledger) if (r.event === 'decision') lastDecision.set(r.pr, r);
+  let lastDecision = new Map<number, import('../../land-graph/land-graph.js').LedgerRow>();
+  try { lastDecision = req<typeof import('../../land-graph/land-graph.js')>('../../land-graph/land-graph.js').readLedgerIndex(stateRoot).lastDecisions(); } catch (e) { miss('land-ledger', e); }
   const greenRoot = pregateLaneDir('PREGATE-GREEN', seatStateRoot);
   let greens: string[] = [];
   try { greens = existsSync(greenRoot) ? readdirSync(greenRoot) : []; } catch (e) { miss('receipts', e); }

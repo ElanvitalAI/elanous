@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REVIEW-NO-RUN-REASON-REQUIRED-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The ledger rejects unreviewed rows without a reason and the train reports named failures."
+    }
+  }
+}

@@ -182,6 +182,7 @@ test('member route and secret backup CLI service keep values client-side and enf
     let postCount = 0;
     const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);
+      if (request.body) expect(/SYNTHETIC-|OPENAI_API_KEY/.test(await request.clone().text())).toBe(false);
       const response = await throughNexus(request);
       if (!response) throw new Error('fake member route not handled');
       if (request.method === 'POST' && new URL(request.url).pathname === '/v1/members/secret-backups') {
@@ -269,7 +270,7 @@ test('member route and secret backup CLI service keep values client-side and enf
     await expect(restoreSecretBackup(targetOptions, { ...targetDeps, fetch: tamperedFetch })).rejects.toThrow();
     expect(targetImports).toBe(1);
     await expect(restoreSecretBackup({ ...options, sessionFile: bobSession }, deps)).rejects.toThrow('BACKUP_RECOVERY_DENIED');
-    const second = await pushSecretBackup(options, deps);
+    const second = await pushSecretBackup(options, { ...deps, getSecret: async () => 'SYNTHETIC-NEWER' });
     expect(second.generation).toBe(2);
     const currentDb = new Database(dbPath);
     let secondEnvelope: string;
@@ -279,18 +280,23 @@ test('member route and secret backup CLI service keep values client-side and enf
     const behind = JSON.parse(readFileSync(identityFile, 'utf8')) as { generation: number };
     behind.generation = 1;
     writeFileSync(identityFile, JSON.stringify(behind), { mode: 0o600 });
-    let failedUploads = 0;
-    await expect(pushSecretBackup(options, { ...deps,
-      getSecret: async () => 'SYNTHETIC-CHANGED-KEY',
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (init?.method === 'PUT') {
-          failedUploads += 1;
-          return Response.json({ error: 'synthetic unavailable' }, { status: 503 });
-        }
-        return fakeFetch(input, init);
-      }) as typeof fetch,
-    })).rejects.toThrow('BACKUP_UPLOAD_FAILED');
-    expect(failedUploads).toBe(1);
+    await expect(pushSecretBackup(options, deps)).rejects.toThrow('BACKUP_NEWER_REMOTE');
+    await expect(pushSecretBackup(options, deps)).rejects.toThrow('BACKUP_NEWER_REMOTE');
+    await expect(restoreSecretBackup(targetOptions, { ...targetDeps, importSecrets: async () =>
+      ({ imported: false, conflicts: ['OPENAI_API_KEY'], changedSinceConfirmation: false }) }))
+      .rejects.toThrow('BACKUP_IMPORT_CONFLICT');
+    await expect(pushSecretBackup(targetOptions, deps)).rejects.toThrow('BACKUP_NEWER_REMOTE');
+    expect((await restoreSecretBackup(targetOptions, targetDeps)).generation).toBe(2);
+    expect(target.OPENAI_API_KEY).toBe('SYNTHETIC-NEWER');
+    const history = new Database(dbPath);
+    try {
+      expect(history.query('SELECT generation FROM member_backup WHERE owner=? AND id=?')
+        .get(alice.profile.id, first.id)).toEqual({ generation: 2 });
+      const archived = history.query('SELECT generation,envelope FROM member_backup_history WHERE owner=? AND id=?')
+        .all(alice.profile.id, first.id) as Array<{ generation: number; envelope: string }>;
+      expect(archived.map(row => row.generation)).toEqual([1]);
+      expect(archived[0]!.envelope === priorEnvelope).toBe(true);
+    } finally { history.close(); }
     expect((JSON.parse(readFileSync(identityFile, 'utf8')) as { generation: number }).generation).toBe(2);
     const replayDb = new Database(dbPath);
     try {
@@ -315,6 +321,7 @@ test('member route and secret backup CLI service keep values client-side and enf
     expect(importCount).toBe(importsBeforeFailure);
     expect((await restoreSecretBackup(options, deps)).generation).toBe(2);
     expect(importCount).toBe(importsBeforeFailure + 1);
+    expect(imported.OPENAI_API_KEY).toBe('SYNTHETIC-NEWER');
     const rollback = new Database(dbPath);
     try {
       rollback.query('UPDATE member_backup SET generation=1,envelope=?,sha256=? WHERE owner=? AND id=?')

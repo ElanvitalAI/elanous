@@ -234,6 +234,7 @@ export function registerRelayCommand(
           ? await (async () => {
               const { createNexusRelayMemberVerifier, loadRelayHostOwners } =
                 await import("./relay-member-verifier.js");
+              const { createPublicHomeDispatch } = await import("./public-dispatch.js");
               const { loadRelayTrafficCap } = await import("./relay-server.js");
               // (출처: #39104) 회원 서버 역할 서비스 토큰 — env 또는 0600 권한
               // 파일로 회전한다(없으면 서비스 자격 게이트 자체가 꺼진다).
@@ -243,6 +244,7 @@ export function registerRelayCommand(
               const memberServiceToken = resolveMemberServiceToken();
               return {
                 memberRequired: true,
+                publicHomeDispatch: createPublicHomeDispatch(opts.memberNexusUrl!),
                 hostOwnerMemberIds: loadRelayHostOwners(opts.hostOwnerMembers!),
                 validateMemberToken: createNexusRelayMemberVerifier(
                   opts.memberNexusUrl!,

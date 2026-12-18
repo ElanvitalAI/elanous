@@ -30,12 +30,12 @@ describe('hot lane request through the shipped throughput entry point', () => {
     const verdict = decideThroughput(world);
     expect(verdict.binding.kind).toBe('hot-file-churn');
     const actions = prs.map(p => verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${p.pr}:`))!);
-    expect(actions.map(a => a.to)).toEqual([['OP'], ['HAND-05'], ['OP'], ['TC']]);
+    expect(actions.map(a => a.to)).toEqual([['COS'], ['HAND-05'], ['OP'], ['TC']]);
     const sent: string[] = [];
     const result = await executeThroughput({ ...verdict, safety: [], lever: { ...verdict.lever, actions } },
       { card: to => { sent.push(to); return String(sent.length); }, sentKeys: () => new Set(), record: () => {} }, 'live');
     expect(result.map(r => r.status)).toEqual(['did', 'did', 'did', 'did']);
-    expect(sent).toEqual(['OP', 'HAND-05', 'OP', 'TC']);
+    expect(sent).toEqual(['COS', 'HAND-05', 'OP', 'TC']);
     expect(sent).not.toContain('github-login');
     expect(sent).not.toContain('unregistered-login');
   });

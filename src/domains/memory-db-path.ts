@@ -93,7 +93,8 @@ export function mergeStrayMemoryDb(db: Database, name: string, tables: readonly 
   const { stray, canonical } = files;
   if (!stray || !existsSync(stray)) return undefined;
   const stat = statSync(stray);
-  const stamp = `${stat.size}:${stat.mtimeMs}`;
+  // An events-only scan cannot attest that the same file’s signals were imported.
+  const stamp = `${stat.size}:${stat.mtimeMs}${tables.includes('signals') ? ':signals' : ''}`;
   const marker = `${canonical}.stray-merged`;
   if (existsSync(marker) && readFileSync(marker, 'utf8').trim() === stamp) return { stray, merged: {}, skipped: 'unchanged' };
   const merged: Record<string, number> = {};

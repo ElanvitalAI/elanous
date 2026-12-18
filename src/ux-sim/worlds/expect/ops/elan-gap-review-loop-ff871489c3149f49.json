@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-GAP-REVIEW-LOOP-FF871489C3149F49": {
+      "expect": "green",
+      "reason": "The supervisor exposes all three blocked heads, reuses the OP card and observes the resolved queue.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELAN-ELAN-SCALE-CAPSULE-TASK-37-CAPSULE-REVIEW-LOOP-CAP-10125-SECURITY-1
+    module: src/ux-sim/sim-world/ops/elan-elan-scale-capsule-task-37-capsule-review-loop-cap-10125-security-1.ts

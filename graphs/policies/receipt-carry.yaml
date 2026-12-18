@@ -1,0 +1,6 @@
+kinds:
+  win:
+    carry: receipt-carry
+    paths:
+      from: land-win-real-machine.yaml
+      key: windows_paths

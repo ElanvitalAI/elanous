@@ -8,21 +8,22 @@
 //   LAND        land jam → TRAIN-MANAGER → the churn-refused heads of the hour on their current head re-woken in repair-wake.json
 //               (oldest first · an excluded head and a landed PR skipped) → done → lands recover → verified
 //   LAND-HELD   r1 m0: a dropped head (newest verdict a hold) · a security-finding head never woken · a woken head held since pruned
-//   LAND-FAIL   only non-churn refusals in the hour → the lever fails with the top refusal classes → COS
+//   LAND-FAIL   only non-churn refusals in the hour → the lever fails with the top refusal classes → TC
 //   REVIEW      review held → REVIEW-LOOP → the reviewer with the most no-result runs out for overload_cool_min (the other half next)
-//               → done → held drops → verified · no reviewer failure → COS
+//               → done → held drops → verified · no reviewer failure → TC
 //   CANARY      12-17 live edge: RAIL-CANARY (event beat · install.json) silent past its promise → the row to the reviver RUN-DOCTOR
 //               (the deputy RELEASE-ROCKET holds the stage) → relaunch = a registry re-fire of rail-canary-agent → the canary answers
-//               → verified · an unregistered trigger → the lever fails → COS · r1 m1: RUN-DOCTOR silent on the same tick → the row
+//               → verified · an unregistered trigger → the lever fails → TC · r1 m1: RUN-DOCTOR silent on the same tick → the row
 //               goes to the canary's deputy (RELEASE-ROCKET) instead
-//   BY-DESIGN   GATE-DESK pregate row (no decision of its own yet) · an off-phase row → handed to COS with the table's declared reason
-//   NO-AUTH     a table that maps relaunch to a decision RUN-DOCTOR does not own → COS · registry untouched
+//   BY-DESIGN   GATE-DESK pregate row → its room-request lever (GUARDIAN request rows · 12-18) · an off-phase row → handed to TC with the table's declared reason
+//   NO-AUTH     a table that maps relaunch to a decision RUN-DOCTOR does not own → TC · registry untouched
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { readRx } from '../../../kit/elan-ledger/index.js';
 import { observeCoordinatorOrgan, prescriptionsPath, type OrganMailPort } from '../../../kit/elan-organ/coordinator-observe.js';
 import { liveLevers } from '../../../kit/elan-organ/rx-levers-live.js';
+import { gateRoomRequestLever } from '../../../kit/elan-organ/rx-levers-bodies.js';
 import { loadRxLeverPolicy, subRxTick } from '../../../kit/elan-organ/rx-sub-hook.js';
 import type { SubTick } from '../../../kit/elan-organ/subcoord-watch.js';
 import { overloadedNow, readReviewLoopState, reviewLoopPolicy } from '../../../kit/review-loop/index.js';
@@ -103,8 +104,8 @@ async function landFail(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   const before = readFileSync(join(u.root, 'land-graph', 'repair-wake.json'), 'utf8');
   await u.tc(0, LAND_JAM);
   const h = u.hook('TRAIN-MANAGER', 1);
-  if (h.pulled.length || h.handedUp.length !== 1 || h.handedUp[0]!.to !== 'COS' || !h.handedUp[0]!.why.includes('review-required 2 · pregate-red 1'))
-    return fail('LAND-FAIL: nothing for the lane → COS with the hour\'s top classes', h);
+  if (h.pulled.length || h.handedUp.length !== 1 || h.handedUp[0]!.to !== 'TC' || !h.handedUp[0]!.why.includes('review-required 2 · pregate-red 1'))
+    return fail('LAND-FAIL: nothing for the lane → TC with the hour\'s top classes', h);
   if (readFileSync(join(u.root, 'land-graph', 'repair-wake.json'), 'utf8') !== before) return fail('LAND-FAIL: the wake file untouched', null);
   ctx.recorder.event('rx-lever-land-fail', { why: h.handedUp[0]!.why });
   return null;
@@ -154,12 +155,12 @@ async function review(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   if (JSON.stringify(out) !== '["terra"]') return fail('REVIEW: the loop\'s own overload rule now excludes terra', out);
   await u.tc(20, REVIEW_OK);
   if (u.rows(':stage-jam:review:')[0]?.status !== 'verified') return fail('REVIEW: verified when held drops', u.rows(':stage-jam:review:')[0]);
-  // no reviewer failure in the hour → the lever fails → COS
+  // no reviewer failure in the hour → the lever fails → TC
   const v = universe(ctx, 'review-none');
   seedReview(v.root, { '311@dddddddddddd': { n: 2, at: iso(-200) } }, [{ at: iso(-210), pr: 311, reviewer: 'terra' }]);
   await v.tc(0, REVIEW_JAM);
   const hv = v.hook('REVIEW-LOOP', 1);
-  if (hv.pulled.length || hv.handedUp[0]?.to !== 'COS' || !hv.handedUp[0]!.why.includes('no reviewer failed in the hour')) return fail('REVIEW: no failure → COS', hv);
+  if (hv.pulled.length || hv.handedUp[0]?.to !== 'TC' || !hv.handedUp[0]!.why.includes('no reviewer failed in the hour')) return fail('REVIEW: no failure → TC', hv);
   ctx.recorder.event('rx-lever-review', { why: h.pulled[0]!.why, overloaded: out });
   return null;
 }
@@ -184,11 +185,12 @@ async function canary(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
   // the canary answers (ticked 1 min ago · no unanswered input) → the TC sweep verifies on subcoord_silent:RAIL-CANARY <= 0
   await u.tc(10, OKJ, { 'RAIL-CANARY': canaryTick({ ageMin: 1, acted: 1, unansweredEventAgeMin: null }) });
   if (u.rows(':subcoord:stalled:RAIL-CANARY')[0]?.status !== 'verified') return fail('CANARY: verified when the canary answers', u.rows(':subcoord:stalled:RAIL-CANARY')[0]);
-  // an unregistered trigger (a fresh universe, empty registry) → the lever fails → COS
+  // an unregistered trigger (a fresh universe, empty registry) → the lever fails → the subject's super first (superFirstSuccession:
+  // RAIL-CANARY's liaison up = OP — the canary is an OP-direct organ, not a TC flow organ · ORG-SUPPLY-UNDER-TC)
   const v = universe(ctx, 'canary-unregistered');
   await v.tc(0, OKJ, { 'RAIL-CANARY': canaryTick({}) });
   const hv = v.hook('RUN-DOCTOR', 1);
-  if (hv.pulled.length || hv.handedUp[0]?.to !== 'COS' || !hv.handedUp[0]!.why.includes('re-fire refused')) return fail('CANARY: an unregistered loop → COS', hv);
+  if (hv.pulled.length || hv.handedUp[0]?.to !== 'OP' || !hv.handedUp[0]!.why.includes('re-fire refused')) return fail('CANARY: an unregistered loop → its super OP', hv);
   // r1 m1: the reviver RUN-DOCTOR silent on the same tick is no owner — the canary row goes to the canary's deputy (RELEASE-ROCKET)
   const w = universe(ctx, 'canary-reviver-silent');
   await w.tc(0, OKJ, { 'RAIL-CANARY': canaryTick({}), 'RUN-DOCTOR': { ageMin: 300, kpiOk: true, kpiLine: null, acted: 0, live: false } });
@@ -202,12 +204,13 @@ async function canary(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOut
 async function byDesign(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome | null> {
   const u = universe(ctx, 'by-design');
   await u.tc(0, { ...OKJ, pregate_waiting: 9, pregate_desk_steady: 0 }, { 'TRAIN-MANAGER': { ageMin: 2, kpiOk: false, kpiLine: 'lands_per_hour 31 /h (target ≥ 50)', acted: 1 } });
-  const g = u.hook('GATE-DESK', 1);
-  if (g.pulled.length || g.handedUp.length !== 1 || g.handedUp[0]!.to !== 'COS' || !g.handedUp[0]!.why.includes('no lever by design for pregate-queue: no GATE-DESK decision')) return fail('BY-DESIGN: GATE-DESK → COS with the declared reason', g);
+  // ORG-SUPPLY-UNDER-TC (OP 12-18 ⑥): GATE-DESK has its room-request lever now — the desk's demand → GUARDIAN request rows, once
+  const g = subRxTick({ stateRoot: u.root, actor: 'GATE-DESK', now: at(1), levers: { 'gate-room-request': gateRoomRequestLever({ scaleTick: () => ({ requested: [{ lane: 'pregate', slots: 2 }], pending: 1 }) }) } });
+  if (g.pulled.length !== 1 || g.pulled[0]!.lever !== 'gate-room-request' || !g.pulled[0]!.why.includes('pregate +2')) return fail('ROOM: GATE-DESK asks GUARDIAN for room once', g);
   const t = u.hook('TRAIN-MANAGER', 1);
   const off = t.handedUp.find(x => x.rx.includes(':subcoord:off-phase:TRAIN-MANAGER@'));
-  if (!off || off.to !== 'COS' || !off.why.includes('code defect')) return fail('BY-DESIGN: off-phase → COS (code defect · the cell carries the fix)', t);
-  ctx.recorder.event('rx-lever-by-design', { gate: g.handedUp[0]!.why, off: off.why });
+  if (!off || off.to !== 'TC' || !off.why.includes('code defect')) return fail('BY-DESIGN: off-phase → TC (code defect · the cell carries the fix)', t);
+  ctx.recorder.event('rx-lever-by-design', { gate: g.pulled[0]!.why, off: off.why });
   return null;
 }
 
@@ -217,7 +220,7 @@ async function noAuthority(ctx: SimWorldScenarioContext): Promise<SimWorldScenar
   const shipped = loadRxLeverPolicy();
   const policy = { ...shipped, levers: { ...shipped.levers, 'RUN-DOCTOR': { 'subcoord-stalled': { lever: 'relaunch', authority: 'brain-swap' } } } };
   const h = subRxTick({ stateRoot: u.root, actor: 'RUN-DOCTOR', now: at(1), levers: liveLevers('RUN-DOCTOR', u.root), policy });
-  if (h.pulled.length || h.handedUp[0]?.to !== 'COS' || !h.handedUp[0]!.why.includes('no authority')) return fail('NO-AUTH: → COS · lever 0', h);
+  if (h.pulled.length || h.handedUp[0]?.to !== 'OP' || !h.handedUp[0]!.why.includes('no authority')) return fail('NO-AUTH: → the canary super OP · lever 0', h);
   const db = openTriggerRegistry(u.root);
   try { const n = (db.query('SELECT COUNT(*) AS n FROM graph_trigger_fires').get() as { n: number }).n; if (n) return fail('NO-AUTH: registry untouched', n); } finally { db.close(); }
   ctx.recorder.event('rx-lever-no-auth', { why: h.handedUp[0]!.why });

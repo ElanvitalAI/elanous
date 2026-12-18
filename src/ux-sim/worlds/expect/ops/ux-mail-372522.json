@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/UX-MAIL-372522": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "The landed device frame UI preserves its switching and persistence contract on current main."
+    }
+  }
+}

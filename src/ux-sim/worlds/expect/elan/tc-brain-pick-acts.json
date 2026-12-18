@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/TC-BRAIN-PICK-ACTS": {
+      "expect": "green",
+      "reason": "TC breach produces an apex pick consumed by the next listed tick into one complete prescription without dropping it.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

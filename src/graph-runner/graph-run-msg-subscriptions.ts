@@ -247,6 +247,11 @@ export function registerGraphSseListener(target: string, listener: GraphSseEvent
   };
 }
 
+// Resolve at delivery so existing subscriptions also respect the landing supervisor.
+function graphMailRecipient(graphId: string, target: string): string {
+  return graphId.toLowerCase() === 'land-graph' && target.toUpperCase() === 'OP' ? 'TRAIN-MANAGER' : target;
+}
+
 /** Dispatch one graph event to all matching graph-wide and run-scoped external subscriptions. */
 export async function dispatchGraphExternalSubscriptions(
   root: string,
@@ -266,24 +271,25 @@ export async function dispatchGraphExternalSubscriptions(
     for (const sub of subs) {
       if (sub.type !== event.type || !matchesGraphSubscriptionEvent(event, sub.match)) continue;
       if (sub.channel === 'msg') {
+        const target = graphMailRecipient(event.graphId, sub.target);
         try {
-          const digest = createHash('sha256').update(`${event.eventId}\0${sub.id}\0${sub.target}`).digest('hex');
+          const digest = createHash('sha256').update(`${event.eventId}\0${sub.id}\0${target}`).digest('hex');
           const outcome = typeof event.data?.outcome === 'string' ? event.data.outcome : '-';
           (store ??= (deps.openStore ?? (() => openMsgStore(join(root, 'msg', 'messages.db'))))()).appendWithProvenance(
             {
               from: 'GRAPH',
-              to: sub.target,
+              to: target,
               kind: 'progress',
               body: `Graph ${event.graphId} / run ${event.runId} · ${event.type} · node=${event.source.nodeId ?? '-'} · outcome=${outcome} · sequence=${event.sequence} · event=${event.eventId}`,
             },
-            `coord:${digest}:${sub.target}`,
+            `coord:${digest}:${target}`,
           );
-          results.push({ subscriptionId: sub.id, channel: sub.channel, target: sub.target, ok: true });
+          results.push({ subscriptionId: sub.id, channel: sub.channel, target, ok: true });
         } catch (error) {
           results.push({
             subscriptionId: sub.id,
             channel: sub.channel,
-            target: sub.target,
+            target,
             ok: false,
             error: error instanceof Error ? error.message : String(error),
           });
@@ -409,11 +415,12 @@ export function registerGraphRunMsgSubscribers(bus: GraphEventBus, scope: { grap
       for (const subscriber of subscribers(root, scope.graphId, scope.runId)) {
         if (subscriber.type !== event.type || !matchesGraphSubscriptionEvent(event, subscriber.match)) continue;
         try {
-          const digest = createHash('sha256').update(`${event.eventId}\0${subscriber.to}`).digest('hex');
+          const to = graphMailRecipient(event.graphId, subscriber.to);
+          const digest = createHash('sha256').update(`${event.eventId}\0${to}`).digest('hex');
           const outcome = typeof event.data?.outcome === 'string' ? event.data.outcome : '-';
-          (store ??= openStore()).appendWithProvenance({ from: 'GRAPH', to: subscriber.to, kind: 'progress',
+          (store ??= openStore()).appendWithProvenance({ from: 'GRAPH', to, kind: 'progress',
             body: `Graph ${event.graphId} / run ${event.runId} · ${event.type} · node=${event.source.nodeId ?? '-'} · outcome=${outcome} · sequence=${event.sequence} · event=${event.eventId}` },
-          `coord:${digest}:${subscriber.to}`);
+          `coord:${digest}:${to}`);
         } catch (error) {
           debug.log('graph.run-msg', 'delivery-failed', { graphId: scope.graphId, runId: scope.runId,
             eventId: event.eventId, subscriber: subscriber.to, reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });

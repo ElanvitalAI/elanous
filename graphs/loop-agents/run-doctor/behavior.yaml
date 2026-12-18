@@ -1,0 +1,23 @@
+apiVersion: elanous.dev/elan-behavior/v1
+agent: run-doctor
+rows:
+  - id: healthy-quiet
+    when: { capsules: { above: 0 }, approval_pending: 0 }
+    expect:
+      - { kind: acted, none: true }
+      - { kind: diagnosis, none: true }
+      - { kind: card, none: true }
+  - id: capsules-zero-diagnose
+    when: { conductor_queue: { above: 0 }, capsules: 0, approval_pending: 0 }
+    expect:
+      - { kind: diagnosis, row: capsules-zero, count: 1 }
+      - { kind: diagnosis, count: 1 }
+      - { kind: acted, row: diagnose, count: 1 }
+      - { kind: acted, count: 1 }
+  - id: stalled-hand-revive
+    when: { capsules: { above: 0 }, approval_pending: { above: 0 } }
+    expect:
+      - { kind: card, to: OP, count: 1 }
+      - { kind: acted, row: deadline-card, count: 1 }
+      - { kind: acted, count: 1 }
+      - { kind: diagnosis, none: true }

@@ -183,7 +183,7 @@ describe('pickLatestRun', () => {
 
 describe('STATUS_TONE', () => {
   it('has an entry for every NodeRunStatus', () => {
-    const statuses: NodeRunStatus[] = ['running', 'done', 'failed', 'skipped', 'awaiting_approval'];
+    const statuses: NodeRunStatus[] = ['running', 'done', 'failed', 'skipped', 'blocked', 'awaiting_approval'];
     for (const s of statuses) {
       expect(STATUS_TONE[s].dot).toMatch(/^#[0-9a-f]{6}$/i);
       expect(STATUS_TONE[s].label.length).toBeGreaterThan(0);

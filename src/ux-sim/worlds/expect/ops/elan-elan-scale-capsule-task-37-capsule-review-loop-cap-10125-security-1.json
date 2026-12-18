@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-ELAN-SCALE-CAPSULE-TASK-37-CAPSULE-REVIEW-LOOP-CAP-10125-SECURITY-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The loader returns the exact review-loop goal, preserves every byte and rejects a missing card."
+    }
+  }
+}

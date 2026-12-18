@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-TRIGGER-REGISTRY-B91F90": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The registry persists one live declaration with policy defaults and refuses ambiguous schedules."
+    }
+  }
+}

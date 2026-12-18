@@ -110,7 +110,7 @@ rules:
     rule: "빌드 설치 age·미사용 임계 → pool 은퇴 표시+칸 반환 · 정확 CLI 바인딩은 구현이 question-routing.yaml 규칙 표에 확정(빌드 age 원천: `eln self health` installed SHA·판 나이)."
     enforce_door: "빌드 age 원천: eln self health installed SHA·판 나이 · 빌드 설치 age·미사용 임계 → pool 은퇴 표시+칸 반환"
     owner: RUN-DOCTOR
-    secondary_owner: HAND-STEWARD
+    secondary_owner: DSP
     match:
       refs_any:
         - "policy-shape:stale-broken-hand-retire"

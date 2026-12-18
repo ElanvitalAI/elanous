@@ -21,41 +21,27 @@
 //   steering — urgent user input is injected into the running answer when the
 //              peer advertises steering; goals are set through `acpLlmSteer`.
 import { createHash, randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
-import { firstAgyBinCandidate } from '../../acp/agy-bin-policy.js';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm/types.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import { tuiSeat } from '../../tui/slash/model.js';
 import type { AcpPermissionApprovalRequest } from '../../acp/client.js';
 import { abortEndKind } from '../../acp/turn-budget.js';
 import { onUrgentSteer } from '../../session/urgent-steer.js';
-import { ACP_LLM_BACKENDS, acpBackendInstalled, buildSessionMeta, effortOptionValue, mcpToolMatcher, modelWithEffort, parseAcpModelRef, type AcpLlmBackendId, type AcpLlmBackendProfile, type McpToolMatcher, type SubscriptionWindow } from './backends.js';
+import { ACP_LLM_BACKENDS, acpBackendInstalled, buildSessionMeta, effortOptionValue, mcpToolMatcher, modelWithEffort, parseAcpModelRef, type AcpLlmBackendId, type AcpLlmBackendProfile, type McpToolMatcher } from './backends.js';
 import { conversationKey, splitForContinuation } from './conversation.js';
 import { AcpLlmError, acpLlmErrorMessage, classifyAcpLlmError } from './errors.js';
 import { ACP_LLM_MCP_SERVER_NAME, acpLlmMcpBridge, type BridgeRoute, type BridgeToolCall, type McpTransport } from './mcp-bridge.js';
-import { AcpLlmPool, openingStep, type Lease, type PoolAgent, type PoolDeps } from './pool.js';
-import { mapMessagesToAcpPrompt, parseContractReply, reaskText, type AcpPromptBlock, type MappedAcpPrompt, type ParsedReply, type PeerPromptCaps } from './prompt.js';
+import { openingStep, type AcpLlmPool, type Lease, type PoolAgent } from './pool.js';
+import { mapMessagesToAcpPrompt, parseContractReply, reaskText, type AcpPromptBlock, type MappedAcpPrompt, type ParsedReply } from './prompt.js';
 import { ACP_STEERING_METHOD, mcpCallOf, rateLimitRejected, readPromptUsage, readSessionUpdate, toolLabelOf } from './protocol.js';
+import { goalMethod, peerCaps, pickMcpTransport, steeringSupported } from './capabilities.js';
+import { acpLlmPoolFor } from './pool-registry.js';
+
+export { acpLlmCapabilities, pickMcpTransport, type AcpLlmCapabilities } from './capabilities.js';
+export { acpLlmPoolFor, disposeAcpLlmPools } from './pool-registry.js';
+export { readAcpSubscriptionUsage } from './subscription-usage.js';
 
 const AGY_AFTER_DENY = 'Tools are not available in this conversation. Reply now with your answer, using only the text you were given.';
-
-const pools = new Map<AcpLlmBackendId, AcpLlmPool>();
-
-/** The process-wide pool for a backend (tests pass their own deps through `acpLlmPoolFor`). */
-export function acpLlmPoolFor(backend: AcpLlmBackendId, deps?: PoolDeps): AcpLlmPool {
-  let pool = pools.get(backend);
-  if (!pool || deps) {
-    pool = new AcpLlmPool(ACP_LLM_BACKENDS[backend], deps);
-    pools.set(backend, pool);
-  }
-  return pool;
-}
-
-export async function disposeAcpLlmPools(): Promise<void> {
-  const all = [...pools.values()];
-  pools.clear();
-  await Promise.all(all.map((p) => p.dispose()));
-}
 
 /** Per-call measurements (also logged as `llm.acp call`). */
 export interface AcpCallMetrics {
@@ -247,11 +233,6 @@ function parkedOf(backend: AcpLlmBackendId, elnSessionId: string): LiveTurn[] {
   return [...out];
 }
 
-function peerCaps(agent: PoolAgent): PeerPromptCaps {
-  const p = agent.getCapabilities()?.prompt;
-  return { image: p?.image === true, audio: p?.audio === true, embeddedContext: p?.embeddedContext === true };
-}
-
 /** True when `session/new` failed because the peer rejected `mcpServers` (not auth, quota, timeout, or process exit). */
 function isMcpServersUnsupportedError(error: unknown): boolean {
   if (error instanceof AcpLlmError && (error.routeAway || error.kind === 'timeout' || error.kind === 'aborted')) return false;
@@ -266,33 +247,6 @@ function isMcpServersUnsupportedError(error: unknown): boolean {
   if (/not found|ENOENT|exited|timeout|auth|oauth|quota|rate.?limit/i.test(msg) && !/mcp/i.test(msg)) return false;
   if (/mcpServers|mcp.?not.?supported|unsupported.?mcp/i.test(msg)) return true;
   return code === -32602 || code === -32601;
-}
-
-/** Transport for our MCP server on this peer: the backend's preference filtered by what the peer takes; null = emulate. */
-export function pickMcpTransport(profile: AcpLlmBackendProfile, agent: PoolAgent): McpTransport | null {
-  const mcp = agent.getCapabilities()?.mcp;
-  for (const t of profile.mcp.transports) {
-    if (t === 'http' && mcp?.http === true) return 'http';
-    // stdio: the relay is a TypeScript file this runtime (bun) runs directly.
-    if (t === 'stdio' && typeof process.versions.bun === 'string') return 'stdio';
-  }
-  return null;
-}
-
-function initMeta(pool: AcpLlmPool): Record<string, unknown> {
-  const m = pool.initialize?._meta;
-  return m && typeof m === 'object' ? m as Record<string, unknown> : {};
-}
-
-function steeringSupported(pool: AcpLlmPool): boolean {
-  const s = initMeta(pool).steering;
-  return !!s && typeof s === 'object' && (s as Record<string, unknown>).supported === true;
-}
-
-function goalMethod(pool: AcpLlmPool): string | null {
-  const g = initMeta(pool).goal;
-  const m = g && typeof g === 'object' ? (g as Record<string, unknown>).controlMethod : undefined;
-  return typeof m === 'string' ? m : null;
 }
 
 /** The one entry point for steering an ACP-backed answer: inject `text` into the running answer of eln session
@@ -854,103 +808,4 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       for await (const event of streamChat(messages, opts)) if (event.type === 'text') yield event.delta;
     },
   };
-}
-
-/** What this route can do — read from the backend's own `initialize` answer when a worker has started (null fields = not known yet). */
-export interface AcpLlmCapabilities {
-  route: string;
-  billing: 'subscription';
-  protocolVersion: number | null;
-  streaming: true;
-  /** Native = our tools served over MCP on this transport (null = not known yet / not possible); emulation is the fallback. */
-  tools: { native: McpTransport | null; fallback: 'emulated-json' };
-  structuredOutput: 'emulated-json';
-  systemPrompt: 'replace' | 'append';
-  vendorToolsOff: 'native' | 'deny';
-  warmPool: { maxWorkers: number; memoryCapMb: number };
-  images: boolean | null;
-  audio: boolean | null;
-  embeddedContext: boolean | null;
-  session: { load: boolean | null; resume: boolean | null; fork: boolean | null; close: boolean | null };
-  /** How the next turn of a conversation is had, best first (the open session itself is always tried first). */
-  continuation: Array<'same-session' | 'resume' | 'load' | 'fork' | 'transcript'>;
-  /** Urgent input injected into a running answer (`_session/steering`) · goal set/clear (`_session/goal`). Entry point: `acpLlmSteer`. */
-  steering: boolean | null;
-  goal: boolean | null;
-  mcp: { http: boolean | null; sse: boolean | null };
-  authMethods: string[] | null;
-  /** Vendor extensions advertised in initialize `_meta` (e.g. claude: steering, promptQueueing, goal). */
-  extensions: string[];
-}
-
-function rec(v: unknown): Record<string, unknown> | undefined {
-  return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
-}
-
-export function acpLlmCapabilities(backend: AcpLlmBackendId, pool: AcpLlmPool = acpLlmPoolFor(backend)): AcpLlmCapabilities {
-  const profile = ACP_LLM_BACKENDS[backend];
-  const init = pool.initialize;
-  const caps = rec(init?.agentCapabilities);
-  const prompt = rec(caps?.promptCapabilities);
-  const sess = rec(caps?.sessionCapabilities);
-  const mcp = rec(caps?.mcpCapabilities);
-  const known = init !== null;
-  const has = (o: Record<string, unknown> | undefined, k: string): boolean | null => (known ? o?.[k] != null && o?.[k] !== false : null);
-  const extensions = [
-    ...Object.keys(rec(init?._meta) ?? {}),
-    ...Object.keys(rec(caps?._meta) ?? {}).flatMap((k) => (k === 'claudeCode' ? Object.keys(rec(rec(caps?._meta)?.claudeCode) ?? {}) : [k])),
-  ].sort();
-  return {
-    route: `acp:${backend}`,
-    billing: 'subscription',
-    protocolVersion: typeof init?.protocolVersion === 'number' ? init.protocolVersion : null,
-    streaming: true,
-    tools: { native: known ? (profile.mcp.transports.find((t) => (t === 'http' ? mcp?.http === true : typeof process.versions.bun === 'string')) ?? null) : null, fallback: 'emulated-json' },
-    structuredOutput: 'emulated-json',
-    systemPrompt: profile.systemPrompt.mode,
-    vendorToolsOff: profile.toolsOff,
-    warmPool: { maxWorkers: pool.policy.maxWorkers, memoryCapMb: pool.policy.memoryCapMb },
-    images: known ? prompt?.image === true : null,
-    audio: known ? prompt?.audio === true : null,
-    embeddedContext: known ? prompt?.embeddedContext === true : null,
-    session: { load: known ? caps?.loadSession === true : null, resume: has(sess, 'resume'), fork: has(sess, 'fork'), close: has(sess, 'close') },
-    continuation: [
-      'same-session',
-      ...(has(sess, 'resume') ? ['resume' as const] : []),
-      ...(known && caps?.loadSession === true ? ['load' as const] : []),
-      ...(has(sess, 'fork') ? ['fork' as const] : []),
-      'transcript',
-    ],
-    steering: known ? steeringSupported(pool) : null,
-    goal: known ? goalMethod(pool) !== null : null,
-    mcp: { http: known ? mcp?.http === true : null, sse: known ? mcp?.sse === true : null },
-    authMethods: known && Array.isArray(init?.authMethods) ? (init.authMethods as Array<{ id?: unknown }>).map((m) => String(m.id)) : null,
-    extensions,
-  };
-}
-
-/** Subscription windows of one backend, read from the vendor CLI's own status command (`agy -p /usage` · `claude -p /usage` — not a model call).
- *  Read only: polling, forecasting and allocation belong to the guardian (SUB-QUOTA-SENSE). */
-export async function readAcpSubscriptionUsage(
-  backend: AcpLlmBackendId,
-  deps: { run?: (command: string, args: readonly string[]) => Promise<string>; now?: () => Date; timeoutMs?: number; command?: string } = {},
-): Promise<{ backend: AcpLlmBackendId; pools: SubscriptionWindow[]; raw: string }> {
-  const profile = ACP_LLM_BACKENDS[backend];
-  const run = deps.run ?? (async (command: string, args: readonly string[]) => {
-    const { execFile } = await import('node:child_process');
-    const { agyBackend, claudeBackend } = await import('../../agent-mission/backends.js');
-    const env = { ...process.env };
-    // Subscription view only: an API key in the env would make the CLI report API billing instead.
-    for (const key of [...(agyBackend.scrubEnv ?? []), ...(claudeBackend.scrubEnv ?? [])]) delete env[key];
-    return await new Promise<string>((resolve, reject) => {
-      execFile(command, [...args], { env, cwd: tmpdir(), timeout: deps.timeoutMs ?? 60_000, killSignal: 'SIGKILL', maxBuffer: 1 << 20 }, (error, stdout) => {
-        // A killed (timed-out) probe fails even with partial output — a cut-off table must not read as usage.
-        if (error && (!stdout || error.killed || error.signal)) reject(error); else resolve(String(stdout));
-      });
-    });
-  });
-  // agy: the vendor build first (a Gatekeeper-held brew copy on PATH would hang the probe — AGY-BIN-GATEKEEPER).
-  const command = deps.command ?? (backend === 'agy' ? firstAgyBinCandidate() ?? profile.usage.command : profile.usage.command);
-  const raw = await run(command, profile.usage.args);
-  return { backend, pools: profile.usage.parse(raw, (deps.now ?? (() => new Date()))()), raw: redactSecretText(raw).slice(0, 4000) };
 }

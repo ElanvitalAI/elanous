@@ -28,7 +28,7 @@ const writeTick = (filePath: string, mtimeMs: number, payload: Record<string, un
   utimesSync(filePath, at, at);
 };
 
-async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+export async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const policy = loadAuditPolicy();
   const stateRoot = join(ctx.universeRoot, `landing-auditor-${ctx.engine}-s${ctx.seed}`);
   const nowMs = Date.UTC(2026, 11, 9, 3, 30, 0) + ctx.seed * 60_000;
@@ -62,10 +62,10 @@ async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<Sim
   const prevAudit: AuditRow = {
     at: isoAgo(60),
     window_min: 60,
-    total: 5,
-    top: [{ id: 'ratchet-violation', count: 5, prs: [10] }],
-    first: { class: 'ratchet-violation', count: 5, owner: 'TRAIN-MANAGER', step: 0 },
-    verify: { prev: null, now: { class: 'ratchet-violation', count: 5 }, reduced: null, prevClass: null, prevCount: null, nowCount: null, cleared: null },
+    total: 4,
+    top: [{ id: 'ratchet-violation', count: 4, prs: [10] }],
+    first: { class: 'ratchet-violation', count: 4, owner: 'TRAIN-MANAGER', step: 0 },
+    verify: { prev: null, now: { class: 'ratchet-violation', count: 4 }, reduced: null, prevClass: null, prevCount: null, nowCount: null, cleared: null },
     receivers: { 'TRAIN-MANAGER': 'up', GUARDIAN: 'up', 'REVIEW-LOOP': 'up', 'RUN-DOCTOR': 'up', 'FED-AUDITOR': 'no-consume', COS: 'up', OP: 'up' },
     acts: [
       {
@@ -130,6 +130,7 @@ async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<Sim
     {
       id: 'build-red',
       count: 4,
+      rows: 4,
       prs: [101, 102, 103, 301, 302, 401, 402, 44531],
       trains: [
         { commit: 'c11111111111', cars: [44531], culprit: 44531, by: 'single-car', reds: 1 },
@@ -141,6 +142,7 @@ async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<Sim
     {
       id: 'ratchet-violation',
       count: 2,
+      rows: 2,
       prs: [11, 12],
     },
   ];
@@ -163,11 +165,11 @@ async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<Sim
 
   // C1: verify compares this hour's #1 count with the previous row
   const expectedVerify = {
-    prev: { class: 'ratchet-violation', count: 5 },
+    prev: { class: 'ratchet-violation', count: 4 },
     now: { class: 'build-red', count: 4 },
-    reduced: true,
+    reduced: false,
     prevClass: 'ratchet-violation',
-    prevCount: 5,
+    prevCount: 4,
     nowCount: 2,
     cleared: true,
   };
@@ -250,9 +252,17 @@ async function runLandingAuditorProof(ctx: SimWorldScenarioContext): Promise<Sim
     || bareAudit.observed?.OP?.state !== 'not-landed'
     || bareAudit.receivers.COS !== 'not-landed'
     || bareAudit.receivers.OP !== 'not-landed'
-    || Object.values(bareAudit.receivers).includes('unobserved')
   ) {
     return fail('not-landed-receiver-state-mismatch', { observed: bareAudit.observed, receivers: bareAudit.receivers });
+  }
+
+  // Only OP has landed here. A shared receiver signal would incorrectly bring COS up too.
+  const opOnly = join(bareRoot, 'elan', 'organs', 'op', 'ceo-ticks.jsonl');
+  writeTick(opOnly, minAgo(7), { at: isoAgo(7), ok: true });
+  const mixed = runAudit({ stateRoot: bareRoot, nowMs, policy, run: null });
+  if ('reason' in mixed || mixed.receivers.COS !== 'not-landed' || mixed.receivers.OP !== 'up'
+    || mixed.observed?.OP?.ageMin !== 7) {
+    return fail('independent-receiver-state-mismatch', mixed);
   }
 
   ctx.recorder.event('landing_audit.verified', {

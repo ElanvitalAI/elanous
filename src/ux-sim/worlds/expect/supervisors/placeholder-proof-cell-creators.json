@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PLACEHOLDER-PROOF-CELL-CREATORS": {
+      "expect": "green",
+      "greenSince": "2026-12-13 PLACEHOLDER-PROOF-CELL-CREATORS",
+      "reason": "The real checklist store pins a generated placeholder proof and the fleet policy excludes the entry even if it is classified as code."
+    }
+  }
+}

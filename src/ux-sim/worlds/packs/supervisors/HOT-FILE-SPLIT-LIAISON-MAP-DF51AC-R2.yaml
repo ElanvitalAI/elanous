@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-LIAISON-MAP-DF51AC-R2
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-LIAISON-MAP-DF51AC-R2.ts
+fixture:
+  stage: 판정-대기
+  owner: JUDGE-BUTLER
+  measure: judgeWaitMin
+  boardKey: lands
+  boardOwner: TRAIN-MANAGER

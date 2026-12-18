@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-ELAN-LANDING-AUDITOR-2-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Isolated landing ledgers prove train attribution, independent COS and OP observations, hourly comparison and RUN-DOCTOR handoff with COS notice."
+    }
+  }
+}

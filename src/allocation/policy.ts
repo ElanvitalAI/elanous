@@ -3,6 +3,17 @@
 import type { AllocBudgetPolicy, AllocBudgetPolicyEvent, AllocPurposeKind } from './alloc-events.js';
 import { ALLOC_PURPOSE_KINDS } from './alloc-events.js';
 import { loadOpsPolicyPack } from '../definitions/ops-policy.js';
+import { readLlmPackRaw } from '../kit/resource-facts/llm-pack.js';
+
+function accountValues() {
+  const { raw, errors } = readLlmPackRaw();
+  if (!raw) throw new Error(`LLM accounts policy unavailable: ${errors.join('; ')}`);
+  const providers = raw.accounts.providers as any;
+  const daily = providers?.openrouter?.accounts?.default?.daily_credit_budget;
+  const grok = providers?.grok?.weekly_cap_percent;
+  if (typeof daily !== 'number' || typeof grok !== 'number') throw new Error('LLM accounts policy missing budget or grok cap');
+  return { daily, grok };
+}
 
 /** Who may author a budget row that the allocator trusts (others are kept in the ledger but ignored). */
 export const POLICY_WRITERS = ['OP', 'RES', 'GUARDIAN', 'loop:guardian'] as const;
@@ -14,13 +25,13 @@ export const DEFAULT_ALLOC_POLICY: AllocBudgetPolicy = {
     codex: { windowCapPct: 95, stepDownTo: 'openrouter' },
     claude: { windowCapPct: 95, stepDownTo: 'codex' },
     zai: { windowCapPct: 95, stepDownTo: 'openrouter' },
-    // grok: OP rule 11-11 «grok 사용량 70% 이상이면 쓰지 않음».
-    grok: { windowCapPct: 70, stepDownTo: 'openrouter' },
+    // grok: the account policy supplies the weekly ceiling.
+    grok: { windowCapPct: accountValues().grok, stepDownTo: 'openrouter' },
     // OpenRouter = paid credits (CEO: allowed, tracked against the daily cap).
     // A paid request without its own estimate reserves estUsdPerGrant until the release settles the real $ (no unbounded grants).
-    openrouter: { paid: true, dailyUsd: 50, estUsdPerGrant: 0.25 },
+    openrouter: { paid: true, dailyUsd: accountValues().daily, estUsdPerGrant: 0.25 },
   },
-  paidDailyCapUsd: 50,
+  paidDailyCapUsd: accountValues().daily,
   alertAtPct: 80,
   scarceAtPct: 80,
   seatShareMaxPct: 40,
@@ -58,10 +69,12 @@ export function effectivePolicy(events: readonly { event: string }[]): AllocBudg
   let pack = DEFAULT_ALLOC_POLICY;
   let packSource = 'default';
   try { pack = loadOpsPolicyPack().allocationBudget; packSource = 'ops-policy-pack'; } catch { /* preserve defaults on invalid pack */ }
+  const values = accountValues();
+  pack = mergePolicy(pack, { paidDailyCapUsd: values.daily, providers: { openrouter: { dailyUsd: values.daily }, grok: { windowCapPct: values.grok } } });
   const base = row ? mergePolicy(pack, row.policy) : pack;
   const source = row ? `${row.by}@${row.at} ⊕ ${packSource}` : packSource;
   // LLM-ACCOUNT-POLICY-WIRING: the grok weekly cap is the policy pack's (one source) — a trusted budget row overrides it
-  // only when that row itself sets grok's windowCapPct; the code default is the last fallback.
+  // only when that row itself sets grok's windowCapPct.
   if (row?.policy.providers?.grok?.windowCapPct !== undefined) return { ...base, source };
   let grokCap: number | undefined;
   try { grokCap = (require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js')).decidedGrokWeeklyCap('alloc-budget'); } catch { grokCap = undefined; }

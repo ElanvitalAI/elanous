@@ -11,9 +11,10 @@
 // - 수복과 인계: any failure throws → desktop-build fails → the release graph's failure edge; OP fixes the keychain/profile on the
 //   build host (`eln secret set …`) and re-runs. Never «signed» without the receipt.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CommandRunner } from './node-verdict.js';
+import { macHandDrGate, parseDrRecord, type MacHandDrRecord, type MacHandDrVerdict } from '../../apps/desktop/scripts/mac-hand-dr.js';
 
 export interface MacSignPolicy {
   /** eln secret names, in order: identity · keychain path · notary profile · keychain password. */
@@ -148,5 +149,76 @@ export function withMacNoticeLine(notice: string, line: string): string {
   const index = lines.findIndex(entry => entry.startsWith('macOS:'));
   if (index < 0) throw new Error('Release notice has no macOS line');
   lines[index] = line.trim();
+  return lines.join('\n');
+}
+
+// RTCU-NATIVE-MAC-HELPER-SIGN — the hand helper rides this signing path: electron-builder signs Contents/MacOS/elanous-hand
+// with the same Developer ID and hardened runtime, and the app notarization covers it. After the build this step proves the
+// helper is in the bundle and strictly valid, then runs the DR gate against the previous release's record. Fail-closed:
+// helper missing · unsigned · ad-hoc · other team → the release build fails. changed → the notice gets the re-approval line.
+export interface MacHelperPolicy {
+  readonly package_dir: string;
+  readonly bundle_path: string;
+  readonly dr_history_dir: string;
+  readonly reapproval_notice_line: string;
+}
+
+export interface MacHelperReceipt {
+  readonly included: boolean;
+  readonly verdict?: MacHandDrVerdict;
+  readonly note?: string | null;
+  readonly reasons?: readonly string[];
+  readonly noticeLine?: string | null;
+  readonly record?: MacHandDrRecord;
+}
+
+export interface MacHelperGateInput {
+  /** The checked-out desktop app directory (apps/desktop in the release tree). */
+  readonly desktopDir: string;
+  readonly output: string;
+  readonly version: string;
+  readonly previousVersion: string;
+  /** Ledger history folder: `<previousVersion>.json` is read, `<version>.json` written. */
+  readonly historyDir: string;
+}
+
+export function verifyMacHelper(input: MacHelperGateInput, signPolicy: MacSignPolicy, policy: MacHelperPolicy, run: CommandRunner, timeoutMs: number): MacHelperReceipt {
+  if (!existsSync(join(input.desktopDir, policy.package_dir, 'Package.swift'))) return { included: false };
+  const app = readdirSync(input.output).map(dir => join(input.output, dir, signPolicy.app_bundle)).find(path => existsSync(path));
+  if (!app) throw new Error('Mac helper verification needs the app bundle');
+  const helper = join(app, 'Contents', policy.bundle_path);
+  if (!existsSync(helper)) throw new Error(`Mac helper missing from the app bundle: Contents/${policy.bundle_path}`);
+  if (run('codesign', ['--verify', '--strict', helper], undefined, timeoutMs).status !== 0) throw new Error('Mac helper signature invalid');
+  // A failed `codesign -d -r-` is refused whatever it printed: DR-looking text from a failed run must not pass the gate.
+  const dr = (path: string) => {
+    const r = run('codesign', ['-d', '-r-', path], undefined, timeoutMs);
+    if (r.status !== 0) throw new Error(`Mac helper DR read failed (codesign -d -r- exit ${r.status}): ${path === helper ? 'helper' : 'app'}`);
+    return `${r.stdout}\n${r.stderr}`;
+  };
+  const current = { app: dr(app), helper: dr(helper) };
+  const previousPath = join(input.historyDir, `${input.previousVersion}.json`);
+  const previous = existsSync(previousPath) ? parseDrRecord(readFileSync(previousPath, 'utf8')) : null;
+  const gate = macHandDrGate({ previous, current });
+  if (gate.verdict === 'identity-mismatch' || gate.verdict === 'unsigned' || gate.verdict === 'adhoc')
+    throw new Error(`Mac helper DR gate refused the release: ${gate.verdict} (${gate.reasons.join('; ')})`);
+  const record: MacHandDrRecord = { schema: 1, version: input.version, app: drLine(current.app), helper: drLine(current.helper), verdict: gate.verdict };
+  mkdirSync(input.historyDir, { recursive: true });
+  writeFileSync(join(input.historyDir, `${input.version}.json`), `${JSON.stringify(record, null, 2)}\n`);
+  return { included: true, verdict: gate.verdict, note: gate.note, reasons: gate.reasons,
+    noticeLine: gate.verdict === 'changed' ? policy.reapproval_notice_line : null, record };
+}
+
+/** Only the `designated =>` line is kept (no executable path of the build host). */
+function drLine(text: string): string {
+  return /(?:^|\n)\s*(?:#\s*)?(designated\s*=>[^\n]+)/.exec(text)?.[1]?.trim() ?? '';
+}
+
+/** The helper's re-approval line goes right after the «macOS:» line · no line → the notice unchanged. */
+export function withMacHelperNoticeLine(notice: string, line: string | null | undefined): string {
+  if (!line) return notice;
+  const lines = notice.split('\n');
+  const index = lines.findIndex(entry => entry.startsWith('macOS:'));
+  if (index < 0) throw new Error('Release notice has no macOS line');
+  lines.splice(index + 1, 0, line.trim());
   return lines.join('\n');
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RAIL-CANARY-LADDER-GRAPH-1": {
+      "expect": "green",
+      "reason": "The agent compiler preserves canary metadata and ordinary gates across both YAML routes.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

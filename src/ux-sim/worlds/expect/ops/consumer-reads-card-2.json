@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CONSUMER-READS-CARD-2": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Legacy and indexed ticks skip PR 41 and land PR 42 with identical decisions and ordered ledger writes."
+    }
+  }
+}

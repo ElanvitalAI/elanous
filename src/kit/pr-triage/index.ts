@@ -102,7 +102,10 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
 }
 
 /** One open PR as the mission reads it (node.ts observe fills it from the organs' own files). */
+// Persist the raw status alongside facts so a policy change can re-evaluate green.
 export interface PrFacts {
+  readonly updatedAt?: string;
+  readonly receiptStatus?: string | null;
   readonly pr: number; readonly head: string; readonly title: string; readonly base: string; readonly branch: string;
   readonly draft: boolean; readonly body: string; readonly labels: readonly string[];
   /** ms of the head commit / last push · null = unknown (treated as fresh: protected) */
@@ -122,6 +125,31 @@ export interface PrFacts {
   readonly cell: string | null;
   /** the owner seat mails go to (writer seat resolution) */
   readonly owner: string;
+}
+
+// A missing/legacy or malformed observation is a cold start. Only receipt evidence
+// is reusable: holds, leases, reviews and in-main evidence can change independently.
+type ReceiptRow = Pick<PrFacts, 'pr' | 'head' | 'updatedAt' | 'receiptStatus' | 'olderReceipt' | 'redSteps'>;
+export function receiptCursor(previous: readonly ReceiptRow[] | undefined) {
+  const rows = new Map<number, ReceiptRow>();
+  if (Array.isArray(previous)) {
+    for (const p of previous) {
+      if (!p || !Number.isSafeInteger(p.pr) || rows.has(p.pr) || typeof p.head !== 'string'
+        || (p.updatedAt !== undefined && (typeof p.updatedAt !== 'string' || !Number.isFinite(Date.parse(p.updatedAt))))
+        || (p.receiptStatus !== null && typeof p.receiptStatus !== 'string')
+        || typeof p.olderReceipt !== 'boolean' || !Array.isArray(p.redSteps)
+        || !p.redSteps.every((step: unknown) => typeof step === 'string')) {
+        rows.clear();
+        break;
+      }
+      rows.set(p.pr, p);
+    }
+  }
+  return (pr: { number: number; head: string; updatedAt?: string }) => {
+    const row = rows.get(pr.number);
+    if (!row || !pr.updatedAt || row.updatedAt !== pr.updatedAt || row.head !== pr.head) return;
+    return { green: row.receiptStatus ?? null, olderReceipt: row.olderReceipt, redSteps: row.redSteps };
+  };
 }
 
 export type Flags = Readonly<Record<Flag, boolean>>;

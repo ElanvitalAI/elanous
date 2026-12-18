@@ -3,6 +3,9 @@ id: BRD-KPI-OK-QUIET
 title: 흐름 KPI 충족 → 행동 없음
 agent: brd
 assumptions: { seed: 1, clock: "2026-12-12T12:00:00+09:00", llm: stub }
+overlay:
+  merge:
+    card: { control_kpi: ready_to_claim_per_hour }
 ticks:
   - measures: { readyToClaimPerH: 50, readyCells: 52 }
     brain: []

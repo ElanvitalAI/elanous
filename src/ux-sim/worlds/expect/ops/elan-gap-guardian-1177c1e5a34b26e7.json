@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELAN-GAP-GUARDIAN-1177C1E5A34B26E7": {
+      "expect": "green",
+      "reason": "Guardian repairs failed host routes and verifies recovery on the next probe.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

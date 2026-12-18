@@ -19,7 +19,9 @@ export interface OpDecidePolicy {
   readonly per_tick_max: number;
   readonly card_repeat_min: number;
   readonly cover_retry_max: number;
-  readonly worktree_sweep: { readonly unused_min: number; readonly per_tick_max: number };
+  readonly worktree_sweep: { readonly unused_min: number; readonly per_tick_max: number; readonly read_budget_sec: number; readonly act_budget_sec: number; readonly remove_min_sec: number };
+  /** OP-CEO-TICK-TIMEOUT-1218: one deadline for every blocking call of an op-ceo-tick (op-mandate/live tickCalls) */
+  readonly tick: { readonly budget_sec: number; readonly min_call_sec: number };
   readonly digest: { readonly every_min: number; readonly max_rows: number };
   readonly paths: { readonly inbox: string; readonly ledger: string; readonly digest: string; readonly cursor: string };
   readonly doors: Readonly<Record<string, readonly string[]>>;
@@ -35,6 +37,7 @@ export function loadOpDecide(path = OP_DECIDE_PATH): OpDecidePolicy {
   for (const [k, kinds] of Object.entries(p?.cases ?? {})) for (const kind of kinds) if (!p.acts?.[kind]) errors.push(`cases.${k}: ${kind} not in acts`);
   for (const d of ['director-card', 'digest']) if (!p?.doors?.[d]) errors.push(`doors.${d}`);
   if (!(p?.per_tick_max > 0) || !(p?.digest?.every_min > 0) || !(p?.worktree_sweep?.unused_min > 0) || !(p?.card_repeat_min > 0) || !(p?.cover_retry_max > 0)) errors.push('per_tick_max · card_repeat_min · cover_retry_max · digest.every_min · worktree_sweep.unused_min > 0');
+  if (!(p?.worktree_sweep?.read_budget_sec > 0) || !(p?.worktree_sweep?.act_budget_sec > 0) || !(p?.worktree_sweep?.remove_min_sec > 0) || !(p?.tick?.budget_sec > 0) || !(p?.tick?.min_call_sec > 0)) errors.push('worktree_sweep.read_budget_sec · act_budget_sec · remove_min_sec · tick.budget_sec · tick.min_call_sec > 0 (OP-CEO-TICK-TIMEOUT-1218 — the tick must end inside the recipe timeout)');
   if (errors.length) throw new Error(`op-decide.yaml: ${errors.join(' · ')}`);
   return p;
 }

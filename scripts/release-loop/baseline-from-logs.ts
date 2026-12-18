@@ -90,3 +90,17 @@ export function baselineFromCutLogs(dir: string, expectedCommit?: string): { fai
       && leaves.some((name) => name.startsWith(`pod-${index}.`) || name.startsWith(`pod-${index}-`)));
   return { failures: [...failures].sort(), errors: [...errors].sort(), files: files.size, complete };
 }
+
+// Trigger ticks are JSONL, separate from gate shards. Select by observation time:
+// a collected fire can refer to a window earlier than the tick reporting it.
+export function* triggerFiresFromLogs(lines: Iterable<string>, from: Date, until: Date) {
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const tick = JSON.parse(line);
+    const at = Date.parse(tick.at);
+    if (!(at >= from.getTime() && at < until.getTime()) || !Array.isArray(tick.events)) continue;
+    for (const event of tick.events) {
+      if (event.event === 'fired') yield { at: tick.at as string, graphId: event.graphId as string, line: JSON.stringify(event) };
+    }
+  }
+}

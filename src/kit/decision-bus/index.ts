@@ -174,24 +174,52 @@ export interface DocRowHit { readonly row: ChangeLogRow; readonly commit: string
  * file git cannot show is counted in `skipped`, never a throw (the next tick tries again — the keys dedupe).
  */
 export function docRowsSince(git: GitRun, policy: Pick<DecisionBusPolicy, 'ref' | 'docs'>, sinceIso: string): { hits: DocRowHit[]; commits: number; skipped: number } {
-  const log = git(['log', '--first-parent', '--reverse', `--since=${sinceIso}`, '--format=%H', policy.ref, '--', policy.docs]);
+  // Raw first-parent diffs carry both blob IDs, including the actual parent outside the lookback.
+  const log = git(['log', '--first-parent', '--reverse', `--since=${sinceIso}`, '--format=%H', '--raw',
+    '--no-abbrev', '--diff-merges=first-parent', '--root', '--no-renames', policy.ref, '--', policy.docs]);
   if (log.status !== 0) return { hits: [], commits: 0, skipped: 1 };
-  const commits = log.stdout.split('\n').map((l) => l.trim()).filter((l) => /^[0-9a-f]{40}$/u.test(l));
-  const hits: DocRowHit[] = []; let skipped = 0;
+  const hits: DocRowHit[] = [];
+  let commits = 0; let skipped = 0; let commit = '';
   const direct = new RegExp(`^${policy.docs.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}/[^/]+\\.md$`, 'u');
-  for (const c of commits) {
-    const parent = git(['rev-parse', '--verify', '-q', `${c}^1`]);
-    const base = parent.status === 0 ? parent.stdout.trim() : null;
-    const names = base ? git(['diff', '--name-only', base, c, '--', policy.docs]) : git(['show', '--name-only', '--format=', c, '--', policy.docs]);
-    if (names.status !== 0) { skipped++; continue; }
-    for (const file of names.stdout.split('\n').map((l) => l.trim()).filter((l) => direct.test(l))) {
-      const after = git(['show', `${c}:${file}`]);
-      if (after.status !== 0) continue; // deleted in this commit — no new rows
-      const before = base ? git(['show', `${base}:${file}`]) : { status: 1, stdout: '' };
-      for (const row of newChangeLogRows(file, before.status === 0 ? before.stdout : '', after.stdout)) hits.push({ row, commit: c });
+  const changes: { commit: string; file: string; before: string; after: string }[] = [];
+  for (const line of log.stdout.split('\n')) {
+    if (/^[0-9a-f]{40}$/u.test(line)) { commit = line; commits++; continue; }
+    const match = /^:\d+ \d+ ([0-9a-f]{40}) ([0-9a-f]{40}) [AMT]\t(.+)$/u.exec(line);
+    if (!commit || !match || !direct.test(match[3]!)) continue;
+    changes.push({ commit, file: match[3]!, before: match[1]!, after: match[2]! });
+  }
+  // Bound the buffered history and share unchanged snapshots between adjacent edits.
+  const batchSize = 64;
+  for (let i = 0; i < changes.length; i += batchSize) {
+    const batch = changes.slice(i, i + batchSize);
+    const ids = new Set(batch.flatMap(c => [c.before, c.after]).filter(id => !/^0+$/u.test(id)));
+    const result = git(['cat-file', '--batch'], { input: [...ids].join('\n') + '\n' });
+    if (result.status !== 0) { skipped += batch.length; continue; }
+    // Git frames blobs by byte length, not JS character count.
+    const data = Buffer.from(result.stdout);
+    const blobs = new Map<string, string>();
+    let offset = 0;
+    for (const id of ids) {
+      const end = data.indexOf(10, offset);
+      if (end < 0) break;
+      const header = data.toString('utf8', offset, end);
+      offset = end + 1;
+      if (header === `${id} missing`) continue;
+      const [oid, type, size] = header.split(' ');
+      if (oid !== id || type !== 'blob' || !size || !/^\d+$/u.test(size)) break;
+      const next = offset + Number(size);
+      if (data[next] !== 10) break;
+      blobs.set(id, data.toString('utf8', offset, next));
+      offset = next + 1;
+    }
+    for (const { commit, file, before, after } of batch) {
+      const oldDoc = /^0+$/u.test(before) ? '' : blobs.get(before);
+      const newDoc = blobs.get(after);
+      if (oldDoc === undefined || newDoc === undefined) { skipped++; continue; }
+      for (const row of newChangeLogRows(file, oldDoc, newDoc)) hits.push({ row, commit });
     }
   }
-  return { hits, commits: commits.length, skipped };
+  return { hits, commits, skipped };
 }
 
 /** Post one pointer (idempotent by its key). The caller decides fail-open. */

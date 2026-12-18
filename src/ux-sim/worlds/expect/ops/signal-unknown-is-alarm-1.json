@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIGNAL-UNKNOWN-IS-ALARM-1": {
+      "expect": "green",
+      "reason": "DSP reports prolonged unknown or absent signals while preserving refill decisions",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

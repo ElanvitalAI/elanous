@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SIM-ISOLATION-STRIP-LAND-TRAIN-QUEUE": {
+      "expect": "green",
+      "reason": "Inherited land train queues are stripped in both CLI boundaries; explicit overrides and parent state are preserved.",
+      "greenSince": "SIM-ISOLATION-STRIP-LAND-TRAIN-QUEUE"
+    }
+  }
+}

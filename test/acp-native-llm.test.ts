@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { AcpBackendSpec } from '../src/acp/backend-registry';
 import type { LLMMessage, LLMStreamEvent } from '../src/llm';
 import { ACP_LLM_BACKENDS, buildSessionMeta, modelWithEffort, parseAcpModelRef, parseAgyUsage, parseClaudeUsage, type AcpLlmBackendId } from '../src/llm/acp-llm/backends';
@@ -162,7 +162,7 @@ describe('subscription windows (vendor status command · read only)', () => {
   });
   test('reader runs the declared command and parses it', async () => {
     const calls: string[] = [];
-    const usage = await readAcpSubscriptionUsage('agy', { run: async (cmd, args) => { calls.push(`${cmd} ${args.join(' ')}`); return 'Gemini Models\tFive Hour Limit Remaining\t5%\t2026-12-03T05:00:00Z\n'; } });
+    const usage = await readAcpSubscriptionUsage('agy', { run: async (cmd, args) => { calls.push(`${basename(cmd)} ${args.join(' ')}`); return 'Gemini Models\tFive Hour Limit Remaining\t5%\t2026-12-03T05:00:00Z\n'; } });
     expect(calls).toEqual(['agy -p /usage']);
     expect(usage.pools).toEqual([{ pool: 'Gemini Models', window: 'five_hour', remainingPct: 5, resetAt: '2026-12-03T05:00:00.000Z' }]);
   });

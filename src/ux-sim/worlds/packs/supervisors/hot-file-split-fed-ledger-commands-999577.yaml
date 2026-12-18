@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-FED-LEDGER-COMMANDS-999577, module: src/ux-sim/sim-world/supervisors/hot-file-split-fed-ledger-commands-999577.ts }

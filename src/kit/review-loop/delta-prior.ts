@@ -2,7 +2,7 @@
 // S: a delta round asks the reviewer to judge every prior must (`DELTA-FINDING <n>: FIXED|OPEN`).
 // C: the same finding was carried again every round (an OPEN carry re-wrapped «앞 지적(…): 앞 지적(…): …» ⊕ a [NEW-…] re-raise),
 //    12-11 #45340 mustFix 6 → 12 → 18 · 12-12 #45534 3 → 13; the reviewer could not judge them all → delta-assessment-incomplete.
-// A: one row per claim (findingClaim ⊕ reviewFindingKey) · a claim FIXED in an earlier round of the PR is dropped · security-4 rows first
+// A: one row per non-security claim (sameDeltaWording) · a claim FIXED in an earlier round of the PR is dropped · security-4 rows first
 //    and always shown · at most `max_findings` rows shown, the rest carried unassessed (never lost).
 // 세 얼굴: 관측 = the review row's `deltaPrior` receipt (input · shown · merged · droppedFixed · carried) /
 //          판단 근거 = graphs/policies/review-inter-round.yaml `delta_prior` ⊕ facts.same_overlap ⊕ classes.security4 /
@@ -11,9 +11,8 @@ import { reviewFindingKey } from '../../agent-substrate/review-finding-key.js';
 import { classifyFinding, findingClaim, type InterRoundPolicy } from './inter-round.js';
 
 /**
- * Same claim = the same reviewFindingKey after the carry wrapping is stripped (findingClaim: «앞 지적(…):» · «[NEW-…]» · «— 근거» tail).
- * Exact on purpose: two distinct musts of one review («Prior finding one» / «… two») are never folded by word overlap — a reworded
- * re-raise that slips through is bounded by `max_findings`, a wrongly folded real finding would be lost.
+ * Same symbol key = the same reviewFindingKey after the carry wrapping is stripped (findingClaim: «앞 지적(…):» · «[NEW-…]» · «— 근거» tail).
+ * Use sameDeltaWording for counting: a symbol may have multiple distinct defects.
  */
 export function sameDeltaClaim(a: string, b: string): boolean {
   return reviewFindingKey(findingClaim(a)).key === reviewFindingKey(findingClaim(b)).key;
@@ -64,18 +63,18 @@ export function consolidateDeltaPrior(
     const claim = findingClaim(finding);
     if (!claim) continue;
     const security4 = isSecurity(finding);
-    const same = rows.find((row) => sameDeltaClaim(row.claim, claim));
+    // Different failures can name the same symbol. Security rows each require their own judgment.
+    const same = !security4 && rows.find((row) => !row.security4 && sameDeltaWording(row.claim, claim));
     if (same) {
       merged += 1;
       // Keep the newest evidence line of the merged claim (the later carry is the fresher one).
       const evidence = latestEvidence(finding);
       if (evidence) Object.assign(same, { text: `${same.claim} — 근거: ${evidence}` });
-      if (security4 && !same.security4) Object.assign(same, { security4: true });
       continue;
     }
     // A claim FIXED in an earlier round is not judged again (a real reopen comes back as a new must · loop breaker counts it).
     // Security-4 rows are never dropped this way.
-    if (!security4 && (opts.fixed ?? []).some((f) => sameDeltaClaim(f, claim))) { droppedFixed += 1; continue; }
+    if (!security4 && (opts.fixed ?? []).some((f) => sameDeltaWording(f, claim))) { droppedFixed += 1; continue; }
     rows.push({ claim, text: deltaPriorRowText(finding), security4 });
   }
   const ordered = [...rows.filter((r) => r.security4), ...rows.filter((r) => !r.security4)];

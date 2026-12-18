@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-CAPACITY-FRONT-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-18 PIPELINE-STAGE-CAPACITY-OWNER",
+      "reason": "The 12-18 shape replayed through the shipped gatherer on real ledger files (gate-desk events · review stage ledger · train ledger · fed snapshots): stage targets are back-solved from the land target by the measured 6 h conversion rates (claimable capped at live hands × 2). Bottleneck = the front-most stage whose throughput is below target WITH its queue piled; when no below stage has a piled queue, the front-most below stage (the source) is the front red (r1n Ⓑ). Today supply (claimable 0 · 9 idle hands), impl when hands are busy, review when 40 GREENs wait (S2), pregate when 30 wait ≥ 30 min with room 0 (S4), supply by fallback when nothing piles; starved stages behind a jam are never red; an unmeasured stage before it holds the verdict; the doctor names the front stage's liaison-map owner instead of the merge-conflict refusal share. Organ KPIs come from the table and fire only on the organ's own bottleneck; an unmeasured KPI reaches the door as unmeasured (r1n Ⓒ①). Own-breach doors: DSP claim-for · RUN-DOCTOR assigner relaunch · TRAIN-MANAGER suppressed behind an upstream red · REVIEW-LOOP on review_oldest_queued_min re-fires the oldest queued review ask (#47568: asked 355 min, no request row) with another reviewer. A reviewer is dead only when an assignment waited 30 min with no result after it (r1n Ⓒ②: just assigned alive · 31 min open dead · answered alive). The 2 h capacity council writes one Rx row per red stage · breached KPI · capacity request (resource → the guardian ledger); its dead_reviewers row reaches REVIEW-LOOP's rx hook → reviewer-swap (r1n Ⓐ); it is not due again inside every_min."
+    }
+  }
+}

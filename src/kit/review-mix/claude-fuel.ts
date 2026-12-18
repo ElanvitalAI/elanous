@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -9,6 +10,24 @@ export const claudeFuelPath = (stateRoot: string): string => join(stateRoot, 're
 /** REVIEW-LOOP-TICK-FAST: when each account was last PROBED (success or not) — a probe that saw no rate_limit_event used to leave
  *  no trace, so every decision (one per waiting PR, every tick, every door) spawned `claude -p` again with its 90 s timeout. */
 export const claudeProbePath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel-probes.json');
+
+export interface ClaudeIdentity { readonly email: string; readonly orgId: string }
+type IdentifiedFuel = FuelSample & { readonly identity: ClaudeIdentity };
+
+/** Ask the CLI, not the directory name. Never expose its raw output. */
+export function claudeIdentity(home: string, isDefault: boolean): ClaudeIdentity | null {
+  try {
+    const env = { ...process.env };
+    if (isDefault) delete env.CLAUDE_CONFIG_DIR; else env.CLAUDE_CONFIG_DIR = home;
+    const r = spawnSync('claude', ['auth', 'status', '--json'], { encoding: 'utf8', timeout: 10_000, env });
+    if (r.status !== 0) return null;
+    const d = JSON.parse(r.stdout);
+    if (d.loggedIn !== true || typeof d.email !== 'string' || !d.email.trim() || typeof d.orgId !== 'string' || !d.orgId.trim()) return null;
+    return { email: d.email.trim().toLowerCase(), orgId: d.orgId.trim() };
+  } catch { return null; }
+}
+const identityKey = (i: ClaudeIdentity): string => JSON.stringify([i.email.trim().toLowerCase(), i.orgId.trim()]);
+const validIdentity = (i: ClaudeIdentity | undefined | null): i is ClaudeIdentity => !!i && typeof i.email === 'string' && !!i.email.trim() && typeof i.orgId === 'string' && !!i.orgId.trim();
 
 /** A home holds a login: `<home>/.credentials.json`, or a `.claude.json` with an oauthAccount (the default home's sits beside it). */
 export function homeLoggedIn(home: string, isDefault: boolean, userHome = homedir()): boolean {
@@ -74,6 +93,7 @@ export interface FuelDoorPort {
 export interface ClaudeSignalDeps {
   readonly stateRoot: string;
   readonly probe?: typeof probeClaudeFuel;
+  readonly identity?: typeof claudeIdentity;
   readonly loggedIn?: (home: string, isDefault: boolean) => boolean;
   /** absent = the live brain door · null = no door (tests that do not exercise it). */
   readonly door?: FuelDoorPort | null;
@@ -114,22 +134,34 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
   let dirty = false;
   const probePath = claudeProbePath(deps.stateRoot);
   const probes = readProbes(probePath);
+  const seen = new Map<string, string>();
   const out = reviewAccounts(hands).map((account) => {
     const isDefault = account === 'default';
     const home = accountHome(account, hands);
     const loggedIn = (deps.loggedIn ?? homeLoggedIn)(home, isDefault);
-    let sample = cache[account] ?? null;
+    const identity = loggedIn ? (deps.identity ?? claudeIdentity)(home, isDefault) : null;
+    const key = validIdentity(identity) ? identityKey(identity) : null;
+    const duplicateOf = key ? seen.get(key) : undefined;
+    if (key && !duplicateOf) seen.set(key, account);
+    let sample = cache[account] as IdentifiedFuel | null ?? null;
+    if (sample && (!key || !validIdentity(sample.identity) || identityKey(sample.identity) !== key)) {
+      delete cache[account]; dirty = true; sample = null;
+    }
+    const probeKey = key ? `${account}:${createHash('sha256').update(key).digest('hex')}` : account;
     const maxAgeMs = policy.claudePool.probeMaxAgeMin * 60_000;
     // one probe per account per probe_max_age_min, whatever it returned (a failed probe is not retried on the next PR)
-    const probedAt = probes[account];
+    const probedAt = probes[probeKey];
     const probedRecently = typeof probedAt === 'number' && now >= probedAt && now - probedAt < maxAgeMs;
-    if (loggedIn && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, account, now, maxAgeMs)) {
+    if (key && identity && !duplicateOf && (!sample || now - sample.at > maxAgeMs) && !probedRecently && claimProbe(probePath, probeKey, now, maxAgeMs)) {
       // the claim is written BEFORE the probe (#43194 review): a concurrent process (another door · the train) sees it and skips
       const fresh = (deps.probe ?? probeClaudeFuel)(account, home, isDefault, policy.claudePool.probeModel, now);
-      if (fresh) { sample = fresh; cache[account] = fresh; dirty = true; }
+      const after = (deps.identity ?? claudeIdentity)(home, isDefault);
+      const verified = validIdentity(after) && identityKey(after) === key;
+      if (!verified) { sample = null; delete cache[account]; dirty = true; }
+      if (fresh && verified) { sample = { ...fresh, identity }; cache[account] = sample; dirty = true; }
       // REVIEW-ROUTE-HONORS-MIX ②: the brain door's quota hold on THIS account stays until a success on it — no Claude review runs
       // while held, so none comes (12-14 → 12-18 self-perpetuating). A fresh sample of this account with room is that success.
-      if (fresh && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
+      if (fresh && verified && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
         const door = deps.door === undefined ? liveFuelDoor() : deps.door;
         const held = door?.holdNow('claude', account);
         // only a QUOTA hold is room-shaped — a sign-in / unusable / auth hold is not cleared by a fuel sample (#47115 r1 m1)
@@ -143,7 +175,7 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
         }
       }
     }
-    return { account, home, loggedIn, sample, resetHint: hands.accounts[account]?.resetHint ?? null };
+    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : loggedIn && !key ? 'account identity unavailable — unmeasured' : undefined, resetHint: hands.accounts[account]?.resetHint ?? null };
   });
   if (dirty) writeFuel(path, cache);
   return out;

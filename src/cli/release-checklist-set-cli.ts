@@ -15,6 +15,7 @@ import { readChecklistContext } from './release-checklist-read-cli.js';
 import { parseElsLs } from '../els/els-self-context.js';
 import { CliUserError } from './cli-user-error.js';
 import { callerSeat } from '../kit/mail-route/sender.js';
+import { CONTRACT_OPTION_HELP, PROOF_COMMAND_OPTION_HELP, PROOF_UNIVERSE_OPTION_HELP, REASON_OPTION_HELP, prepareChecklistAmend, reportChecklistAmend } from './release-checklist-amend.js';
 
 function ceoMinutes(value: string): number {
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new CliUserError('대표 손 분량은 0 이상의 정수 분이어야 한다');
@@ -141,6 +142,12 @@ export function registerReleaseChecklistSetCommand(
     .option('--body <text>', '내용 — 무엇·왜 (빈 문자열이면 지운다)')
     .option('--done <criterion>', '완료 판정식 (빈 문자열이면 지운다)')
     .option('--source <quote>', '출처 — 요청 원문 또는 원 우편 id (빈 문자열이면 지운다)')
+    // CHECKLIST-CONTRACT-AMEND (12-18): this leaf IS the installed `set` (cli-lazy-import.yaml release-set) — the amend options
+    // live here too, through the one module the full CLI uses (CHECKLIST-PROOF-AMEND #46837 had reached the full CLI only).
+    .option('--contract <file>', CONTRACT_OPTION_HELP)
+    .option('--proof-universe <universe>', PROOF_UNIVERSE_OPTION_HELP)
+    .option('--proof-command <command>', PROOF_COMMAND_OPTION_HELP)
+    .option('--reason <reason>', REASON_OPTION_HELP)
     .action(
       async (
         ids: string[],
@@ -148,6 +155,10 @@ export function registerReleaseChecklistSetCommand(
           body?: string;
           done?: string;
           source?: string;
+          contract?: string;
+          proofUniverse?: string;
+          proofCommand?: string;
+          reason?: string;
           ref?: string[];
           status?: string;
           evidence?: string;
@@ -185,11 +196,14 @@ export function registerReleaseChecklistSetCommand(
           opts.ref === undefined &&
           opts.body === undefined &&
           opts.done === undefined &&
-          opts.source === undefined
+          opts.source === undefined &&
+          opts.contract === undefined &&
+          opts.proofUniverse === undefined &&
+          opts.proofCommand === undefined
         )
           throw new CliUserError(
             '갱신할 칸을 지정하라',
-            '--ref · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve · --body · --done · --source 중 하나',
+            '--ref · --status · --evidence · --owner · --disposition · --kind · --priority · --deadline-version · --predecessor · --ceo-minutes · --ceo-date · --accelerator · --no-accelerator · --reserve · --no-reserve · --body · --done · --source · --contract · --proof-universe · --proof-command 중 하나',
           );
         // #134310 ① ⊕ CEO 11-23 relaxation ⊕ JUD-GREEN-CREDENTIAL: the server-confirmed seat is preferred; when els cannot
         // confirm one, the seat's normal identity (ELANOUS_TRACK · ELANOUS_SEAT · seats/<SEAT> cwd) writes. Hardening = SMARTSEC FU.
@@ -220,6 +234,7 @@ export function registerReleaseChecklistSetCommand(
           }
         }
         if (!mayWriteReleaseChecklist(cmd, deps)) return;
+        const amend = prepareChecklistAmend(version, ids, opts);
         const dispatchKind = opts.kind && !['screen', 'postpub'].includes(opts.kind) ? (opts.kind as ChecklistDispatchKind) : undefined;
         const data = setItems(
           version,
@@ -246,9 +261,11 @@ export function registerReleaseChecklistSetCommand(
             ...(opts.body !== undefined ? { body: opts.body.trim() ? opts.body : null } : {}),
             ...(opts.done !== undefined ? { doneCriterion: opts.done.trim() ? opts.done : null } : {}),
             ...(opts.source !== undefined ? { source: opts.source.trim() ? opts.source : null } : {}),
+            ...amend.patch,
           },
           writer.by,
         );
+        reportChecklistAmend(data, ids, amend);
         for (const id of ids) {
           const item = data.items.find((entry) => entry.id === id);
           const why = item?.kind === 'screen' && item.status === 'green' ? parityGap(item.evidence) : null;

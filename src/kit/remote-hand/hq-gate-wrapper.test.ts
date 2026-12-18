@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createWorkerRunner } from '../hq-query-gate/worker-client.js';
 import { remoteHandWrapper } from './index.js';
 import { createHqGate, FALLBACK_HQ_GATE_POLICY } from '../hq-query-gate/index.js';
 
@@ -60,6 +62,27 @@ describe('remote hand wrapper — HQ gate first, ssh on any miss', () => {
     expect([r.rc, r.out]).toEqual([0, 'via ssh\n']);
     expect(r.ssh).toContain('ssh -o BatchMode=yes -o ConnectTimeout=8 mshq');
     expect(r.ssh).toContain('ELANOUS_TRACK=HAND-CLAIM');
+  });
+  test('timed-out walk → real 503 → wrapper falls back to ssh CLI', async () => {
+    const worker = join(T, 'slow-walk.cjs');
+    writeFileSync(worker, `const {parentPort}=require('node:worker_threads'); parentPort.on('message', m => { parentPort.postMessage({id:m.id,started:true}); setTimeout(() => parentPort.postMessage({id:m.id,ok:true,answer:{kind:'answered',code:0,stdout:'late',stderr:'',ageMs:0,source:'cache'}}), 3000); });`);
+    const policy = { ...FALLBACK_HQ_GATE_POLICY, queryTimeoutMs: 250 };
+    const runner = createWorkerRunner(() => policy, { url: pathToFileURL(worker) });
+    const gate = createHqGate({ policy: () => policy, run: (q, ms) => runner.run(q, ms) });
+    const statuses: number[] = [];
+    const live = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async req => { const res = await gate.handle(req); statuses.push(res.status); return res; } });
+    try {
+      const url = `http://127.0.0.1:${live.port}`;
+      const first = await fetch(`${url}/hq/q?a=work&a=next&seat=HAND-07`);
+      expect(first.status).toBe(503);
+      expect(await first.text()).toContain('no answer');
+      const started = Date.now();
+      const r = await runWrapper('HAND-07', ['work', 'next'], url);
+      expect(statuses).toEqual([503, 503]);
+      expect([r.rc, r.out]).toEqual([0, 'via ssh\n']);
+      expect(r.ssh).toContain('ELANOUS_TRACK=HAND-07');
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally { live.stop(true); runner.close(); }
   });
   test('nexus down (nothing listening) → the ssh path, rc 0', async () => {
     const dead = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('') });

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SECURITY-FU-42643
+    module: src/ux-sim/sim-world/ops/security-fu-42643.ts

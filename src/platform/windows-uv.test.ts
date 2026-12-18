@@ -221,3 +221,42 @@ test('locked first install restores ownership and rebuilds even if python.exe su
   expect(existsSync(residue)).toBe(false);
   expect(readFileSync(marker, 'utf8')).toBe('3.12.12');
 });
+
+test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an exception, and another run leaves it alone', () => {
+  const { host, venv, uv } = fixture();
+  const parent = dirname(venv);
+  mkdirSync(dirname(uv), { recursive: true });
+  writeFileSync(uv, 'uv');
+  let venvFails = true;
+  const run: WindowsPythonRun = (cmd, args) => {
+    if (cmd === uv) {
+      if (args[0] === '--version') return { code: 0, stdout: 'uv 0.12.18' };
+      if (args[0] === 'venv') {
+        // uv leaves a half-made folder behind when it fails (12-18 arm64: Scripts\python.exe held by a scanner)
+        mkdirSync(join(args.at(-2)!, 'Scripts'), { recursive: true });
+        if (venvFails) return { code: 1, stdout: '' };
+        writeFileSync(join(args.at(-2)!, 'Scripts', 'python.exe'), 'new');
+      }
+      return { code: 0, stdout: '' };
+    }
+    if (args[0] === '--version') return { code: 0, stdout: 'Python 3.12.12' };
+    return { code: 0, stdout: join(parent, 'cpython') };
+  };
+  const staging = () => readdirSync(parent).filter(n => n.startsWith('.venv-staging-'));
+  const locked = (dir: Parameters<typeof rmSync>[0], opts?: Parameters<typeof rmSync>[1]) => {
+    if (String(dir).includes('.venv-staging-')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    rmSync(dir, opts);
+  };
+  const first = windowsPython({ ...host, run, removeStaging: locked }).repair();
+  expect(first.ok).toBe(false);
+  expect(first.value).toContain('uv venv');
+  expect(first.warning).toMatch(/^이번 실행의 \S+\.venv-staging-\S+ \(EPERM\) 를 지우지 못함/);
+  expect(first.warning).toContain(join(parent, '.venv-staging-'));
+  const leftover = staging();
+  expect(leftover.length).toBe(1);
+  venvFails = false;
+  const second = windowsPython({ ...host, run }).repair();
+  expect(second.ok).toBe(true);
+  expect(second.warning).toBeUndefined();
+  expect(staging()).toEqual(leftover);
+});

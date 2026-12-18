@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: REVIEW-STALL-INFINITE-RETRY
+    module: src/ux-sim/sim-world/ops/review-stall-infinite-retry.ts

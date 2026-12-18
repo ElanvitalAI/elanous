@@ -6,12 +6,15 @@ version: 1
 # Claude review accounts of accounts.yaml (fuel samples · fuel.stop_at · five_hour_hold) · cap_percent = a lower stop line for reviews.
 # No row / no sample / rejected / overage = 0 (fail-closed). A new login = one more account row on the next reading.
 adaptive:
-  # When only these two have room, alternate by PR number regardless of relative pace.
-  equal_pair: [terra, grok]
+  # REVIEW-MIX-DROP-GROK (12-18 지시 13:4x): grok left the review set — its equal_pair [terra, grok] and supply row are gone (git history).
   floor_percent: 5
   ceiling_percent: 60
   min_hours: 1
   unknown_reset_hours: 168
+  # REVIEW-AMPLE-SUBSCRIPTION-FLOOR (12-18 지시 «terra · agy neon · claude-acp 위주» · 구독은 안 쓰면 사라진다): a reviewer whose best
+  # live account still holds ≥ min_headroom_percent (stop line − used) keeps ≥ floor_percent of the split however far its reset is —
+  # %/h alone never starves an ample subscription. Σ floors > 100 → scaled to fit. Ranges: both 0–100 · floor ≤ ceiling_percent.
+  ample_floor: { min_headroom_percent: 50, floor_percent: 25 }
   # GUARDIAN-ALLOC-PUBLISH-LIVE: the Guardian pulse (15 min) publishes the split · a snapshot older than this = stale → computed live
   snapshot_max_age_min: 20
   supply:
@@ -19,4 +22,3 @@ adaptive:
     claude-acp: { pool: claude }
     gemini-acp: { pace: 'agy:Gemini Models' }
     agy-claude: { pace: 'agy:Claude and GPT models' }
-    grok: { pace: grok, cap_percent: 70 }

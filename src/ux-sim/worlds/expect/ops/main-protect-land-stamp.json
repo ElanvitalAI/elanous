@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAIN-PROTECT-LAND-STAMP": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The gh door stamps elanous/land-train on the PR head right before a land-train merge, refuses that status write from any other actor, leaves hand merges unstamped, and never blocks the merge when the stamp write fails."
+    }
+  }
+}

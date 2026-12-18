@@ -36,6 +36,16 @@ function getPolicy() {
     ? require('yaml').parse(require('node:fs').readFileSync(resolve(__dirname, '../../graphs/policies/shell-profiles.yaml'), 'utf8'))
     : require('../../graphs/policies/shell-profiles.yaml');
 }
+// Same two forms for the pwsh runtime lock (WIN-PWSH7-CHILD-FIRST). Read raw here, not through win-pwsh-runtime.ts: that
+// module imports this file (cycle) and Electron's Node cannot require TypeScript. win-pwsh-runtime.ts validates the same
+// YAML · the paths and marker name below are pinned to its exports by src/platform/win-powershell-child.test.ts.
+let runtimeLock;
+function getRuntimeLock() {
+  return runtimeLock ??= unbundledNode()
+    ? require('yaml').parse(require('node:fs').readFileSync(resolve(__dirname, '../../graphs/policies/win-pwsh-runtime.lock.yaml'), 'utf8'))
+    : require('../../graphs/policies/win-pwsh-runtime.lock.yaml');
+}
+const RUNTIME_MARKER = '.elanous-runtime.json';
 
 function legacyPowerShell(parent = process.env) {
   const { powershell_child, profiles } = getPolicy();
@@ -46,12 +56,37 @@ function legacyPowerShell(parent = process.env) {
 
 function resolvePowerShell(parent = process.env, options = {}) {
   const { powershell_child: config, profiles: shells } = getPolicy();
+  // WIN-PWSH7-CHILD-FIRST — the Elanous-owned pwsh 7 first: desktop bundle (`bundled_env`) → user scope. A folder counts
+  // only when its marker (written last, after the hash and Authenticode checks) names the lock's version · this machine's
+  // arch · the lock's ZIP SHA256 and pwsh.exe is there; otherwise it is skipped. No probe and no signature check per spawn —
+  // doctor re-verifies the folder (WINDOWS-PS-AUTOMATION §0.2).
+  const lock = getRuntimeLock();
+  const fs = options.fs ?? require('node:fs');
+  const arch = (parent.PROCESSOR_ARCHITEW6432 || parent.PROCESSOR_ARCHITECTURE || '').toUpperCase() === 'ARM64' ? 'arm64' : 'x64';
+  const zipSha256 = lock?.arch?.[arch]?.sha256;
+  const userRoot = parent.LOCALAPPDATA && win32.isAbsolute(parent.LOCALAPPDATA) && lock?.dir
+    ? win32.join(parent.LOCALAPPDATA, 'Elanous', 'runtime', lock.dir) : undefined;
+  const bundle = config.bundled_env && parent[config.bundled_env];
+  const rejected = bundle && userRoot && fs.existsSync(win32.join(userRoot, config.bundled_skip));
+  const own = typeof lock?.version === 'string' && typeof lock.dir === 'string' && typeof zipSha256 === 'string' ? [
+    rejected ? undefined : bundle,
+    userRoot && win32.join(userRoot, lock.version),
+  ] : [];
+  for (const dir of own) {
+    if (!dir || !win32.isAbsolute(dir)) continue;
+    let marker;
+    try { marker = JSON.parse(fs.readFileSync(win32.join(dir, RUNTIME_MARKER), 'utf8')); } catch { continue; }
+    if (marker?.schema !== 1 || marker.version !== lock.version || marker.arch !== arch || marker.zipSha256 !== zipSha256) continue;
+    const file = win32.join(dir, 'pwsh.exe');
+    if (fs.existsSync(file)) return { file, version: lock.version };
+  }
   const probe = options.probe ?? spawnSync;
   const opts = { env: parent, windowsHide: true, encoding: 'utf8', timeout: Math.max(1, config.probe_timeout_ms) };
   const paths = shells.pwsh.locations.map(({ root, path }) =>
     parent[root] && win32.isAbsolute(parent[root]) ? win32.join(parent[root], path) : undefined);
-  for (const file of new Set([options.runtime ?? config.runtime, ...paths, options.discovered])) {
+  for (const file of new Set([...paths, options.discovered])) {
     if (!file || !win32.isAbsolute(file) || !/[\\/]pwsh\.exe$/i.test(file)) continue;
+    if (rejected && win32.normalize(file).toLowerCase() === win32.join(bundle, 'pwsh.exe').toLowerCase()) continue;
     const result = probe(file, ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'], opts);
     const version = result?.stdout?.trim();
     if (result?.status === 0 && /^7\.\d+\.\d+(?:[-+].*)?$/.test(version)) return { file, version };

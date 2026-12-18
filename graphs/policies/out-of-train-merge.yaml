@@ -1,0 +1,19 @@
+# MAIN-OUT-OF-TRAIN-MERGE-DETECT 정책 — read by src/kit/out-of-train-merge parseOutOfTrainPolicy.
+# Every first-parent commit on `ref` is checked against the landing ledgers (land-graph/ledger.jsonl «landed» ⊕ train.jsonl
+# «train.landed»). A commit neither ledger names — a direct push, a `gh pr merge` outside the land graph — is an out-of-train merge:
+# one alert to `alert_to` (deduped by SHA) and one ratchet re-gate (GATE-DESK pregate-light at the merged head · it runs
+# rules-and-ratchets) when the subject carries its PR number.
+# Carrier = the EXISTING loop agent whose tick runs it (no new runner · timer · script) — src/loop-agent/v3/obligation-kind.ts land slot.
+version: 1
+cell: MAIN-OUT-OF-TRAIN-MERGE-DETECT
+carrier: admin
+ref: origin/main
+lookback_min: 180        # how far back each tick reads main (a tick that missed a few still sees them)
+grace_min: 10            # a merge younger than this is «pending» — the land/train ledger row may trail the push by a tick
+alert_to: TRAIN-MANAGER  # the landing line's owner
+recheck: pregate-light   # pregate-light = re-gate the merged head on the gate desk · none = alert only
+max_acts_per_tick: 5     # a flood (first run on a host · a mass push) is bounded — the rest next tick
+seen_max: 2000           # the acted-on SHA memory keeps only the newest this many (restart-safe dedup · bounded file)
+# subjects that are not landings by design (exact prefixes · no regex)
+exempt_subject_prefixes:
+  - "Revert \""

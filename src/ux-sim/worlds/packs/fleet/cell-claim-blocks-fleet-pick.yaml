@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CELL-CLAIM-BLOCKS-FLEET-PICK
+    module: src/ux-sim/sim-world/fleet/cell-claim-blocks-fleet-pick.ts

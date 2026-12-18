@@ -358,7 +358,7 @@ describe('STUCK-HAND-DETECTION policy & E4 across 5 seeds', () => {
       expect(remainingOpen.length).toBe(0);
     });
 
-    test(`seed ${seed} · 30m unanswered escalation climbs ladder (TC→OP, OP→CLAUDE-OP/CEO) without digest folding or voice-cap drop`, () => {
+    test(`seed ${seed} · 30m unanswered escalation climbs ladder (TC→OP, OP→COS/CEO) without digest folding or voice-cap drop`, () => {
       const now = new Date(Date.parse('2026-12-01T10:00:00.000Z') + seed * HOUR_MS);
       const nowMs = now.getTime();
       const seatsTc = [1, 2, 3].map(i => `SIM-TC-H-${seed}-${i}`);
@@ -376,7 +376,7 @@ describe('STUCK-HAND-DETECTION policy & E4 across 5 seeds', () => {
         expect(early.decisionCards[0]?.to).toBe('TC');
         expect(early.escalations.length).toBe(0);
 
-        // At 31 min unanswered: TC escalates to OP; OP escalates to CLAUDE-OP (CEO copy) — neither folded into digest
+        // At 31 min unanswered: TC escalates to OP; OP escalates to COS (CEO copy) — neither folded into digest
         const lateSummary = summarizeStuckHands({
           blocks: [
             ...seatsTc.map(s => ({ by: s, on: 'TC', cell: `CELL-${s}`, reason: 'TC 무응답 31m', at: new Date(nowMs - 31 * MINUTE_MS).toISOString() })),
@@ -385,7 +385,7 @@ describe('STUCK-HAND-DETECTION policy & E4 across 5 seeds', () => {
           nowMs,
         });
         const late = evaluateStuckDecisionAndEscalation({ summary: lateSummary, store, ladder, policy: POLICY, nowMs });
-        expect(late.escalations.map(e => e.to).sort()).toEqual(['CLAUDE-OP', 'OP']);
+        expect(late.escalations.map(e => e.to).sort()).toEqual(['COS', 'OP']);
         for (const esc of late.escalations) {
           expect(esc.routerVerdict).toBe('wake-now');
           expect(esc.digestFolded).toBe(false);

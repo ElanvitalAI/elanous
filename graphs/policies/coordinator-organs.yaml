@@ -58,6 +58,52 @@ mail_route:
   full_claim_senders: [DSP, COS, RELEASE-ROCKET]   # MACHINE-MAIL-NOT-CELL: the machine senders file no goal any more (their lane holds it)
   # Send the fleet author the evidence needed to investigate recovery breaches.
   goal_guidance:
+    # OP baton recovery: do not confuse a delegated goal with evidence of a safe restart.
+    - sender: OP
+      body_pattern: '(?:#423916|baton 복구선)[\s\S]*#424075[\s\S]*unhealthy[\s\S]*OP 재시작'
+      text: >-
+        Compare msg:424077, #423916 and #424075 with the DSP delegation ledger to identify the acting seat and its owner.
+        Verify the original health receipt and safe handoff for that seat, including evidence and timestamps.
+        Record the findings in the existing HQ file seat-state/OP/evidence/baton-restart-421965.md.
+        If access or evidence is missing, record the specific blocker, owner, 20:45Z deadline and next check in that file.
+        Do not restart OP until both health and handoff are verified. Never infer either from an acknowledgment.
+    - sender: WORK-STIMULUS-PULL
+      body_pattern: '^\[사건 supply-hole:SOLAR-ONBOARDING-OPENROUTER · P1\]'
+      text: >-
+        msg:424016과 supply-hole:SOLAR-ONBOARDING-OPENROUTER 사건 원장 및 0.4.19 칸의 현재 상태와
+        주인·배정·선행 조건을 확인하고 UX와 DSP supply-refill이 미배정과 자극의 원인을 조사한다.
+        Solar 온보딩의 자격 증명 설정, 첫 대화와 구현 역할 및 앱 흐름을 검증하고 필요한 일을 배정·수행한다.
+        전체 보드 재조회와 변경 전후 증거로 원인 정상화를 확인한 뒤에만 권한 있는 사건 원장에서 resolve한다.
+        이미 해결됐으면 상태와 증거를 확인한다. 접수·위임만으로 닫지 않으며 권한이나 증거가 부족하면
+        누락 근거와 책임자, 다음 단계를 남기고 미결로 유지한다.
+    - sender: WORK-STIMULUS-PULL
+      body_pattern: '^\[사건 supply-hole:APP-VERSION-HISTORY-LIVE · P1\]'
+      text: >-
+        msg:424013과 supply-hole:APP-VERSION-HISTORY-LIVE 사건 원장, 0.4.19 칸의 상태·주인·배정·선행 조건을 확인한다.
+        UX와 DSP supply-refill이 미배정과 자극의 원인을 조사하고 담당자를 배정한다.
+        앱 버전 자동 저장과 설치된 versionId 대조가 실제로 동작하는지 검증하고 남은 작업을 수행한다.
+        전체 보드 재조회와 변경 전후 증거로 원인 정상화를 확인한 뒤에만 권한 있는 사건 원장에서 resolve한다.
+        이미 해결됐으면 증거만 확인한다. 접수·위임만으로 닫지 않고 권한이나 증거가 부족하면
+        누락 근거와 책임자, 다음 단계를 남기고 미결로 유지한다.
+    - sender: WORK-STIMULUS-PULL
+      body_pattern: '^\[사건 supply-hole:APP-WEB-DRIVE · P1\]'
+      text: >-
+        msg:424012와 supply-hole:APP-WEB-DRIVE 사건 원장 및 0.4.19 칸의 현재 상태와
+        주인·배정·선행 조건을 확인하고 DSP supply-refill과 협력해 미배정 및 자극의 원인을 조사한다.
+        필요한 일을 실제 배정·수행하여 공급을 정상화하고 변경 전후 관측과 증거로 원인 정상화를 확인한 뒤에만
+        권한 있는 사건 원장 resolve를 실행한다. 이미 해결된 사건은 상태와 증거만 확인한다.
+        접근·권한 또는 정상화 증거가 없으면 누락 근거, 책임자와 다음 단계를 남기고 미결로 유지한다.
+        접수나 위임만으로 해결을 주장하지 않는다.
+    - sender: WORK-STIMULUS-PULL
+      body_pattern: '^\[사건 supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE · P1\]'
+      text: >-
+        msg:424011과 supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE 사건 원장 및 0.4.19 칸의 현재 상태와
+        주인·배정·선행 조건을 확인하고 DSP supply-refill과 협력해 미배정 및 자극의 원인을 조사한다.
+        기존 docs/conductor/PWA-HOSTING-STRATEGY.md의 공통 정적 셸과 각자 컴퓨팅 경계를 확인하고,
+        필요한 일을 실제 배정·수행하여 공급을 정상화한다. 현재 관측과 변경 전후 증거로 원인 정상화를 확인한 뒤에만
+        권한 있는 사건 원장 resolve를 실행한다. 이미 해결된 사건은 상태와 증거만 확인한다.
+        접근·권한 또는 정상화 증거가 없으면 누락 근거, 책임자와 다음 단계를 남기고 미결로 유지한다.
+        접수나 위임, 문서의 존재만으로 해결을 주장하지 않는다.
     - sender: COS
       body_pattern: 'c-f0c7c175.*hand-05-desktop-env-402810\.md'
       text: >-

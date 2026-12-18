@@ -1,7 +1,8 @@
-import { afterEach, expect, test } from 'bun:test';
+import { createHash, Hash } from 'node:crypto';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { defaultCapabilityRegistryForGraph } from './plugin-graph-providers.js';
 import { emptyGraphCapabilityRegistry } from './capabilities.js';
 import { createDashboardGraphRouteDispatcher, dispatchVerifiedDashboardGraph } from '../dashboard/plugin-route-adapter.js';
@@ -94,4 +95,144 @@ test('declared build factory receives the graph root and module confinement rema
     } } },
   }));
   await expect(defaultCapabilityRegistryForGraph(box.graph, graphRoot)).rejects.toThrow('shared graph runner');
+});
+
+test('a declared provider digest is checked before evaluating its module', async () => {
+  const box = fixture();
+  const manifestPath = join(box.plugin, 'plugin.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.extensions['ai.elanous'].graphProviders['graph/read.yaml'].sha256 = '0'.repeat(64);
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  await expect(defaultCapabilityRegistryForGraph(box.graph)).rejects.toThrow('provider digest mismatch');
+});
+
+test('a matching provider digest preserves both member store providers', async () => {
+  const box = fixture();
+  const manifestPath = join(box.plugin, 'plugin.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.extensions['ai.elanous'].graphProviders['graph/read.yaml'].sha256 =
+    createHash('sha256').update(readFileSync(resolve(import.meta.dir, '../..', modulePath))).digest('hex');
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const registry = await defaultCapabilityRegistryForGraph(box.graph);
+  expect(registry.providers.map(provider => provider.id).sort()).toEqual([
+    'nexus-member-graph-store-read',
+    'nexus-member-graph-store-write',
+  ]);
+});
+
+test('reloading a provider after updating its file and manifest digest executes the new module', async () => {
+  const box = fixture();
+  const providerDir = mkdtempSync(join(import.meta.dir, '.tmp-provider-'));
+  dirs.push(providerDir);
+  const providerFile = join(providerDir, 'provider.ts');
+  const relativeModule = relative(resolve(import.meta.dir, '../..'), providerFile).split(sep).join('/');
+  const manifestPath = join(box.plugin, 'plugin.json');
+  const marker = join(box.plugin, 'evaluated');
+  const writeProvider = (providerId: string) => {
+    const source = `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(marker)}, ${JSON.stringify(providerId)});
+export function createTestRegistry() {
+  return { contracts: {}, providers: [{ id: ${JSON.stringify(providerId)}, provides: [], register() {} }] };
+}\n`;
+    writeFileSync(providerFile, source);
+    const sha256 = createHash('sha256').update(readFileSync(providerFile)).digest('hex');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.extensions['ai.elanous'].graphProviders['graph/read.yaml'] = {
+      module: relativeModule,
+      factory: 'createTestRegistry',
+      sha256,
+    };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+  };
+
+  writeProvider('rejected');
+  for (const sha256 of ['invalid', '0'.repeat(64)]) {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.extensions['ai.elanous'].graphProviders['graph/read.yaml'].sha256 = sha256;
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    await expect(defaultCapabilityRegistryForGraph(box.graph)).rejects.toThrow('provider digest mismatch');
+    expect(existsSync(marker)).toBe(false);
+  }
+
+  writeProvider('provider-v1');
+  const first = await defaultCapabilityRegistryForGraph(box.graph);
+  expect(first.providers.map(provider => provider.id)).toEqual(['provider-v1']);
+
+  await defaultCapabilityRegistryForGraph(box.graph);
+  expect(readFileSync(marker, 'utf8')).toBe('provider-v1');
+
+  writeProvider('provider-v2');
+  const hashing: { digest(encoding: 'hex'): string } = Hash.prototype;
+  const digest = hashing.digest;
+  const swap = spyOn(hashing, 'digest').mockImplementationOnce(function (this: Hash) {
+    const result = digest.call(this, 'hex');
+    writeFileSync(providerFile, 'throw new Error("evaluated unverified replacement")');
+    return result;
+  });
+  try {
+    const second = await defaultCapabilityRegistryForGraph(box.graph);
+    expect(swap).toHaveBeenCalled();
+    expect(second.providers.map(provider => provider.id)).toEqual(['provider-v2']);
+  } finally {
+    swap.mockRestore();
+  }
+});
+
+test('loads a .tsx provider containing JSX when digest is declared', async () => {
+  const box = fixture();
+  const providerDir = mkdtempSync(join(import.meta.dir, '.tmp-provider-tsx-'));
+  dirs.push(providerDir);
+  const providerFile = join(providerDir, 'provider.tsx');
+  const source = `/** @jsxRuntime classic */
+/** @jsx h */
+const h = (tag: string, props: Record<string, unknown> | null) => ({ tag, props });
+const view = <div data-ok="1" />;
+export function createTestRegistry() {
+  return { contracts: {}, providers: [{ id: view.tag === 'div' ? 'tsx-provider' : 'bad', provides: [], register() {} }] };
+}
+`;
+  writeFileSync(providerFile, source);
+  const sha256 = createHash('sha256').update(readFileSync(providerFile)).digest('hex');
+  const manifestPath = join(box.plugin, 'plugin.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.extensions['ai.elanous'].graphProviders['graph/read.yaml'] = {
+    module: relative(resolve(import.meta.dir, '../..'), providerFile).split(sep).join('/'),
+    factory: 'createTestRegistry',
+    sha256,
+  };
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  const registry = await defaultCapabilityRegistryForGraph(box.graph);
+  expect(registry.providers.map(provider => provider.id)).toEqual(['tsx-provider']);
+});
+
+test('the same JSX .tsx provider loads identically with and without a declared digest', async () => {
+  const providerDir = mkdtempSync(join(import.meta.dir, '.tmp-provider-tsx-same-'));
+  dirs.push(providerDir);
+  const providerFile = join(providerDir, 'provider.tsx');
+  writeFileSync(providerFile, `/** @jsxRuntime classic */
+/** @jsx h */
+const h = (tag: string, props: Record<string, unknown> | null) => ({ tag, props });
+const view = <section data-kind="jsx" />;
+export function createTestRegistry() {
+  return { contracts: {}, providers: [{ id: 'tsx-' + view.tag + '-' + String(view.props?.['data-kind']), provides: [], register() {} }] };
+}
+`);
+  const sha256 = createHash('sha256').update(readFileSync(providerFile)).digest('hex');
+  const module = relative(resolve(import.meta.dir, '../..'), providerFile).split(sep).join('/');
+  const load = async (digest: string | undefined) => {
+    const box = fixture();
+    const manifestPath = join(box.plugin, 'plugin.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    manifest.extensions['ai.elanous'].graphProviders['graph/read.yaml'] = digest === undefined
+      ? { module, factory: 'createTestRegistry' }
+      : { module, factory: 'createTestRegistry', sha256: digest };
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const registry = await defaultCapabilityRegistryForGraph(box.graph);
+    return registry.providers.map(provider => provider.id);
+  };
+  const withoutDigest = await load(undefined);
+  const withDigest = await load(sha256);
+  expect(withoutDigest).toEqual(['tsx-section-jsx']);
+  expect(withDigest).toEqual(withoutDigest);
 });

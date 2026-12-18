@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: STAGE-CAPACITY-FRONT-RED, module: src/ux-sim/sim-world/supervisors/STAGE-CAPACITY-FRONT-RED.ts }

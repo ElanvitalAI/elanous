@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY": {
+      "expect": "green",
+      "greenSince": "2026-12-18 TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY",
+      "reason": "The land proof exercises train takes during a tick, reservation yielding, busy and single-lane claims, and receipt re-gate waits."
+    }
+  }
+}

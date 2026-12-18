@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { isDeepStrictEqual } from 'node:util';
 import { notSignedFingerprint } from '../kit/requirement-judge/binding-fingerprint.js';
-import { assessContractScenes, contractEvidence, contractSecurityClear, contractUnregisteredScenes } from '../kit/requirement-judge/contract-evidence.js';
+import { assessContractScenes, contractEvidence, contractSceneRegistrationKey, contractSecurityClear, contractUnregisteredScenes, type SceneWorlds } from '../kit/requirement-judge/contract-evidence.js';
 import { settledFromContract, settlementGaps } from '../kit/goal-contract/index.js';
 import { appendRefusalCache, baselineFingerprint, changedParts, emptyRefusalCacheStats, readRefusalCache, refusalDecision, refusalKey, refusalRank, scenesByPr, type RefusalCacheRow, type RefusalCacheStats, type RefusalDecision, type RefusalKey } from '../kit/judge-refusal-cache/index.js';
 // 판정 집사 (judge-butler) — body (L1 · LLM 0). First instance of the loop-agent v2 skeleton (내부 문서 `LOOP-AGENT`):
@@ -391,6 +391,9 @@ function loadSignParallelPolicy(): SignParallelPolicy {
 
 export interface ButlerPorts {
   readonly memory: ButlerMemory;
+  /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY test seam — the scene registry the refusal key and door fingerprint read (absent = the
+   *  running build's sim world packs · kit/requirement-judge simWorldScenes). */
+  readonly sceneWorlds?: SceneWorlds;
   /** Green through the checklist path as JUDGE-BUTLER (setItemIfSnapshot · attribution). Throws on refusal. */
   sign(cell: string, evidence: string, expected: { title: string; status: string; evidence: string; doneCriterion?: string; contract?: CellIn['contract']; doneProof?: JudgeEvidenceCell['doneProof'] }, attribution: { decidedBy: string; doneBy?: string; supervisedBy: string }): void;
   /** Re-read one cell (verify node · and the fresh read right before signing). */
@@ -603,6 +606,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
   const refusals: Map<string, RefusalCacheRow> = rcStats ? readRefusalCache(mem.root) : new Map();
   let sceneIndex: ReadonlyMap<number, readonly string[]> | undefined;
   let mainBaseline: string | undefined;
+  /** JUDGE-REFUSAL-KEY-SCENE-REGISTRY (12-18 초록 0: 14 칸이 설치본에 이미 등록된 장면을 «계약 장면 미등록» 으로 최대 180분 carry):
+   *  the judging-rules part of the refusal key and the door fingerprint ⊕ which contract scenes the running build has not registered. */
+  const rulesFor = (c: CellIn): string => { const reg = contractSceneRegistrationKey(c.contract, ports.sceneWorlds); return reg ? `${RULES_VERSION}|unreg:${reg}` : RULES_VERSION; };
   const refusalKeyOf = (c: CellIn): RefusalKey => {
     if (!sceneIndex) {
       let ids: string[] = [];
@@ -612,7 +618,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       sceneIndex = scenesByPr(ids);
     }
     return refusalKey({ cell: c, prs: evidencePrRefs(c.evidence ?? ''), facts: view.prFacts,
-      scenes: pr => sceneIndex?.get(pr) ?? [], mainBaseline, rules: RULES_VERSION });
+      scenes: pr => sceneIndex?.get(pr) ?? [], mainBaseline, rules: rulesFor(c) });
   };
   const decided = new Map<string, RefusalDecision>();
   if (rcStats && !opts.signOnly) {
@@ -936,7 +942,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
             cell: fresh,
             viewPrFacts: view.prFacts,
             held: state.door?.[cellId],
-            rules: RULES_VERSION,
+            rules: rulesFor(fresh),
             nowMs: now.getTime(),
             doorHoldMs,
           },
@@ -1249,7 +1255,7 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
                 cell: current,
                 viewPrFacts: view.prFacts,
                 held: state.door?.[a.cell],
-                rules: RULES_VERSION,
+                rules: rulesFor(current),
                 nowMs: now.getTime(),
                 doorHoldMs,
               },

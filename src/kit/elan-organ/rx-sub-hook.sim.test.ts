@@ -17,7 +17,7 @@ const row = (id: string, actor: string) => rxRow({ id, elan: 'TC', kpi: 'judge_q
 
 test('the shipped lever table parses · every lever names an authority the same sub owns', () => {
   const p = loadRxLeverPolicy();
-  expect(p.families).toEqual(['stage-jam', 'subcoord']);
+  expect(p.families).toEqual(['stage-jam', 'subcoord', 'stage-capacity']);
   for (const [actor, causes] of Object.entries(p.levers)) for (const r of Object.values(causes)) if (r.none === undefined) expect(loadAuthority(p.organ, r.authority)?.owner).toBe(actor); else expect(r.none).toMatch(/ — /u);
   expect(parseRxLeverPolicy({ schema: 'rx-levers@1', organ: 'tc', families: ['stage-jam'], levers: { 'GATE-DESK': { x: { none: 'why', lever: 'l' } } } }).errors.join(' | ')).toContain('none = a reason, alone');
   expect(parseRxLeverPolicy({ schema: 'rx-levers@1', organ: 'tc', families: [], levers: { 'judge-butler': { x: {} } } }).errors.join(' | ')).toContain('families');
@@ -27,6 +27,10 @@ test('row cause: stage-jam → <cause> · subcoord → subcoord-<kind> · other 
   expect(rxCauseOf('tc:stage-jam:judge:judge-queue-jam@2026-12-17T05:00:00.000Z')).toEqual({ family: 'stage-jam', cause: 'judge-queue-jam' });
   expect(rxCauseOf('tc:subcoord:off-phase:TRAIN-MANAGER@2026-12-17T05:00:00.000Z')).toEqual({ family: 'subcoord', cause: 'subcoord-off-phase' });
   expect(rxCauseOf('tc:TC-OLD@0.4.18@2026-12-16T00:00:00.000Z')).toBeNull();
+  // PIPELINE-STAGE-CAPACITY-OWNER: the capacity council rows
+  expect(rxCauseOf('tc:stage-capacity:stage:review@2026-12-18T04:05')).toEqual({ family: 'stage-capacity', cause: 'stage-review' });
+  expect(rxCauseOf('tc:stage-capacity:organ:REVIEW-LOOP:dead_reviewers@2026-12-18T04:05')).toEqual({ family: 'stage-capacity', cause: 'dead_reviewers' });
+  expect(rxCauseOf('tc:stage-capacity:request:resource:pregate@2026-12-18T04:05')).toEqual({ family: 'stage-capacity', cause: 'request-resource' });
 });
 
 test('owedRx: only the actor\'s owed rows · a torn ledger is «unreadable», never an empty list', () => withRoot(root => {
@@ -97,6 +101,7 @@ test('should-3: the door step — a throwing hook never reaches the tick (error 
   expect((last('train-manager').rxLevers as { handedUp: unknown[] }).handedUp.length).toBe(1);
   expect(readRx(prescriptionsPath(root, 'tc'))[0]?.actor).toBe('COS');
   // (c) an agent the table does not govern: nothing to say · no file
-  expect(subRxAtDoor(root, 'dsp', home('dsp'), NOW)).toEqual({});
-  expect(() => readFileSync(join(home('dsp'), 'rx-levers-last.json'))).toThrow();
+  // ORG-SUPPLY-UNDER-TC: dsp is governed now (dsp-reassign) — mail-only actors stay ungoverned
+  expect(subRxAtDoor(root, 'admin', home('admin'), NOW)).toEqual({});
+  expect(() => readFileSync(join(home('admin'), 'rx-levers-last.json'))).toThrow();
 }));

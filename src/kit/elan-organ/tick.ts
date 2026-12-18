@@ -43,7 +43,9 @@ export interface OrganFacts {
   readonly landStage?: import('./sources.js').LandStageObservation;
   readonly liveUnits?: readonly import('./live.js').LiveUnit[];
   /** Units the source lists as still open (a refused PR …). null = the source could not be read this tick. */
-  readonly pending: ReadonlyArray<{ readonly id: string; readonly since: string; readonly files?: readonly string[]; readonly role?: string }> | null;
+  readonly pending: ReadonlyArray<{ readonly id: string; readonly since: string; readonly files?: readonly string[]; readonly role?: string;
+    /** TC-STALE-PRESCRIPTION-CLOSE: the cell's landed PR (evidence line · kit/elan-organ/cell-landed) — yellow only on its judge receipt */
+    readonly landed?: number }> | null;
   /** Why `pending` is null (the source's own words). */
   readonly unreadable?: string;
   /** Member status by key: a resident by its role (`convener` · `doctor`), a task Elan by its slot id. Absent resident =

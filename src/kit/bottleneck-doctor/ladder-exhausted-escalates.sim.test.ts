@@ -1,7 +1,8 @@
 // BD-LADDER-EXHAUSTED-ESCALATES.
 // 12-15 12:04 KST ready_to_claim_per_hour was exhausted at rung 4 (owner COS); through 12-16 00:50 KST each tick
 // wrote another ladder-exhausted row and the case stayed parked at COS. An exhausted case raises ONE request
-// (deadline + done condition) to the metric's liaison-map primary_kpi owner and to OP, a later tick adds no mail,
+// (deadline + done condition) to the metric's liaison-map primary_kpi owner and to TC (ORG-SUPPLY-UNDER-TC 12-18 · OP only for an
+// op_causes crown · budget · org cause), a later tick adds no mail,
 // and the case closes when the metric recovers or the owner records an action row.
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -44,7 +45,7 @@ function world(episode: Episode) {
   return { root, mail, ports };
 }
 
-test('ready_to_claim exhaustion requests the primary_kpi owner and OP once, then closes on recovery', () => {
+test('ready_to_claim exhaustion requests the primary_kpi owner and TC once (not OP), then closes on recovery', () => {
   const { episode, candidate, draft } = exhausted('ready_to_claim_per_hour');
   const { root, mail, ports } = world(episode);
   try {
@@ -53,7 +54,7 @@ test('ready_to_claim exhaustion requests the primary_kpi owner and OP once, then
     const first = cycle(root, facts(at, reading), candidate, draft, config.policy, ports);
     expect(first.outcome).toBe('ladder-exhausted');
     const requests = mail.filter(row => row.intent === 'request');
-    expect(requests.map(row => row.to).sort()).toEqual(['BRD', 'OP']);
+    expect(requests.map(row => row.to).sort()).toEqual(['BRD', 'TC']);
     expect(new Set(requests.map(row => row.key)).size).toBe(2);
     expect(requests.every(row => row.deadlineAt === new Date(at + config.policy.due_min * MINUTE).toISOString() && row.doneWhen === episode.verify)).toBe(true);
     expect(mail.some(row => row.key.includes(':2026-'))).toBe(false);
@@ -71,7 +72,7 @@ test('ready_to_claim exhaustion requests the primary_kpi owner and OP once, then
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a cause with no primary_kpi owner escalates to OP alone and names the gap, and an action row closes it', () => {
+test('a cause with no primary_kpi owner escalates to TC alone and names the gap, and an action row closes it', () => {
   const { episode, candidate, draft } = exhausted('review_held_prs', 'review-hold');
   const { root, mail, ports } = world(episode);
   try {
@@ -79,7 +80,7 @@ test('a cause with no primary_kpi owner escalates to OP alone and names the gap,
     const reading = { review_held_prs: 27 };
     const first = cycle(root, facts(at, reading), candidate, draft, config.policy, ports);
     expect(first.outcome).toBe('ladder-exhausted');
-    expect(mail.map(row => row.to)).toEqual(['OP']);
+    expect(mail.map(row => row.to)).toEqual(['TC']);
     expect(mail[0]?.body).toContain('review_held_prs');
     expect(mail[0]?.body.toLowerCase()).toContain('gap');
     expect(mail[0]?.intent).toBe('request');
@@ -107,7 +108,7 @@ test('a backed-up owner mailbox is named in the escalation and the live ports po
     const again = openMsgStore(msgStoreOf(root));
     try {
       const rows = again.db.query("SELECT recipient AS dest, intent, deadline_at AS deadline, done_when AS done, body FROM msg_messages WHERE sender = 'BOTTLENECK-DOCTOR'").all() as { dest: string; intent: string; deadline: string; done: string; body: string }[];
-      expect(rows.map(row => row.dest).sort()).toEqual(['BRD', 'OP']);
+      expect(rows.map(row => row.dest).sort()).toEqual(['BRD', 'TC']);
       expect(rows.every(row => row.intent === 'request' && row.deadline && row.done === episode.verify)).toBe(true);
       expect(rows.every(row => row.body.includes('backed up') && row.body.includes(String(owner.sla_min)))).toBe(true);
     } finally { again.close(); }
@@ -117,5 +118,18 @@ test('a backed-up owner mailbox is named in the escalation and the live ports po
       const n = third.db.query("SELECT COUNT(*) AS n FROM msg_messages WHERE sender = 'BOTTLENECK-DOCTOR'").get() as { n: number };
       expect(n.n).toBe(2);
     } finally { third.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ORG-SUPPLY-UNDER-TC: only an op_causes (crown · budget · org) cause also asks OP when the ladder is spent', () => {
+  expect(config.policy.escalation?.exhausted_request_owner).toBe('TC');
+  expect(config.policy.escalation?.op_causes?.host_load_per_cpu).toBe('budget');
+  const { episode, candidate, draft } = exhausted('host_load_per_cpu');
+  const { root, mail, ports } = world(episode);
+  try {
+    const first = cycle(root, facts(at, { host_load_per_cpu: 3 }), candidate, draft, config.policy, ports);
+    expect(first).toMatchObject({ outcome: 'ladder-exhausted', new_owner: 'TC', also_op: 'budget' });
+    expect(mail.map(row => row.to).sort()).toEqual(['OP', 'TC']);
+    expect(mail.find(row => row.to === 'OP')?.body.startsWith('[budget]')).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

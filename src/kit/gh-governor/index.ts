@@ -32,6 +32,9 @@ export interface GhGovernorPolicy {
     readonly graphqlGlobalPerHour: number;
     /** GH-BUDGET-DIRECT-LAND-GIT: slice of global cap reserved for land lanes (non-lane seats stop at global - reserve). */
     readonly landLaneReservePerHour?: number;
+    /** GUARDIAN-SLOT-STALE-GH-BUDGET: a reserved lane may borrow the measured global headroom (global cap − global calls in the last
+     *  hour) above this many calls kept for everyone else · absent = no borrowing (the lane's literal number is its wall). */
+    readonly laneBorrowKeepPerHour?: number;
   };
   /** Local git single source of truth (LATEST-LOCAL-GIT-SOURCE · open-pr-snapshot.ts). */
   readonly localGitLatest: {
@@ -46,6 +49,8 @@ export interface GhGovernorPolicy {
   readonly lanes: readonly GhBudgetLane[];
   /** GH-QUOTA-BURN-1204: GitHub's own counter (rate-window.ts) · absent = no counter gate (older policy files). */
   readonly rateWindow?: RateWindowPolicy;
+  /** MAIN-PROTECT-LAND-STAMP: the land train's status stamp (land-train-stamp.ts) · absent = no stamp, no guard. */
+  readonly landTrainStamp?: { readonly context: string; readonly lanes: readonly string[] };
 }
 export interface GhBudgetLane { readonly name: string; readonly actors: readonly string[]; readonly graphqlPerHour: number }
 
@@ -90,6 +95,17 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       lanes.push({ name, actors: actors as string[], graphqlPerHour: n });
     }
   }
+  const rawStamp = (v as Record<string, unknown> | null)?.land_train_stamp as { context?: unknown; lanes?: unknown } | null | undefined;
+  let landTrainStamp: GhGovernorPolicy['landTrainStamp'];
+  if (rawStamp !== undefined && rawStamp !== null) {
+    const ctx = rawStamp.context;
+    const ls = rawStamp.lanes;
+    if (typeof ctx !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(ctx)) throw new Error('gh-governor policy: invalid land_train_stamp.context');
+    if (!Array.isArray(ls) || ls.length === 0 || !ls.every(n => typeof n === 'string' && lanes.some(l => l.name === n))) {
+      throw new Error('gh-governor policy: invalid land_train_stamp.lanes (each must name a lane)');
+    }
+    landTrainStamp = { context: ctx, lanes: ls as string[] };
+  }
   const prRefPrefix = (): string => {
     const raw = v?.local_git_latest?.pr_ref_prefix;
     if (typeof raw !== 'string' || !/^refs\/[A-Za-z0-9._/-]+$/.test(raw) || raw.endsWith('/')) {
@@ -130,9 +146,11 @@ export function parseGhGovernorPolicy(text: string): GhGovernorPolicy {
       graphqlPerActorPerHour: num('budget', 'graphql_per_actor_per_hour', 0), actorOverrides,
       graphqlGlobalPerHour: num('budget', 'graphql_global_per_hour', 0),
       ...(v?.budget?.land_lane_reserve_per_hour !== undefined ? { landLaneReservePerHour: num('budget', 'land_lane_reserve_per_hour', 0) } : {}),
+      ...(v?.budget?.lane_borrow_keep_per_hour !== undefined ? { laneBorrowKeepPerHour: num('budget', 'lane_borrow_keep_per_hour', 0) } : {}),
     },
     localGitLatest: localGitLatest(),
     lanes,
+    ...(landTrainStamp ? { landTrainStamp } : {}),
     ...(v?.rate_window ? { rateWindow: {
       refreshSec: num('rate_window', 'refresh_sec'), restReadFloor: num('rate_window', 'rest_read_floor', 0),
       graphqlReadFloor: num('rate_window', 'graphql_read_floor', 0),
@@ -364,6 +382,20 @@ export function graphqlUseLastHour(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, w
   return { seat, actor, lane, global: rows.length, nonLane };
 }
 
+/**
+ * GUARDIAN-SLOT-STALE-GH-BUDGET (12-18 13:54 KST: the land lane 1056/1200 → the land slot cap held at 1 «GitHub 예산 남은 몫 12%» while
+ * the account had 4285/5000 left and the global ledger 2216/4000): the lane's literal number is a reservation, not the account. Its
+ * wall in force = the literal ⊕ the measured global headroom (global cap − every call that reached GitHub in the last hour) above
+ * `lane_borrow_keep_per_hour` kept for the other seats. Re-read on every call (rolling hour) — the borrow vanishes as the account
+ * fills, and returns as it drains. The global cap still refuses first.
+ */
+export function laneCapNow(policy: Pick<GhGovernorPolicy, 'budget'>, lane: Pick<GhBudgetLane, 'graphqlPerHour'>, use: Pick<GraphqlUse, 'global'>): { cap: number; borrowed: number } {
+  const keep = policy.budget.laneBorrowKeepPerHour;
+  if (keep === undefined) return { cap: lane.graphqlPerHour, borrowed: 0 };
+  const borrowed = Math.max(0, policy.budget.graphqlGlobalPerHour - use.global - keep);
+  return { cap: lane.graphqlPerHour + borrowed, borrowed };
+}
+
 export const seatBudget = (policy: GhGovernorPolicy, seat: string): number => policy.budget.overrides[seat.toUpperCase()] ?? policy.budget.graphqlPerSeatPerHour;
 export const actorBudget = (policy: GhGovernorPolicy, actor: string): number => policy.budget.actorOverrides[actor] ?? policy.budget.graphqlPerActorPerHour;
 
@@ -485,7 +517,8 @@ export function preflightGhCall(d: GovernorDeps, c: GhCallClass): Preflight {
     const globalCap = d.policy.budget.graphqlGlobalPerHour;
     if (use.global >= globalCap) return refuse(`global GraphQL budget ${use.global}/${globalCap}`);
     if (who.lane) {
-      if (use.lane >= who.lane.graphqlPerHour) return refuse(`lane ${who.lane.name} (${who.actor}) GraphQL budget ${use.lane}/${who.lane.graphqlPerHour}`);
+      const wall = laneCapNow(d.policy, who.lane, use);
+      if (use.lane >= wall.cap) return refuse(`lane ${who.lane.name} (${who.actor}) GraphQL budget ${use.lane}/${wall.cap}${wall.borrowed ? ` (${who.lane.graphqlPerHour} + borrowed ${wall.borrowed})` : ''}`);
     } else if (d.seat !== 'unattributed') {
       const reserve = d.policy.budget.landLaneReservePerHour ?? 0;
       if (reserve > 0 && globalCap > reserve) {

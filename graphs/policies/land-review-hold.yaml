@@ -72,6 +72,21 @@ require_review:
   # #47545 r1c: own_clear_only — such a head (any window) admits only on a clear / waiver of ITS OWN; an earlier head's clear or waiver
   # never carries to it (the empty mark commit keeps the PR-own diff, so an earlier PASS would otherwise stand for it). A FAIL still carries.
   absence_excludes_repair_push: { trailer: Land-Repair, value: rro, own_clear_only: true }
+  # REVIEW-FAIL-HISTORY-CORE-REREVIEW (0.4.19 P1 · 대표 12-18 12:5x 결정 B «리뷰 FAIL 이력 PR 이 새 head 를 올리면 코어·보안 경로를 건드린 PR 은
+  # 새 head 에 새 리뷰(clear) 필수 · 나머지(엣지) 경로는 스마트 영수증 승계 유지»).
+  # S: 12-16 #46741 (security-4 authz) landed with r1's 3 core musts open (a same-head clear covered the FAIL); and inside the absence window
+  #    a fix head of a FAILed core PR whose own diff changed is «review not required» — the FAIL does not carry to it, nothing reads the fix.
+  # A: a PR with a review FAIL on another head whose changed files hit one of `path_sets` (the EXISTING tables — security4 =
+  #    security4-paths.yaml · gate_code = gate_code_paths above · review_core = review-depth.ts DEFAULT_CORE_PATHS; no path literal here)
+  #    needs a clearing review of the new head in ANY window (the absence delegation does not cover it) — an earlier own diff's clear
+  #    never stands for it · clear_scope = which clears count: own-diff = a clear of THIS PR-own diff identity (a main-merge-only head
+  #    keeps it — the 대표 12-13/12-16 smart receipt «병합만 바뀐 head 는 승계») · head = only a clear / waiver of this exact head (even a
+  #    main merge re-reviews · the stricter reading). A FAIL always carries (it blocks). An edge-only PR keeps the ordinary path (inside
+  #    the window: not required · receipt-carry). An unreadable file list counts as core (fail closed). Refusal why starts with
+  #    «FAIL-HISTORY-CORE-REREVIEW» (cls review-required · or review-fail when the FAIL carries). Missing = the live load fails closed.
+  fail_history_rereview:
+    path_sets: [security4, gate_code, review_core]
+    clear_scope: own-diff
   gate_code_paths:
     - '^src/land-guard/'
     - '^src/land-graph/'

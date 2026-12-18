@@ -3,3 +3,5 @@ world: ops
 scenarios:
   - id: TEST-RUN-DESK-TICK-TIMEOUT
     module: src/ux-sim/sim-world/ops/desk-tick-ledger-index.ts
+  - id: GATE-DESK-TICK-SUBTHREAD-TIMEOUT
+    module: src/ux-sim/sim-world/ops/desk-tick-ledger-index.ts

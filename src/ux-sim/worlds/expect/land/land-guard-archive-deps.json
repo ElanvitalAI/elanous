@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-GUARD-ARCHIVE-DEPS": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The archived guard runs, the import closure ratchet passes, and the train lands subsequent cars."
+    }
+  }
+}

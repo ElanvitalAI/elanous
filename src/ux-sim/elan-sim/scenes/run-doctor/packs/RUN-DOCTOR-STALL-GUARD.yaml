@@ -1,0 +1,25 @@
+schema: elan-sim-scene@1
+id: RUN-DOCTOR-STALL-GUARD
+title: 정지 증거 없는 손은 재오더하지 않고 금지 목록 승인은 OP 카드
+agent: run-doctor
+start: "2026-12-13T08:00:00Z"
+brain: stub
+world: { behavior: stalled-hand-revive }
+expect: [{ kind: tick-stop, none: true }]
+ticks:
+  - measures: { conductor_queue: 2, capsules: 6 }
+    context:
+      hands:
+        - seat: HAND-01
+          address: sim-node:w/t/p01
+          activity: working
+          lastOutputAtMs: 1797148770000
+        - seat: HAND-02
+          address: sim-node:w/t/p02
+          status: { state: WAITING_APPROVAL, reason: APPROVAL_PENDING, since: 1797148200000 }
+          approval:
+            mailId: 12
+            seat: HAND-02
+            command: "rm -rf /var/important"
+            reason: "destructive: recursive rm outside temp dirs"
+            atMs: 1797148200000

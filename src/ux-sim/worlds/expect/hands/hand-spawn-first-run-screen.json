@@ -10,6 +10,11 @@
       "expect": "green",
       "greenSince": "HAND-SPAWN-FIRST-RUN-AUTO",
       "reason": "Actual spawnHand declines collection and refuses an unchanging dialog."
+    },
+    "hands/HAND-SCREEN-SELF-HEAL": {
+      "expect": "green",
+      "greenSince": "HAND-SCREEN-SELF-HEAL",
+      "reason": "Actual spawnHand passes an unseen agy 1.6 first screen through the cheap-LLM judge, then the verdict cache, with no new literal."
     }
   }
 }

@@ -16,7 +16,7 @@ test('seven reclaimed spots relaunch only after the hold', async () => {
     stock: { 'aws-spot-r8g-2xl-a': 'nostock', 'aws-spot-r8g-2xl-b': 'nostock' },
   });
   try {
-    world.setPressure(false);
+    world.setPressure(true);
     await world.walk('guardian-spot-workers');
     expect(world.events().filter(event => event.kind === 'launch')).toHaveLength(7);
     const hosts = world.fleet().workers.map(worker => worker.host);
@@ -30,6 +30,7 @@ test('seven reclaimed spots relaunch only after the hold', async () => {
     expect(world.events().filter(event => event.kind === 'launch')).toHaveLength(7);
     expect(world.events().filter(event => event.kind === 'going-away')).toHaveLength(7);
     world.tick(loadSpotPolicy().massPreemption.holdMin - 1);
+    world.setPressure(true);
     await world.walk('guardian-spot-workers');
     expect(world.events().filter(event => event.kind === 'launch')).toHaveLength(7);
     world.tick(1);
@@ -50,7 +51,7 @@ test('monthly VM cap denies launch and raises one decision card', async () => {
   const cards: string[] = [];
   const deps = { ...world.deps(), raiseCard: (card: { key: string }) => { cards.push(card.key); return true; } };
   try {
-    world.setPressure(false);
+    world.setPressure(true);
     await nodeFacts(deps);
     nodeGuard(deps);
     nodeGuard(deps);
@@ -70,7 +71,7 @@ test('daily cap includes already terminated spot leases', async () => {
   // the scene's own cap (literal): $15 already spent today > $12 — the live policy value moves with the burst, the rule does not
   const deps = { ...base, policy: { ...base.policy, budget: { ...base.policy.budget, stageDailyCapUsd: 12 } }, raiseCard: (card: { key: string }) => { cards.push(card.key); return true; } };
   try {
-    world.setPressure(false);
+    world.setPressure(true);
     const dir = join(world.root, 'spot-workers');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'fleet.json'), JSON.stringify({ workers: [{ host: 'previous', offerId: 'old', provider: 'aws', market: 'spot', region: 'x', zone: 'x', type: 'x', instanceId: 'old', publicIp: null, tailnetIp: null, hourlyUsd: 3, state: 'retired', launchedAt: '2026-12-14T20:00:00Z', stateAt: '2026-12-15T01:00:00Z', endedAt: '2026-12-15T01:00:00Z', costUsd: 15 }], preemptions: [], lastLaunchAt: null }));
@@ -92,7 +93,7 @@ test('stage daily budget limits reservations and raises one decision card', asyn
   // scene cap $7 (literal): 10:00 KST → 14 h left · 2 × $0.20 × 14 = $5.6 fits · 3 × = $8.4 does not
   const deps = { ...base, policy: { ...base.policy, budget: { ...base.policy.budget, stageDailyCapUsd: 7 } }, raiseCard: (card: { key: string }) => { cards.push(card.key); return true; } };
   try {
-    world.setPressure(false);
+    world.setPressure(true);
     await nodeFacts(deps);
     expect(nodeGuard(deps).outcome).toBe('candidates');
     expect((await nodeDecide(deps)).outcome).toBe('launch');
@@ -122,7 +123,7 @@ test('idle spot is returned when local room fills the stage', async () => {
   let room = 0;
   const world = spotWorld(root, { stageSlots: () => ({ stages: { land: { cap: 1, localRoom: room, signalAgeMin: 0, kpi: { waitPerSlot: 2 } } } }) }); // 출처: #44281 — M4 장면 기대값(리터럴)
   try {
-    world.setPressure(false);
+    world.setPressure(true);
     await world.walk('guardian-spot-workers');
     expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(1);
     room = 1;
@@ -181,7 +182,7 @@ test('M4-SPOT-STAGE-SHORTFALL: cap 8 and local room 5 launch three spots', async
   const stage = { cap: 8, localRoom: 5, signalAgeMin: 0, blocked: 'host-room', kpi: { waitPerSlot: 2 }, lane: { room: 5 } }; // 출처: #44281 — M4 장면 기대값(리터럴)
   const world = spotWorld(root, { stageSlots: () => ({ stages: { land: stage } }), prices: { 'aws-spot-r8g-2xl-a': 0.1, 'aws-spot-r8g-2xl-b': 0.1, 'aws-spot-r8g-2xl-c': 0.1 } });
   try {
-    world.setPressure(false);
+    world.setPressure(true);
     await world.walk('guardian-spot-workers');
     expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(3);
   } finally {
@@ -262,17 +263,18 @@ test('GUARDIAN-SCALE-ON-DESK-REQUEST: a refused desk scale-up launches spots abo
     expect(nodeGuard(deps).outcome).toBe('candidates');
     expect((await nodeDecide(deps)).outcome).toBe('launch');
     await nodeLaunch(deps);
-    // ⌈4 slots ÷ slots_per_worker 3⌉ = 2 workers (policy literal)
-    expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(2);
+    // The queue needs 54 slots (18 workers), limited to seven in one wave.
+    expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(7);
   } finally { world.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test('desk ask: a filled request, a stale one, or none asks nothing', () => {
-  const pol = loadSpotPolicy(); const now = new Date('2026-12-15T01:00:00Z');
+  const pol = loadSpotPolicy();
+  const now = new Date('2026-12-15T01:00:00Z');
   expect(deskAsk(deskRows('2026-12-15T00:55:00Z', 'approved'), now, pol)).toBeNull();
   expect(deskAsk(deskRows('2026-12-14T23:00:00Z', 'refused'), now, pol)).toBeNull();
   expect(deskAsk([], now, pol)).toBeNull();
-  expect(deskAsk(deskRows('2026-12-15T00:55:00Z', null), now, pol)?.workers).toBe(2);
+  expect(deskAsk(deskRows('2026-12-15T00:55:00Z', null), now, pol)?.workers).toBe(18);
   expect(deskAsk(deskRows('2026-12-15T00:55:00Z', 'refused'), now, pol)?.why).toContain('빈 후보 호스트 없음');
 });
 
@@ -293,12 +295,16 @@ test('a low-load spot that runs desk jobs does not hold the scale-up · a truly 
       const first = world.fleet().workers.filter(w => w.state === 'ready').map(w => w.host);
       expect(first.length).toBe(1);
       world.load[first[0]!] = 0;   // network-bound desk jobs: load ≈ 0
-      world.tick(25); world.setPressure(true);
-      const deps = { ...world.deps(), deskRunning: () => ({ [first[0]!]: deskJobs }) };
-      await nodeFacts(deps);
-      nodeGuard(deps);
+      // Idle requires continuous desk observations for 30 minutes.
+      for (const elapsed of [0, 15, 15]) {
+        world.tick(elapsed);
+        world.setPressure(true);
+        const deps = { ...world.deps(), deskRunning: () => ({ [first[0]!]: deskJobs }) };
+        await nodeFacts(deps);
+        nodeGuard(deps);
+      }
       const cands = readFileSync(join(world.root, 'spot-workers', 'candidates.json'), 'utf8');
-      expect({ idleDeny: /idle \(load\/cpu/.test(cands), launchAllowed: /"action": "launch",\s*"host": null,\s*"allowed": true/.test(cands) })
+      expect({ idleDeny: /idle \(30\/30분 · no desk job or lease\)/.test(cands), launchAllowed: /"action": "launch",\s*"host": null,\s*"allowed": true/.test(cands) })
         .toEqual({ idleDeny: expectIdleDeny, launchAllowed: !expectIdleDeny });
     } finally { world.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
   }

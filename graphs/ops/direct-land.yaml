@@ -15,6 +15,7 @@ ops:
   purpose: 착지의 한 길 — 열차·land-graph·OP·Claude OP 직권 착지(영수 원문 ⊕ 사유). 가드 사슬 전부 통과 뒤 잠금 안 재확인 ⊕ squash merge(head 고정 · 열차가 쓴 메시지)
   replaces:
     - '{seatState}/OP/tools/op-direct-land-v2.sh'
+    - '{seatState}/OP/tools/enqueue-ratchet-preflight.sh'
   effect: 착지 뒤 24시간 안 되돌림 0 · 가드 STOP 사유가 원장에 이름으로 남는 비율 100% · GREEN 열차 5대 < 7분(가드 병렬 · 병합 직렬)
   inputs: { pr: pr, head: head40, reason: text, extra: path, batch_receipt: path }
   rights:
@@ -48,7 +49,7 @@ nodes:
     recipe: 'cmd:ops-step'
     max_visits: 6
     input:
-      run: 'set -o pipefail; test -n "${OPS_RUN_DIR:-}" || { echo "STOP no run dir"; exit 3; }; e=$(git fetch -q origin main 2>&1) || { sleep 3; e=$(git fetch -q origin main 2>&1); } || { printf "%s\n" "$e" >&2; case "$e" in *"cannot lock ref"*) echo "HOLD fetch origin main: cannot lock ref — requeue"; exit 75;; esac; echo "STOP fetch origin main failed"; exit 3; }; M=$(git rev-parse origin/main) || exit 3; printf "%s\n" "$M" > "$OPS_RUN_DIR/main"; git fetch -q origin "refs/pull/$OPS_IN_PR/head" 2>/dev/null || echo "WARN pr-head-fetch-failed($OPS_IN_PR)"; rm -rf "$OPS_RUN_DIR/main-src" && mkdir -p "$OPS_RUN_DIR/main-src" && git archive "$M" src/land-guard src/kit/smart-merge src/kit/customer-name-guard | tar -x -C "$OPS_RUN_DIR/main-src" || { echo "STOP main guard modules archive"; exit 3; }; echo "MAIN $M visit=$OPS_VISIT"'
+      run: 'set -o pipefail; test -n "${OPS_RUN_DIR:-}" || { echo "STOP no run dir"; exit 3; }; e=$(git fetch -q origin main 2>&1) || { sleep 3; e=$(git fetch -q origin main 2>&1); } || { printf "%s\n" "$e" >&2; case "$e" in *"cannot lock ref"*) echo "HOLD fetch origin main: cannot lock ref — requeue"; exit 75;; esac; echo "STOP fetch origin main failed"; exit 3; }; M=$(git rev-parse origin/main) || exit 3; printf "%s\n" "$M" > "$OPS_RUN_DIR/main"; git fetch -q origin "refs/pull/$OPS_IN_PR/head" 2>/dev/null || echo "WARN pr-head-fetch-failed($OPS_IN_PR)"; rm -rf "$OPS_RUN_DIR/main-src" && mkdir -p "$OPS_RUN_DIR/main-src" && git archive "$M" src/land-guard src/kit/smart-merge src/kit/customer-name-guard src/git-fs | tar -x -C "$OPS_RUN_DIR/main-src" || { echo "STOP main guard modules archive"; exit 3; }; echo "MAIN $M visit=$OPS_VISIT"'
       cwd: '{seatState}/../seats/OP'
       timeout_ms: 180000
   - node_id: base-main
@@ -63,7 +64,7 @@ nodes:
     recipe: 'cmd:ops-step'
     max_visits: 6
     # 11-25 P0 STALE-BASE-REVERT: main's own module (fetch-main archive) · PR body from the snapshot / commit log (0 gh calls).
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; b="$OPS_RUN_DIR/pr-body.md"; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null || exit 3; bun "$OPS_RUN_DIR/main-src/src/land-guard/stale-base-revert.ts" "$M" "$OPS_IN_HEAD" --repo . --pr-body-file "$b" || { rc=$?; echo "STOP stale-base-revert rc=$rc"; exit 11; }', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
+    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; b="$OPS_RUN_DIR/pr-body.md"; bun "$OPS_RUNTIME"/src/land-guard/direct-land-git.ts meta "$OPS_IN_PR" "$OPS_IN_HEAD" --repo . --body-out "$b" >/dev/null || exit 3; g="$OPS_RUN_DIR/stale-base-revert-output"; bun "$OPS_RUN_DIR/main-src/src/land-guard/stale-base-revert.ts" "$M" "$OPS_IN_HEAD" --repo . --pr-body-file "$b" >"$g" 2>&1; rc=$?; cat "$g"; [ "$rc" -eq 0 ] && exit 0; if grep -q "^REFUSE stale-base-revert:" "$g"; then echo "STOP stale-base-revert rc=$rc"; exit 11; fi; echo "HOLD stale-base-revert infra rc=$rc"; exit 3', cwd: '{seatState}/../seats/OP', timeout_ms: 300000 }
   - node_id: name-diff-main
     kind: agent
     recipe: 'cmd:ops-step'
@@ -85,7 +86,7 @@ nodes:
     kind: agent
     recipe: 'cmd:ops-step'
     max_visits: 6
-    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; zsh "$OPS_SEAT_STATE/OP/tools/enqueue-ratchet-preflight.sh" "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" "$PWD" || { rc=$?; echo "STOP preflight rc=$rc"; exit 6; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
+    input: { run: 'M=$(cat "$OPS_RUN_DIR/main") || exit 3; bun "$OPS_RUNTIME"/src/land-graph/land-checks-remote.ts ratchet "$OPS_IN_PR" "$OPS_IN_HEAD" "$M" --repo . --worker "$OPS_SEAT_STATE/OP/tools/enqueue-ratchet-remote.sh" || { rc=$?; echo "STOP preflight rc=$rc"; exit 6; }', cwd: '{seatState}/../seats/OP', timeout_ms: 1800000 }
   - node_id: tsc-preflight
     kind: agent
     recipe: 'cmd:ops-step'

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PHASE-TARGET-CARRY": {
+      "expect": "green",
+      "greenSince": "2026-12-18 PHASE-TARGET-CARRY",
+      "reason": "An automatic phase re-open (GUARDIAN KPI-TARGET-CAPACITY · pulse fast) carries the decider's last standing-phase targets instead of copying the YAML number: the 12-18 replay (OP ACCEL 30 then GUARDIAN re-opens) keeps 30 after the OP window ends, OP 50 then carries 50, an explicit number and SURGE's own targets are untouched."
+    }
+  }
+}

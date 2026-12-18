@@ -11,7 +11,7 @@
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { dispatchOnce, fileDeskStore, parseJobKinds, submit } from '../../../kit/gate-desk/index.js';
-import { GUARDIAN_SPOT_NOTE, resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import { loadHostTagSchema } from '../../../kit/resource-facts/host-tags.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
@@ -22,7 +22,7 @@ const CAP = 'capability:userns';
 /** Pure: the facts of one machine whose policy row says `policyTags` (guardian spot row or a person's) and whose registry row
  *  (`host:<h>` ⊕ a stale `vm:<h>` sibling) carries `registryTags`. */
 export function factsFor(host: string, policyTags: readonly string[], registryTags: readonly string[], guardianSpot: boolean, now: Date) {
-  const note = guardianSpot ? `${GUARDIAN_SPOT_NOTE} spot aws-spot-m7g-2xl-c i-0fixture · $0.2/h · disposable (going-away facts)` : 'OP hand row';
+  const note = guardianSpot ? `guardian-spot spot aws-spot-m7g-2xl-c i-0fixture · $0.2/h · disposable (going-away facts)` : 'OP hand row';
   const row = { id: `host:${host}`, kind: 'host', host, declaredState: 'live', state: 'live', reason: null,
     meta: { health: 'healthy', registryState: 'active', registryHealth: 'ready', tags: [...registryTags] } };
   const stale = { id: `vm:${host}`, kind: 'vm', host, declaredState: 'live', state: 'live', reason: null,
@@ -44,29 +44,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const now = new Date(Date.UTC(2026, 11, 14, 19, 50, 0));
       const nowMs = now.getTime();
       const kinds = parseJobKinds(readFileSync(join(REPO_ROOT, 'graphs/policies/job-kinds.yaml'), 'utf8'));
-      if (kinds.kinds.get('sim-scene')?.requiredHostTag !== CAP) return fail('kind-tag', `sim-scene required_host_tag is ${kinds.kinds.get('sim-scene')?.requiredHostTag}, not ${CAP}`);
-
-      ctx.recorder.step('facts-guardian-spot-union');
-      const spotTags = [CAP, 'billing:spot'];
-      for (const registryTags of [[], ['cloud:aws', 'cloud-name:elanous-spot-fixture']]) {
-        const f = factsFor('spot-aws-fixture', spotTags, registryTags, true, now);
-        if (!f) return fail('spot-missing', 'the ready spot left the facts');
-        for (const t of [...spotTags, ...registryTags]) if (!f.tags?.includes(t)) return fail('spot-tag-lost', `registry tags [${registryTags.join(',')}] → effective [${(f.tags ?? []).join(',')}] lacks ${t}`);
+      for (const kind of ['sim-scene', 'e4-evidence']) {
+        if (kinds.kinds.get(kind)?.requiredHostTag !== CAP) return fail('kind-tag', `${kind} must require capability:userns`);
       }
 
-      ctx.recorder.step('desk-launches-scene-on-spot');
       const root = join(ctx.universeRoot, `desk-${ctx.engine}`);
       mkdirSync(root, { recursive: true });
-      const store = fileDeskStore(join(root, 'gate-desk'), () => nowMs);
-      const job = submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER',
-        params: { world: 'supervisors', scene: 'GOAL-FIXTURE-PROOF', pr: '1', head: 'a'.repeat(40), cell: 'FIXTURE', version: '0.4.16' } }, nowMs);
-      const spot = factsFor('spot-aws-fixture', spotTags, [], true, now)!;
-      const hq = { host: 'minim5', free: 2, tags: ['role:gate', 'role:test'] }; // a capable-less shared host with room (the 04:5x shape)
-      const report = dispatchOnce(store, kinds, { nowMs, runnerHost: 'sim-runner', alive: () => true, kill: () => {}, launch: () => 4242,
-        room: () => [hq, { host: spot.host, free: 2, tags: spot.tags }] });
-      const launched = report.launched.find((l) => l.key === job.job.key);
-      if (launched?.host !== 'spot-aws-fixture') return fail('scene-not-launched', `launched ${JSON.stringify(report.launched)} · capabilityWaiting ${JSON.stringify(report.capabilityWaiting ?? [])}`);
-      if (report.capabilityWaiting?.length) return fail('capability-wait', JSON.stringify(report.capabilityWaiting));
+      const hq = { host: 'minim5', free: 2, tags: ['role:gate', 'role:test'] };
+      for (const registryTags of [[], ['cloud:aws', 'cloud-name:elanous-spot-fixture']]) {
+        const shape = registryTags.length ? 'cloud' : 'empty';
+        ctx.recorder.step(`guardian-spot-${shape}-registry`);
+        const spot = factsFor('spot-aws-fixture', [CAP, 'billing:spot'], registryTags, true, now);
+        if (!spot) return fail('spot-missing', 'the ready spot left the facts');
+        for (const tag of ['capability:userns', 'billing:spot', ...registryTags]) {
+          if (!spot.tags?.includes(tag)) return fail('spot-tag-lost', `${shape} registry: missing ${tag}`);
+        }
+
+        const store = fileDeskStore(join(root, `gate-desk-${shape}`), () => nowMs);
+        const scene = submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER',
+          params: { world: 'supervisors', scene: 'GOAL-FIXTURE-PROOF', pr: '1', head: 'a'.repeat(40), cell: 'FIXTURE', version: '0.4.16' } }, nowMs);
+        const evidence = submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER',
+          params: { cell: 'FIXTURE', build: 'a'.repeat(40), version: '0.4.16' } }, nowMs);
+        let pid = 4242;
+        const report = dispatchOnce(store, kinds, { nowMs, runnerHost: 'sim-runner', alive: () => true, kill: () => {}, launch: () => pid++,
+          room: () => [hq, { host: spot.host, free: 2, tags: spot.tags }] });
+        if (report.capabilityWaiting?.length) return fail('capability-wait', JSON.stringify(report.capabilityWaiting));
+        for (const { job } of [scene, evidence]) {
+          if (report.launched.find(l => l.key === job.key)?.host !== 'spot-aws-fixture') {
+            return fail('spot-launch', `${shape} registry: expected ${job.kind} on spot, got ${JSON.stringify(report.launched)}`);
+          }
+        }
+      }
 
       ctx.recorder.step('person-row-registry-wins');
       const person = factsFor('owned-fixture', [CAP, 'role:release-host'], ['os:linux'], false, now);
@@ -75,11 +83,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return fail('person-row-union', `a person's policy row must not widen its registry row: [${(person.tags ?? []).join(',')}]`);
       }
       const store2 = fileDeskStore(join(root, 'gate-desk-person'), () => nowMs);
-      submit(store2, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER',
+      const control = submit(store2, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER',
         params: { world: 'supervisors', scene: 'GOAL-FIXTURE-PROOF', pr: '2', head: 'b'.repeat(40), cell: 'FIXTURE', version: '0.4.16' } }, nowMs);
       const report2 = dispatchOnce(store2, kinds, { nowMs, runnerHost: 'sim-runner', alive: () => true, kill: () => {}, launch: () => 4243,
         room: () => [{ host: person.host, free: 2, tags: person.tags }] });
-      if (report2.launched.length || !report2.capabilityWaiting?.length) return fail('person-row-capability', `expected a capability-wait · launched ${JSON.stringify(report2.launched)}`);
+      if (report2.launched.length || report2.capabilityWaiting?.[0]?.key !== control.job.key) return fail('person-row-capability', `expected a capability-wait · launched ${JSON.stringify(report2.launched)}`);
       return { ok: true };
     },
   },

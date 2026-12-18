@@ -10,7 +10,7 @@ import type { WorldActorFields } from './world-ledger-events.js';
 export function localWorldHost(): string {
   try {
     const { readHostLedger } = require('../nexus/host-registry/store.js') as typeof import('../nexus/host-registry/store.js');
-    const { localHostKey } = require('./world-discover.js') as typeof import('./world-discover.js');
+    const { localHostKey } = require('./world-host-key.js') as typeof import('./world-host-key.js');
     const hosts = Object.values(readHostLedger()?.hosts ?? {}).map(h => ({ host: h.host, aliases: h.aliases, lastHeartbeatMs: h.lastHeartbeatMs }));
     return localHostKey(hosts);
   } catch { return hostname().split('.')[0]!; }

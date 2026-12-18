@@ -42,12 +42,15 @@ export function loadSelfAuthority(organ: string, id: string, path = AUTHORITY_PA
 
 export interface SelfLeverRule { readonly lever: string; readonly authority: string; readonly settleMin: number }
 export interface SelfActorRule { readonly kpi: string; readonly levers: readonly SelfLeverRule[]; readonly escalate: readonly string[] }
-export interface SelfBreachPolicy { readonly actors: Readonly<Record<string, SelfActorRule>> }
+/** heldEveryMin (QW-3 · SELF-BREACH-HELD-ROW): a tick that cannot judge its flow KPI (suppressed behind an earlier front red · unmeasured)
+ *  writes one `held` row with the reason at most this often — 12-18 06:27~08:08Z TRAIN-MANAGER was suppressed and its ledger stayed silent
+ *  (no row = no observation). null = the key is absent (no held rows). */
+export interface SelfBreachPolicy { readonly actors: Readonly<Record<string, SelfActorRule>>; readonly heldEveryMin?: number | null }
 
 /** Parse the lever table (refused with every reason). */
 export function parseSelfBreachPolicy(raw: unknown): { policy: SelfBreachPolicy | null; errors: string[] } {
   const errors: string[] = [];
-  const doc = raw as { schema?: unknown; actors?: unknown } | null;
+  const doc = raw as { schema?: unknown; actors?: unknown; held_every_min?: unknown } | null;
   if (!doc || doc.schema !== 'self-breach-levers@1') return { policy: null, errors: ['schema must be self-breach-levers@1'] };
   if (!doc.actors || typeof doc.actors !== 'object') return { policy: null, errors: ['actors required'] };
   const actors: Record<string, SelfActorRule> = {};
@@ -67,7 +70,9 @@ export function parseSelfBreachPolicy(raw: unknown): { policy: SelfBreachPolicy 
     if (!escalate.length) errors.push(`actors.${actor}.escalate: at least one address`);
     actors[actor] = { kpi: r.kpi, levers, escalate };
   }
-  return errors.length ? { policy: null, errors } : { policy: { actors }, errors };
+  const held = doc.held_every_min;
+  if (held !== undefined && (typeof held !== 'number' || !Number.isFinite(held) || !(held > 0))) errors.push('held_every_min: a number > 0 (minutes)');
+  return errors.length ? { policy: null, errors } : { policy: { actors, heldEveryMin: typeof held === 'number' ? held : null }, errors };
 }
 export function loadSelfBreachPolicy(path = SELF_BREACH_POLICY_PATH): SelfBreachPolicy {
   const { parse } = require('yaml') as typeof import('yaml');
@@ -77,7 +82,9 @@ export function loadSelfBreachPolicy(path = SELF_BREACH_POLICY_PATH): SelfBreach
 }
 
 /** The flow KPI read (value null = unmeasured). */
-export interface FlowRead { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly value: number | null; readonly target: number }
+export interface FlowRead { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly value: number | null; readonly target: number;
+  /** why the value is null (QW-3): `upstream:<stage>` · `starved:<stages>` · `unmeasured` — the held row carries it */
+  readonly held?: string }
 export const breached = (f: FlowRead): boolean | null => (f.value === null ? null : f.dir === 'at_least' ? f.value < f.target : f.value > f.target);
 /** toward the target (or past it) since `before` */
 const improved = (f: FlowRead, before: number): boolean => f.value !== null && (breached(f) === false || (f.dir === 'at_least' ? f.value > before : f.value < before));
@@ -135,7 +142,15 @@ export function selfBreachTick(o: {
     return out;
   }
   const flow = o.flow && o.flow.kpi === rule.kpi ? o.flow : null;
-  if (!flow || flow.value === null) return out; // unmeasured (or another KPI) → never act blind
+  if (!flow || flow.value === null) { // unmeasured (or another KPI) → never act blind · but say so (QW-3 held row)
+    const every = pol.heldEveryMin ?? null;
+    const lastHeld = rows.filter(r => r.result === 'held' && r.kpi === rule.kpi).at(-1);
+    if (every !== null && (!lastHeld || nowMs - Date.parse(lastHeld.at) >= every * MIN_MS)) {
+      const why = flow ? `${rule.kpi} not judged — ${flow.held ?? 'unmeasured'} · act 0` : `${rule.kpi} unmeasured (no reading${o.flow ? ` · got ${o.flow.kpi}` : ''}) · act 0`;
+      append(p, { at, actor, kpi: rule.kpi, result: 'held', value: null, ...(flow ? { target: flow.target } : {}), why });
+    }
+    return out;
+  }
   const settleOf = new Map(rule.levers.map(l => [l.lever, l.settleMin]));
   // ① verify the pulls whose settle window passed (one verdict per pull · the machine read of the same KPI)
   const judged = new Set(rows.filter(r => r.result === 'verified' || r.result === 'unverified').map(r => r.ref));
@@ -285,6 +300,17 @@ export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, acto
     const t = require('./self-levers-train.js') as typeof import('./self-levers-train.js');
     return t.landStackRebindLever(t.liveStackRebindPorts(stateRoot));
   },
+  // HAND-UTILIZATION-KPI-DSP-RUNDOCTOR: DSP claims ready cells for the idle-with-work seats · RUN-DOCTOR re-fires the hands stage owner's loop
+  'idle-hand-claim-for': (stateRoot) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveIdleHandClaimFor(stateRoot),
+  'assigner-relaunch': (stateRoot) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveAssignerRelaunch(stateRoot),
+  // REVIEW-THROUGHPUT-KPI (대표 12-18 13:5x): the oldest queued review asks re-fired with another reviewer (stage-capacity table subjects)
+  'review-queued-refire': (stateRoot) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js')).liveReviewQueuedRefire(stateRoot),
+  // REVIEW-THROUGHPUT-KPI: the review loop's own reviewer swap (rx-levers body) on its own throughput breach
+  'reviewer-swap': (stateRoot, actor) => {
+    const live = require('./rx-levers-live.js') as typeof import('./rx-levers-live.js');
+    const l = live.liveLevers(actor, stateRoot)['reviewer-swap'];
+    return l ? fromRxLever(l) : null;
+  },
   'judge-evidence-rerequest': (stateRoot, actor) => {
     const live = require('./rx-levers-live.js') as typeof import('./rx-levers-live.js');
     const l = live.liveLevers(actor, stateRoot)['judge-evidence-rerequest'];
@@ -308,7 +334,10 @@ export function liveSelfBreachTick(stateRoot: string, agentId: string, now = new
     const { readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
     const address = readLoopAgentFacts().find(x => x.id === agentId)?.address?.toUpperCase() ?? null;
     if (!address || !policy.actors[address]) return { result: null, why: null };
-    return { result: selfBreachTick({ stateRoot, actor: address, now, flow: liveFlowRead(agentId, address, stateRoot, now), levers: liveSelfLevers(address, stateRoot, policy), policy,
+    // HAND-UTILIZATION-KPI-DSP-RUNDOCTOR · REVIEW-THROUGHPUT-KPI: a KPI the stage-capacity table carries for this actor (own stage throughput ≥
+    // the back-solved target · idle-with-work · dead reviewers) is read from the table first — the liaison primary KPI otherwise
+    const staged = (require('../stage-capacity/live.js') as typeof import('../stage-capacity/live.js')).stageFlowRead(stateRoot, address, policy.actors[address]!.kpi, now);
+    return { result: selfBreachTick({ stateRoot, actor: address, now, flow: staged ?? liveFlowRead(agentId, address, stateRoot, now), levers: liveSelfLevers(address, stateRoot, policy), policy,
       otherPulls: rxLogPulls(stateRoot, address) }), why: null };
   } catch (e) { return { result: null, why: `self-breach door failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
 }

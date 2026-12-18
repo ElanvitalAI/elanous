@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-FED-LEDGER-COMMANDS-999577": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The split fed CLI reads an empty health ledger and rejects an unknown post kind without appending."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-FIX-ROW-ISOLATION": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-DOCTOR-FIX-ROW-ISOLATION",
+      "reason": "doctor --onboarding --fix --yes: a fix line that throws (the Python line's staging EPERM, 12-18 Win11 arm64) fails that line only with its cause — pwsh-runtime still runs and the settled result is exit 1; a locked .venv-staging-* folder is a warning (full path and cause) that never hides the repair's own result; staging folders another run made are left untouched. Through the CLI entry the shell gets exit 1 and text mode prints the cause / leftover under its fix line."
+    }
+  }
+}

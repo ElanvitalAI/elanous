@@ -5,7 +5,7 @@
 //   llm-state    : the guardian 연료관's evaluated levels (per resource, with since) and the current phase (with since) —
 //                  the ONE fact consumers read for «what level / phase are we in» (no consumer evaluates levels itself).
 // Pure: types + validation (resource-ledger.ts validates every line with this before it accepts or appends it).
-import { isLevelAction, isResourceId, LEVELS, type Level, type LevelAction } from '../kit/resource-facts/llm-accounts.js';
+import { isLevelAction, isResourceId, LEVELS, type Level, type LevelAction } from '../kit/resource-facts/llm-level-vocab.js';
 
 export const OVERRIDE_ACTORS = ['CEO', 'OP', 'RES', 'GUARDIAN', 'TRAIN-MANAGER'] as const;
 export type OverrideActor = typeof OVERRIDE_ACTORS[number];

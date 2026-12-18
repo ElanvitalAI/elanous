@@ -1,8 +1,7 @@
 // Observation: source readings and prescription transitions. Decision: canonical targets, liaison and risk policies.
 // Recovery: owner delivery, later remeasurement and a COS handoff when a stage stays red.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
+import { dirname, join } from 'node:path';
 import { stateDirSourceForChild } from '../../instance/state-dir-source.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { loadElanLedgerPolicy, rxRow, rxStatusOf } from '../elan-ledger/index.js';
@@ -17,7 +16,7 @@ import { fileDeskStore, JOB_KIND_ZERO_SUCCESS } from '../gate-desk/index.js';
 import { fedStatePath, readFacts } from '../../fed-state/ledger.js';
 import type { ScaleTickReport } from '../gate-desk/live.js';
 import { readLaunchZero } from '../gate-desk/live.js';
-import { isFreshFact, type Signal } from '../pipeline-council/index.js';
+import { isFreshFact } from '../pipeline-council/index.js';
 import { deskRoot } from '../gate-desk/paths.js';
 import { readTailRows } from '../pipeline-check/probes.js';
 import { candidateRows, classOf, loadAuditPolicy, refusalRows, WINDOW_MS, type AuditPolicy, type RefusalRow } from '../landing-audit/index.js';
@@ -25,70 +24,24 @@ import { situationDir } from '../liaison/live.js';
 import { readLatestSnapshot } from '../../fed-observe/fed-observe-cli.js';
 import { observeIdleKpi } from '../../fed-state/idle-kpi-live.js';
 import { readRefusals, readTpRows } from '../kpi-drop/live.js';
-import { extractSource, parseRiskPolicy, type SourceResult } from '../risk-phase/index.js';
+import { extractSource, type SourceResult } from '../risk-phase/index.js';
 import { readSituationReviewQueueLive } from '../stage-ledger/review-live.js';
 import { reviewWaitSplitOf } from '../review-loop/index.js';
 import { previousStage } from '../stage-slots/index.js';
 import { trainBundleKpi } from '../../land-graph/train/plan.js';
 import { isRepairParkedNote, landTrainQueuePath, parseQueue } from '../../land-graph/train/queue.js';
-import { liveThroughputTargets, stageSlotsSnapshotPath } from '../stage-slots/live.js';
-import { agentVoiceLlm, loopVoicePolicy } from '../../loop-agent/role-llm.js';
-import { loadBrainFamilies, liveRouteLookup } from '../elan-organ/brain.js';
-import { MINUTE, organStallMetric, readyBinding, recovered, type Candidate, type DoctorPolicy, type Facts, type Probe } from './index.js';
+import { stageSlotsSnapshotPath } from '../stage-slots/live.js';
+import { MINUTE, organStallMetric, readyBinding, recovered, stageThroughputMetric, type DoctorPolicy, type Facts, type Probe } from './index.js';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { doctorHome, type Episode, type Ports } from './cycle.js';
+import { stageCapacityTick } from '../stage-capacity/live.js';
+import type { StageTable } from '../stage-capacity/index.js';
 
 export const ADDRESS = 'BOTTLENECK-DOCTOR';
 
-export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
-  const path = (file: string) => join(root, 'graphs', 'policies', file);
-  const read = (file: string) => parse(readFileSync(path(file), 'utf8'));
-  const policy = read('cos-capacity.yaml').doctor as DoctorPolicy;
-  for (const limit of Object.values(policy?.probe_limits ?? {})) {
-    if (!Number.isFinite(limit.timeout_ms) || limit.timeout_ms <= 0 || !Number.isFinite(limit.ttl_min) || limit.ttl_min < 0) {
-      throw new Error('Invalid bottleneck doctor probe limit');
-    }
-  }
-  if (!policy?.order?.length || !policy.checks || !policy.brain_grades?.length) throw new Error('Invalid cos-capacity doctor policy');
-  const council = read('pipeline-council.yaml') as { selection: Omit<NonNullable<DoctorPolicy['selection']>, 'signals'>; signals: Signal[] };
-  const signalOf = (id: string) => council.signals.find(signal => signal.id === id)!;
-  policy.selection = { ...council.selection, signals: Object.fromEntries(council.signals.map(signal => [signal.id, signal])) };
-  for (const id of ['test_run_oldest_wait', 'test_run_queued_not_running']) {
-    const signal = signalOf(id);
-    const atLeast = signal.all[0]?.red.at_least;
-    if (atLeast === undefined) throw new Error(`Missing at_least bound for ${id}`);
-    policy.checks[id] = { stage: signal.stage, at_least: atLeast, liaison: signal.domain, action: signal.action, signal };
-  }
-  const risk = parseRiskPolicy(read('risk-phase.yaml'));
-  const map = read('liaison-map.yaml') as { actors?: Record<string, { primary_kpi?: unknown; sla_min?: unknown }>; rnr: { domains: Record<string, { A: string }> } };
-  // BD-LADDER-EXHAUSTED-ESCALATES: the exhausted ladder asks the metric's primary_kpi owner (liaison-map), not COS.
-  const kpiOwners: NonNullable<DoctorPolicy['kpi_owners']> = {};
-  for (const [address, actor] of Object.entries(map.actors ?? {})) {
-    if (typeof actor?.primary_kpi !== 'string' || !actor.primary_kpi) continue;
-    const sla = actor.sla_min;
-    if (typeof sla !== 'number' || !Number.isFinite(sla) || sla < 0) throw new Error(`liaison-map actor ${address}: sla_min required for primary_kpi ${actor.primary_kpi}`);
-    if (kpiOwners[actor.primary_kpi]) throw new Error(`liaison-map primary_kpi ${actor.primary_kpi} has two owners`);
-    kpiOwners[actor.primary_kpi] = { address, sla_min: sla };
-  }
-  policy.kpi_owners = kpiOwners;
-  const ladder = policy.escalation;
-  if (ladder && (typeof ladder.exhausted_request_owner !== 'string' || !ladder.exhausted_request_owner || typeof ladder.action_ledger !== 'string' || !ladder.action_ledger)) {
-    throw new Error('Invalid bottleneck doctor escalation: exhausted_request_owner and action_ledger required');
-  }
-  const owners = Object.fromEntries(Object.entries(map.rnr.domains).filter(([, row]) => typeof row.A === 'string').map(([key, row]) => [key, row.A]));
-  for (const [organ, receiver] of Object.entries(policy.receivers ?? {})) {
-    if (receiver.stalled_after_min === undefined) continue;
-    const { stalled_after_min: bound, stage, liaison } = receiver;
-    if (!Number.isFinite(bound) || bound <= receiver.fresh_min || !stage || !policy.order.includes(stage) ||
-      !liaison || owners[liaison] !== organ || !policy.organ_stall_action) {
-      throw new Error(`Invalid bottleneck doctor stall policy for ${organ}`);
-    }
-    policy.checks[organStallMetric(organ)] = { stage, max: bound, liaison,
-      action: `${organ}: ${policy.organ_stall_action}` };
-  }
-  return { policy, risk, owners, targets: liveThroughputTargets(path('throughput-targets.yaml')) };
-}
-export type Config = ReturnType<typeof loadDoctor>;
+import { loadDoctor, type Config } from './live-policy.js';
+export { loadDoctor, type Config } from './live-policy.js';
+export { brain } from './live-brain.js';
 
 function readJson<T>(path: string): T | null {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; }
@@ -591,24 +544,21 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       ...landStage,
     },
   };
+  // PIPELINE-STAGE-CAPACITY-OWNER (대표 12-18 13:0x): the stage throughput table (kit/stage-capacity · TC flow owner) — targets back-solved
+  // from the land target by measured conversion rates · written as the desired row every tick · its front red drives decide()
+  const stageTable = probe<StageTable | null>('stage_capacity', null, () => stageCapacityTick(root, now, targets.landsPerHour, {
+    idleWithWork: facts.metrics.idle_with_work ?? null, idleWithWorkSeats: idle?.idleWithWork.map(h => h.seat) ?? [],
+    pregateWaiting: facts.metrics.pregate_waiting ?? null, pregateRoom: facts.metrics.pregate_desk_room ?? null,
+    landsPerHour: facts.metrics.lands_per_hour ?? null, trainQueue: landQueueDepth,
+    reviewWaiting: [facts.metrics.review_waiting ?? null, facts.metrics.review_train_waiting ?? null, facts.metrics.review_held_prs ?? null],
+    refusalTop: Object.entries(sources.land?.dists?.refusals ?? {}).map(([cls, n]) => ({ cls, n })).sort((x, y) => y.n - x.n),
+  }));
+  if (stageTable) {
+    facts.capacity = stageTable;
+    for (const row of stageTable.stages) facts.metrics[stageThroughputMetric(row.id)] = row.value;
+  }
   const ineffective = probe<Facts['ineffective']>('prescription_follow_up', undefined, () => prescriptionFollowUps(root, facts, policy));
   return { ...facts, ...(ineffective ? { ineffective } : {}) };
-}
-
-export async function brain(config: Config, grade: string, options: readonly Candidate[]): Promise<string | null> {
-  const policy = loopVoicePolicy();
-  const families = loadBrainFamilies();
-  const routeOf = liveRouteLookup();
-  const steps = (policy.grades[grade] ?? []).filter(step => {
-    const route = routeOf(step.replace(/^route:/u, '').split('@')[0] ?? '');
-    return route && Object.hasOwn(families, route.provider);
-  });
-  if (!steps.length) return null;
-  const { llm } = agentVoiceLlm({ id: 'bottleneck-doctor', voice: { model: grade, role: 'coordinator' } },
-    { site: 'bottleneck-doctor', purpose: 'brain', declaredModelOnly: true, timeoutMs: config.policy.brain_timeout_ms },
-    undefined, { ...policy, brainGradeOverrides: {}, grades: { [grade]: steps }, steps: [] });
-  const reply = await llm?.complete('Choose the best supported cause. Return only its cause_key. The supplied options are the only permitted choices.', JSON.stringify(options));
-  return reply?.text.trim() ?? null;
 }
 
 function appendRow(path: string, row: unknown) {
@@ -694,6 +644,16 @@ export function livePorts(root: string, now: number): Ports {
       return mail.to;
     },
     settle: persist,
+    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x): the TC rung's lever — one TC Rx row (stage-jam family · rx-levers.yaml) addressed to the
+    // stage's sub-coordinator; its shared tick door pulls the lever on its next tick (rx-sub-hook) · once per rung episode
+    // #47893 r1t m4: a failure is returned with its reason and recorded (tc-lever-failures.jsonl) — the cycle keeps it and retries
+    tcLever(row, lever) {
+      let r: { ok: true; id: string } | { ok: false; why: string };
+      try { const id = writeTcLeverRow(root, row, lever, new Date(now)); r = id ? { ok: true, id } : { ok: false, why: `verify «${row.verify}» is not a machine predicate` }; }
+      catch (e) { r = { ok: false, why: (e instanceof Error ? e.message : String(e)).slice(0, 300) }; }
+      if (!r.ok) { try { appendFileSync(join(doctorHome(root), 'tc-lever-failures.jsonl'), JSON.stringify({ at: new Date(now).toISOString(), episode: row.id, lever, why: r.why }) + '\n'); } catch { /* the cycle still keeps it pending */ } }
+      return r;
+    },
     succeed(row) {
       const p = policyOf();
       const to = p.stand_in ?? 'COS';
@@ -709,4 +669,20 @@ export function livePorts(root: string, now: number): Ports {
       finally { store.close(); }
     },
   };
+}
+
+/** ORG-SUPPLY-UNDER-TC: one TC Rx row for a TC rung (stage-jam family · the sub's lever answers `cause`) · null = the verify is not a
+ *  machine predicate (never a text row). The id carries the rung episode so a retried tick writes no second row. */
+export function writeTcLeverRow(root: string, row: Episode, lever: { actor: string; cause: string }, now: Date): string | null {
+  const m = /^\s*([a-z0-9_:.-]+)\s*(<=|>=|<|>|==)\s*(-?[0-9.]+)\s*$/iu.exec(row.verify);
+  if (!m) return null;
+  const el = require('../elan-ledger/index.js') as typeof import('../elan-ledger/index.js');
+  const p = el.loadElanLedgerPolicy();
+  const id = `tc:stage-jam:${row.stage}:${lever.cause}@${row.id.replace(/[@:]/gu, '_')}`;
+  const rx = el.rxRow({ id, elan: 'TC', kpi: m[1]!, symptom: `[bottleneck-doctor rung ${row.rung ?? '?'} → TC lever] ${row.cause_key} at ${row.stage}: ${row.action}`.slice(0, 600),
+    actor: lever.actor.toUpperCase(), door: `rx-levers ${lever.actor.toUpperCase()}.${lever.cause}`, due: row.due_at,
+    verify: `${m[1]} ${m[2]} ${m[3]}`, succession: ['TC'] }, now, p);
+  const path = el.rxPath(root, 'organ', { organ: 'tc' }, p);
+  el.appendRxOnce(path, [rx], () => ({ organ: 'tc', unit: `doctor:${row.cause_key}`, since: rx.at, owner: rx.actor }));
+  return id;
 }

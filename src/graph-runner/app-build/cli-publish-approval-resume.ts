@@ -146,8 +146,9 @@ function assertApprovedReviewBeforeApproval(state: GraphRunState,
  * The generic `graph runs resume` binds no owner window. ONLY a restart that begins AT the saved
  * graph's owner-approval node (`requires: app-build.publish-approval@1`) is refused before any node
  * runs, naming the trusted CLI command. Pre-approval failures (e.g. `materialize` or `verify-repair`)
- * ARE executed by generic resume (승인 이전 실패는 일반 재개로 노드 실행 · 승인 노드만 사전 거절);
- * if execution subsequently reaches the approval node at runtime, the untrusted provider records
+ * ARE executed by generic resume (승인 이전 실패는 일반 재개로 노드 실행 · 승인 노드만 사전 거절):
+ * a pre-approval failure is executed by general resume; only execution of the approval node is refused.
+ * If execution subsequently reaches the approval node at runtime, the untrusted provider records
  * a trusted resume instruction, which the trusted CLI accepts. Post-approval restarts
  * (e.g. `publish` after an approved visit) are left alone. */
 export function genericResumeApprovalRefusal(state: GraphRunState, startNodeId?: string,

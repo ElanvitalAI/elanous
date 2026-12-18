@@ -4,11 +4,14 @@ import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { redactSecretText } from '../debug/secret-redaction.js';
+import { carryReceipt, runnerBaseline } from '../kit/receipt-carry/index.js';
+import { gitAt } from '../git-fs/smart-run.js';
+import { ownBase, loadReceiptIdentityPolicy } from '../kit/receipt-identity/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
 
 const source = resolve(import.meta.dir, '../../graphs/policies/land-win-real-machine.yaml');
 type Policy = {
-  enabled: boolean; carry: 'patch_id'; receipt_dir: string; actor: string; public_hosts: string[];
+  enabled: boolean; carry: 'receipt-carry'; receipt_dir: string; actor: string; public_hosts: string[];
   reason_max: number; windows_paths: string[]; exclude: string[];
 };
 let cached: { stamp: string; policy: Policy };
@@ -17,7 +20,7 @@ export function winPolicy(): Policy {
   const stamp = [stat.ino, stat.mtimeMs, stat.size].join('/');
   if (cached?.stamp === stamp) return cached.policy;
   const policy: Policy = parse(readFileSync(source, 'utf8'));
-  if (typeof policy.enabled !== 'boolean' || policy.carry !== 'patch_id' ||
+  if (typeof policy.enabled !== 'boolean' || policy.carry !== 'receipt-carry' ||
       typeof policy.receipt_dir !== 'string' || !/^[\w-]+(?:\/[\w-]+)*$/.test(policy.receipt_dir) || !policy.actor ||
       !Number.isSafeInteger(policy.reason_max) || policy.reason_max <= 0 ||
       ![policy.windows_paths, policy.exclude, policy.public_hosts].every(a =>
@@ -29,12 +32,12 @@ export function winPolicy(): Policy {
 }
 
 type WinInput = { pr: number; head: string } & (
-  | { result: 'pass' | 'fail'; host: string; summary: string; log?: string }
-  | { result: 'waived'; by: string; reason: string });
+  | { result: 'pass' | 'fail'; host: string; summary: string; log?: string; arch?: 'arm64' | 'x86_64' }
+  | { result: 'waived'; by: string; reason: string; baseline?: boolean; decisionId?: string; check?: string });
 type Receipt = { pr: number; head: string; at: string; by: string } & (
-  | { result: 'pass' | 'fail'; host: string; rows: string; patchId: string; logSha256?: string }
-  | { result: 'waived'; reason: string });
-type Candidate = { number: number; head: string; files: readonly string[] };
+  | { result: 'pass' | 'fail'; host: string; rows: string; patchId: string; logSha256?: string; arch?: 'arm64' | 'x86_64' }
+  | { result: 'waived'; reason: string; baseline?: boolean; decisionId?: string; check?: string });
+type Candidate = { number: number; head: string; check?: string; files: readonly string[] };
 export type WinDecision = 'not-windows' | 'missing' | 'receipt-pass' | 'receipt-fail' | 'waived';
 const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 function validRows(rows: string, result: string): boolean {
@@ -44,12 +47,12 @@ function validRows(rows: string, result: string): boolean {
     (Number(counts[1]) > 0 || Number(counts[3]) > 0));
 }
 
-function safeReason(reason: string): boolean {
-  return !!reason.trim() && redactSecretText(reason) === reason &&
+function safeReason(reason: unknown): reason is string {
+  return typeof reason === 'string' && !!reason.trim() && redactSecretText(reason) === reason &&
     !/[\\/@:=\r\n]|token|secret|password|api.key|user(name)?|gh[pousr]_|sk-/i.test(reason);
 }
 
-export function winStore(root: string, patch: (head: string) => string | null, policy = winPolicy()) {
+export function winStore(root: string, patch: (head: string) => string | null, policy = winPolicy(), repo?: string) {
   const dir = join(root, policy.receipt_dir);
   const include = policy.windows_paths.map(s => new Glob(s));
   const exclude = policy.exclude.map(s => new Glob(s));
@@ -59,16 +62,23 @@ export function winStore(root: string, patch: (head: string) => string | null, p
     if (!Number.isSafeInteger(pr) || pr <= 0) throw new Error('pr');
     return join(dir, pr + '.jsonl');
   }
-  function show(pr: number): Receipt[] {
+  function read(pr: number, forDecision = false): Receipt[] {
     let raw: string;
     try { raw = readFileSync(file(pr), 'utf8'); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []; throw e; }
     return raw.trimEnd().split('\n').filter(Boolean).map(line => {
       let row: Receipt;
       try { row = JSON.parse(line); } catch { throw new Error('win-receipt JSON'); }
-      if (row.pr !== pr || !SHA40.test(row.head) || row.by !== policy.actor || !Number.isFinite(Date.parse(row.at)) ||
-          (row.result === 'waived' ? !safeReason(row.reason) :
-            !SHA40.test(row.patchId) || !row.host || !validRows(row.rows, row.result))) {
+      if (row.pr !== pr || !SHA40.test(row.head) || row.by !== policy.actor || !Number.isFinite(Date.parse(row.at))) {
+        throw new Error('win-receipt schema');
+      }
+      if (row.result === 'waived') {
+        // Preserve order and audit the refusal without exposing an unsafe reason.
+        if (!safeReason(row.reason)) {
+          if (!forDecision) throw new Error('win-receipt schema');
+          row.reason = '';
+        }
+      } else if (!SHA40.test(row.patchId) || !row.host || !validRows(row.rows, row.result)) {
         throw new Error('win-receipt schema');
       }
       return row;
@@ -85,7 +95,7 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       if (input.by !== policy.actor || !safeReason(input.reason) || !safeReason(reason)) {
         throw new Error('--by / --reason');
       }
-      row = { ...base, result, reason };
+      row = { ...base, result, reason, ...(input.baseline === true ? { baseline: true } : {}) };
     } else {
       if (!input.host.trim() || !validRows(input.summary, result)) throw new Error('--host / --result / --summary');
       const patchId = patch(head);
@@ -96,7 +106,9 @@ export function winStore(root: string, patch: (head: string) => string | null, p
       if (input.log) {
         try { logSha256 = hash(readFileSync(input.log)); } catch { throw new Error('--log'); }
       }
-      row = { ...base, result, patchId, host, rows: input.summary, ...(logSha256 ? { logSha256 } : {}) };
+      // WIN-TEST-HOST-PARALLELS-REGISTER: the machine's arch is part of the evidence (arm64 VM ≠ x64 proof).
+      const arch = input.arch === 'arm64' || input.arch === 'x86_64' ? input.arch : undefined;
+      row = { ...base, result, patchId, host, rows: input.summary, ...(logSha256 ? { logSha256 } : {}), ...(arch ? { arch } : {}) };
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     appendFileSync(path, JSON.stringify(row) + '\n', { mode: 0o600 });
@@ -104,21 +116,24 @@ export function winStore(root: string, patch: (head: string) => string | null, p
   }
   function decide(pr: Candidate): WinDecision {
     if (!applies(pr.files)) return 'not-windows';
-    let current: string | null | undefined;
     try {
-      for (const row of show(pr.number).reverse()) {
-        if (row.result === 'waived') {
-          if (row.head === pr.head) return 'waived';
-          continue;
-        }
-        if (row.head !== pr.head) {
-          if (current === undefined) current = patch(pr.head);
-          if (policy.carry !== 'patch_id' || !current || current !== row.patchId) continue;
-        }
-        return row.result === 'pass' ? 'receipt-pass' : 'receipt-fail';
+      const rows = read(pr.number, true).reverse();
+      const result = (row: Receipt): WinDecision => row.result === 'waived' ? (row.reason ? 'waived' : 'missing')
+        : row.result === 'pass' ? 'receipt-pass' : 'receipt-fail';
+      const exact = rows.find(row => row.head === pr.head);
+      if (exact?.result === 'waived' && exact.baseline === true) {
+        const base = repo && ownBase(gitAt(repo), exact.head, loadReceiptIdentityPolicy());
+        if (!base || !base.ok || !runnerBaseline(root, pr.number, exact.head, base.mergeBase)) return 'missing';
       }
+      if (exact) return result(exact);
+      if (!repo || policy.carry !== 'receipt-carry') return 'missing';
+      // A newer refusal or unreadable result must never expose a superseded PASS.
+      const row = rows[0];
+      if (!row) return 'missing';
+      const decision = carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: row.head, newHead: pr.head,
+        kind: 'win', ...(row.result === 'waived' ? { waiverReason: row.reason, baseline: row.baseline } : { recordedPatchId: row.patchId }) });
+      return decision.verdict === 'carry' ? result(row) : 'missing';
     } catch { return 'missing'; }
-    return 'missing';
   }
-  return { decide, show, write };
+  return { decide, show: (pr: number) => read(pr), write };
 }

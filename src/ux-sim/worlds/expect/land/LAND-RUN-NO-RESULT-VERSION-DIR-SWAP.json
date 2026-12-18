@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-RUN-NO-RESULT-VERSION-DIR-SWAP": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Reinstalling an installed version name builds aside and renames, so a running land job keeps its cwd and files."
+    }
+  }
+}

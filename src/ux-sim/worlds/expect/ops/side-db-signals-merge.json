@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SIDE-DB-SIGNALS-MERGE": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Merge side signals, keep one row per delivery key and preserve receipts after pruning."
+    }
+  }
+}

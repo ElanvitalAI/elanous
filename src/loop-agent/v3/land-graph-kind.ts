@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { readBook, type FinishBook } from '../../land-graph/finisher.js';
-import { landFiredPath, landOrder, readLedger, tickLand, type LandDeps, type LedgerRow, type PrInfo, type TickResult } from '../../land-graph/land-graph.js';
+import { landFiredPath, landOrder, readLedgerIndex, tickLand, type LandDeps, type LedgerRow, type PrInfo, type TickResult } from '../../land-graph/land-graph.js';
 import { loadLivePolicy } from '../../kit/lane-pins/index.js';
 import { lanes, policyOrder, slotAdvice, type Lane, type LandPolicy, type SlotAdvice } from '../../land-graph/lane-order.js';
 import { landedLastHour, landedToday } from '../../fed-observe/kpi-definitions.js';
@@ -161,7 +161,7 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
   }
   // The body tick can take tens of minutes (live lands): measure at its END, so its own lands / finisher starts are not «future».
   const now = d.now(); const at = now.toISOString();
-  const rows = readLedger(d.stateRoot);
+  const rows = readLedgerIndex(d.stateRoot).rows();
   const open = prs.filter(p => p.state === 'OPEN');
   const ledgerMetrics = landMetrics({ rows, tick: res, book: (ports.book ?? (() => readBook(d.stateRoot)))(), prs: open, now });
   const kpi = {
@@ -233,7 +233,7 @@ export async function landVoiceView(d: LandDeps, address: string, book?: FinishB
   // A failed plan (gh down · lock) must never read as «closed» / «nothing blocked»: refuse to answer from it.
   if (plan.error) throw new Error(`body plan failed — ${plan.error}`);
   if (plan.locked) throw new Error('body plan unavailable — a tick holds the lock');
-  const rows = readLedger(d.stateRoot);
+  const rows = readLedgerIndex(d.stateRoot).rows();
   const open = prs.filter(p => p.state === 'OPEN');
   return { now: d.now(), plan, prs: open, rows, kpi: landMetrics({ rows, tick: plan, book: book ?? readBook(d.stateRoot), prs: open, now: d.now() }), slots: d.slots };
 }

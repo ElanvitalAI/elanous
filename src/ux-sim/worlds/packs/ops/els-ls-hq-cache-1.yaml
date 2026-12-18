@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ELS-LS-HQ-CACHE-1
+    module: src/ux-sim/sim-world/ops/els-ls-hq-cache-1.ts

@@ -532,6 +532,30 @@ env = { KEEP = "yes", PATH = 'C:\Tools' } # personal`;
         assert.equal(low.pathWrites.length, 1);
         assert.equal(low.machineWrites, 0);
         assert.equal(planDoctorFixes(deps).items.find(i => i.id === 'win-node'), undefined);
+        // WIN-NODE-MCP-ENV-SUBTABLE: the person rewrites our env as a `[mcp_servers.exercise.env]` sub-table with a
+        // Machine-only PATH. doctor --fix must prepend managed Node exactly once in place, keep their comment and keys,
+        // and a second --fix is a no-op (0 bytes changed).
+        const inlineText = readFileSync(config, 'utf8');
+        // The person's own server table sits in front again and must come out byte-identical.
+        const subtableText = user + '\n\n' + inlineText.replace(/^env = .*$/m,
+          `[mcp_servers.exercise.env]\n# hand-edited\nKEEP = "yes"\nPATH = '${machine}' # mine`);
+        assert.notEqual(subtableText, inlineText);
+        writeFileSync(config, subtableText);
+        assert.equal(buildOnboardingReport(makeOnboardingDeps(low, { newShell: true })).tools.find(t => t.tool === 'node')?.status, 'fixable');
+        const subFixed = applyDoctorFixes(deps, true, new Set(['win-node']));
+        assert.equal(subFixed.items.find(i => i.id === 'win-node')?.result, 'fixed');
+        const subText = readFileSync(config, 'utf8');
+        assert.ok(subText.includes('[mcp_servers.exercise.env]') && subText.includes('# hand-edited') && subText.includes('# mine'));
+        assert.ok(subText.startsWith(user + '\n\n'), 'user MCP table untouched');
+        const subEnv = (Bun.TOML.parse(subText) as typeof parsed).mcp_servers.exercise!.env;
+        assert.equal(subEnv.PATH, EXPECTED_INSTALL_DIR + ';' + machine);
+        assert.equal(subEnv.PATH!.split(';').filter(e => e.toLowerCase() === EXPECTED_INSTALL_DIR.toLowerCase()).length, 1);
+        assert.equal(subEnv.KEEP, 'yes');
+        assert.equal(low.downloads.length, downloads);
+        assert.equal(low.machineWrites, 0);
+        assert.equal(planDoctorFixes(deps).items.find(i => i.id === 'win-node'), undefined);
+        assert.equal(installWinNativeNode(deps.winNode, policy).status, 'already-present');
+        assert.equal(readFileSync(config, 'utf8'), subText, 're-run must not touch the repaired sub-table');
         const exe = win32.join(EXPECTED_INSTALL_DIR, 'node.exe');
         low.files.set(exe, 'broken');
         assert.equal(shellChildEnv(low.env, {}, 'win32', deps.winNode.exists, deps.winNode.run).PATH, machine);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-BROWSER-PANE-POLICY-7598E6": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The smaller policy loads three acyclic modules and preserves toolbar, layout and engine decisions."
+    }
+  }
+}

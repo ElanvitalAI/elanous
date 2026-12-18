@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-WIN-SIGNIN-WAIT-NO-CANCEL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-SIGNIN-WAIT-NO-CANCEL",
+      "reason": "While waiting for Windows browser sign-in, cancel stops the child and returns the provider list, ignores double-cancel and late done, surfaces one Show log on Setup paused, and completes on retry."
+    }
+  }
+}

@@ -14,7 +14,7 @@ import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, deciderTargets, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
@@ -114,6 +114,11 @@ export function liveActive(stateRoot = elanousStateRoot(), now = Date.now(), opt
     return { policy, active: { ...active, toExpire: null }, rows: readRows(stateRoot) };
   }
   return { policy, active, rows };
+}
+
+/** PHASE-TARGET-CARRY: the decider's last standing-phase targets on the live ledger · null = none / unreadable (never throws). */
+export function liveDeciderTargets(stateRoot = elanousStateRoot()): PhaseTargets | null {
+  try { return deciderTargets(readRows(stateRoot), livePhasePolicy()); } catch { return null; }
 }
 
 /** kit/stage-slots: the hourly targets in force (the phase's, else the standing numbers) · never throws. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY",
+      "reason": "The train takes a composed train while a single-PR land tick holds tick.lock (the lane claim is a short claim.lock); the tick yields at its reservation to a PR a train took mid-tick; a busy claim, a single-lane claim at the take and a re-gate in flight are named omissions, never «unresolved»."
+    }
+  }
+}

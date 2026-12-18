@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LANE-HOST-SHARE-PREGATE-FIRST-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-lane-host-share-pregate-first-proof.ts

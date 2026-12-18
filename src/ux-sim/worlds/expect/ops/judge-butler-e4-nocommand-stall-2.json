@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/JUDGE-BUTLER-E4-NOCOMMAND-STALL-2": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The judge trigger journals consecutive no-command ticks within fifteen minutes across a registry and memory restart."
+    }
+  }
+}

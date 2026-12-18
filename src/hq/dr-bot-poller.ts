@@ -177,7 +177,16 @@ async function onMenuButton(d: PollerDeps, a: Audience, q: NonNullable<TgUpdate[
   const healthyOnly = !open && jj.guards.filter((g) => !g.ok).every((g) => g.id === 'hq-down');
   const reason = menu.reason || (open ? 'crown /hq_move (phone · no reason given)' : '');
   const cap = capture(c);
-  const rc = await withDoorLock(cap.c, 'phone-request', () => doorRequest(cap.c, o, reason ? `crown /hq_move · ${reason}` : '', { planned: true, by: 'crown-phone' }));
+  let rc: number;
+  try {
+    rc = await withDoorLock(cap.c, 'phone-request', () => doorRequest(cap.c, o, reason ? `crown /hq_move · ${reason}` : '', { planned: true, by: 'crown-phone' }));
+  } catch (e) {
+    // The request could not be written (or the lock could not be taken): record it, tell the crown, keep the menu usable — nothing moved.
+    const why = String((e as { code?: string }).code ?? (e as Error).message ?? e).slice(0, 120);
+    row(c, { event: 'request-failed', nonce: menu.nonce, why });
+    await say(d, a, `⛔ move request not recorded (${why}) — nothing moved · press [실제 이전] again or /hq_move`);
+    return 'request-failed';
+  }
   if (rc === 4) { row(c, { event: 'request-busy', nonce: menu.nonce }); await say(d, a, '⏳ the door is busy (another action) — press [실제 이전] again in a minute'); return 'busy'; }
   saveMenu(c, { ...menu, used: 'real' });
   row(c, { event: rc === 0 ? 'request-sent' : 'request-refused', nonce: menu.nonce, rc, planned: healthyOnly, reason });

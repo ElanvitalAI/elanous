@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT": {
+      "expect": "green",
+      "reason": "Real Windows update checks distinguish intercepted TLS, a policy timeout and the next scheduled offline check.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

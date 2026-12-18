@@ -22,9 +22,11 @@ describe('membership', () => {
     const m = new Map(loopMembership(readAgents(REPO), DEFAULT_ORG).map(r => [r.id, r]));
     expect(m.get('steward-mail')).toEqual({ id: 'steward-mail', address: 'COS', space: 'OP', declared: true, l0: 'OP' });
     expect(m.get('guardian')).toEqual({ id: 'guardian', address: 'GUARDIAN', space: 'SUP', declared: true, l0: 'OP' }); // FEDERATION-YAML-1201 (#41531): duty escalation-parent → l0 OP · space SUP 는 agent.yaml 선언 불변
-    expect(m.get('dsp')).toEqual({ id: 'dsp', address: 'DSP', space: 'OP', declared: true, l0: 'OP' });
+    // ORG-SUPPLY-UNDER-TC (지시 12-18 13:4x «els OP 스페이스의 TC 소속은 TC 스페이스로»): dsp · brd · run-doctor · bottleneck-doctor declare TC
+    expect(m.get('dsp')).toEqual({ id: 'dsp', address: 'DSP', space: 'TC', declared: true, l0: 'OP' });
+    for (const id of ['brd', 'run-doctor', 'bottleneck-doctor']) expect(m.get(id)?.space).toBe('TC');
     expect(m.get('release-rocket')).toEqual({ id: 'release-rocket', address: 'RELEASE-ROCKET', space: 'SUP', declared: true, l0: 'OP' }); // SELF-ESCALATION-GUARD (#42820 · agent.yaml supervisor): L0 = one step up = OP, never itself
-    expect(m.get('judge-butler')?.space).toBe('SUP'); // FEDERATION-YAML-1201 (#41531): JUD 탭 폐쇄(12-01) → duty escalation-parent · l0 OP · space: SUP 선언
+    expect(m.get('judge-butler')?.space).toBe('TC'); // TC-ORG-REPARENT: judge-butler declares TC · FEDERATION-YAML-1201 (#41531): JUD 탭 폐쇄(12-01) → duty escalation-parent · l0 OP · space: SUP 선언
   });
   test('orgSpaceOfSeat: a conversational seat is its own space · a loop-agent seat climbs the ladder', () => {
     expect(orgSpaceOfSeat(DEFAULT_ORG, 'jud')).toBe('JUD');
@@ -81,7 +83,7 @@ describe('els rows · view tabs', () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, 'state.json'), JSON.stringify({ lastTickAt: '2026-11-30T07:00:00.000Z', ticks: 3 }));
     const rows = loopElsRows({ cardsRoot: join(REPO, 'graphs', 'loop-agents'), stateRoot: state, now: new Date('2026-11-30T08:00:00.000Z'), policy: loadLoopViewPolicy(),
-      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }], panes: [{ tab: 't9', address: 'h:w1/t9/p1', workspace: 'OP', command: ['/bun', 'bin/elanous.mjs', 'loop', 'view', 'steward-mail', '--state-root', '/s'], state: 'idle' }] },
+      listing: { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }, { id: 'w3', name: 'TC' }], panes: [{ tab: 't9', address: 'h:w1/t9/p1', workspace: 'OP', command: ['/bun', 'bin/elanous.mjs', 'loop', 'view', 'steward-mail', '--state-root', '/s'], state: 'idle' }] },
       unread: (a) => (a.includes('COS') ? 4 : 0) });
     const cos = rows.find(r => r.agent === 'steward-mail')!;
     expect(cos).toEqual({ kind: 'loop', agent: 'steward-mail', seat: 'COS', address: 'COS', title: 'COS', workspace: 'OP', workspaceId: 'w1', spaceDeclared: true, l0: 'OP',
@@ -89,7 +91,7 @@ describe('els rows · view tabs', () => {
       lastTurn: { at: '2026-11-30T07:00:00.000Z', outcome: 'tick', ageMin: 60 },
       lastTickAt: '2026-11-30T07:00:00.000Z', lastTickAgeMin: 60, unread: 4, viewTab: 'h:w1/t9/p1' });
     expect(rows.find(r => r.agent === 'guardian')).toMatchObject({ seat: 'GUARDIAN', workspace: 'SUP', workspaceId: 'w2', state: 'never', status: { state: 'IDLE', source: 'derived' }, lastTurn: { at: null, outcome: null, ageMin: null }, viewTab: null });
-    expect(rows.find(r => r.agent === 'dsp')).toMatchObject({ seat: 'DSP', address: 'DSP', title: 'DSP', workspace: 'OP', workspaceId: 'w1' });
+    expect(rows.find(r => r.agent === 'dsp')).toMatchObject({ seat: 'DSP', address: 'DSP', title: 'DSP', workspace: 'TC', workspaceId: 'w3' });
   });
   test('els ls seat-parity status: WORKING while unread/running, IDLE when caught up, filterable by --state and printable on status-board', () => {
     expect(loopSeatState('alive', true, 0)).toBe('WORKING');

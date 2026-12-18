@@ -42,3 +42,25 @@ describe('withPlacedBrainAccount — the default Claude home is never named (REV
     expect(seen).toBe(accountHome('third', loadClaudeHandsPolicy()));
   });
 });
+
+describe('REVIEW-MIX-DROP-GROK ③ — an explicit reviewer outside the review allowed set is refused (12-18 지시 13:4x)', () => {
+  test('a reviewer with weight 0 in both phase columns is outside · an allowed one and an unnamed flag are not', async () => {
+    const { outsideReviewPolicy } = await import('./review-brain-placement.js');
+    const base = loadReviewMixPolicy();
+    const sub = { ...base, mix: { terra: 25, 'claude-acp': 25, 'gemini-acp': 25, 'agy-claude': 25 } as typeof base.mix };
+    const noSub = { ...base, mix: { terra: 0, 'claude-acp': 34, 'gemini-acp': 33, 'agy-claude': 33 } as typeof base.mix };
+    expect(outsideReviewPolicy({ model: 'grok' }, sub, noSub)).toBe('grok');
+    expect(outsideReviewPolicy({ acp: true, acpBackend: 'grok' }, sub, noSub)).toBe('grok');
+    expect(outsideReviewPolicy({ model: 'terra' }, sub, noSub)).toBeNull();
+    expect(outsideReviewPolicy({ acp: true, acpBackend: base.reviewers['claude-acp'].acpBackend! }, sub, noSub)).toBeNull();
+    expect(outsideReviewPolicy({}, sub, noSub)).toBeNull();
+    expect(outsideReviewPolicy({ model: 'some-unknown-model' }, sub, noSub)).toBeNull();
+    expect(outsideReviewPolicy({ model: 'grok' }, sub, { ...noSub, whenBlocked: ['grok'] as typeof base.whenBlocked })).toBeNull();   // a fallback step is allowed
+  });
+  test('the shipped policy: `self review --model grok` → refusal reviewer-outside-policy (no placement)', async () => {
+    const { reviewBrainRequest } = await import('./review-brain-placement.js');
+    const r = reviewBrainRequest(47894, { model: 'grok' }, {} as NodeJS.ProcessEnv);
+    expect(r.refusal).toMatch(/^reviewer-outside-policy: grok/u);
+    expect(r.brain).toBeUndefined();
+  });
+});

@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TC-STALE-PRESCRIPTION-CLOSE": { "expect": "green", "reason": "Live coordinator closes landed targets and advances the front red", "greenSince": "2026-12-18" }
+  }
+}

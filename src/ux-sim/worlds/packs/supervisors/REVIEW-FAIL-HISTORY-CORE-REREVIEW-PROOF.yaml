@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-FAIL-HISTORY-CORE-REREVIEW-PROOF, module: src/ux-sim/sim-world/supervisors/REVIEW-FAIL-HISTORY-CORE-REREVIEW-PROOF.ts }

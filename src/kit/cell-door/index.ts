@@ -12,11 +12,13 @@ import type { Command } from 'commander';
 import { parse, stringify } from 'yaml';
 import { missingContractBlocks, parseGoalContract, type GoalContract, type GoalProof } from '../goal-contract/index.js';
 import { authorOrgGoalContract } from '../../org/org-contract.js';
+import { CELL_ID_RE, CONTRACT_SCENE_PLAN, SCENE_REF_RE, formatContractScene, parseContractScene, runContractScenes, type ContractScene, type ContractSceneVerdict } from '../contract-gate/index.js';
 import type { SimWorldPackId } from '../../ux-sim/sim-world/types.js';
 
 const ROOT = resolve(import.meta.dir, '../../..');
-const SCENE_REF = /^([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)$/u;
-const CELL_ID = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/u;
+// CONTRACT-GATE-CENTRAL: one grammar for scene refs and cell ids (the plan line · the worker · pregate.py share it)
+const SCENE_REF = SCENE_REF_RE;
+const CELL_ID = CELL_ID_RE;
 
 export type ProofKindName = 'scene' | 'new-scene' | 'test' | 'synthetic';
 const PROOF_KINDS: readonly ProofKindName[] = ['scene', 'new-scene', 'test', 'synthetic'];
@@ -31,6 +33,8 @@ export interface CellDoorPolicy {
   readonly defaultWorld: string;
   /** contract rows a landed PR's passed focused test may prove (code claims) · the rest keep their scene (behavior · live · edge) */
   readonly testProvesRows: readonly ('core' | 'universe' | 'edges')[];
+  /** CONTRACT-GATE-CENTRAL: core-proof also plans the present core scenes for the pregate worker to RUN on the gate tree */
+  readonly runCoreScenes?: boolean;
 }
 
 export const cellDoorPolicyPath = (root = ROOT): string => join(root, 'graphs', 'policies', 'cell-door.yaml');
@@ -51,6 +55,7 @@ export function parseCellDoorPolicy(src: string): CellDoorPolicy {
     proofKinds: kinds, syntheticCountsGreen: d.synthetic_counts_green === true, security4: d.security4,
     sceneRegistry: str(d.scene_registry, 'scene_registry'), sceneExpectGreen: d.scene_expect_green !== false,
     e4: { cli: str(d.e4?.cli, 'e4.cli'), scene: str(d.e4?.scene, 'e4.scene'), test: str(d.e4?.test, 'e4.test') }, defaultWorld: str(d.default_world, 'default_world'),
+    runCoreScenes: d.contract_gate?.run_core_scenes === true,
     testProvesRows: (() => { const v = d.retarget?.test_proves; if (!Array.isArray(v) || !v.length || v.some((x: unknown) => x !== 'core' && x !== 'universe' && x !== 'edges')) throw new Error('cell-door policy: retarget.test_proves must list core|universe|edges'); return v; })(),
   };
 }
@@ -279,6 +284,19 @@ export interface CoreProofOut {
   /** sha256 of the bound cells' contracts as read now (id-sorted) — the RED lane keeps it; the same head relaunched with the same
    *  hash is refused from that lane without reading the head again (a changed contract is checked again) */
   readonly contractHash: string;
+  /** CONTRACT-GATE-CENTRAL: the checked cells' core scenes that ARE registered on the head — the pregate worker runs them */
+  readonly scenes?: ContractScene[];
+}
+/** CONTRACT-GATE-CENTRAL: a contract's core sim rows that are registered (settled) on `registry` — the scenes to RUN. The reserved
+ *  C0 «build sim device» row is a world, not a scene, and an unregistered row is core-proof's own absent line (never planned). */
+export function coreContractScenes(cell: string, contract: GoalContract, registry: ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): ContractScene[] {
+  const gaps = new Set(contractSceneGaps({ ...contract, edges: [], universe: [] }, registry, policy).map(g => g.ref));
+  const out: ContractScene[] = [];
+  for (const r of contract.core) {
+    if (r.proof.kind !== 'sim' || gaps.has(r.proof.ref) || settledDeviceRow(r, registry) || !SCENE_REF.test(r.proof.ref)) continue;
+    if (!out.some(s => s.ref === r.proof.ref)) out.push({ cell, ref: r.proof.ref });
+  }
+  return out;
 }
 /** CELL-CORE-PROOF-AT-READY: the board cells a PR binds — its declared «칸:» cells, else the board ids in its title. */
 export function prBoundCells(pr: { readonly title: string; readonly body?: string | null; readonly headRef?: string | null }, board: readonly BoardCell[]): string[] {
@@ -299,7 +317,7 @@ export function prCoreProof(pr: { readonly title: string; readonly body?: string
   registry: () => ReadonlyMap<string, SceneRow>, policy: Pick<CellDoorPolicy, 'sceneExpectGreen'>): CoreProofOut {
   const cells = prBoundCells(pr, board);
   const contractHash = coreProofContractHash(cells, board, policy);
-  const checked: string[] = []; const unreadable: string[] = []; const absent: string[] = [];
+  const checked: string[] = []; const unreadable: string[] = []; const absent: string[] = []; const scenes: ContractScene[] = [];
   let reg: ReadonlyMap<string, SceneRow> | null = null;
   for (const id of cells) {
     const raw = board.find(i => i.id === id)?.contract;
@@ -309,8 +327,9 @@ export function prCoreProof(pr: { readonly title: string; readonly body?: string
     checked.push(id);
     reg ??= registry();
     for (const g of cellProofCheck(id, parsed.value, reg, policy, { scope: 'core' }).gaps) absent.push(`core-proof-absent: ${id}·${g.ref}${g.why === 'unregistered' ? '' : ` (${g.why})`}`);
+    scenes.push(...coreContractScenes(id, parsed.value, reg, policy));
   }
-  return { cells, checked, unreadable, absent, contractHash };
+  return { cells, checked, unreadable, absent, contractHash, scenes };
 }
 
 /** CELL-CORE-PROOF-AT-READY: the `eln work cell core-proof` body (gh and the board are its ports — the scene mocks only gh).
@@ -335,7 +354,9 @@ export async function corePrProofRun(o: { pr: string; head: string; repo: string
     const unreadable = out.unreadable.length ? `core-proof unmeasured: contract unreadable ${out.unreadable.join(' ')}` : '';
     if (out.absent.length) return { code: 1, stdout: [...out.absent, `core-proof-contract ${out.contractHash}`].join('\n'), stderr: unreadable, out };
     if (out.unreadable.length) return { code: 2, stdout: '', stderr: unreadable, out };
-    return { code: 0, stdout: `PASS core-proof #${o.pr}: ${out.checked.length ? `core scenes present (${out.checked.join(' ')})` : 'no contract cell bound — no effect'}`, stderr: '', out };
+    // CONTRACT-GATE-CENTRAL: the plan — the present core scenes the pregate worker runs on the gate tree (policy contract_gate)
+    const plan = policy.runCoreScenes ? (out.scenes ?? []).map(s => `${CONTRACT_SCENE_PLAN}${formatContractScene(s)}`) : [];
+    return { code: 0, stdout: [`PASS core-proof #${o.pr}: ${out.checked.length ? `core scenes present (${out.checked.join(' ')})` : 'no contract cell bound — no effect'}`, ...plan].join('\n'), stderr: '', out };
   } catch (error) {
     return { code: 2, stdout: '', stderr: `core-proof unmeasured: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -575,6 +596,26 @@ export function registerCellCommands(parent: Command): void {
       if (o.json && r.out) console.log(JSON.stringify(r.out)); else if (r.stdout) console.log(r.stdout);
       if (r.stderr) console.error(r.stderr);
       process.exitCode = r.code;
+    });
+  // CONTRACT-GATE-CENTRAL: the pregate worker's contract-scenes step — runs the launcher's plan (core-proof «contract-scene:» lines) on
+  // the gate tree · exit 0 every scene green · 1 a scene red / expected-red (RED) · 2 a run could not finish (unmeasured · never a pass)
+  cell.command('contract-scenes')
+    .description('계약 코어 장면을 이 트리에서 실제로 돌린다(SimKit) — <CELL>·<world>/<SCENE> 마다 green/red 줄 · red 면 rc 1 · 못 돈 장면은 rc 2(미측정)')
+    .requiredOption('--run <scene...>', '<CELL>·<world>/<SCENE> (core-proof 의 contract-scene 줄)')
+    .option('--json', 'structured output')
+    .action(async (o: { run: string[]; json?: boolean }) => {
+      let plan: ContractScene[];
+      try { plan = o.run.flatMap(t => t.split(',')).filter(t => t.trim()).map(parseContractScene); }
+      catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 2; return; }
+      const { runSimKit } = await import('../../ux-sim/simkit/run.js');
+      const out = await runContractScenes(plan, async (ref): Promise<ContractSceneVerdict> => {
+        const { receipt } = await runSimKit({ ref });
+        // a setup failure (scene not on this tree · pack unreadable) runs nothing — that is «could not run», never a verdict
+        if (receipt.totals.runs === 0) throw new Error(receipt.events.find(e => e.startsWith('setup:')) ?? 'simkit: no run');
+        return receipt.verdict;
+      });
+      if (o.json) console.log(JSON.stringify(out)); else for (const l of out.lines) console.log(l);
+      process.exitCode = out.code;
     });
   cell.command('check <id>')
     .description('Refuse when the cell\'s contract names a scene this checkout (a PR head) does not register, or still red · names each scene')

@@ -148,6 +148,42 @@ async function remotePlaces(now: Date): Promise<{ remoteLive?: ReadonlySet<strin
   return out;
 }
 
+/** The hands lane's outside boundaries (els · the host ledgers · ssh/els new on the remote host · the seat registry · the supply
+ *  pick) — absent = the live ones. A scene replaces only these and runs the real actuator (#47993 r1 [core scene=remote-actuator-supply]). */
+export interface HandLanePorts {
+  readonly stateRoot?: () => string;
+  readonly elsList?: () => Promise<Awaited<ReturnType<typeof import('../cli/seat-cli.js').liveElsList>>>;
+  readonly placement?: (p: { localMax: number; remoteMax: number }) => Promise<{ localMax: number; remoteMax: number; remoteHosts: string[]; hqSsh: string }>;
+  readonly remotePlaces?: (now: Date) => Promise<{ remoteLive?: ReadonlySet<string>; quarantined?: ReadonlySet<string> }>;
+  readonly newWorkHold?: (host: string) => string | null | undefined;
+  readonly remoteRun?: import('../kit/remote-hand/index.js').RemoteHandDeps;
+  readonly bindRemote?: typeof import('./msg-wake.js').bindRemoteSeatRow;
+  readonly supply?: typeof import('../seat/hand-model-enforce.js').resolveHandSupplyModel;
+}
+
+/**
+ * BRAIN-SUPPLIER-BYPASS (대표 12-18 18:2x «중앙 LLM 브레인 공급자가 앞에 있는 구조 … 안 지켜지고 있었다») — the remote hand launch
+ * of the hands lane. S: every hand opens as a remote els tab (local_max 0) · C: that door opened a bare `eln`, so the hand ran the
+ * remote host's own default brain (codex terra on msb1/minim5 · 28 of 29 live eln hands 12-18) and the opened row had no provider
+ * (the day budget priced it at the lane rate). A: the brain comes from the implement supply pick (hands.yaml ⊕ mix.yaml pace ·
+ * the same pick as a local `els seat` hand) and rides the eln argv · the unit names its provider · no pick or a failed pick =
+ * the launch is REFUSED with the reason (r1 ② — never the host default, never an unpriced hand).
+ */
+export function launchRemoteHandOnSupply(
+  input: { seat: string; host: string; ws: string; seatsRoot: string; hqSsh: string; elsBin: string; timeoutSec: number },
+  deps: {
+    supply: (seat: string) => { readonly provider: string; readonly model: string } | null;
+    open: (input: { seat: string; host: string; ws: string; seatsRoot: string; hqSsh: string; elsBin: string; timeoutSec: number; provider: string; model: string }) => { address: string; pane: string };
+  },
+): { unit: BurstUnit; address: string } | { refused: string } {
+  let supply: { readonly provider: string; readonly model: string } | null;
+  try { supply = deps.supply(input.seat); } catch (e) { return { refused: `no brain supply — pick failed: ${short(e)}` }; }
+  if (!supply) return { refused: 'no brain supply — the implement pick returned none (every subscription and credit route refused)' };
+  const made = deps.open({ ...input, provider: supply.provider, model: supply.model });
+  const id = made.address.startsWith(`${input.host}:`) ? made.address : `${input.host}:${made.address}`;
+  return { unit: { id, host: input.seat, provider: supply.provider }, address: made.address };
+}
+
 /**
  * The live doors (graphs/policies/burst-actuators.yaml `lanes`):
  *   hands (els-new)     a federation hand seat with no live pane (hand pool «no-pane», in the burst scope) gets one pane:
@@ -159,16 +195,16 @@ export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
   paidHostsFor: typeof import('../kit/resource-facts/route.js').paidHostsFor;
   newWorkHold: typeof import('../kit/resource-facts/route.js').newWorkHold;
   start: (host: string, timeoutMs: number) => { status: number | null };
-}): BurstActuators {
+}, handPorts?: HandLanePorts): BurstActuators {
   const up: BurstActuators['up'] = {};
   const hands = policy.lanes.hands;
   if (hands.door === 'seat-open' && hands.seatsDir) {
     up.hands = async ({ count, now }) => {
       const { resolveSeatStateRoot, syncSeatRegistryFromEls } = await import('./msg-wake.js');
-      const stateRoot = resolveSeatStateRoot();
+      const stateRoot = handPorts?.stateRoot?.() ?? resolveSeatStateRoot();
       const seatsRoot = join(dirname(stateRoot), hands.seatsDir!);
       const { liveElsList } = await import('../cli/seat-cli.js');
-      const els = await liveElsList();
+      const els = handPorts?.elsList ? await handPorts.elsList() : await liveElsList();
       if (!els) return { units: [], note: 'els unavailable — no live pane list, nothing launched' };
       const contract = await import('../kit/seat-area/contract.js');
       const inputs = contract.liveContractInputs({ seatStateRoot: stateRoot });
@@ -177,8 +213,8 @@ export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
       // decides that the burst runs, not where a hand sits or which boards it pulls from.
       // REMOTE-HAND-TABS — remote places: the federated pane list (every host) ⊕ the hand pool's quarantine (fail-soft: unread =
       // unknown, every remote row keeps its place).
-      const remote = hands.placement ? await remotePlaces(now) : {};
-      const place = hands.placement ? await handPlacement(hands.placement) : undefined;
+      const remote = hands.placement ? await (handPorts?.remotePlaces ?? remotePlaces)(now) : {};
+      const place = hands.placement ? await (handPorts?.placement ?? handPlacement)(hands.placement) : undefined;
       const { picks, skipped, homeCreated } = contract.pickBurstHands({ bindings: inputs.bindings, policy: inputs.policy, live: els.panes, taken, workspaces: els.workspaces, count,
         ...(place ? { placement: place } : {}), ...remote });
       const { openSeat } = await import('../els/seat-open.js');
@@ -187,8 +223,7 @@ export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
       const units: BurstUnit[] = []; const failed: string[] = [...skipped]; const opened = new Set<string>();
       for (const p of picks) {
         if (p.host) {
-          const { newWorkHold } = await import('../kit/resource-facts/route.js');
-          const hold = newWorkHold(p.host);
+          const hold = handPorts?.newWorkHold ? handPorts.newWorkHold(p.host) : (await import('../kit/resource-facts/route.js')).newWorkHold(p.host);
           if (hold) { failed.push(`${p.seat}@${p.host} (newWorkHold: ${hold})`); continue; }
         }
         if (p.mint || p.host) mkdirSync(join(seatsRoot, p.seat), { recursive: true });
@@ -196,10 +231,14 @@ export function liveBurstActuators(policy: BurstActuatorPolicy, ports?: {
         if (p.host && place) {
           try {
             const { openRemoteHand, remoteTargetOf } = await import('../kit/remote-hand/index.js');
-            const made = openRemoteHand({ seat: p.seat, host: p.host, ws: inputs.policy.hands?.homeWorkspace ?? p.ws, seatsRoot, hqSsh: place.hqSsh, elsBin: installedBin('els'), timeoutSec: hands.timeoutSec! });
+            const { resolveHandSupplyModel } = await import('../seat/hand-model-enforce.js');
+            const launched = launchRemoteHandOnSupply({ seat: p.seat, host: p.host, ws: inputs.policy.hands?.homeWorkspace ?? p.ws, seatsRoot, hqSsh: place.hqSsh, elsBin: installedBin('els'), timeoutSec: hands.timeoutSec! },
+              { supply: (seat) => (handPorts?.supply ?? resolveHandSupplyModel)(seat, { root: dirname(stateRoot) }),
+                open: (input) => (handPorts?.remoteRun ? openRemoteHand({ ...input, gateDomain: null }, handPorts.remoteRun) : openRemoteHand(input)) });
+            if ('refused' in launched) { failed.push(`${p.seat}@${p.host} (${launched.refused})`); continue; }
             const { bindRemoteSeatRow } = await import('./msg-wake.js');
-            bindRemoteSeatRow(p.seat, p.host, remoteTargetOf(made.address, p.host), { seatStateRoot: stateRoot });
-            units.push({ id: made.address.startsWith(`${p.host}:`) ? made.address : `${p.host}:${made.address}`, host: p.seat });
+            (handPorts?.bindRemote ?? bindRemoteSeatRow)(p.seat, p.host, remoteTargetOf(launched.address, p.host), { seatStateRoot: stateRoot });
+            units.push(launched.unit);
           } catch (e) { failed.push(`${p.seat}@${p.host} (${short(e)})`); }
           continue;
         }

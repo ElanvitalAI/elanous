@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: AGY-REVIEW-BUDGET-1
+    module: src/ux-sim/sim-world/ops/agy-review-budget-1.ts

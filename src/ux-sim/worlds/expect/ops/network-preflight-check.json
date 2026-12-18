@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DOCTOR-NETWORK-PREFLIGHT": {
+      "expect": "green",
+      "reason": "Doctor reports blocked and slow targets, mirror and kit alternatives, bilingual IT requests and proxy hints. Missing alternatives and stale PowerShell targets fail verification.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

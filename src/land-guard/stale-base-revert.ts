@@ -19,7 +19,10 @@
  * exit 0 = clean · 1 = refused (card on stdout) · 2 = usage / git error (fail closed: callers treat ≠0 as STOP).
  */
 import { spawnSync } from 'node:child_process';
-import { extname } from 'node:path';
+import { extname, join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { readRemoteUrl } from '../git-fs/origin-url.js';
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from 'yaml';
 import { mergeTree } from '../kit/smart-merge/merge-tree.js';
 
@@ -61,6 +64,10 @@ function git(repo: string, args: string[]): string {
           .filter((p): p is string => !!p),
       )];
       const conflictsTag = conflictPaths.length ? ` conflicts=${conflictPaths.slice(0, 5).join(',')}` : '';
+      // Keep the diagnostic even when Git emits a long transport error before it.
+      if (/promisor remote|lazy[- ]fetch/i.test(r.stderr || '')) {
+        throw new Error(`git ${args.join(' ')} failed: promisor fetch failed`);
+      }
       throw new Error(`git ${args.join(' ')} failed: exit=${r.status ?? 'null'} signal=${r.signal ?? 'none'}${conflictsTag} stdout=${JSON.stringify((r.stdout || '').slice(0, 512))} stderr=${JSON.stringify((r.stderr || '').slice(0, 512))}`);
     }
     throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || '').trim()}`);
@@ -214,6 +221,33 @@ function rolledBack(repo: string, commit: string, file: string, union: Map<strin
   if (before === null || after === null) return null;
   const kept = new Set(after.map(e => `${e.key}\0${String(e.value)}`));
   return before.filter(e => !kept.has(`${e.key}\0${String(e.value)}`) && union.get(e.key)?.has(e.value)).map(e => e.label);
+}
+
+/** Borrow existing objects read-only, but fetch missing blobs into a private repository
+ * from the configured upstream, bypassing the checkout's local mirror rewrites. */
+export function retryStaleBaseRevert(repo: string, head: string, declared: DeclaredRemovals): StaleRevertResult {
+  const objects = git(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'objects']).trim();
+  const origin = readRemoteUrl(repo);
+  if (!origin) throw new Error('git merge-tree --write-tree retry: promisor remote unavailable');
+  const dir = mkdtempSync(join(tmpdir(), 'land-guard-'));
+  try {
+    git(dir, ['init', '--bare', '-q']);
+    writeFileSync(join(dir, 'objects/info/alternates'), objects + '\n');
+    // Keep the remote URL out of error messages.
+    if (spawnSync('git', ['-C', dir, 'config', 'remote.origin.url', origin]).status !== 0) {
+      throw new Error('git merge-tree --write-tree retry: promisor remote setup failed');
+    }
+    git(dir, ['config', 'remote.origin.promisor', 'true']);
+    git(dir, ['config', 'remote.origin.partialclonefilter', 'blob:none']);
+    // Refresh main from the raw upstream. The consumer's tracking ref may be stale.
+    if (spawnSync('git', ['-C', dir, 'fetch', '-q', '--no-tags', '--filter=blob:none', 'origin', 'refs/heads/main:refs/remotes/origin/main'],
+      { timeout: 120_000 }).status !== 0) {
+      throw new Error('git fetch origin main failed: promisor remote unavailable');
+    }
+    return detectStaleBaseRevert(dir, 'origin/main', head, { declared });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export function detectStaleBaseRevert(repo: string, mainRef: string, headRef: string, opts: { windowHours?: number; minLines?: number; minCommitLines?: number; nowSec?: number; declared?: DeclaredRemovals; movedRatio?: number } = {}): StaleRevertResult {

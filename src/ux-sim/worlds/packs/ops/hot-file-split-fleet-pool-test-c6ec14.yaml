@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-FLEET-POOL-TEST-C6EC14
+    module: src/ux-sim/sim-world/ops/hot-file-split-fleet-pool-test-c6ec14.ts

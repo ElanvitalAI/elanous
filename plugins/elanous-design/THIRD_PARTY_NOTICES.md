@@ -6,7 +6,7 @@ The Elanous Design plugin references and adapts design-tooling concepts from per
 
 | Project | Role | License |
 |---|---|---|
-| OpenPencil | Skia/CanvasKit canvas engine concepts, Taffy layout, headless export/import contract | MIT |
+| OpenPencil | Headless PNG export via the external [OpenPencil CLI](https://github.com/open-pencil/open-pencil) (tested with 0.18.0) | [MIT](notices/openpencil.txt) |
 | Open Design (`nexu-io`) | Conversational design workflow and agent CLI auto-detection shape | Apache-2.0 |
 | Excalidraw / Drawnix | Whiteboard, flow board, and step-to-frame diagramming interaction patterns | MIT |
 | Open Color | Built-in starter swatches | [MIT](notices/open-color.txt) |

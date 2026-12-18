@@ -101,7 +101,8 @@ function fakeBunBin(dir: string, archive: string, installDir: string, options: {
     '    case "$4" in --offline) [ "$#" -eq 5 ] || exit 64; package="$5" ;; *) [ "$#" -eq 4 ] || exit 64; package="$4" ;; esac',
     '    pwd_real=$(command -p realpath "$PWD") || exit 65',
     '    expected_real=$(command -p realpath "$ELANOUS_INSTALL_TEST_EXPECTED_CWD") || exit 65',
-    '    [ "$pwd_real" = "$expected_real" ] || exit 65',
+    // LAND-RUN-NO-RESULT-VERSION-DIR-SWAP: reinstalling an installed name builds in versions/.stage-<name>-<pid> first.
+    '    case "$pwd_real" in "$expected_real"|"${expected_real%/*}/.stage-${expected_real##*/}-"*) ;; *) exit 65 ;; esac',
     '    prefix_real=$(command -p realpath "$ELANOUS_INSTALL_PREFIX") || exit 65',
     '    case "$pwd_real" in "$prefix_real"/versions/*) ;; *) exit 65 ;; esac',
     '    [ -f "$package" ] || exit 66',
@@ -239,7 +240,9 @@ function run(args: string[], env: ReturnType<typeof setup> = setup(), path = hos
     const addCall = fakeBunCalls.find((call) => call[1] === 'add');
     const contractCall = fakeBinCalls.find((call) => call.name === 'bunAddContract');
     expect(addCall).toBeDefined();
-    expect(addCall?.[0]).toBe(installDir!);
+    // A repeat install of an installed name runs `bun add` in versions/.stage-<name>-<pid> and swaps it in (VERSION-DIR-SWAP).
+    const stagePrefix = join(dirname(installDir!), `.stage-${basename(installDir!)}-`);
+    expect(addCall?.[0] === installDir! || (addCall?.[0] ?? '').startsWith(stagePrefix), `bun add cwd ${addCall?.[0]}`).toBe(true);
     expect(addCall?.slice(1, 4)).toEqual(['add', '--no-save', '--ignore-scripts']);
     expect(contractCall?.argv).toEqual(addCall?.slice(1));
     expect(existsSync(join(installDir!, 'node_modules', 'elanous', 'package.json'))).toBe(true);
@@ -259,8 +262,8 @@ function spawnHelper(prefix: string): string {
   return join(prefix, 'current', 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper');
 }
 
-function plantSpawnHelper(prefix: string, mode: number): string {
-  const helper = spawnHelper(prefix);
+function plantVersionSpawnHelper(prefix: string, mode: number): string {
+  const helper = join(prefix, 'versions', checkoutVersionName(hostPathWithoutEln()), 'node_modules', 'node-pty', 'prebuilds', 'darwin-arm64', 'spawn-helper');
   mkdirSync(join(helper, '..'), { recursive: true });
   writeFileSync(helper, '');
   chmodSync(helper, mode);
@@ -1163,13 +1166,12 @@ exec /usr/bin/stat "$@"
     expect(source.indexOf('mv -f "$WRAPPER" "$PREFIX/bin/elanous"')).toBeLessThan(source.indexOf('spawn-helper'));
     expect(source.indexOf('> "$PREFIX/install.json"')).toBeLessThan(source.indexOf('spawn-helper'));
     const env = setup();
+    // VERSION-DIR-SWAP: a repeat install builds a fresh copy, so the helper is planted in the folder the install fills.
+    const helper = plantVersionSpawnHelper(env.prefix, 0o666);
     const installed = run(['--no-modify-path'], env);
     expect(installed.result.status, installed.result.stderr).toBe(0);
     expect(installed.result.stdout).toContain('Installed elanous');
-    const helper = plantSpawnHelper(env.prefix, 0o666);
-    const again = run(['--no-modify-path'], env);
-    expect(again.result.status, again.result.stderr).toBe(0);
-    expect(again.result.stdout).toContain('Installed elanous');
+    expect(realpathSync(spawnHelper(env.prefix))).toBe(realpathSync(helper));
     expect((statSync(helper).mode & 0o111) !== 0).toBe(process.platform === 'darwin');
   }, 120_000);
 
@@ -1288,11 +1290,9 @@ exec /usr/bin/stat "$@"
     const step = source.slice(source.indexOf('if [ "$(uname -s)" = "Darwin" ]'), source.indexOf('if [ "$MODIFY_PATH" -eq 1 ] && ! grep -Fqx "$MARKER_START" "$STARTUP"'));
     expect(step).toContain('chmod +x "$PREFIX"/current/node_modules/node-pty/prebuilds/*/spawn-helper');
     const env = setup();
+    const helper = plantVersionSpawnHelper(env.prefix, 0o666);
     const installed = run(['--no-modify-path'], env);
     expect(installed.result.status).toBe(0);
-    const helper = plantSpawnHelper(env.prefix, 0o666);
-    const again = run(['--no-modify-path'], env);
-    expect(again.result.status).toBe(0);
     if (process.platform !== 'darwin') expect((statSync(helper).mode & 0o111) !== 0).toBe(false);
   }, 120_000);
 

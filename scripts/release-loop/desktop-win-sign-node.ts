@@ -18,7 +18,7 @@ import { hostsByTag } from '../../src/kit/resource-facts/route.js';
 import type { ResourceFacts } from '../../src/kit/resource-facts/types.js';
 import { desktopDigest, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
 import { installerNameRefusal } from '../../src/kit/win-ps/installer-name.js';
-import { withMacNoticeLine } from './desktop-mac-sign.js';
+import { withMacHelperNoticeLine, withMacNoticeLine } from './desktop-mac-sign.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, type CommandResult, type GraphContext, type NodeOutcome, type NodeVerdict } from './node-verdict.js';
 
 export interface WindowsSignPolicy {
@@ -954,7 +954,10 @@ export async function runDesktopWinSign(
     copyFileSync(join(buildAssetsDir, dmgAsset.name), join(stagedSignedDir, dmgAsset.name));
     copyFileSync(downloadedExe, join(stagedSignedDir, exeAsset.name));
     // MAC-SIGN-NOTARIZE-DESKTOP — desktop-build only succeeds Developer ID notarized: the signed notice carries that macOS line.
-    writeFileSync(join(stagedSignedDir, releasePolicy.notice_file), withMacNoticeLine(wsPolicy.notice_signed, releasePolicy.mac_sign.notice_line));
+    // RTCU-NATIVE-MAC-HELPER-SIGN — the app/helper DR re-approval line from desktop-build survives the signed notice rewrite.
+    const helperLine = (build.macHelper as { noticeLine?: string | null } | undefined)?.noticeLine ?? null;
+    writeFileSync(join(stagedSignedDir, releasePolicy.notice_file),
+      withMacHelperNoticeLine(withMacNoticeLine(wsPolicy.notice_signed, releasePolicy.mac_sign.notice_line), helperLine));
 
     const signedAssets: DesktopAssetDigest[] = await Promise.all(
       [dmgAsset.name, exeAsset.name, releasePolicy.notice_file].map(async (name) => ({

@@ -1,4 +1,5 @@
 // WIN-ONBOARD-DOCTOR-NATIVE-WSL — the onboarding doctor's rows on each side, from injected probes (no real machine).
+import { pwshRuntimeLock, PWSH_RUNTIME_FIX_LINE } from '../platform/win-pwsh-runtime.js';
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -162,13 +163,26 @@ describe('doctor --onboarding rows', () => {
     expect(r.tools.find((t) => t.tool === 'elanous-cli')!.version).toBe('0.4.11-dev.0 x');
   });
 
-  test('Windows: Claude Code installed in ~\\.local\\bin but off PATH → user-PATH fix; already in the saved user PATH → only sign-in left', () => {
-    const exe = 'C:\\Users\\s\\.local\\bin\\claude.exe';
-    const off = buildOnboardingReport(winDeps([exe]), policy).tools.find((t) => t.tool === 'claude-code')!;
-    expect(off).toMatchObject({ installed: true, onPath: false, status: 'fixable' });
-    expect(off.fix).toBe('elanous doctor --user-path "C:\\Users\\s\\.local\\bin"');
-    const saved = buildOnboardingReport(winDeps([exe], { userPath: 'C:\\Windows;C:\\Users\\s\\.local\\bin\\' }), policy).tools.find((t) => t.tool === 'claude-code')!;
-    expect(saved).toMatchObject({ onPath: true, status: 'human' });
+  test('Windows: off-PATH Claude Code needs guidance only; saved user PATH leaves only sign-in', () => {
+    const spec = policy.tools.find(t => t.id === 'claude-code')!;
+    const exe = expandPath(spec.paths!.win32![0]!, winDeps([]))!;
+    const dir = win32.dirname(exe);
+    for (const userPath of ['', dir + '\\']) {
+      const report = buildOnboardingReport(winDeps([exe], { userPath }), policy);
+      const row = report.tools.find(t => t.tool === spec.id)!;
+      expect(row).toMatchObject({ installed: true, onPath: !!userPath, status: 'human' });
+      expect(row.fix).toBeUndefined();
+      if (userPath) {
+        expect(row.signedIn).toBe(false);
+        expect(row.human).toBe(spec.signIn);
+      } else {
+        expect(row.human).toContain(dir);
+        expect(row.human).toMatch(/add .*user PATH/i);
+        expect(row.human).toContain('open a new terminal');
+      }
+      const { ran } = applyOnboardingFixes(report, () => ({ code: 0, output: '' }));
+      expect(ran.some(step => step.id === spec.id || /--user-path|SetEnvironmentVariable/i.test(step.line))).toBe(false);
+    }
   });
 
   test('Elanous desktop not installed → the download step comes from the update feed pointer, never a made-up link', () => {
@@ -271,6 +285,27 @@ describe('PowerShell 7 row (required · winget → ZIP fallback)', () => {
     const without = { ...pol, tools: pol.tools.filter((t) => t.id !== 'powershell-7') };
     expect(before.todo).toBe(buildOnboardingReport(winDeps([]), without).todo + 1);
   });
+});
+
+describe('PowerShell 7 row is additive once doctor has a pwsh-runtime row (WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE)', () => {
+  const runtime = (status: 'ok' | 'missing' | 'needs-os-baseline') => ({ status, version: '7.6.11', arch: 'x64' as const, dir: 'C:\\r' });
+  for (const status of ['ok', 'missing', 'needs-os-baseline'] as const) {
+    test(`pwsh-runtime ${status} → no install line · optional · not a to-do · --add keeps the line`, () => {
+      const pol = loadOnboardingPolicy();
+      const deps = { ...winDeps([]), pwshRuntime: () => runtime(status) };
+      const report = buildOnboardingReport(deps, pol);
+      const row = report.tools.find((t) => t.tool === 'powershell-7')!;
+      expect(row).toMatchObject({ status: 'info', optional: true });
+      expect(row.fix).toBeUndefined();
+      expect(row.fallback).toBeUndefined();
+      expect(row.human).toContain('elanous doctor --add powershell-7');
+      const without = { ...pol, tools: pol.tools.filter((t) => t.id !== 'powershell-7') };
+      expect(report.todo).toBe(buildOnboardingReport(deps, without).todo);
+      const chosen = buildOnboardingReport({ ...deps, add: ['powershell-7'] }, pol).tools.find((t) => t.tool === 'powershell-7')!;
+      expect(chosen.fix).toContain('winget install --id Microsoft.PowerShell');
+      expect(chosen.fallback).toContain('Expand-Archive');
+    });
+  }
 });
 
 test('Windows keeps build tools out of every tier, even when node-pty is broken', () => {
@@ -560,6 +595,20 @@ test('--events starts with powershell-7 before environment and tool fixes', () =
   expect(steps.slice(0, 2)).toEqual(['powershell-7', 'fixture']);
 });
 
+test('WIN-DOCTOR-FIX-ROW-ISOLATION: a line that throws fails alone and the next line still runs', () => {
+  const report = buildOnboardingReport(winDeps([]), policy);
+  report.env.unshift({ id: 'python', status: 'fixable', value: '', fix: 'locked line' }, { id: 'next', status: 'fixable', value: '', fix: 'next line' });
+  const events: unknown[] = [];
+  const { ran } = applyOnboardingFixes(report, (line) => {
+    if (line === 'locked line') throw Object.assign(new Error("EPERM: operation not permitted, rm 'C:\\stage'"), { code: 'EPERM' });
+    return { code: 0, output: '', ...(line === 'next line' ? { warning: 'left a folder' } : {}) };
+  }, { onEvent: e => events.push(e) });
+  expect(ran.find(r => r.id === 'python')).toMatchObject({ code: 1, error: "EPERM: operation not permitted, rm 'C:\\stage'" });
+  expect(ran.find(r => r.id === 'next')).toMatchObject({ code: 0, warning: 'left a folder' });
+  expect(events).toContainEqual({ t: 'step', id: 'python', status: 'failed', reason: "EPERM: operation not permitted, rm 'C:\\stage'" });
+  expect(events).toContainEqual({ t: 'step', id: 'next', status: 'done', warning: 'left a folder' });
+});
+
 test('doctor --onboarding --fix --yes --events emits the PowerShell step first', async () => {
   const lines: string[] = [];
   const program = new Command().exitOverride();
@@ -655,3 +704,18 @@ for (const failure of ['cmd.exe failed', 'invalid JSON']) {
     expect(report.tools).toEqual(baseline.tools);
   });
 }
+
+test('doctor verifies the bundled runtime before any onboarding probe', () => {
+  const deps = winDeps([]);
+  let checked = false;
+  const report = buildOnboardingReport({ ...deps, pwshRuntime: () => {
+    checked = true;
+    return { status: 'signature-invalid', version: pwshRuntimeLock().version, dir: deps.home, arch: 'x64', detail: 'bundled skipped' };
+  }, run: (...args) => {
+    expect(checked).toBe(true);
+    return deps.run(...args);
+  } });
+  const row = report.env.find(r => r.id === 'pwsh-runtime');
+  expect(row?.value).toContain('bundled skipped');
+  expect(row?.fix).toBe(PWSH_RUNTIME_FIX_LINE);
+});

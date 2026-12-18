@@ -9,7 +9,7 @@
 
 import type { WorkflowRunEvent, WorkflowRunSummary } from '@/nexus/client';
 
-export type NodeRunStatus = 'running' | 'done' | 'failed' | 'skipped' | 'awaiting_approval';
+export type NodeRunStatus = 'running' | 'done' | 'blocked' | 'failed' | 'skipped' | 'awaiting_approval';
 
 export interface NodeStatusEntry {
   status: NodeRunStatus;
@@ -105,6 +105,7 @@ export const STATUS_TONE: Record<NodeRunStatus, { dot: string; label: string }> 
   done: { dot: '#22c55e', label: 'Done' },
   failed: { dot: '#ef4444', label: 'Failed' },
   skipped: { dot: '#9ca3af', label: 'Skipped' },
+  blocked: { dot: '#f97316', label: 'Blocked' },
   awaiting_approval: { dot: '#f59e0b', label: 'Awaiting approval' },
 };
 

@@ -82,7 +82,7 @@ import { prepareGraphPreconditions } from './graph-precondition.js';
 import { CAP_REQUIREMENT, capChangeAllowed, capRefusalReason, graphRunCap, nodeEffectiveCap } from './cap-inherit.js';
 import { assertLoopRelationsRegistered } from './loop-relations.js';
 import { interpolate } from '../workflow-runtime/variables.js';
-import { assertGraphManifestRecipeAllowed, assertGraphManifestTemplate, loadGraphManifestForFile, type GraphManifestDeclaration } from './graph-manifest-loader.js';
+import { assertGraphManifestSkillAllowed, assertGraphManifestRecipeAllowed, assertGraphManifestTemplate, loadGraphManifestForFile, type GraphManifestDeclaration } from './graph-manifest-loader.js';
 import type { BashNode, ClassifyNode, NodeExecContext, NodeOutput, WorkflowDeps } from '../workflow-runtime/types.js';
 import { releaseResumeAcceptedRegressions, releaseResumeGateExecutor, releaseResumeGatePodPool, releaseResumeGateShardReroute, releaseResumeWaiver } from '../../scripts/release-loop/resume.js';
 import { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release-node-commands.js';
@@ -3402,6 +3402,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
               nodeId: current,
               nodeInput: handlerContext.nodeInput ?? node.input ?? {},
               nodeSecrets,
+              ...(graphManifest ? { assertSkillAllowed: (skill: string) => assertGraphManifestSkillAllowed(graphManifest, skill) } : {}),
               declaredCredentialEnvNames: declaredEnv,
               root: pluginRoot,
               stateRoot: root,
@@ -4395,6 +4396,18 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         const structured = lastJsonObject(output);
         if (structured) output = JSON.stringify({ ...structured, failureDetail: releaseDetail });
         debug.log('release-loop.node', 'failed', { graphId, runId, nodeId: current, ...releaseDetail });
+      }
+      // A verb can exit zero and route to failed. Keep its diagnostic on the node for failedRunReason.
+      if (graph.unit && graphId.startsWith('verb-') && command && !commandFailureReason) {
+        const report = lastJsonObject(output);
+        if (report?.outcome === 'failed') {
+          const evidence = report.evidence as Record<string, unknown> | undefined;
+          const result = report.result as Record<string, unknown> | undefined;
+          const why = [report.why, report.reason, report.error, report.detail, evidence?.error,
+            result?.detail, evidence?.detail, evidence?.limitations].find(
+            (value): value is string => typeof value === 'string' && !!value.trim());
+          if (why) commandFailureReason = redactCredentials(why.trim());
+        }
       }
       const rawFailureMessage = !ok
         ? redactCredentials([commandFailureReason ?? error ?? joinFailureMessage ?? `Node ${current} failed without a diagnostic.`,

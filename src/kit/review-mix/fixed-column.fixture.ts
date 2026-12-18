@@ -13,8 +13,8 @@ export function pinFixedReviewColumn(column: '1213' | 'pair' = '1213'): () => vo
   cpSync(resolve(import.meta.dir, '../../../graphs/policies/llm'), dir, { recursive: true });
   const roles = join(dir, 'roles.yaml');
   const text = readFileSync(roles, 'utf8')
-    .replace(/^ {4}subscription: {4}\{ order: \[terra, claude-acp, gemini-acp, (?:agy-claude, )?grok\].*$/mu, '    subscription:    { order: [terra, gemini-acp], mix: { terra: 50, gemini-acp: 50 }, fallback: [grok] }')
-    .replace(/^ {4}no-subscription: \{ order: \[claude-acp, gemini-acp, (?:agy-claude, )?grok\].*$/mu, '    no-subscription: { order: [gemini-acp], mix: { gemini-acp: 100 }, fallback: [grok] }');
+    .replace(/^ {4}subscription: {4}\{ order: \[terra, claude-acp, gemini-acp(?:, agy-claude)?(?:, grok)?\].*$/mu, '    subscription:    { order: [terra, gemini-acp], mix: { terra: 50, gemini-acp: 50 }, fallback: [grok] }')
+    .replace(/^ {4}no-subscription: \{ order: \[claude-acp, gemini-acp(?:, agy-claude)?(?:, grok)?\].*$/mu, '    no-subscription: { order: [gemini-acp], mix: { gemini-acp: 100 }, fallback: [grok] }');
   if (!text.includes('mix: { terra: 50, gemini-acp: 50 }')) throw new Error('pinFixedReviewColumn: roles.yaml review rows not found');
   writeFileSync(roles, text);
   const review = join(dir, 'review.yaml');

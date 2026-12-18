@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL": {
+      "expect": "green",
+      "greenSince": "WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL",
+      "reason": "On Windows, pressing «Update check failed · Try again» only checks again: the installer's signer is asked through the hidden Authenticode check, never electron-updater's cmd + powershell console; a trusted signer clears the line, another signer keeps it."
+    }
+  }
+}

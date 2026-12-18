@@ -22,9 +22,10 @@ import {
 import { constants as osConstants } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
-  appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, ledgerWho, liveGhGovernorDeps, observeGhCall, preflightGhCall,
+  appendLedger, classifyGhCall, GH_DOOR_ENV, GOVERNOR_EXIT, governorWho, ledgerWho, liveGhGovernorDeps, observeGhCall, preflightGhCall,
   type GhCallClass, type GovernorDeps,
 } from '../gh-governor/index.js';
+import { landTrainStampDecision, landTrainStampLine } from '../gh-governor/land-train-stamp.js';
 import { liveGhProxyPolicy, type GhProxyPolicy } from './policy.js';
 import { localGhAnswer, snapshotFileOpenPrs, type LocalAnswerDeps } from './local-answer.js';
 import { snapshotViewPrs } from './view-prs.js';
@@ -241,6 +242,14 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
     if (gov) {
       const pre = preflightGhCall(gov, c);
       if (!pre.allow) { io.err(Buffer.from(`${pre.message}\n`)); return GOVERNOR_EXIT; }
+    }
+    // MAIN-PROTECT-LAND-STAMP (kit/gh-governor/land-train-stamp.ts): a hand's stamp write never reaches GitHub · a train merge stamps first.
+    const stamp = landTrainStampDecision(gov?.policy, gov ? governorWho(gov).actor : '', args);
+    if (stamp.kind === 'refuse') { io.err(Buffer.from(`${stamp.message}\n`)); return 1; }
+    if (stamp.kind === 'stamp') {
+      spawned = true;
+      const sr = await runChild(real, stamp.args, childEnv, 'capture', io);
+      io.err(Buffer.from(landTrainStampLine(stamp, sr.status === 0, sr.status === 0 ? '' : sr.stderr.toString('utf8'))));
     }
     const policy = o.policy === undefined ? liveGhProxyPolicy() : o.policy;
     const now = gov?.now ?? Date.now;

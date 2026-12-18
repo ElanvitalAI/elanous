@@ -181,3 +181,60 @@ export function renderBenchLs(id: string, rows: readonly BenchLedgerRow[]): stri
   }
   return lines.join('\n');
 }
+
+/** A missing measurement is distinct from a measured failure. */
+export interface ReactionArm { provider: string; os: string; speedTier: string }
+export interface ReactionMeasurement {
+  stages: { stage: string; latencyMs: number }[];
+  misjudgments: number;
+  completed: boolean;
+}
+export interface ReactionReceipt extends ReactionArm {
+  round: number;
+  measurement: ReactionMeasurement | null;
+}
+
+/** Sequential trials avoid adding contention to the measured reaction time. */
+export async function runReactionBench(
+  arms: readonly ReactionArm[], rounds: number,
+  measure: (arm: ReactionArm, round: number) => Promise<ReactionMeasurement>,
+): Promise<ReactionReceipt[]> {
+  if (!Number.isSafeInteger(rounds) || rounds < 1) throw new Error('rounds must be a positive integer');
+  const receipts: ReactionReceipt[] = [];
+  for (const arm of arms) for (let round = 1; round <= rounds; round++) {
+    let measurement: ReactionMeasurement | null = null;
+    try {
+      const value = await measure(arm, round);
+      if (!Number.isSafeInteger(value.misjudgments) || value.misjudgments < 0 || typeof value.completed !== 'boolean' ||
+          !Array.isArray(value.stages) || value.stages.some(s => !s.stage || !Number.isFinite(s.latencyMs) || s.latencyMs < 0)) {
+        throw new Error('invalid measurement');
+      }
+      measurement = value;
+    } catch { /* Keep the trial in the denominator and report it as unmeasured. */ }
+    receipts.push({ ...arm, round, measurement });
+  }
+  return receipts;
+}
+
+/** Informational only: no upper-bound gate or ranking. */
+export function renderReactionComparison(rows: readonly ReactionReceipt[]): string {
+  const groups = new Map<string, ReactionReceipt[]>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.provider, row.os, row.speedTier]);
+    const group = groups.get(key) ?? [];
+    group.push(row); groups.set(key, group);
+  }
+  const lines = ['| provider | OS | speed tier | stage latency ms (mean) | misjudgments | completed / trials | unmeasured |',
+    '|---|---|---|---|---|---|---|'];
+  const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/[\r\n]/g, ' ');
+  for (const group of groups.values()) {
+    const first = group[0]!;
+    const measured = group.flatMap(r => r.measurement ? [r.measurement] : []);
+    const stages = new Map<string, number[]>();
+    for (const m of measured) for (const s of m.stages) stages.set(s.stage, [...(stages.get(s.stage) ?? []), s.latencyMs]);
+    const latency = [...stages].map(([name, values]) => `${cell(name)}: ${values.reduce((a, b) => a + b, 0) / values.length}`).join(', ') || '측정 불가';
+    const missing = group.length - measured.length;
+    lines.push(`| ${cell(first.provider)} | ${cell(first.os)} | ${cell(first.speedTier)} | ${latency} | ${measured.length ? measured.reduce((n, m) => n + m.misjudgments, 0) : '측정 불가'} | ${measured.length ? `${measured.filter(m => m.completed).length}/${group.length}` : '측정 불가'} | ${missing ? `측정 불가 (${missing})` : '0'} |`);
+  }
+  return lines.join('\n');
+}

@@ -8,13 +8,13 @@
 //        last presence (no false zombies from a network blip) and is itself an `unreachable` anomaly.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { hostname } from 'node:os';
 import { debug, redactSecretText } from '../debug/log.js';
 import { cronEntryId, parseCronLine, parseDisabledCronLine, scriptName, unwrapCronCommand } from '../domains/schedule-registry.js';
 import { readResourceLedger, recordWorldEvents, resourceLedgerPath } from './resource-ledger.js';
 import type { WorldActorFields, WorldLedgerEvent } from './world-ledger-events.js';
 import { applyActor, declarationChanges, foldWorld, HOST_SWEPT_KINDS, REGISTRIES_SCOPE } from './world-registry.js';
 import type { WorldActor } from './world-types.js';
+import { localHostKey, normalizeHost, type HostLike } from './world-host-key.js';
 
 
 export const PROBE_SCRIPT = [
@@ -212,7 +212,7 @@ export function observePanes(panes: readonly PaneLike[]): Observation[] {
   }));
 }
 
-export interface HostLike { host: string; aliases?: string[]; seat?: string; lastHeartbeatMs: number }
+export type { HostLike } from './world-host-key.js';
 
 export function observeHosts(hosts: readonly HostLike[]): Observation[] {
   return hosts.map(h => ({
@@ -224,17 +224,7 @@ export function observeHosts(hosts: readonly HostLike[]): Observation[] {
 }
 
 /** Host keys are host-registry names (mshq · msb1 …); els and ps report machine names — fold them onto the key. */
-export function normalizeHost(name: string | undefined | null, hosts: readonly HostLike[]): string | null {
-  if (!name) return null;
-  const lc = name.toLowerCase(); const shortLc = lc.split('.')[0]!;
-  const hit = hosts.find(h => h.host.toLowerCase() === lc || h.host.toLowerCase() === shortLc || (h.aliases ?? []).some(a => a.toLowerCase() === lc || a.toLowerCase() === shortLc));
-  return hit?.host ?? name;
-}
-
-/** The host-registry key for this machine, else the short hostname. */
-export function localHostKey(hosts: readonly HostLike[], machine: string = hostname()): string {
-  return normalizeHost(machine, hosts) === machine ? machine.split('.')[0]! : normalizeHost(machine, hosts)!;
-}
+export { localHostKey, normalizeHost };
 
 // ── the sweep ────────────────────────────────────────────────────────────────────────────────
 

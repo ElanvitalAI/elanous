@@ -180,6 +180,24 @@ export function undoCodexMcpServer(key: string, deps: CodexSetupDeps, owner: str
   return { restored: true, owners: [] };
 }
 
+/** Locate the single-line PATH value inside a `[mcp_servers.<name>.env]` sub-table of our managed section
+ *  (WIN-NODE-MCP-ENV-SUBTABLE). The sub-table runs until the next table header or the section end. Returns the value
+ *  token offsets (a basic "…" or literal '…' string) or null for any other shape (multi-line string, dotted key, absent). */
+function envSubtablePath(body: string, name: string): { valueStart: number; valueEnd: number } | null {
+  const header = new RegExp(`^[ \\t]*\\[[ \\t]*mcp_servers[ \\t]*\\.[ \\t]*(?:${name}|"${name}"|'${name}')[ \\t]*\\.[ \\t]*(?:env|"env"|'env')[ \\t]*\\][ \\t]*(?:#.*)?$`, 'm');
+  const found = header.exec(body);
+  if (!found) return null;
+  const tableStart = found.index + found[0].length;
+  const rest = body.slice(tableStart);
+  const nextHeader = /^[ \t]*\[/m.exec(rest);
+  const table = nextHeader ? rest.slice(0, nextHeader.index) : rest;
+  const pathLine = /^([ \t]*(?:PATH|"PATH"|'PATH')[ \t]*=[ \t]*)("(?:[^"\\\r\n]|\\.)*"(?!")|'[^'\r\n]*'(?!'))/m;
+  const value = pathLine.exec(table);
+  if (!value) return null;
+  const valueStart = tableStart + value.index + value[1]!.length;
+  return { valueStart, valueEnd: valueStart + value[2]!.length };
+}
+
 /** Only registered local servers with their matching markers belong to Elanous. */
 export function codexMcpPaths(home: string, env: CodexSetupDeps['env'], repairPath?: (current: string) => string): { paths: string[]; userServers: number; changed: boolean; unsupportedEnv: string[] } {
   if (codexHomeProblem(env)) throw new Error('invalid Codex home');
@@ -213,14 +231,31 @@ export function codexMcpPaths(home: string, env: CodexSetupDeps['env'], repairPa
     const nextPath = repairPath?.(server.env.PATH);
     const body = updated.slice(start, end);
     const inlineEnv = /^env = \{.*\}$/m;
-    if (!inlineEnv.test(body)) {
+    const subtable = !inlineEnv.test(body) && envSubtablePath(body, name);
+    if (!inlineEnv.test(body) && !subtable) {
       unsupportedEnv.push(name);
       continue;
     }
     if (nextPath === undefined || server.env.PATH === nextPath) continue;
-    const vars = server.env = { ...server.env, PATH: nextPath };
-    const line = 'env = { ' + Object.entries(vars).map(([k, v]) => `${k} = ${q(v)}`).join(', ') + ' }';
-    const next = body.replace(inlineEnv, () => line);
+    const vars = { ...server.env, PATH: nextPath };
+    let next: string;
+    if (subtable) {
+      // `[mcp_servers.<name>.env]` hand-edited form: swap only the PATH value token · comments and other keys stay.
+      next = body.slice(0, subtable.valueStart) + q(nextPath) + body.slice(subtable.valueEnd);
+      const candidate = updated.slice(0, start) + next + updated.slice(end);
+      let reparsed: string | undefined;
+      try {
+        reparsed = (Bun.TOML.parse(candidate) as typeof config).mcp_servers?.[name]?.env?.PATH;
+      } catch { reparsed = undefined; }
+      if (reparsed !== nextPath) {
+        unsupportedEnv.push(name);
+        continue;
+      }
+    } else {
+      const line = 'env = { ' + Object.entries(vars).map(([k, v]) => `${k} = ${q(v)}`).join(', ') + ' }';
+      next = body.replace(inlineEnv, () => line);
+    }
+    server.env = vars;
     updated = updated.slice(0, start) + next + updated.slice(end);
   }
   if (updated === original) return { paths, userServers, unsupportedEnv, changed: false };

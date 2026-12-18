@@ -1,0 +1,11 @@
+# TC-FLOW-CAPACITY-SIM (0.4.19 P1 · 대표 12-18 13:3x) — TC ⊕ 서브 조율자 흐름 용량 인수 장면 7(공급 고갈 · 리뷰어 사망 · 낡은 처방 · 호스트 손실 · main 래칫 · 복합 · 정상).
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-FLOW-S1-SUPPLY-DRY, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }
+  - { id: TC-FLOW-S2-REVIEWER-DEATH, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }
+  - { id: TC-FLOW-S3-STALE-RX, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }
+  - { id: TC-FLOW-S4-HOST-LOSS, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }
+  - { id: TC-FLOW-S5-MAIN-RATCHET-RED, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }
+  - { id: TC-FLOW-S6-SUPPLY-AND-REVIEWERS, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }
+  - { id: TC-FLOW-S7-STEADY, module: src/ux-sim/sim-world/supervisors/TC-FLOW-CAPACITY-SIM.ts }

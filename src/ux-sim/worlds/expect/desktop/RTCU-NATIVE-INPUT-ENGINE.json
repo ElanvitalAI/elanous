@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-INPUT-ENGINE": {
+      "expect": "green",
+      "greenSince": "RTCU-NATIVE-INPUT-ENGINE",
+      "reason": "A fake Windows hand helper and a replay brain drive the engine through dry-run, refused execution starts, a background run stopped by Esc twice and a dropped brain; every client envelope validates against freefall-protocol.v1."
+    }
+  }
+}

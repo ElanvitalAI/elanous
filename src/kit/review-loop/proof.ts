@@ -17,6 +17,7 @@ export interface EdgeRecipe {
   readonly owner: string;
 }
 export interface ReviewProof {
+  readonly coreProofs?: readonly { id: string; proof: import('../goal-contract/index.js').GoalProof; passed: boolean }[];
   readonly findings?: readonly ReviewFinding[];
   readonly invalidFindings?: true;
   readonly coreClear?: true;
@@ -31,6 +32,7 @@ export function readReviewProof(row: Record<string, unknown>): ReviewProof {
   const valid = row.invalidFindings !== true && Array.isArray(row.findings) && row.findings.every(f => f && typeof f.text === 'string'
     && (f.class === 'core' || f.class === 'edge'));
   return {
+    ...(Array.isArray(row.coreProofs) ? { coreProofs: row.coreProofs } : {}),
     findings: valid ? row.findings as ReviewFinding[] : [],
     ...(!valid ? { invalidFindings: true } : {}),
     ...(valid && row.coreClear === true ? { coreClear: true } : {}),
@@ -50,7 +52,9 @@ export type ScenePass = (scene: string) => boolean;
 /** `sourceAt` = JUDGE-RULE-NO-INJECTED-RESULT: the scene source at the reviewed head (default: the HQ repo blob). */
 export function reviewScenePass(pr: number, head: string, summaries?: ReturnType<typeof readSimSummaries>, index?: ReadonlyMap<string, string>,
   sourceAt?: SceneSourceAt): ScenePass {
-  return scene => {
+  return ref => {
+    const slash = ref.indexOf('/');
+    const scene = ref.slice(slash + 1);
     summaries ??= readSimSummaries();
     // The review supervisor can be on main while the reviewed head introduces the scene.
     // The sim runner writes its registered scene and source checkout into the summary.
@@ -58,8 +62,8 @@ export function reviewScenePass(pr: number, head: string, summaries?: ReturnType
       && s.summary.scenarios.some(r => r.scenario === scene));
     const registered = index ??= simSceneIndex();
     const world = registered.get(scene) ?? observed?.summary.scenarios.find(r => r.scenario === scene)?.world;
-    if (!world) return false;
-    const result = assessSimEvidence({ cellId: '', criterion: '', e4Line: null, prs: [{ pr, head, scenes: [scene] }] },
+    if (!world || (slash >= 0 && ref.slice(0, slash) !== world)) return false;
+    const result = assessSimEvidence({ cellId: '', criterion: '', e4Line: null, prs: [{ pr, head, scenes: [scene] }], ...(slash >= 0 ? { requiredScenes: [ref] } : {}) },
       { summaries: summaries.filter(s => !s.summary.sourceHead || s.summary.sourceHead === head), index: new Map([[scene, world]]),
         // deferred: the HQ repo path lives with the release loop (a static import would load the land graph here)
         sourceAt: sourceAt ??= gitSceneSourceAt((require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js')).HQ_REPO_DIR) });
@@ -68,7 +72,8 @@ export function reviewScenePass(pr: number, head: string, summaries?: ReturnType
 }
 
 export function coreProofSettled(proof: ReviewProof, security: readonly unknown[], passes?: ScenePass): boolean {
-  return proof.coreClear === true && proof.securityClear === true && security.length === 0
+  return (!proof.coreProofs || (proof.coreProofs.length > 0 && proof.coreProofs.every(p => p?.passed === true)))
+    && proof.coreClear === true && proof.securityClear === true && security.length === 0
     && (proof.findings ?? []).every(f => f.class !== 'core' || (f.fixed === true && !!f.scene && passes?.(f.scene) === true));
 }
 
@@ -86,7 +91,7 @@ export function edgeRecipes(findings: readonly ReviewFinding[], owner: string): 
   const policy = parse(readFileSync(new URL('../../../graphs/policies/review-core-edge.yaml', import.meta.url), 'utf8')) as {
     edge_recipe: { fallback_scene: string };
   };
-  return findings.filter(f => f.class === 'edge').map(f => ({
+  return findings.filter(f => f.class === 'edge' && !f.fixed).map(f => ({
     finding: f.text,
     scene: f.scene ?? policy.edge_recipe.fallback_scene.replace('{finding}', createHash('sha256').update(f.text).digest('hex')),
     owner,

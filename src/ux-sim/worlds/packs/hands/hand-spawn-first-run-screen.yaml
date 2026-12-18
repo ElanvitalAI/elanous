@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/hands/hand-spawn-first-run-screen.ts
   - id: HAND-SPAWN-FIRST-RUN-STUCK
     module: src/ux-sim/sim-world/hands/hand-spawn-first-run-screen.ts
+  - id: HAND-SCREEN-SELF-HEAL
+    module: src/ux-sim/sim-world/hands/hand-spawn-first-run-screen.ts

@@ -128,7 +128,7 @@ class Installer:
 class RunnerTest(unittest.TestCase):
     def replay(self, before, after, *, uac=False, launch=False, action="expect", expect=None, run_mock=None,
                installer=None, read="atelier", install_timeout=2, capture=False, unavailable=False, timing=None,
-               block_locate=False, foreground=0, frozen=False, **options):
+               block_locate=False, foreground=0, frozen=False, display=None, **options):
         run = run_mock or MagicMock()
         step = dict(id="atelier", action=action, irreversible=False, timeout_sec=2,
                     target={"title_re": "^Atelier"}, expect=expect or {"exists": True}, **options)
@@ -167,6 +167,8 @@ class RunnerTest(unittest.TestCase):
         user.GetUserObjectInformationW.side_effect = desktop_name
         user.GetForegroundWindow.return_value = foreground
         user.FindWindowW.return_value = 0
+        user.GetAncestor.side_effect = lambda handle, flag: handle
+        user.GetSystemMetrics.return_value = 100
         api = MagicMock()
         api.OpenProcess.side_effect = lambda access, inherit, pid: SimpleNamespace(
             pid=pid, Close=lambda: None)
@@ -174,6 +176,8 @@ class RunnerTest(unittest.TestCase):
         self.desktop = desktop
         self.screen = Window(0, "screen").capture_as_image()
         grab = MagicMock(return_value=self.screen)
+        if display:
+            display(user, grab, step)
         if unavailable:
             grab.side_effect = OSError()
 
@@ -392,6 +396,42 @@ class RunnerTest(unittest.TestCase):
                      dict(kind="password", rect=[10, 20, 110, 120]),
                      dict(kind="policy", rect=[10, 20, 110, 120])])]})
 
+    def test_elangram_physical_pixels(self):
+        for scale, bounds, field, local in [
+            (100, (10, 20, 110, 120), (30, 40, 60, 50), (20, 20, 50, 30)),
+            (150, (15, 30, 165, 180), (45, 60, 90, 75), (30, 30, 75, 45)),
+        ]:
+            with self.subTest(scale=scale):
+                dpi = threading.local()
+                writes = []
+                def image(size):
+                    # A virtualized grab returns logical pixels. UIA always reports physical pixels.
+                    shot = SimpleNamespace(size=size if getattr(dpi, "context", None) == -4 else (100, 100),
+                                           paste=MagicMock())
+                    def save(path, fmt):
+                        writes.append((path.suffix, [call.args for call in shot.paste.call_args_list]))
+                        path.write_bytes(b"frame")
+                    shot.save = save
+                    return shot
+                def display(user, grab, step):
+                    step["target"]["title_re"] = "^Elangram$"
+                    user.SetThreadDpiAwarenessContext.side_effect = lambda value: setattr(dpi, "context", value) or 1
+                    user.GetSystemMetrics.return_value = 300
+                    grab.side_effect = lambda: image((300, 300))
+                token = Window(2, "Secret")
+                win = Window(1, "Elangram", [token])
+                def rectangle(left, top, right, bottom):
+                    return SimpleNamespace(left=left, top=top, right=right, bottom=bottom)
+                win.rectangle = lambda: rectangle(*bounds)
+                token.rectangle = lambda: rectangle(*field)
+                win.capture_as_image = lambda: image((scale, scale))
+                other = Window(3, "Install WSL", [Window(4, "Install WSL")], pid=8)
+                row = self.replay([], [win, other], capture=True, new_only=False, display=display,
+                                  expect={"absent_re": "install WSL"})
+                self.assertEqual((row["result"], row["new_only"]), ("pass", False))
+                self.assertCountEqual(writes, [(".pending", [("black", local)] * 2),
+                                               (".tmp", [("black", field)] * 2)])
+
     def test_short_steps_share_clock(self):
         self.replay([], [Window(1, "Atelier", pid=9)], action="invoke", capture=True, timing="short")
         self.assertEqual(self.ticks, [0, .1])
@@ -436,17 +476,52 @@ class RunnerTest(unittest.TestCase):
         # screen (handle 0) and, when neither answers, keeps metadata only.
         for frozen, foreground in ((True, 0), ("hang", 0), ("hang", 1)):
             with self.subTest(frozen=frozen, foreground=foreground):
-                row = self.replay([], [Window(1, "Atelier", pid=9)], capture=True, timing="blocked",
+                writes = []
+                def display(user, grab, step):
+                    def save(path, fmt):
+                        writes.append([call.args for call in self.screen.paste.call_args_list])
+                        self.screen.paste.reset_mock()
+                        path.write_bytes(b"frame")
+                    self.screen.save = save
+                win = Window(1, "Atelier", [Window(2, "Secret")], pid=9)
+                row = self.replay([], [win], capture=True, timing="blocked", display=display,
                                   block_locate=True, frozen=frozen, foreground=foreground)
+                self.assertEqual(writes, [[("black", (10, 20, 110, 120))] * 2] * 4)
                 self.assertEqual(row["result"], "timeout")
                 self.assertNotIn("sha256", row)
                 self.assertNotIn("atelier.png", self.files)
                 self.assertFalse([f for f in self.files if not f.startswith("frames/")])
                 step = self.timeline["steps"][0]
-                self.assertEqual((step["snapshot_source"], step["snapshot_reason"]), ("none", "uia-frozen"))
+                expected_reason = "capture-failed" if frozen is True else "uia-frozen"
+                self.assertEqual((step["snapshot_source"], step["snapshot_reason"]), ("none", expected_reason))
                 self.assertIsInstance(step["snapshot_ms"], int)
                 self.assertGreaterEqual(step["snapshot_ms"], step["start_ms"])
                 self.assertEqual(self.order, [("join", 3), "flush", "timeline", ("exit", 1)])
+
+    def test_failure_snapshot_distinguishes_capture_errors_from_uia_frozen(self):
+        for expected in ("dpi-unavailable", "scale-mismatch", "save-failed"):
+            with self.subTest(expected=expected):
+                def display(user, grab, step):
+                    if expected == "dpi-unavailable":
+                        def aware(ctx):
+                            return 0 if "flush" in self.order else 1
+                        user.SetThreadDpiAwarenessContext.side_effect = aware
+                    elif expected == "scale-mismatch":
+                        user.GetSystemMetrics.return_value = 300
+
+                win = Window(1, "Atelier", pid=9)
+                if expected == "save-failed":
+                    shot = win.capture_as_image()
+                    shot.save = MagicMock(side_effect=OSError("disk full"))
+                    win.capture_as_image = lambda: shot
+                    row = self.replay([], [win], action="invoke", capture=True, timing="blocked", display=display)
+                else:
+                    row = self.replay([], [win], capture=True, timing="blocked",
+                                      display=display, block_locate=True, foreground=0)
+                self.assertEqual(row["result"], "timeout")
+                self.assertNotIn("sha256", row)
+                step = self.timeline["steps"][0]
+                self.assertEqual((step["snapshot_source"], step["snapshot_reason"]), ("none", expected))
 
     def test_secure_blocked_locate(self):
         row = self.replay([], [Window(1, "Atelier")], capture=True, timing="secure", block_locate=True)
@@ -523,11 +598,22 @@ class RunnerTest(unittest.TestCase):
 
     def test_expect_fails_on_second_dialog_child(self):
         main = Window(1, "Atelier", [Window(2, "Ready")], pid=9)
-        dialog = Window(3, "Setup", [Window(4, "Install WSL")])
+        dialog = Window(3, "Setup", [Window(4, "Install WSL")], pid=9)
         check = {"absent_re": "install WSL"}
         self.assertEqual(self.replay([], [main], expect=check)["result"], "pass")
         row = self.replay([], [main, dialog], expect=check)
         self.assertEqual(row["result"], "fail")
+
+    def test_cross_process_dialog_requires_shared_root_owner(self):
+        main = Window(1, "Atelier", [Window(2, "Ready")], pid=9)
+        dialog = Window(3, "Setup", [Window(4, "Install WSL")], pid=8)
+        for owner, expected in ((3, "pass"), (1, "fail")):
+            with self.subTest(owner=owner):
+                def display(user, grab, step):
+                    user.GetAncestor.side_effect = lambda handle, flag: owner if handle == 3 and flag == 3 else handle
+
+                row = self.replay([], [main, dialog], display=display, expect={"absent_re": "Install WSL"})
+                self.assertEqual(row["result"], expected)
 
     def test_uac_stops_without_frame(self):
         row = self.replay([], [], uac=True)

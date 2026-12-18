@@ -1,0 +1,26 @@
+# Desktop prompts for adding WSL after native setup.
+version: 1
+windows:
+  add_wsl:
+    en:
+      title: Add WSL to Windows?
+      detail: Windows is ready. Adding WSL may require administrator approval and a restart.
+      now: Turn on now
+      later: Later
+      checking: Checking Windows tools…
+      upgrading: Applying this version's Windows tool updates…
+      partial: '{rows} did not finish. The rest of setup is ready; this step can be retried with eln doctor --fix --yes.'
+      partial_offer: Adding WSL may require administrator approval and a restart.
+      repair: Retry Windows setup or run eln doctor --fix.
+      native_stop_warning: Could not stop the native daemon. Your Windows installation is intact. Run elanous doctor --native.
+    ko:
+      title: WSL을 추가로 켤까요?
+      detail: Windows에서 사용할 준비가 됐습니다. WSL을 추가하려면 관리자 승인과 재부팅이 필요할 수 있습니다.
+      now: 지금 켜기
+      later: 나중에
+      checking: Windows 도구 확인 중…
+      upgrading: 이번 판의 Windows 도구 갱신 적용 중…
+      partial: '{rows} 단계가 끝나지 않았습니다. 나머지 준비는 됐고, 이 단계만 eln doctor --fix --yes로 다시 시도할 수 있습니다.'
+      partial_offer: WSL을 추가하려면 관리자 승인과 재부팅이 필요할 수 있습니다.
+      repair: Windows 설치를 다시 시도하거나 eln doctor --fix를 실행하세요.
+      native_stop_warning: 네이티브 데몬을 중지하지 못했습니다. Windows 설치는 그대로 유지됩니다. elanous doctor --native로 확인하세요.

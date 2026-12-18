@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-REVOKED-CODE-STALE-GREEN
+    module: src/ux-sim/sim-world/desktop/desktop-revoked-code-stale-green.ts

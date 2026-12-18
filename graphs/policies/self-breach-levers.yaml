@@ -11,9 +11,15 @@
 #                 this long after it, and the lever is not pulled again inside it (the contract's cooldown — a rule of the lever)
 #   escalate    = no lever left while breached → ONE Rx row per (actor · kpi · hour) up this chain with every skip reason
 schema: self-breach-levers@1
+# QW-3 (12-18 TRAIN-MANAGER 진단 · SELF-BREACH-HELD-ROW): a tick whose flow KPI cannot be judged (suppressed behind an earlier front red ·
+# unmeasured) writes one `held` row with the reason at most this often — 06:27~08:08Z TRAIN-MANAGER was suppressed with no row (silence =
+# no observation). Source: OP 12-18 19:0x 결정 «억제 시 15분마다 held 행».
+held_every_min: 15
 actors:
   TRAIN-MANAGER:
-    kpi: lands_per_hour
+    # 12-18 TC 흐름 시뮬(S5·S7): the end KPI (lands/h) breached on every upstream red → ~40 pulls in 6 h that could not move it. The flow KPI
+    # is the train stage's own throughput from the stage-capacity table (suppressed while an earlier stage is the front red) · lands/h = aux
+    kpi: train_throughput
     # TRAIN-MANAGER-ACT-BODY: the land ORDER first (slot hog last · decide-budget victims and churn-refused cars first · runtime pin ·
     # src/kit/elan-organ/self-levers-train.ts) — then the repair lane re-wake (#47344). A base≠main · draft · held PR is off both.
     levers:
@@ -22,7 +28,7 @@ actors:
       # TRAIN-MANAGER-STACK-REBIND-LEVER: a stacked PR over a merged (not retargeted) · closed · stalled base → its own commits onto
       # main (smart-merge rebuild · never forced) ⊕ base main · chain / held base / unknown → left (fail closed)
       - { lever: land-stack-rebind, authority: land-stack-rebind, settle_min: 30 }
-    escalate: [TC, COS, OP]
+    escalate: [TC]   # ORG-SUPPLY-UNDER-TC (지시 12-18): a flow breach ends at TC (the ledger's V9 tail OP · DIRECTOR stays the last resort)
   JUDGE-BUTLER:
     kpi: greens_per_hour
     # JUDGE-BUTLER-ACT-BODY (src/kit/elan-organ/self-levers-judge.ts): the supply owner of each block reason, not COS —
@@ -33,4 +39,27 @@ actors:
       - { lever: judge-scene-request, authority: judge-scene-request, settle_min: 30 }
       - { lever: judge-evidence-rerequest, authority: judge-rerequest, settle_min: 30 }
       - { lever: judge-defect-bundle, authority: judge-defect-bundle, settle_min: 60 }
-    escalate: [TC, COS, OP]
+    escalate: [TC]   # ORG-SUPPLY-UNDER-TC (지시 12-18): a flow breach ends at TC (the ledger's V9 tail OP · DIRECTOR stays the last resort)
+  # HAND-UTILIZATION-KPI-DSP-RUNDOCTOR · REVIEW-THROUGHPUT-KPI (0.4.19 · 대표 12-18 13:0x «노는 손 9 인데 DSP·RUN-DOCTOR 둘 다 초록 · 리뷰 48→4/h»):
+  # the KPI is read from the stage-capacity table (graphs/policies/stage-capacity.yaml organs · target back-solved from the land target ·
+  # src/kit/stage-capacity) before the liaison primary KPI — the old latency KPIs stay as auxiliary rows. Lever bodies =
+  # src/kit/stage-capacity/levers.ts ⊕ the review loop's reviewer swap (rx-levers-bodies).
+  DSP:
+    kpi: idle_with_work            # = 0 목표 · ≥ 3 위반(stage-capacity.yaml organs 배정 violate_at)
+    levers:
+      - { lever: idle-hand-claim-for, authority: assign, settle_min: 20 }
+    escalate: [TC]                 # 흐름 주인(대표 12-18 13:1x) — OP 는 사다리 꼬리(elan-ledger succession_tail)
+  RUN-DOCTOR:
+    kpi: working_hand_ratio        # 일하는 손 ÷ 살아 있는 손 ≥ 손 목표 ÷ 살아 있는 손
+    levers:
+      - { lever: assigner-relaunch, authority: relaunch, settle_min: 30 }
+    escalate: [TC]                 # 흐름 주인(대표 12-18 13:1x) — OP 는 사다리 꼬리(elan-ledger succession_tail)
+  REVIEW-LOOP:
+    # 대표 12-18 13:5x «리뷰 요청 안 하는 것 자체가 KPI·조직·역할·설계 오류» (#47568 queued 14h+ · 실행 0): the door's KPI = the oldest queued review
+    # ask (≤ 30 min) — never suppressed by an upstream red (an asked review that nobody runs is this loop's own). review_throughput (≥ the
+    # back-solved target) ⊕ review_requests_missing (0) ride the stage table and the council rows.
+    kpi: review_oldest_queued_min
+    levers:
+      - { lever: review-queued-refire, authority: reviewer-swap, settle_min: 20 }
+      - { lever: reviewer-swap, authority: reviewer-swap, settle_min: 30 }
+    escalate: [TC]   # ORG-SUPPLY-UNDER-TC: a flow breach ends at TC (the ledger's V9 tail OP · DIRECTOR stays the last resort)

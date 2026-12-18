@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CARRY-SAFETY-HOLES": {
+      "expect": "green",
+      "reason": "Valid failures block landing and unmeasured carries cannot save a verdict.",
+      "greenSince": "2026-12-18 REVIEW-CARRY-SAFETY-HOLES"
+    }
+  }
+}

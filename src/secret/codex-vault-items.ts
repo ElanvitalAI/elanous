@@ -9,7 +9,8 @@ export const CODEX_VAULT_ITEM_KIND = 'oauth-refresh-owner';
 
 export const CODEX_VAULT_ITEM_TRANSFER = 'mirror-lease';
 
-export const CODEX_VAULT_ITEM_OWNER_HOST = 'mshq';
+// HOST-NAME-LITERALS-TO-LEDGER (대표 12-18 20:1x): no owner-host constant — the owner is the credential owner ledger
+// (src/nexus/config/secrets/cred-owner.ts · setting or lease), never a machine name in code.
 
 export function codexVaultItemId(account: string): string {
   return `${CODEX_VAULT_ITEM_PREFIX}:${account}`;

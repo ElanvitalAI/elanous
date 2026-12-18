@@ -1,4 +1,4 @@
-import type { ConductorDeps, Ledger } from './graph-nodes.js';
+import type { PregateRow } from './pregate-ledger.js';
 
 // FLEET-NO-PUSH-FOREIGN-PR (0.4.13 P0 · 12-13 08:2x KST).
 //
@@ -171,6 +171,14 @@ export interface OpenProposal {
   number: number; headRefName: string; baseRefName: string; headRefOid: string;
   isDraft: boolean; isCrossRepository: boolean; createdAt: string;
 }
+export interface ProposalSweepPorts extends ProposalPorts {
+  /** `branch` · `title` · `labels` = FLEET-NO-PUSH-FOREIGN-PR: who owns the PR (a view without them is never pushed to) */
+  prView(pr: number, timeoutMs?: number): { state: string; isDraft: boolean; head: string; branch?: string; base?: string; title?: string; body?: string; updatedAt?: string; isCrossRepository?: boolean; labels?: readonly string[] } | null;
+  /** FLEET-NO-PUSH-FOREIGN-PR: the train's hq-lane queue text (policy foreign_pr.hq_lane_queue) · null = unreadable · absent = no lane */
+  hqLaneText?(): string | null;
+  /** FLEET-NO-PUSH-FOREIGN-PR: one comment on a PR (the proposal note on the owner's PR) · true = posted */
+  prComment?(pr: number, body: string): boolean;
+}
 export interface ProposalPorts {
   openProposals?(): OpenProposal[] | null;
   closeProposal?(pr: number): boolean;
@@ -189,9 +197,21 @@ export interface ProposalSweep {
   counts?: { adopted: number; 'landed-after-adopt': number; 'closed-stale': number; open: number; oldestOpenMin: number };
 }
 
+interface SweepDeps {
+  now: Date;
+  ports: ProposalSweepPorts;
+  policy: { foreignPr: ForeignPrPolicy; ship: { remote: string } };
+}
+
+interface SweepLedger {
+  proposalSweep?: ProposalSweep;
+  batches: Record<string, { state: string; adopted?: { branch: string; seat: string }; repairHeads?: Record<string, string> }>;
+  pregates: Record<string, PregateRow>;
+}
+
 /** Discover pre-upgrade drafts too. Persist successful pushes before any fallible follow-up.
  * Revisit unfinished handoffs and count the owner's merge once, even after the draft disappears. */
-export function sweepProposals(d: ConductorDeps, ledger: Ledger, save: () => void, log: (row: Rec) => void): void {
+export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => void, log: (row: Rec) => void): void {
   const { ports, now } = d;
   if (!ports.openProposals) return;
   const p = d.policy.foreignPr;

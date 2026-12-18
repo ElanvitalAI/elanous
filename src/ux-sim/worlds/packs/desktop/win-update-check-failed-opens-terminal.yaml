@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DESKTOP-UPDATE-CHECK-FAILED-OPENS-TERMINAL
+    module: src/ux-sim/sim-world/desktop/win-update-check-failed-opens-terminal.ts

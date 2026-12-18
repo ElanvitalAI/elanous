@@ -267,7 +267,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
 export function latestMustFix(ledgerText: string, pr: number, head: string): string[] | null {
   let found: string[] | null = null;
   for (const line of ledgerText.split('\n')) {
-    if (!line.includes(`"pr":${pr}`) || !line.includes(head)) continue;
+    if (!line.includes(head)) continue;
     let row: { phase?: unknown; meta?: { pr?: unknown; head?: unknown; reviewed?: unknown; failed?: unknown; must?: unknown } };
     try { row = JSON.parse(line) as typeof row; } catch { continue; }
     const m = row.meta;

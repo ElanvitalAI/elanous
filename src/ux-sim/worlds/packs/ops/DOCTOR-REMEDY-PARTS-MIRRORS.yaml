@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: DOCTOR-REMEDY-PARTS-MIRRORS
+    module: src/ux-sim/sim-world/ops/DOCTOR-REMEDY-PARTS-MIRRORS.ts
+    packages: [apps/desktop]

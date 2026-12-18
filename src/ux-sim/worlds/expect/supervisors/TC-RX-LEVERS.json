@@ -4,7 +4,7 @@
     "supervisors/TC-RX-LEVERS": {
       "expect": "green",
       "greenSince": "2026-12-17 TC-RX-LEVERS",
-      "reason": "Each TC row to a sub-coordinator is acted on by that sub's own door on its own tick: TRAIN-MANAGER re-wakes the repair lane for the churn-refused heads of the hour on their current head (oldest first · excluded / taken / landed / old heads skipped), REVIEW-LOOP puts the reviewer with the most no-result runs of the hour out for its overload cool-down, RUN-DOCTOR re-fires a silent sub's loop trigger in the registry (12-17 RAIL-CANARY event stall replayed: the row goes to the reviver, the deputy holds the stage, the canary answers → verified). A failed pull, a no-lever-by-design row (GATE-DESK without its own authority · off-phase code defect) and a missing authority are handed to COS with the reason."
+      "reason": "Each TC row to a sub-coordinator is acted on by that sub's own door on its own tick: TRAIN-MANAGER re-wakes the repair lane for the churn-refused heads of the hour on their current head (oldest first · excluded / taken / landed / old heads skipped), REVIEW-LOOP puts the reviewer with the most no-result runs of the hour out for its overload cool-down, RUN-DOCTOR re-fires a silent sub's loop trigger in the registry (12-17 RAIL-CANARY event stall replayed: the row goes to the reviver, the deputy holds the stage, the canary answers → verified). A failed pull, a no-lever-by-design row (GATE-DESK without its own authority · off-phase code defect) and a missing authority climb up the row chain with the reason (ORG-SUPPLY-UNDER-TC 12-18: a stage-jam row climbs to TC first · a subcoord row to the subject super)."
     }
   }
 }

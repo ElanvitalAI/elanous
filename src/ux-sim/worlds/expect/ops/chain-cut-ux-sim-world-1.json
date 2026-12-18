@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHAIN-CUT-UX-SIM-WORLD-1": {
+      "expect": "green",
+      "reason": "The DSP report matches the radius baseline and verified consumer imports.",
+      "greenSince": "2026-12-18 CHAIN-CUT-UX-SIM-WORLD-1"
+    }
+  }
+}

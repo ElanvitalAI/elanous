@@ -420,8 +420,20 @@ export function writePregateReceipt(
   return receiptPath;
 }
 
+const carryRefusal = 'carry rows require receipt-carry';
+
+/** Audit format only. Even a well-formed row never authorizes admission. */
+function validCarryAudit(row: Record<string, unknown>): boolean {
+  const sha = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{40}$/u.test(s);
+  return row.writer === 'receipt-carry' && row.goal === null && isValidPr(row.pr) &&
+    sha(row.odi) && sha(row.head) && sha(row.ref) && (row.status === 'carry' || row.status === 'rerun') &&
+    typeof row.why === 'string' && !!row.why.trim() && !/[\r\n]/u.test(row.why) &&
+    typeof row.at === 'string' && Number.isFinite(Date.parse(row.at));
+}
+
 /** Append one judgment/land receipt row as JSONL. */
 export function appendReceiptRow(ledgerPath: string, row: Record<string, unknown>): void {
+  if (row.kind === 'carry') throw new Error(carryRefusal);
   appendReceiptRowInternal(ledgerPath, row);
 }
 
@@ -431,8 +443,11 @@ export function readReceiptPrCard(ledgerPath: string, pr: number): ReceiptPrCard
   return withFileLockSync(`${ledgerPath}.lock`, () => lookupPrCard(ledgerPath, pr, () => readReceiptRows(ledgerPath)));
 }
 
-function appendLedgerRecord(ledgerPath: string, row: Record<string, unknown>): void {
-  const append = () => appendFileSync(ledgerPath, `${JSON.stringify(row)}\n`);
+function appendLedgerRecord(ledgerPath: string, row: Record<string, unknown>, carryAuthorized = false): void {
+  // Check the actual bytes too: legacy append accepts arbitrary records, including custom toJSON.
+  const json = JSON.stringify(row);
+  if (!carryAuthorized && JSON.parse(json)?.kind === 'carry') throw new Error(carryRefusal);
+  const append = () => appendFileSync(ledgerPath, `${json}\n`);
   if (basename(ledgerPath) === 'receipts.jsonl') {
     appendWithPrIndex(ledgerPath, row, append, () => readReceiptRows(ledgerPath));
   } else {
@@ -445,7 +460,7 @@ function appendLedgerRecord(ledgerPath: string, row: Record<string, unknown>): v
 type ReceiptDecision = { readonly skip: string } | { readonly extra: Record<string, unknown> } | undefined;
 
 function appendReceiptRowInternal(ledgerPath: string, row: Record<string, unknown>,
-  decide?: (previous: readonly Record<string, unknown>[]) => ReceiptDecision): { id?: string; written: boolean; dupOf?: number[] } {
+  decide?: (previous: readonly Record<string, unknown>[]) => ReceiptDecision, carryAuthorized = false): { id?: string; written: boolean; dupOf?: number[] } {
   mkdirSync(dirname(ledgerPath), { recursive: true });
   // goal = the contract's goal id, or null for a PR without a contract (its rows still chain on {pr, odi}) — never absent or blank
   if (row.odi !== undefined && (!(row.goal === null || (typeof row.goal === 'string' && row.goal.trim())) || typeof row.odi !== 'string' || !/^[a-f0-9]{40}$/u.test(row.odi) ||
@@ -471,7 +486,7 @@ function appendReceiptRowInternal(ledgerPath: string, row: Record<string, unknow
       return Number.isSafeInteger(n) ? Math.max(max, n) : max;
     }, 0) + 1;
     const id = `${prefix}${seq}`;
-    appendLedgerRecord(ledgerPath, { ...row, ...(decision?.extra ?? {}), ...(dupOf.length ? { dupOf } : {}), id });
+    appendLedgerRecord(ledgerPath, { ...row, ...(decision?.extra ?? {}), ...(dupOf.length ? { dupOf } : {}), id }, carryAuthorized);
     return { id, written: true, dupOf };
   });
 }
@@ -487,6 +502,11 @@ export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: str
   if (!shape.kinds.includes(row.kind)) throw new Error(`receipt kind ${row.kind} is not declared in receipt-ledger.yaml (${shape.kinds.join(', ')})`);
   if (typeof row.head !== 'string' || !/^[a-f0-9]{7,40}$/u.test(row.head)) throw new Error('receipt put requires the head it measured');
   const stamped = { ...row, at: row.at ?? new Date().toISOString() };
+  if (stamped.kind === 'carry') {
+    const { isPendingCarryAudit } = require('../receipt-carry/index.js') as typeof import('../receipt-carry/index.js');
+    if (!isPendingCarryAudit(row)) throw new Error(carryRefusal);
+    if (!validCarryAudit(stamped)) throw new Error('receipt-carry requires valid heads, ref, status and why');
+  }
   // the row is exactly the declared fields (id and dupOf are added by the door)
   const undeclared = Object.keys(stamped).filter(key => !shape.rowFields.includes(key));
   if (undeclared.length) throw new Error(`receipt row field(s) not declared in receipt-ledger.yaml row_fields: ${undeclared.join(', ')}`);
@@ -500,7 +520,7 @@ export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: str
     heldDup = [...new Set([...(Array.isArray(held.dupOf) ? held.dupOf as number[] : []),
       ...previous.filter(item => item.odi === row.odi && typeof item.pr === 'number' && item.pr !== row.pr).map(item => item.pr as number)])].sort((a, b) => a - b);
     return { skip: held.id as string };
-  });
+  }, stamped.kind === 'carry');
   return { id: out.id!, written: out.written, twin, duplicateOf: twin ? heldDup : out.dupOf ?? [] };
 }
 
@@ -525,7 +545,14 @@ export function readReceiptRows<T = Record<string, unknown>>(ledgerPath: string)
   const out: T[] = [];
   for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
     if (!line.trim()) continue;
-    try { out.push(JSON.parse(line) as T); } catch { /* ignore partial line */ }
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (row?.kind === 'carry' && (!validCarryAudit(row) || typeof row.id !== 'string' ||
+        !row.id.startsWith(`carry:${row.odi.slice(0, 8)}:`) || !/^carry:[a-f0-9]{8}:[1-9]\d*$/u.test(row.id))) {
+      console.warn('receipt-carry: ignored invalid audit row');
+      continue;
+    }
+    out.push(row as T);
   }
   return out;
 }

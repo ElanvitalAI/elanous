@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RELEASE-RUN-ABSENT-SELFCHECK-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The completed cut and prepare hard stop exclude rehearsal at +10. The note quotes both release fires."
+    }
+  }
+}

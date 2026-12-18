@@ -17,6 +17,7 @@
 //   수복과 인계 = 그래프 주인(ops.owner) 사건 → 호출처 전환 칸 · 판정 문 거절 사유는 칸 주인에게 한 줄.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, appendFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { runGitCommand } from '../../git-fs/runner.js';
 import { parse } from 'yaml';
 import type { OpsWorkEntry } from './index.js';
 import type { GoalContract } from '../goal-contract/index.js';
@@ -123,14 +124,53 @@ export function scanScriptRefs(files: readonly { path: string; text: string }[],
 }
 
 export interface RefVerdict { readonly unallowed: ScriptRef[]; readonly stale: AllowRow[]; readonly expired: AllowRow[]; readonly malformed: string[] }
-/** Pure: refs × allow list → violations. «새 참조 0» — every ref needs a live allow row; an allow row past expiry or naming no ref fails. */
-export function refViolations(refs: readonly ScriptRef[], policy: GraphAdoptionPolicy, today: string): RefVerdict {
+// A date-only allowance includes the whole operating day. Midnight after it is the first invalid instant.
+const DAY_MS = 86_400_000;
+function remaining(a: AllowRow, now: Date): number {
+  return Date.parse(`${a.expires}T00:00:00+09:00`) + DAY_MS - now.getTime();
+}
+
+export function expiryAlerts(policy: GraphAdoptionPolicy, now: Date) {
+  return policy.references.allow.flatMap(row => {
+    if (!row.expires) return [];
+    const ms = remaining(row, now);
+    if (ms > policy.detect.expiryWarnDays * DAY_MS) return [];
+    const status = ms <= 0 ? 'expired' : `${Math.ceil(ms / DAY_MS)} days left`;
+    return [{ row, detail: `Ratchet allow row ${row.file} -> ${row.script} (cell ${row.cell}, valid through ${row.expires} KST, ${status}). Migrate the caller or renew with a reason.` }];
+  });
+}
+
+export interface AdoptionChanges {
+  files: ReadonlySet<string>;
+  /** Present only when the policy changed. Compare parsed rows so edits elsewhere do not implicate this allowance. */
+  baseRows?: readonly AllowRow[];
+}
+
+export function adoptionChanges(repo: string, ref = process.env.ELANOUS_GATE_BASE_SHA || process.env.RATCHET_BASE_REF || 'origin/main'): AdoptionChanges {
+  const git = (...args: string[]) => {
+    const result = runGitCommand(repo, args);
+    if (result.status !== 0) throw new Error(result.stderr || 'Cannot resolve ratchet changes');
+    return result.stdout;
+  };
+  const base = git('merge-base', ref, 'HEAD').trim();
+  const path = 'graphs/policies/graph-adoption.yaml';
+  const files = new Set(git('diff', '--no-renames', '--name-only', '-z', base, '--').split('\0'));
+  if (!files.has(path)) return { files };
+  const baseRows = git('ls-tree', '--name-only', base, '--', path).trim()
+    ? parseGraphAdoptionPolicy(git('show', `${base}:${path}`)).references.allow : [];
+  return { files, baseRows };
+}
+
+/** Expiry is local to a change. Missing references and missing allowances remain repository-wide failures. */
+export function refViolations(refs: readonly ScriptRef[], policy: GraphAdoptionPolicy, now: Date, changes: AdoptionChanges = { files: new Set() }): RefVerdict {
   const allow = policy.references.allow;
-  const hit = (a: AllowRow, r: ScriptRef) => a.file === r.file && a.script === r.script;
+  const hit = (a: AllowRow, r: Pick<ScriptRef, 'file' | 'script'>) => a.file === r.file && a.script === r.script;
+  const expired = allow.filter(a => a.expires && remaining(a, now) <= 0 && (changes.files.has(a.file)
+    || (changes.baseRows && !changes.baseRows.some(b => hit(a, b) && b.cell === a.cell && b.reason === a.reason && b.expires === a.expires))));
   return {
-    unallowed: refs.filter(r => !allow.some(a => hit(a, r) && a.expires >= today)),
+    unallowed: refs.filter(r => !allow.some(a => hit(a, r) && !expired.includes(a))),
     stale: allow.filter(a => !refs.some(r => hit(a, r))),
-    expired: allow.filter(a => a.expires < today),
+    expired,
     malformed: policy.references.malformed,
   };
 }
@@ -251,6 +291,7 @@ export function latestAdoption(ledgerPath: string, graphId: string): AdoptionObs
 // ── d) detect ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 export interface AdoptionFinding { readonly key: string; readonly graphId: string; readonly owner: string; readonly kind: 'idle' | 'legacy-live' | 'failing' | 'allow-expiring'; readonly detail: string }
 export interface DetectInput {
+  readonly cellOwnerOf?: (cell: string) => string | null;
   readonly entries: readonly OpsWorkEntry[];
   /** when the graph file entered the repo (null = unknown → not «idle» yet) */
   declaredAt(file: string): Date | null;
@@ -292,16 +333,12 @@ export function adoptionFindings(input: DetectInput): { rows: AdoptionObserved[]
         detail: `대체한다면서 옛 경로가 live — ${e.file} 가 대체하는 ${e.header.replaces.map(base).join(', ')} 옛 경로 흔적 ${legacy.count}(최근 ${d.windowH}h 트리거 발화·shim 호출 ⊕ 지금 등록·실행 중인 crontab·launchd·프로세스) (${legacy.sources.slice(0, 3).join(' · ')}) · 그래프 런 ${r.runs} — 처방: 그 호출처를 그래프 문으로 옮기고 옛 경로는 얇은 shim(caller 기록) → 은퇴` });
     }
   }
-  // an always-ratchet allow row that expires soon turns every unrelated PR red on that day — tell the replacing graph's owner first
-  // (review #45164 r2 · expiry_warn_days)
+  // Give expiry cards priority within the daily incident budget.
   const owners = replacedScripts(input.entries);
-  for (const a of policy.references.allow) {
-    const left = (Date.parse(`${a.expires}T00:00:00Z`) - now.getTime()) / 86_400_000;
-    if (!(left <= d.expiryWarnDays)) continue;
-    const owner = owners.get(a.script)?.[0]?.owner ?? d.incident.ownerDefault;
-    // first in the list: a full tick (max_per_tick) must not defer the one that turns every PR red
-    findings.unshift({ key: `${d.incident.keyPrefix}allow-expiring:${a.cell}:${a.file}:${a.script}`, graphId: owners.get(a.script)?.[0]?.graphId ?? '-', owner, kind: 'allow-expiring',
-      detail: `옛 경로 허용 행 만료 ${a.expires}(${Math.ceil(left)}일) — ${a.file} → ${a.script} · 칸 ${a.cell}. 만료되면 모든 PR 의 래칫이 빨개진다 — 호출처 전환 착지 또는 허용 행 연장(사유)` });
+  for (const { row: a, detail } of expiryAlerts(policy, now)) {
+    const graph = owners.get(a.script)?.[0];
+    const owner = input.cellOwnerOf?.(a.cell)?.split('/')[0]?.trim() || graph?.owner || d.incident.ownerDefault;
+    findings.unshift({ key: `${d.incident.keyPrefix}allow-expiring:${a.cell}:${a.file}:${a.script}`, graphId: graph?.graphId ?? '-', owner, kind: 'allow-expiring', detail });
   }
   return { rows, findings };
 }
@@ -411,6 +448,7 @@ if (import.meta.main && (process.argv.includes('--tick') || process.argv.include
   const expand = (p: string) => census.normalizeScriptPath(p.replaceAll('{seatState}', seatState), home);
   const input: DetectInput = {
     entries, policy, now: new Date(),
+    cellOwnerOf: (await import('../mail-route/hand-cells.js')).workingBoardHandCellLookups().cellOwnerOf,
     declaredAt: file => { try { const s = execFileSync('git', ['-C', OPS_WORK_REPO, 'log', '--diff-filter=A', '--format=%cI', '-1', '--', file], { encoding: 'utf8', timeout: 10_000 }).trim(); return s ? new Date(s) : null; } catch { return null; } },
     runs: (g, since) => liveRuns(stateRoot, g, since),
     registered: e => triggerRows.some(t => t.graphId === e.graphId && (t.file === e.file || t.file.endsWith(`/${e.file}`))),

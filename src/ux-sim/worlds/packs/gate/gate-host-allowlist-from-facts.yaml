@@ -1,0 +1,10 @@
+schema: 1
+world: gate
+scenarios:
+  - id: GATE-HOST-ALLOWLIST-FROM-FACTS
+    module: src/ux-sim/sim-world/gate/gate-host-allowlist-from-facts.ts
+fixture:
+  graph_node: ratchet-preflight
+  gate_host: gcp3
+  non_gate_host: gate-scene-other
+  pr: '7'

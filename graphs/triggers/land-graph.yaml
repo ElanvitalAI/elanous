@@ -33,7 +33,7 @@ loop:
     train manager's land card (graphs/loop-agents/train-manager/land-graph) — the body with the lane order and TRAIN-MANAGER as
     terminal owner of refusals (no land mail to TC/OP except security-4), KPI (lands/h ≥ 10 · landable ≥ 50% · finisher wait
     p50 ≤ 30 m · refusals without next action 0) and one channel line per breach (loop:train-manager). This trigger is the ONLY
-    firer of the land body; the train manager's own tick only pins. Each real fire stamps <stateRoot>/land-graph/fired.json
+    firer of the land body; the train manager wakes it by changing runtime lane pins. Each real fire stamps <stateRoot>/land-graph/fired.json
     (rail canary land-tick-age). Level: eln land steward level shadow|off → the plain body.
     TRAIN-MANAGER v4 (LOOP-AGENT-V4-FANOUT · CEO 12-02): live lands are GATE-DESK land-run jobs — the tick collects finished lands,
     settles them, then decides and submits only (never waits on a land · train-manager agent.yaml tick_budget_sec).
@@ -44,7 +44,7 @@ loop:
   trigger:
     condition:
       # TRAIN-MANAGER v4: the desk rings the requester bell after a land-run or finisher job ends
-      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }, { file: '{stateRoot}/gate-desk/done/land-graph-finisher.bell' }, { file: '{stateRoot}/land-graph/parked.bell' }] }
+      predicate: { kind: state-changed, parts: [{ file: '{seatState}/RES/evidence/PREGATE-GREEN' }, { file: '{seatState}/RES/evidence/PREGATE-RED' }, { file: '{stateRoot}/gate-desk/done/land-graph.bell' }, { file: '{stateRoot}/gate-desk/done/land-graph-finisher.bell' }, { file: '{stateRoot}/land-graph/parked.bell' }, { file: '{stateRoot}/land-steward/runtime-pins.json' }] }
       cooldown_min: 2
       max_wait_min: 10
       on_max_wait: fire

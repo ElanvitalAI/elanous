@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-BRD-A8AAAB": {
+      "expect": "green",
+      "greenSince": "2026-12-18 HOT-FILE-SPLIT-BRD-A8AAAB",
+      "reason": "BRD executes a board move and a DSP request in order, refuses incomplete input, denies publication and rejects a missing action module."
+    }
+  }
+}

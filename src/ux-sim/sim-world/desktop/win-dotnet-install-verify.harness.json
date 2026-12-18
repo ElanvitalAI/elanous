@@ -1,0 +1,14 @@
+{
+  "source": "dotnet run -c Release --project apps/desktop/native/windows/Elanous.Win.Verify.Harness",
+  "sources": {
+    "apps/desktop/native/windows/Elanous.Win.Verify/Authenticode.cs": "ae3e6f13d02a52e5b9f9b0f00d61180470488d4d70d92c4d4dbd53485020c2bb",
+    "apps/desktop/native/windows/Elanous.Win.Verify/Elanous.Win.Verify.csproj": "4c74097356fe93b8e2a22a953ae55c2b24d77c8666a360cf6d7acc50a44ce607",
+    "apps/desktop/native/windows/Elanous.Win.Verify/FolderManifest.cs": "08d00b3bb384471836da030e74e1ba61be4a5e904bbb771ed5b0fba47f625520",
+    "apps/desktop/native/windows/Elanous.Win.Verify/Json.cs": "a2e732d0e2c2296f1a491ec253221bdf6d240c7d6dfeeea4ce74a0f0f86381ea",
+    "apps/desktop/native/windows/Elanous.Win.Verify/UninstallEntries.cs": "655c1d734c154301b95f2b88d48da34319debb2711fcdb096420d19b12a7a1f2",
+    "apps/desktop/native/windows/Elanous.Win.Verify.Harness/Elanous.Win.Verify.Harness.csproj": "632c238b0d968a22e43c0ab225a71250187d5a7f97711dfa6d91b73af445b5d6",
+    "apps/desktop/native/windows/Elanous.Win.Verify.Harness/Program.cs": "cc93fa072cddd05db56f50de779dee275b3be3ec066592ed389d86e34942168a"
+  },
+  "sha256": "245087e1c4edcc631c50628eed7135b650a75caa5e8ca80f929f9f6074c7dc5e",
+  "stdout": "uninstall:views-kept-apart\t{\"kind\":\"uninstall\",\"product\":\"Elanous\",\"entries\":[{\"hive\":\"HKLM\",\"view\":\"64\",\"key\":\"Elanous\",\"displayName\":\"Elanous 0.4.18\",\"displayVersion\":\"0.4.18\",\"installLocation\":\"C:\\\\Program Files\\\\Elanous\"},{\"hive\":\"HKLM\",\"view\":\"32\",\"key\":\"Elanous\",\"displayName\":\"Elanous 0.4.19\",\"displayVersion\":\"0.4.19\",\"installLocation\":\"C:\\\\Program Files\\\\Elanous\"}]}\nuninstall:hkcu\t{\"kind\":\"uninstall\",\"product\":\"Elanous\",\"entries\":[{\"hive\":\"HKCU\",\"view\":\"default\",\"key\":\"6f0b2a51-elanous\",\"displayName\":\"Elanous 0.4.19\",\"displayVersion\":\"0.4.19\",\"installLocation\":\"C:\\\\Users\\\\김엘란\\\\AppData\\\\Local\\\\Programs\\\\Elanous\"}]}\nuninstall:none\t{\"kind\":\"uninstall\",\"product\":\"Elanous\",\"entries\":[]}\nmanifest:three-files\t{\"kind\":\"manifest\",\"status\":\"ok\",\"files\":3,\"bytes\":10,\"reparsePoints\":0,\"digest\":\"f7fb037be8e09badfc90d3bfc3ae260cb15384001729206578f6da43df0e423b\",\"entries\":[{\"path\":\"A.txt\",\"sha256\":\"8e35c2cd3bf6641bdb0e2050b76932cbb2e6034a0ddacc1d9bea82a6ba57f7cf\",\"size\":1},{\"path\":\"a/b/c.txt\",\"sha256\":\"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\",\"size\":1},{\"path\":\"z 파일.txt\",\"sha256\":\"aabbe7bf40c652ecd86c3a936144e4a741ee4a70e3872635c22c7c5b69d3331f\",\"size\":8}]}\n"
+}

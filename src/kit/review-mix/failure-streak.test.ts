@@ -92,7 +92,7 @@ test('subscription phase (CLAUDE-OFF-PAID-CREDITS 12-13 · CEO 14:0x): terra 50 
   // CEO 12-13 14:0x «ACP claude 리뷰는 쓰지 않도록 · agy · codex 로» → agy (gemini-acp · neon) is terra's pair · grok last (70 % cap)
   // REVIEW-SUPPLY-ADAPTIVE (대표 12-17): the shipped row is the allowed set ⊕ base (the split is adaptive · supply.sim.test.ts) — this test
   // keeps the 12-13 terra : agy pair's decision logic on that fixed column.
-  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 20, 'claude-acp': 20, 'gemini-acp': 20, 'agy-claude': 20, grok: 20 });
+  expect(roles.tiers.review.subscription.mix).toEqual({ terra: 25, 'claude-acp': 25, 'gemini-acp': 25, 'agy-claude': 25 });   // REVIEW-MIX-DROP-GROK 12-18 지시
   expect(roles.tiers.review.subscription.fallback).toEqual([]);
   const shipped = { mix: { terra: 50, 'gemini-acp': 50 }, fallback: ['grok'] };
   const sub: typeof policy = { ...policy, mix: shipped.mix as typeof policy.mix, whenBlocked: shipped.fallback as unknown as typeof policy.whenBlocked };
@@ -133,6 +133,11 @@ test('a single missing Claude review executable blocks its lane by name until th
 
 test('blocked Claude and both agy groups leave a stable subscription pair even with unequal headroom', () => {
   const pack = readLlmPackRaw(resolve(import.meta.dir, '../../../graphs/policies/llm')).raw!;
+  // REVIEW-MIX-DROP-GROK (12-18 지시): grok left the shipped review set — this scene tests the pair logic, so it puts grok back in a copy.
+  const sub = (pack.roles as { tiers: Record<string, Record<string, { order: string[]; mix?: Record<string, number> }>> }).tiers.review!.subscription!;
+  sub.order = [...sub.order, 'grok']; sub.mix = { terra: 20, 'claude-acp': 20, 'gemini-acp': 20, 'agy-claude': 20, grok: 20 };
+  const adaptive = (pack.uses as { uses: { review: { adaptive: { supply: Record<string, unknown>; equal_pair?: string[] } } } }).uses.review.adaptive;
+  adaptive.supply.grok = { pace: 'grok', cap_percent: 70 }; adaptive.equal_pair = ['terra', 'grok'];   // 출처: #47894 graphs/policies/llm/review-adaptive.yaml 의 12-18 이전 grok 행(git history · #47894) · 이 장면 사본에만
   const shipped = parseReviewMixPolicy(composeReviewMix(pack, 'subscription'));
   function route(pr: number, used: number | null, terraOut = false, authorFamilies: string[] = []) {
     const signals: ReviewSignals = { ...ok, claude: { account: null, home: null, looked: [], unmeasured: true },

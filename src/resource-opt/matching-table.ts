@@ -80,7 +80,8 @@ export interface MatchingInput {
 
 export type MatchingRow =
   | { id: string; kind: 'assign'; seat: string; idleMin: number | null; cell: string; title: string; priority: string; why: 'unowned' | 'stalled' | 'owner-idle' }
-  | { id: string; kind: 'pregate'; seat: string; branch: string; pr: number; head: string; title: string }
+  /** head = 12-char short (table text · receipt lane) · headSha = the full head (the gate desk's pregate-light param). */
+  | { id: string; kind: 'pregate'; seat: string; branch: string; pr: number; head: string; headSha?: string; title: string }
   | { id: string; kind: 'judge'; cell: string; owner: string | null; ageMin: number; pr: number | null }
   | { id: string; kind: 'idle'; seat: string; idleMin: number | null };
 
@@ -121,6 +122,17 @@ export function seatFromBranch(branch: string): string | null {
 export function hasSameHeadReceipt(pr: number, headSha: string, lanes: readonly string[]): boolean {
   const prefix = `${pr}-${headSha.slice(0, 12).toLowerCase()}-`;
   return headSha.length >= 12 && lanes.some((lane) => lane.startsWith(prefix));
+}
+
+/** Open non-draft PRs without a same-head receipt (PR order) · author seat = branch prefix when it is a known seat, else UNKNOWN.
+ *  Shared by the full table and the steward's pregate-only sweep (PREGATE-RESUBMIT-ORPHAN-HEAD). */
+export function pregateRows(prs: readonly PrIn[], greenLanes: readonly string[], knownSeats: ReadonlySet<string>): Array<Omit<Extract<MatchingRow, { kind: 'pregate' }>, 'id'>> {
+  return prs.filter((pr) => !pr.isDraft && !hasSameHeadReceipt(pr.number, pr.headSha, greenLanes))
+    .sort((a, b) => a.number - b.number)
+    .map((pr) => {
+      const author = seatFromBranch(pr.branch);
+      return { kind: 'pregate' as const, seat: author && knownSeats.has(author) ? author : 'UNKNOWN', branch: pr.branch, pr: pr.number, head: pr.headSha.slice(0, 12), headSha: pr.headSha, title: (pr.title ?? '').slice(0, 80) };
+    });
 }
 
 export function buildMatchingTable(input: MatchingInput): MatchingTable {
@@ -216,12 +228,7 @@ export function buildMatchingTable(input: MatchingInput): MatchingTable {
   // Author seat = the branch prefix when it names a seat seen in the ledgers (a pane or a cell owner); else UNKNOWN.
   const knownSeats = new Set([...input.panes.flatMap((pane) => (pane.seat ? [pane.seat.trim().toUpperCase()] : [])),
     ...input.cells.flatMap((cell) => { const seat = ownerSeat(cell.owner); return seat ? [seat] : []; })]);
-  const pregate = input.prs.filter((pr) => !pr.isDraft && !hasSameHeadReceipt(pr.number, pr.headSha, input.greenLanes))
-    .sort((a, b) => a.number - b.number)
-    .map((pr) => {
-      const author = seatFromBranch(pr.branch);
-      return { kind: 'pregate' as const, seat: author && knownSeats.has(author) ? author : 'UNKNOWN', branch: pr.branch, pr: pr.number, head: pr.headSha.slice(0, 12), title: (pr.title ?? '').slice(0, 80) };
-    });
+  const pregate = pregateRows(input.prs, input.greenLanes, knownSeats);
 
   const judgeAll = input.judgeQueue.map((item) => ({ item, ageMin: minutes(input.now - item.sinceMs) }));
   const judge = judgeAll.filter((row) => row.ageMin * 60_000 >= RESOURCE_OPT_JUDGE_AGE_MS).sort((a, b) => b.ageMin - a.ageMin)

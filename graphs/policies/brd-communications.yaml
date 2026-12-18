@@ -1,0 +1,25 @@
+- id: ask-dsp
+  describe: "배정 요청 — 준비 칸을 놀고 있는 손에(DSP = 누가·언제의 단일 주인)"
+  args: { cell: cell, why: text }
+  steps:
+    - { port: mail, to: DSP, kind: request, body: "[BRD · 배정 요청] {cell} 준비됨 — {why}" }
+- id: ask-tc
+  describe: "기술 질문 — 칸 범위·경계·겹침의 기술 판단(TC = 기술 1차 응답)"
+  args: { question: text }
+  steps:
+    - { port: mail, to: TC, kind: question, body: "[BRD · 기술 질문] {question}" }
+- id: notify
+  describe: "한 자리에 알림·답 한 줄(칸 등록 결과 · 반송 · 판 위치) — 받는 이는 실제 자리·루프 주소"
+  args: { to: seat, text: text }
+  steps:
+    - { port: mail, to: "{to}", kind: info, body: "[BRD] {text}" }
+- id: bus-status
+  describe: "진행·상태는 우편 대신 맥락 버스(OP 공간 status 한 줄)"
+  args: { text: text }
+  steps:
+    - { port: eln, argv: [bus, post, --as, BRD, --type, status, --space, OP, "{text}"] }
+- id: dispose
+  describe: "처분 기록 — 요청 항목·판 판단 하나를 어떻게 닫았나(등록·병합·유지·이월·닫음) 한 줄(옛 LEDGER.md 한 줄)"
+  args: { subject: text, verdict: text }
+  steps:
+    - { port: record, kind: rights, subject: "dispose {subject}", why: "{verdict}" }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-MAC-HELPER-SIGN": {
+      "expect": "green",
+      "greenSince": "RTCU-NATIVE-MAC-HELPER-SIGN",
+      "reason": "The real release desktop-build node, with a tree carrying the Swift helper package and fake codesign designated requirements, keeps the same DR quiet, adds the re-approval line when the app or helper DR changed or no previous record exists, and refuses a helper signed by another team or an ad-hoc build; the electron-builder config ships the helper at Contents/MacOS/elanous-hand with no new entitlement."
+    }
+  }
+}

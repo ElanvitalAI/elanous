@@ -23,6 +23,8 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Lever } from './rx-sub-hook.js';
+// #47893 pregate release-build-gate: never sources.ts (its main-guarded await breaks a require() in the bundle)
+import { loadCoordinatorOrganPolicy } from './coordinator-organ-policy.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 const HOUR_MS = 60 * MIN_MS; // not-policy: «the last hour» = the TC row's own hour (tc-stage-jam per_stage_hour_max window)
@@ -234,5 +236,154 @@ export function liveRelaunchPorts(stateRoot: string): RelaunchPorts {
         finally { db.close(); }
       } catch (e) { return { ok: false, line: `registry: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` }; }
     },
+  };
+}
+
+// ── brd-ready-refill (BRD) · ORG-SUPPLY-UNDER-TC ───────────────────────────────────────────────────────────────────────────────
+// S: 12-18 13:2x WIN-PWSH7-CHILD-FIRST (P0) waited on WIN-BUNDLED-PWSH7-RUNTIME, whose PR #47711 had landed 6 h earlier — the
+//    predecessor stayed yellow on a missing judge receipt, so the successor was never claimable and hands idled.
+// A: the predecessor re-judge — a yellow cell on the board window whose every unmet predecessor already LANDED (cell-landed.ts) gets
+//    those predecessors cleared (the old list first goes to the undo file) → it is claimable on the hands' next pull. Undo = put the
+//    old list back (eln release checklist set <cell> --predecessor …). Nothing stale = fail with the facts (true starvation: BRD's own
+//    next-board pull · the hook hands the row up).
+
+export interface RefillCell { readonly id: string; readonly version: string; readonly predecessors: readonly string[] }
+export interface BrdRefillPorts {
+  /** yellow cells on the board window that name predecessors (board order) */
+  cells(): readonly RefillCell[];
+  /** a predecessor's status on that board (else its newest) · undefined = unknown cell */
+  statusOf(id: string, version: string): string | undefined;
+  /** the predecessor's landed PR (evidence line) · null = not landed */
+  landedOf(id: string, version: string): number | null;
+  /** the undo record first (old predecessors) — false = no write, no act */
+  writeUndo(rows: ReadonlyArray<{ cell: string; version: string; predecessors: readonly string[]; cleared: readonly string[] }>, now: Date): string | null;
+  /** the act: set the cell's predecessors to `keep` ⊕ one evidence line */
+  setPredecessors(cell: string, version: string, keep: readonly string[], why: string): void;
+}
+const PRED_DONE = new Set(['green', 'done']);
+
+/** Pure: the cells whose unmet predecessors all landed → what to clear. */
+export function refillPlan(p: Pick<BrdRefillPorts, 'cells' | 'statusOf' | 'landedOf'>): Array<{ cell: string; version: string; predecessors: readonly string[]; cleared: string[]; prs: number[] }> {
+  const out: Array<{ cell: string; version: string; predecessors: readonly string[]; cleared: string[]; prs: number[] }> = [];
+  for (const c of p.cells()) {
+    const unmet = c.predecessors.filter(id => !PRED_DONE.has(p.statusOf(id, c.version) ?? ''));
+    if (!unmet.length) continue; // already claimable on predecessors (another blocker holds it — not this lever's)
+    const prs = unmet.map(id => p.landedOf(id, c.version));
+    if (prs.some(x => x === null)) continue; // a real dependency still open — kept
+    out.push({ cell: c.id, version: c.version, predecessors: c.predecessors, cleared: unmet, prs: prs as number[] });
+  }
+  return out;
+}
+
+export function brdReadyRefillLever(ports: BrdRefillPorts): Lever {
+  return (rx, now) => {
+    const plan = refillPlan(ports).slice(0, LIST_MAX);
+    if (!plan.length) return { ok: false, why: `no cell is blocked only by a landed predecessor (${ports.cells().length} cells with predecessors on the window) — true ready starvation: BRD next-board pull / new cells` };
+    const undo = ports.writeUndo(plan, now);
+    if (!undo) return { ok: false, why: 'undo file not written — no predecessor cleared (undo first)' };
+    const done: string[] = [];
+    for (const r of plan) {
+      const keep = r.predecessors.filter(id => !r.cleared.includes(id));
+      try { ports.setPredecessors(r.cell, r.version, keep, `BRD ready-refill (TC Rx ${rx.id}): predecessor ${r.cleared.map((id, i) => `${id} landed #${r.prs[i]}`).join(' · ')} — no longer blocks · undo ${undo}`); done.push(`${r.cell}@${r.version}`); }
+      catch { /* the next pull retries this cell */ }
+    }
+    return done.length ? { ok: true, why: `${done.length} cell(s) claimable — landed predecessors cleared (${done.join(', ')}) · undo ${undo}` }
+      : { ok: false, why: `predecessor writes failed for ${plan.length} cell(s) · undo ${undo}` };
+  };
+}
+
+export function liveBrdRefillPorts(stateRoot: string, confirm?: (pr: number) => boolean, nowOf: () => Date = () => new Date()): BrdRefillPorts {
+  const { join: j } = require('node:path') as typeof import('node:path');
+  const { existsSync, mkdirSync } = require('node:fs') as typeof import('node:fs');
+  const { landedCellsOf } = require('./cell-landed.js') as typeof import('./cell-landed.js');
+  const db = (): import('bun:sqlite').Database | null => {
+    const p = j(stateRoot, 'release', 'features.sqlite');
+    if (!existsSync(p)) return null;
+    const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+    return new Database(p, { readonly: true });
+  };
+  const depOf = (id: string, version: string): { version: string; status: string } | null => {
+    const d = db(); if (!d) return null;
+    try {
+      const same = d.query('SELECT version, status FROM assignments WHERE feature_id = ?1 AND version = ?2').get(id, version) as { version: string; status: string } | null;
+      return same ?? (d.query('SELECT version, status FROM assignments WHERE feature_id = ?1 ORDER BY updated_at DESC LIMIT 1').get(id) as { version: string; status: string } | null);
+    } finally { d.close(); }
+  };
+  return {
+    cells: () => {
+      const d = db(); if (!d) return [];
+      try {
+        const boards = (d.query('SELECT version FROM release_schedules WHERE cut_at > ?1 ORDER BY cut_at, version LIMIT ?2')
+          .all(nowOf().toISOString(), loadCoordinatorOrganPolicy().boardWindow) as { version: string }[]).map(b => b.version);
+        if (!boards.length) return [];
+        const rows = d.query(`SELECT feature_id AS id, version, predecessors FROM assignments WHERE status = 'yellow' AND predecessors IS NOT NULL AND predecessors != '' AND predecessors != '[]' AND version IN (${boards.map(() => '?').join(', ')})`).all(...boards) as { id: string; version: string; predecessors: string }[];
+        return rows.flatMap(r => { try { const p = JSON.parse(r.predecessors) as unknown; return Array.isArray(p) && p.length ? [{ id: r.id, version: r.version, predecessors: p.filter((x): x is string => typeof x === 'string') }] : []; } catch { return []; } })
+          .sort((a, b) => boards.indexOf(a.version) - boards.indexOf(b.version) || a.id.localeCompare(b.id));
+      } finally { d.close(); }
+    },
+    // #47893 r1t m6: the dependency's ONE assignment — the same board's when it exists (the work-pull predecessor rule reads that one),
+    // else its newest (the external status) — and only that assignment's evidence counts (never another board's landed PR)
+    statusOf: (id, version) => depOf(id, version)?.status,
+    landedOf: (id, version) => {
+      const dep = depOf(id, version); if (!dep) return null;
+      return landedCellsOf(stateRoot, [{ id, version: dep.version }], ...(confirm ? [confirm] : [])).get(`${id}@${dep.version}`) ?? null;
+    },
+    writeUndo: (rows, now) => {
+      try {
+        const dir = j(stateRoot, 'elan', 'rx-levers', 'undo'); mkdirSync(dir, { recursive: true });
+        const path = j(dir, `brd-ready-refill-${now.toISOString().replace(/[:.]/gu, '-')}.json`);
+        writeFileSync(path, JSON.stringify({ at: now.toISOString(), lever: 'brd-ready-refill', undo: 'eln release checklist set <cell> --version <v> --predecessor <predecessors…>', rows }));
+        return path;
+      } catch { return null; }
+    },
+    setPredecessors: (cell, version, keep, why) => {
+      const cl = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+      const fs = require('../../release-loop/feature-store.js') as typeof import('../../release-loop/feature-store.js');
+      cl.setItem(version, cell, { predecessors: [...keep] }, 'BRD');
+      fs.evidenceAdd(cell, version, why, 'BRD');
+    },
+  };
+}
+
+// ── dsp-reassign (DSP) · ORG-SUPPLY-UNDER-TC ───────────────────────────────────────────────────────────────────────────────────
+// Hands idle beside ready cells after DSP's own assign = the other body: re-fire the fleet conductor (the capsule fleet DSP supervises
+// · graphs/triggers/fleet-conductor.yaml) through the registry's one door (requestFire — the same door relaunch uses). Undo = none
+// (a request · the conductor's own ledger records what it launched).
+export interface DspReassignPorts { fire(graphId: string, reason: string, now: Date): { ok: boolean; line: string }; readonly conductor: string }
+export function dspReassignLever(ports: DspReassignPorts): Lever {
+  return (rx, now) => {
+    const r = ports.fire(ports.conductor, `TC Rx ${rx.id} — hands idle beside ready cells (dsp-reassign → the fleet takes them)`, now);
+    return r.ok ? { ok: true, why: `${ports.conductor} re-fired (${r.line}) — the ready cells the idle hands did not take go to capsules` }
+      : { ok: false, why: `${ports.conductor} re-fire refused: ${r.line}` };
+  };
+}
+export function liveDspReassignPorts(stateRoot: string): DspReassignPorts {
+  return { conductor: 'fleet-conductor', fire: liveRelaunchPorts(stateRoot).fire };
+}
+
+// ── gate-room-request (GATE-DESK) · ORG-SUPPLY-UNDER-TC (OP 12-18 ⑥) ────────────────────────────────────────────────────────────
+// A pregate jam (or a lost host's room) → the desk's own demand → request door (liveScaleTick: request rows in the capacity ledger ·
+// the guardian executes · never a lease, never a run) is run once now for the TC row. A tick that asks for nothing = fail with the
+// lanes' room (the jam is not room — the row climbs).
+export interface GateRoomPorts { scaleTick(now: Date): { readonly requested: ReadonlyArray<{ readonly lane: string; readonly slots: number }>; readonly pending: number } }
+export function gateRoomRequestLever(ports: GateRoomPorts): Lever {
+  return (_rx, now) => {
+    const r = ports.scaleTick(now);
+    if (!r.requested.length) return { ok: false, why: `the desk asks for no room now (pending requests ${r.pending}) — the pregate jam is not room` };
+    return { ok: true, why: `room requested from GUARDIAN: ${r.requested.map(x => `${x.lane} +${x.slots}`).join(' · ')} (capacity ledger · pending ${r.pending})` };
+  };
+}
+export function liveGateRoomPorts(stateRoot: string): GateRoomPorts {
+  return { scaleTick: (now) => (require('../gate-desk/live.js') as typeof import('../gate-desk/live.js')).liveScaleTick(stateRoot, { nowMs: now.getTime() }) };
+}
+
+// ── hand-tab-restart (RUN-DOCTOR) · #47893 r1t m2 ───────────────────────────────────────────────────────────────────────────────
+// A TC row on stalled hands (stage impl) → the hand-tab-health graph (RUN-DOCTOR owns it: same-session restart of unhealthy hand tabs ·
+// tab_restarts_per_tick) is re-fired through the registry's one door now, instead of waiting for its beat.
+export function handTabRestartLever(ports: Pick<RelaunchPorts, 'fire'> & { readonly graph: string }): Lever {
+  return (rx, now) => {
+    const r = ports.fire(ports.graph, `TC Rx ${rx.id} — stalled hands (restart unhealthy hand tabs now)`, now);
+    return r.ok ? { ok: true, why: `${ports.graph} re-fired (${r.line}) — unhealthy hand tabs restart on their same session` }
+      : { ok: false, why: `${ports.graph} re-fire refused: ${r.line}` };
   };
 }

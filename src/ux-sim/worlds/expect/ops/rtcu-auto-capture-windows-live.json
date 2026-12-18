@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RTCU-AUTO-CAPTURE-WINDOWS-LIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 RTCU-AUTO-CAPTURE-WINDOWS-LIVE",
+      "reason": "Frozen UIA leaves timestamp-only final evidence. Physical masks align at both scales and unrelated WSL text is ignored."
+    }
+  }
+}

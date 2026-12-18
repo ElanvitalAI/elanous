@@ -1,3 +1,4 @@
+import { isPublicHomeHandle, PUBLIC_HANDLE_HOME, publicHomeHeaders } from '../nexus/members/public-handle-home.js';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 
 /** Operator-provisioned mapping from a public user label to one authenticated Nexus host. */
@@ -57,4 +58,25 @@ export function buildPublicDispatchRoutes(
     result.set(user, { serverId: route.serverId, ownerMemberId: route.ownerMemberId });
   }
   return result;
+}
+
+// Separate from host dispatch: a home never grants a route to a Nexus host.
+export function createPublicHomeDispatch(origin: string, send: (request: Request) => Promise<Response> = fetch) {
+  const base = new URL(origin);
+  if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash)
+    throw new Error('relay member Nexus URL must be an HTTPS origin');
+  return async (request: Request, pinned: (user: string) => boolean): Promise<Response | undefined> => {
+    const handle = /^([a-z][a-z0-9]{2,19})\.elanous\.app(?::443)?$/i.exec(request.headers.get('host') ?? '')?.[1]?.toLowerCase();
+    if (request.method !== 'GET' || new URL(request.url).pathname !== '/' ||
+      !handle || !isPublicHomeHandle(handle) || pinned(handle)) return;
+    // Fixed origin and path. Drop visitor credentials, query, and all upstream headers.
+    const url = new URL(PUBLIC_HANDLE_HOME, base);
+    url.searchParams.set('handle', handle);
+    try {
+      const response = await send(new Request(url, { redirect: 'error', signal: AbortSignal.timeout(3000) }));
+      if (response.status === 200 && response.headers.get('content-type') === publicHomeHeaders['content-type']
+        && response.headers.get('x-elanous-public-home') === handle && !pinned(handle)) return new Response(response.body, { headers: publicHomeHeaders });
+      await response.body?.cancel();
+    } catch { /* Unavailable member service falls through to the normal closed route. */ }
+  };
 }

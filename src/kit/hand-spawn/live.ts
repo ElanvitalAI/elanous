@@ -54,6 +54,8 @@ export interface SpawnDeps {
   /** Live hand panes on every els host · null = els does not answer. */
   panes(): Promise<readonly PaneRow[] | null>;
   readScreen(address: string): Promise<string | null>;
+  /** HAND-SCREEN-SELF-HEAL: the cheap-tier classifier ⊕ verdict cache for unseen first screens · omitted = structural fallback only. */
+  screenJudge?(policy: import('./screen-judge.js').ScreenJudgePolicy): import('./screen-judge.js').ScreenJudgePorts;
   screenClass(screen: string): string | null;
   /** Work events since a time (fed-state work facts folded). */
   workEvents(sinceMs: number): readonly WorkRow[];
@@ -405,13 +407,21 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
     return { ...who, address, outcome: gate ? 'refused' : 'failed', refusals: [why], notes, steps, launch, line: `${gate ? 'refused' : 'failed'} ${seat}@${opts.host} · ${short(why, 140)}` };
   }
   step('gate ok');
+  let judge: import('./screen-judge.js').ScreenJudge | undefined;
   // ⑥ screen: paid credits are never touched, including after a first-run transition.
   if (policy.firstTurn.refuseScreen.length || plan.runtime === 'agy') {
     const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/hand-tab-screen.yaml'), 'utf8')) as {
-      first_run: { max_transitions: number; prompt_signatures: string[]; screens: Record<string, { signatures: string[]; requires?: string[]; keys: string[] }> };
+      first_run: { max_transitions: number; prompt_signatures: string[]; screens: Record<string, { signatures: string[]; requires?: string[]; keys: string[] }>; judge?: unknown };
     };
     const firstRun = doc.first_run;
     if (!firstRun || !Number.isInteger(firstRun.max_transitions) || firstRun.max_transitions < 1 || !Array.isArray(firstRun.prompt_signatures) || !firstRun.screens) throw new Error('hand-tab-screen: invalid first_run policy');
+    const sj = await import('./screen-judge.js');
+    const judgePolicy = sj.parseScreenJudgePolicy(firstRun.judge);
+    judge = new sj.ScreenJudge(judgePolicy, deps.screenJudge?.(judgePolicy) ?? {}, firstRun.prompt_signatures);
+    let lastScreen: string | null = null;
+    let stable = 0;
+    let waits = 0;
+    const keyed = new Set<string>(); // screen hashes the judge already sent keys to — never twice (r1: a slow redraw got Enter ×8)
     await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
     let transitions = 0;
     let pendingScreen: string | undefined;
@@ -456,14 +466,47 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
         await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
         continue;
       }
-      const prompt = lines.some(line => firstRun.prompt_signatures.includes(line));
-      if (match || !screen || selection || !prompt) {
-        const why = `first-run-stuck: ${short(screen?.split('\n')[0] ?? 'screen unread', 120)} — inspect the pane and retry`;
+      const stuck = (detail: string) => {
+        const why = `first-run-stuck: ${detail}${short(screen?.split('\n')[0] ?? 'screen unread', 120)} — inspect the pane and retry`;
         step(why); closePane('first-run-stuck');
-        return { ...who, address, outcome: 'refused', refusals: [why], notes, steps, launch, line: `refused ${seat}@${opts.host} · ${why}` };
+        return { ...who, address, outcome: 'refused' as const, refusals: [why], notes, steps, launch, line: `refused ${seat}@${opts.host} · ${why}` };
+      };
+      if (match || !screen || selection) return stuck('');
+      // HAND-SCREEN-SELF-HEAL: no rule matched — the judge (seed → cache → cheap LLM) reads the screen; no verdict → structural.
+      stable = screen === lastScreen ? stable + 1 : 1;
+      lastScreen = screen;
+      const danger = sj.dangerIn(screen, judgePolicy);
+      if (danger && !screen.split(/\r?\n/).some(l => firstRun.prompt_signatures.includes(l.trim()))) return stuck(`danger «${danger}» · `);
+      if (keyed.has(sj.screenHash(screen))) {
+        // Keys already went to this exact screen: wait for it to change (one send per screen hash) — never resend.
+        if (++waits > firstRun.max_transitions) return stuck('screen unchanged after keys · ');
+        await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
+        continue;
       }
-      step(`screen ${screen === null ? 'unread' : cls ?? 'ok'}`);
-      break;
+      const verdict = await judge.judge(screen);
+      if (!verdict) {
+        if (stable >= judgePolicy.stableReads) { step(`screen judge ready (structural · unchanged ${stable} reads · llm calls ${judge.llmCalls})`); break; }
+        if (++waits > firstRun.max_transitions) return stuck('no verdict · ');
+        await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
+        continue;
+      }
+      step(`screen judge ${verdict.state} (${verdict.source})${verdict.keys.length ? ` keys ${verdict.keys.join(' ')}` : ''}${verdict.why ? ` · ${short(verdict.why, 80)}` : ''}`);
+      if (verdict.state === 'ready' || (verdict.state === 'banner' && verdict.keys.length === 0)) break;
+      if (verdict.state === 'busy') {
+        if (++waits > firstRun.max_transitions) return stuck('busy · ');
+        await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
+        continue;
+      }
+      if ((verdict.state === 'consent' || verdict.state === 'banner') && verdict.keys.length > 0 && transitions < firstRun.max_transitions) {
+        const sent = deps.run([deps.elsBin, 'pane', 'send-keys', address, ...verdict.keys], undefined, 60_000);
+        if (sent.status !== 0) { closePane('screen judge'); return { ...who, address, outcome: 'failed', refusals: [`first-run key send failed: judge ${verdict.state}`], notes, steps, launch, line: `failed ${seat}@${opts.host} · first-run key send` }; }
+        transitions++;
+        keyed.add(verdict.hash);
+        pendingScreen = undefined;
+        await deps.sleep(policy.firstTurn.screenAfterSec * 1000);
+        continue;
+      }
+      return stuck(`${verdict.state} · `);
     }
   }
   // eln and agy start without a prompt; type it only after checking the screen.
@@ -471,6 +514,7 @@ export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, han
     const first = fill(policy.prompt, { seat, model: plan.word, host: opts.host, account: account ? ` · 계정 ${account}` : '' }).trim();
     const typed = deps.run([deps.elsBin, 'do', address, first], undefined, 60_000);
     step(typed.status === 0 ? 'first line typed' : `first line not typed (els do exit ${typed.status}: ${short(typed.stderr || typed.stdout, 80)})`);
+    if (typed.status === 0 && judge) { const n = judge.promote(); if (n) step(`screen judge cache +${n}`); }
   }
   // ⑦ registry row ⊕ federation.yaml ⊕ lint (all or nothing)
   const target = `els:${address.slice(opts.host.length + 1)}`;
@@ -599,6 +643,17 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
       });
     },
     readScreen: async (address) => (await import('../../els/federation-client.js')).federationReadScreen(address),
+    screenJudge: (jp) => {
+      const { fileVerdictCache } = require('./screen-judge.js') as typeof import('./screen-judge.js');
+      return {
+        cache: fileVerdictCache(join(stateRoot, 'hand-spawn', 'screen-verdicts.json')),
+        classify: async (system, user) => {
+          const { roleLlm } = require('../../loop-agent/role-llm.js') as typeof import('../../loop-agent/role-llm.js');
+          const llm = roleLlm(jp.llmRole, { maxTokens: jp.maxTokens, timeoutMs: jp.timeoutMs, site: 'hand-spawn:screen-judge' });
+          return llm ? (await llm.complete(system, user)).text : null;
+        },
+      };
+    },
     screenClass: (screen) => {
       try { const t = require('../tab-health/index.js') as typeof import('../tab-health/index.js'); return t.screenClass(screen, t.readScreenSignatures()); } catch { return null; }
     },

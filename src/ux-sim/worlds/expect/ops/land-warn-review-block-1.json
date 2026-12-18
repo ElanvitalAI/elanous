@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LAND-WARN-REVIEW-BLOCK-1": {
+      "expect": "green",
+      "reason": "Corrected same-head WARN proofs clear with known zero counts. Open core findings and missing must counts retain the hold.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

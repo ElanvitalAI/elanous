@@ -9,3 +9,8 @@ schema: 1
 pregate_same_head_window_min: 120
 # A judge request for one cell is not repeated within this many minutes.
 judge_same_cell_window_min: 60
+# PREGATE-RESUBMIT-ORPHAN-HEAD (12-18 17:2x: 93 non-draft PRs had no pregate receipt on their current head — the steward only ran
+# inside the retired eln OP TUI and mailed the author seat, which has no body). The pregate-only sweep (`eln resource
+# steward-pregate` · on the pregate-receipt-collect tick, every 3 min) submits pregate-light to the gate desk directly; the desk
+# dedupes (pr, head). At most this many NEW jobs per tick (an already-open job does not count · the rest next tick, oldest PR first).
+pregate_sweep_max_per_tick: 30

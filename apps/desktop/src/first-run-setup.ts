@@ -10,11 +10,13 @@
 // Values (URLs, arguments, timeouts) live in graphs/policies/desktop-first-run.yaml.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import wslPrompts from '../../../graphs/policies/desktop-win-add-wsl.yaml';
 import windowsPolicy from '../../../graphs/policies/desktop-win-native-fallback.yaml';
 import type { NativeHost, WindowsFallbackHost } from './first-run-win-native.js';
 import { limitedModeLocale, windowsSetupText, offerWslAddition, type WindowsSetupDialog } from '../../../src/ui/windows-limited-mode.js';
 import firstRunPolicyPack from '../../../graphs/policies/desktop-first-run.yaml';
 import { sanitizeLine } from '../../../src/onboarding/sign-in-sanitize.js';
+import { doctorContractRev, loadDoctorContract } from '../../../src/cli/doctor-contract.js';
 import { cliReleasePolicy, latestInstalledLine, needsCliUpgrade, pickCliSource, type CliReleaseDeps, type CliSource } from './first-run-cli-release.js';
 
 // ── policy ─────────────────────────────────────────────────────────────────────────
@@ -540,7 +542,13 @@ export interface SetupDeps {
   openApp: (baseUrl: string) => void;
   /** Redeem an invitation / event code (credit-redeem/code-benefits.ts): the benefit is applied by its handler; `line` is the
    *  result line built from what the server named (grant · until). Absent = the «connect your AI» step offers no code. */
-  redeemCode?: (input: string) => Promise<{ ok: true; line: string } | { ok: false; message: string }>;
+  redeemCode?: (input: string) => Promise<{ ok: true; line: string; badge?: { from: string; left?: string; until: string }; practice?: { code: string; pending?: string[] } } | { ok: false; message: string }>;
+  /** DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK: [Continue] after a practice code → the Codex practice step (main.ts: open the Codex app ·
+   *  code-default-relay PracticeOption.openCodex). Absent = Continue only finishes setup. */
+  openPractice?: () => Promise<{ ok: boolean; detail?: string }>;
+  /** DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK C1 — what a code would give, before anything is taken (code-default-relay firstRunCodePreview ·
+   *  the same preview as Connections & codes). Present → the hub shows the preview card and redeems only after [Apply code]. */
+  previewCode?: (input: string) => Promise<{ ok: true; from: string; until: string; perSeat?: string; practice: boolean } | { ok: false; message: string }>;
   /** File URL of the approval-guide illustrations (src/onboarding/setup-guide · packaged as a resource). */
   approvalAssets?: string;
   /** DESKTOP-CLI-SAME-RELEASE: install (or raise an older installed CLI to) the app's own release; absent = latest release. */
@@ -569,6 +577,27 @@ export interface AiListView {
   busyCancel?: boolean;
   /** Why the last key or code did not connect (plain words, never the key). */
   error?: { id: string; message: string };
+  /** DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK: the code was applied — the result card (what it gave · from · until) and the next step
+   *  (Continue → Codex practice for a practice code), shown from the redeem's own answer, never waiting on the list read. */
+  codeApplied?: CodeApplied;
+  /** The preview card of a code not applied yet (what it would give) — [Apply code] redeems it · [Cancel] drops it. */
+  codeOffer?: { code: string; from: string; until: string; perSeat?: string; practice: boolean };
+}
+
+/** DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK (Windows 12-17: the relay seat and the Codex setting were written, but the screen went
+ *  «Checking…» → back to the empty row): an applied code is a connection even when `eln ai --json` read back (another side ·
+ *  native Windows · a failed read) does not list it yet — the code row is ✓ with the redeem's line, Continue goes on as «ready»
+ *  (not «no AI yet»), and the free-start options give way. */
+export interface CodeApplied { line: string; from?: string; until?: string; practice: boolean }
+export function withCodeApplied(list: AiListView, applied: CodeApplied): AiListView {
+  list.codeApplied = applied;
+  // the redeem's line is the code row's words whatever the read back says (connected or not · its own sources or none)
+  list.code = { connected: true, where: applied.line };
+  if (list.found < 1) list.found = 1;
+  list.continueTo = 'ready';
+  delete list.options;
+  if (list.error?.id === 'code') delete list.error;
+  return list;
 }
 
 /** `eln ai --json` output (noise lines before the JSON are skipped) → the list view; null when it is not that JSON. */
@@ -603,7 +632,7 @@ export function desktopHow(how: string): { how: string; cli?: string } {
 
 /** Plain words while a row waits. NUMGUARD 출처: «usually under a minute» = the key check measured ~50 s on the Windows
  *  zero-base run (seat-state/OP/evidence/20261211/win-zero-onboarding/RUN-LOG.md 22:45 · DESKTOP-ONBOARDING-POLISH-1211). */
-export const AI_BUSY_NOTE = { key: 'Checking the key · usually under a minute', 'sign-in': 'Finish signing in in the browser', code: 'Checking the code…' } as const;
+export const AI_BUSY_NOTE = { key: 'Checking the key · usually under a minute', 'sign-in': 'Finish signing in in the browser', code: 'Checking the code…', apply: 'Applying the code…' } as const;
 
 /** Which provider words a line names (the «None of these» question must not borrow another provider's words — #12). */
 const PROVIDER_WORDS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -631,6 +660,17 @@ export interface WslPrecheckView {
   windows: { build: number; displayVersion: string | null; edition: string | null; arch: string } | null;
   /** The build `wsl --install` needs (policy). */
   minBuild: number;
+}
+
+/** The Windows doctor contract rev (DOCTOR-CONTRACT-DESKTOP-TRIGGER) — derived from graphs/policies/doctor-contract.yaml. */
+export function nativeDoctorContractRev(): string {
+  return doctorContractRev(loadDoctorContract(), 'win32');
+}
+
+/** The `since` part of a `.doctor-complete` record (`<since> <contract rev>`; ≤ 0.4.18 wrote `<since>` alone). */
+export function nativeDoctorRecordSince(record: string): string {
+  const cut = record.lastIndexOf(' ');
+  return cut < 0 ? record : record.slice(0, cut);
 }
 
 export class FirstRunSetup {
@@ -666,7 +706,7 @@ export class FirstRunSetup {
   private keepWsl = false;
   private nativeRecovery?: KitResult;
   private upgradeText = windowsPolicy.windows.upgrade.en;
-  private additionText = windowsPolicy.windows.add_wsl.en;
+  private additionText = wslPrompts.windows.add_wsl.en;
   private windowsText = windowsSetupText('en');
   private kitMode: KitMode = 'user';
   private disposed = false;
@@ -757,7 +797,7 @@ export class FirstRunSetup {
       this.windowsOptions = windows;
       this.nativeRecovery = detected.nativeRecovery;
       this.upgradeText = windowsPolicy.windows.upgrade[limitedModeLocale(locale)];
-      this.additionText = windowsPolicy.windows.add_wsl[limitedModeLocale(locale)];
+      this.additionText = wslPrompts.windows.add_wsl[limitedModeLocale(locale)];
       this.keepWsl = win && detected.bin === 'wsl' && (detected.state === 'healthy' || detected.state === 'needs-brain');
       const adding = win && !this.keepWsl && wslChoice !== 'native'
         && (this.deps.flow === 'wsl' || wslChoice === 'resume' || detected.kitMode === 'attach');
@@ -865,10 +905,10 @@ export class FirstRunSetup {
 
   /** the vault (restore) before the subscription step (a restored key makes it «Already connected») · back up after it.
    *  A policy without a vault step keeps the plain restore step. */
-  private withMemberSteps(steps: StepId[]): StepId[] {
+  private withMemberSteps(steps: StepId[], useVault = !!this.policy.vault): StepId[] {
     const keys = steps.includes('keys');
     const out: StepId[] = steps.filter((id) => id !== 'restore' && id !== 'backup' && id !== 'vault' && id !== 'keys');
-    out.splice(FirstRunSetup.personAt(out), 0, this.policy.vault ? 'vault' : 'restore', ...(keys ? ['keys' as const] : []));
+    out.splice(FirstRunSetup.personAt(out), 0, useVault ? 'vault' : 'restore', ...(keys ? ['keys' as const] : []));
     const after = out.indexOf('brain') >= 0 ? out.indexOf('brain') + 1 : out.indexOf('open');
     out.splice(after, 0, 'backup');
     return out;
@@ -976,12 +1016,17 @@ export class FirstRunSetup {
     this.accountDeclined = false;
     this.addLog('[setup] account: File › Sign in — joined the running setup');
     this.set('account', { status: 'running', detail: undefined });
-    const side = this.account().catch((error: unknown) => ({ skipped: true, detail: sanitizeLogLine(error instanceof Error ? error.message : String(error)) }));
+    const side = this.account();
     this.accountSide = side;
     void side.then((outcome) => {
       if (this.accountSide === side) this.accountSide = null;
       if (this.disposed) return;
       this.set('account', { status: outcome.skipped ? 'skipped' : 'done', detail: outcome.detail });
+    }, (error: unknown) => {
+      if (this.accountSide === side) this.accountSide = null;
+      if (this.disposed) return;
+      const detail = error instanceof BlockedOutside ? error.message : 'Could not sign in to Elanous. Try again.';
+      this.set('account', { status: 'failed', detail });
     });
     return true;
   }
@@ -1060,6 +1105,12 @@ export class FirstRunSetup {
 
   private async runFrom(index: number): Promise<void> {
     for (let i = index; i < this.view.steps.length; i += 1) {
+      // A joined sign-in can finish while another step runs, even on a previously visited account row.
+      // Leave a failed row for explicit Retry instead of asking again or opening the app.
+      if (i > index && this.accountSide && this.view.steps.findIndex(s => s.id === 'account') < i) {
+        await this.accountSide.catch(() => undefined);
+      }
+      if (i > index && this.view.steps.some(s => s.id === 'account' && s.status === 'failed')) return;
       const step = this.view.steps[i]!;
       if (step.status === 'done' || step.status === 'skipped') continue;
       if ((step.id === 'register' || step.id === 'health') && this.bin) {
@@ -1214,10 +1265,30 @@ export class FirstRunSetup {
       if (!failed.size && result.code === 0 && report.results.exitCode === 0) return;
     } catch {
       // Missing binary, timeout or unreadable report. Never log raw doctor output.
+      failed.add('doctor');
     }
-    const detail = this.additionText.partial.replace('{rows}', [...failed].join(', ') || 'doctor');
+    if (!failed.size) failed.add('doctor');
+    const detail = this.additionText.partial.replace('{rows}', [...failed].join(', '));
     this.addLog(`[setup] ${detail}`);
     return detail;
+  }
+
+  /** DOCTOR-CONTRACT-DESKTOP-TRIGGER: `doctor --upgrade --json` carries out only the doctor contract items whose rev moved.
+   *  true only for a parsed result whose `complete` is true. A failure, timeout or unreadable result is one log line (never raw
+   *  output) and false — the app still opens and the next start tries again. */
+  private async nativeDoctorUpgrade(): Promise<boolean> {
+    this.set('kit', { detail: this.additionText.upgrading, progress: undefined });
+    try {
+      const result = await this.cli(this.requireBin(), ['doctor', '--upgrade', '--json'], {
+        timeoutMs: this.policy.windowsKit.timeoutMs,
+      });
+      const parsed = JSON.parse(result.stdout) as { complete?: unknown };
+      if (parsed && parsed.complete === true) return true;
+      this.addLog('[setup] doctor contract upgrade incomplete; tried again on the next start');
+    } catch {
+      this.addLog('[setup] doctor contract upgrade did not finish; tried again on the next start');
+    }
+    return false;
   }
 
   /** Run the native plan once, before retirement or an optional WSL handover. */
@@ -1247,32 +1318,38 @@ export class FirstRunSetup {
         return this.runWindowsKit();
       }
       const state = host?.markerPath && host.markerPath + windowsPolicy.windows.doctor_state_suffix;
-      let completed = false;
+      // DOCTOR-CONTRACT-DESKTOP-TRIGGER: the record is `<since> <contract rev>`. `since` survives an app update, so a record of
+      // `since` alone (≤ 0.4.18) or of an older contract rev still runs `doctor --upgrade` — never the whole plan again.
+      const contractRev = nativeDoctorContractRev();
+      let recorded = '';
       if (marker && awake && awake.up) {
         if (marker.handover) host?.setHandover?.(false);
         this.bin = this.deps.resolveBin();
         this.baseUrl = awake.baseUrl;
         ready = { detail: this.windowsText.ready };
-        // A new installation gets a new marker, even at the same path.
         if (state && marker.since) {
-          try { completed = readFileSync(state, 'utf8') === marker.since; }
+          try { recorded = readFileSync(state, 'utf8'); }
           catch { /* No readable completion record: run the plan. */ }
         }
       } else {
         ready = await this.runWindowsKit(native);
       }
-      if (!this.disposed && !completed) {
-        partial = await this.nativeDoctor();
-        const since = host?.marker?.()?.since;
-        if (!partial && state && since) {
-          // ps1-encoding: not-ps1 native doctor completion timestamp
-          try { writeFileSync(state, since); }
+      const since = host?.marker?.()?.since;
+      // A new installation gets a new marker, even at the same path.
+      const planDone = !!since && nativeDoctorRecordSince(recorded) === since;
+      if (!this.disposed && (!planDone || recorded !== `${since} ${contractRev}`)) {
+        if (!planDone) partial = await this.nativeDoctor();
+        const upgraded = !this.disposed && await this.nativeDoctorUpgrade();
+        if (!partial && upgraded && state && since) {
+          // ps1-encoding: not-ps1 native doctor completion record
+          try { writeFileSync(state, `${since} ${contractRev}`); }
           catch { this.addLog('[setup] could not record native doctor completion'); }
         }
       }
       if (partial) ready = { detail: partial };
     } catch (error) {
-      if (error instanceof ModeSwitchRetry) throw error;
+      // r1d ⑥: a «restart Windows» stop (an installer tree that could not be ended) must reach runFrom as waiting — never a retry
+      if (error instanceof ModeSwitchRetry || error instanceof RestartPending) throw error;
       if (!this.keepWsl) throw new Error(`${this.additionText.repair} ${error instanceof Error ? error.message : error}`);
       this.addLog(`[setup] native preparation failed, keeping WSL: ${error}`);
       ready = { detail: this.additionText.repair, skipped: true };
@@ -1590,6 +1667,7 @@ export class FirstRunSetup {
    */
   startSignInEarly(): void {
     if (this.deps.aiList) return; // the list asks nothing until a row is pressed
+    if (this.deps.readConsent()?.ai === 'none' && !this.deps.signInArgs) return; // «no AI yet» answered before: not asked again
     if (this.signInRun || this.disposed || !this.view.steps.some((s) => s.id === 'brain' && s.status === 'pending')) return;
     // Keys may still come back from the member backup: the subscription question waits for the restore.
     if (this.view.steps.some((s) => (s.id === 'account' || s.id === 'restore' || s.id === 'vault') && (s.status === 'pending' || s.status === 'running'))) return;
@@ -1638,14 +1716,21 @@ export class FirstRunSetup {
     let cancelled = false;
     this.accountAnswer = (again) => { if (!again) cancelled = true; };
     let session: string | null = null;
-    for (let waited = 0; !this.disposed && !cancelled; waited += this.policy.member.pollMs) {
-      session = await member.readSession().catch(() => null);
-      if (session || waited >= this.policy.member.timeoutMs) break;
-      await this.deps.sleep(this.policy.member.pollMs);
+    try {
+      for (let waited = 0; !this.disposed && !cancelled; waited += this.policy.member.pollMs) {
+        session = await this.readMemberSession(member);
+        if (session || waited >= this.policy.member.timeoutMs) break;
+        await this.deps.sleep(this.policy.member.pollMs);
+      }
+    } catch (err) {
+      if (!cancelled && !this.disposed) throw err;
+    } finally {
+      this.accountAnswer = null;
+      stopWatch();
+      delete this.view.account;
     }
-    this.accountAnswer = null;
-    stopWatch();
-    delete this.view.account;
+    // A late cookie must not undo a skip while the browser read was in flight.
+    if (cancelled || this.disposed) session = null;
     if (!session) {
       // Cancel or a sign-in that never finished: remembered like «Not now» (the question is asked once; a finished
       // setup opens straight into the app, so there is no «next time» to ask in) — the menu item stays.
@@ -1655,11 +1740,12 @@ export class FirstRunSetup {
       return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
     }
     this.memberSession = session;
-    this.rememberConsent({ account: 'signed-in' });
     this.addLog('[setup] account: signed in');
     if (!later) {
       const done = this.view.steps.filter((s) => s.status === 'done' || s.status === 'skipped' || s.status === 'running');
-      const rest = this.withMemberSteps(this.view.steps.map((s) => s.id)).filter((id) => !done.some((s) => s.id === id));
+      // A local vault already visited before File › Sign in did not check this account's backup.
+      const useVault = !!this.policy.vault && !done.some((s) => s.id === 'vault');
+      const rest = this.withMemberSteps(this.view.steps.map((s) => s.id), useVault).filter((id) => !done.some((s) => s.id === id));
       this.view.steps = [...done, ...rest.map((id) => this.view.steps.find((s) => s.id === id) ?? this.stepView(id))];
     }
     return { detail: 'Signed in' };
@@ -1684,7 +1770,7 @@ export class FirstRunSetup {
       .then((r) => FirstRunSetup.jsonAnswer(r));
   }
 
-  /** A backup code → the plain sentence for a skipped step (no step ever fails on the member path). */
+  /** A backup code → the plain sentence for a deferred remote backup or restore. */
   private static unavailable(code: string | undefined, what: 'restore' | 'backup'): string {
     const later = `${what === 'restore' ? 'restore' : 'back up'} later from File › Sign in to Elanous`;
     switch (code) {
@@ -1696,17 +1782,23 @@ export class FirstRunSetup {
     }
   }
 
+  private async readMemberSession(member: MemberDeps): Promise<string | null> {
+    try { return await member.readSession(); }
+    catch { throw new BlockedOutside('Could not read your Elanous sign-in. Try again.'); }
+  }
+
   private async restore(): Promise<{ detail?: string; skipped?: boolean }> {
     const member = this.memberDeps();
     if (this.accountDeclined) return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
-    const session = this.memberSession ?? await member.readSession().catch(() => null);
-    this.memberSession = null;
+    const session = this.memberSession ?? await this.readMemberSession(member);
     if (!session) {
       this.remoteBackup = null;
       return { skipped: true, detail: 'Not signed in — you can sign in later from File › Sign in to Elanous' };
     }
-    const saved = await this.backupCli(['session', 'save'], session);
-    if (!saved.ok) { this.addLog(`[setup] restore: session not saved (${saved.code ?? 'unknown'})`); return { skipped: true, detail: FirstRunSetup.unavailable(saved.code, 'restore') }; }
+    const saved = await this.backupCli(['session', 'save'], session).catch(() => null);
+    if (!saved?.ok) throw new BlockedOutside('Could not save your Elanous sign-in. Try again.');
+    if (this.memberSession) this.rememberConsent({ account: 'signed-in' });
+    this.memberSession = null;
     const status = await this.backupCli(['status']);
     this.addLog(`[setup] restore: status ${status.ok ? String(status.remote) : status.code ?? 'unknown'}`);
     if (!status.ok) { this.remoteBackup = null; return { skipped: true, detail: FirstRunSetup.unavailable(status.code, 'restore') }; }
@@ -1746,7 +1838,7 @@ export class FirstRunSetup {
    * The vault is the `eln secret` store the AI list, the browser and Settings already write to — no other store is made here.
    */
   private async vault(): Promise<{ detail?: string; skipped?: boolean }> {
-    if (!this.accountDeclined && this.deps.readConsent()?.account === 'signed-in') return this.restore();
+    if (!this.accountDeclined && (this.memberSession || this.deps.readConsent()?.account === 'signed-in')) return this.restore();
     const vault = this.policy.vault;
     if (!vault) return { skipped: true };
     const listed = await this.cli(this.requireBin(), vault.statusArgs, { timeoutMs: vault.timeoutMs }).catch(() => null);
@@ -1828,11 +1920,17 @@ export class FirstRunSetup {
   private async brain(): Promise<{ detail?: string; skipped?: boolean }> {
     // DESKTOP-WIN-CODE-BRAIN-WSL — a code now connects the brain where the daemon runs too (code-brain.ts): restart out of setup mode
     if (this.codeOutcome) { await this.restartIfSetupMode(); return { detail: this.codeOutcome.line }; }
+    // WIN-AU-POSTUPDATE-SETUP-REPROMPT — the person already answered «no AI yet» (remembered in userData, which an update keeps):
+    // a setup that runs again (an app update raising the CLI · a daemon that was down) does not ask again while no AI is found.
+    // An AI found now still shows the list (it connects in one press); File › Connect AI Subscription… always asks (signInArgs).
+    const rememberedNoAi = this.deps.readConsent()?.ai === 'none' && !this.deps.signInArgs;
     if (this.deps.aiList && !this.signInRun) {
       const list = await this.readAiList();
+      if (list && rememberedNoAi && list.found === 0) return this.keptNoAi();
       if (list) return this.aiListStep(list);
       this.addLog('[setup] `eln ai` not available in this CLI — the single sign-in instead');
     }
+    if (rememberedNoAi && !this.signInRun) return this.keptNoAi();
     const run = this.signInRun ?? this.signInOnce();
     this.signInRun = null;
     const r = await run;
@@ -1860,6 +1958,12 @@ export class FirstRunSetup {
     return { detail: r.vendor ? `Connected: ${r.vendor}${r.model ? ` (${r.model})` : ''}` : 'Connected' };
   }
 
+  /** The remembered «no AI yet» answer holds: the step passes without a question (the daemon stays in setup mode). */
+  private keptNoAi(): { detail: string; skipped: true } {
+    this.addLog('[setup] connect your AI: «no AI yet» answered before — not asked again (add one any time: File › Connect AI Subscription…)');
+    return { skipped: true, detail: 'No AI yet (answered before) — add one any time' };
+  }
+
   // ── DESKTOP-AI-CONNECT-HUB: one provider list ────────────────────────────────────────
 
   private aiContinue: (() => void) | null = null;
@@ -1871,12 +1975,18 @@ export class FirstRunSetup {
     } catch { return null; }
   }
 
+  /** Each list read's generation — only the newest read started may land (review #47997 r1b ③: an applied code's background read
+   *  that answers after a later sign-in's read would otherwise put the older list back over the new connection). */
+  private aiListGen = 0;
+
   private async refreshAiList(extra: Partial<AiListView> | (() => Partial<AiListView>) = {}, stillCurrent: () => boolean = () => true): Promise<void> {
+    const gen = ++this.aiListGen;
     const list = await this.readAiList();
-    if (!stillCurrent()) return;
+    if (gen !== this.aiListGen || !stillCurrent()) return;
     const additions = typeof extra === 'function' ? extra() : extra;
     if (list && this.view.aiList) this.view.aiList = { ...list, ...additions };
     else if (this.view.aiList) { delete this.view.aiList.busy; delete this.view.aiList.busyNote; delete this.view.aiList.busyCancel; Object.assign(this.view.aiList, additions); }
+    if (this.view.aiList && this.codeApplied) withCodeApplied(this.view.aiList, this.codeApplied);
     this.changed();
   }
 
@@ -1899,7 +2009,14 @@ export class FirstRunSetup {
     }
     this.forgetNoAi();
     await this.restartIfSetupMode();
-    return { detail: `Connected: ${final.rows.filter((r) => r.connected).map((r) => r.label).join(' · ')}` };
+    const connected = `Connected: ${final.rows.filter((r) => r.connected).map((r) => r.label).join(' · ') || final.code.where || 'a special code'}`;
+    // a practice code: Continue goes on to the Codex practice step (the Codex app opens) — CLASS-CODEX-PRACTICE-CONNECT
+    if (final.codeApplied?.practice && this.deps.openPractice) {
+      const opened = await this.deps.openPractice().catch((e: unknown) => ({ ok: false, detail: String((e as Error)?.message ?? e) }));
+      this.addLog(`[setup] practice in Codex: ${opened.ok ? 'opened' : `not opened (${opened.detail ?? 'unknown'})`}`);
+      return { detail: `${connected} · ${opened.ok ? 'Practice in Codex — Codex is open' : 'Practice in Codex — open the Codex app to start'}` };
+    }
+    return { detail: connected };
   }
 
   /** A row's [Sign in]: the vendor's own sign-in in the built-in browser, then the list is read again (that row turns ✓). */
@@ -1908,6 +2025,7 @@ export class FirstRunSetup {
     const service = ROW_SIGN_IN[id];
     if (!list || list.busy || this.signIn || !service || list.rows.some((row) => row.id === id && row.installUrl)) return;
     this.aiKeyTicket += 1; // invalidate any cancelled-key refresh started before this operation
+    this.aiListGen += 1; // a read still in flight (an applied code's background read) is older than this sign-in
     list.busy = id; list.busyNote = AI_BUSY_NOTE['sign-in']; delete list.error;
     this.changed();
     this.addLog(`[setup] connect your AI: sign in · ${id}`);
@@ -1962,14 +2080,69 @@ export class FirstRunSetup {
     list.busy = 'code'; list.busyNote = AI_BUSY_NOTE.code; delete list.error;
     this.changed();
     this.addLog('[setup] connect your AI: special code');
+    delete list.codeOffer;
+    // C1: preview first (nothing taken) → the card · the redeem waits for [Apply code] (the same steps as Connections & codes)
+    if (this.deps.previewCode && this.deps.redeemCode) {
+      let p: Awaited<ReturnType<NonNullable<SetupDeps['previewCode']>>>;
+      try { p = await this.deps.previewCode(code.trim()); } catch (e) { p = { ok: false, message: String((e as Error)?.message ?? e) }; }
+      if (this.view.aiList !== list) return;
+      delete list.busy; delete list.busyNote; delete list.busyCancel;
+      if (p.ok) {
+        list.codeOffer = { code: code.trim(), from: sanitizeLine(p.from), until: p.until, ...(p.perSeat ? { perSeat: sanitizeLine(p.perSeat) } : {}), practice: p.practice };
+        this.addLog(`[setup] code preview: ${list.codeOffer.from}`);
+      } else list.error = { id: 'code', message: sanitizeLine(p.message) || 'The code was not accepted.' };
+      this.changed();
+      return;
+    }
+    await this.applyAiCode(code.trim(), list);
+  }
+
+  /** [Apply code] on the preview card → the redeem (seat · benefit handlers · Codex practice setup). */
+  async answerAiCodeConfirm(): Promise<void> {
+    const list = this.view.aiList;
+    const offer = list?.codeOffer;
+    if (!list || !offer || list.busy) return;
+    this.aiKeyTicket += 1;
+    delete list.codeOffer;
+    list.busy = 'code'; list.busyNote = AI_BUSY_NOTE.apply; delete list.error;
+    this.changed();
+    this.addLog('[setup] connect your AI: apply the previewed code');
+    await this.applyAiCode(offer.code, list);
+  }
+
+  /** [Cancel] on the preview card: nothing was taken — the code row is free again. */
+  answerAiCodeCancel(): void {
+    const list = this.view.aiList;
+    if (!list?.codeOffer || list.busy) return;
+    delete list.codeOffer;
+    this.changed();
+  }
+
+  private async applyAiCode(code: string, list: AiListView): Promise<void> {
     // The desktop redeems (this PC's one seat · Codex where the desktop runs) and hands it to the eln where the daemon runs
     // (code-brain.ts: inside WSL on Windows · the local CLI elsewhere) — never a second redeem by the CLI with another device id
     // (DESKTOP-WIN-CODE-BRAIN-WSL «Every seat on this code is taken» · review #45155 same-pc-cli-after-desktop-redeem)
     if (this.deps.redeemCode) {
-      let w: { ok: true; line: string } | { ok: false; message: string };
+      let w: Awaited<ReturnType<NonNullable<SetupDeps['redeemCode']>>>;
       try { w = await this.deps.redeemCode(code.trim()); } catch (e) { w = { ok: false, message: String((e as Error)?.message ?? e) }; }
-      if (w.ok) this.addLog(`[setup] connected with a code: ${w.line}`);
-      await this.refreshAiList(w.ok ? {} : { error: { id: 'code', message: sanitizeLine(w.message) || 'The code was not accepted.' } });
+      if (w.ok) {
+        this.addLog(`[setup] connected with a code: ${w.line}`);
+        this.codeApplied = {
+          line: sanitizeLine(w.line.split(/\r?\n/)[0] ?? '') || 'Code applied',
+          ...(w.badge?.from ? { from: sanitizeLine(w.badge.from) } : {}), ...(w.badge?.until ? { until: w.badge.until } : {}),
+          practice: !!w.practice,
+        };
+        // the answer is on screen now (✓ · result card · Continue) — the list read back only refreshes the other rows, in the
+        // background: a slow or stuck `eln ai --json` never holds the row in «Checking…» (review #47997 r1 ②)
+        if (this.view.aiList === list) {
+          delete list.busy; delete list.busyNote; delete list.busyCancel;
+          withCodeApplied(list, this.codeApplied);
+          this.changed();
+        }
+        this.codeRefresh = this.refreshAiList({}, () => !!this.view.aiList && !this.view.aiList.busy);
+        return;
+      }
+      await this.refreshAiList({ error: { id: 'code', message: sanitizeLine(w.message) || 'The code was not accepted.' } });
       return;
     }
     let r: RunResult;
@@ -1979,6 +2152,11 @@ export class FirstRunSetup {
     if (next) { this.view.aiList = next; this.changed(); return; }
     await this.refreshAiList({ error: { id: 'code', message: desktopHow(sanitizeLine(r.stdout.split(/\r?\n/).filter(Boolean).pop() ?? '')).how || 'The code was not accepted.' } });
   }
+
+  /** What the last applied code gave (DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK) — kept across later list reads. */
+  private codeApplied: CodeApplied | null = null;
+  /** The background list read after an applied code (scenes wait on it). */
+  codeRefresh: Promise<void> = Promise.resolve();
 
   /** [Continue] — with any number found. */
   answerAiContinue(): void {
@@ -2113,6 +2291,7 @@ export type SetupAction =
   | { action: 'keys'; yes: boolean }
   | { action: 'answer'; id: string; answer: unknown }
   | { action: 'log' }
+  | { action: 'repair-kit'; step: StepId }
   | { action: 'restart' }
   | { action: 'account'; yes: boolean }
   | { action: 'recovery-key'; key: string | null }
@@ -2121,7 +2300,7 @@ export type SetupAction =
   | { action: 'code'; code: string }
   | { action: 'ai'; op: 'signin' | 'key' | 'code' | 'continue'; id?: string; value?: string }
   | { action: 'wsl'; op: 'recheck' | 'native' | 'add' | 'update' | 'close' }
-  | { action: 'ai'; op: 'cancel' };
+  | { action: 'ai'; op: 'cancel' | 'code-confirm' | 'code-cancel' };
 
 const STEP_IDS: readonly StepId[] = ['account', 'wsl', 'install', 'kit', 'keys', 'restore', 'vault', 'register', 'health', 'brain', 'backup', 'open'];
 
@@ -2135,6 +2314,11 @@ export function parseSetupAction(target: string): SetupAction | null {
   switch (action) {
     case 'ready': case 'continue-native': case 'log': case 'restart': return { action };
     case 'vault': return q.get('answer') === 'continue' ? { action } : null;
+    case 'repair-kit': {
+      // DOCTOR-REMEDY-CATALOG: pick a repair kit file (.elanous-kit), verify it, then run the failed step again
+      const step = q.get('step') as StepId | null;
+      return step && STEP_IDS.includes(step) ? { action, step } : null;
+    }
     case 'retry': {
       const step = q.get('step') as StepId | null;
       return step && STEP_IDS.includes(step) ? { action, step } : null;
@@ -2162,7 +2346,7 @@ export function parseSetupAction(target: string): SetupAction | null {
       const id = q.get('id') ?? undefined;
       const value = q.get('value') ?? undefined;
       if (op === 'continue') return { action, op };
-      if (op === 'cancel') return { action, op };
+      if (op === 'cancel' || op === 'code-confirm' || op === 'code-cancel') return { action, op };
       if ((op === 'signin' || op === 'key') && (!id || !/^[a-z0-9-]{1,32}$/.test(id))) return null;
       if (op === 'signin') return { action, op, id: id! };
       if ((op === 'key' || op === 'code') && value && value.length <= 400) return op === 'key' ? { action, op, id: id!, value } : { action, op, value };

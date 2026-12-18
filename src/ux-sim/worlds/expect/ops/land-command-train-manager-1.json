@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LAND-COMMAND-TRAIN-MANAGER-1": {
+      "expect": "green",
+      "reason": "A TRAIN-MANAGER order change dispatches live landing once without OP.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

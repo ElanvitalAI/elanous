@@ -11,44 +11,7 @@ const UP_SCRIPT = join(import.meta.dir, 'hq-cloud-up.sh');
 const DOWN_SCRIPT = join(import.meta.dir, 'hq-cloud-down.sh');
 const STARTUP_SCRIPT = join(import.meta.dir, 'hq-cloud-startup.sh');
 const SCAN_SCRIPT = join(import.meta.dir, 'golden-secret-scan.sh');
-const DR_TOOLS = ['dr-promote.sh', 'dr-restore.sh', 'cred-restore.sh', 'cred-smoke.sh', 'hq-cloud-services.sh', 'edge-retarget.sh', 'roster-reconcile.sh', 'cred-enum.py'];
-
-const FAKE_GCLOUD = `#!/bin/bash
-echo "$*" >> "$FAKE_LOG"
-args=" $* "
-[ "\${FAKE_AUTH_FAIL:-0}" = 1 ] && { echo "Reauthentication failed" >&2; exit 1; }
-case "$args" in
-  *" images describe-from-family "*) echo "elanous-hq-golden-20261212-0510" ;;
-  *" images list "*) printf '%s\\n' \${FAKE_IMAGES:-} ;;
-  *" images describe "*) echo 61000000000 ;;
-  *" disks list "*) [ "\${FAKE_DISKS_FAIL:-0}" = 1 ] && { echo "Reauthentication failed" >&2; exit 1; }; printf '%s\\n' \${FAKE_USED:-} ;;
-  *" compute scp "*) case "$args" in *repo.bundle*) [ "\${FAKE_SCP_BUNDLE_FAIL:-0}" = 1 ] && exit 1 ;; esac ;;
-  *" disks describe "*) echo "\${FAKE_PREV_IMG:-}" ;;
-  *" instances delete "*) [ "\${FAKE_DELETE_FAIL:-0}" = 1 ] && exit 1 ;;
-  *" instances add-metadata "*) [ "\${FAKE_ADDMETA_FAIL:-0}" = 1 ] && exit 1 ;;
-  *" instances set-service-account "*) [ "\${FAKE_SETSA_FAIL:-0}" = 1 ] && exit 1 ;;
-  *" instances describe "*)
-    [ "\${FAKE_DESCRIBE_ERR:-0}" = 1 ] && { echo "Reauthentication failed" >&2; exit 1; }
-    case "$args" in *serviceAccounts*) echo "\${FAKE_VM_SA:-hq-dr-restore@pearlplaygroud.iam.gserviceaccount.com}"; exit 0 ;; esac
-    vm=$(echo "$args" | sed -E 's/.* instances describe ([^ ]+) .*/\\1/')
-    grep -q "instances create $vm " "$FAKE_LOG" && ! grep -q "instances delete $vm " "$FAKE_LOG" && { echo "$vm"; exit 0; }
-    echo "ERROR: The resource 'projects/p/zones/z/instances/$vm' was not found" >&2; exit 1 ;;
-  *" compute ssh "*)
-    case "$args" in
-      *SSH-OK*) echo SSH-OK ;;
-      *chown*) [ "\${FAKE_UID_FAIL:-0}" = 1 ] && exit 1 ;;
-      *golden-build-guest.sh*) if [ "\${FAKE_BUILD_FAIL:-0}" = 1 ]; then echo "BUILD-FAIL eln-install rc=1"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; exit 1; fi; echo "STEP eln-install 200 0"; echo "ELN 0.4.14-dev.0 261213_0510 \${FAKE_SHA}"; echo "NODE v26.15.0"; echo BUILD-OK ;;
-      *"hq standby-units --install"*) echo "\${FAKE_UNITS:-units 4/4}" ;;
-      *golden-sanitize-live.sh*) if ! echo "$args" | grep -q 'GOLDEN_HQ_DIR=[A-Za-z0-9]'; then echo "GOLDEN_HQ_DIR: unset"; elif [ "\${FAKE_SECRET:-0}" = 1 ]; then echo "SECRET-LEFT:"; echo "/home/u/.codex/auth.json"; else echo "SECRET-LEFT none"; echo "LAYOUT ok"; fi ;;
-      */usr/local/bin/hq-cloud-startup.sh*) [ "\${FAKE_G4_STARTUP_MISSING:-0}" = 1 ] && exit 127; [ "\${FAKE_G4_TOOLS_MISSING:-0}" = 1 ] || echo TOOLS-OK; echo '[hq-cloud-startup] {"outcome":"noop-no-decision"}' ;;
-      *eln\\ --version*|*"eln --version"*)
-        [ "\${FAKE_ELN_MISSING:-0}" = 1 ] && { echo "bash: line 1: eln: command not found"; exit 127; }
-        case "$args" in *boottest*) [ "\${FAKE_BOOT_BAD:-0}" = 1 ] && { echo "0.4.13 old 000000000000"; exit 0; } ;; esac
-        echo "0.4.14-dev.0 261213_0510 \${FAKE_SHA}" ;;
-    esac ;;
-esac
-exit 0
-`;
+import { DR_TOOLS, FAKE_GCLOUD } from './hq-golden-bake.test-fixture.js';
 
 let dir: string;
 let repo: string;
@@ -81,7 +44,7 @@ function run(args: string[], env: Record<string, string> = {}) {
 function runScript(script: string, args: string[], env: Record<string, string> = {}) {
   const r = spawnSync('bash', [script, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FAKE_LOG: log, FAKE_SHA: sha, DR_DIR: join(dir, 'dr'), DR_GCP_SA: '', DR_TAILNET_JOIN: join(dir, 'no-join'), ...env },
+    env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, FAKE_LOG: log, FAKE_SHA: sha, DR_DIR: join(dir, 'dr'), DR_GCP_SA: '', DR_TAILNET_JOIN: join(dir, 'ok-join.sh'), ...env },
     timeout: 60_000,
   });
   const lines = (r.stdout ?? '').trim().split('\n');
@@ -106,6 +69,9 @@ beforeEach(() => {
   sha = git('rev-parse', 'HEAD').stdout.trim();
   mkdirSync(join(dir, 'dr', 'tools'), { recursive: true });
   for (const t of DR_TOOLS) writeFileSync(join(dir, 'dr', 'tools', t), `#!/bin/bash\necho ${t}\n`);
+  // the tailnet join hook (DR-GOLDEN-DAILY-REVIVE): a passing fake that records the context hq-cloud-up hands it
+  writeFileSync(join(dir, 'ok-join.sh'), `#!/bin/bash\necho "join $1 $DR_JOIN_PROJECT $DR_JOIN_ZONE $DR_JOIN_USER $DR_JOIN_HQD" >> "$FAKE_LOG"\n`);
+  chmodSync(join(dir, 'ok-join.sh'), 0o755);
 });
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -371,6 +337,30 @@ describe('hq-cloud-up.sh readiness', () => {
     expect(r.rc).toBe(1);
     expect(r.last).toMatchObject({ ready: false, tailnet: 'join-failed' });
   });
+  test('DR-GOLDEN-DAILY-REVIVE: the join hook gets the VM, project, zone, HQ user and HQ dir', () => {
+    const r = runScript(UP_SCRIPT, ['--image', 'elanous-hq-golden-x'], { DR_HQ_DIR_NAME: 'elanous-hq', GOLDEN_USER: 'u1' });
+    expect(r.rc).toBe(0);
+    expect(r.last).toMatchObject({ ready: true, tailnet: 'hq-cloud' });
+    expect(r.calls).toContain('join hq-cloud pearlplaygroud asia-northeast3-a u1 elanous-hq');
+  });
+  test('DR-GOLDEN-DAILY-REVIVE: a missing join hook is not ready (never «pending» and ready)', () => {
+    const r = runScript(UP_SCRIPT, ['--image', 'elanous-hq-golden-x'], { DR_TAILNET_JOIN: join(dir, 'no-join') });
+    expect(r.rc).toBe(1);
+    expect(r.last).toMatchObject({ ready: false, tailnet: 'join-missing' });
+  });
+  test('DR-GOLDEN-DAILY-REVIVE: a warm provision whose join fails is deleted, never stopped as a standby', () => {
+    const fail = join(dir, 'join-fail.sh');
+    writeFileSync(fail, '#!/bin/bash\nexit 1\n');
+    chmodSync(fail, 0o755);
+    for (const hook of [fail, join(dir, 'no-join')]) {
+      const r = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x'], { DR_TAILNET_JOIN: hook });
+      expect(r.rc).toBe(1);
+      expect(r.last.ready).toBe(false);
+      expect(r.last.note).toContain('provision: tailnet');
+      expect(r.calls).toMatch(/instances delete hq-cloud .*--delete-disks=all/);
+      expect(r.calls).not.toContain('instances stop hq-cloud');
+    }
+  });
   test('the warm standby VM runs as the restore identity, not the creator SA (DR-1213 G1)', () => {
     const r = runScript(UP_SCRIPT, ['--provision', '--replace', '--image', 'elanous-hq-golden-x']);
     expect(r.rc).toBe(0);
@@ -598,5 +588,47 @@ describe('golden-secret-scan.sh', () => {
     expect(clean.stdout).toContain('SECRET-SCAN clean files=1');
     const missing = spawnSync('bash', [SCAN_SCRIPT, join(dir, 'nope')], { encoding: 'utf8' });
     expect(missing.status).toBe(2);
+  });
+});
+
+describe('hq-cloud-tailnet-join.sh (DR-GOLDEN-DAILY-REVIVE)', () => {
+  const JOIN = join(import.meta.dir, 'hq-cloud-tailnet-join.sh');
+  // A fake guest: gcloud runs the --command locally · sudo drops to the fake HQ user · tailscale and ssh are recorded.
+  function guest(o: { restore?: boolean; key?: boolean; ts?: boolean; ssh?: boolean; decisions?: boolean } = {}) {
+    const g = mkdtempSync(join(dir, 'guest-')); const bin = join(g, 'bin'); const tools = join(g, 'home', 'u1', 'hq', 'seat-state', 'OP', 'dr-1213', 'tools');
+    mkdirSync(bin, { recursive: true }); mkdirSync(tools, { recursive: true }); mkdirSync(join(g, 'home', 'u1', '.elanous'), { recursive: true });
+    if (o.decisions !== false) mkdirSync(join(g, 'dream', '.elanous-hq', 'dr', 'decisions'), { recursive: true });
+    const sh = (p: string, body: string) => { writeFileSync(p, `#!/bin/bash\n${body}\n`); chmodSync(p, 0o755); };
+    const secrets = o.key === false ? '{"secrets":{}}' : '{"secrets":{"TAILSCALE_AUTHKEY":{"value":"tskey-auth-NEVERPRINTED"}}}';
+    sh(join(tools, 'cred-restore.sh'), `echo "$@" > "$G/restore.args"; ${o.restore === false ? 'exit 3' : `printf '%s' '${secrets}' > "$G/home/u1/.elanous/secrets.json"`}`);
+    sh(join(bin, 'gcloud'), 'c=""; while [ $# -gt 0 ]; do [ "$1" = --command ] && { c=$2; shift; }; shift; done; echo "$c" >> "$G/cmds.log"; bash -c "$c"');
+    sh(join(bin, 'sudo'), 'while [ $# -gt 0 ]; do case $1 in -u) shift 2;; -H) shift;; *) break;; esac; done; HOME=$G/home/u1 PATH=$G/bin:$PATH exec "$@"');
+    sh(join(bin, 'bash'), 'a=(); for x in "$@"; do [ "$x" = -lc ] && x=-c; a+=("$x"); done; exec /bin/bash "${a[@]}"');   // keep the fake PATH in login shells
+    sh(join(bin, 'tailscale'), `for a in "$@"; do case $a in --auth-key=file:*) f=\${a#--auth-key=file:}; cp "$f" "$G/ts.key"; echo "$f" > "$G/ts.path";; esac; done; echo "$@" > "$G/ts.args"; ${o.ts === false ? 'exit 1' : 'exit 0'}`);
+    sh(join(bin, 'ssh'), `while [ $# -gt 0 ]; do case $1 in -o) shift 2;; -*) shift;; *) h=$1; shift; break;; esac; done; echo "$h" > "$G/ssh.host"; ${o.ssh === false ? 'exit 255' : 'HOME=$G/dream bash -c "$*"'}`);
+    const r = spawnSync('/bin/bash', [JOIN, 'hq-cloud'], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, G: g,
+      DR_JOIN_HOME_ROOT: join(g, 'home'), DR_JOIN_PROJECT: 'p', DR_JOIN_ZONE: 'z', DR_JOIN_USER: 'u1', DR_JOIN_HQD: 'hq', DR_DREAM: 'fake-dream' }, timeout: 30_000 });
+    const read = (f: string) => existsSync(join(g, f)) ? readFileSync(join(g, f), 'utf8') : '';
+    return { rc: r.status, last: JSON.parse((r.stdout ?? '').trim().split('\n').pop() || '{}'), out: (r.stdout ?? '') + (r.stderr ?? ''), read };
+  }
+  test('restores only ssh ⊕ vault (no owner copies), joins with the vault key from a 0600 file, then proves the decision pull path', () => {
+    const r = guest();
+    expect(r.rc).toBe(0);
+    expect(r.last).toMatchObject({ joined: true, pull: true, step: 'ok' });
+    expect(r.read('restore.args')).toContain('--only ssh,eln-vault --identity gsm --source gcs --skip-owner');
+    expect(r.read('ts.key')).toBe('tskey-auth-NEVERPRINTED');
+    expect(r.read('ts.args')).toContain('--hostname=hq-cloud');
+    expect(existsSync(r.read('ts.path').trim())).toBe(false);          // the key file is gone
+    expect(r.read('ssh.host').trim()).toBe('fake-dream');
+    for (const leak of [r.out, r.read('cmds.log'), r.read('ts.args')]) expect(leak).not.toContain('NEVERPRINTED');
+  });
+  test('each failing step is reported and is not a join', () => {
+    expect(guest({ restore: false }).last).toMatchObject({ joined: false, pull: false, step: 'restore' });
+    expect(guest({ key: false }).last).toMatchObject({ joined: false, step: 'tailscale' });
+    expect(guest({ ts: false }).last).toMatchObject({ joined: false, step: 'tailscale' });
+    expect(guest({ ssh: false }).last).toMatchObject({ joined: true, pull: false, step: 'pull' });
+    const noDir = guest({ decisions: false });
+    expect(noDir.rc).toBe(1);
+    expect(noDir.last).toMatchObject({ pull: false, step: 'pull' });
   });
 });

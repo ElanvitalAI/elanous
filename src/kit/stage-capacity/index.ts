@@ -1,0 +1,443 @@
+// kit/stage-capacity — PIPELINE-STAGE-CAPACITY-OWNER (0.4.19 P0 · 대표 12-18 13:0x «출력 속도는 누가 측정하나» · 13:1x «TC 가 서브 조율자
+// 헤드로 개입») — the pure fold of the stage throughput table. Policy = graphs/policies/stage-capacity.yaml (the only source).
+// S: 12-18 lands 28 → 7/h and no organ raised a breach — hands submitted 0 pregates/h, review fell 48 → 4/h, the doctor read only the
+//    land refusal ledger («merge conflict») and DSP · RUN-DOCTOR stayed green on latency KPIs with 9 idle hands.
+// A: one fold per tick: readings (1st-class ledgers · live.ts) → conversion rates (6 h moving · clamp) → stage targets back-solved from
+//    the land target → table rows (value vs target) → the front red (the front-most stage below its target, only while lands are short)
+//    → organ KPIs (primary = own stage throughput ≥ back-solved target) → capacity requests (resource → GUARDIAN · demand → COS → BRD)
+//    → council minutes (cause · action · owner · due). Pure: no clock, no file.
+// 세 얼굴: 관측 = the row live.ts writes (desired.jsonl ⊕ latest.json) / 판단 근거 = this fold over the policy / 수복과 인계 = the doctor's
+//   prescription (front red → stage owner) ⊕ the organs' self-breach levers ⊕ the council Rx rows.
+
+export type StageId = 'supply' | 'hands' | 'impl' | 'pregate' | 'review' | 'train' | 'land';
+export const STAGE_IDS: readonly StageId[] = ['supply', 'hands', 'impl', 'pregate', 'review', 'train', 'land'];
+export type RateId = 'train_success' | 'review_pass' | 'pregate_green' | 'hand_pr_cycle_h';
+const RATE_IDS: readonly RateId[] = ['train_success', 'review_pass', 'pregate_green', 'hand_pr_cycle_h'];
+
+export interface RateRule { readonly min: number; readonly max: number; readonly default: number }
+/** queue in front of the stage piled = queue ≥ min ∧ (queue ≥ ratio × the target of `of` (default: the stage itself) ∨ oldest ≥ ageMin) */
+export interface QueueRule { readonly min: number; readonly ratio: number; readonly of?: StageId; readonly ageMin?: number }
+export interface StageRule { readonly id: StageId; readonly label: string; readonly unit: string; readonly domain: string; readonly owner: string; readonly queue: QueueRule; readonly doctorStage: string; readonly action: string }
+/** `stage` = the organ's own stage for the upstream rule (default = fromStage): a front red BEFORE it suppresses the KPI (the organ's
+ *  lever cannot move a number an earlier stage starves — 12-18 sim: TRAIN-MANAGER pulled ~40× in 6 h on upstream reds) */
+export interface OrganKpiRule { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly fromStage?: StageId; readonly stage?: StageId; readonly violateAt?: number; readonly limit?: number }
+export interface StageCapacityPolicy {
+  readonly owner: string;
+  readonly writer: string;
+  readonly rates: { readonly windowH: number; readonly minSamples: number; readonly claimablePerWorkingHand: number; readonly claimableCapPerLiveHand: number } & Readonly<Record<RateId, RateRule>>;
+  readonly sources: { readonly deskTailBytes: number; readonly reviewTailBytes: number; readonly trainTailBytes: number; readonly pregateKind: string;
+    readonly notAuthorRequesters: readonly string[]; readonly passVerdicts: readonly string[]; readonly maxSnapshotAgeMin: number };
+  readonly stages: readonly StageRule[];
+  readonly onlyWhenLandBelowTarget: boolean;
+  readonly organs: Readonly<Record<string, readonly OrganKpiRule[]>>;
+  readonly reviewers: { readonly deadAfterMin: number; readonly assignedWindowMin: number };
+  readonly requests: { readonly resourceTo: string; readonly demandTo: string; readonly demandNext: string; readonly resourceBound: Readonly<Partial<Record<StageId, string>>>; readonly dueMin: number };
+  readonly council: { readonly everyMin: number; readonly slackMin: number; readonly chair: string; readonly attendees: readonly string[]; readonly agenda: readonly string[]; readonly dueMin: number; readonly tableMaxAgeMin: number };
+}
+
+const num = (v: unknown, at: string, errors: string[], positive = false): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || (positive ? v <= 0 : v < 0)) { errors.push(`${at}: ${positive ? 'a positive' : 'a non-negative'} number`); return NaN; }
+  return v;
+};
+const str = (v: unknown, at: string, errors: string[]): string => {
+  if (typeof v !== 'string' || !v.trim()) { errors.push(`${at}: a string`); return ''; }
+  return v;
+};
+const ADDRESS = /^[A-Z][A-Z0-9-]*$/u;
+
+/** liaison-map rnr domain → its A (an address) · null = no such domain. Owners are never written in the stage policy (대표 12-18 13:2x). */
+export type DomainOwner = (domain: string) => string | null;
+
+/** Parse the policy (refused with every reason · no invented default) — every owner resolved through `ownerOf` (liaison-map). */
+export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { policy: StageCapacityPolicy | null; errors: string[] } {
+  const errors: string[] = [];
+  const d = (raw ?? {}) as Record<string, any>;
+  if (d.schema !== 'stage-capacity@1') return { policy: null, errors: ['schema must be stage-capacity@1'] };
+  const resolve = (domain: unknown, at: string): string => {
+    const name = str(domain, at, errors);
+    if (!name) return '';
+    const a = ownerOf(name);
+    if (!a || !ADDRESS.test(a)) { errors.push(`${at}: liaison-map rnr domain «${name}» has no single A address`); return ''; }
+    return a;
+  };
+  const owner = resolve(d.owner_domain, 'owner_domain'); const writer = str(d.writer, 'writer', errors);
+  const r = (d.rates ?? {}) as Record<string, any>;
+  const rates: Record<string, unknown> = {
+    windowH: num(r.window_h, 'rates.window_h', errors, true), minSamples: num(r.min_samples, 'rates.min_samples', errors),
+    claimablePerWorkingHand: num(r.claimable_per_working_hand, 'rates.claimable_per_working_hand', errors, true),
+    claimableCapPerLiveHand: num(r.claimable_cap_per_live_hand, 'rates.claimable_cap_per_live_hand', errors, true),
+  };
+  for (const id of RATE_IDS) {
+    const x = (r[id] ?? {}) as Record<string, unknown>;
+    const rule = { min: num(x.min, `rates.${id}.min`, errors, true), max: num(x.max, `rates.${id}.max`, errors, true), default: num(x.default, `rates.${id}.default`, errors, true) };
+    if (rule.min > rule.max || rule.default < rule.min || rule.default > rule.max) errors.push(`rates.${id}: min ≤ default ≤ max`);
+    rates[id] = rule;
+  }
+  const s = (d.sources ?? {}) as Record<string, any>;
+  const sources = {
+    deskTailBytes: num(s.desk_tail_bytes, 'sources.desk_tail_bytes', errors, true), reviewTailBytes: num(s.review_tail_bytes, 'sources.review_tail_bytes', errors, true),
+    trainTailBytes: num(s.train_tail_bytes, 'sources.train_tail_bytes', errors, true), pregateKind: str(s.pregate_kind, 'sources.pregate_kind', errors),
+    notAuthorRequesters: Array.isArray(s.not_author_requesters) ? s.not_author_requesters.map(String) : [],
+    passVerdicts: Array.isArray(s.pass_verdicts) && s.pass_verdicts.length ? s.pass_verdicts.map(String) : (errors.push('sources.pass_verdicts: at least one'), []),
+    maxSnapshotAgeMin: num(s.max_snapshot_age_min, 'sources.max_snapshot_age_min', errors, true),
+  };
+  const stages: StageRule[] = [];
+  for (const [i, x] of (Array.isArray(d.stages) ? d.stages : []).entries()) {
+    const id = x?.id as StageId;
+    if (!STAGE_IDS.includes(id)) { errors.push(`stages[${i}].id: one of ${STAGE_IDS.join(', ')}`); continue; }
+    const o = resolve(x.domain, `stages[${i}].domain`);
+    const q = (x.queue ?? {}) as Record<string, unknown>;
+    const queue: QueueRule = { min: num(q.min, `stages[${i}].queue.min`, errors), ratio: num(q.ratio, `stages[${i}].queue.ratio`, errors),
+      ...(q.age_min === undefined ? {} : { ageMin: num(q.age_min, `stages[${i}].queue.age_min`, errors, true) }),
+      ...(q.of === undefined ? {} : STAGE_IDS.includes(q.of as StageId) ? { of: q.of as StageId } : (errors.push(`stages[${i}].queue.of: a stage id`), {})) };
+    stages.push({ id, label: str(x.label, `stages[${i}].label`, errors), unit: str(x.unit, `stages[${i}].unit`, errors), domain: String(x.domain), owner: o, queue,
+      doctorStage: str(x.doctor_stage, `stages[${i}].doctor_stage`, errors), action: str(x.action, `stages[${i}].action`, errors) });
+  }
+  if (stages.map(x => x.id).join() !== STAGE_IDS.join()) errors.push(`stages: exactly ${STAGE_IDS.join(' → ')} in this order`);
+  const organs: Record<string, OrganKpiRule[]> = {};
+  for (const [j, entry] of (Array.isArray(d.organs) ? d.organs : []).entries()) {
+    const address = resolve(entry?.domain, `organs[${j}].domain`);
+    if (!address) continue;
+    const rows = entry.kpis;
+    organs[address] ??= [];
+    for (const [i, x] of (Array.isArray(rows) ? rows : []).entries()) {
+      const k = x as Record<string, unknown>;
+      const kpi = str(k.kpi, `organs.${address}[${i}].kpi`, errors);
+      const dir = k.dir === 'at_least' || k.dir === 'at_most' ? k.dir : (errors.push(`organs.${address}[${i}].dir: at_least | at_most`), 'at_least' as const);
+      const fromStage = k.from_stage === undefined ? undefined : STAGE_IDS.includes(k.from_stage as StageId) ? k.from_stage as StageId : (errors.push(`organs.${address}[${i}].from_stage: a stage id`), undefined);
+      const violateAt = k.violate_at === undefined ? undefined : num(k.violate_at, `organs.${address}[${i}].violate_at`, errors, true);
+      const limit = k.limit === undefined ? undefined : num(k.limit, `organs.${address}[${i}].limit`, errors);
+      const stage = k.stage === undefined ? undefined : STAGE_IDS.includes(k.stage as StageId) ? k.stage as StageId : (errors.push(`organs.${address}[${i}].stage: a stage id`), undefined);
+      if (!fromStage && violateAt === undefined && limit === undefined && kpi !== 'working_hand_ratio') errors.push(`organs.${address}[${i}]: from_stage or violate_at`);
+      organs[address]!.push({ kpi, dir, ...(fromStage ? { fromStage } : {}), ...(stage ? { stage } : {}), ...(limit !== undefined ? { limit } : {}), ...(violateAt !== undefined ? { violateAt } : {}) });
+    }
+  }
+  const rv = (d.reviewers ?? {}) as Record<string, unknown>;
+  const rq = (d.requests ?? {}) as Record<string, any>;
+  const c = (d.council ?? {}) as Record<string, any>;
+  const policy: StageCapacityPolicy = {
+    owner, writer, rates: rates as StageCapacityPolicy['rates'], sources, stages,
+    onlyWhenLandBelowTarget: d.verdict?.only_when_land_below_target !== false, organs,
+    reviewers: { deadAfterMin: num(rv.dead_after_min, 'reviewers.dead_after_min', errors, true), assignedWindowMin: num(rv.assigned_window_min, 'reviewers.assigned_window_min', errors, true) },
+    requests: { resourceTo: resolve(rq.resource_domain, 'requests.resource_domain'), demandTo: resolve(rq.demand_domain, 'requests.demand_domain'), demandNext: resolve(rq.demand_next_domain, 'requests.demand_next_domain'),
+      resourceBound: (rq.resource_bound ?? {}) as Partial<Record<StageId, string>>, dueMin: num(rq.due_min, 'requests.due_min', errors, true) },
+    council: { everyMin: num(c.every_min, 'council.every_min', errors, true), slackMin: num(c.slack_min, 'council.slack_min', errors), chair: owner,
+      attendees: [], agenda: Array.isArray(c.agenda) ? c.agenda.map(String) : [],
+      dueMin: num(c.due_min, 'council.due_min', errors, true), tableMaxAgeMin: num(c.table_max_age_min, 'council.table_max_age_min', errors, true) },
+  };
+  // attendees = chair ⊕ every resolved owner (stages · organ KPIs · requests) ⊕ also_domains — never a literal list
+  const also = (Array.isArray(c.also_domains) ? c.also_domains : []).map((x: unknown, i: number) => resolve(x, `council.also_domains[${i}]`));
+  const attendees = [...new Set([owner, ...also, ...stages.map(x => x.owner), ...Object.keys(organs), policy.requests.resourceTo, policy.requests.demandTo, policy.requests.demandNext].filter(Boolean))];
+  (policy.council as { attendees: readonly string[] }).attendees = attendees;
+  return errors.length ? { policy: null, errors } : { policy, errors };
+}
+
+/** What the live gatherer measured (null = unmeasured · never a made-up 0). Per-hour = the last 60 min. */
+export interface StageReadings {
+  readonly claimable: number | null;
+  readonly handsWorking: number | null;
+  readonly handsLive: number | null;
+  readonly idleWithWork: number | null;
+  readonly idleWithWorkSeats?: readonly string[];
+  readonly newBranchesPerHour?: number | null;
+  readonly submitsPerHour: number | null;
+  readonly pregateGreensPerHour: number | null;
+  readonly pregateRedsPerHour: number | null;
+  readonly pregateWaiting: number | null;
+  readonly pregateRoom: number | null;
+  readonly reviewRequestsPerHour: number | null;
+  readonly reviewResultsPerHour: number | null;
+  readonly trainTakenPerHour: number | null;
+  readonly trainQueue?: number | null;
+  readonly landsPerHour: number | null;
+  /** review waiting (requests with no result on that head ⊕ the doctor's review_waiting · train review waiting — the larger) */
+  readonly reviewWaiting?: number | null;
+  /** oldest waiting item per queue (min) · absent = not measured */
+  readonly pregateOldestMin?: number | null;
+  readonly reviewOldestMin?: number | null;
+  /** train review asks with no review request row (대표 12-18 13:5x «요청 누락») · the oldest queued review asks (the lever's subjects) */
+  readonly reviewMissing?: number | null;
+  readonly reviewQueuedOldest?: readonly { readonly pr: number; readonly head: string; readonly ageMin: number }[];
+  readonly refusalTop?: readonly { readonly cls: string; readonly n: number }[];
+  /** window_h counts — the conversion rates' samples */
+  readonly window: {
+    readonly taken: number | null; readonly landed: number | null;
+    readonly reviewResults: number | null; readonly reviewPassed: number | null;
+    readonly pregateDone: number | null; readonly pregateGreen: number | null;
+    readonly submits: number | null; readonly handsWorkingMean: number | null;
+  };
+  /** reviewers seen assigned in the assigned window · last result time (ms) · null = never */
+  /** `openSince` = the earliest assignment after the reviewer's last result (ms · null = none open) — r1n Ⓒ②: a reviewer is dead only when
+   *  an assignment has waited ≥ dead_after_min with no result after it (a just-assigned reviewer and one with results before an old
+   *  assignment only are not) · absent = not measured (never dead) */
+  readonly reviewers: readonly { readonly reviewer: string; readonly assigned: number; readonly lastResultAt: number | null; readonly openSince?: number | null }[] | null;
+}
+
+export interface Rate { readonly value: number; readonly source: 'measured' | 'default'; readonly raw: number | null; readonly samples: number | null; readonly clamped: boolean }
+export interface StageRow {
+  readonly id: StageId; readonly label: string; readonly unit: string; readonly owner: string; readonly doctorStage: string; readonly action: string;
+  readonly value: number | null; readonly target: number;
+  /** throughput below target (null = unmeasured) */
+  readonly below: boolean | null;
+  /** the queue in front · the piled line · its oldest item (min) */
+  readonly queue: number | null; readonly queueNeed: number; readonly queueAgeMin: number | null;
+  /** the bottleneck reading: below ∧ queue piled (null = below but the queue unmeasured) · starved = below with an empty queue (the cause is upstream) */
+  readonly red: boolean | null; readonly starved: boolean;
+  /** STAGE-FRONT-RED-REACHABLE (QW-3 · 12-18 TRAIN-MANAGER 진단): the back-solved target is above what the live resource can ever give
+   *  (working hands 250 > live hands 29 — land 50 ÷ train 0.884 ÷ review 0.592 ÷ GREEN 0.397 × cycle 1.038 h). The red verdict judges the
+   *  reachable ceiling (all live hands working) · the back-solved number stays as this information line ⊕ the GUARDIAN resource request. */
+  readonly unreachable?: string;
+  readonly why: string;
+}
+export interface OrganKpi { readonly actor: string; readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly value: number | null; readonly target: number | null; readonly breached: boolean | null; readonly suppressed?: string }
+export interface CapacityRequest { readonly to: string; readonly next?: string; readonly stage: StageId; readonly kind: 'resource' | 'demand'; readonly why: string }
+export interface StageTable {
+  readonly schema: 'stage-capacity-desired@1';
+  readonly at: string; readonly owner: string; readonly writer: string;
+  readonly landTarget: number;
+  readonly rates: Readonly<Record<RateId, Rate>>;
+  readonly stages: readonly StageRow[];
+  /** verdict: front = the front-most stage below its target with its queue piled · none piled → the front-most below stage (lands short) · clear = lands on target · held = a stage at or before
+   *  the would-be front is unmeasured · unmeasured = lands unmeasured */
+  readonly verdict: { readonly state: 'front' | 'clear' | 'held' | 'unmeasured'; readonly front: StageId | null; readonly unmeasured: readonly StageId[]; readonly line: string };
+  readonly organs: readonly OrganKpi[];
+  readonly requests: readonly CapacityRequest[];
+  readonly reviewers: { readonly dead: readonly string[]; readonly alive: readonly string[] } | null;
+  readonly aux: Readonly<Record<string, number | null | readonly string[]>>;
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const clamp = (v: number, r: RateRule) => Math.min(r.max, Math.max(r.min, v));
+
+export function conversionRates(r: StageReadings, p: StageCapacityPolicy): Record<RateId, Rate> {
+  const w = r.window;
+  const ratio = (id: RateId, top: number | null, bottom: number | null): Rate => {
+    const rule = p.rates[id];
+    if (top === null || bottom === null || bottom < p.rates.minSamples || bottom <= 0) return { value: rule.default, source: 'default', raw: null, samples: bottom, clamped: false };
+    const raw = top / bottom;
+    const value = clamp(raw, rule);
+    return { value: round1000(value), source: 'measured', raw: round1000(raw), samples: bottom, clamped: value !== raw };
+  };
+  const perHour = w.submits === null ? null : w.submits / p.rates.windowH;
+  const cycleRule = p.rates.hand_pr_cycle_h;
+  const cycle: Rate = w.handsWorkingMean === null || w.submits === null || w.submits < p.rates.minSamples || !perHour
+    ? { value: cycleRule.default, source: 'default', raw: null, samples: w.submits, clamped: false }
+    : (() => { const raw = w.handsWorkingMean / perHour; const value = clamp(raw, cycleRule); return { value: round1000(value), source: 'measured' as const, raw: round1000(raw), samples: w.submits, clamped: value !== raw }; })();
+  return {
+    train_success: ratio('train_success', w.landed, w.taken),
+    review_pass: ratio('review_pass', w.reviewPassed, w.reviewResults),
+    pregate_green: ratio('pregate_green', w.pregateGreen, w.pregateDone),
+    hand_pr_cycle_h: cycle,
+  };
+}
+const round1000 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** The back-solved stage targets (대표 12-18 13:1x): train = L ÷ train success · review = train ÷ review pass · pregate GREEN = review
+ *  (a GREEN is a review request) · submits = pregate ÷ GREEN rate · working hands = submits × hand PR cycle · claimable = hands × 2. */
+export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, Rate>>, p: StageCapacityPolicy, handsLive: number | null = null): Record<StageId, number> {
+  const land = landTarget;
+  const train = land / rates.train_success.value;
+  const review = train / rates.review_pass.value;
+  const pregate = review;
+  const impl = pregate / rates.pregate_green.value;
+  const hands = Math.ceil(impl * rates.hand_pr_cycle_h.value);
+  // 12-18 hole ⑧: the loss-multiplied chain inflated claimable to ~110 — the hands alive can consume at most live × cap
+  const backSolved = Math.ceil(hands * p.rates.claimablePerWorkingHand);
+  const supply = handsLive !== null && handsLive > 0 ? Math.min(backSolved, Math.ceil(handsLive * p.rates.claimableCapPerLiveHand)) : backSolved;
+  return { supply, hands, impl: round1(impl), pregate: round1(pregate), review: round1(review), train: round1(train), land };
+}
+
+const queueOf = (r: StageReadings, id: StageId): number | null => ({
+  supply: r.handsLive !== null && r.handsWorking !== null ? Math.max(0, r.handsLive - r.handsWorking) : null,
+  hands: r.claimable, impl: r.handsWorking, pregate: r.pregateWaiting, review: r.reviewWaiting ?? null,
+  train: r.trainQueue ?? null, land: r.trainQueue ?? null,
+} as const)[id];
+const queueAgeOf = (r: StageReadings, id: StageId): number | null => (id === 'pregate' ? r.pregateOldestMin ?? null : id === 'review' ? r.reviewOldestMin ?? null : null);
+
+// STAGE-CAPACITY-TRAIN-COUNTS-LANDED (12-18 16:15 «train 1/31.6 · land 12/30»): `train.take` rows count only the train lane — the
+// single-PR land graph claims GREEN cars off the same queue (7 of 15 lands in that hour) and a take is lumpy (6 cars at 06:04 landed
+// at 06:20). Every PR that landed this hour was loaded by one of the two lanes, so the train stage moved at least the lands/h: the
+// stage value is the larger of the two (a lower bound of take ∪ landed) — the train can no longer read redder than the land after it.
+const trainLoadedPerHour = (r: StageReadings): number | null =>
+  r.trainTakenPerHour === null ? r.landsPerHour : r.landsPerHour === null ? r.trainTakenPerHour : Math.max(r.trainTakenPerHour, r.landsPerHour);
+const valueOf = (r: StageReadings, id: StageId): number | null => ({
+  supply: r.claimable, hands: r.handsWorking, impl: r.submitsPerHour, pregate: r.pregateGreensPerHour,
+  review: r.reviewResultsPerHour, train: trainLoadedPerHour(r), land: r.landsPerHour,
+} as const)[id];
+
+function reviewerLife(r: StageReadings, p: StageCapacityPolicy, nowMs: number): StageTable['reviewers'] {
+  if (!r.reviewers) return null;
+  const dead: string[] = []; const alive: string[] = [];
+  for (const x of r.reviewers) {
+    if (x.assigned < 1 || x.openSince === undefined) continue;
+    const waited = x.openSince !== null && nowMs - x.openSince >= p.reviewers.deadAfterMin * 60_000;
+    (waited ? dead : alive).push(x.reviewer);
+  }
+  return { dead: dead.sort(), alive: alive.sort() };
+}
+
+/** The resource-bound reading of a red stage (policy requests.resource_bound) — true = the owner cannot fix it with its own flow. */
+function resourceBound(rule: string | undefined, r: StageReadings, life: StageTable['reviewers'], handsTarget: number): string | null {
+  switch (rule) {
+    case 'room_zero_with_waiting': return (r.pregateWaiting ?? 0) >= 1 && r.pregateRoom === 0 ? `pregate 대기 ${r.pregateWaiting} · room 0` : null;
+    case 'dead_or_no_reviewer': return life && (life.dead.length || !life.alive.length) ? `리뷰어 죽음 ${life.dead.join(',') || '-'} · 산 리뷰어 ${life.alive.length}` : null;
+    case 'live_hands_below_target': return r.handsLive !== null && r.handsLive < handsTarget ? `살아 있는 손 ${r.handsLive} < 손 목표 ${handsTarget}` : null;
+    default: return null;
+  }
+}
+
+/** One fold: readings → the stage table (the desired row). */
+export function foldStageTable(r: StageReadings, landTarget: number, p: StageCapacityPolicy, nowMs: number): StageTable {
+  const rates = conversionRates(r, p);
+  const targets = stageTargets(landTarget, rates, p, r.handsLive);
+  const stages: StageRow[] = p.stages.map(s => {
+    const value = valueOf(r, s.id);
+    const target = targets[s.id];
+    // QW-3: a stage whose target the live resource cannot reach (policy requests.resource_bound live_hands_below_target) is judged against
+    // the live ceiling — 12-18 «working hands 22 < 250» made hands the front red for good and muted every later organ
+    const ceiling = p.requests.resourceBound[s.id] === 'live_hands_below_target' && r.handsLive !== null && r.handsLive < target ? r.handsLive : null;
+    const unreachable = ceiling === null ? undefined : `목표 ${target} > 살아 있는 손 ${ceiling}(닿을 수 없음 — 판정은 ${ceiling} 기준 · 수호자 자원 요청)`;
+    const below = value === null ? null : value < (ceiling ?? target);
+    const queue = queueOf(r, s.id);
+    const queueNeed = Math.max(s.queue.min, Math.ceil(s.queue.ratio * targets[s.queue.of ?? s.id]));
+    const queueAgeMin = queueAgeOf(r, s.id);
+    const aged = s.queue.ageMin !== undefined && queueAgeMin !== null && queueAgeMin >= s.queue.ageMin;
+    const piled = queue === null ? null : queue >= s.queue.min && (queue >= queueNeed || aged);
+    const red = below === null ? null : !below ? false : piled;
+    const starved = below === true && piled === false;
+    const q = queue === null ? '대기 ?' : `대기 ${queue}${queue >= queueNeed ? '≥' : '<'}${queueNeed}${queueAgeMin !== null ? ` · 가장 오래 ${queueAgeMin}분` : ''}`;
+    return { id: s.id, label: s.label, unit: s.unit, owner: s.owner, doctorStage: s.doctorStage, action: s.action, value, target, below,
+      queue, queueNeed, queueAgeMin, red, starved, ...(unreachable ? { unreachable } : {}),
+      why: value === null ? `${s.label} 미측정` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit} · ${q}${starved ? ' (굶주림)' : ''}` };
+  });
+  const land = stages.find(s => s.id === 'land')!;
+  let verdict: StageTable['verdict'];
+  const unmeasured = stages.filter(s => s.value === null).map(s => s.id);
+  if (land.value === null) verdict = { state: 'unmeasured', front: null, unmeasured, line: '착지/h 미측정 — 판정 없음' };
+  else if (p.onlyWhenLandBelowTarget && !land.below) verdict = { state: 'clear', front: null, unmeasured, line: `착지 ${land.value}/h ≥ ${land.target} — 단계 판정 없음` };
+  else {
+    let held: StageId | null = null; let front: StageRow | null = null;
+    // the front-most stage below its target with its queue piled (12-18 hole ⑧) · a below stage whose throughput or queue is unmeasured
+    // in front of it holds the verdict · a starved stage (below · empty queue) is not red — its cause is upstream
+    for (const s of stages) {
+      if (s.value === null || s.red === null) { held ??= s.id; continue; }
+      if (s.red) { front = s; break; }
+    }
+    if (front && held) verdict = { state: 'held', front: null, unmeasured, line: `가장 앞 빨강 후보 ${front.id} 앞에 미측정 ${held} — 판정 보류` };
+    else if (front) verdict = { state: 'front', front: front.id, unmeasured, line: `가장 앞 빨강 = ${front.id}(${front.why}) → ${front.owner}` };
+    else if (held) verdict = { state: 'held', front: null, unmeasured, line: `쌓인 단계 없음 · 미측정 ${held} — 판정 보류` };
+    else {
+      // r1n Ⓑ: no below stage has a piled queue → the front-most below stage (the source of the starvation) is the front red
+      const i = stages.findIndex(x => x.below === true);
+      if (i >= 0) {
+        const src = stages[i]!;
+        stages[i] = { ...src, red: true, starved: false, why: `${src.why} · 쌓인 대기열 없음 → 가장 앞 미달` };
+        verdict = { state: 'front', front: src.id, unmeasured, line: `가장 앞 빨강 = ${src.id}(가장 앞 미달 · 쌓인 대기열이 있는 미달 단계 없음 · ${stages[i]!.why}) → ${src.owner}` };
+      } else verdict = { state: 'clear', front: null, unmeasured, line: '단계 모두 목표 이상' };
+    }
+  }
+  const info = stages.filter(x => x.unreachable).map(x => `${x.id} ${x.unreachable}`);
+  if (info.length) verdict = { ...verdict, line: `${verdict.line} · 정보: ${info.join(' · ')}` };
+  const life = reviewerLife(r, p, nowMs);
+  const organs: OrganKpi[] = [];
+  for (const [actor, rules] of Object.entries(p.organs)) {
+    for (const k of rules) {
+      let value: number | null = null; let target: number | null = null;
+      if (k.kpi === 'idle_with_work') { value = r.idleWithWork; target = (k.violateAt ?? 1) - 1; }
+      else if (k.kpi === 'dead_reviewers') { value = life ? life.dead.length : null; target = (k.violateAt ?? 1) - 1; }
+      else if (k.kpi === 'review_requests_missing') { value = r.reviewMissing ?? null; target = k.limit ?? (k.violateAt ?? 1) - 1; }
+      else if (k.kpi === 'review_oldest_queued_min') { value = r.reviewOldestMin ?? null; target = k.limit ?? null; }
+      else if (k.kpi === 'working_hand_ratio') {
+        value = r.handsWorking !== null && r.handsLive ? round1000(r.handsWorking / r.handsLive) : null;
+        target = r.handsLive ? round1000(Math.min(1, targets.hands / r.handsLive)) : null;
+      } else if (k.fromStage) { value = valueOf(r, k.fromStage); target = targets[k.fromStage]; }
+      else if (k.violateAt !== undefined) target = k.dir === 'at_most' ? k.violateAt - 1 : k.violateAt;
+      const own = k.stage ?? k.fromStage;
+      const front = verdict.state === 'front' ? verdict.front : null;
+      // a stage-throughput KPI breaches only on its OWN bottleneck (below ∧ queue piled): an earlier front red · or its own stages starved
+      // (below with an empty queue — the cause is upstream) suppress it · its queue unmeasured = unmeasured (12-18 hole ⑧ ⊕ TC flow sim)
+      const mine = [...new Set([k.stage, k.fromStage].filter((x): x is StageId => !!x))].map(id => stages.find(x => x.id === id)!);
+      const starved = mine.length > 0 && mine.some(x => x.starved) && !mine.some(x => x.red);
+      // QW-3 (12-18 TRAIN-MANAGER 진단): an organ whose OWN stage is red (below ∧ its queue piled — 12-18 09:26Z train 10 < 56.6 · queue 25 ≥ 15)
+      // is never suppressed by an earlier front — the jam in front of it is its own whatever happens upstream
+      const ownRed = mine.some(x => x.red === true);
+      const suppressed = !ownRed && own && front && STAGE_IDS.indexOf(front) < STAGE_IDS.indexOf(own) ? `upstream:${front}` : starved ? `starved:${mine.filter(x => x.starved).map(x => x.id).join(',')}` : undefined;
+      const queueUnknown = mine.length > 0 && !mine.some(x => x.red) && mine.some(x => x.red === null);
+      const breached = suppressed || queueUnknown || value === null || target === null ? null : k.dir === 'at_least' ? value < target : value > target;
+      organs.push({ actor, kpi: k.kpi, dir: k.dir, value: value === null ? null : round1000(value), target, breached, ...(suppressed ? { suppressed } : {}) });
+    }
+  }
+  const requests: CapacityRequest[] = [];
+  const landShort = stages.find(x => x.id === 'land')?.below === true;
+  for (const s of stages) {
+    // #48004 r1 edge: an unreachable target keeps its GUARDIAN resource request while lands are short even when every live hand works
+    if (s.red !== true && !(s.unreachable && landShort)) continue;
+    const bound = resourceBound(p.requests.resourceBound[s.id], r, life, targets.hands);
+    if (bound) requests.push({ to: p.requests.resourceTo, stage: s.id, kind: 'resource', why: `${s.why} · 자원 묶임: ${bound}` });
+    if (s.id === 'supply') requests.push({ to: p.requests.demandTo, next: p.requests.demandNext, stage: s.id, kind: 'demand', why: `${s.why} — 지시→칸 수요 공급` });
+  }
+  return {
+    schema: 'stage-capacity-desired@1', at: new Date(nowMs).toISOString(), owner: p.owner, writer: p.writer, landTarget, rates, stages, verdict, organs, requests,
+    reviewers: life,
+    aux: {
+      hands_live: r.handsLive, idle_with_work: r.idleWithWork, idle_with_work_seats: [...(r.idleWithWorkSeats ?? [])],
+      new_branches_per_hour: r.newBranchesPerHour ?? null, pregate_reds_per_hour: r.pregateRedsPerHour, pregate_waiting: r.pregateWaiting,
+      pregate_room: r.pregateRoom, review_requests_per_hour: r.reviewRequestsPerHour, train_queue: r.trainQueue ?? null,
+      refusal_top: (r.refusalTop ?? []).slice(0, 5).map(x => `${x.cls}:${x.n}`),
+      review_missing: r.reviewMissing ?? null, review_oldest_queued_min: r.reviewOldestMin ?? null,
+      review_queued_oldest: (r.reviewQueuedOldest ?? []).map(x => `${x.pr}@${x.head.slice(0, 12)}:${x.ageMin}m`),
+    },
+  };
+}
+
+/** The organ's flow read (self-breach door) from the table · null = no such KPI for the actor. */
+export function organFlow(t: StageTable, actor: string, kpi: string): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string } | null {
+  const k = t.organs.find(o => o.actor === actor.toUpperCase() && o.kpi === kpi);
+  // suppressed (an earlier stage is the front red) = unmeasured for the door → act 0
+  // r1n Ⓒ①: a KPI the table could not judge (breached null — unmeasured value · unmeasured queue · suppressed) reaches the door as
+  // unmeasured (value null → the door acts 0), never as its raw value
+  if (!k || k.target === null) return null;
+  // QW-3: the reason a KPI reaches the door unjudged rides along (the door's held row) · a judged KPI has no held field (shape unchanged)
+  return k.breached === null ? { kpi: k.kpi, dir: k.dir, value: null, target: k.target, held: k.suppressed ?? (k.value === null ? 'unmeasured' : 'queue unmeasured') }
+    : { kpi: k.kpi, dir: k.dir, value: k.value, target: k.target };
+}
+
+/** One text line (doctor report · council minutes). */
+export function tableLine(t: StageTable): string {
+  const cell = (s: StageRow) => `${s.id} ${s.value === null ? '?' : round1(s.value)}/${s.target}${s.red ? '🔴' : s.starved ? '⚪' : s.red === false ? '' : '❔'}[${s.queue ?? '?'}]`;
+  return `${t.stages.map(cell).join(' → ')} · ${t.verdict.line}`;
+}
+
+/** Council minutes: one row per red stage ⊕ per breached organ KPI ⊕ per capacity request — cause · action · owner · due. */
+export interface MinutesRow { readonly subject?: readonly string[]; readonly key: string; readonly stage: StageId | null; readonly owner: string; readonly next: readonly string[]; readonly cause: string; readonly action: string; readonly kpi: string; readonly verify: string; readonly due: string }
+export function councilMinutes(t: StageTable, p: StageCapacityPolicy, nowMs: number): MinutesRow[] {
+  const due = new Date(nowMs + p.council.dueMin * 60_000).toISOString();
+  const out: MinutesRow[] = [];
+  const met = (kpi: string) => `probe:file:stage-capacity/latest.json#met.${kpi}>=1`;
+  for (const s of t.stages) {
+    if (s.red !== true) continue;
+    const front = t.verdict.front === s.id;
+    out.push({ key: `stage:${s.id}`, stage: s.id, owner: s.owner, next: [p.owner], cause: `${front ? '가장 앞 빨강 · ' : ''}${s.why}`, action: s.action, kpi: `stage_${s.id}_throughput`, verify: met(`stage_${s.id}`), due });
+  }
+  for (const k of t.organs) {
+    if (k.breached !== true) continue;
+    const subject = k.kpi === 'review_oldest_queued_min' ? (t.aux.review_queued_oldest as readonly string[] | undefined) ?? [] : [];
+    out.push({ ...(subject.length ? { subject } : {}), key: `organ:${k.actor}:${k.kpi}`, stage: null, owner: k.actor, next: [p.owner], cause: `${k.actor} ${k.kpi} ${k.value} (목표 ${k.dir === 'at_least' ? '≥' : '≤'} ${k.target})`, action: `${k.kpi} 위반 — 자기 레버(self-breach-levers.yaml)를 당기고 결과를 원장에 남긴다`, kpi: k.kpi, verify: met(organMetKey(k.actor, k.kpi)), due });
+  }
+  for (const q of t.requests) {
+    out.push({ key: `request:${q.kind}:${q.stage}`, stage: q.stage, owner: q.to, next: q.next ? [q.next] : [p.owner], cause: q.why, action: q.kind === 'resource' ? `단계 목표 대비 자원 부족 — 호스트·구독 pace 증설(수호자 집행)` : `칸 수요 공급 — ${q.next ?? ''} 로 지시→칸`, kpi: `stage_${q.stage}_throughput`, verify: met(`stage_${q.stage}`), due });
+  }
+  return out;
+}
+
+/** `met` key of an organ KPI (one JSON-path segment) */
+export const organMetKey = (actor: string, kpi: string) => `${actor.toLowerCase().replace(/-/gu, '_')}_${kpi}`;
+
+/** The machine-readable «met» map latest.json carries (verify probes read it): stage_<id> · <actor>_<kpi> → 1 met · 0 not · absent unmeasured. */
+export function metMap(t: StageTable): Record<string, number> {
+  const out: Record<string, number> = {};
+  // #48004 r1 edge: an unreachable target is not met (the resource request's verify must not pass without the resource)
+  for (const s of t.stages) if (s.below !== null) out[`stage_${s.id}`] = s.below || s.unreachable ? 0 : 1;
+  for (const k of t.organs) if (k.breached !== null) out[organMetKey(k.actor, k.kpi)] = k.breached ? 0 : 1;
+  return out;
+}

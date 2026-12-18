@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STAGE-CAPACITY-TRAIN-COUNTS-LANDED": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Real stage-capacity tick writes landed and lumpy take throughput; missing measurements remain unguessed."
+    }
+  }
+}

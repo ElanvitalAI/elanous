@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { createChildPluginRuntimeContract, seatCapInterruptedApprovalExpiry } from './child-plugin-runtime.js';
 import { SeatTurnCapAbort, isSeatTurnCapAbort } from '../core-turn/seat-turn-cap.js';
 import { createRichSourceBuildWithApprovalRegistry } from '../graph-runner/capability-providers/app-build-rich-traversal.js';
-import { readGraphRun, runGraph } from '../graph-runner/runner.js';
-import { savedAppBuildApprovalResumeInput } from '../graph-runner/app-build/cli-publish-approval-resume.js';
+import { createShellApprovalSession } from '../tui/shell-approval-session.js';
+import { decideGraphApproval, readGraphRun, runGraph } from '../graph-runner/runner.js';
+import { savedAppBuildApprovalResumeInput, savedAppBuildApprovalStartInput } from '../graph-runner/app-build/cli-publish-approval-resume.js';
 import { withCliAppBuildApprovalProvider } from '../graph-runner/app-build/cli-publish-approval-provider.js';
 import { buildReplTools } from '../repl/index.js';
 
@@ -88,18 +89,7 @@ describe('APP-BUILD-TOOL-WALL-CAP — TUI REPL signal 전달과 상한 중단 �
     try {
       let publishes = 0;
       const pendingExpiresAt = new Date(Date.now() + 60_000).toISOString();
-      const base = createRichSourceBuildWithApprovalRegistry();
-      const registry = { ...base, providers: base.providers.map(provider =>
-        provider.id === 'app-build-owner-publish-approval' ? provider : { ...provider,
-          invoke: async (context: { nodeId: string }) => {
-            if (context.nodeId === 'source-items') return { ok: true, outcome: 'done' as const,
-              result: { items: [{ kind: 'web', requested: false }, { kind: 'document', requested: false },
-                { kind: 'aside', requested: false }] } };
-            if (context.nodeId === 'publish') publishes++;
-            return { ok: true, outcome: 'done' as const, result: { status: 'done' } };
-          },
-        }) };
-
+      const registry = buildRegistry(() => { publishes++; });
       const cap = new AbortController();
       const bridge = createChildPluginRuntimeContract({
         verifiedOwner: { id: 'owner-a', appSlug: 'ticketing' },
@@ -132,24 +122,130 @@ describe('APP-BUILD-TOOL-WALL-CAP — TUI REPL signal 전달과 상한 중단 �
       const saved = readGraphRun('app-build', failedState.runId, root);
       const resume = savedAppBuildApprovalResumeInput(saved, ORDINARY_APP_BUILD_GRAPH);
       expect(resume.pendingExpiresAt).toBe(pendingExpiresAt);
-      const resumedActions: string[] = [];
-      const trusted = withCliAppBuildApprovalProvider(registry, {
-        ownerId: 'owner-a', runId: failedState.runId, appSlug: 'ticketing',
-        signal: new AbortController().signal, resumePendingExpiresAt: resume.pendingExpiresAt,
-        pollIntervalMsForTesting: 10, presentUrl: () => {},
-        transport: async action => {
-          resumedActions.push(action);
-          return { status: 'approval-approved' };
-        },
-      });
-      const resumed = await runGraph(ORDINARY_APP_BUILD_GRAPH, {
-        resumeRunId: failedState.runId, fromVisitId: resume.executionId,
-        verifiedOwnerId: 'owner-a', signal: new AbortController().signal, quiet: true,
-        deps: { root, capabilityProviders: trusted },
-      });
-      expect(resumed.status).toBe('done');
-      expect(resumedActions).toEqual(['approval-poll']);
-      expect(publishes).toBe(1);
+      // A fresh OS process must recover from disk, not from this process's registry or memory.
+      const child = Bun.spawn([process.execPath, '-e', `
+        import { readGraphRun, runGraph } from ${JSON.stringify(new URL('../graph-runner/runner.ts', import.meta.url).pathname)};
+        import { savedAppBuildApprovalResumeInput } from ${JSON.stringify(new URL('../graph-runner/app-build/cli-publish-approval-resume.ts', import.meta.url).pathname)};
+        import { withCliAppBuildApprovalProvider } from ${JSON.stringify(new URL('../graph-runner/app-build/cli-publish-approval-provider.ts', import.meta.url).pathname)};
+        import { createRichSourceBuildWithApprovalRegistry } from ${JSON.stringify(new URL('../graph-runner/capability-providers/app-build-rich-traversal.ts', import.meta.url).pathname)};
+        const root = ${JSON.stringify(root)}, graph = ${JSON.stringify(ORDINARY_APP_BUILD_GRAPH)}, runId = ${JSON.stringify(failedState.runId)};
+        const saved = readGraphRun('app-build', runId, root);
+        const resume = savedAppBuildApprovalResumeInput(saved, graph);
+        const events = [];
+        const base = createRichSourceBuildWithApprovalRegistry();
+        const registry = { ...base, providers: base.providers.map(p => p.id === 'app-build-owner-publish-approval' ? p : {
+          ...p, invoke: async c => { if (c.nodeId === 'publish') events.push('publish'); return { ok: true, outcome: 'done', result: { status: 'done' } }; }
+        }) };
+        const signal = new AbortController().signal;
+        const trusted = withCliAppBuildApprovalProvider(registry, { ownerId: 'owner-a', runId, appSlug: 'ticketing', signal,
+          resumePendingExpiresAt: resume.pendingExpiresAt, pollIntervalMsForTesting: 10, presentUrl: () => {},
+          transport: async action => { events.push(action); return { status: 'approval-approved' }; } });
+        const result = await runGraph(graph, { resumeRunId: runId, fromVisitId: resume.executionId,
+          verifiedOwnerId: 'owner-a', signal, quiet: true, deps: { root, capabilityProviders: trusted } });
+        console.log('RESTART_RESULT=' + JSON.stringify({ status: result.status, runId: result.runId, events }));
+      `], { stdout: 'pipe', stderr: 'pipe' });
+      const [stdout, stderr, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect({ exit, stderr }).toEqual({ exit: 0, stderr: '' });
+      const line = stdout.split('\n').find(value => value.startsWith('RESTART_RESULT='));
+      expect(line).toBeDefined();
+      expect(JSON.parse(line!.slice('RESTART_RESULT='.length))).toEqual({ status: 'done', runId: failedState.runId,
+        events: ['approval-poll', 'publish'] });
+      expect(readGraphRun('app-build', failedState.runId, root).status).toBe('done');
+      expect(publishes).toBe(0);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+function buildRegistry(onPublish: () => void) {
+  const base = createRichSourceBuildWithApprovalRegistry();
+  return { ...base, providers: base.providers.map(provider =>
+    provider.id === 'app-build-owner-publish-approval' ? provider : { ...provider,
+      invoke: async (context: { nodeId: string }) => {
+        if (context.nodeId === 'source-items') return { ok: true, outcome: 'done' as const,
+          result: { items: [{ kind: 'web', requested: false }, { kind: 'document', requested: false },
+            { kind: 'aside', requested: false }] } };
+        if (context.nodeId === 'publish') onPublish();
+        return { ok: true, outcome: 'done' as const, result: { status: 'done' } };
+      },
+    }) };
+}
+
+for (const verdict of ['approval-approved', 'approval-denied'] as const) {
+  test(`review-publish 대기 중 seat cap → 같은 런에서 y → publish-approval ${verdict}`, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'child-review-cap-')));
+    try {
+      const events: string[] = [];
+      const registry = buildRegistry(() => events.push('publish'));
+      const cap = new AbortController();
+      const session = createShellApprovalSession({
+        setStatus: () => {}, render: () => {}, viewport: () => ({ columns: 80, rows: 6, sidetabWidth: 0 }),
+      });
+      const bridge = createChildPluginRuntimeContract({
+        verifiedOwner: { id: 'owner-a', appSlug: 'ticketing' },
+        graphDeps: { root, capabilityProviders: registry },
+        requestConfirmation: async () => true,
+        requestDecision: async (prompt, signal, options) => {
+          if (!prompt.includes('게시 승인을 진행합니까')) return { approved: true };
+          const waiting = session.beginDecision(prompt, 'review', 'graph', options?.timeoutMs);
+          expect(session.active()?.callId).toBe('review');
+          expect(signal).toBe(cap.signal);
+          signal!.addEventListener('abort', () => session.cancel('review', 'turn-cancelled'), { once: true });
+          cap.abort(new SeatTurnCapAbort('wall'));
+          return waiting;
+        },
+        publishApprovalTransport: async action => { events.push(action); return { status: 'approval-denied' }; },
+      });
+      const response = await bridge.dispatchPluginTool('app_build', {
+        ask: 'Build a ticketing app', seedRequested: false, appSlug: 'ticketing',
+        artifactMetadata: { runtime: { startCommand: ['bun', 'backend/entry.ts'], healthPath: '/health' } },
+      }, cap.signal);
+      if (!response.ok) throw new Error(response.error);
+      expect(isSeatTurnCapAbort(cap.signal.reason)).toBe(true);
+      expect(response.result).toMatchObject({ status: 'awaiting-approval',
+        approvalHold: { nodeId: 'review-publish', reason: 'turn-cancelled' } });
+      const { runId } = response.result as { runId: string };
+      const read = () => readGraphRun('app-build', runId, root);
+      const held = read();
+      expect(held.pending?.decision).toBeUndefined();
+      expect(held.path.at(-1)).toBe('review-publish');
+      expect(events).toEqual([]);
+      expect(() => savedAppBuildApprovalStartInput(held, ORDINARY_APP_BUILD_GRAPH)).toThrow();
+
+      // Re-present the durable card and use the same decision writer as graph approve.
+      const answer = session.beginDecision(held.pending!.message, 'resume', 'graph');
+      session.handleKey({ name: 'y', ctrl: false, shift: false });
+      const decision = await answer;
+      expect(decision.approved).toBe(true);
+      decideGraphApproval('app-build', runId, decision.approved ? 'approved' : 'rejected', 'owner-a', root,
+        { nodeId: 'review-publish', visit: 1 });
+      const input = savedAppBuildApprovalStartInput(read(), ORDINARY_APP_BUILD_GRAPH);
+      const signal = new AbortController().signal;
+      const trusted = withCliAppBuildApprovalProvider(registry, {
+        ownerId: 'owner-a', runId, appSlug: input.appSlug as string, signal, pollIntervalMsForTesting: 10,
+        presentUrl: url => { events.push(url); },
+        transport: async (action, slug, id, owner) => {
+          expect([slug, id, owner]).toEqual(['ticketing', runId, 'owner-a']);
+          events.push(action);
+          return action === 'approval-start' ? { status: 'approval-pending', approvalUrl: APPROVAL_URL,
+            pendingExpiresAt: new Date(Date.now() + 60_000).toISOString() } : { status: verdict };
+        },
+      });
+      const resumed = await runGraph(ORDINARY_APP_BUILD_GRAPH, { resumeRunId: runId, verifiedOwnerId: 'owner-a',
+        signal, quiet: true, deps: { root, capabilityProviders: trusted } });
+      const saved = read();
+      const approved = verdict === 'approval-approved';
+      expect(resumed.runId).toBe(runId);
+      expect(saved.status).toBe(approved ? 'done' : 'failed');
+      expect(saved.path).toEqual([...held.path, 'publish-approval', ...(approved ? ['publish', 'done'] : ['failed'])]);
+      expect(saved.nodes.find(n => n.nodeId === 'review-publish')?.output).toContain('approved');
+      const approval = saved.nodes.find(n => n.nodeId === 'publish-approval');
+      expect(approval?.ok).toBe(approved);
+      if (approved) expect(approval?.output).toContain('approved');
+      else {
+        expect(() => savedAppBuildApprovalResumeInput(saved, ORDINARY_APP_BUILD_GRAPH)).toThrow();
+        expect(approval?.error).toBe('APP_BUILD_APPROVAL_DENIED');
+      }
+      expect(events).toEqual(['approval-start', APPROVAL_URL, 'approval-poll', ...(approved ? ['publish'] : [])]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}

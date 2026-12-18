@@ -7,8 +7,11 @@ id: BRD-RATE-VS-STOCK
 title: 흐름 11/h < 50 · 재고 52 · 두뇌 «조치 없음» 두 번 → 거절 → 정책 대체 ask-dsp
 agent: brd
 assumptions: { seed: 1, clock: "2026-12-11T20:50:00+09:00", llm: stub }
+# Replay the historical flow trigger with the original claim-rate measurements.
 overlay:
-  merge: { rights_turn: { pull: null } }
+  merge:
+    card: { control_kpi: ready_to_claim_per_hour }
+    rights_turn: { pull: null }
 ticks:
   - measures: { readyToClaimPerH: 11, readyCells: 52 }
     boards: { current: "0.4.12", next: "0.4.13", ready: { "0.4.12": [{ id: SUPPLY-CELL-A, priority: P1 }], "0.4.13": [] } }

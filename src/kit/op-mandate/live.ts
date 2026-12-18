@@ -52,13 +52,19 @@ export function tuisFromPanes(panes: readonly Record<string, unknown>[], nowMs: 
   });
 }
 
+/** `ps -Ao pid=,ppid=,pcpu=,command=` bounded by timeoutMs (null = failed) — the live ps probe of the tick */
+export function readPs(timeoutMs: number): string | null {
+  const ps = spawnSync('ps', ['-Ao', 'pid=,ppid=,pcpu=,command='], { encoding: 'utf8', timeout: timeoutMs });
+  return ps.status === 0 ? String(ps.stdout ?? '') : null;
+}
+
 /** live cause reader: `ps -Ao pid=,ppid=,pcpu=,command=` ⊕ worktree dirs per seat (hq_overload.worktrees) ⊕ hand TUI sessions →
  *  groupLoadCauses. A read failure = no sample. */
-export function readHqCauses(m: Mandate, tuis: readonly HqTui[] = []): HqCauseSample[] {
+export function readHqCauses(m: Mandate, tuis: readonly HqTui[] = [], o: { hqRoot?: string; ps?: () => string | null } = {}): HqCauseSample[] {
   const p = m.hq_overload;
-  const ps = spawnSync('ps', ['-Ao', 'pid=,ppid=,pcpu=,command='], { encoding: 'utf8', timeout: 10_000 }); // not-policy: one probe bound
-  const procs = String(ps.stdout ?? '').split('\n').flatMap(l => { const x = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/u.exec(l); return x ? [{ pid: Number(x[1]), ppid: Number(x[2]), pcpu: Number(x[3]), cmd: x[4]! }] : []; });
-  const seats = join(process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), p.worktrees.seats); // the HQ root convention (instance/work-root)
+  const out = o.ps ? o.ps() : readPs(10_000); // not-policy: one probe bound
+  const procs = String(out ?? '').split('\n').flatMap(l => { const x = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.*)$/u.exec(l); return x ? [{ pid: Number(x[1]), ppid: Number(x[2]), pcpu: Number(x[3]), cmd: x[4]! }] : []; });
+  const seats = join(o.hqRoot ?? (process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot()), p.worktrees.seats); // the HQ root convention (instance/work-root)
   const worktrees = existsSync(seats) ? readdirSync(seats).flatMap(seat => {
     const d = join(seats, seat, p.worktrees.sub);
     try { return [{ seat, count: readdirSync(d, { withFileTypes: true }).filter(e => e.isDirectory()).length }]; } catch { return []; }
@@ -238,6 +244,97 @@ export function verifyTick(root: string, m: Mandate, nowMs: number, maxAgeMin: n
   return { outcome: 'ok', heal: last.heal?.key ?? null, verify: last.verify };
 }
 
+/** OP-CEO-TICK-TIMEOUT-1218 (#47710 r1 must 1): every blocking eln call of one tick shares ONE deadline (op-decide.yaml tick.budget_sec,
+ *  under the recipe's 180 s) — a call's timeout = min(its own bound, what is left); under tick.min_call_sec left, the call is not started
+ *  (a read → null · a door → rc null «tick budget spent»). The row is appended after the deadline, never killed with the tick. */
+export type TickSpawn = (argv: readonly string[], timeoutMs: number) => { status: number | null; stdout: string; stderr: string };
+/** the live TickSpawn goes through the universe helper (instance/spawn-elanous · rules-contract «우주 도장»); tests inject a fake */
+export function tickCalls(o: { budgetMs: number; minCallMs: number; clock: () => number; call: TickSpawn }) {
+  const t0 = o.clock();
+  const remaining = () => o.budgetMs - (o.clock() - t0);
+  const bound = (fixedMs: number): number | null => { const left = Math.min(fixedMs, remaining()); return left < o.minCallMs ? null : left; };
+  const run: Door = (argv) => {
+    const ms = bound(60_000); // not-policy: one door call bound
+    if (ms === null) return { rc: null, out: `tick budget spent — ${argv.slice(0, 3).join(' ')} not started` };
+    const res = o.call(argv, ms);
+    return { rc: res.status, out: `${res.stdout}${res.stderr}`.trim().split('\n').slice(-2).join(' · ').slice(0, 240) };
+  };
+  const json = (argv: readonly string[], fixedMs = 30_000): unknown => { // not-policy: one read call bound
+    const ms = bound(fixedMs);
+    if (ms === null) return null;
+    try { return JSON.parse(o.call(argv, ms).stdout); } catch { return null; }
+  };
+  return { remaining, bound, run, json };
+}
+
+/** OP-CEO-TICK-TIMEOUT-1218 (#47710 r1b): the live tick's wiring — every external call (eln · ps · lsof · git · the revive spawn) goes
+ *  through one tick deadline (tickCalls). The main below and the worst-case scene (live-tick.test.ts) build the SAME ports here; the
+ *  scene mocks only the external CLIs and the clock. */
+export interface LiveTickIo {
+  readonly root: string;
+  readonly hqRoot: string;
+  /** wall time of this tick (mtime comparisons) */
+  readonly nowMs: number;
+  /** monotonic ms for the tick deadline */
+  readonly clock: () => number;
+  readonly spawn: TickSpawn;
+  /** `ps -Ao pid=,ppid=,pcpu=,command=` with this timeout (null = failed) */
+  readonly ps: (timeoutMs: number) => string | null;
+  /** detached revive child (startWithReadback) */
+  readonly start: (argv: readonly string[], log: string) => Started;
+  readonly readbackMs: number;
+  readonly loadPerCpu?: () => number;
+  readonly git?: (cwd: string, args: readonly string[], timeoutMs: number) => string | null;
+  readonly cwds?: (timeoutMs: number) => readonly string[] | null;
+  readonly mandate?: Mandate;
+}
+export async function buildLiveTick(io: LiveTickIo) {
+  const { loadOpDecide } = await import('../op-decide/index.js');
+  const { readSeatWorktrees } = await import('../op-decide/live.js');
+  const { mailPolicy } = await import('../elan-organ/coordinator-observe.js');
+  const { loadLiaisonMap } = await import('../liaison/index.js');
+  const pol = loadOpDecide();
+  const m0 = io.mandate ?? loadMandate();
+  const calls = tickCalls({ budgetMs: pol.tick.budget_sec * 1000, minCallMs: pol.tick.min_call_sec * 1000, clock: io.clock, call: io.spawn }); // not-policy: unit conversion
+  const json = (argv: readonly string[]): unknown => calls.json(argv);
+  const mtimeMs = (p: string) => (existsSync(p) ? statSync(p).mtimeMs : null);
+  const detach: DetachDoor = (argv, ctx) => {
+    const left = calls.bound(Infinity);
+    if (left === null) return { rc: null, out: 'tick budget spent — revive not started' };
+    return startWithReadback(argv, ctx.tickFile, { readbackMs: Math.min(io.readbackMs, left), mtimeMs,
+      start: (a) => io.start(a, join(io.root, 'elan/organs/op/revive', `${ctx.address.toLowerCase()}.log`)) });
+  };
+  const fedKpi = () => calls.json(['fed', 'kpi', '--json'], 60_000) as ReturnType<LiveFactsPorts['fedKpi']>; // not-policy: one read call bound
+  const tuis = () => tuisFromPanes(((json(['side', 'ls', '--json', '--local']) as { panes?: Record<string, unknown>[] } | null)?.panes ?? []), io.nowMs);
+  const openCells = (ids: readonly string[]) => {
+    const items = (json(['release', 'checklist', 'list', '--json']) as { items?: { id?: string; status?: string }[] } | null)?.items ?? [];
+    return ids.filter(id => items.some(x => x.id === id && x.status !== 'green'));
+  };
+  const replies = (msgId: number) => ((json(['msg', 'list', '--thread', String(msgId), '--json']) as { id?: number; body?: string; createdAt?: string }[] | null) ?? [])
+    .filter(r => r.id !== msgId).map(r => ({ body: String(r.body ?? ''), atMs: Date.parse(String(r.createdAt ?? '')) || 0 }));
+  const hqCauses = (m: Mandate) => readHqCauses(m, tuis(), { hqRoot: io.hqRoot, ps: () => { const ms = calls.bound(10_000); return ms === null ? null : io.ps(ms); } }); // not-policy: one probe bound
+  const noReader = (() => { try { return mailPolicy().route.noReader; } catch { return []; } })();
+  const liaison = loadLiaisonMap();
+  // OP-ELAN-DECIDES-FIRST: the decision step's live ports (each read failure = null → critical / nothing removed · fail closed)
+  const decide: OpDecidePorts = {
+    crownConflict: () => {
+      const active = (json(['phase', 'show', '--json']) as { active?: { by?: string; why?: string } | null } | null)?.active;
+      if (active === undefined) return null;
+      return !!active && new RegExp(pol.critical.crown_match, 'u').test(`${active.by ?? ''} ${active.why ?? ''}`);
+    },
+    deputyOf: (a) => liaison?.actors.get(a)?.deputy ?? null,
+    triggerOf: (a) => m0.revival.triggers?.[a] ?? [`${a.toLowerCase()}-agent`, a.toLowerCase()].find(t => existsSync(join(REPO, 'graphs/triggers', `${t}.yaml`))) ?? null,
+    // bounded read (op-decide.yaml worktree_sweep budgets ∩ the tick deadline)
+    worktrees: (seat) => readSeatWorktrees(io.hqRoot, m0.hq_overload.worktrees.seats, m0.hq_overload.worktrees.sub, seat,
+      { budgetMs: Math.min(pol.worktree_sweep.read_budget_sec * 1000, calls.remaining()), unusedMin: pol.worktree_sweep.unused_min, want: pol.worktree_sweep.per_tick_max, nowMs: io.nowMs, clock: io.clock, // not-policy: unit conversion
+        tickBound: calls.bound, ...(io.git ? { git: io.git } : {}), ...(io.cwds ? { cwds: io.cwds } : {}) }),
+    clock: io.clock,
+    remainingMs: calls.remaining,
+  };
+  const ports: LiveFactsPorts = { fedKpi, tuis, openCells, replies, hqCauses, ...(io.loadPerCpu ? { loadPerCpu: io.loadPerCpu } : {}) };
+  return { calls, door: calls.run, detach, ports, noReader, decide, mandate: m0 };
+}
+
 if (import.meta.main && process.argv[2] === 'verify') {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const m = loadMandate();
@@ -245,56 +342,27 @@ if (import.meta.main && process.argv[2] === 'verify') {
 } else if (import.meta.main) {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const { spawnElanous, spawnElanousSync } = await import('../../instance/spawn-elanous.js');
-  const run = (argv: readonly string[]) => {
-    const r = spawnElanousSync(argv, { executable: 'eln', encoding: 'utf8', timeout: 60_000, env: { ...process.env, ELANOUS_TRACK: 'OP' } }); // not-policy: one door call bound
-    return { rc: r.status, out: `${String(r.stdout ?? '')}${String(r.stderr ?? '')}`.trim().split('\n').slice(-2).join(' · ').slice(0, 240) };
-  };
-  const root0 = effectiveInstanceRoot();
-  const readbackMs = ((loadMandate().revival as { readback_sec?: number }).readback_sec ?? 3) * 1000; // not-policy: unit conversion
-  const mtimeMs = (p: string) => (existsSync(p) ? statSync(p).mtimeMs : null);
-  const detach: DetachDoor = (argv, ctx) => startWithReadback(argv, ctx.tickFile, { readbackMs, mtimeMs, start: (a) => {
-    const log = join(root0, 'elan/organs/op/revive', `${ctx.address.toLowerCase()}.log`);
-    mkdirSync(dirname(log), { recursive: true });
-    const fd = openSync(log, 'a');
-    try {
-      const c = spawnElanous(a, { executable: 'eln', detached: true, stdio: ['ignore', fd, fd], env: { ...process.env, ELANOUS_TRACK: 'OP' } });
-      const exited = new Promise<number | null>(res => { c.once('exit', (code) => res(code)); c.once('error', () => res(null)); });
-      return { pid: c.pid, exited, unref: () => c.unref(), tail: () => { try { return readFileSync(log, 'utf8').trim().split('\n').slice(-2).join(' · ').slice(-160); } catch { return ''; } } };
-    } finally { closeSync(fd); }
-  } });
   const plan = process.argv.includes('--plan');
   try {
     const root = effectiveInstanceRoot();
-    const fedKpi = () => { try { return JSON.parse(String(spawnElanousSync(['fed', 'kpi', '--json'], { executable: 'eln', encoding: 'utf8', timeout: 60_000 }).stdout)); } catch { return null; } }; // not-policy: one door call bound
     const version = (JSON.parse(readFileSync(join(import.meta.dir, '../../../package.json'), 'utf8')) as { version: string }).version.replace(/-dev\..*$/u, '');
-    const json = (argv: readonly string[]): unknown => { try { return JSON.parse(String(spawnElanousSync(argv, { executable: 'eln', encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 }).stdout)); } catch { return null; } }; // not-policy: one door call bound
-    const tuis = () => tuisFromPanes(((json(['side', 'ls', '--json', '--local']) as { panes?: Record<string, unknown>[] } | null)?.panes ?? []), Date.now());
-    const openCells = (ids: readonly string[]) => {
-      const items = (json(['release', 'checklist', 'list', '--json']) as { items?: { id?: string; status?: string }[] } | null)?.items ?? [];
-      return ids.filter(id => items.some(x => x.id === id && x.status !== 'green'));
-    };
-    const replies = (msgId: number) => ((json(['msg', 'list', '--thread', String(msgId), '--json']) as { id?: number; body?: string; createdAt?: string }[] | null) ?? [])
-      .filter(r => r.id !== msgId).map(r => ({ body: String(r.body ?? ''), atMs: Date.parse(String(r.createdAt ?? '')) || 0 }));
-    // OP-ELAN-DECIDES-FIRST: the decision step's live ports (each read failure = null → critical / nothing removed · fail closed)
-    const m0 = loadMandate();
-    const { mailPolicy } = await import('../elan-organ/coordinator-observe.js');
-    const { loadLiaisonMap } = await import('../liaison/index.js');
-    const { loadOpDecide } = await import('../op-decide/index.js');
-    const { readSeatWorktrees } = await import('../op-decide/live.js');
-    const pol = loadOpDecide();
-    const noReader = (() => { try { return mailPolicy().route.noReader; } catch { return []; } })();
-    const liaison = loadLiaisonMap();
-    const decide: OpDecidePorts = {
-      crownConflict: () => {
-        const active = (json(['phase', 'show', '--json']) as { active?: { by?: string; why?: string } | null } | null)?.active;
-        if (active === undefined) return null;
-        return !!active && new RegExp(pol.critical.crown_match, 'u').test(`${active.by ?? ''} ${active.why ?? ''}`);
+    const env = { ...process.env, ELANOUS_TRACK: 'OP' };
+    const t = await buildLiveTick({
+      root, hqRoot: process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), nowMs: Date.now(), clock: Date.now,
+      readbackMs: ((loadMandate().revival as { readback_sec?: number }).readback_sec ?? 3) * 1000, // not-policy: unit conversion
+      spawn: (argv, timeout) => { const out = spawnElanousSync(argv, { executable: 'eln', encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024, env }); return { status: out.status, stdout: String(out.stdout ?? ''), stderr: String(out.stderr ?? '') }; }, // not-policy: read buffer
+      ps: readPs,
+      start: (a, log) => {
+        mkdirSync(dirname(log), { recursive: true });
+        const fd = openSync(log, 'a');
+        try {
+          const child = spawnElanous(a, { executable: 'eln', detached: true, stdio: ['ignore', fd, fd], env });
+          const exited = new Promise<number | null>(done => { child.once('exit', (code) => done(code)); child.once('error', () => done(null)); });
+          return { pid: child.pid, exited, unref: () => child.unref(), tail: () => { try { return readFileSync(log, 'utf8').trim().split('\n').slice(-2).join(' · ').slice(-160); } catch { return ''; } } };
+        } finally { closeSync(fd); }
       },
-      deputyOf: (a) => liaison?.actors.get(a)?.deputy ?? null,
-      triggerOf: (a) => m0.revival.triggers?.[a] ?? [`${a.toLowerCase()}-agent`, a.toLowerCase()].find(t => existsSync(join(REPO, 'graphs/triggers', `${t}.yaml`))) ?? null,
-      worktrees: (seat) => readSeatWorktrees(process.env.ELANOUS_HQ_ROOT?.trim() || inferHqRoot(), m0.hq_overload.worktrees.seats, m0.hq_overload.worktrees.sub, seat),
-    };
-    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : run, detach, ports: { fedKpi, tuis, openCells, replies }, noReader, decide });
+    });
+    const row = await runCeoTick({ root, nowMs: Date.now(), version, door: plan ? null : t.door, detach: t.detach, ports: t.ports, mandate: t.mandate, noReader: t.noReader, decide: t.decide });
     console.log(JSON.stringify({ outcome: 'ok', result: row }));
   } catch (error) {
     console.log(JSON.stringify({ outcome: 'error', error: String(error) }));

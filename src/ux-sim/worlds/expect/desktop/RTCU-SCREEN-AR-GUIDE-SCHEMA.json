@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-SCREEN-AR-GUIDE-SCHEMA": {
+      "expect": "green",
+      "greenSince": "RTCU-SCREEN-AR-GUIDE-SCHEMA",
+      "reason": "A fake OS executor runs the real permissions.guide.yaml through the Screen AR guide engine: OS-range step pick (27.2 Accessibility, 27.3 Override, Windows microphone), verified-only progress, stale grant, centre bubble, re-guide, needs-human on timeout, schema refusals and input 0."
+    }
+  }
+}

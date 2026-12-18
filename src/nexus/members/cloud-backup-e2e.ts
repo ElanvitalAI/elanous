@@ -265,6 +265,10 @@ export function createMemberCloudBackupApi(options: {
       owner TEXT NOT NULL, id TEXT NOT NULL, generation INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
       envelope TEXT NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(owner,id)
     );
+    CREATE TABLE IF NOT EXISTS member_backup_history (
+      owner TEXT NOT NULL, id TEXT NOT NULL, generation INTEGER NOT NULL, envelope TEXT NOT NULL,
+      PRIMARY KEY(owner,id,generation)
+    );
     CREATE TABLE IF NOT EXISTS member_backup_retry (
       owner TEXT NOT NULL, retry_key TEXT NOT NULL, request_sha TEXT NOT NULL,
       response TEXT NOT NULL, PRIMARY KEY(owner,retry_key)
@@ -375,6 +379,13 @@ export function createMemberCloudBackupApi(options: {
             if (projectedBytes > quota.maxSyncBytes)
               return quotaError({ reason: 'bytes', maxSyncBytes: quota.maxSyncBytes,
                 usedSyncBytes: quota.usedSyncBytes, incomingBytes, replacedBytes });
+            // Archive only committed vault versions, atomically with the winning CAS.
+            if (old && JSON.parse(old.envelope).dataKind === 'secrets') {
+              db.query('INSERT INTO member_backup_history(owner,id,generation,envelope) VALUES (?,?,?,?)')
+                .run(owner, item.id, old.generation, old.envelope);
+              db.query('DELETE FROM member_backup_history WHERE owner=? AND id=? AND generation<=?')
+                .run(owner, item.id, old.generation - quota.maxGenerations);
+            }
             db.query(`INSERT INTO member_backup(owner,id,generation,envelope,sha256) VALUES (?,?,?,?,?)
               ON CONFLICT(owner,id) DO UPDATE SET generation=excluded.generation,envelope=excluded.envelope,sha256=excluded.sha256`)
               .run(owner, item.id, item.generation, JSON.stringify(item), item.sha256);
@@ -393,6 +404,7 @@ export function createMemberCloudBackupApi(options: {
             const old = row(owner, id);
             if (!old || old.deleted) return response({ error: 'not-found' }, 404);
             if (old.generation !== expected) return response({ error: 'generation-conflict' }, 409);
+            db.query('DELETE FROM member_backup_history WHERE owner=? AND id=?').run(owner, id);
             db.query("UPDATE member_backup SET deleted=1,envelope='',sha256='' WHERE owner=? AND id=? AND generation=?")
               .run(owner, id, expected);
             return response({ id, deleted: true });

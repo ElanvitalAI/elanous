@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
 import { normalizeSpaceId } from './harness-space.js';
-import { decodeDetachedFrame, encodeDetachedFrame } from './dispatch-detached.js';
+import { decodeDetachedFrame, encodeDetachedFrame } from './detached-frame.js';
 
 /** Final parent-resolved inbox directory handed to a child across state-root boundaries. */
 export const CONTROL_INBOX_DIR_ENV = 'ELANOUS_CONTROL_INBOX_DIR';

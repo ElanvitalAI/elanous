@@ -44,7 +44,7 @@ const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 const iso = (min: number) => at(min).toISOString();
 const isoH = (h: number) => at(-h * 60).toISOString();
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
-const lands = (v: number): FlowRead => ({ kpi: 'lands_per_hour', dir: 'at_least', value: v, target: 30 });
+const lands = (v: number): FlowRead => ({ kpi: 'train_throughput', dir: 'at_least', value: v, target: 30 });
 const sha = (n: number | string) => String(n).padEnd(40, 'a').slice(0, 40);
 type Pr = { number: number; head: string; base: string; draft: boolean; state: 'OPEN'; title: string; files: string[]; labels?: string[]; headRef?: string; crossRepo?: boolean };
 const pr = (number: number, base: string, o: Partial<Pr> = {}): Pr => ({ number, head: sha(number), base, draft: false, state: 'OPEN', title: `[OP] PR ${number}`, files: [`src/f${number}.ts`], headRef: `op/b${number}`, ...o });

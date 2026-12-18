@@ -3447,6 +3447,27 @@ export function registerPrCommands(program: Command, deps: PrLandDeps = {}, queu
     const { supersedeMergedGoalDrafts } = await import('../harness/harness-cli-command.js');
     await supersedeMergedGoalDrafts(number, cwd, undefined, undefined, { onlyExplicitSameCell: true });
   });
+  pr.command('card <pr>')
+    .description('Read the compact PR lifecycle card and optionally expand its raw evidence')
+    .option('--json', 'Print compact JSON')
+    .option('--expand [part]', 'Expand all evidence, or goal, receipt, review, train or proof')
+    .action(async (raw: string, opts: { json?: boolean; expand?: true | string }) => {
+      const number = Number(raw);
+      const expand = opts.expand;
+      if (!/^\d+$/u.test(raw) || !Number.isSafeInteger(number) || number < 1) {
+        prToolOut.error('pr card: expected a positive PR number'); prToolExit(2); return;
+      }
+      if (typeof expand === 'string' && expand !== 'goal' && expand !== 'receipt' && expand !== 'review' && expand !== 'train' && expand !== 'proof') {
+        prToolOut.error('pr card: unknown evidence part'); prToolExit(2); return;
+      }
+      try {
+        const { readPrCard } = await import('../kit/pr-card/live.js');
+        const card = readPrCard(number, { expand });
+        prToolOut.log(JSON.stringify(card, null, opts.json ? undefined : 2));
+      } catch (error) {
+        prToolOut.error(`pr card: ${error instanceof Error ? error.message : String(error)}`); prToolExit(1);
+      }
+    });
   pr.command('supersede-drafts')
     .description('확인된 병합 PR의 명시 Supersedes 같은 칸 draft만 정리')
     .requiredOption('--pr <number>', '병합 PR 번호')

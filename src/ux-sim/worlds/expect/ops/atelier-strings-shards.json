@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ATELIER-STRINGS-SHARDS": {
+      "expect": "green",
+      "reason": "Standalone browser bundle preserves the original bilingual tables and rejects malformed shards.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

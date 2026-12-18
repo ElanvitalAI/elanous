@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MBP-HAND-STALE-BUILD-AUTOHEAL-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Run Doctor records the stale MBP hand restart and leaves a healthy hand alone. The main check identifies the owner and restart delegate."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/VERB-FAIL-REASON-SURFACE": {
+      "expect": "green",
+      "reason": "Failed verb explanations reach the ledger and status while cited research stays successful.",
+      "greenSince": "2026-12-18 VERB-FAIL-REASON-SURFACE"
+    }
+  }
+}

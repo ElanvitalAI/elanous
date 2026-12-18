@@ -67,12 +67,16 @@ export function registerJobCommands(program: Command): void {
     .action(async (o: { rows: string; json?: boolean }) => {
       const { readFileSync } = await import('node:fs');
       const { join } = await import('node:path');
-      const { capacityLedgerPath, deskRoot, readCapRows } = await import('./live.js');
+      const { capacityLedgerPath, deskCapacityLine, deskRoot, readCapRows, readTickProgress, tickProgressNote } = await import('./live.js');
       const root = effectiveInstanceRoot();
-      const last = (() => { try { return JSON.parse(readFileSync(join(deskRoot(root), 'last-scale.json'), 'utf8')) as { at: string; lanes: Array<Record<string, unknown>> }; } catch { return null; } })();
+      const last = (() => { try { return JSON.parse(readFileSync(join(deskRoot(root), 'last-scale.json'), 'utf8')) as Parameters<typeof deskCapacityLine>[0]; } catch { return null; } })();
       const rows = readCapRows(capacityLedgerPath(root)).slice(-Math.max(1, Number(o.rows) || 12));
-      out(o.json, { last, rows }, () => [
-        last ? `desk ${last.at}: ${last.lanes.map((l) => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ')}` : 'desk: no tick yet',
+      const nowMs = Date.now();
+      const ageMin = last && Number.isFinite(Date.parse(last.at)) ? Math.round((nowMs - Date.parse(last.at)) / 60_000) : null; // not-policy: ms → min
+      const progress = readTickProgress(root); // r1: a tick in a step now, or one that never finished (killed · threw)
+      const progressNote = tickProgressNote(progress, nowMs);
+      out(o.json, { last, ageMin, progress, progressNote: progressNote || null, rows }, () => [
+        deskCapacityLine(last, nowMs, progressNote),
         ...rows.map((r) => `${r.at.slice(0, 16)} ${r.type} ${r.type === 'request' ? `${r.kind} ${r.lane} ${r.slots}` : r.type === 'response' ? `${r.requestId} ${r.decision} ${r.grantedSlots} ${r.hosts.join(',') || '-'}` : r.type === 'cooldown' ? `${r.host} → ${r.until}` : ''} · ${r.why}`)].join('\n'));
     });
   job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--json')

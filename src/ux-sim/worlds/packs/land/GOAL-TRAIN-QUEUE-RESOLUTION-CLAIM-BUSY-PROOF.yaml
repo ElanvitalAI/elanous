@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY-PROOF.ts

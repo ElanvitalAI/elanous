@@ -20,8 +20,10 @@ per_stage_hour_max: 3
 per_hour_max: 6
 # runaway (S7 · TC-SUPER-ELAN §4.7): attempts on one stage within the hour ≥ per_stage_hour_max × this → that tick acts 0 ⊕ one OP line
 runaway_factor: 2
-# the succession after the owner misses its due (ladder TC → COS → OP · the ledger appends OP · DIRECTOR)
-succession: [COS, OP]
+# the succession after the owner misses its due — ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x): a flow cause ends at TC (the flow owner · its
+# cover step takes the row) · COS / OP are no rung of a flow cause. The ledger still appends its V9 tail (OP · DIRECTOR — elan-ledger.yaml
+# succession_tail): the last-resort owner of a row nobody alive holds, not a rung TC hands flow work to.
+succession: [TC]
 # a sub-coordinator whose loop body has not ticked this long (doctor metric organ_stalled:<ADDRESS> · minutes) is silent → the row goes
 # to its liaison-map deputy, then up, in the same tick (OWNER-LIVENESS-GATE B4 on facts the organ already reads)
 owner_stalled_max_min: 30
@@ -32,7 +34,15 @@ facts_max_age_min: 30
 # the runaway line goes here (L0)
 notify_to: OP
 stages:
-  # pipeline order (TC domain: impl → review → pregate → judge → land) — the first short stage wins
+  # pipeline order (TC domain: supply → impl → review → pregate → judge → land) — the first short stage wins
+  # ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x «BRD·DSP·RUN-DOCTOR 를 TC 소속으로 — 칸 공급부터 착지까지 흐름 전체»): the supply stage comes
+  # first — ready-to-claim under the lands target while hands wait (pipeline-council ready_to_claim_per_hour binding_when → the
+  # doctor's ready_binding). Hands idle beside ready cells = an assignment cause (DSP) · otherwise the ready supply itself (BRD).
+  - id: supply
+    short_when: [{ metric: ready_to_claim_per_hour, op: '<', value: 'target:lands_per_hour' }, { metric: ready_binding, op: '>=', value: 1 }]
+    causes:
+      - { id: hands-idle-with-work, triage: stage-starved, owner: DSP, door: dsp reassign — the fleet conductor takes the ready cells the idle hands did not, when: [{ metric: idle_with_work, op: '>=', value: 1 }], verify: { metric: idle_with_work, op: '<=', value: 0 } }
+      - { id: ready-starved, triage: stage-starved, owner: BRD, door: brd ready refill — predecessor re-judge (landed predecessors) → claimable, verify: { metric: ready_binding, op: '<=', value: 0 } }
   - id: impl
     short_when: [{ metric: stalled_hands, op: '>=', value: 1 }]
     causes:
@@ -68,7 +78,8 @@ stages:
 subcoords:
   # TC's sub-coordinators (liaison-map TC down ⊕ RUN-DOCTOR · RAIL-CANARY per TC-SUPER-ELAN §4.9) — addresses, the agent id comes from the
   # loop-agent facts (msg-wake loopAgentIdOf)
-  watch: [TRAIN-MANAGER, REVIEW-LOOP, GATE-DESK, JUDGE-BUTLER, RUN-DOCTOR, RAIL-CANARY]
+  # ORG-SUPPLY-UNDER-TC (지시 12-18): + BRD · DSP — the supply organs are TC's subs now (a silent one → RUN-DOCTOR relaunch · idle → its lever)
+  watch: [BRD, DSP, TRAIN-MANAGER, REVIEW-LOOP, GATE-DESK, JUDGE-BUTLER, RUN-DOCTOR, RAIL-CANARY]
   # TC ticks in a row a breached sub acted nothing before TC prescribes (관측 정의: two TC ticks ≈ 20 min at wake.max_wait_min 10)
   idle_ticks: 2
   # new sub rows (Rx ⊕ cells) per TC tick — the rest wait for the next tick (never dropped: the check repeats)

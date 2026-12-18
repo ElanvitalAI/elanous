@@ -87,8 +87,10 @@ function world(o: { signsIn?: boolean; consent?: SetupConsent | null; remote?: '
   };
   const setup = new FirstRunSetup(deps);
   setup.onChange((v) => views.push(v));
-  return { setup, opened, views, state };
+  return { setup, opened, views, state, deps };
 }
+
+export { world as memberFirstWorld, until as waitForMemberView };
 
 async function until(cond: () => boolean): Promise<void> {
   for (let i = 0; i < 500 && !cond(); i += 1) await new Promise((resolve) => setTimeout(resolve, 1));

@@ -22,7 +22,7 @@ radius:
   full_triggers: ['(^|/)package\.json$', '(^|/)bun\.lockb?$', '(^|/)tsconfig[^/]*\.json$', '\.d\.ts$', '^types/', '(^|/)bunfig\.toml$']
   # Roots of the land program (tsconfig.json include) — affected roots outside these are not in the land program.
   land_config: tsconfig.json
-  land_root_prefixes: ['src/', 'scripts/']
+  land_root_prefixes: ['src/', 'scripts/', 'apps/desktop/src/']
   # A hub change: the affected program would be most of the whole program anyway → run the whole program (one base cache serves all).
   hub_max_roots: 600               # roots (changed ⊕ direct importers ⊕ ambient) above this = hub
   hub_max_root_fraction: 0.25      # roots / listed sources above this = hub

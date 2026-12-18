@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-HOME-TIDY": {
+      "expect": "green",
+      "greenSince": "0.4.13 GUARDIAN-HOME-TIDY",
+      "reason": "Fake HOME runs the shipped guardian producer through salvage, owner notification, quarantine, ledger and restore."
+    }
+  }
+}

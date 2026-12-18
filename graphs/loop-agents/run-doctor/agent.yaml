@@ -151,7 +151,7 @@ wake:
   registered_as: run-doctor-agent
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"},{"file":"{stateRoot}/steward/cell-blocks.jsonl"}]}
+      predicate: {"kind":"state-changed","parts":[{"file":"{seatState}/RES/evidence/PREGATE-RED"},{"file":"{stateRoot}/run-ledger"},{"file":"{stateRoot}/pipeline-check/last.json"},{"file":"{stateRoot}/steward/cell-blocks.jsonl"}]}
       cooldown_min: 2
       max_wait_min: 5   # RUN-DOCTOR-HAND-STALL-OWNER: a hand on an approval window must not wait 30 min for the next look
       on_max_wait: fire
@@ -206,7 +206,7 @@ levels:
   values: [live, L1, shadow, off]
 
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
-space: SUP
+space: TC
 
 # CORE-ELAN-DUTY-SLA-RECOVERY — duties, not liveness (kit defaults graphs/policies/homeostasis.yaml). RUN-DOCTOR is GUARDIAN's
 # deputy and its mutual watcher; it has no deputy of its own (rung b skipped → one human card).

@@ -18,6 +18,7 @@ interface BackupIdentity {
   id: string;
   generation: number;
   organizationScope?: string;
+  restoreRequired?: boolean;
   recoveryPublicKey: string;
   recoverySecretKey: string;
   senderPublicKey: string;
@@ -290,16 +291,18 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
     // even while the local anchor is zero; only the locally pinned sender may reconcile it.
     current = await readCurrent(call, identity);
     const observedHigher = !!current && current.backup.generation > identity.generation;
-    if (observedHigher && current) {
+    if (current && (observedHigher || identity.restoreRequired)) {
+      // Advancing the rollback floor must not authorize a stale retry to overwrite the winner.
+      const same = current.plaintext.length === plaintext.length
+        && current.plaintext.every((byte, index) => byte === plaintext[index]);
       assertHeld();
-      identity = { ...identity, generation: current.backup.generation };
+      identity = { ...identity, generation: current.backup.generation, restoreRequired: !organization && !same || undefined };
       writeIdentity(options.identityFile, identity, deps.fsyncIdentity);
-    }
-    if (observedHigher && current
-      && current.plaintext.length === plaintext.length
-      && current.plaintext.every((byte, index) => byte === plaintext[index])) {
-      snapshot?.confirm();
-      return { id: identity.id, generation: current.backup.generation };
+      if (identity.restoreRequired) throw new Error('BACKUP_NEWER_REMOTE');
+      if (same) {
+        snapshot?.confirm();
+        return { id: identity.id, generation: current.backup.generation };
+      }
     }
     const generation = (current?.backup.generation ?? 0) + 1;
     const envelope = await encryptMemberBackup(plaintext, keys(identity).recovery.publicKey, keys(identity).sender,
@@ -345,11 +348,16 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
       throw new Error('BACKUP_CONTENT_INVALID');
   } finally { plaintext.fill(0); }
   assertHeld();
-  if (backup.generation > identity.generation)
-    writeIdentity(options.identityFile, { ...identity, generation: backup.generation }, deps.fsyncIdentity);
+  const advanced = backup.generation > identity.generation;
+  if (advanced)
+    writeIdentity(options.identityFile, { ...identity, generation: backup.generation, restoreRequired: !organization || undefined }, deps.fsyncIdentity);
   assertHeld();
   const result = await (deps.importSecrets ?? importSecretBatchAsync)(entries, options.overwrite ?? false);
   if (!result.imported) throw new Error('BACKUP_IMPORT_CONFLICT');
+  if (!organization && (advanced || identity.restoreRequired)) {
+    assertHeld();
+    writeIdentity(options.identityFile, { ...identity, generation: backup.generation, restoreRequired: undefined }, deps.fsyncIdentity);
+  }
   return { count: Object.keys(entries).length, generation: backup.generation };
 }
 

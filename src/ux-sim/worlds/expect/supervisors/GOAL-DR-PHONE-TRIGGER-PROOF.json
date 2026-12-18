@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DR-PHONE-TRIGGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The real DR bot poller and failover door over a fake Telegram and control host: /hq_move → one card [dry-run][real move][cancel] · real move = FOV card · only its YES starts one move · unreadable / unwritable request, two presses at once, poller restart and empty answers never move silently and are recorded."
+    }
+  }
+}

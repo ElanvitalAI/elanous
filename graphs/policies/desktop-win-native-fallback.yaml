@@ -6,7 +6,7 @@
 #    restart) and `eln nexus run` answered /v1/health in 4 s on the 12-14 test PC once the boot path stopped assuming POSIX.
 # Q: which kit outcomes move the first run to Windows itself (limited mode), where does the native install live, how does the
 #    app start it? (The banner and the «Needs WSL» screens: src/ui/windows-limited-mode.ts.)
-# A: this file. One reader: apps/desktop/src/first-run-win-native.ts. The kit's `blocked` codes come from check.json
+# A: Installer and WSL prompts live in desktop-win-native-installer.yaml and desktop-win-add-wsl.yaml. The kit's `blocked` codes come from check.json
 #    (scripts/windows-setup.ps1 — keys of its $it table).
 version: 1
 desktop_win_native_fallback:
@@ -41,34 +41,11 @@ desktop_win_native_fallback:
   runtime_file: .elanous\nexus\runtime.json
   # The installer (bun bootstrap + package + dependencies): 370 s on the 12-14 test PC with an empty bun cache.
   install_timeout_ms: 900000
+  # After that timeout: taskkill /T may take this long; past it (or twice it with no exit) the attempt fails as «could not be
+  # stopped» instead of waiting for a close that may never come (WIN-FIRSTRUN-BUN-ADD-HANG r1b).
+  kill_cap_ms: 10000
   # The kit step's line when the first run moved to Windows itself (the one line the person reads).
   ready_line: "Ready (on Windows) — turn on WSL for more features: File › Linux side (WSL)… › Check again"
-  # Prefer PowerShell 7 from PATH, then its MSI location or the Store execution alias.
-  install_shells: [pwsh.exe, powershell.exe]
-  install_shell_paths:
-    - '%ProgramFiles%\PowerShell\7\pwsh.exe'
-    - '%LOCALAPPDATA%\Microsoft\WindowsApps\pwsh.exe'
-  # Retry only a startup failure before the installer reports work.
-  install_startup_ms: 5000
-  install_progress:
-    start: 5
-    daemon: 95
-    clock_max: 80
-    clock_interval_ms: 5000
-    clock_timeout_percent: 50
-    legacy_line_percent: 90
-    # These are the English stage lines in scripts/install.ps1 (ELANOUS_INSTALL_LANG=en).
-    stages:
-      - { prefix: 'dependencies not in the local bun cache', percent: 45 }
-      - { prefix: 'Installed elanous ', percent: 75 }
-      - { prefix: 'ELN command:', percent: 80 }
-      - { prefix: 'ELN available on current PATH:', percent: 84 }
-      - { prefix: 'Install summary:', percent: 88 }
-      - { prefix: 'Next:', percent: 90 }
-    # This many streaming lines cover half the distance to the next stage.
-    line_half_count: 3
-    # A retry covers half the remaining distance to the next boundary in this time.
-    fallback_clock_half_ms: 60000
   uv:
     version: '0.12.18'
     url: https://github.com/astral-sh/uv/releases/download/0.12.18/uv-x86_64-pc-windows-msvc.zip
@@ -141,24 +118,3 @@ windows:
       stop_failed: "WSL 데몬 정지를 확인하지 못했습니다. 네이티브 모드로 다시 전환해 주세요."
       retry: "모드를 전환하지 못했습니다. 권한과 금고, 기존 WSL 데이터를 확인하고 다시 시도하세요."
       unsupported: "Windows 네이티브 설치에서 실행하세요."
-  add_wsl:
-    en:
-      title: Add WSL to Windows?
-      detail: Windows is ready. Adding WSL may require administrator approval and a restart.
-      now: Turn on now
-      later: Later
-      checking: Checking Windows tools…
-      partial: 'Windows setup partially complete ({rows}). Retry with eln doctor --fix --yes.'
-      partial_offer: Adding WSL may require administrator approval and a restart.
-      repair: Retry Windows setup or run eln doctor --fix.
-      native_stop_warning: Could not stop the native daemon. Your Windows installation is intact. Run elanous doctor --native.
-    ko:
-      title: WSL을 추가로 켤까요?
-      detail: Windows에서 사용할 준비가 됐습니다. WSL을 추가하려면 관리자 승인과 재부팅이 필요할 수 있습니다.
-      now: 지금 켜기
-      later: 나중에
-      checking: Windows 도구 확인 중…
-      partial: 'Windows 준비 부분 완료({rows}). eln doctor --fix --yes로 다시 시도하세요.'
-      partial_offer: WSL을 추가하려면 관리자 승인과 재부팅이 필요할 수 있습니다.
-      repair: Windows 설치를 다시 시도하거나 eln doctor --fix를 실행하세요.
-      native_stop_warning: 네이티브 데몬을 중지하지 못했습니다. Windows 설치는 그대로 유지됩니다. elanous doctor --native로 확인하세요.

@@ -38,7 +38,7 @@ export function liveStewardAssign(actor = 'OP'): (row: AssignRow, version?: stri
   };
 }
 
-export interface StewardRequestPolicy { readonly pregateWindowMs: number; readonly judgeWindowMs: number }
+export interface StewardRequestPolicy { readonly pregateWindowMs: number; readonly judgeWindowMs: number; /** pregate-only sweep: desk submits per tick (1 … 300) */ readonly pregateSweepMaxPerTick?: number }
 
 /** graphs/policies/resource-steward-requests.yaml → ms (clamped 1 min … 24 h). Throws when the file or a field is missing. */
 export function readStewardRequestPolicy(path = join(import.meta.dir, '..', '..', 'graphs', 'policies', 'resource-steward-requests.yaml')): StewardRequestPolicy {
@@ -48,7 +48,9 @@ export function readStewardRequestPolicy(path = join(import.meta.dir, '..', '..'
     if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error(`resource-steward-requests policy: ${field} must be a number (${path})`);
     return Math.min(24 * 60, Math.max(1, v)) * 60_000;
   };
-  return { pregateWindowMs: min('pregate_same_head_window_min'), judgeWindowMs: min('judge_same_cell_window_min') };
+  const sweep = doc && typeof doc === 'object' ? doc.pregate_sweep_max_per_tick : undefined;
+  if (typeof sweep !== 'number' || !Number.isFinite(sweep)) throw new Error(`resource-steward-requests policy: pregate_sweep_max_per_tick must be a number (${path})`);
+  return { pregateWindowMs: min('pregate_same_head_window_min'), judgeWindowMs: min('judge_same_cell_window_min'), pregateSweepMaxPerTick: Math.min(300, Math.max(1, Math.floor(sweep))) };
 }
 
 /** The ledger side of the dedupe: bodies of mail this sender posted since `sinceIso` carrying every ref in `refs`. */
@@ -72,10 +74,30 @@ export function msgStoreSentLookup(all: (sql: string, args: readonly (string | n
   };
 }
 
+/** PREGATE-RESUBMIT-ORPHAN-HEAD — one pregate-light job on the gate desk (idempotent by (pr, head): the same head = the same job). */
+export type StewardDeskSubmit = (job: { pr: number; head: string; by: string }) => { key: string; status: string; reused: boolean; requeued: boolean };
+
+/** Requester when the PR's author seat is not a known seat (its done job is collected by this address). */
+export const STEWARD_DESK_REQUESTER = 'steward';
+
+/** The live desk door: `eln job submit --kind pregate-light --by <by> --param pr=<n> --param head=<sha>` in this process. */
+export function liveStewardDeskSubmit(stateRoot?: string): StewardDeskSubmit {
+  return ({ pr, head, by }) => {
+    const gd = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
+    const { submit } = require('../kit/gate-desk/index.js') as typeof import('../kit/gate-desk/index.js');
+    const root = stateRoot ?? (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
+    const r = submit(gd.liveDeskStore(root), gd.loadJobKinds(), { kind: 'pregate-light', by, params: { pr: String(pr), head } }, Date.now());
+    return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued };
+  };
+}
+
 /** Routine requests as ledger mail (judge requests → the org map's veto owner · JUD-SPLIT-FU-CONSUMERS) from the HQ seat (one per PR head / judge cell — the steward dedupes).
  *  RESOURCE-STEWARD-REQUEST-DEDUPE — with `dedupe`, the same request already in the ledger inside its policy window (any
  *  process of this sender: a duplicate TUI, a restarted one) is not mailed again; it counts as sent. */
-export function liveStewardRequests(post: (mail: { from: string; to: string; kind: string; intent: 'request'; body: string; refs: string[] }) => unknown, actor = 'OP', orgDeps: OrgDeps = {}, dedupe?: StewardRequestDedupe):
+/** PREGATE-RESUBMIT-ORPHAN-HEAD (12-18: 93 non-draft PRs with no receipt on their current head) — with `desk`, a pregate row is
+ *  submitted to the gate desk directly (by = the author seat · UNKNOWN → «steward»): a mail to an author seat with no body
+ *  (OP · a stopped hand) evaporated. Mail is only the fallback when the desk refuses or throws (fail-open). */
+export function liveStewardRequests(post: (mail: { from: string; to: string; kind: string; intent: 'request'; body: string; refs: string[] }) => unknown, actor = 'OP', orgDeps: OrgDeps = {}, dedupe?: StewardRequestDedupe, desk?: StewardDeskSubmit):
   Pick<StewardDeps, 'requestPregate' | 'requestJudge'> {
   const alreadySent = (refs: string[], windowOf: (p: StewardRequestPolicy) => number, same: (body: string) => boolean, what: Record<string, unknown>): boolean => {
     if (!dedupe) return false;
@@ -92,6 +114,17 @@ export function liveStewardRequests(post: (mail: { from: string; to: string; kin
   };
   return {
     requestPregate: (row) => {
+      const fullHead = row.headSha && row.headSha.length >= 40 ? row.headSha : null;
+      if (desk && fullHead) {
+        const by = row.seat === 'UNKNOWN' ? STEWARD_DESK_REQUESTER : row.seat;
+        try {
+          const job = desk({ pr: row.pr, head: fullHead, by });
+          dedupe?.log?.('steward-pregate-desk', { pr: row.pr, head: row.head, by, key: job.key, status: job.status, reused: job.reused, requeued: job.requeued });
+          return true;
+        } catch (error) {
+          dedupe?.log?.('steward-pregate-desk-failed', { pr: row.pr, head: row.head, by, error: String(error).slice(0, 200) });
+        }
+      }
       if (row.seat === 'UNKNOWN') return false;
       // The head rides as a structured ref (`head:<sha>`); mail sent before that ref existed is matched by its body line.
       const refs = [`pr:${row.pr}`, 'steward:pregate', `head:${row.head}`];

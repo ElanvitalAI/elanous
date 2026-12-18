@@ -82,6 +82,17 @@ describe('WEAVE-PLAY-CANVAS phase machine ⊕ overlay', () => {
     expect(playStatusLine(phase)).toBe('플레이 · sim · 기본 · 끝남 · 노드 4 · 0원');
   });
 
+  test('a blocked publish keeps earlier completed nodes green', async () => {
+    const door = fakePlayDoor(2);
+    const phase = phaseOf(await playWeave(door.client, FAKE_GRAPH_ID, playRequest(intent)));
+    if (!('result' in phase)) throw new Error('Expected a play result');
+    const steps = phase.result.steps.map(step =>
+      step.type === 'node-exit' && step.node === 'publish' ? { ...step, outcome: 'blocked' } : step);
+    expect(canvasStatusOf({ ...phase.result, steps })).toEqual({
+      intake: 'done', draft: 'done', review: 'done', publish: 'blocked',
+    });
+  });
+
   test('another set takes the other exit — failed review → escalate waits for a person', async () => {
     const door = fakePlayDoor(1);
     const phase = phaseOf(await playWeave(door.client, FAKE_GRAPH_ID, playRequest({ ...intent, set: '거절' })));

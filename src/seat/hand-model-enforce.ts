@@ -187,6 +187,16 @@ export function readUsedShareLive(usagePath = llmUsageCachePath()): (provider: s
 }
 
 /**
+ * BRAIN-SUPPLIER-BYPASS (대표 12-18 18:2x · r1 ①): the ONE mix draw seed for a hand — launch (resolveHandSupplyModel), the enforce
+ * sweep (enforceHandModelPolicy) and the claim directive (model-by-difficulty directiveFor · seed = the cell) agree: the seat's
+ * current cell when it has one, else the seat id. Same seed + same live mix row = same pick, so the sweep never undoes a launch.
+ */
+export function handPickSeed(seat: string, cell?: string | null): string {
+  const c = String(cell ?? '').trim();
+  return c || String(seat ?? '').trim().toUpperCase();
+}
+
+/**
  * 새 탭 기동(els seat · update-seat · seat boot)의 공급 계획 모델 계산.
  * HAND-* 좌석에 대해 현재 지시문의 티어(없으면 medium)로 라이브 walk(pickHandModel)를 실행한다 —
  * 낡은 지시문(예: 옛 정책 모델)이어도 지금 공급 계획의 pick을 반환한다.
@@ -198,6 +208,10 @@ export function resolveHandSupplyModel(
     readonly usedShare?: (provider: string) => number | null;
     readonly pick?: typeof pickHandModel;
     readonly defaultTier?: DifficultyTier;
+    /** BRAIN-SUPPLIER-BYPASS (대표 12-18 18:2x): the mix draw seed — with it the tier's mix.yaml row (base × pace × phase) picks the
+     *  first model, like a cell claim (directiveFor). Without one the walk took the plan order as written and every new hand opened
+     *  on its first entry (codex terra · 28 of 29 live eln hands 12-18). Absent = handPickSeed(seat, the directive's cell). */
+    readonly seed?: string;
   } = {},
 ): { readonly provider: string; readonly model: string } | null {
   const normalized = String(seat ?? '').trim().toUpperCase();
@@ -206,7 +220,8 @@ export function resolveHandSupplyModel(
   const tier: DifficultyTier = prior?.tier ?? opts.defaultTier ?? 'medium';
   const pick = opts.pick ?? pickHandModel;
   const share = opts.usedShare ?? readUsedShareLive();
-  const picked = pick(tier, share, { use: 'implementation' });
+  const seed = opts.seed ?? handPickSeed(normalized, prior?.cell);
+  const picked = pick(tier, share, { use: 'implementation', seed });
   if (picked.none) return null;
   return { provider: picked.provider, model: picked.model };
 }
@@ -291,7 +306,8 @@ export function enforceHandModelPolicy(rows: readonly HandModelTabRow[], env: Ha
     // eln 계열: 지시문(claim 행)의 티어로 라이브 walk 재실행 — 국면 전환은 다른 pick을 낸다.
     const prior = readSeatModelDirective(env.root, seat);
     const tier: DifficultyTier = prior?.tier ?? row.tier ?? 'medium';
-    const pickOut = pick(tier, env.usedShare, { use: 'implementation' });
+    // r1 ①: the same seed as the launch and the claim — the sweep re-draws the same mix pick instead of the plan's first entry.
+    const pickOut = pick(tier, env.usedShare, { use: 'implementation', seed: handPickSeed(seat, prior?.cell ?? row.cell) });
     const expected = pickOut.none ? String(pickOut.note) : `${pickOut.provider}/${pickOut.model}`;
     const same = !pickOut.none && sameHandModel(row.model, pickOut);
     if (!isElnRuntime(row.runtime)) {

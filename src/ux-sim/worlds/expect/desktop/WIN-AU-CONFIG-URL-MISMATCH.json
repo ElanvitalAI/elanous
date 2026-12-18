@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-AU-CONFIG-URL-MISMATCH": {
+      "expect": "green",
+      "greenSince": "WIN-AU-CONFIG-URL-MISMATCH",
+      "reason": "The signed Windows build writes a generic app-update.yml url; a missing url is judged against the build-embedded feed while signer and sha512 checks stay fail-closed."
+    }
+  }
+}

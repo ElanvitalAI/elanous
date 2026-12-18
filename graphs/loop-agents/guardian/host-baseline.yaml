@@ -89,13 +89,30 @@ items:
     sense: { plist-key: { file: ~/Library/LaunchAgents/dev.elanous.els.plist, key: ProgramArguments } }
     expect: { contains: '--http' }
   # ── 홈 루트 디렉토리 정책 (HOST-DIR-POLICY-YAML · 대표 12-01 09:4x «원격 디렉토리 정책부터» — cc2·cx4 류 루트 얼룩) ──
-  - id: home-dirs-new
-    why: 홈 루트의 새 최상위 디렉토리는 허용 뿌리 아래에만 생긴다(루트 생성 금지) — 원격 탭의 새 체크아웃·스크래치는 ~/worktrees·~/tmp 아래에
+  - id: home-tidy
+    why: Scan all top-level Elanous work directories in the home directory
     sense:
       dirs:
         root: '~'
-        allow_from: host_layout # root · current migration paths · tool dotdirs from elan-workdir policy
-        window_h: 24        # 이 창 안에 손을 댄 것만 «새» 위반(생성·수정 mtime) — 낡은 얼룩은 카드 없다(사람이 한 번 정리)
+        fingerprints:
+          - { file: .git/config, contains: elanous }
+          - { guard_file: .git, argv: [git, -C, '{dir}', config, --local, --get, remote.origin.url], contains: elanous }
+        live_cwd_argv: [lsof, -d, cwd, -Fn]
+        owner_argv: [git, -C, '{dir}', config, --worktree, --get, elanous.harness.owner]
+        unowned_to: GUARDIAN
+        salvage_dir: ~/elanous/evidence/guardian/home-tidy
+        salvage_probe_argv: [git, -C, '{dir}', rev-list, --all, HEAD, --not, --remotes]
+        salvage_argv: [git, -C, '{dir}', bundle, create, '{bundle}', --all, HEAD]
+        quarantine_dir: ~/elanous/_quarantine
+        quarantine_after_h: 24
+        quarantine_argv: [mv, --, '{dir}', '{quarantine}']
+        quarantine_revert_argv: [mv, --, '{quarantine}', '{dir}']
+        delete_after_h: 336
+        delete_argv: [rm, -rf, --, '{quarantine}']
+        delete_approval_ref: guardian-home-tidy-first-delete
+        delete_approval_title: 'Guardian home-tidy: Approve the first quarantine deletion'
+        protected_registry: ~/.elanous/workspaces.jsonl
+        allow_from: host_layout # root, current migration paths and tool dotdirs
         allow:              # 허용 뿌리 = 정책. 새 뿌리가 필요하면 이 목록에 한 줄(사람의 결정)
           - Applications    # macOS 기본 사용자 뿌리
           - Desktop

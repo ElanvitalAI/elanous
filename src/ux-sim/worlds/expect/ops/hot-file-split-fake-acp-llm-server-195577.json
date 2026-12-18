@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-FAKE-ACP-LLM-SERVER-195577": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Exercises the split server, persisted session and unknown method."
+    }
+  }
+}

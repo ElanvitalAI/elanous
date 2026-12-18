@@ -808,7 +808,6 @@ export function dispatchOnce(store: DeskStore, kinds: JobKinds, deps: DeskDeps):
       if (reg && !reg.has(h)) return false;
       if (kind.lane === 'pregate' && hostHolds.has(h)) return false;
       const rh = meta?.get(h);
-      if (!matchesHostTags(kind, rh?.tags)) return false;
       if (rh) {
         if (excludeHq && (rh.hq === true || rh.roles?.includes('hq'))) return false;
         if (excludeFleet && (rh.fleet === true || rh.roles?.includes('hand') || rh.roles?.includes('fleet'))) return false;

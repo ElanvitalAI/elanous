@@ -6,7 +6,7 @@ import { pluginEnv } from '../plugins/install/plugin-credentials.js';
 import { listInstalledPlugins } from '../plugins/install/plugin-install.js';
 import { executeBashNode } from '../workflow-runtime/nodes/bash.js';
 import { executeCftNode } from '../workflow-runtime/nodes/cft.js';
-import { executeSkillNode } from '../workflow-runtime/nodes/skill.js';
+import { executeSkillNodeEnvelope, type GraphSkillRunner } from '../workflow-runtime/nodes/skill.js';
 import { pluginKindRunName, shellSingleQuote } from '../workflow-runtime/plugin-kind-node.js';
 import type { BashNode, NodeExecContext, WorkflowDeps } from '../workflow-runtime/types.js';
 import type { InProcessHandlerResult } from './in-process-registry.js';
@@ -45,7 +45,7 @@ export interface GraphToolNodeDeps {
   readonly receiptRollupAfterArchive?: (day: string) => void;
   readonly fetch?: GraphToolFetch;
   readonly runBash?: WorkflowDeps['runBash'];
-  readonly runSkill?: WorkflowDeps['runSkill'];
+  readonly runSkill?: GraphSkillRunner;
   readonly callMcp?: (input: GraphToolMcpInvocation) => Promise<unknown>;
   readonly runCft?: (
     method: string,
@@ -70,6 +70,7 @@ export interface ExecuteGraphToolNodeInput {
   readonly stateRoot?: string;
   readonly artifactsDir: string;
   readonly signal?: AbortSignal;
+  readonly assertSkillAllowed?: (skill: string) => void;
   readonly onSecretValues?: (values: readonly string[]) => void;
   readonly deps?: GraphToolNodeDeps;
 }
@@ -502,13 +503,15 @@ export async function executeGraphToolNode(input: ExecuteGraphToolNodeInput): Pr
       ? (input.nodeInput as Record<string, unknown>)
       : {};
   const missing = missingRequiredInputs(entry, inputs);
+  const isSkill = 'skill' in entry.run;
+  const failure = isSkill ? { outcome: 'failed', result: '', evidence: { files: [] } } : { outcome: 'fail' };
   if (missing.length > 0) {
-    return { ok: false, outcome: 'fail', error: `missing required input '${missing[0]}'` };
+    return { ok: false, ...failure, error: `missing required input '${missing[0]}'` };
   }
 
   const secretScope = await resolveScopedSecrets(entry, input.nodeSecrets, root, deps);
   if (!secretScope.ok) {
-    return { ok: false, outcome: 'fail', error: secretScope.error };
+    return { ok: false, ...failure, error: secretScope.error };
   }
   const secrets = secretScope.secrets;
   const variants = collectToolSecretVariants(secrets);
@@ -589,50 +592,38 @@ export async function executeGraphToolNode(input: ExecuteGraphToolNodeInput): Pr
     }
 
     if ('skill' in entry.run) {
-      if (!deps?.runSkill) {
-        return scrubResult({
-          ok: false,
-          outcome: 'fail',
-          error: 'skill tool node requires `deps.toolNode.runSkill`',
-          evidence: { executor: 'skill', kind: entry.kind },
-        });
+      const { name, prompt } = entry.run.skill;
+      const skillName = substituteToolTemplate(name, inputs, secrets, false).text;
+      input.assertSkillAllowed?.(skillName);
+      const slash = skillName.indexOf('/');
+      const plugin = slash === -1 ? entry.plugin : skillName.slice(0, slash);
+      const slug = slash === -1 ? skillName : skillName.slice(slash + 1);
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(slug)) {
+        throw new Error(`invalid skill name '${skillName}'`);
       }
-      const skillName = substituteToolTemplate(entry.run.skill.name, inputs, secrets, false).text;
-      const skillPrompt = entry.run.skill.prompt !== undefined
-        ? substituteToolTemplate(entry.run.skill.prompt, inputs, secrets, false).text
-        : undefined;
-      let skillsDir: string | undefined;
-      if (entry.plugin) {
-        try {
-          const installed = listInstalledPlugins(root).find((item) => item.name === entry.plugin);
-          if (installed) skillsDir = join(installed.path, 'skills');
-        } catch {
-          // Installed ledger lookup is best-effort for plugin-local skills directories.
-        }
+      const installed = plugin ? listInstalledPlugins(root).find(item => item.name === plugin) : undefined;
+      if (inputs.ask !== undefined && typeof inputs.ask !== 'string') {
+        throw new Error('skill ask must be a string');
       }
-      const skillDeps: WorkflowDeps = {
-        runSkill: (slug, args) => deps.runSkill!(slug, args, skillsDir ? { skillsDir } : undefined),
-      } as WorkflowDeps;
-      const ctx = {
-        arguments: skillPrompt ?? '',
+      const withArgs = inputs.with === undefined ? {} : inputs.with;
+      if (!withArgs || typeof withArgs !== 'object' || Array.isArray(withArgs)) {
+        throw new Error('skill with must be an object');
+      }
+      const ask = typeof inputs.ask === 'string'
+        ? inputs.ask
+        : prompt === undefined ? '' : substituteToolTemplate(prompt, inputs, secrets, false).text;
+      const result = await executeSkillNodeEnvelope(slug, ask, {
+        with: withArgs as Record<string, unknown>,
         artifactsDir,
-        outputs: {},
-        resolvedProvider: undefined,
-        resolvedModel: undefined,
-        toolPolicy: {},
+        ...(installed ? { skillsDir: join(installed.path, 'skills') } : {}),
+        ...(slash === -1 ? {} : { pluginScoped: true }),
         ...(signal ? { signal } : {}),
-      } as NodeExecContext;
-      const res = await executeSkillNode(
-        { id: nodeId, skill: skillName, ...(skillPrompt !== undefined ? { arguments: skillPrompt } : {}) },
-        ctx,
-        skillDeps,
-      );
+      }, deps?.runSkill);
       return scrubResult({
-        ok: res.ok,
-        outcome: res.ok ? 'ok' : 'fail',
-        result: res.output,
-        ...(res.error ? { error: res.error } : {}),
-        evidence: { executor: 'skill', skill: skillName, kind: entry.kind },
+        ok: result.outcome !== 'failed',
+        outcome: result.outcome,
+        result: result.result,
+        evidence: { ...result.evidence, executor: 'skill', skill: skillName, kind: entry.kind },
       });
     }
 
@@ -739,9 +730,9 @@ export async function executeGraphToolNode(input: ExecuteGraphToolNodeInput): Pr
     const message = cause instanceof Error ? cause.message : String(cause);
     return scrubResult({
       ok: false,
-      outcome: 'fail',
+      ...failure,
       error: message,
-      evidence: { executor: runName, kind: entry.kind },
+      evidence: { ...failure.evidence, executor: runName, kind: entry.kind },
     });
   }
 }

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: LAND-COMMAND-TRAIN-MANAGER-1
+    module: src/ux-sim/sim-world/ops/land-command-train-manager-1.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-HND-REMOTE-TABS-ONE-SPACE-1": {
+      "expect": "green",
+      "reason": "Federated HND tabs include both hands from each host and detect omitted second hands.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DOCTOR-CONTRACT-CLI-TRIGGER": {
+      "expect": "green",
+      "greenSince": "2026-12-18 DOCTOR-CONTRACT-CLI-TRIGGER",
+      "reason": "A CLI-only installation starts elanous doctor --upgrade --json as a detached child from the daemon start and right after a successful elanous update only when the doctor contract has a pending item; a spawn failure or a failing kick never throws; two doors at once run the pass once (the second ends as busy and writes nothing) and a stale lock is taken over."
+    }
+  }
+}

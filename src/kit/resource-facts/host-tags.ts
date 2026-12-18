@@ -11,9 +11,9 @@
 //          schema ⊕ the registry row · 수복과 인계 = an unknown tag is refused at write (validation), a retired host leaves every
 //          selector at once, a consumer that finds no host says so (its own outcome line), never falls back to a list.
 import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { HOST_ROLES, type HostHealth } from './types.js';
+import { HOST_ROLES, type HostHealth, type HostFact } from './types.js';
 
 export const REGISTRY_STATES = ['active', 'retired', 'removed'] as const;
 export type RegistryState = typeof REGISTRY_STATES[number];
@@ -70,8 +70,18 @@ const rec = (v: unknown, key: string): Record<string, unknown> => {
 };
 
 /** Strict parse (throws naming the bad key). */
-export function parseHostTagSchema(text: string): HostTagSchema {
+export function parseHostTagSchema(text: string, path = hostRegistryPolicyPath()): HostTagSchema {
   const d = rec(parseYaml(text), 'document');
+  // Legacy documents keep inline sections. A referenced section must have exactly one owner.
+  for (const key of ['capacity_knobs', 'topics']) {
+    const file = d[`${key}_file`];
+    if (file === undefined) continue;
+    if (key in d || typeof file !== 'string' || !/^[a-z0-9-]+\.yaml$/.test(file)) {
+      throw new Error(`host-registry policy: invalid or conflicting ${key}_file`);
+    }
+    const part = rec(parseYaml(readFileSync(join(dirname(path), file), 'utf8')), file);
+    d[key] = rec(part[key], `${file}.${key}`);
+  }
   const axes: Record<string, { values?: readonly string[]; pattern?: RegExp }> = {};
   for (const [k, v] of Object.entries(rec(d.axes, 'axes'))) {
     const a = rec(v, `axes.${k}`);
@@ -150,7 +160,7 @@ let cached: { path: string; schema: HostTagSchema } | null = null;
 /** The schema (cached per path). Throws when the file is unreadable/invalid — the caller decides how to fail. */
 export function loadHostTagSchema(path = hostRegistryPolicyPath()): HostTagSchema {
   if (cached && cached.path === path) return cached.schema;
-  const schema = parseHostTagSchema(readFileSync(path, 'utf8'));
+  const schema = parseHostTagSchema(readFileSync(path, 'utf8'), path);
   cached = { path, schema };
   return schema;
 }
@@ -229,4 +239,15 @@ export function matchesSelector(h: SelectableHost, sel: Selector | string, schem
 export function selectFrom<T extends SelectableHost>(hosts: readonly T[], sel: string, schema: HostTagSchema | null): T[] {
   const s = parseSelector(sel);
   return hosts.filter(h => matchesSelector(h, s, schema));
+}
+
+/** Ratchet dispatch uses active, ready gate rows from the registry. Preserve the caller's placement order. */
+export function ratchetGateHosts(hosts: readonly HostFact[], schema: HostTagSchema, requested?: readonly string[]): string[] {
+  const eligible = new Set(hosts.filter(h =>
+    /^[a-z0-9][a-z0-9_.-]*$/iu.test(h.host)
+    && !h.hq && (!h.paid || h.paidApproved)
+    && matchesSelector({ host: h.host, tags: h.tags ?? effectiveTags([], h.roles, schema),
+      state: h.state ?? 'active', registryHealth: h.registryHealth ?? registryHealthOf(null, h.health, schema) }, 'role:gate', schema))
+    .map(h => h.host));
+  return requested === undefined ? [...eligible] : [...new Set(requested)].filter(h => eligible.has(h));
 }

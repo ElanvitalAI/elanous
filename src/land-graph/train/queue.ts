@@ -281,7 +281,9 @@ export interface ServeDeps {
   claimTake?(cars: Car[], take: (cars: Car[]) => void): Car[];
   resolve(prs: readonly number[]): Promise<{ cars: Car[]; skipped: { pr: number; why: string; /** GitHub / git unreadable now — stays queued */ transient?: boolean;
     /** TRAIN-INTAKE-REVIEW-PARK: a review hold of this head (review FAIL · hold mark) — stays queued, parked until the admission lifts */
-    hold?: { head: string } }[] }>;
+    hold?: { head: string };
+    /** TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: a named wait (e.g. 'receipt-regate') — stays queued, not struck, logged as a defer */
+    wait?: string }[] }>;
   /** `hooks.onCarLeft` (TRAIN-CAR-LEFT-FREES-FILES): the run calls it once per car the moment that car has its outcome · optional. */
   runTrain(cars: readonly Car[], hooks?: { onCarLeft?(pr: number): void; signal?: AbortSignal; beforeLand?(): boolean; drillAdmission?: DepartureLease }): Promise<TrainRunResult>;
   previousDrillTakeovers?(): ReadonlySet<string>;
@@ -418,7 +420,7 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   const holds = onHold ? skipped.filter((s) => !s.transient && s.hold) : [];
   for (const s of holds) onHold!({ pr: s.pr, why: s.why, head: s.hold!.head });
   const reboarding = new Set(window.filter(q => q.note.includes('reboard-wait:')).map(q => q.pr));
-  const gone = skipped.filter((s) => !s.transient && !(onHold && s.hold) && !(reboarding.has(s.pr) && s.why.startsWith('no same-head GREEN receipt')));
+  const gone = skipped.filter((s) => !s.transient && !s.wait && !(onHold && s.hold) && !(reboarding.has(s.pr) && s.why.startsWith('no same-head GREEN receipt')));
   if (gone.length) {
     const prs = gone.map(s => s.pr);
     if (retainBoarded) {
@@ -442,7 +444,7 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   // parent landed — never while the parent is in another train in flight or parked, never ahead of it
   const exclusions = new Map<number, (typeof skipped)[number] & {
     kind?: 'defer'; reason?: string; with?: number[]; pushedBack?: boolean;
-  }>(skipped.map((skip) => [skip.pr, skip]));
+  }>(skipped.map((skip) => [skip.pr, skip.wait ? { pr: skip.pr, kind: 'defer', reason: skip.wait, why: skip.why } : skip]));
   // TRAIN-BOARD-REVIEW-GATE-FIRST (0.4.13 P0 · 12-12 13:17Z~14:34Z: 6 trains · 3 landed 0 · 19 cars sent back — every PR needs a
   // clearing review since the absence delegation expired, the cars boarded on admission lane 'review' while their review ran, the
   // bundle check (ratchet · tsc · isolation on 3 hosts) went green and only then the land verify read «review fail on this head»;
@@ -522,14 +524,25 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
       ...(withPrs ? { with: withPrs } : {}), ...(reordered ? { pushedBack: true } : {}) });
   }
   let accepted: Car[] = [];
+  // TRAIN-QUEUE-RESOLUTION-CLAIM-BUSY: one omission reason per cause (12-18: «did not return a result or claim was busy» was the
+  // landing audit's #1 refusal and hid three different things — a busy claim lock, a single-lane claim at the take, a fenced departure).
+  const composed = new Set(train.map((car) => car.pr));
+  let takeCalled = false; let takeOffered = new Set<number>(); let fenced = false;
+  const omission = (pr: number) => !composed.has(pr)
+    ? { pr, kind: 'defer' as const, reason: 'resolution-missing', why: 'queue resolution did not return a result' }
+    : !takeCalled ? { pr, kind: 'defer' as const, reason: 'claim-busy', why: 'lane claim lock busy at the take · next pick' }
+    : fenced ? { pr, kind: 'defer' as const, reason: 'fenced', why: 'departure fenced at the take · next pick' }
+    : !takeOffered.has(pr) ? { pr, kind: 'defer' as const, reason: 'lane-claimed', why: 'claimed by the single-PR land graph at the take' }
+    : { pr, kind: 'defer' as const, reason: 'resolution-missing', why: 'queue resolution did not return a result' };
   const logSkipped = (cars: Car[]) => {
     const boarded = new Set(cars.map((car) => car.pr));
-    const omitted = window.filter(({ pr }) => !boarded.has(pr)).map(({ pr }) =>
-      exclusions.get(pr) ?? { pr, kind: 'defer', reason: 'unresolved', why: 'queue resolution did not return a result or claim was busy' });
+    const omitted = window.filter(({ pr }) => !boarded.has(pr)).map(({ pr }) => exclusions.get(pr) ?? omission(pr));
     if (omitted.length) deps.ledger({ event: 'train.intake-skip', skipped: omitted });
   };
   const take = (cars: Car[]) => {
-    if (!cars.length || !canTake()) return;
+    takeCalled = true; takeOffered = new Set(cars.map((car) => car.pr));
+    if (!cars.length) return;
+    if (!canTake()) { fenced = true; return; }
     logSkipped(cars);
     const prs = cars.map(c => c.pr);
     deps.ledger({ event: 'train.take', prs, ...(retainBoarded ? { retained: true } : {}) });

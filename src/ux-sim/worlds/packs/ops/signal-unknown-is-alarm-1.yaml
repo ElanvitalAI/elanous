@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SIGNAL-UNKNOWN-IS-ALARM-1
+    module: src/ux-sim/sim-world/ops/signal-unknown-is-alarm-1.ts

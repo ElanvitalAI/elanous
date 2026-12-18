@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PRETSC-PREGATE-PARITY-ELECTRON": {
+      "expect": "green",
+      "reason": "Both gates accept the Electron type import and reject a missing BrowserWindow member with and without the package.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

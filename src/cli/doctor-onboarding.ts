@@ -26,8 +26,10 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { limitedModeLocale, windowsSetupText } from '../ui/windows-limited-mode.js';
 import { serviceFromScExit, wslPresenceFrom } from '../desktop/wsl-first-run.js';
 import { detectLocale } from '../expression/locale.js';
-import { verifyWinNodePaths, type WinNodeInstallDeps, detectWinNativeNode, loadWinNativeNodePolicy, ensureWinUserPathDir, parseWinUserPathFixLine, winUserPathFixLine } from '../platform/win-node-install.js';
+import { verifyWinNodePaths, type WinNodeInstallDeps, detectWinNativeNode, loadWinNativeNodePolicy, ensureWinUserPathDir, parseWinUserPathFixLine } from '../platform/win-node-install.js';
 import { addLaterLine, wslPrecheck, type WslPrecheck } from './onboarding-wsl.js';
+import { installPwshRuntime, livePwshRuntimeDeps, livePwshRuntimeDoctor, PWSH_RUNTIME_FIX_LINE,
+  type PwshRuntimeDeps, type PwshRuntimeInspection } from '../platform/win-pwsh-runtime.js';
 
 export type OnboardingSide = 'native' | 'wsl';
 export type OnboardingStatus = 'ok' | 'fixable' | 'human' | 'missing' | 'manual' | 'info';
@@ -48,6 +50,11 @@ export interface OnboardingToolSpec {
   installFallback?: Partial<Record<PlatformKey | 'posix', string>>;
   /** Nice to have, never blocking: not counted as a to-do. */
   optional?: boolean;
+  /** WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE: an env row id (`pwsh-runtime`) — while that row is ok or repairable in process this tool is
+   *  the person's choice (`doctor --add <id>`), never a default `--fix` line. */
+  additiveWhen?: string;
+  additiveHuman?: string;
+  additiveHumanKo?: string;
   signIn?: string;
   human?: string;
   humanKo?: string;
@@ -68,6 +75,8 @@ export interface OnboardingEnvRow {
   precheck?: WslPrecheck;
   /** A PATH fix: the directories its line adds (MAC-ONBOARD-FIX-CONVERGE — once the line ran they count as on PATH). */
   pathDirs?: string[];
+  /** `pwsh-runtime` row (WIN-BUNDLED-PWSH7-RUNTIME): the Elanous-owned PowerShell 7 folder's state. */
+  pwshRuntime?: PwshRuntimeInspection;
 }
 type DoctorTier = 'required' | 'optional';
 interface WindowsDoctorPolicy {
@@ -122,6 +131,10 @@ export interface OnboardingDeps {
   pathAdded?: string[];
   /** Optional en/ko locale override for localized onboarding rows. */
   locale?: 'en' | 'ko';
+  /** Windows: the Elanous-owned PowerShell 7 folder and desktop rejection flag (WIN-BUNDLED-PWSH7-RUNTIME) — absent = no `pwsh-runtime` row. */
+  pwshRuntime?: () => PwshRuntimeInspection | null;
+  /** Additive tools the person chose (`doctor --add <id>`) — their rows keep the install line (WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE). */
+  add?: readonly string[];
 }
 
 const POLICY_PATH = join(import.meta.dir, '../../graphs/policies/onboarding-tools.yaml');
@@ -197,6 +210,9 @@ export function loadOnboardingPolicy(text = readFileSync(POLICY_PATH, 'utf8')): 
       install: map(t.install, (x) => (typeof x === 'string' ? x : undefined)),
       installFallback: map(t.install_fallback, (x) => (typeof x === 'string' ? x : undefined)),
       ...(t.optional === true ? { optional: true } : {}),
+      ...(typeof t.additive_when === 'string' ? { additiveWhen: t.additive_when } : {}),
+      ...(typeof t.additive_human === 'string' ? { additiveHuman: t.additive_human } : {}),
+      ...(typeof t.additive_human_ko === 'string' ? { additiveHumanKo: t.additive_human_ko } : {}),
       ...(typeof t.sign_in === 'string' ? { signIn: t.sign_in } : {}),
       ...(typeof t.human_ko === 'string' ? { humanKo: t.human_ko } : {}),
       ...(typeof t.human === 'string' ? { human: t.human } : {}),
@@ -325,6 +341,8 @@ function wslAbsent(deps: OnboardingDeps): boolean {
 function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingPolicy): OnboardingEnvRow[] {
   const rows: OnboardingEnvRow[] = [];
   if (deps.platform === 'win32') {
+    // Check the desktop bundle before other probes can select its pwsh.
+    const runtime = deps.pwshRuntime?.();
     const ver = deps.run('cmd', ['/c', 'ver']);
     rows.push({ id: 'os', status: 'info', value: ver?.stdout.trim() || 'Windows (version unread)' });
     rows.push(windowsUpdateRow(deps));
@@ -353,6 +371,7 @@ function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingP
         ? { id: 'wsl', status: 'fixable', value: `${distros.map((d) => `${d.name} (WSL${d.version})`).join(', ')} · default version is WSL 1`, fix: 'wsl --set-default-version 2' }
         : { id: 'wsl', status: 'ok', value: distros.map((d) => `${d.name} (WSL${d.version} · ${d.state})`).join(', '), human: 'the WSL side is checked by `wsl -e eln doctor --onboarding` inside the distribution' });
     }
+    if (runtime) rows.push(pwshRuntimeRow(runtime));
     // Azure/LTSC/fresh images can lack winget (App Installer) — then winget install lines become a download step (toolRow).
     rows.push(wingetOk(deps) ? { id: 'winget', status: 'ok', value: 'winget available' }
       : { id: 'winget', status: 'human', value: 'winget is not available (App Installer missing)', human: 'install «App Installer» from the Microsoft Store, or use the download links below' });
@@ -374,6 +393,20 @@ function envRows(deps: OnboardingDeps, side: OnboardingSide, policy: OnboardingP
   const proxy = deps.env.HTTPS_PROXY ?? deps.env.https_proxy;
   rows.push({ id: 'proxy', status: 'info', value: proxy ? 'HTTPS proxy set (tools inherit it)' : 'no HTTPS proxy' });
   return rows;
+}
+
+/** `pwsh-runtime: <status>` — anything but ok carries the in-process repair line (unpack again · user scope · no UAC). Below
+ *  the Windows floor the row is a person's step (Windows Update), and `--fix` only re-checks the floor — never installs around it. */
+export function pwshRuntimeRow(r: PwshRuntimeInspection): OnboardingEnvRow {
+  const value = `${r.status} · PowerShell ${r.version} ${r.arch}${r.detail ? ` · ${r.detail}` : ''}`;
+  if (r.status === 'ok') return { id: 'pwsh-runtime', status: 'ok', value, pwshRuntime: r };
+  if (r.status === 'needs-app-folder') {
+    return { id: 'pwsh-runtime', status: 'human', value, pwshRuntime: r,
+      human: 'sign in to Windows with a normal user profile (LOCALAPPDATA must be an absolute folder such as C:\\Users\\<name>\\AppData\\Local), then run doctor again' };
+  }
+  return { id: 'pwsh-runtime', status: r.status === 'needs-os-baseline' ? 'human' : 'fixable', value, fix: PWSH_RUNTIME_FIX_LINE, admin: false,
+    ...(r.status === 'needs-os-baseline' ? { human: 'update Windows (Windows PowerShell 5.1 ⊕ .NET Framework 4.8 · Windows 10 22H2 or Windows 11)' } : {}),
+    pwshRuntime: r };
 }
 
 const feedMessages = {
@@ -498,14 +531,10 @@ function toolRow(t: OnboardingToolSpec, deps: OnboardingDeps, side: OnboardingSi
     return { ...base, status: 'fixable', fix: pathFixLine(dir, deps), human: 'open a new terminal after the fix', pathDirs: [dir] };
   }
   if (onPath === false && p === 'win32') {
-    // 12-10 clean W10: Claude Code lands in %USERPROFILE%\.local\bin and its installer does not add it to PATH. A directory already in
-    // the saved user PATH only needs a new terminal (this process holds the old PATH) — otherwise append it to the user PATH.
+    // The current terminal may still have the old PATH. Only ask for a manual edit if the saved PATH lacks this directory.
     const dir = path!.replace(/\\[^\\]+$/, '');
     if (savedUserPathContains(deps, dir)) return { ...base, onPath: true, ...pathlessStatus(signedIn, t) };
-    return { ...base, status: 'fixable',
-      // WIN-ONBOARD-USER-PATH-EXPAND-SZ — the one user-PATH door (ensureWinUserPathDir): raw ⊕ kind kept, add only, broadcast.
-      fix: winUserPathFixLine(dir),
-      human: 'open a new terminal after the fix' };
+    return { ...base, status: 'human', human: `add "${dir}" to your user PATH, then open a new terminal` };
   }
   if (signedIn === false) return { ...base, status: 'human', human: t.signIn ?? t.human ?? 'sign in once' };
   return { ...base, status: 'ok' };
@@ -760,6 +789,7 @@ export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPo
     const row = toolRow(t, deps, side);
     return otherSide ? withVersionSkew(row, t, deps, side) : row;
   });
+  additiveRows(deps, env, tools, policy);
   nativeReadiness(deps, side, env, tools);
   if (side === 'wsl') tools.push(...wslDevRows(deps, env));
   if (deps.platform === 'win32') {
@@ -786,6 +816,39 @@ export function buildOnboardingReport(deps: OnboardingDeps, policy: OnboardingPo
   }
   const todo = [...env.filter(e => e.id !== 'native-ready'), ...tools].filter((r) => !('optional' in r && r.optional) && (r.status === 'fixable' || r.status === 'human' || r.status === 'manual' || r.status === 'missing')).length;
   return { side, platform: deps.platform, env, tools, todo };
+}
+
+/** WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE (대표 12-16 «시스템 전체 pwsh 7 = 추가형» · 12-18 Azure x64: a clean user got two PowerShell 7s
+ *  from one `--fix`). A tool with `additive_when: <env row>` is the person's choice while that row exists and is not a dead end for
+ *  this run: ok, or repairable in process (its own fix line unpacks the Elanous-owned PowerShell 7). Below the Windows floor / without
+ *  an app folder the row is a person's step and Elanous keeps running on Windows PowerShell 5.1 — the system-wide install is still
+ *  not run by default (it would install around the floor the runtime row asks a person to fix). An installed copy is reported as is;
+ *  `doctor --add <id>` (deps.add) keeps the install line; no such env row (older callers) → unchanged. */
+function additiveRows(deps: OnboardingDeps, env: OnboardingEnvRow[], tools: OnboardingToolRow[], policy: OnboardingPolicy): void {
+  for (const t of policy.tools) {
+    if (!t.additiveWhen || deps.add?.includes(t.id) || !env.some(e => e.id === t.additiveWhen)) continue;
+    const i = tools.findIndex(r => r.tool === t.id);
+    const row = tools[i];
+    if (!row || row.installed) continue;
+    const { fix: _fix, fallback: _fallback, human: _human, ...rest } = row;
+    const human = t.additiveHumanKo && onboardingLocale(deps.env, deps.locale) === 'ko' ? t.additiveHumanKo : t.additiveHuman;
+    tools[i] = { ...rest, status: 'info', optional: true, ...(human ? { human } : {}) };
+  }
+}
+
+/** `doctor --add <id>` for an additive onboarding row (`additive_when` · WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE): the real report with the
+ *  person's choice, then the same fix path as `--fix --yes` on that one row only — no other row's repair runs. null = no such tool here. */
+export function addOnboardingTool(deps: OnboardingDeps, id: string, run: Parameters<typeof applyOnboardingFixes>[1],
+  opts: { onEvent?: (e: OnboardingEvent) => void; policy?: OnboardingPolicy } = {}):
+  { ran: { id: string; line: string; code: number }[]; row: OnboardingToolRow } | null {
+  const policy = opts.policy ?? loadOnboardingPolicy();
+  if (!policy.tools.some(t => t.id === id && t.additiveWhen && t.platforms.includes(deps.platform))) return null;
+  const chosen = { ...deps, add: [...(deps.add ?? []), id] };
+  const before = buildOnboardingReport(chosen, policy);
+  const row = before.tools.find(t => t.tool === id);
+  if (!row) return null;
+  const { ran } = row.fix ? applyOnboardingFixes({ ...before, env: [], tools: [row] }, run, { ...(opts.onEvent ? { onEvent: opts.onEvent } : {}) }) : { ran: [] };
+  return { ran, row: buildOnboardingReport(chosen, policy).tools.find(t => t.tool === id) ?? row };
 }
 
 const codexMessages = {
@@ -830,7 +893,7 @@ export function formatOnboardingReport(r: OnboardingReport, opts?: { locale?: 'e
 
 /** One progress event for the screens (desktop approval guide · installer page · `--events`). */
 export type OnboardingEvent =
-  | { t: 'step'; id: string; status: 'running' | 'done' | 'failed'; line?: string; shellPath?: string }
+  | { t: 'step'; id: string; status: 'running' | 'done' | 'failed'; line?: string; shellPath?: string; reason?: string; warning?: string }
   | { t: 'approval'; status: 'waiting' | 'approved' | 'declined' | 'unavailable'; steps: string[]; reason?: string }
   | { t: 'restart'; resume: boolean };
 /** The one elevated run: every admin line together, one approval. `approved` false = the person said No (nothing changed). */
@@ -839,10 +902,28 @@ export type AdminRunner = (lines: string[]) => { approved: boolean; codes: numbe
 /** `--fix --yes`: user-level fix lines first (each once, through the platform shell), then every line that needs an administrator in
  *  ONE elevated run (ONBOARD-ELEVATE-ONCE) — without an admin runner (not Windows, or a remote session) those lines are reported, not
  *  run. Person-only rows are listed, never run. */
-export function applyOnboardingFixes(r: OnboardingReport, run: (line: string, step?: { id: string; pwsh?: string; fallback?: string }) => { code: number; output: string; shellPath?: string },
+/** One fix line's outcome. `error` = the line threw (its message) · `warning` = it finished but left something behind. */
+export type OnboardingFixRan = { id: string; line: string; code: number; admin?: boolean; error?: string; warning?: string };
+/** Runs one fix line. `warning` = a leftover that does not change `code` (a locked staging folder). */
+export type OnboardingFixRunner = (line: string, step?: { id: string; pwsh?: string; fallback?: string }) =>
+  { code: number; output: string; shellPath?: string; warning?: string };
+
+/** WIN-DOCTOR-FIX-ROW-ISOLATION — one line's exception is that line's failure, never the whole run's (12-18 arm64 clean user: the
+ *  Python line's staging EPERM stopped `--fix` before the pwsh-runtime line). No line depends on an earlier one succeeding — a
+ *  non-zero line already let the next run, and the onboarding policy declares no ordering beyond «powershell-7 first». */
+function runFixLine(run: OnboardingFixRunner, line: string, step: { id: string; pwsh?: string; fallback?: string }) {
+  try { return run(line, step); }
+  catch (e) {
+    const err = e as NodeJS.ErrnoException;
+    const error = `${err?.code ? `${err.code}: ` : ''}${err?.message ?? String(e)}`.replace(/^(\w+): \1: /, '$1: ');
+    return { code: 1, output: error, error };
+  }
+}
+
+export function applyOnboardingFixes(r: OnboardingReport, run: OnboardingFixRunner,
   opts: { runAdmin?: AdminRunner; onEvent?: (e: OnboardingEvent) => void; adminUnavailable?: string; skip?: ReadonlySet<string> } = {}):
-  { ran: { id: string; line: string; code: number; admin?: boolean }[]; approval?: 'approved' | 'declined' | 'unavailable'; restartNeeded?: boolean } {
-  const ran: { id: string; line: string; code: number; admin?: boolean }[] = [];
+  { ran: OnboardingFixRan[]; approval?: 'approved' | 'declined' | 'unavailable'; restartNeeded?: boolean } {
+  const ran: OnboardingFixRan[] = [];
   const seen = new Set<string>(opts.skip ?? []);
   const admin: { id: string; line: string }[] = [];
   const emit = opts.onEvent ?? (() => {});
@@ -854,9 +935,10 @@ export function applyOnboardingFixes(r: OnboardingReport, run: (line: string, st
     seen.add(row.fix);
     if (row.admin) { admin.push({ id: row.id, line: row.fix }); continue; }
     emit({ t: 'step', id: row.id, status: 'running', line: row.fix });
-    const res = run(row.fix, { id: row.id, pwsh, fallback: row === first ? first.fallback : undefined });
-    ran.push({ id: row.id, line: row.fix, code: res.code });
-    emit({ t: 'step', id: row.id, status: res.code === 0 ? 'done' : 'failed', ...(res.shellPath && { shellPath: res.shellPath }) });
+    const res: ReturnType<OnboardingFixRunner> & { error?: string } = runFixLine(run, row.fix, { id: row.id, pwsh, fallback: row === first ? first.fallback : undefined });
+    ran.push({ id: row.id, line: row.fix, code: res.code, ...(res.error && { error: res.error }), ...(res.warning && { warning: res.warning }) });
+    emit({ t: 'step', id: row.id, status: res.code === 0 ? 'done' : 'failed', ...(res.shellPath && { shellPath: res.shellPath }),
+      ...(res.error && { reason: res.error }), ...(res.warning && { warning: res.warning }) });
   }
   if (!admin.length) return { ran };
   const steps = admin.map((a) => a.id);
@@ -879,11 +961,13 @@ export function applyOnboardingFixes(r: OnboardingReport, run: (line: string, st
  *  counts its directories as on PATH for the re-check (the person's next terminal reads the startup file). */
 export function settleOnboardingFixes(deps: OnboardingDeps, run: Parameters<typeof applyOnboardingFixes>[1],
   opts: { runAdmin?: AdminRunner; onEvent?: (e: OnboardingEvent) => void; adminUnavailable?: string; maxPasses?: number; policy?: OnboardingPolicy } = {}):
-  { report: OnboardingReport; ran: { id: string; line: string; code: number; admin?: boolean }[]; approval?: 'approved' | 'declined' | 'unavailable'; restartNeeded?: boolean; passes: number } {
+  { report: OnboardingReport; ran: OnboardingFixRan[]; approval?: 'approved' | 'declined' | 'unavailable'; restartNeeded?: boolean; passes: number;
+    /** 1 when any line that ran failed (threw or exited non-zero) — every other line still ran. */
+    exitCode: 0 | 1 } {
   const { maxPasses = 3, policy = loadOnboardingPolicy(), ...applyOpts } = opts;
   const done = new Set<string>();
   const added: string[] = [];
-  const ran: { id: string; line: string; code: number; admin?: boolean }[] = [];
+  const ran: OnboardingFixRan[] = [];
   let approval: 'approved' | 'declined' | 'unavailable' | undefined;
   let restartNeeded: boolean | undefined;
   let report = buildOnboardingReport(deps, policy);
@@ -903,7 +987,8 @@ export function settleOnboardingFixes(deps: OnboardingDeps, run: Parameters<type
     restartNeeded ||= res.restartNeeded;
     report = buildOnboardingReport({ ...deps, pathAdded: added }, policy);
   }
-  return { report, ran, ...(approval ? { approval } : {}), ...(restartNeeded ? { restartNeeded } : {}), passes };
+  return { report, ran, ...(approval ? { approval } : {}), ...(restartNeeded ? { restartNeeded } : {}), passes,
+    exitCode: ran.some((x) => x.code !== 0) ? 1 : 0 };
 }
 
 function liveProbe(env: OnboardingDeps['env']): OnboardingDeps['run'] {
@@ -923,13 +1008,16 @@ export function liveOnboardingDeps(): OnboardingDeps {
     platform, env, home: homedir(), exists: (p) => existsSync(p),
     isDirectory: p => { try { return statSync(p).isDirectory(); } catch { return false; } },
     run: liveProbe(env),
+    ...(platform === 'win32' ? { pwshRuntime: () => livePwshRuntimeDoctor(env) } : {}),
     procVersion: () => { try { return readFileSync('/proc/version', 'utf8'); } catch { return null; } },
   };
 }
 
 export function liveOnboardingFixRunner(platform: PlatformKey, parent = process.env,
   execute: (file: string, args: string[], opts: import('node:child_process').SpawnSyncOptionsWithStringEncoding) =>
-    { status: number | null; stdout?: string; stderr?: string } = spawnSync): Parameters<typeof applyOnboardingFixes>[1] {
+    { status: number | null; stdout?: string; stderr?: string } = spawnSync,
+  pwshRuntime: () => PwshRuntimeDeps | null = () => livePwshRuntimeDeps(parent, execute),
+  python: () => Pick<ReturnType<typeof windowsPython>, 'repair'> = () => windowsPython({ env: parent, home: homedir(), exists: existsSync })): OnboardingFixRunner {
   let shell: ReturnType<typeof resolvePowerShell> | undefined;
   const resolve = (discovered?: string) => resolvePowerShell(parent, { discovered, probe: execute });
   const windows = platform === 'win32';
@@ -943,10 +1031,18 @@ export function liveOnboardingFixRunner(platform: PlatformKey, parent = process.
       } });
       return { code: added.ok ? 0 : 1, output: added.ok ? `user PATH ${added.updated ? '+=' : 'has'} ${pathDir}` : `user PATH: ${added.error}` };
     }
+    // The Elanous-owned PowerShell 7 is unpacked in process (WIN-BUNDLED-PWSH7-RUNTIME) — hash, signatures and the atomic move
+    // live in one function; a shell line could not hold them.
+    if (windows && line === PWSH_RUNTIME_FIX_LINE) {
+      const deps = pwshRuntime();
+      if (!deps) return { code: 1, output: 'pwsh-runtime: LOCALAPPDATA is not an absolute folder' };
+      const r = installPwshRuntime(deps);
+      return { code: r.status === 'ok' ? 0 : 1, output: `pwsh-runtime: ${r.status}${r.detail ? ` · ${r.detail}` : ''}` };
+    }
     // Only repair Python here. Running the full doctor again would also apply unrelated fixes.
     if (platform === 'win32' && line === pythonFixLine) {
-      const state = windowsPython({ env: parent, home: homedir(), exists: existsSync }).repair();
-      return { code: state.ok ? 0 : 1, output: state.value };
+      const state = python().repair();
+      return { code: state.ok ? 0 : 1, output: state.value, ...(state.warning && { warning: state.warning }) };
     }
     const installing = windows && step?.id === 'powershell-7';
     const attempt = (command: string) => {

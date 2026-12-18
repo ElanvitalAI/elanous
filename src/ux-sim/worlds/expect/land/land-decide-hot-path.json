@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-DECIDE-HOT-PATH": {
+      "expect": "green",
+      "greenSince": "2026-12-17 LAND-DECIDE-HOT-PATH",
+      "reason": "Fifty recorded decisions retain parity, cached raw reads avoid repeated hosts, changed heads are re-decided, and stage timings fit the budget."
+    }
+  }
+}

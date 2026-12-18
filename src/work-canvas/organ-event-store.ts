@@ -231,7 +231,9 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
         const gen = events.reduce((g, e) => Math.max(g, e.gen ?? 1), 0) || 1;
         out.push({ ...meta, gen, lastSeq: events[events.length - 1]?.seq ?? 0, lastAt: events[events.length - 1]?.at ?? null, dissolved: isDone(events, gen) });
       }
-      return out.sort((a, b) => ((a.lastAt ?? '') < (b.lastAt ?? '') ? 1 : -1)).slice(0, policy.store.listMax);
+      out.sort((a, b) => ((a.lastAt ?? '') < (b.lastAt ?? '') ? 1 : -1));
+      // Strict prefix reads need complete membership before Overview filters dissolved organs.
+      return options?.strict && options.prefix ? out : out.slice(0, policy.store.listMax);
     },
   };
   return store;

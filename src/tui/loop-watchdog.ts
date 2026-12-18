@@ -56,6 +56,7 @@ export interface LoopWatchdogOptions {
   /** Wall clock base of `shared[SLOT_BEAT]` (Date.now() at start). */
   sharedBase?: number;
   wallNow?: () => number;
+  onStall?: (ms: number) => void;
   onDegrade?: () => void;
   onRecover?: () => void;
 }
@@ -122,6 +123,7 @@ export function createLoopWatchdog(opts: LoopWatchdogOptions): LoopWatchdog {
     if (ms > stallMs) {
       consecutive += 1;
       lastStallAt = t;
+      try { opts.onStall?.(ms); } catch { /* keep watchdog degradation independent of repair */ }
       safeLog('stall', { ms: Math.round(ms), phase: phaseName, consecutive, degraded: isDegraded });
       if (!isDegraded && consecutive >= consecutiveLimit) {
         isDegraded = true;

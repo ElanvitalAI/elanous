@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE
+    module: src/ux-sim/sim-world/ops/pwa-hosting-strategy-shell-vs-compute.ts

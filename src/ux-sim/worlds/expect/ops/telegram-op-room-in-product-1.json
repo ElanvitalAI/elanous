@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TELEGRAM-OP-ROOM-IN-PRODUCT-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Each bot replies in its own chat and the shared Telegram room message reaches OP mail exactly once."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELS-SEAT-MODEL-AGY": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "ELS rejects agy with invalid-provider-or-model before IPC and forwards openrouter."
+    }
+  }
+}

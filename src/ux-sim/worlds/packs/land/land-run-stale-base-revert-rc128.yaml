@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LAND-RUN-STALE-BASE-REVERT-RC128
+    module: src/ux-sim/sim-world/land/land-run-stale-base-revert-rc128.ts

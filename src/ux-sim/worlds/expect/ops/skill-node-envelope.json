@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SKILL-NODE-ENVELOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "A runGraph skill invocation receives ask and with, then routes its text and verified file reference to done"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-SCREEN-AR-GUIDE-SCHEMA
+    module: src/ux-sim/sim-world/desktop/rtcu-screen-ar-guide-schema.ts

@@ -320,7 +320,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, devices: {
   let snapshot: TrainSnapshot | null = null;
   return {
     registerDevTaskGap: () => registerLiveDevTaskGap(stateRoot),
-    readLedger() { try { return (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedger(stateRoot); } catch { return null; } },
+    readLedger() { try { return (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedgerIndex(stateRoot).rows(); } catch { return null; } },
     async listPrs() {
       try {
         snapshot = devices.snapshot ? devices.snapshot() : (require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js')).readLandTickSnapshot(stateRoot);

@@ -7,12 +7,41 @@ import { readFileSync } from 'node:fs';
 import { openMsgStore } from '../msg/msg-store.js';
 import { listCoordEvents } from '../context-bus/coord-events.js';
 import { recordExternalEvent } from '../context-bus/external-events.js';
+import { registerGraphRunMsgSubscribers, saveGraphExternalSubscription, saveGraphRunMsgSubscriber } from '../graph-runner/graph-run-msg-subscriptions.js';
 import { createGraphEventBus } from '../graph-runner/graph-events.js';
 import { registerGraphSubscriptions, type GraphSubgraphAppendProposal } from '../graph-runner/graph-subscriptions.js';
 import { registerReleaseGraphEventAdapters, RELEASE_RUN_OP_SUMMARY_INTERVAL_MS } from './graph-event-adapters.js';
 import { decideGraphApproval, runGraph, type GraphRunOptions } from '../graph-runner/runner.js';
 import { classifyGateShadow } from '../../scripts/release-loop/gate-triage-node.js';
 import { writeReleaseGraphFixture } from '../../test/helpers/release-graph-fixture.js';
+
+test('live LAND-GRAPH run and external mail reach TRAIN-MANAGER without direct OP delivery', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'land-event-adapters-'));
+  const scope = { graphId: 'land-graph', runId: 'train' };
+  const bus = createGraphEventBus();
+  const dispose = registerGraphRunMsgSubscribers(bus, scope, root);
+  try {
+    mkdirSync(join(root, 'graph-runs', 'land-graph'), { recursive: true });
+    writeFileSync(join(root, 'graph-runs', 'land-graph', 'train.json'), JSON.stringify(scope));
+    saveGraphRunMsgSubscriber(root, 'land-graph', 'train', { to: 'OP', type: 'node-start' });
+    saveGraphExternalSubscription(root, { ...scope, channel: 'msg', target: 'OP', type: 'node-end' });
+    const source = { kind: 'node' as const, nodeId: 'land-one' };
+    await bus.publish({ ...scope, source, type: 'node-start' });
+    await bus.publish({ ...scope, source, type: 'node-end', data: { outcome: 'fail' } });
+    await bus.flush();
+    const store = openMsgStore(join(root, 'msg', 'messages.db'));
+    try {
+      expect(store.listByRecipient('OP')).toHaveLength(0);
+      expect(store.listByRecipient('TRAIN-MANAGER').map(m => m.body)).toEqual([
+        expect.stringContaining('Graph land-graph / run train · node-start · node=land-one'),
+        expect.stringContaining('Graph land-graph / run train · node-end · node=land-one · outcome=fail'),
+      ]);
+    } finally { store.close(); }
+  } finally {
+    dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('release graph events reach OP inbox, context journal and TC stage mail once per scoped event', async () => {
   const root = mkdtempSync(join(tmpdir(), 'release-event-adapters-'));
@@ -213,6 +242,9 @@ test('live OP inbox receives production gate failure and ARG repair lifecycle ev
         input: { version: '0.3.6', previousVersion: '0.3.5', gateExecutor: 'pod' }, deps: {
           root, releaseGraphEventAdapters: true,
           runBash: async (command: string, opts) => {
+            // This fixture has no signed installer. Use the unsigned path without an upload approval.
+            if (command.includes('desktop-win-sign-node.ts'))
+              return { exitCode: 0, stdout: JSON.stringify({ outcome: 'partial' }), stderr: '' };
             // The release graph cutover switch selects a declared route, not generic ok.
             if (command.includes('gate-cutover-switch-node.ts'))
               return { exitCode: 0, stdout: JSON.stringify({ outcome: 'legacy' }), stderr: '' };

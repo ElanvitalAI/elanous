@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SHARP-PACKAGING": {
+      "expect": "green",
+      "greenSince": "2026-12-18 DESKTOP-SHARP-PACKAGING",
+      "reason": "Desktop rejects missing target addons and exports a PNG using unpacked sharp."
+    }
+  }
+}

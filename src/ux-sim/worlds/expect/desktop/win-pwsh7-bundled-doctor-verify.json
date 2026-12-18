@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PWSH7-BUNDLED-DOCTOR-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-PWSH7-BUNDLED-DOCTOR-VERIFY",
+      "reason": "Doctor verifies the desktop tree and Microsoft signatures, skips damaged, invalid or wrong-architecture bundles and repairs the native user runtime."
+    }
+  }
+}

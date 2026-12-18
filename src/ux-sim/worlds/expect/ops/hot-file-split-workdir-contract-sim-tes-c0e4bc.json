@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-WORKDIR-CONTRACT-SIM-TES-C0E4BC": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The smaller entry registers both independent suites and all eleven original cases pass."
+    }
+  }
+}

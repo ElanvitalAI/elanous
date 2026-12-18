@@ -86,9 +86,14 @@ test('hosts short (host full · test cap 3): a scale-up row, sized to what the c
 test('no stage-slots snapshot → cap null → the scale room is the host room again', () => {
   scene({ freeSlots: 8, cap: null }, (root) => {
     overTarget(root);
-    const lane = liveScaleTick(root, { nowMs: now }).lanes.find((l) => l.lane === 'pregate');
+    const report = liveScaleTick(root, { nowMs: now });
+    const lane = report.lanes.find((l) => l.lane === 'pregate');
     expect(lane?.room).toBe(7); // 8 free less the one running pregate
     expect(lane?.capBound).toBeUndefined();
+    // GATE-DESK-TICK-SUBTHREAD-TIMEOUT: the tick names its steps in last-scale.json (an over-budget tick shows which one was slow)
+    expect(Object.keys(report.budget.phasesSec ?? {}).sort()).toEqual(['jobs', 'plan', 'room']);
+    const written = JSON.parse(readFileSync(join(deskRoot(root), 'last-scale.json'), 'utf8')) as typeof report;
+    expect(written.budget.phasesSec).toEqual(report.budget.phasesSec);
   });
 });
 

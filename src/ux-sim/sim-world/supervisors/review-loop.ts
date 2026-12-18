@@ -12,8 +12,8 @@
 //                            gemini-acp · its flags --acp --acp-backend agy)
 //   SUP-REVIEW-BOTH-BLOCKED: no Claude account ⊕ agy at its limit ⊕ codex L3 → grok (usage under cap) · grok over cap → one 판정국 delta-waiver card to
 //                            OP (the L0 since the JUD tabs retired 12-01 · one per head · no review) · GLM 0
-//   SUP-REVIEW-NO-RESULT:    a review with no result for no_result_min → stopped (exact pid) and run again · a stall is never charged
-//                            as a retry nor an incident (#43764: stalls carry no evidence about the diff)
+//   SUP-REVIEW-NO-RESULT:    a review with no result for no_result_min → stopped (exact pid) and run again · under-budget stalls incur
+//                            no retry charge or incident (#43764: stalls carry no evidence about the diff)
 //   SUP-REVIEW-ADOPT-STALE:  (REVIEW-LOOP-CLEAR-STALE) a same-head FAIL result no run of this loop owns (another host's capsule) →
 //                            settled on the first tick (triage file → the land graph reads warn) · no review spawned for it · once only ·
 //                            a PR whose only result is for its OLD head → reviewed on the new head, the old result never applied
@@ -44,7 +44,7 @@ const SEC_PATH = 'src/auth/session.ts';
 type Outcome = { kind: 'result'; verdict: string; mustFix?: string[]; shouldFix?: string[]; security?: string[] } | { kind: 'overload' } | { kind: 'stall' } | { kind: 'cap' };
 interface Mail { key: string; to: string; body: string; kind: string }
 
-function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; gemini?: boolean; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome }) {
+export function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; gemini?: boolean; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome }) {
   const stateRoot = join(ctx.universeRoot, 'state'); mkdirSync(stateRoot, { recursive: true });
   const results = join(ctx.universeRoot, 'review-results'); mkdirSync(results, { recursive: true });
   let clock = T0;
@@ -102,7 +102,13 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
   const card = loadCard(ID);
   const home = agentHome(stateRoot, ID);
   // the run's log path carries the pid for the fake log reader (the live door reads the file)
-  const body = createReviewLoopBody({ stateRoot, card }, deps);
+  const loop = createReviewLoopBody({ stateRoot, card }, deps);
+  const incidents: { key: string; owner: string }[] = [];
+  const body: typeof loop = { ...loop, async observe(context) {
+    const observation = await loop.observe(context);
+    for (const { key, owner } of observation.incidents ?? []) incidents.push({ key, owner });
+    return observation;
+  } };
   const ports: AgentPorts = { memory: fileAgentMemory(stateRoot, ID, card.supervisor), post: (k, to, b, kind) => deps.post(k, to, b, kind ?? 'info') as number | null, beat: () => {} };
   const tick = async (min: number): Promise<TickReport> => {
     clock = T0 + min * MIN; finish();
@@ -114,7 +120,7 @@ function world(ctx: SimWorldScenarioContext, o: { prs: number[]; cap: number; co
     }
     return (await supervisorTick(card, body, ports, new Date(clock))).report;
   };
-  return { tick, spawned, stopped, mails, results, state: () => readReviewLoopState(home), held, repairs, push };
+  return { tick, incidents, spawned, stopped, mails, results, state: () => readReviewLoopState(home), held, repairs, push };
 }
 
 const glmPicks = (spawned: readonly { reviewer: string; args: string[] }[]) => spawned.filter(s => /glm|z-?ai|zhipu/iu.test(`${s.reviewer} ${s.args.join(' ')}`)).length;
@@ -207,7 +213,7 @@ async function noResultScene(ctx: SimWorldScenarioContext): Promise<SimWorldScen
   const obs = { marks, stopped: w.stopped.length, retries: s.retries[k] ?? 0, incidents: s.incidents, spawned: w.spawned.length, held: w.held.size };
   ctx.recorder.event('sup:review-no-result', obs);
   // #43764 81eaa444 (review retries scoped to PR content failures): a stall carries no evidence about the diff — stopped (exact pid)
-  // and run again, never charged, never an incident (was: retry once → incident on the second stall)
+  // and run again without a retry charge while below the stall budget.
   const want = { marks: ['0:review', '10:-', '16:settle', '21:review', '31:-', '37:settle', '42:review'], stopped: 2, retries: 0, incidents: [] as string[], spawned: 3, held: 1 };
   if (JSON.stringify(obs) !== JSON.stringify(want)) return fail('no-result-retry', obs);
   return { ok: true };

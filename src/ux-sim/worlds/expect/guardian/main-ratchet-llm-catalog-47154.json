@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/MAIN-RATCHET-LLM-CATALOG-47154": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The catalog ratchet exits 0 and routed reviews accept only matching responders."
+    }
+  }
+}

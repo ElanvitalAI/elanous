@@ -10,12 +10,13 @@
 //   SYNTH-EVENT   a synthetic event turns the front red green → the next tick prescribes the next oldest
 //   SWEEP         the row is one ELAN-V2 Rx: target holds → verified · due passes unmet → the organ's address (succession)
 //   EDGES         no ledger = quiet ok · corrupt ledger = unknown with the reason · an agent no organ convenes = unknown
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { liveOrganMail, machineSenderOf, mailPolicy, observationPath, observeCoordinatorOrgan, prescriptionsPath } from './coordinator-observe.js';
+import { intakeOrganMail, liveOrganMail, machineSenderOf, mailPolicy, observationPath, observeCoordinatorOrgan, prescriptionsPath } from './coordinator-observe.js';
+import * as coordinatorMail from './coordinator-mail.js';
 import { openMsgStore } from '../../msg/msg-store.js';
 import { loadOrgans, type OrganSpec } from './spec.js';
 import { lintAgentDir, supervisorSeat } from '../../loop-agent/v3/agent-yaml.js';
@@ -105,7 +106,8 @@ test('SYNTH-EVENT: the front red turns green → the next tick prescribes the ne
   db.close();
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: new Date(NOW.getTime() + 60_000), organs: shipped() });
   expect([o.outcome, o.kpi.seatCellsWaiting]).toEqual(['breach', 11]);
-  expect(rx(root, 'mk').map(r => r.unit)).toEqual(['MK-12@0.4.10', 'MK-11@0.4.10']);
+  // TC-STALE-PRESCRIPTION-CLOSE: the green front red's row closes «done» on the same tick (one closing line), then the next red
+  expect(rx(root, 'mk').map(r => [r.unit, r.status])).toEqual([['MK-12@0.4.10', 'open'], ['MK-12@0.4.10', 'done'], ['MK-11@0.4.10', 'open']]);
 });
 
 test('SWEEP (kit/elan-ledger): target holds again → the row is verified · due passes unmet → the organ\'s own address takes it', async () => {
@@ -361,7 +363,7 @@ test('MAIL-STALE: a day-old backlog is acked without rows or replies · fresh ma
 test('AUTHORITY: TC declares the fourteen decisions (brain-swap via GUARDIAN only · mail-drain ⊕ close = act · TC-ACT-DOORS · judge-rerequest = the butler\'s lever · TC-RX-SUB-READER · land-order-pin = TRAIN-MANAGER-ACT-BODY · land-stack-rebind = TRAIN-MANAGER-STACK-REBIND-LEVER · judge-* = JUDGE-BUTLER-ACT-BODY) · the hourly cap stops new rows', async () => {
   const { parse } = await import('yaml');
   const doc = parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml'), 'utf8')) as { organs: Record<string, { decisions: Record<string, { mode: string; owner: string }> }> };
-  expect(Object.keys(doc.organs.tc!.decisions)).toEqual(['assign', 'decompose', 'relaunch', 'brain-swap', 'reviewer-swap', 'judge-rerequest', 'land-order-pin', 'judge-review-core-request', 'judge-scene-request', 'judge-defect-bundle', 'land-repair', 'land-stack-rebind', 'mail-drain', 'close']);
+  expect(Object.keys(doc.organs.tc!.decisions)).toEqual(['assign', 'decompose', 'hand-restart', 'relaunch', 'brain-swap', 'reviewer-swap', 'judge-rerequest', 'land-order-pin', 'judge-review-core-request', 'judge-scene-request', 'judge-defect-bundle', 'brd-ready-refill', 'gate-room-request', 'dsp-reassign', 'land-repair', 'land-stack-rebind', 'mail-drain', 'close']);   // + ORG-SUPPLY-UNDER-TC supply levers
   expect([doc.organs.tc!.decisions['mail-drain']!.mode, doc.organs.tc!.decisions.close!.mode]).toEqual(['act', 'act']);
   expect([doc.organs.tc!.decisions['brain-swap']!.mode, doc.organs.tc!.decisions['brain-swap']!.owner]).toEqual(['guardian', 'GUARDIAN']);
   const { assignCap } = await import('./coordinator-observe.js');
@@ -372,7 +374,7 @@ test('AUTHORITY: TC declares the fourteen decisions (brain-swap via GUARDIAN onl
   writeFileSync(p, Array.from({ length: cap }, (_, i) => JSON.stringify({ kind: 'rx', id: `mk:OLD-${i}@0.4.10@x`, elan: 'MK', kpi: 'seat_cells_waiting', symptom: 's', actor: 'DSP', door: 'd', due: '2026-12-10T08:00:00.000Z', verify: 'v', succession: ['MK', 'OP'], step: 0, status: 'open', at: ago(10) })).join('\n') + '\n');
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'mk-super-agent', now: NOW, organs: shipped() });
   expect([o.outcome, o.prescription, o.why.endsWith(`prescription cap ${cap}/h reached`)]).toEqual(['breach', null, true]);
-  expect(rx(root, 'mk').length).toBe(cap);
+  expect(new Set(rx(root, 'mk').map(r => r.id)).size).toBe(cap);   // no new prescription id (the stale OLD-* rows close · TC-STALE-PRESCRIPTION-CLOSE)
 });
 
 test('r1b m-a (#47294): sub-coordinator rows never spend the general hourly cap — subcoord rows at the cap ⊕ a new one this tick ⊕ a TC breach → both written', async () => {
@@ -455,4 +457,59 @@ test('TC-MAIL-MACHINE-SENDERS-FROM-REGISTRY (OP 12-17 (가)): DSP · BRD info ma
   const port = { ...liveOrganMail(storePath), fileGoal: (id: string) => { goals.push(id); return id; }, reply: () => {} };
   const o = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(), organs: shipped(), mail: port });
   expect([o.mail?.lanes, goals.length]).toEqual([{ DSP: 1, BRD: 1 }, 1]);
+});
+
+// TC-STALE-PRESCRIPTION-CLOSE (지시 12-18 13:2x — tc-super-agent «acted-0 205분» on a front-red row whose cell WIN-BUNDLED-PWSH7-RUNTIME
+// had landed (#47711) 3355 min before): the cell's evidence names the landed PR → the open row closes «done» with the reason on the same
+// tick · the landed cell leaves the hand KPI (landedYellow) · the next red gets its own row.
+test('STALE-CLOSE: the front red lands → its row closes done · the landed cell leaves the hand KPI · the next red is prescribed', async () => {
+  const root = ledger([{ id: 'TC-LANDS', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(3355) },
+    { id: 'TC-NEXT', version: '0.4.10', status: 'yellow', featureOwner: 'TC', updated: ago(1500) }]);
+  const db = new Database(join(root, 'release', 'features.sqlite'));
+  db.exec('ALTER TABLE assignments ADD COLUMN evidence TEXT; CREATE TABLE evidence (feature_id TEXT, version TEXT, ref TEXT, at TEXT, by TEXT);');
+  db.close();
+  // the train ledger is the measured fact behind a «#N MERGED» claim (#47893 r1t m1)
+  mkdirSync(join(root, 'land-graph'), { recursive: true });
+  writeFileSync(join(root, 'land-graph', 'train.jsonl'), `${JSON.stringify({ event: 'train.done', landed: [47711], at: ago(10) })}\n`);
+  // r1t m5: rows whose cell is off the window (a cut board · 0.4.9) or not on the ledger at all are never closed by this rule
+  const offRoot = new Database(join(root, 'release', 'features.sqlite'));
+  offRoot.run("INSERT INTO features VALUES ('TC-OFF', 'TC-OFF', 'TC', NULL, ?)", [ago(5000)]);
+  offRoot.run("INSERT INTO assignments (feature_id, version, status, owner, updated_at, updated_by, priority, evidence) VALUES ('TC-OFF', '0.4.9', 'yellow', NULL, ?, 'sim', NULL, '#47711 MERGED')", [ago(5000)]);
+  offRoot.close();
+  mkdirSync(join(root, 'elan', 'organs', 'tc'), { recursive: true });
+  const kept = (cell: string) => JSON.stringify({ kind: 'rx', id: `tc:${cell}@${ago(5000)}`, elan: 'TC', kpi: 'oldest_cell_wait_min', symptom: 's', actor: 'DSP', door: 'd',
+    due: '2026-12-10T08:00:00.000Z', verify: 'oldest_cell_wait_min <= 1440', succession: ['TC', 'OP'], step: 0, status: 'open', at: ago(5000) });
+  writeFileSync(prescriptionsPath(root, 'tc'), `${kept('TC-OFF@0.4.9')}\n${kept('TC-GONE@0.4.10')}\n`);
+  const first = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: NOW, organs: shipped() });
+  expect([first.prescription?.unit, first.kpi.oldestCellWaitMin, first.staleClosed]).toEqual(['TC-LANDS@0.4.10', 3355, undefined]);
+  // the hand's PR lands: «#47711 MERGED» on the assignment evidence (a refused landing «착지 대기» would not count)
+  const w = new Database(join(root, 'release', 'features.sqlite'));
+  w.run("UPDATE assignments SET evidence = '#47711 MERGED 12-18 07:47 · head 646e0ae6' WHERE feature_id = 'TC-LANDS'");
+  w.run("INSERT INTO evidence VALUES ('TC-NEXT', '0.4.10', 'PR #47999 착지 대기', ?, 'sim')", [NOW.toISOString()]);
+  w.close();
+  const later = new Date(NOW.getTime() + 5 * 60_000);
+  const second = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: later, organs: shipped() });
+  expect(second.staleClosed).toEqual([`tc:TC-LANDS@0.4.10@${ago(3355)}`]);
+  expect(second.landedYellow).toEqual([{ unit: 'TC-LANDS@0.4.10', pr: 47711 }]);
+  expect([second.kpi.seatCellsWaiting, second.kpi.oldestCellWaitMin, second.prescription?.unit, second.prescribedNew]).toEqual([1, 1505, 'TC-NEXT@0.4.10', true]);
+  const rows = readRx(prescriptionsPath(root, 'tc'));
+  const closed = rows.filter(r => r.id === `tc:TC-LANDS@0.4.10@${ago(3355)}`).at(-1)!;
+  expect([closed.status, (closed.why ?? '').includes('landed (#47711)')]).toEqual(['done', true]);
+  // the off-window and unknown cells' rows stay open (their own verify / ladder)
+  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.startsWith('tc:TC-OFF@') || r.id.startsWith('tc:TC-GONE@')).map(r => r.status)).toEqual(['open', 'open']);
+  // the next tick does not close it twice and keeps the new red's row open
+  const third = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(later.getTime() + 60_000), organs: shipped() });
+  expect(third.staleClosed).toBeUndefined();
+});
+
+describe('coordinator responsibility split', () => {
+  test('mail intake lives outside the coordinator entrypoint', () => {
+    const entry = readFileSync(join(import.meta.dir, 'coordinator-observe.ts'), 'utf8');
+    const mail = readFileSync(join(import.meta.dir, 'coordinator-mail.ts'), 'utf8');
+    expect(entry).not.toContain('export function intakeOrganMail(');
+    expect(mail).toContain('export function intakeOrganMail(');
+    expect(mail).not.toContain("from './coordinator-observe.js'");
+    expect(intakeOrganMail).toBe(coordinatorMail.intakeOrganMail);
+    expect(liveOrganMail).toBe(coordinatorMail.liveOrganMail);
+  });
 });

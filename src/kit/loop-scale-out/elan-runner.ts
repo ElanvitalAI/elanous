@@ -20,6 +20,7 @@
 //   lease expired) aborts the Elan (stop) and the executor requeues.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { listPregateReceiptCandidates } from '../../commitment/pregate-receipt-dir.js';
 import { customerNameRefusal } from '../receipt/customer-name.js';
 import type { CapsuleDoorInvocation, CapsuleDoorOutcome, CapsuleDoorRunner, CapsuleDoorRunnerContext } from './capsule-executor.js';
 import type { LeasedCapsule } from './index.js';
@@ -77,17 +78,21 @@ export function pregateEvidence(dirs: { readonly green: string; readonly red: st
     ok: false, exitCode: 1, summary: `pregate RED customer-name ${refusal.dir}`, receiptPath: refusal.dir,
     verdict: 'red', reason: 'pregate-red', outcomeClass: 'judged',
   };
-  const newest = (dir: string): string | null => {
+  // CUSTOMER-NAME-RECEIPT-CANONICAL: a GREEN lane counts only when its canonical receipt.json passes the one GREEN rule the waiter
+  // and triage read (listPregateReceiptCandidates) — an unreadable / broken / red receipt is never this head's current GREEN.
+  const readableGreen = new Set(listPregateReceiptCandidates(dirs.green, pr, head).map((c) => c.lane));
+  const newest = (dir: string, onlyReadable = false): string | null => {
     if (!existsSync(dir)) return null;
     let best: { p: string; m: number } | null = null;
     for (const n of readdirSync(dir)) {
       if (!n.startsWith(prefix) || n.startsWith(prefix + 'customer-name.')) continue;
+      if (onlyReadable && !readableGreen.has(n)) continue;
       const p = join(dir, n); let m = 0; try { m = statSync(p).mtimeMs; } catch { continue; }
       if (m >= sinceMs && (!best || m > best.m)) best = { p, m };
     }
     return best?.p ?? null;
   };
-  const green = newest(dirs.green); const red = newest(dirs.red);
+  const green = newest(dirs.green, true); const red = newest(dirs.red);
   if (green && (!red || statSync(green).mtimeMs >= statSync(red).mtimeMs)) return { ok: true, exitCode: 0, summary: `pregate GREEN ${green}`, receiptPath: green, verdict: 'green' };
   if (red) return { ok: false, exitCode: 1, summary: `pregate RED ${red}`, receiptPath: red, verdict: 'red', reason: 'pregate-red', outcomeClass: 'judged' }; // CAPSULE-OUTCOME-CLASS (#43006): a red is this head's result
   const other = newerOtherHead([dirs.green, dirs.red], `${pr}-`, prefix, sinceMs);

@@ -21,14 +21,17 @@ import { liveImplSlots, readStageSignals, recordStageSignal, stageSignalsPath } 
 import { carryOpenHands, HAND_POOL_SOURCE, parseHandPoolScalePolicy, poolKpiLine, tickFrom, usageSessions, type HandPoolScalePolicy, type ImplOpenLimit, type PoolHand, type PoolTick } from './index.js';
 import type { HandPoolDoors } from './apply.js';
 import { factsWithCarryover } from './carryover.js';
+import { withOpsValues } from '../ops-values/live.js';
 
 const repoRoot = (): string => resolve(import.meta.dir, '../../..');
 export const handPoolPolicyPath = (root = repoRoot()): string => join(root, 'graphs', 'policies', 'burst-actuators.yaml');
 const rhythmPath = (root = repoRoot()): string => join(root, 'graphs', 'triggers', 'op-pulse.rhythm.yaml');
 export const handPoolSnapshotPath = (stateRoot = elanousStateRoot()): string => join(stateRoot, 'loop-agents', 'guardian', 'hand-pool.json');
 
+/** OPS-VALUES-LEDGER-DOORS: the YAML default with the ledger overlay on top (`eln ops-value set burst-actuators.yaml#hand_pool.…`) —
+ *  max_hands · min_hands · step move without a PR (the money keys stay YAML until OPS-VALUES-MONEY-KEYS). */
 export function liveHandPoolScalePolicy(path = handPoolPolicyPath()): HandPoolScalePolicy {
-  return parseHandPoolScalePolicy(parse(readFileSync(path, 'utf8')));
+  return parseHandPoolScalePolicy(withOpsValues('burst-actuators.yaml', parse(readFileSync(path, 'utf8'))));
 }
 
 /** The hands lane $/hand-hour (op-pulse.rhythm.yaml burst.lanes.hands — the one cost figure). */
@@ -39,8 +42,12 @@ export async function liveHandCostPerHour(path = rhythmPath()): Promise<number> 
 
 /**
  * HAND-BUDGET-PER-PROVIDER-COST — the provider an observed pane model (els ls) names, from the LLM catalog: a route name → its
- * provider · a model id / alias → its routes' provider when they all agree. Two providers (a model on a subscription AND on
- * credits) or an unknown name = undefined (the lane rate — never guess the cheap one).
+ * provider · a credit route's own model_id (e.g. openrouter `openai/…`) → that route's provider · a bare model id / alias → its
+ * routes' provider when they all agree, else its SUBSCRIPTION routes' first provider. An unknown name = undefined (the lane rate).
+ * HAND-BUDGET-PROVIDER-ALIAS-MISCOUNT (12-18 18:2x): every live model (terra · luna · opus) also carries a credit route (class
+ * code keys · anthropic API) → «two providers» = undefined → 54 subscription hands priced at the lane rate → $1743 «spent» ·
+ * blocked budget · 착지 21→8/h with measured hand API spend 0. A credit route is a separate key the runtime only takes when
+ * named (route name · its model_id) — a bare model id on a hand pane is its subscription CLI.
  */
 export function catalogProviderOfModel(catalog?: import('../resource-facts/llm-catalog.js').LlmCatalog): (model: string) => string | undefined {
   const { loadLlmCatalog, resolveCatalog } = require('../resource-facts/llm-catalog.js') as typeof import('../resource-facts/llm-catalog.js');
@@ -49,10 +56,19 @@ export function catalogProviderOfModel(catalog?: import('../resource-facts/llm-c
     try {
       cat ??= loadLlmCatalog();
       const r = resolveCatalog(model, cat);
-      if (!r) return undefined;
-      if (r.route) return r.route.provider;
+      if (r?.route) return r.route.provider;
+      if (!r) {
+        // A credit route's own wire id (openrouter `openai/gpt-…` · bedrock `global.anthropic.…`) names that billed route.
+        const n = model.trim();
+        for (const m of cat.models) for (const x of m.routes) if (x.modelId === n && x.modelId !== m.id) return x.provider;
+        // `<provider>:<model>` (agy:claude-opus-5-5 · the seat model door's catalog id) → that provider when the catalog routes it.
+        const [pfx, rest] = [n.slice(0, n.indexOf(':')), n.slice(n.indexOf(':') + 1)];
+        if (pfx && rest && resolveCatalog(rest, cat)?.model.routes.some((x) => x.provider === pfx)) return pfx;
+        return undefined;
+      }
       const providers = new Set(r.model.routes.map((x) => x.provider));
-      return providers.size === 1 ? [...providers][0] : undefined;
+      if (providers.size === 1) return [...providers][0];
+      return r.model.routes.find((x) => x.billing === 'subscription')?.provider;
     } catch { return undefined; }
   };
 }

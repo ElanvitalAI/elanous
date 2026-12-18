@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CARRYOVER-HEAD-CHECK": {
+      "expect": "green",
+      "reason": "Reassess one original requirement, retain unresolved defects and preserve all four security rows.",
+      "greenSince": "2026-12-18 REVIEW-CARRYOVER-HEAD-CHECK"
+    }
+  }
+}

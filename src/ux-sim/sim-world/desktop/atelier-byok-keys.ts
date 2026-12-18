@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
@@ -192,6 +193,74 @@ export async function saveWhileBusy(): Promise<boolean> {
   }
 }
 
+/** Exercise real vault writes through the renderer, including an overlapping submission. */
+async function saveEdges(baseDir: string): Promise<{ failed: boolean; concurrent: boolean }> {
+  const root = join(baseDir, 'save-edges');
+  mkdirSync(root);
+  const keys = createSafeStorageKeyStore(join(root, 'vault'), {
+    isEncryptionAvailable: () => true,
+    encryptString: value => Buffer.from(value),
+    decryptString: value => value.toString(),
+  });
+  const ref = atelierKeyRefs.get('meshy')!;
+  await keys.set(ref, 'previous');
+  const settings = createEngineSettings({ userData: root, keys });
+  const html = readFileSync(new URL('../../../../apps/desktop/src/atelier-app/settings.html', import.meta.url), 'utf8');
+  const { window } = new JSDOM(html, { runScripts: 'outside-only' });
+  const state = { engines: [], rows: [{ provider: 'meshy', status: 'disconnected', editable: true }], codes: [], codex: codexFixture, fallback: {} };
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const failedDone = Promise.withResolvers<void>();
+  const savesDone = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  let failing = true;
+  Object.assign(window.HTMLDialogElement.prototype, { showModal() {}, close(this: HTMLDialogElement) { this.dispatchEvent(new window.Event('close')); } });
+  Object.assign(window, { elanousGrant: { async accept(command: string, input: string | null) {
+    const { action, name } = JSON.parse(command);
+    if (action !== 'save') return { state };
+    if (failing) {
+      const message = await settings.act(action, name, input);
+      queueMicrotask(() => failedDone.resolve());
+      return { message };
+    }
+    seen.push(input!);
+    if (seen.length === 1) { entered.resolve(); await gate.promise; }
+    const message = await settings.act(action, name, input);
+    if (seen.length === 2) queueMicrotask(() => savesDone.resolve());
+    return { message };
+  } } });
+  const doc = window.document;
+  const mounted = Promise.withResolvers<void>();
+  const observer = new window.MutationObserver(() => { observer.disconnect(); mounted.resolve(); });
+  observer.observe(doc.getElementById('rows')!, { childList: true });
+  const submit = (value: string) => {
+    doc.querySelector<HTMLButtonElement>('#rows button')!.click();
+    doc.querySelector<HTMLInputElement>('#secret')!.value = value;
+    doc.querySelector('#key-form')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+  };
+  try {
+    window.eval(`(${mountSettings.toString()})({"settings.save":"Add","settings.saving":"Saving","settings.saved":"Saved","settings.failed":"Failed"}, "", "")`);
+    await within(mounted.promise, 'save edges mount');
+    chmodSync(root, 0o500);
+    submit('rejected');
+    await within(failedDone.promise, 'failed save');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const failed = doc.getElementById('message')!.textContent === 'Failed'
+      && doc.querySelector<HTMLInputElement>('#secret')!.value === '' && await keys.get(ref) === 'previous';
+    chmodSync(root, 0o700);
+    failing = false;
+    submit('first');
+    await within(entered.promise, 'first save entered');
+    submit('second');
+    const queued = seen.length === 1 && doc.getElementById('message')!.textContent === 'Saving';
+    gate.resolve();
+    await within(savesDone.promise, 'concurrent saves');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return { failed, concurrent: queued && seen.join(',') === 'first,second'
+      && await keys.get(ref) === 'second' && doc.getElementById('message')!.textContent === 'Saved' };
+  } finally { gate.resolve(); chmodSync(root, 0o700); window.close(); }
+}
+
 function scene(edges: boolean): SimWorldScenario {
   return {
     id: edges ? 'ATELIER-BYOK-KEYS-EDGES' : 'ATELIER-BYOK-KEYS',
@@ -229,6 +298,10 @@ function scene(edges: boolean): SimWorldScenario {
       const logs: unknown[] = [];
       let rejectVideoKey = false;
       let videoCalls = 0;
+      const renderedVideo = edges ? undefined : spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x64:rate=10',
+        '-t', '2', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-frag_duration', '500000',
+        '-f', 'mp4', 'pipe:1'], { maxBuffer: 1024 * 1024 });
+      if (renderedVideo && renderedVideo.status !== 0) throw new Error('video fixture generation failed (ffmpeg required)');
       const videoTransport = async (url: URL, init: RequestInit) => {
         if (url.pathname === higgsfieldPack.estimatePath) {
           if (new Headers(init.headers).get('Authorization') !== `Key ${videoKey}` || rejectVideoKey) {
@@ -241,7 +314,7 @@ function scene(edges: boolean): SimWorldScenario {
           return Response.json({ status: 'completed', video: { url: 'https://fixture.invalid/video' } });
         }
         if (url.href === 'https://fixture.invalid/video') {
-          return new Response(Buffer.from('00000010667479706d70343200000000', 'hex'));
+          return new Response(renderedVideo!.stdout);
         }
         return new Response(null, { status: 403 });
       };
@@ -320,6 +393,9 @@ function scene(edges: boolean): SimWorldScenario {
           check('seat badges stay keyed across add/remove during refresh',
             await seatBadgesAcrossRefreshMutation(userData, keys, jobs, until, now));
           check('save queued behind refresh', await saveWhileBusy());
+          const saveEdgeResults = await saveEdges(userData);
+          check('vault write failure reaches renderer and preserves prior key', saveEdgeResults.failed);
+          check('overlapping saves serialize and reach vault', saveEdgeResults.concurrent);
           check('key removed', await settings.act('remove', 'meshy', null) === 'removed');
           check('missing key shown after removal', (await engine('gen3d'))?.source === 'missing');
           await compareDisplay('gen3d');

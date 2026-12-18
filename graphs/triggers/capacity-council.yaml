@@ -1,0 +1,51 @@
+# PIPELINE CAPACITY COUNCIL · 2시간 파이프라인 용량 회의 (PIPELINE-STAGE-CAPACITY-OWNER · 0.4.19 P0 · 대표 12-18 13:0x «2시간마다 회의해서
+# 간격이 문제면 누군가 파이프라인별 용량을 보고 있어야» · 13:1x «TC 가 서브 조율자 헤드로 개입»).
+# S: 12-18 착지 28 → 7/h 동안 단계별 처리량(손 산출 0/h · 리뷰 48 → 4/h)을 보는 자리가 없었다 — 매시 파이프라인 회의(COS)는 신호 표만 읽었다.
+# A: 발행 직후 계획 회의(내부 문서 `SUPPLY-PLANNING` §3)와 같은 꼴 — 의장 TC(흐름 주인) · 참석 = 단계·기관·요청 주인(liaison-map 에서
+#    풀림 · graphs/policies/stage-capacity.yaml council) · 고정 안건 4(단계 표 · 가장 앞 빨강 · 기관 KPI · 용량 요청) · 공유 원장 안건(agenda.json)
+#    · 산출 = 원장 행(원인 · 행동 · 주인 · 기한 = 다음 회의) — 우편 아님. 주기 = 정책 값(council.every_min · 이 트리거는 매시 깨워서 묻는다).
+# Node kinds: observe (gather) · decision rule (due) · agent = code (act: Rx 행) · gate (minutes · done). Handlers = src/kit/stage-capacity/council-node.ts.
+# 세 얼굴: 관측 = <stateRoot>/stage-capacity/council/{agenda.json · minutes.jsonl · last-tick.json} · 판단 근거 = stage-capacity.yaml ⊕ 단계 표
+#   (병목 의사가 매 틱 쓰는 desired 행) · 수복과 인계 = TC organ Rx 행(주인 → 다음 = TC → OP·DIRECTOR) ⊕ 수호자 Rx 행(자원 요청). No shadow mode.
+graph_id: capacity-council
+version: 1
+supervisors:
+  - { ref: 'loop:bottleneck-doctor@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: healer, scope: run, authority: [repair] }
+loop:
+  title: TC 파이프라인 용량 회의 — 단계별 처리량 vs 역산 목표 · 가장 앞 빨강 · 기관 KPI · 용량 요청 → 원장 행
+  managed_by: trigger-registry
+  description: "2h 주기(정책 값): 단계 표(공급→손→구현→pregate→리뷰→열차→착지 · 목표 = 착지 목표 ÷ 실측 전환율) → 빨강 단계·위반 KPI·용량 요청마다 원인·행동·주인·기한 Rx 행 · 회의록"
+  owner: TC
+  trigger:
+    cron: '23 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/stage-capacity/council/last-tick.json'
+  failure:
+    goal_deadline_min: 150
+    max_attempts: 2
+    backoff_sec: [120]
+entry_node: gather
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: gather, kind: observe, recipe: 'cmd:capacity-council-node', input: { operation: gather }, max_visits: 1 }
+  - node_id: due
+    kind: decision
+    recipe: none
+    max_visits: 1
+    decision:
+      mode: rule
+      choices: [meet, skip]
+      rules:
+        - { when: 'gather_due >= 1', choice: meet, rationale: 'the last meeting is older than council.every_min − slack' }
+      default_choice: skip
+  - { node_id: act, kind: agent, recipe: 'cmd:capacity-council-node', input: { operation: act }, max_visits: 1 }
+  - { node_id: minutes, kind: gate, recipe: 'cmd:capacity-council-node', input: { operation: minutes }, max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: gather, on: outcome, map: { ok: due, fail: failed, error: failed } }
+  - { from: due, on: outcome, map: { meet: act, skip: done, failed: done, hitl: done } }
+  - { from: act, on: outcome, map: { ok: minutes, fail: failed, error: failed } }
+  - { from: minutes, on: outcome, map: { ok: done, fail: failed, error: failed } }

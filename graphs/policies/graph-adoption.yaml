@@ -2,7 +2,7 @@
 # 정본 하나 — 그래프(또는 플러그인)가 옛 운영 스크립트를 «대체한다(ops.replaces)» 고 선언한 뒤 실제로 쓰이게 만드는 세 장치의 정책.
 #   b) references — 저장소 코드·정책이 replaces 된 스크립트를 실행 대상으로 부르면 규칙 시험 실패(scripts/ratchets/graph-adoption-refs.test.ts).
 #      «새 참조 0» 꼴의 금지 규칙이다(개수 상한 아님). 허용 행은 전환 기간 한정 — file · script · reason · cell · expires 전부 필수,
-#      만료가 지나거나 가리키는 참조가 사라지면(낡은 허용) 시험이 실패한다.
+#      Expiry gates changes to the file or row. Stale references fail globally.
 #   c) cells — «스크립트/경로 → 그래프·플러그인 전환» 칸의 계약 4단(시뮬 완결 · 호출처 하나씩 · 각 연결 뒤 live 숫자 · 되돌림 스위치)과
 #      판정 문(src/kit/ops-work/adoption.ts adoptionCellGate). 빠진 단계가 있거나 live 관측 행이 없으면 판정 집사가 서명하지 않는다
 #      (baseline 폴백 · LLM 불가와 무관하게 먼저 막는다) — 사유 한 줄이 칸 주인에게 간다.
@@ -104,7 +104,7 @@ detect:
   every_hours: 24         # 수호자 틱마다 불리지만 하루 한 번만 잰다(도장 파일)
   window_h: 24
   idle_after_days: 3      # 선언(파일 커밋)된 지 이만큼 지났는데 런 0 → 사건
-  expiry_warn_days: 2     # 허용 행 만료 이만큼 전에 대체 그래프 주인에게 사건(만료 날 모든 PR 래칫이 빨개지기 전에)
+  expiry_warn_days: 3     # 72 hours before the end of the last valid KST day
   ledger: '{stateRoot}/ops-graphs/adoption.jsonl'
   incident:
     key_prefix: 'graph-adoption:'

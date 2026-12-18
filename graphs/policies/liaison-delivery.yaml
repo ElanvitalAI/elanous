@@ -1,0 +1,9 @@
+- { stage: 판정-대기,     owner: JUDGE-BUTLER,  kpi: judge_queue_median_wait,      sign: '-', measure: judgeWaitMin, want: { at_most: 15 } }   # PIPELINE-RNR: 집사 last-tick kpi.judgeQueueMedianWaitMin(judge_queue_median_wait_max_min 15)
+- { stage: 판정-동결,     owner: JUDGE-BUTLER,  kpi: frozen_hands,                 sign: '-', measure: null, want: null }
+- { stage: 판정-답SLA,    owner: JUDGE-BUTLER,  kpi: hand_answer_sla,              sign: '-', measure: null, want: null }
+- { stage: 판정-대기칸,   owner: JUDGE-BUTLER,  kpi: live_wait_cells,              sign: '-', measure: null, want: null }
+- { stage: 착지-가능비율, owner: TRAIN-MANAGER, kpi: landable_ratio,               sign: '+', measure: null, want: null }
+- { stage: 착지-마무리,   owner: TRAIN-MANAGER, kpi: needs_finisher_wait_p50,      sign: '-', measure: null, want: null }
+- { stage: 착지-거부,     owner: TRAIN-MANAGER, kpi: refusals_without_next,        sign: '-', measure: null, want: null }
+- { stage: 열차-체인거부, owner: TRAIN-MANAGER, kpi: hot_file_churn_refusals,      sign: '-', measure: null, want: null }
+- { stage: 착지-거절꼴,   owner: TRAIN-MANAGER, kpi: land_refusal_top1_cleared_1h, sign: '+', measure: null, want: null }   # LAND-REFUSAL-PATTERN (대표 12-06 09:4x)

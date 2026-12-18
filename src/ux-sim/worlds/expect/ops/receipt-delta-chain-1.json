@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RECEIPT-DELTA-CHAIN-1": {
+      "expect": "green",
+      "reason": "The own-diff child binds to its preceding GREEN, checks only core and its affected wrapper, and loses land eligibility when the parent is damaged.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

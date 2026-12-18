@@ -164,7 +164,7 @@ export function openSurfaceEventsDb(path: string = surfaceEventsDbPath()): Datab
   if (path !== ':memory:' && path === surfaceEventsDbPath()) {
     // Pre-fix prod-stamped writers left rows in ~/.elanous/surface_events.db; fold them in for every reader.
     try {
-      const result = mergeStrayMemoryDbOnce(db, 'surface_events.db', ['events', 'events_fts'], path);
+      const result = mergeStrayMemoryDbOnce(db, 'surface_events.db', ['events', 'events_fts', 'signals'], path);
       mergedStrayEvents = Boolean(result && !result.skipped && (result.merged.events ?? 0) > 0);
       if (result?.skipped === 'busy') void import('../debug/log.js').then(({ debug }) =>
         debug.log('memory.db', 'stray-merge-busy', { name: 'surface_events.db', ...result }, { level: 'warn' })).catch(() => {});
@@ -192,13 +192,14 @@ export function openSurfaceEventsDb(path: string = surfaceEventsDbPath()): Datab
   const subscriberId = `json_extract(${safeRefs}, '$.subscriberId')`;
   // A stray merge writes its marker before this later transaction. An existing receipt table and
   // non-low-signal row can otherwise hide a rolled-back backfill on every subsequent open.
-  const hasMissingReceipt = () => ['events', 'signals'].some(table => Boolean(db.prepare(`
-    SELECT 1 FROM ${table} AS e WHERE e.surface='context:external'
-      AND typeof(${eventId})='text' AND typeof(${subscriberId})='text'
-      AND NOT EXISTS (SELECT 1 FROM external_delivery_receipts AS r
-        WHERE r.event_id=${eventId} AND r.subscriber_id=${subscriberId})
+  const keyedSignal = `e.kind='exit' AND trim(${eventId})<>'' AND trim(${subscriberId})<>''`;
+  const needsReceiptRepair = () => ['events', 'signals'].some(table => Boolean(db.prepare(`
+    SELECT 1 FROM ${table} AS e
+    LEFT JOIN external_delivery_receipts AS r ON r.event_id=${eventId} AND r.subscriber_id=${subscriberId}
+    WHERE e.surface='context:external' AND typeof(${eventId})='text' AND typeof(${subscriberId})='text'
+      AND (r.event_id IS NULL ${table === 'signals' ? `OR (${keyedSignal} AND r.surface_event_id<>e.id)` : ''})
     LIMIT 1`).get()));
-  if (needsSignalMigration || !hasDeliveryReceipts || hasMissingReceipt()) {
+  if (needsSignalMigration || !hasDeliveryReceipts || needsReceiptRepair()) {
     db.transaction(() => {
       if (needsSignalMigration) {
         db.run(`INSERT OR IGNORE INTO signals (id, ts, surface, direction, kind, session_id, thread_id, text, summary, importance, tags, refs, category, domain)
@@ -217,6 +218,12 @@ export function openSurfaceEventsDb(path: string = surfaceEventsDbPath()): Datab
           SELECT ${eventId}, ${subscriberId}, e.id FROM ${table} AS e
           WHERE e.surface='context:external' AND typeof(${eventId})='text' AND typeof(${subscriberId})='text'`);
       }
+      // Different databases can assign different row ids to the same delivery.
+      // Keep the durable receipt's winner, including when its raw row has expired.
+      db.run(`DELETE FROM signals AS e WHERE e.surface='context:external' AND ${keyedSignal}
+        AND typeof(${eventId})='text' AND typeof(${subscriberId})='text'
+        AND EXISTS (SELECT 1 FROM external_delivery_receipts AS r
+          WHERE r.event_id=${eventId} AND r.subscriber_id=${subscriberId} AND r.surface_event_id<>e.id)`);
     })();
   }
   return db;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/LOOP-TICK-BUDGET-ADOPT-LANDGRAPH": {
+      "expect": "green",
+      "reason": "Dirty PRs resume after an interrupted decision and a budget stop.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

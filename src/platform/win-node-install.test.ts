@@ -229,8 +229,8 @@ test('managed MCP without PATH inherits the child environment before and after r
   } finally { rmSync(profile, { recursive: true, force: true }); }
 });
 
-test('managed MCP env subtable fails verification with a manual PATH hint', () => {
-  const profile = mkdtempSync(join(tmpdir(), 'subtable-mcp-'));
+test('managed MCP dotted env.PATH key fails verification with a manual PATH hint', () => {
+  const profile = mkdtempSync(join(tmpdir(), 'dotted-mcp-'));
   try {
     const deps = alongside('v20.0.0', policy.version);
     const setup = { home: profile, env: { CODEX_HOME: profile }, platform: 'win32' as const };
@@ -238,7 +238,7 @@ test('managed MCP env subtable fails verification with a manual PATH hint', () =
     const spec = { command: 'npx', args: [], env: { PATH: machine } };
     expect(applyCodexMcpServer('exercise', spec, setup, 'desktop').ok).toBe(true);
     const file = join(profile, 'config.toml');
-    const edited = readFileSync(file, 'utf8').replace(/^env = .*$/m, `[mcp_servers.exercise.env]\nPATH = '${machine}'`);
+    const edited = readFileSync(file, 'utf8').replace(/^env = .*$/m, `env.PATH = '${machine}'`);
     writeFileSync(file, edited);
     expect(node.verifyWinNodePaths(node.detectWinNativeNode(deps, policy), deps, policy, true).codex).toBe(false);
     for (const locale of ['en', 'ko'] as const) {
@@ -251,6 +251,90 @@ test('managed MCP env subtable fails verification with a manual PATH hint', () =
     }
     expect(readFileSync(file, 'utf8')).toBe(edited);
   } finally { rmSync(profile, { recursive: true, force: true }); }
+});
+
+// WIN-NODE-MCP-ENV-SUBTABLE — a hand-edited `[mcp_servers.<name>.env]` sub-table is repaired in place (one prepend).
+function subtableProfile(prefix: string, envTable: string, extra = '') {
+  const profile = mkdtempSync(join(tmpdir(), prefix));
+  const deps = alongside('v20.0.0', policy.version);
+  const setup = { home: profile, env: { CODEX_HOME: profile }, platform: 'win32' as const };
+  deps.env = { ...deps.env, ...setup.env };
+  expect(applyCodexMcpServer('exercise', { command: 'npx', args: [], env: { PATH: machine } }, setup, 'desktop').ok).toBe(true);
+  const file = join(profile, 'config.toml');
+  const edited = extra + readFileSync(file, 'utf8').replace(/^env = .*$/m, envTable);
+  writeFileSync(file, edited);
+  const parse = () => Bun.TOML.parse(readFileSync(file, 'utf8')) as {
+    mcp_servers: Record<string, { env?: Record<string, string> }>;
+  };
+  return { profile, deps, file, edited, parse };
+}
+
+test('managed MCP env subtable gets managed Node prepended exactly once and stays idempotent', () => {
+  const t = subtableProfile('subtable-mcp-', `[mcp_servers.exercise.env]\nKEEP = "yes" # mine\nPATH = '${machine}' # hand-edited`);
+  try {
+    const first = node.verifyWinNodePaths(node.detectWinNativeNode(t.deps, policy), t.deps, policy, true);
+    expect(first).toMatchObject({ codex: true, ok: true, configUpdated: true });
+    expect(first.unsupportedEnv).toBeUndefined();
+    const text = readFileSync(t.file, 'utf8');
+    expect(text).toContain('[mcp_servers.exercise.env]');
+    expect(text).toContain('KEEP = "yes" # mine');
+    expect(text).toContain('# hand-edited');
+    const env = t.parse().mcp_servers.exercise!.env!;
+    expect(env.PATH).toBe(dir + ';' + machine);
+    expect(env.PATH!.split(';').filter(e => e.toLowerCase() === dir.toLowerCase())).toHaveLength(1);
+    expect(env.KEEP).toBe('yes');
+    const again = node.verifyWinNodePaths(node.detectWinNativeNode(t.deps, policy), t.deps, policy, true);
+    expect(again).toMatchObject({ codex: true, ok: true });
+    expect(again.configUpdated).toBeUndefined();
+    expect(readFileSync(t.file, 'utf8')).toBe(text);
+  } finally { rmSync(t.profile, { recursive: true, force: true }); }
+});
+
+test('managed MCP env subtable without PATH inherits and is left untouched', () => {
+  const t = subtableProfile('subtable-nopath-', `[mcp_servers.exercise.env]\nKEEP = "yes"`);
+  try {
+    const result = node.verifyWinNodePaths(node.detectWinNativeNode(t.deps, policy), t.deps, policy, true);
+    expect(result).toMatchObject({ codex: true, ok: true });
+    expect(result.configUpdated).toBeUndefined();
+    expect(readFileSync(t.file, 'utf8')).toBe(t.edited);
+  } finally { rmSync(t.profile, { recursive: true, force: true }); }
+});
+
+test('managed MCP env subtable already led by managed Node is not rewritten', () => {
+  const t = subtableProfile('subtable-done-', `[mcp_servers.exercise.env]\nPATH = ${JSON.stringify(dir + ';' + machine)}`);
+  try {
+    const result = node.verifyWinNodePaths(node.detectWinNativeNode(t.deps, policy), t.deps, policy, true);
+    expect(result).toMatchObject({ codex: true, ok: true });
+    expect(result.configUpdated).toBeUndefined();
+    expect(readFileSync(t.file, 'utf8')).toBe(t.edited);
+  } finally { rmSync(t.profile, { recursive: true, force: true }); }
+});
+
+test('managed MCP env subtable repair leaves user server tables and a quoted # untouched', () => {
+  const user = `[mcp_servers.personal]\ncommand = "npx"\n\n[mcp_servers.personal.env]\nPATH = 'C:\\Tools'\n\n`;
+  const t = subtableProfile('subtable-user-',
+    `[mcp_servers.exercise.env]\n# comment = "PATH"\n"PATH" = "C:\\\\Odd#Dir;${machine.replaceAll('\\', '\\\\')}" # trailing`, user);
+  try {
+    const result = node.verifyWinNodePaths(node.detectWinNativeNode(t.deps, policy), t.deps, policy, true);
+    expect(result).toMatchObject({ configUpdated: true });
+    const text = readFileSync(t.file, 'utf8');
+    expect(text.startsWith(user)).toBe(true);
+    expect(text).toContain('# comment = "PATH"');
+    expect(text).toContain('# trailing');
+    const parsed = t.parse();
+    expect(parsed.mcp_servers.personal!.env!.PATH).toBe('C:\\Tools');
+    expect(parsed.mcp_servers.exercise!.env!.PATH).toBe(dir + ';C:\\Odd#Dir;' + machine);
+  } finally { rmSync(t.profile, { recursive: true, force: true }); }
+});
+
+test('managed MCP env subtable with a multi-line PATH string stays a manual hint', () => {
+  const t = subtableProfile('subtable-multi-', `[mcp_servers.exercise.env]\nPATH = """${machine.replaceAll('\\', '\\\\')}"""`);
+  try {
+    const result = node.verifyWinNodePaths(node.detectWinNativeNode(t.deps, policy), t.deps, policy, true);
+    expect(result.codex).toBe(false);
+    expect(result.unsupportedEnv).toEqual(['exercise']);
+    expect(readFileSync(t.file, 'utf8')).toBe(t.edited);
+  } finally { rmSync(t.profile, { recursive: true, force: true }); }
 });
 
 test('managed MCP prepends Node and still resolves git from the server PATH', () => {
@@ -290,4 +374,30 @@ test('managed MCP accepts a user extension after Node without repairing again', 
     expect(node.verifyWinNodePaths(probe, deps, policy, true).configUpdated).toBeUndefined();
     expect(readFileSync(file, 'utf8')).toBe(edited);
   } finally { rmSync(profile, { recursive: true, force: true }); }
+});
+
+// DOCTOR-REMEDY-CATALOG (12-18 14:5x): the node zip from the signed mirrors first — nodejs.org is not touched when it verifies.
+test('a verified repair-part zip skips nodejs.org; extraction gets that zip', () => {
+  const work = mkdtempSync(join(tmpdir(), 'node-remedy-'));
+  try {
+    const zip = join(work, 'node.zip');
+    writeFileSync(zip, 'zip');
+    const fetched: string[] = [];
+    let extractedFrom = '';
+    node.installWinNativeNode({
+      ...managed(), exists: () => false,
+      mkdtemp: (value: string) => value + 'x',
+      removeTree: () => undefined,
+      fetchText: (url) => { fetched.push(url); return { ok: false, error: 'blocked' }; },
+      fetchBytes: (url) => { fetched.push(url); return { ok: false, error: 'blocked' }; },
+      remedyZip: (arch, pol) => (arch === 'x64' && pol.version === policy.version ? { path: zip, sha256: require('node:crypto').createHash('sha256').update('zip').digest('hex'), from: 'elanous-cdn' } : null),
+      extractZip: (from) => { extractedFrom = from; return { ok: false, error: 'stop here' }; },
+    }, policy);
+    expect(fetched).toEqual([]);
+    expect(extractedFrom).toBe(zip);
+    // no part → the official road as before
+    node.installWinNativeNode({ ...managed(), exists: () => false, mkdtemp: (v: string) => v + 'y', removeTree: () => undefined,
+      fetchText: (url) => { fetched.push(url); return { ok: false, error: 'offline' }; }, remedyZip: () => null }, policy);
+    expect(fetched[0]).toContain('nodejs.org');
+  } finally { rmSync(work, { recursive: true, force: true }); }
 });

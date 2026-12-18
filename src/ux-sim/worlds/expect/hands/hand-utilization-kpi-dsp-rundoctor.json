@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-UTILIZATION-KPI-DSP-RUNDOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Supervisor KPIs drive their own levers and refuse stale or incomplete evidence."
+    }
+  }
+}

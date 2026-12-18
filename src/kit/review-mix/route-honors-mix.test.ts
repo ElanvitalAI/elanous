@@ -60,7 +60,7 @@ describe('REVIEW-ROUTE-HONORS-MIX ② · a same-account fresh sample clears its 
       const door: FuelDoorPort = { holdNow: (p, a) => (holds.has(`${p}:${a}`) ? 'quota on the account since 2026-12-14 02:29Z' : null), reportOk: (p, a) => { reported.push(`${p}:${a}`); } };
       const base = loadClaudeHandsPolicy();
       const hands: ClaudeHandsPolicy = { ...base, accounts: { default: { hands: false, review: true, resetHint: null }, third: { hands: true, review: true, resetHint: null } } };
-      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, door,
+      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: (home) => ({ email: `${home}@example.test`, orgId: 'org' }), door,
         probe: (account) => account === 'default' ? sample('default', 0.25) : sample('third', 1, { windows: { seven_day: { used: 1, resetsAt: NOW + 30 * H, status: 'rejected' } } }) },
       loadReviewMixPolicy(), hands, NOW);
       expect(reported).toEqual(['claude:default']);
@@ -95,7 +95,7 @@ describe("REVIEW-ROUTE-HONORS-MIX ② · the '*' hold is passed for default only
       const door: FuelDoorPort = { holdNow: () => held, reportOk: (_p, _a, consumer) => { consumers.push(consumer); } };
       const base = loadClaudeHandsPolicy();
       const hands: ClaudeHandsPolicy = { ...base, accounts: { default: { hands: false, review: true, resetHint: null } } };
-      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, door, probe: () => sample('default', 0.25) }, loadReviewMixPolicy(), hands, NOW);
+      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: (home) => ({ email: `${home}@example.test`, orgId: 'org' }), door, probe: () => sample('default', 0.25) }, loadReviewMixPolicy(), hands, NOW);
       expect(consumers[0]).toContain('scope=default');
       expect(consumers[0]).toContain("basis='*' row");
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -124,7 +124,7 @@ describe('REVIEW-ROUTE-HONORS-MIX ② · real door transition (isolated ledger)'
     try {
       const { door, port, ledger } = realDoor(root); seed(ledger, 'quota');
       expect(door.holdNow('mshq', 'claude', 'default')).toContain('quota');
-      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, door: port, probe }, loadReviewMixPolicy(), hands(), NOW);
+      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: (home) => ({ email: `${home}@example.test`, orgId: 'org' }), door: port, probe }, loadReviewMixPolicy(), hands(), NOW);
       expect(door.holdNow('mshq', 'claude', 'default')).toBeNull();
       expect(door.holdNow('mshq', 'claude', 'third')).toContain('quota');
       expect(door.holdNow('mshq', 'claude', '*')).toContain('quota');
@@ -137,7 +137,7 @@ describe('REVIEW-ROUTE-HONORS-MIX ② · real door transition (isolated ledger)'
       seed(ledger, 'auth', 70, 'mshq'); seed(ledger, 'quota', 60);
       const classes = door.holdsNow('mshq', 'claude', 'default').map((h) => h.cls);
       expect(classes).toContain('quota'); expect(classes).toContain('auth');
-      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, door: port, probe }, loadReviewMixPolicy(), hands(), NOW);
+      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: (home) => ({ email: `${home}@example.test`, orgId: 'org' }), door: port, probe }, loadReviewMixPolicy(), hands(), NOW);
       const after = door.holdsNow('mshq', 'claude', 'default').map((h) => h.cls);
       expect(after).toContain('quota'); expect(after).toContain('auth');
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -147,7 +147,7 @@ describe('REVIEW-ROUTE-HONORS-MIX ② · real door transition (isolated ledger)'
     try {
       const { door, port, ledger } = realDoor(root); seed(ledger, 'unusable');
       const before = door.holdNow('mshq', 'claude', 'default');
-      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, door: port, probe }, loadReviewMixPolicy(), hands(), NOW);
+      liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: (home) => ({ email: `${home}@example.test`, orgId: 'org' }), door: port, probe }, loadReviewMixPolicy(), hands(), NOW);
       expect(door.holdNow('mshq', 'claude', 'default')).toBe(before);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

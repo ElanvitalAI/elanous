@@ -71,6 +71,10 @@ export function rxCauseOf(id: string): { family: string; cause: string } | null 
   if (sj) return { family: 'stage-jam', cause: sj[1]! };
   const sc = /^[a-z0-9-]+:subcoord:([a-z-]+):[^@]+@/u.exec(id);
   if (sc) return { family: 'subcoord', cause: `subcoord-${sc[1]}` };
+  // PIPELINE-STAGE-CAPACITY-OWNER: the capacity council's rows (kit/stage-capacity/council-node) — `tc:stage-capacity:stage:<id>@…` →
+  // stage-<id> · `tc:stage-capacity:organ:<ACTOR>:<kpi>@…` → <kpi> · `tc:stage-capacity:request:<kind>:<stage>@…` → request-<kind>
+  const cs = /^[a-z0-9-]+:stage-capacity:(?:stage:([a-z]+)|organ:[A-Z][A-Z0-9-]*:([a-z_]+)|request:([a-z]+):[a-z]+)@/u.exec(id);
+  if (cs) return { family: 'stage-capacity', cause: cs[1] ? `stage-${cs[1]}` : cs[2] ?? `request-${cs[3]}` };
   return null;
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-READS-GOAL-EDGES": {
+      "expect": "green",
+      "reason": "Two proven edges close in one review and the train reuses its result.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

@@ -2261,6 +2261,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // TUI-LONG-PASTE-SPIN — main-loop watchdog: in-loop degrade at 3 × 5 s stalled samples, off-loop diagnostic ⊕
   // resume restart at 30 s without a heartbeat (loop-watchdog.ts · loop-watchdog-worker.ts).
   const loopWatchdog = createLoopWatchdog({
+    onStall: (ms) => { if (id) inputLagRepair.noteStall(id, ms); },
     log: (category, event, data) => debug.log(category, event, { ...data, sessionId: id ?? undefined }, { level: event === 'recovered' ? 'info' : 'warn' }),
     onDegrade: () => { status = 'Screen is slow · showing recent rows only until it recovers'; },
   });
@@ -4855,17 +4856,17 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     panelOpen: () => Boolean(shellApproval.active() || harnessAskUser.active()),
   }), () => null) : null;
   let simWatchTimer: ReturnType<typeof setInterval> | null = null;
-  const startCompaction = (compactSessionId: string, p90?: number): void => {
+  const startCompaction = (compactSessionId: string, trigger?: import('./input-lag-repair.js').LagTrigger): void => {
     let compactStatus: string | null = null;
     setBusy(true);
     // OBSERVE-TURN-EVENT-LIFECYCLE — 채팅 턴 밖의 busy(압축): internal 문 관측.
-    try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: compactSessionId, eventId: compactSessionId, source: p90 === undefined ? 'slash:compact' : 'input-lag:compact' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
+    try { emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: compactSessionId, eventId: compactSessionId, source: trigger === undefined ? 'slash:compact' : 'input-lag:compact' }); } catch { /* observability is fail-open */ } // 출처: TC #92565 — eventId = turnSessionId
     status = 'Compacting';
     turnAbort = null;
     turnDone = (async () => {
       const { localChatModel } = await import('../tui-client/local-chat-turn.js');
       const modelId = localChatModel(compactSessionId);
-      if (p90 !== undefined) return repairInputLag({ stateRoot: elanousStateRoot(), sessionId: compactSessionId, p90, modelId });
+      if (trigger !== undefined) return repairInputLag({ stateRoot: elanousStateRoot(), sessionId: compactSessionId, ...trigger, modelId });
       const { compactNextTuiSession } = await import('./slash/compact.js');
       return compactNextTuiSession(compactSessionId, { force: true, modelId });
     })()
@@ -4887,7 +4888,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         vanishReload ??= 'compact-reload';
         messages = compactStatus !== null
           ? displayAfterCompaction(compactSessionId, session?.messages, compactStatus)
-          : displayAfterReload(compactSessionId, session?.messages, p90 === undefined ? 'manual-compact' : 'input-lag-compact');
+          : displayAfterReload(compactSessionId, session?.messages, trigger === undefined ? 'manual-compact' : 'input-lag-compact');
         expandedToolBlocks.clear();
         setBusy(false);
         resetScroll('compaction');
@@ -5104,12 +5105,14 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
           // RESOURCE-OPT-STEWARD (SIM-STEWARD-AB-1125 FU 7·8·9) — every 10 min ⊕ seat-idle events: the steward assigns via
           // `eln seat assign` and mails routine pregate/judge requests; only its refused rows open OP's turn. SeatAssign not
           // installed → the full-table hourly turn above (fail-safe).
-          const [{ createSteward }, { liveStewardAssign, liveStewardRequests, msgStoreSentLookup }, { watchSeatIdle }] = await Promise.all([
+          const [{ createSteward }, { liveStewardAssign, liveStewardDeskSubmit, liveStewardRequests, msgStoreSentLookup }, { watchSeatIdle }] = await Promise.all([
             import('../resource-opt/steward.js'), import('../resource-opt/steward-live.js'), import('../resource-opt/seat-idle-trigger.js')]);
           const steward = createSteward({ build: (refused) => gatherMatchingTable({ seat: 'OP', refused }), assign: liveStewardAssign('OP'),
             // RESOURCE-STEWARD-REQUEST-DEDUPE — the ledger (not this process's memory) decides whether a request was already sent.
             ...liveStewardRequests((mail) => withLedger((store) => store.append(mail)), 'OP', {}, {
-              sent: msgStoreSentLookup((sql, args) => withLedger((store) => store.db.query(sql).all(...(args as (string | number)[])) as unknown[])), log: roLog }), log: roLog });
+              sent: msgStoreSentLookup((sql, args) => withLedger((store) => store.db.query(sql).all(...(args as (string | number)[])) as unknown[])), log: roLog },
+              // PREGATE-RESUBMIT-ORPHAN-HEAD — pregate rows go to the gate desk (mail only when the desk refuses).
+              liveStewardDeskSubmit()), log: roLog });
           const roScheduler = createResourceOptScheduler({ gate: roGate, gather: async () => takePendingTable() ?? gatherMatchingTable({ seat: 'OP' }), steward,
             startTurnIfIdle: (text, opts) => roDoor.gate.startTurnIfIdle(text, opts), notify: (line) => { pushNotice(line); render(); }, log: roLog });
           roScheduler.start();
@@ -5187,8 +5190,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       queueIdleWatchdog.tick();
       if (!busy && !tuiClosed && id && queue.count === 0 && isInternalWakeForeground()
         && !editingQueuedItem && !tuiPendingKeyCount() && Date.now() - tuiLastHumanKeyAt() >= 1_000) {
-        const p90 = inputLagRepair.claim(id);
-        if (p90 !== null) startCompaction(id, p90);
+        const trigger = inputLagRepair.claim(id);
+        if (trigger) startCompaction(id, trigger);
       }
       // QUEUE-FINISH-FIRST — a held item past its wait limit (P1 10 min · P2 20 min) or a closed coalescing window wakes the door.
       if (!busy && finishFirst.heldCount() > 0 && finishFirst.releaseDue(queuedForFinishFirst())) injectKey(queueWake);

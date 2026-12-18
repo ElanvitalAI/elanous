@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AUTOPSY-PR-REFUSED-THEN-CLOSED-GH-ERROR": {
+      "expect": "green",
+      "reason": "GitHub failures stay visible while closed PRs retain their own causes.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

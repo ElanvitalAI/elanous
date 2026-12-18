@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LAND-GUARD-PARTIAL-CLONE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 LAND-GUARD-PARTIAL-CLONE",
+      "reason": "Promisor failures retry in another repository, alert GUARDIAN once and leave real conflicts intact."
+    }
+  }
+}

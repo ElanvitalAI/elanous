@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-FLOW-S1-SUPPLY-DRY": {
+      "expect": "red",
+      "reason": "TC-FLOW-CAPACITY-SIM baseline (main f4b4b65): no supply lever reaches BRD/DSP (tc-stage-jam has no supply stage · rx/self-breach tables have no BRD/DSP rows) — lands fall 25→0/h · flow rows climb to OP · TRAIN-MANAGER pulls land levers on an upstream red · stage-capacity absent.",
+      "redReason": "baseline-red"
+    },
+    "supervisors/TC-FLOW-S2-REVIEWER-DEATH": {
+      "expect": "red",
+      "reason": "TC-FLOW-CAPACITY-SIM baseline: one reviewer-swap per stage head (1 of 2 dead reviewers) — lands hold at 20/h · review/self-breach rows climb to OP · stage-capacity absent.",
+      "redReason": "baseline-red"
+    },
+    "supervisors/TC-FLOW-S3-STALE-RX": {
+      "expect": "red",
+      "reason": "TC-FLOW-CAPACITY-SIM baseline: a TC row whose car already landed stays done (no subject · verify = global lands/h) · the doctor names land, not the live review blocker, for 35 min · stage-capacity absent.",
+      "redReason": "baseline-red"
+    },
+    "supervisors/TC-FLOW-S4-HOST-LOSS": {
+      "expect": "red",
+      "reason": "TC-FLOW-CAPACITY-SIM baseline: pregate room halved → GATE-DESK has no lever/authority and no row reaches GUARDIAN — lands hold at 20/h · rows climb to OP · stage-capacity absent.",
+      "redReason": "baseline-red"
+    },
+    "supervisors/TC-FLOW-S5-MAIN-RATCHET-RED": {
+      "expect": "red",
+      "reason": "TC-FLOW-CAPACITY-SIM baseline: main red is seen and repaired (doctor main · TRAIN-MANAGER repair lane) but TRAIN-MANAGER also pulls land levers with no effect · stage-capacity absent.",
+      "redReason": "baseline-red"
+    },
+    "supervisors/TC-FLOW-S6-SUPPLY-AND-REVIEWERS": {
+      "expect": "red",
+      "reason": "TC-FLOW-CAPACITY-SIM baseline: S1 ⊕ S2 together — no supply lever · lands 0–3/h · rows climb to OP · stage-capacity absent.",
+      "redReason": "baseline-red"
+    },
+    "supervisors/TC-FLOW-S7-STEADY": {
+      "expect": "green",
+      "reason": "stage-capacity desired table on the tree (#47892) — a healthy flow stays quiet (0 rows · 0 levers · 0 OP · 30/h) · promoted with STAGE-CAPACITY-TRAIN-COUNTS-LANDED (it was already passing on main abac8e2f412).",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

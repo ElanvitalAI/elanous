@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WEBCHAT-STORE-ONE-BARE-ALLOW
+    module: src/ux-sim/sim-world/supervisors/webchat-store-one-bare-allow.ts
+policy:
+  baseUrl: http://daemon
+  path: /v1/sessions/store/one?ifExists=1
+  session:
+    ok: true
+    messages:
+      - role: user
+        content: saved conversation

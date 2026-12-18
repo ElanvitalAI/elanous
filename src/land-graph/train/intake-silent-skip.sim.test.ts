@@ -100,3 +100,12 @@ test('park preserves p0 and stack-parent marks and unpark reuses the queued line
   expect(s.events).toContainEqual(expect.objectContaining({ event: 'train.unpark', pr: 43711, why: 'backoff' }));
   expect(runs).toBe(2);
 });
+
+
+test('a missing resolver result is identified without conflating it with a busy claim', async () => {
+  const s = scene([], '43182');
+  expect(await pickTrain(s.deps, policy, new Set(), new Set())).toEqual([]);
+  expect(s.events).toEqual([{ event: 'train.intake-skip', skipped: [
+    { pr: 43182, kind: 'defer', reason: 'resolution-missing', why: 'queue resolution did not return a result' },
+  ] }]);
+});

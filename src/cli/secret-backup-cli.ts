@@ -23,6 +23,8 @@ function safeBackupFailure(error: unknown): { code: string; retry: string } {
   if (code.includes(':401:') || code === 'BACKUP_SESSION_INVALID') retry = 'relogin-and-retry';
   else if (code.includes('backup-plan-required') || code.includes('backup-quota-exceeded')) retry = 'upgrade-or-provision-plan-then-retry';
   else if (code === 'BACKUP_EMPTY') retry = 'store-secret-then-retry';
+  else if (code === 'BACKUP_NEWER_REMOTE' || code === 'BACKUP_UPLOAD_FAILED:409:generation-conflict')
+    retry = 'restore-latest-before-pushing';
   else if (code === 'BACKUP_IMPORT_CONFLICT') retry = 'rerun-with-overwrite-or-review-conflicts';
   else if (code === 'BACKUP_RECOVERY_DENIED') retry = 'verify-member-session-and-recovery-identity';
   return { code, retry };

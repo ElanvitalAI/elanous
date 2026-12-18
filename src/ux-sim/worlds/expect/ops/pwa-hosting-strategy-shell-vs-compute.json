@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE": {
+      "expect": "green",
+      "reason": "Check the hosting decision, five scenario boundaries and Nexus export discovery.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

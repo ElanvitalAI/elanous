@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TM-STATUS-FLOW-BREACH-LINE, module: src/ux-sim/sim-world/supervisors/TM-STATUS-FLOW-BREACH-LINE.ts }
+fixture:
+  # 12-18 10:3x 실측 — train-manager: flow lands_per_hour 18 < 50 위반 · control hot_file_churn 0 충족 · breachSince 12-17 04:40
+  breachSince: '2026-12-17T04:40:26.771Z'
+  cardLine: 'hot_file_churn_refusals 0 건/60분 (목표 ≤ 0) 충족'
+  flowLine: 'lands_per_hour 18 /h (target ≥ 50)'
+  now: '2026-12-18T01:30:00Z'
+  staleTickMin: 30   # = graphs/policies/op-world.yaml supervisors.stale_tick_min

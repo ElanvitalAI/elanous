@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CFG-DEFAULT-HARNESS-GATES-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The shipped policy has version 1 and depth 50. The loader rejects missing and empty files."
+    }
+  }
+}

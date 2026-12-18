@@ -1,17 +1,21 @@
 // Test seam: an in-memory Parallels guest that answers the prlctl calls the transport makes.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { winStore } from '../../../land-graph/win-real-machine.js';
 import { runScenario, scenarioConfig, scenarioPython } from '../../../land-graph/win-scenario-runner.js';
 import { prlctlTransport, vmProbe, withSnapshot, type PrlRun } from '../../../land-graph/win-scenario-prlctl-transport.js';
 import type { SimWorldScenario } from '../types.js';
 
-export function fakePrl(o: { fail?: 'script' | 'timeout' | 'switch' | 'resume'; steps?: string[]; resumeTo?: string } = {}) {
+/** `transient(call#, body)` = answer that exec with prlctl's «PrlJob_GetResult: Invalid argument» (PRL-TRANSPORT-DEPLOY-RETRY) ·
+ *  `shareDir` = the carrier share folder as the guest sees it (Copy-Item reads from it) · `homeShare` = the home share is visible. */
+export function fakePrl(o: { fail?: 'script' | 'timeout' | 'switch' | 'resume'; steps?: string[]; resumeTo?: string;
+  transient?: (n: number, body: string) => boolean; shareDir?: string; homeShare?: boolean } = {}) {
   const files = new Map<string, Buffer>();
   const calls: string[][] = [];
   let state = 'suspended';
+  let execs = 0;
   const name = (body: string, re: RegExp) => body.match(re)?.[1] ?? '';
   const run: PrlRun = (args) => {
     calls.push(args);
@@ -23,12 +27,22 @@ export function fakePrl(o: { fail?: 'script' | 'timeout' | 'switch' | 'resume'; 
     if (verb !== 'exec' || args[2] !== '--current-user') return { status: 2, stdout: '' };
     if (state !== 'running') return { status: 1, stdout: '' };
     const body = args.at(-1)!;
-    if (body.includes('Add-Content')) {
-      const n = name(body, /'([\w.-]+)\.b64'/);
-      files.set(n + '.b64', Buffer.concat([files.get(n + '.b64') ?? Buffer.alloc(0), Buffer.from(name(body, /-Value '([^']*)'/))]));
+    execs++;
+    if (o.transient?.(execs, body)) return { status: 1, stdout: '', stderr: 'Failed to execute: PrlJob_GetResult: Invalid argument' };
+    if (body.includes('Set-Content') && /\.b64\.\d+'/.test(body)) {
+      files.set(name(body, /'([\w.-]+\.b64\.\d+)'/), Buffer.from(name(body, /-Value '([^']*)'/)));
     } else if (body.includes('WriteAllBytes')) {
       const n = name(body, /'([\w.-]+)'\), \[Convert\]/);
-      files.set(n, Buffer.from(files.get(n + '.b64')!.toString(), 'base64'));
+      const count = Number(name(body, /0\.\.(\d+)/)) + 1;
+      const parts = Array.from({ length: count }, (_, i) => files.get(n + '.b64.' + i));
+      if (parts.some(x => !x)) return { status: 1, stdout: '' };
+      files.set(n, Buffer.from(parts.map(x => x!.toString()).join(''), 'base64'));
+    } else if (body.includes('Copy-Item -Force -LiteralPath')) {
+      const n = name(body, /\\([\w.-]+)' -Destination/);
+      if (!o.shareDir) return { status: 1, stdout: '' };
+      try { files.set(n, readFileSync(join(o.shareDir, n))); } catch { return { status: 1, stdout: '' }; }
+    } else if (body.includes('Test-Path -LiteralPath')) {
+      return { status: 0, stdout: o.homeShare ? 'yes\r\n' : 'no\r\n' };
     } else if (body.includes('ToBase64String')) {
       const f = files.get(name(body, /'([\w.-]+)'\)\)\)$/));
       return f ? { status: 0, stdout: f.toString('base64') + '\r\n' } : { status: 1, stdout: '' };
@@ -44,7 +58,7 @@ export function fakePrl(o: { fail?: 'script' | 'timeout' | 'switch' | 'resume'; 
     }
     return { status: 0, stdout: '' };
   };
-  return { run, files, calls, state: () => state };
+  return { run, files, calls, state: () => state, execs: () => execs };
 }
 
 const head = 'a'.repeat(40);

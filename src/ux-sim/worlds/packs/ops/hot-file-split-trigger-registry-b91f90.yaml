@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-TRIGGER-REGISTRY-B91F90
+    module: src/ux-sim/sim-world/ops/hot-file-split-trigger-registry-b91f90.ts

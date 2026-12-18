@@ -24,6 +24,8 @@ config = json.loads((ROOT / "scenario.json").read_text(encoding="utf-8"))
 poll = config["poll_ms"] / 1000
 desktop = Desktop(backend="uia")
 user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+user32.GetAncestor.restype = ctypes.c_void_p
 user32.GetForegroundWindow.restype = ctypes.c_void_p
 user32.OpenInputDesktop.restype = ctypes.c_void_p
 user32.CloseDesktop.argtypes = [ctypes.c_void_p]
@@ -318,9 +320,13 @@ def execute(step, row, state, deadline):
                       if not password(c) and c.is_visible()]
             if not any(labels) or any(pattern.search(label) for label in labels):
                 return False
-            # A separate WSL setup dialog also counts as a proposal.
+            # Include the app's other dialogs, including cross-process owned popups.
+            owner = user32.GetAncestor(win.handle, 3)  # GA_ROOTOWNER
+            pid = win.process_id()
             for window in desktop.windows(visible_only=True):
                 guard()
+                if window.process_id() != pid and not (owner and user32.GetAncestor(window.handle, 3) == owner):
+                    continue
                 if not password(window) and pattern.search(window.element_info.name):
                     return False
                 if window.handle != control.handle and any(
@@ -358,23 +364,53 @@ def masks(windows):
     return found
 
 
-def save_masked(image, regions, offset, path):
+class CaptureError(ValueError):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def save_masked(image, regions, offset, path, phase=None):
     guard()
     for region in regions:
         x, y = offset
         left, top, right, bottom = region["rect"]
         image.paste("black", (left-x, top-y, right-x, bottom-y))
-    image.save(path, "PNG")
+    if phase:
+        phase("save")
+    try:
+        image.save(path, "PNG")
+    except (OSError, ValueError) as exc:
+        raise CaptureError("save-failed") from exc
 
 
-def screen_frame(screen, path):
+def physical_pixels():
+    # UIA rectangles are physical pixels. Override pywinauto's process DPI
+    # default on each capturing thread, including the watchdog apartment.
+    aware = user32.SetThreadDpiAwarenessContext
+    aware.argtypes = [ctypes.c_void_p]
+    aware.restype = ctypes.c_void_p
+    if not aware(-4):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        raise CaptureError("dpi-unavailable")
+
+
+def screen_frame(screen, path, phase=None):
     from PIL import ImageGrab
+    physical_pixels()
     guard()
+    if phase:
+        phase("uia")
     regions = masks(screen.windows(visible_only=True))
+    if phase:
+        phase("capture")
     image = ImageGrab.grab()
+    if image.size != (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)):
+        raise CaptureError("scale-mismatch")
     guard()
+    if phase:
+        phase("uia")
     regions += masks(screen.windows(visible_only=True))
-    save_masked(image, regions, (0, 0), path)
+    save_masked(image, regions, (0, 0), path, phase=phase)
     return regions
 
 
@@ -479,21 +515,35 @@ class Recording:
 recording = Recording()
 
 
-def snapshot(window, screen, frame):
+def snapshot(window, screen, frame, phase=None):
     guard()
     regions = []
     if capture:
+        physical_pixels()
+        if phase:
+            phase("uia")
         rect = window.rectangle()
         regions = masks(screen.windows(visible_only=True))
+        if phase:
+            phase("capture")
         image = window.capture_as_image()
+        if phase:
+            phase("uia")
         regions += masks(screen.windows(visible_only=True))
         after = window.rectangle()
         if ((after.left, after.top) != (rect.left, rect.top)
                 or image.size != (rect.right-rect.left, rect.bottom-rect.top)):
-            raise ValueError("window scale")
-        save_masked(image, regions, (rect.left, rect.top), frame)
+            raise CaptureError("scale-mismatch")
+        save_masked(image, regions, (rect.left, rect.top), frame, phase=phase)
     else:
-        window.capture_as_image().save(frame, "PNG")
+        if phase:
+            phase("capture")
+        image = window.capture_as_image()
+        if phase:
+            phase("save")
+        image.save(frame, "PNG")
+    if phase:
+        phase("save")
     return hashlib.sha256(frame.read_bytes()).hexdigest(), regions
 
 
@@ -501,50 +551,78 @@ def failure_snapshot(window, final):
     # The original UIA apartment may be blocked. Reacquire the same HWND
     # in a fresh apartment and bound this best-effort operation too.
     result = []
+    error = []
+    phase = ["uia"]
     frame = pending = final.with_suffix(".failure")
+
+    def set_phase(name):
+        phase[0] = name
 
     def take():
         try:
             import pythoncom
+            set_phase("uia")
             pythoncom.CoInitialize()
             try:
                 guard()
                 screen = Desktop(backend="uia")
                 if window is not None:
                     target, = [w for w in screen.windows(visible_only=True) if w.handle == window.handle]
-                    result.append((*snapshot(target, screen, frame), "window"))
+                    result.append((*snapshot(target, screen, frame, phase=set_phase), "window"))
                     return
                 handle = user32.GetForegroundWindow()
                 if handle:
                     try:
                         target, = [w for w in screen.windows(visible_only=True) if w.handle == handle]
-                        result.append((*snapshot(target, screen, frame), "foreground"))
+                        result.append((*snapshot(target, screen, frame, phase=set_phase), "foreground"))
                         return
-                    except PermissionError:
+                    except (PermissionError, CaptureError):
                         raise
                     except Exception:
                         # Foreground may have disappeared or changed bounds.
                         pass
-                regions = screen_frame(screen, frame)
+                regions = screen_frame(screen, frame, phase=set_phase)
+                set_phase("save")
                 result.append((hashlib.sha256(frame.read_bytes()).hexdigest(), regions, "screen"))
             finally:
                 pythoncom.CoUninitialize()
+        except CaptureError as exc:
+            error.append(exc.reason)
         except Exception:
-            pass
+            error.append("capture-failed")
 
     worker = threading.Thread(target=take, daemon=True)
     try:
         worker.start()
         worker.join(timeout=capture["stop_timeout_sec"])
     except RuntimeError:
-        return None
-    if result and not worker.is_alive():
-        pending.replace(final)
-        return result[0]
+        return None, "capture-failed"
+    timed_out = worker.is_alive()
+    failed_phase = phase[0]
+    if result and not timed_out:
+        try:
+            pending.replace(final)
+        except OSError:
+            pending.unlink(missing_ok=True)
+            return None, "save-failed"
+        return result[0], None
     # A late writer may still finish into the pending name; it never
     # becomes the step frame and the run exits right after.
-    pending.unlink(missing_ok=True)
-    return None
+    try:
+        pending.unlink(missing_ok=True)
+    except PermissionError:
+        # Windows denies deletion while the timed-out encoder holds the file.
+        # The private .failure path is never collected as a step image.
+        if not timed_out:
+            raise
+    if timed_out:
+        timeout_reasons = {
+            "uia": "uia-frozen",
+            "capture": "capture-timeout",
+            "save": "save-timeout",
+        }
+        return None, timeout_reasons.get(failed_phase, "capture-timeout")
+    return None, error[0] if error else "capture-failed"
 
 
 def run(step, state):
@@ -591,13 +669,14 @@ def run(step, state):
             regions = shot_masks
             if (capture and evidence["result"] in ("fail", "timeout")
                     and evidence.get("reason") != "stale-window"):
-                shot = failure_snapshot(state.get("window"), frame)
+                shot, snapshot_reason = failure_snapshot(state.get("window"), frame)
                 if shot:
                     evidence["sha256"], regions, entry["snapshot_source"] = shot
                 else:
-                    # UIA is frozen: masks come only from UIA, so a masked
-                    # final frame is impossible. Store no image, only metadata.
-                    entry.update(snapshot_source="none", snapshot_reason="uia-frozen",
+                    # Masked final frame could not be captured. Store no image, only metadata.
+                    evidence.pop("sha256", None)
+                    frame.unlink(missing_ok=True)
+                    entry.update(snapshot_source="none", snapshot_reason=snapshot_reason,
                                  snapshot_ms=round((time.monotonic()-origin)*1000))
             recording.finish(entry, evidence, regions, final)
             publish(evidence)

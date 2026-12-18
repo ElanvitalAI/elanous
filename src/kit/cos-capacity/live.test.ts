@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
@@ -110,6 +110,29 @@ test('#43721 a re-detected incident inside the dedupe window still reaches its o
     expect(store.list('OP')).toHaveLength(0);
   } finally {
     store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('#43721 replayed OP notices only forward to currently registered actors', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cos-replay-'));
+  try {
+    const sent: string[] = [];
+    const io = liveIncidentIo(root, (_key, to) => sent.push(to));
+    if (!io?.notify) throw new Error('Incident policy unavailable');
+    const notices = [
+      { id: 'missing', owner: 'ORG-SENSOR' },
+      { id: 'registered', owner: 'GUARDIAN' },
+    ];
+    mkdirSync(join(root, 'cos'));
+    writeFileSync(join(root, 'cos', 'intake.jsonl'), notices.map(row =>
+      JSON.stringify({ ...row, decision: 'direct', reason: 'over-budget' })).join('\n'));
+    for (const { id } of notices) {
+      io.notify({ kind: 'mail', to: 'OP', role: 'owner', key: id, body: 'Retry', dedupeKey: id,
+        mailKind: 'event', actionRequired: false, threadRef: 'incident:' + id });
+    }
+    expect(sent).toEqual(['OP', 'GUARDIAN']);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -10,8 +10,6 @@ export const CODEX_CREDENTIAL_SLOT = 'cred:codex-login';
 /** RELEASE-HUMAN-PROOF-TRUST-ROOT (대표 11-28) — the release approval signing key: one owner host, never mirrored. */
 export const RELEASE_APPROVAL_SIGNER_SLOT = 'release-approval-signer';
 const NO_MIRROR_SLOTS: ReadonlySet<string> = new Set([RELEASE_APPROVAL_SIGNER_SLOT]);
-/** @deprecated Legacy compatibility label only. Ownership is resolved from the setting or lease. */
-export const CODEX_CREDENTIAL_OWNER_HOST = 'mbp';
 
 export interface CredentialOwnerMirror {
   readonly host: string;

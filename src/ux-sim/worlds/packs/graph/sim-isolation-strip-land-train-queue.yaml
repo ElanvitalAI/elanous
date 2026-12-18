@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: SIM-ISOLATION-STRIP-LAND-TRAIN-QUEUE
+    module: src/ux-sim/sim-world/graph/sim-isolation-strip-land-train-queue.ts

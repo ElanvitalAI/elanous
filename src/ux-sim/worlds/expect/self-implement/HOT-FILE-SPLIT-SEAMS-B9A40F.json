@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/HOT-FILE-SPLIT-SEAMS-B9A40F": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The extracted prompt and child outcome functions process synthetic goal and exit events in an isolated universe; ordinary transcript behavior stays unchanged."
+    }
+  },
+  "expected": {
+    "completion": "completed-without-changes",
+    "ordinaryReason": null
+  }
+}

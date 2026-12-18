@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DOCTOR-SYSTEM-PWSH7-ADDITIVE
+    module: src/ux-sim/sim-world/desktop/win-doctor-system-pwsh7-additive.ts

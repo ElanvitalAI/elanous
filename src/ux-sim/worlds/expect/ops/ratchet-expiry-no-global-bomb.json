@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/RATCHET-EXPIRY-NO-GLOBAL-BOMB": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Graph adoption alerts the cell owner at 72 hours and scopes KST expiry to changes to the caller or its policy row."
+    }
+  }
+}

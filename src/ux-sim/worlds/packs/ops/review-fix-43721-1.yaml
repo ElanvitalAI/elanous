@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: REVIEW-FIX-43721-1
+    module: src/ux-sim/sim-world/ops/review-fix-43721-1.ts

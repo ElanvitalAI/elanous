@@ -194,6 +194,7 @@ export function parseSkillMd(skillName: string, baseDir: string = LOCAL_SKILLS_D
     category,
     sideEffects,
     cost,
+    ...(fm['contract'] === 'skill-envelope@1' ? { contract: 'skill-envelope@1' } as const : {}),
     content: body,
     skillDir,
   };

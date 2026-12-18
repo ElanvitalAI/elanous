@@ -115,7 +115,8 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
   const queue = goals ? countFeatureQueue(goals, policy.goal_status_queued) : null;
   const last = readJson<{ facts?: { at?: string; idleHosts?: unknown[] } } | null>(join(stateRoot, pipeline.run.stateDir, 'last.json'), null);
   const age = now.getTime() - Date.parse(last?.facts?.at ?? '');
-  const idleHosts = age >= 0 && age <= pipeline.kpiLine.staleMin * 60_000 && Array.isArray(last?.facts?.idleHosts) ? last!.facts!.idleHosts!.length : null;
+  const staleMs = pipeline.kpiLine.staleMin * 60_000;
+  const idleHosts = age >= 0 && age <= staleMs && Array.isArray(last?.facts?.idleHosts) ? last!.facts!.idleHosts!.length : null;
 
   const pinsPath = join(dir, 'pins.json');
   const store = readJson<Record<string, PinRow>>(pinsPath, {});
@@ -176,7 +177,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
     };
   };
 
-  const result = refillTick({ queue, need: supplyLine(pipeline), idleHosts, holdLowerTiersOnPending }, policy, {
+  const decision = refillTick({ queue, need: supplyLine(pipeline), idleHosts, holdLowerTiersOnPending }, policy, {
     boards: () => boards(),
     exclusions: () => ({
       mainLog: world.git(['log', 'origin/main', `--since=${new Date(now.getTime() - policy.main_window_days * 86_400_000).toISOString()}`, '--format=%s%n%b']),
@@ -254,6 +255,20 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
     },
   });
   writeJson(pinsPath, store);
+  // Keep independent clocks under tick.lock. A fresh pipeline sample cannot clear a blind
+  // conductor read, and a missing timestamp starts at first observation, never at epoch.
+  const path = join(dir, 'signal-gaps.json');
+  const gaps = readJson<{ pipeline?: number; refill?: number } | null>(path, null);
+  const ms = now.getTime();
+  const since = (previous?: number) => typeof previous === 'number' && previous <= ms ? previous : ms;
+  const pipelineSince = idleHosts !== null ? undefined
+    : Math.min(since(gaps?.pipeline), age >= 0 ? ms - age : ms);
+  const refillSince = decision.status === 'unknown' ? since(gaps?.refill) : undefined;
+  if (pipelineSince !== gaps?.pipeline || refillSince !== gaps?.refill) {
+    writeJson(path, { pipeline: pipelineSince, refill: refillSince });
+  }
+  const overdue = [pipelineSince, refillSince].some(t => t !== undefined && ms - t > staleMs);
+  const result: RefillResult = overdue ? { ...decision, alarm: 'unknown-signal' } : decision;
   const row = { at: now.toISOString(), event: result.injected.length ? 'supply.refill' : 'supply.refill.check', ...result };
   appendFileSync(join(dir, 'ledger.jsonl'), `${JSON.stringify(row)}\n`);
   writeJson(join(dir, 'latest.json'), row);

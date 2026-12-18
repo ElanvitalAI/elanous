@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, governorActor, governorSeat, graphqlUsedLastHour,
-  graphRunActor, isActorKey, isGovernorRefusal, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
+  graphRunActor, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
 } from './index.js';
 import { invalidateOpenPrSnapshot, readOpenPrSnapshot, snapshotPath, type SnapshotDeps, type SnapshotRun } from './open-pr-snapshot.js';
 
@@ -156,7 +156,21 @@ describe('per-seat GraphQL budget', () => {
 describe('per-actor GraphQL budget (GH-BUDGET-PER-ACTOR)', () => {
   const small = () => parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8')
     .replace('graphql_per_seat_per_hour: 2000', 'graphql_per_seat_per_hour: 6').replace('graphql_per_actor_per_hour: 1000', 'graphql_per_actor_per_hour: 4')
-    .replace('graphql_per_hour: 1200', 'graphql_per_hour: 3'));
+    .replace('graphql_per_hour: 1200', 'graphql_per_hour: 3')
+    // the lane's literal wall (GUARDIAN-SLOT-STALE-GH-BUDGET borrowing is its own test below)
+    .replace('lane_borrow_keep_per_hour: 1000', ''));
+  test('GUARDIAN-SLOT-STALE-GH-BUDGET: a lane over its literal number borrows the measured global headroom above the keep — and stops when the global fills', () => {
+    const root = tmp(); const now = () => T0;
+    const p = parseGhGovernorPolicy(readFileSync(ghGovernorPolicyPath(), 'utf8').replace('graphql_per_hour: 1200', 'graphql_per_hour: 3')
+      .replace('graphql_global_per_hour: 4000', 'graphql_global_per_hour: 10').replace('lane_borrow_keep_per_hour: 1000', 'lane_borrow_keep_per_hour: 4'));
+    expect(laneCapNow(p, { graphqlPerHour: 3 }, { global: 0 })).toEqual({ cap: 9, borrowed: 6 }); // 출처: #47920 장면 리터럴(global 10 · keep 4 · lane 3)
+    expect(laneCapNow(p, { graphqlPerHour: 3 }, { global: 8 })).toEqual({ cap: 3, borrowed: 0 }); // 출처: #47920 장면 리터럴(global 10 · keep 4 · lane 3)
+    const land = { ...gov(root, 'OP', now, p), actor: 'graph:land-graph/run-7' };
+    // global 10 · keep 4: the lane passes its literal 3 and stops where the borrow meets the used calls (3 + (10 − n − 4) > n → n < 4.5)
+    const st = [0, 1, 2, 3, 4, 5].map(i => governGhRun(land, ['pr', 'view', String(i)], () => ok('{}')).status);
+    expect(st).toEqual([0, 0, 0, 0, 0, 75]);
+    expect(governGhRun(land, ['pr', 'view', '9'], () => ok('{}')).stderr.toString()).toContain('GraphQL budget 5/4 (3 + borrowed 1)');
+  });
   test('one actor over its cap is refused; another actor of the same seat and the land-graph lane still pass', () => {
     const root = tmp(); const now = () => T0; const p = small();
     const pump = { ...gov(root, 'OP', now, p), actor: 'seat:OP' };
@@ -401,6 +415,8 @@ describe('ratchet: heavy readers go through the one door', () => {
     [/export function landedPrFromGh\(/g, /\n\}\n/], // a MERGED PR's facts for the post-land window (#45932)
     [/const readPr = deps\.readPr \?\? /g, /;\s*\n/],  // merged-repair reconcile: state ⊕ mergeCommit of a landed repair PR (#45418)
     [/const viewRebuildPr = /g, /;\s*\n/],               // rebuild-or-close: one PR re-read before a rebuild decision (#45695)
+    [/const viewStackBase = /g, /;\s*\n/],              // stack rebind: the base PR, merged / closed included (#47532)
+    [/const viewBeforeClose = /g, /;\s*\n/],            // triage close CAS: one re-read right before the close write (#47579)
   ];
   const unnamedPrViews = (src: string): number[] => {
     const spans = READERS.flatMap(([open, close]) => [...src.matchAll(open)].map(m => {

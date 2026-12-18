@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/AGY-REVIEW-BUDGET-1": {
+      "expect": "green",
+      "greenSince": "AGY-REVIEW-BUDGET-1",
+      "reason": "An unused grant counts as zero calls. Two automatic reads count twice even with completion updates. Text-only reviews report zero calls."
+    }
+  }
+}

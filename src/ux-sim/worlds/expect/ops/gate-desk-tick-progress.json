@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-TICK-PROGRESS-KILLED": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A real child running the shipped desk tick is SIGKILLed inside its room step; tick-progress.json names room, the capacity note reads the cut tick, the next tick writes exactly one tick-diag row (tick-abandoned · room · the killed pid) and finishes with phase done."
+    }
+  }
+}

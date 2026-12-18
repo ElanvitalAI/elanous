@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PREGATE-FOCUSED-BASELINE-SUBTRACT
+    module: src/ux-sim/sim-world/ops/pregate-focused-baseline-subtract.ts

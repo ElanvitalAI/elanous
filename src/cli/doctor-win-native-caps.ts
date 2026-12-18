@@ -1,4 +1,3 @@
-import { needsDpapiBackup } from '../nexus/config/secrets/file-backend.js';
 import { capsRows, detectWinNativeMode, winNativeCaps } from '../platform/win-native-caps.js';
 import { detectLocale } from '../expression/locale.js';
 
@@ -23,7 +22,11 @@ export function doctorWinNativeCaps(options: Parameters<typeof detectWinNativeMo
     const rows = capsRows(winNativeCaps(options));
     const summary = strings.summary(rows.filter((row) => row.status === 'needs-wsl').length);
     const vault = rows.findIndex(row => row.id === 'vault');
-    if (vault < 0 || !needsDpapiBackup()) return { rows, line: summary };
+    // The vault backend brings a large dependency graph; only native Windows
+    // with a vault row needs to inspect its backup state.
+    if (vault < 0) return { rows, line: summary };
+    const { needsDpapiBackup } = require('../nexus/config/secrets/file-backend.js') as typeof import('../nexus/config/secrets/file-backend.js');
+    if (!needsDpapiBackup()) return { rows, line: summary };
     const command = 'eln secret backup push --url <url> --session-file <session> --identity-file <identity>';
     rows.splice(vault + 1, 0, { id: 'vault-backup', status: 'limited', evidence: strings.backup, unlock: command });
     return { rows, line: [summary, strings.backup + ' ' + command].join('\n') };

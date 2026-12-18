@@ -14,6 +14,7 @@ import { loadSeatRoles } from '../kit/seat-area/index.js';
 import { burstActuatorPolicyPath, parseBurstActuatorPolicy } from '../loops/op-pulse-burst-actuate.js';
 import { paneSeatOf, paneStatesOf } from '../seat/hand-pool-live.js';
 import { openRemoteHand, remoteHandCommand, remoteHandWrapper, remoteTargetOf } from '../kit/remote-hand/index.js';
+import { shellExecsAgent } from '../els/pane-seat-identity.js';
 import { bindRemoteSeatRow, wakeRecipient } from '../loops/msg-wake.js';
 
 const policy = loadSeatRoles();
@@ -95,6 +96,9 @@ test('⑥ remote kit: wrapper routes the federation verbs to HQ · tab command �
   expect(() => remoteHandWrapper('bad host', 'HAND-17', '/Users/x/hq/seats')).toThrow('remote hand: invalid hq ssh name bad host');
   expect(() => remoteHandWrapper('hqhost', 'hand 17', '/Users/x/hq/seats')).toThrow('remote hand: invalid seat hand 17');
   expect(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17')).toEqual(['/bin/zsh', '-lc', 'export PATH=/Users/x/hq/seats/HAND-17/.hq-bin:$HOME/.local/share/elanous/bin:$PATH ELANOUS_TRACK=HAND-17 ELANOUS_HQ_ELN=/Users/x/hq/seats/HAND-17/.hq-bin/eln; exec eln']);
+  // BRAIN-SUPPLIER-BYPASS: the supplied brain rides the eln argv (env exports alone never reached the LLM config).
+  expect(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17', { provider: 'grok', model: 'grok-4.7' })[2]).toEndWith('ELANOUS_PROVIDER=grok ELANOUS_MODEL=grok-4.7; exec eln --provider grok --model grok-4.7');
+  expect(shellExecsAgent(remoteHandCommand('HAND-17', '/Users/x/hq/seats/HAND-17', { provider: 'glm', model: 'glm-5.3' }))).toBe(true);
   expect(remoteTargetOf('hostb:w6086efe8/t651c639d/p76aae861', 'hostb')).toBe('els:w6086efe8/t651c639d/p76aae861');
   expect(() => remoteTargetOf('hostb:oops', 'hostb')).toThrow('remote hand: unexpected pane address hostb:oops');
   const calls: string[][] = [];

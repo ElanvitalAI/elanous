@@ -11,7 +11,8 @@
 # incident line, act 0.
 schema: rx-levers@1
 organ: tc
-families: [stage-jam, subcoord]
+# stage-capacity (PIPELINE-STAGE-CAPACITY-OWNER · the 2 h capacity council rows · kit/stage-capacity): cause = stage-<id> · <kpi> · request-<kind>
+families: [stage-jam, subcoord, stage-capacity]
 levers:
   # TC-RX-LEVERS (slice 2): the cause → lever table for every TC row family. subcoord rows (tc-stage-jam.yaml subcoords):
   #   subcoord-stalled  → the reviver (subcoords.revive_by = RUN-DOCTOR) relaunches the silent loop (registry re-fire)
@@ -19,23 +20,59 @@ levers:
   #   subcoord-off-phase → no lever by design: a code defect (the sub judges a copied target) — the defect cell TC-SUBTARGET-PHASE-<SUB>
   #                        carries the fix · the row goes to COS with that reason (the sub cannot re-target its own code)
   # `none: <reason>` = no lever by design (handed up at once with the declared reason · never silently ignored).
+  # ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x «TC 가 칸 공급부터 착지까지 흐름 전체를 책임»): the supply organs' levers (TC-RX-LEVERS shape —
+  # undo first · per_hour_max from coordinator-authority · machine verify on the TC row):
+  #   brd-ready-refill (BRD · ready-starved · subcoord-idle) — the predecessor re-judge: yellow cells on the board window blocked ONLY by
+  #     predecessors that already landed (a merged PR on the predecessor's evidence) get their predecessors cleared (the old list = the
+  #     undo file) → claimable. Nothing stale = fails with the starvation facts (the next board pull is BRD's own rights · then COS).
+  #   dsp-reassign (DSP · hands-idle-with-work · subcoord-idle) — the other body: the fleet conductor is re-fired (registry requestFire ·
+  #     the same door relaunch uses) so the ready cells the idle hands did not take go to capsules (DSP «같은 칸 실패 2회 = 다른 몸»).
+  #   RUN-DOCTOR keeps relaunch — now over BRD · DSP too (tc-stage-jam subcoords.watch) — a silent supply organ is restarted.
+  BRD:
+    ready-starved: { lever: brd-ready-refill, authority: brd-ready-refill }
+    subcoord-idle: { lever: brd-ready-refill, authority: brd-ready-refill }
+    subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
+  DSP:
+    hands-idle-with-work: { lever: dsp-reassign, authority: dsp-reassign }
+    subcoord-idle: { lever: dsp-reassign, authority: dsp-reassign }
+    subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   JUDGE-BUTLER:
     judge-queue-jam: { lever: judge-evidence-rerequest, authority: judge-rerequest }
     subcoord-idle: { lever: judge-evidence-rerequest, authority: judge-rerequest }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   TRAIN-MANAGER:
     land-queue-jam: { lever: land-repair-lane, authority: land-repair }
+    # #47893 r1u m1 (the doctor's land causes stay apart): a merge-conflict jam → the repair lane · a ratchet RED is a defect on main —
+    # no train door repairs it, the row goes up to TC with the reason (TC files / routes the ratchet owner's repair)
+    land-merge-conflict: { lever: land-repair-lane, authority: land-repair }
+    land-ratchet: { none: 'a ratchet RED is a defect on main — no train door repairs it (the ratchet owner''s repair · TC routes it)' }
+    stage-train: { lever: land-repair-lane, authority: land-repair }
+    stage-land: { lever: land-repair-lane, authority: land-repair }
+    train_throughput: { lever: land-repair-lane, authority: land-repair }
     subcoord-idle: { lever: land-repair-lane, authority: land-repair }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   REVIEW-LOOP:
     review-held: { lever: reviewer-swap, authority: reviewer-swap }
+    # capacity council rows (r1n Ⓐ: throughput · dead reviewers reach REVIEW-LOOP through the doctor/council rows — its own-breach door
+    # acts on review_oldest_queued_min)
+    stage-review: { lever: reviewer-swap, authority: reviewer-swap }
+    review_throughput: { lever: reviewer-swap, authority: reviewer-swap }
+    dead_reviewers: { lever: reviewer-swap, authority: reviewer-swap }
+    review_oldest_queued_min: { none: 'own-breach door — review-queued-refire pulls on the same table reading (self-breach-levers.yaml)' }
+    review_requests_missing: { none: 'a review request is the train / judge door (request rows) — REVIEW-LOOP cannot write the ask it was never given' }
     subcoord-idle: { lever: reviewer-swap, authority: reviewer-swap }
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   RUN-DOCTOR:
     subcoord-stalled: { lever: relaunch, authority: relaunch }
-    hands-stalled: { none: 'the stage count names no seat — this body''s hand-stall ladder owns stalled hands (graphs/policies/hand-stall.yaml)' }
-  # GATE-DESK: no decision of its own in coordinator-authority.yaml yet (dispatch · room request = the guardian's act) — its rows go up
-  # with that reason until the authority is decided (coordinator-authority first, then the lever)
+    working_hand_ratio: { none: 'own-breach door — assigner-relaunch pulls on the same table reading (self-breach-levers.yaml)' }
+    idle_with_work: { none: 'not this body — idle hands with work are DSP''s assignment (idle-hand-claim-for on its own-breach door)' }
+    # #47893 r1t m2: a stalled-hands row restarts the unhealthy hand tabs now — the hand-tab-health graph (RUN-DOCTOR owns it · same-session
+    # restart · ≤ tab_restarts_per_tick) is re-fired through the registry's one door; the hand-stall ladder keeps the per-hand rungs
+    hands-stalled: { lever: hand-tab-restart, authority: hand-restart }
+  # GATE-DESK (ORG-SUPPLY-UNDER-TC · OP 12-18 ⑥): its own room-request door — demand → capacity request rows for GUARDIAN (gate-desk
+  # liveScaleTick · never a lease, never a run) run once for the TC row · nothing asked = the jam is not room (the row climbs)
   GATE-DESK:
-    pregate-queue: { none: 'no GATE-DESK decision in coordinator-authority.yaml yet (dispatch · room request) — authority first' }
-    subcoord-idle: { none: 'no GATE-DESK decision in coordinator-authority.yaml yet (dispatch · room request) — authority first' }
+    pregate-queue: { lever: gate-room-request, authority: gate-room-request }
+    subcoord-idle: { lever: gate-room-request, authority: gate-room-request }
+    stage-pregate: { lever: gate-room-request, authority: gate-room-request }
+    pregate_throughput: { lever: gate-room-request, authority: gate-room-request }

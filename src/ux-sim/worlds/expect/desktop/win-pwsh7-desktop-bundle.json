@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PWSH7-DESKTOP-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-PWSH7-DESKTOP-BUNDLE",
+      "reason": "The desktop build fetches only the lock's x64 PowerShell ZIP, refuses a hash mismatch or a foreign URL, unpacks and marks it through the CLI installer (Authenticode on a Windows build host · explicit skip line elsewhere), reuses a verified cache, ships it as resources/pwsh and hands ELANOUS_BUNDLED_PWSH_DIR to the daemon so the shared PowerShell door picks it."
+    }
+  }
+}

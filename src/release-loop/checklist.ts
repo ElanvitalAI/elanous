@@ -1,3 +1,4 @@
+import { claimsFromHistory } from '../kit/cell-busy/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
 import { spawnSync } from 'node:child_process';
@@ -47,6 +48,9 @@ export interface ChecklistItem {
   title: string;
   status: ChecklistStatus;
   owner?: string;
+  /** Latest claim for this owner. Lease expiry is evaluated at pick time. */
+  claimedBy?: string;
+  claimedAt?: string;
   priority?: 'P0' | 'P1' | 'P2';
   predecessors?: string[];
   deadlineVersion?: string;
@@ -353,7 +357,14 @@ export function decodeClaimHistoryEntry<T extends ChecklistHistory>(entry: T): T
 }
 
 function decodeClaimHistory(data: Checklist): Checklist {
-  return { ...data, history: data.history.map(decodeClaimHistoryEntry) };
+  const history = data.history.map(decodeClaimHistoryEntry);
+  const claims = claimsFromHistory(history);
+  if (!claims.size) return { ...data, history };
+  const items = data.items.map(item => {
+    const claim = claims.get(item.id);
+    return claim && claim.seat === item.owner ? { ...item, claimedBy: claim.seat, claimedAt: claim.at } : item;
+  });
+  return { ...data, history, items };
 }
 
 /** A `must` event carries the whole MUST value in `to`; anything that is not five strings is not a MUST. */
@@ -614,6 +625,30 @@ function change(data: Checklist, id: string, field: string, from: unknown, to: u
   debug.log('release-loop.checklist', 'change', { version: data.version, id, field, from: from ?? null, to: to ?? null, by, ...(reason ? { reason } : {}) });
 }
 
+/** CHECKLIST-CONTRACT-AMEND — the history field of a contract revision row (from = rev N-1 · to = rev N · reason = the diff line). */
+export const CONTRACT_REV_FIELD = 'contract-rev';
+
+/** The revision number the next amendment of `id`'s contract gets — the registered contract is rev 1. */
+function contractRevision(history: readonly ChecklistHistory[], id: string): number {
+  return 2 + history.filter((row) => row.id === id && row.field === CONTRACT_REV_FIELD).length;
+}
+
+/** What a contract amendment changed, by row id: `core +C2 −C3 ~C1 · edges +E2 · universe ~U1 · sim ~` (only the parts that moved). */
+export function contractDiffLine(before: GoalContract, after: GoalContract): string {
+  const rows = (list: readonly { id: string }[] | undefined) => new Map((list ?? []).map((row) => [row.id, JSON.stringify(row)]));
+  const part = (name: string, a: readonly { id: string }[] | undefined, b: readonly { id: string }[] | undefined): string | null => {
+    const x = rows(a); const y = rows(b);
+    const marks = [...[...y.keys()].filter((k) => !x.has(k)).map((k) => `+${k}`), ...[...x.keys()].filter((k) => !y.has(k)).map((k) => `−${k}`),
+      ...[...y.keys()].filter((k) => x.has(k) && x.get(k) !== y.get(k)).map((k) => `~${k}`)];
+    return marks.length ? `${name} ${marks.join(' ')}` : null;
+  };
+  const parts = [part('core', before.core, after.core), part('edges', before.edges, after.edges), part('universe', before.universe, after.universe),
+    isDeepStrictEqual(before.sim, after.sim) ? null : 'sim ~',
+    (before.goal ?? '') === (after.goal ?? '') && (before.edges_none_reason ?? '') === (after.edges_none_reason ?? '') && isDeepStrictEqual(before.proof_budget, after.proof_budget) ? null : 'meta ~',
+  ].filter((p): p is string => p !== null);
+  return parts.length ? parts.join(' · ') : '변화 없음';
+}
+
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 
 const PATH_TOKEN = /(?:^|[^A-Za-z0-9_.\/-])((?:(?:[A-Za-z0-9_.-]+\/)+)?[A-Za-z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|yaml|yml|sh|py|css|html|toml|sql|rs|swift))(?![A-Za-z0-9_.\/-])/g;
@@ -825,7 +860,7 @@ function assertNoOuterWhitespaceCellId(id: string): void {
   if (id !== id.trim()) throw new CliUserError('checklist id must not carry leading or trailing whitespace', '칸 id 앞뒤 공백을 직접 없애 준다 — 자동 손질은 조용한 별칭(aliasing)이 된다');
 }
 
-export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; contract?: GoalContract; dataPointer?: CellDataPointer; source?: string;
+export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; contract?: GoalContract; dataPointer?: CellDataPointer; source?: string; disposition?: ChecklistDisposition;
   /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
    *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
   origin?: CellOrigin;
@@ -876,9 +911,13 @@ function validateDoneProof(value: unknown): void {
 /** PRINCIPLES-LINT cell door — the one principles checker on a cell write (refuse = throws with the fix line). Every store
  *  write of a new cell (addItem · addItems · every generator) and of a done-when change (setItem*) passes it; retitle calls it
  *  with the cell as it stands. Rollover copies are not new cells and do not pass it. */
-export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' | 'dispatchKind' | 'doneCriterion' | 'doneProof' | 'contract' | 'title' | 'body' | 'origin'> & { existingCard?: boolean }, op: 'add' | 'set' = 'add'): void {
+export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' | 'dispatchKind' | 'doneCriterion' | 'doneProof' | 'contract' | 'title' | 'body' | 'origin' | 'disposition'> & { existingCard?: boolean }, op: 'add' | 'set' = 'add'): void {
   const doneProof = input.doneProof ?? (input.contract?.core[0] ? contractCompletion(input.contract).doneProof : undefined);
-  principlesDoor(['cell-door', op === 'add' ? 'cell-add' : 'cell-set'], { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, targetPaths: parseChecklistTargetPaths(input.title), goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
+  // A pinned draft can record an unproven finding, but still goes through the owner, paper-cell and contract checks.
+  const stages = op === 'set' ? ['cell-door', 'cell-set'] as const
+    : input.disposition === 'block' && !input.contract && !doneProof ? ['cell-door'] as const
+    : ['cell-door', 'cell-add'] as const;
+  principlesDoor(stages, { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, targetPaths: parseChecklistTargetPaths(input.title), goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
     ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(doneProof ? { doneProof } : {}), ...(input.origin ? { origin: input.origin } : {}) });
 }
 
@@ -907,6 +946,7 @@ function validateAddInput(input: ChecklistAddInput, door = true): string[] | und
   validateCeoLoad(input);
   validateDoneProof(input.doneProof);
   if (input.contract !== undefined) requireChecklistContract(input.contract);
+  if (input.disposition !== undefined && !['move', 'known-issue', 'block'].includes(input.disposition)) throw new CliUserError(`잘못된 처분: ${input.disposition}`);
   validateCellNature(input.nature);
   validateCellDataPointer(input.dataPointer);
   if (door) cellDoor(input);
@@ -932,12 +972,17 @@ function contractCompletion(contract: GoalContract): { doneCriterion: string; do
 }
 
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
+  const parsed = input.contract === undefined ? undefined : parseGoalContract(input.contract);
+  const complete = parsed && 'value' in parsed && !parsed.legacy && !parsed.incomplete?.length;
+  const programmatic = input.origin?.by === 'generator'
+    || (input.origin?.by === 'hand' && input.origin.via !== undefined && input.origin.via !== 'cli');
+  const disposition = programmatic && !complete ? 'block' : input.disposition;
   if (input.contract) {
     const contract = requireChecklistContract(input.contract);
     input = { ...contractCompletion(contract), ...input, contract };
   }
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
-  return { id: input.id, title: input.title, status: 'yellow', ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
+  return { id: input.id, title: input.title, status: 'yellow', ...(disposition ? { disposition } : {}), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
 /** GOAL-CONTRACT-AT-REGISTRATION — a new code cell without a contract gets a goal-contract@1 drafted at the door from its own fields
@@ -1010,7 +1055,7 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
         kind: item.kind, dispatchKind: item.dispatchKind, predecessors: item.predecessors,
         deadlineVersion: item.deadlineVersion, ceoMinutes: item.ceoMinutes, ceoDate: item.ceoDate,
         accelerator: item.accelerator, reserve: item.reserve, refs: item.refs, doneCriterion: item.doneCriterion, doneProof: item.doneProof, contract: item.contract, ...(item.dataPointer ? { dataPointer: item.dataPointer } : {}),
-        source: `${marker}\n${item.source ?? ''}`,
+        source: `${marker}\n${item.source ?? ''}`, ...(item.disposition === 'block' ? { disposition: item.disposition } : {}),
         body: [item.body, item.evidence ? `이전 판 ${from} 근거 (참고):\n${item.evidence}` : undefined].filter(Boolean).join('\n\n') || undefined,
       };
       const added = buildAddedItem(input, validateAddInput(input, false), by, at);
@@ -1348,7 +1393,17 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');
       // CHECKLIST-PROOF-AMEND: replacing the proof command of a signed cell is not a green write — the cell reopens to yellow
       // below. A contract write on a signed cell still needs the judge (a contract change can itself be a green claim).
-      const amendsSignedProof = patch.status === undefined && patch.doneProof !== undefined && (item.status === 'green' || item.status === 'done');
+      // CHECKLIST-CONTRACT-AMEND (12-18): a contract amendment WITH a reason is the amend door too — it does not sign, it reopens the
+      // cell to yellow below (the old signature judged the old contract). Without a reason (retarget · bulk writers) it stays the judge's door.
+      // r1 must1 · r1b must2 (목자25) — ONE condition, independent of every other field in the write: on a signed (green/done) cell a
+      // write that CHANGES the contract (replace or clear) needs a non-empty reason. status (yellow/red) · doneProof · owner · body
+      // riding along do not open it (amendReason is trimmed — a blank reason is none). LAND-REPAIR-* keeps its standing exemption.
+      const signedCell = item.status === 'green' || item.status === 'done';
+      const changesContract = patch.contract !== undefined && !isDeepStrictEqual(patch.contract ?? undefined, item.contract);
+      if (signedCell && changesContract && !amendReason && !id.startsWith('LAND-REPAIR-'))
+        throw new CliUserError('Contract cell green = judge-butler signature; a signed cell\'s contract changes only with --reason (amend door · reopens to yellow) or through the judge door');
+      const amendsSignedProof = patch.status === undefined && (item.status === 'green' || item.status === 'done') &&
+        (patch.contract ? !!amendReason : patch.doneProof !== undefined);
       if (((patch.status === 'green' || patch.status === 'done') || (patch.status === undefined && patch.contract && (item.status === 'green' || item.status === 'done') && !amendsSignedProof)) && (item.contract || patch.contract) && !id.startsWith('LAND-REPAIR-') &&
           !(signature && patch.status === 'green' && patch.contract === undefined && by === 'JUDGE-BUTLER' && expected && Object.hasOwn(expected, 'contract') && Object.hasOwn(expected, 'doneProof') && Object.hasOwn(expected, 'doneCriterion')))
         throw new CliUserError('Contract cell green = judge-butler signature; use the judge door');
@@ -1437,10 +1492,15 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       if (patch.contract !== undefined && patch.contract !== null) {
         const contract = requireChecklistContract(patch.contract);
         const completion = contractCompletion(contract);
+        // CHECKLIST-CONTRACT-AMEND: a done-when that was only the old contract's projection follows the amended contract
+        // (a hand-written criterion or proof stays as written).
+        const projected = item.contract ? contractCompletion(item.contract) : undefined;
+        const followCriterion = !item.doneCriterion || item.doneCriterion === projected?.doneCriterion;
+        const followProof = !item.doneProof || isDeepStrictEqual(item.doneProof, projected?.doneProof);
         patch = {
           ...patch,
-          ...(patch.doneCriterion === undefined && !item.doneCriterion ? { doneCriterion: completion.doneCriterion } : {}),
-          ...(patch.doneProof === undefined && !item.doneProof ? { doneProof: completion.doneProof } : {}),
+          ...(patch.doneCriterion === undefined && followCriterion ? { doneCriterion: completion.doneCriterion } : {}),
+          ...(patch.doneProof === undefined && followProof ? { doneProof: completion.doneProof } : {}),
           contract,
         };
       }
@@ -1466,6 +1526,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       }
       changed = true;
       const at = new Date().toISOString();
+      const priorContract = item.contract;
       for (const field of fields) {
         const from = item[field];
         const reopened = field === 'status' && patch.status === undefined;
@@ -1475,6 +1536,12 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         item.updatedAt = at;
         item.updatedBy = by;
         change(data, id, field, from, to, by, at, amendsProof ? (amendReason ?? `amended by ${by}`) : undefined);
+      }
+      if (fields.includes('contract') && priorContract && patch.contract) {
+        const rev = contractRevision(data.history, id);
+        const reopened = fields.includes('status') && patch.status === undefined;
+        change(data, id, CONTRACT_REV_FIELD, rev - 1, rev, by, at,
+          `계약 개정 rev ${rev} · ${contractDiffLine(priorContract, patch.contract)}${reopened ? ' · 서명 무효 → yellow' : ''} · by ${by} · 사유: ${amendReason ?? `amended by ${by}`}`);
       }
     }
     return changed;
