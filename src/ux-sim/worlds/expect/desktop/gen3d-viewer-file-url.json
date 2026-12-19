@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GEN3D-VIEWER-FILE-URL": {
+      "expect": "green",
+      "reason": "file:// viewer.html embeds a fitting GLB, points an oversized GLB at a local static server, and states why a missing GLB shows no model.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

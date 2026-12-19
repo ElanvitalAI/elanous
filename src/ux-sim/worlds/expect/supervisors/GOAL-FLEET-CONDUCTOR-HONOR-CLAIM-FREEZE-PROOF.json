@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-CONDUCTOR-HONOR-CLAIM-FREEZE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 FLEET-CONDUCTOR-HONOR-CLAIM-FREEZE",
+      "reason": "Frozen or unreadable claim policy holds board goals while repairs and named external rows launch. Release restores board placement."
+    }
+  }
+}

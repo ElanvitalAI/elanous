@@ -24,6 +24,7 @@ import { blockState } from '../../steward/space/cell-block.js';
 import { compareBoardVersions, isBoardVersion } from '../../release-loop/current-board.js';
 import { deadlineRule, judgePinWith } from '../pin-liveness/index.js';
 import { cellLeaseSpec, workBlockSpec, type CellLeaseFacts, type WorkBlockFacts } from '../pin-liveness/kinds.js';
+import { livePullPolicy } from './policy.js';
 import type { BlockClock, ProgressSignal, PullPolicy } from './policy.js';
 export { legacyPullPolicy, livePullPolicy, loadPullPolicy, parsePullPolicy, pullPolicyPath, type BlockClock, type BlockResolve, type ProgressSignal, type PullPolicy } from './policy.js';
 export { isSupervisorSeat, missingRequires, offPoolLane, parseOwnershipPolicy, requiresOf, type OwnershipPolicy } from './ownership.js';
@@ -116,6 +117,13 @@ export const priorityRankOf = (priority: string | undefined, p: PullPolicy): num
   return i < 0 ? p.priorities.length : i;
 };
 
+/** ROSTER-SUPPLY-FOLLOW-RANK — roster class for the pull: a roster-class cell, or a reserve cell OP ranked (or a ranked cell's open
+ *  predecessor lifted onto the rank · kit/work-pull/roster-lift) — the rank is OP saying «this one is needed». «[WIP 잔류 …]» never. */
+export function rosterClass(c: PullSubject & { readonly id: string }, p: PullPolicy, rank?: RosterRankLike): boolean {
+  const k = pullClass(c, p);
+  return k === 'roster' || (k === 'reserve' && Number.isFinite(rosterRankOf(rank, c.id)));
+}
+
 /** The shared order key: class (roster before reserve) → roster rank (unranked after ranked) → priority. Consumers add
  *  their own tie-breaks (version · age · id) after it. */
 export interface PullKey extends PullSubject { readonly id: string; readonly priority?: string }
@@ -132,7 +140,7 @@ export function rosterRankOf(rank: RosterRankLike | undefined | null, id: string
 export const rosterRankRecord = (rank: ReadonlyMap<string, number>): Record<string, number> => Object.fromEntries(rank);
 
 export function comparePull(a: PullKey, b: PullKey, p: PullPolicy, rank?: RosterRankLike): number {
-  const cls = (c: PullKey): number => (pullClass(c, p) === 'roster' ? 0 : 1);
+  const cls = (c: PullKey): number => (rosterClass(c, p, rank) ? 0 : 1);
   const r = (c: { id: string }): number => rosterRankOf(rank, c.id);
   const ra = r(a); const rb = r(b);
   return cls(a) - cls(b) || (ra === rb ? 0 : ra < rb ? -1 : 1) || priorityRankOf(a.priority, p) - priorityRankOf(b.priority, p);
@@ -294,7 +302,9 @@ export function rosterRank(ledger: RosterLedger | undefined, version: string): M
   const selected = ledger.version === version ? ledger : ledger.rows?.find(r => r.version === version);
   if (!selected || !selected.cells.length) return undefined;
   const out = new Map<string, number>();
-  selected.cells.forEach((id, i) => { if (!out.has(id)) out.set(id, i); });
+  // BRD stores the reserve tail for accounting. Only main gets the explicit OP rank override.
+  const cells = selected.by === 'BRD' ? selected.cells.slice(0, livePullPolicy().policy.roster?.main) : selected.cells;
+  cells.forEach((id, i) => { if (!out.has(id)) out.set(id, i); });
   return out;
 }
 

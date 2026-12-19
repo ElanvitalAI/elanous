@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DSP-INBOX-DEAD-SINCE-1213-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DSP-INBOX-DEAD-SINCE-1213-PROOF.ts }

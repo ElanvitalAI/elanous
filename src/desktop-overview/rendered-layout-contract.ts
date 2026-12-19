@@ -44,3 +44,47 @@ export function checkRenderedLayout(
   }
   return failures;
 }
+
+/** A renderer snapshot, measured in device pixels. No page text or pixels enter the board. */
+export interface LayoutCapture {
+  readonly scale: number;
+  readonly elements: readonly { dataEl?: string; visible: boolean; width: number }[];
+}
+
+/** Runs in the browser renderer (e.g. page.evaluate). Read the URL and boxes in one turn. */
+export function captureLayoutView(page: {
+  URL: string;
+  defaultView: { devicePixelRatio: number } | null;
+  querySelectorAll(selector: string): ArrayLike<{
+    getBoundingClientRect(): { width: number; height: number };
+    getAttribute(name: string): string | null;
+    checkVisibility(options: { visibilityProperty: boolean }): boolean;
+  }>;
+} = document) {
+  const scale = page.defaultView?.devicePixelRatio ?? 1;
+  const elements = Array.from(page.querySelectorAll('[data-el]'), element => {
+    const box = element.getBoundingClientRect();
+    return {
+      dataEl: element.getAttribute('data-el') ?? undefined,
+      visible: box.width > 0 && box.height > 0 && element.checkVisibility({ visibilityProperty: true }),
+      width: box.width * scale,
+    };
+  });
+  return { url: page.URL, title: '', text: '', capture: { scale, elements } };
+}
+
+/** Keep all violations of a single target together, even when visibility also prevents measurement. */
+export function capturedLayoutDifferences(contract: RenderedLayoutContract, capture: LayoutCapture) {
+  if (!Number.isFinite(capture.scale) || capture.scale <= 0) throw new Error('Invalid screen scale');
+  const targets = new Set([...contract.visible, ...contract.hidden, ...Object.keys(contract.minWidth)]);
+  return [...targets].flatMap(dataEl => {
+    const matches = capture.elements.filter(element => element.dataEl === dataEl);
+    const element = matches[0];
+    const problems = matches.length > 1 ? ['Multiple matches'] : checkRenderedLayout({
+      visible: contract.visible.includes(dataEl) ? [dataEl] : [],
+      hidden: contract.hidden.includes(dataEl) ? [dataEl] : [],
+      minWidth: Object.hasOwn(contract.minWidth, dataEl) ? { [dataEl]: contract.minWidth[dataEl]! } : {},
+    }, { [dataEl]: element && { visible: element.visible, width: element.width / capture.scale } });
+    return problems.length ? [{ dataEl, detail: problems.join(' · ') }] : [];
+  });
+}

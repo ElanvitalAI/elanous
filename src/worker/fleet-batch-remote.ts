@@ -2,8 +2,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { remoteHomePath, shellQuote } from '../kit/fleet-conductor/index.js';
-import { batchHostFromFact, loadFleetConductorPolicy, readLedger } from '../kit/fleet-conductor/graph-nodes.js';
+import { remoteHomePath, shellQuote, shipGoalText, type FleetConductorPolicy } from '../kit/fleet-conductor/index.js';
+import { capsuleLaunchEnv, liveCapsulePin, batchHostFromFact, loadFleetConductorPolicy, readLedger } from '../kit/fleet-conductor/graph-nodes.js';
 import { hostsByTag, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { batchSlots, type BatchEnvelope, type BatchRemoteDispatch, type BatchRemoteRoom, type FleetBatchPolicy } from './fleet-batch.js';
@@ -15,16 +15,13 @@ import { runFleetBatch, liveBatchHost, loadFleetBatchPolicy, type BatchFleet, ty
 import { collectChild, createLiveSubagentOverflow, type LiveOverflowOptions } from './subagent-overflow.js';
 import { createResultSpill, defaultArtifactRoot, spilledEnvelope } from './fleet-batch-remote-result.js';
 import { batchDispatchEnv } from './fleet-batch-run-record.js';
+import { finishSpotRepair, sendRepairBundle, type ReadPr } from './spot-repair.js';
+import { realChildHarnessHost } from './fleet-child-harness.js';
 import { debug } from '../debug/log.js';
 
 const capsuleCommand = 'run-capsule';
 
-// REPAIR-PLACEMENT-NEEDS-PR-READ (0.4.17 P0 · Claude OP 12-16 03:2x · 12-16 00:17–00:29 KST six of twelve review-reject repair batches
-// were placed on a spot host and refused «child-harness spawn: repair target #N: the PR could not be read»): a goal that names the open
-// PR it repairs (`pr`) reads that PR and pushes its branch from the capsule (capsule-repair-target.ts) — so its batch is placed only on
-// a host that can. A preemptible host (the guardian's `preemptible` fact · never a host name) has no GitHub access by design
-// (SPOT-SHIP-VIA-HQ · credentials are never copied to it), so it is skipped with that reason; no capable host with room = the batch
-// waits («waiting for room» · the repair owner relaunches it later · src/land-graph/repair-attempt.ts).
+// Direct repairs require GitHub access. Only HQ can serve a credential-free repair when all direct slots are busy.
 export const PR_ACCESS_GAP = 'preemptible — no GitHub access by design (a PR repair reads and pushes its PR)';
 
 /** A batch with a goal that repairs an open PR needs hosts that can read and push it. */
@@ -68,8 +65,9 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
   readonly now?: Date;
   /** HQ-IDENTITY-ALIAS-HOSTNAME: admit only hosts verified distinct from the HQ (fleetIdentity.remote). Absent: every ledger hand. */
   readonly admit?: (host: string) => boolean;
-  /** REPAIR-PLACEMENT-NEEDS-PR-READ: the batch repairs open PRs — a host that cannot read and push a PR is skipped (PR_ACCESS_GAP). */
+  /** Prefer a direct PR host. Only an HQ dispatcher can offer the spot fallback. */
   readonly prAccess?: boolean;
+  readonly repairViaHq?: boolean;
   /** C2: run only on this host (its checkout holds a stranded fix commit) — no room there = no room (the batch waits). */
   readonly prefer?: string;
   /** ③: hosts to leave out while another has room (avoidRoom). */
@@ -83,12 +81,14 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
   const hands = new Set(hostsByTag('role:hand', { facts }));
   const slots: Record<string, number> = Object.create(null);
   const skipped: string[] = [];
+  const spots = new Set<string>();
   for (const fact of facts.hosts) {
     const host = fact.host;
     if (!hands.has(host) || fact.source !== 'ledger' || fact.hq
       || host.toLowerCase().split('.')[0] === local.toLowerCase().split('.')[0]) continue;
     if (options.admit && !options.admit(host)) { skipped.push(`${host}: identity not verified distinct from HQ`); continue; }
-    if (options.prAccess && fact.preemptible === true) { skipped.push(`${host}: ${PR_ACCESS_GAP}`); continue; }
+    if (fact.preemptible) spots.add(host);
+    if (options.prAccess && !options.repairViaHq && fact.preemptible === true) { skipped.push(`${host}: ${PR_ACCESS_GAP}`); continue; }
     const hold = holds[host];
     const unavailable = hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
       : newWorkHold(host, facts) ?? (fact.health !== 'healthy' ? `health ${fact.health}` : null);
@@ -105,6 +105,9 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     const hit = Object.keys(slots).find((h) => h.toLowerCase().split('.')[0] === want);
     const others = Object.keys(slots).filter((h) => h !== hit).map((h) => `${h}: not ${options.prefer} (the batch's stranded commit is on that host)`);
     return { slots: hit ? { [hit]: slots[hit]! } : {}, skipped: [...skipped, ...others, ...(hit ? [] : [`${options.prefer}: the preferred host has no room — waiting`])] };
+  }
+  if (options.prAccess && Object.keys(slots).some(h => !spots.has(h))) {
+    for (const h of spots) if (slots[h]) { delete slots[h]; skipped.push(`${h}: ${PR_ACCESS_GAP}`); }
   }
   return avoidRoom({ slots, skipped }, options.avoid ?? []);
 }
@@ -226,6 +229,10 @@ export async function runRemoteFleetCapsule(
 export interface LiveBatchRemoteSeams {
   readonly exec?: (argv: readonly string[], signal?: AbortSignal) => ChildProcessWithoutNullStreams;
   readonly artifactRoot?: string;
+  readonly policy?: FleetConductorPolicy;
+  readonly readPr?: ReadPr;
+  readonly pin?: typeof liveCapsulePin;
+  readonly repoDir?: string;
   readonly inlineMaxBytes?: number;
   readonly artifactMaxBytes?: number;
 }
@@ -239,7 +246,7 @@ const spawnSsh = (argv: readonly string[], signal?: AbortSignal): ChildProcessWi
 /** `dispatch.runId` = the HQ batch run id (fleet-cli `contract.run`) — carried to the worker with a fresh attempt id per run;
  *  the worker runs a dispatched batch here only with both signal and run id (FLEET-BATCH-REMOTE-PLACEMENT r2). */
 export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBatchRemoteSeams = {},
-  dispatch: { readonly runId?: string } = {}): BatchRemoteDispatch {
+  dispatch: { readonly runId?: string; readonly repo?: string; readonly facts?: ResourceFacts } = {}): BatchRemoteDispatch {
   const { leaseTtlS, tickS } = loadFleetPoolPolicy();
   const { repoDir, meshProbeTimeoutS, batchResult } = loadRemoteUniversePolicy();
   const inlineMaxBytes = seams.inlineMaxBytes ?? batchResult.inlineMaxMb * MIB;
@@ -249,7 +256,10 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
   // Compare the Git blob identity so an origin containing credentials stays on HQ.
   const url = Buffer.from(origin + '\n');
   const identity = createHash('sha1').update(`blob ${url.length}\0`).update(url).digest('hex');
-  const enterRepo = `cd ${remoteHomePath(repoDir)} && test "$(git config --get remote.origin.url | git hash-object --stdin)" = ${identity}`;
+  const enterRepo = `cd ${remoteHomePath(seams.repoDir ?? repoDir)} && test "$(git config --get remote.origin.url | git hash-object --stdin)" = ${identity}`;
+  const workerHeads = new Map<string, string>();
+  const spot = (host: string) => dispatch.repo && (dispatch.facts ?? resourceFacts({ fresh: true })).hosts.some(
+    h => h.host.toLowerCase().split('.')[0] === host.toLowerCase().split('.')[0] && h.preemptible);
   const ssh = (host: string, script: string, signal?: AbortSignal) => {
     if (!/^[a-z0-9][a-z0-9.-]*$/i.test(host)) throw new Error('Invalid batch host name');
     return (seams.exec ?? spawnSsh)(['-T', '-o', 'BatchMode=yes', '-o', `ConnectTimeout=${meshProbeTimeoutS}`,
@@ -260,14 +270,36 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
   return {
     leaseMs,
     async ready(host, signal) {
-      const result = await collectChild(ssh(host, `${enterRepo} && command -v eln`, signal), null, { timeoutMs: probeMs, capBytes: 64 * 1024 });
+      const result = await collectChild(ssh(host, `${enterRepo} && command -v eln && git rev-parse HEAD`, signal), null, { timeoutMs: probeMs, capBytes: 64 * 1024 });
+      if (result.code === 0) workerHeads.set(host, result.stdout.trim().split('\n').at(-1)!);
       return result.code === 0;
     },
     async run(host, goal, signal, renewClaim) {
       // HQ owns the cell claim. The worker gets the goal without a second cell claim.
-      const { cellId: _cellId, ...payload } = goal;
+      const { cellId: _cellId, brainEnv: _brain, brainReceipt: _receipt, ...payload } = goal;
+      const policy = spot(host) ? seams.policy ?? loadFleetConductorPolicy() : null;
+      const read = seams.readPr ?? realChildHarnessHost.prHead!;
+      const env: Record<string, string> = {};
+      let target: Awaited<ReturnType<typeof sendRepairBundle>> | undefined;
+      if (policy) {
+        try {
+          const pin = (seams.pin ?? liveCapsulePin)(policy, host, true);
+          if (!pin.env) throw new Error(pin.why);
+          Object.assign(env, capsuleLaunchEnv(policy, pin, true));
+          if (Object.keys(env).some(key => !/^ELANOUS_[A-Z0-9_]+$/.test(key))) throw new Error('unsafe capsule environment');
+          payload.goal = shipGoalText(goal.goal, policy);
+          if (goal.pr) {
+            target = await sendRepairBundle(dispatch.repo!, goal.pr, read, policy, workerHeads.get(host),
+              script => ssh(host, `${enterRepo} || exit 1\n${script}`, signal));
+            env.ELANOUS_REPAIR_HEAD = target.head;
+          }
+        } catch (error) {
+          return { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'refused',
+            left: [], summary: `spot launch refused: ${String(error).split('\n')[0]}` } };
+        }
+      }
       const lease = randomUUID();
-      const dispatchEnv = [`${batchDispatchEnv.dispatched}=1`, `${batchDispatchEnv.lease}=${lease}`,
+      const dispatchEnv = [...Object.entries(env).map(([key, value]) => `${key}=${shellQuote(value)}`), `${batchDispatchEnv.dispatched}=1`, `${batchDispatchEnv.lease}=${lease}`,
         ...(dispatch.runId ? [`${batchDispatchEnv.run}=${shellQuote(dispatch.runId)}`] : [])].join(' ');
       debug.log('fleet-batch', 'dispatch-attempt', { runId: dispatch.runId ?? null, lease, executionHost: host, goalId: goal.id ?? null });
       // Enable job control so the background CLI handles SIGINT for stop/cleanup.
@@ -320,9 +352,11 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
         if (result.code === null || result.code === 255) return { state: 'lost', detail: 'worker connection closed' };
         const envelope = (JSON.parse(spill.text()) as { envelopes?: BatchEnvelope[] }).envelopes?.[0];
         if (envelope && envelope.id === goal.id && typeof envelope.summary === 'string' && Array.isArray(envelope.left)) {
-          if (!spill.path) return { state: 'finished', envelope };
+          if (target && (signal?.aborted || (renewClaim && !renewClaim()))) return failed('repair delivery cancelled or claim lost');
+          const completed = target && policy ? finishSpotRepair(dispatch.repo!, host, target, read, policy, envelope) : envelope;
+          if (!spill.path) return { state: 'finished', envelope: completed };
           kept = true;
-          return { state: 'finished', envelope: spilledEnvelope(envelope, spill, inlineMaxBytes, batchResult.summaryTailChars) };
+          return { state: 'finished', envelope: spilledEnvelope(completed, spill, inlineMaxBytes, batchResult.summaryTailChars) };
         }
       } catch { /* missing or invalid worker receipt */ } finally {
         if (!kept) spill.discard();

@@ -6,6 +6,9 @@ import { parse as parseYaml } from 'yaml';
 import type { GraphRunState } from '../runner.js';
 import { APP_BUILD_REVIEW_PUBLISH_NODE } from '../capability-providers/app-build-rich-traversal.js';
 
+/** The graph whose cancelled owner-approval visit an ordinary resume may re-enter (graphs/app-build). */
+const APP_BUILD_GRAPH_ID = 'app-build';
+
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,22}[a-z0-9])?$/u;
 const PRESENTATION_RETRY = /^APP_BUILD_APPROVAL_PRESENTATION_RETRYABLE:([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)$/u;
 const APPROVAL_CONTRACT = 'app-build.publish-approval@1';
@@ -142,8 +145,17 @@ function assertApprovedReviewBeforeApproval(state: GraphRunState,
     || claim.inputSha256 !== inputSha256 || claim.decidedAt !== review!.decidedAt) refuse();
 }
 
+/** Select a candidate only. The authenticated run path rechecks the snapshot, owner and live expiry. */
+export function interruptedApprovalVisit(state: GraphRunState, from?: string): string | undefined {
+  if (state.graphId !== APP_BUILD_GRAPH_ID || state.status !== 'failed' || state.reason !== 'cancelled'
+    || from !== 'publish-approval' || state.path.at(-1) !== from) return undefined;
+  return state.nodes.find(node => node.nodeId === from && node.ok === false
+    && PRESENTATION_RETRY.test(node.error ?? ''))?.executionId;
+}
+
 /** 일반 resume 경계 (APP-BUILD-RESUME-DOC-BOUNDARY · #38153 P2 후속):
- * The generic `graph runs resume` binds no owner window. ONLY a restart that begins AT the saved
+ * After routing interrupted presentations to the authenticated CLI, the remaining generic
+ * resumes bind no owner window. ONLY a restart that begins AT the saved
  * graph's owner-approval node (`requires: app-build.publish-approval@1`) is refused before any node
  * runs, naming the trusted CLI command. Pre-approval failures (e.g. `materialize` or `verify-repair`)
  * ARE executed by generic resume (승인 이전 실패는 일반 재개로 노드 실행 · 승인 노드만 사전 거절):

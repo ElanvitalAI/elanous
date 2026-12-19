@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TM-SILENT-AND-TARGET-50-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "A phase change between doctor ticks re-evaluates train queue pressure and lands together. A duplicate tick cannot pin twice, and an empty queue stays held."
+    }
+  }
+}

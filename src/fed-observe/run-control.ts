@@ -9,7 +9,7 @@ import type { SingleFlightPolicy } from '../kit/single-flight/index.js';
 export interface RunControl extends SingleFlightPolicy { readonly deadlineMs: number; readonly graceMs: number; readonly advancedMaxAgeMs: number }
 
 // An unreadable policy file keeps the guard on (never «no cache · no deadline»): the same numbers as fed-observe.yaml.
-export const RUN_CONTROL_FALLBACK: RunControl = { ttlMs: 120_000, waitMs: 40_000, staleLockMs: 300_000, pollMs: 500, deadlineMs: 120_000, graceMs: 5_000, advancedMaxAgeMs: 900_000 };
+export const RUN_CONTROL_FALLBACK: RunControl = { ttlMs: 120_000, waitMs: 40_000, staleLockMs: 300_000, pollMs: 500, deadlineMs: 240_000, graceMs: 5_000, advancedMaxAgeMs: 900_000 };
 
 export function parseRunControl(text: string): RunControl {
   const o = (parseYaml(text) ?? {}) as Record<string, unknown>;

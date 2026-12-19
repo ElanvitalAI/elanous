@@ -3,8 +3,8 @@
 //   engine B = the consumers' own kits on the pack's views (kit/review-mix decideReviewer · kit/dispatch pickWorker · kit/authoring-llm
 //              parseAuthoringPolicy order)
 // Scenes (synthetic events — done-when by synthesis): ① every codex subscription window at the floor → authoring pays codex credits ·
-// ② a hard cell → a Claude Code hand (HAND-CC) · ③ a medium cell → an agy hand (HAND-AGY) · ④ reviews split 50:50 Claude ACP : Gemini
-// ACP · ⑤ the agy gemini group's 5-hour window at its floor → the next fallback (author → Claude ACP · review → Claude ACP).
+// ② a hard cell → a Claude Code hand (HAND-CC) · ③ a medium cell → an agy hand (HAND-AGY) · ④ reviews spread over Claude ACP · Gemini
+// ACP · agy Claude (12-09) · ⑤ the agy gemini group's 5-hour window at its floor → the next fallback (author → Claude ACP · review → Claude ACP).
 // Expectations are literals, independent of the product code.
 import { describe, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
@@ -50,18 +50,18 @@ describe('LLM routing policy pack sim (seed 1~5 · two engines)', () => {
       expect(a1.picked?.credits).toBe(false);
       expect(a1.trail).toEqual([]);
       expect(walkUse(p, 'author', outIn(p, { ...w, creditsLeft: 1500 }, { geminiOut: true })).picked?.id).toBe('acp:claude/opus');
-      // ② ③ the runtime rows: hard → claude-hand first · medium → hand-tab (OpenRouter · 대표 12-01 17:0x) first · codex-hand paused now
+      // ② ③ the runtime rows: hard → claude-hand first · medium → hand-tab (OpenRouter · 대표 12-01 17:0x) first · no paused kind
+      // (the 12-01 codex-hand pause row was removed by #42269 on 12-03 — codex hands reopened)
       const r = runtimeRouteOf(p);
       const paused = pausedKinds(r, NOW);
-      expect(paused).toEqual(['codex-hand']);
+      expect(paused).toEqual([]);
       expect(r.tiers.hard!.filter(k => !paused.includes(k))[0]).toBe('claude-hand');
       expect(r.tiers.medium!.filter(k => !paused.includes(k))[0]).toBe('hand-tab');
-      // ④ review mix 50:50 → alternate by PR number
+      // ④ review mix — three live reviewers since agy Claude joined (대표 12-09 08:0x «리뷰어에 agy neon · agy Claude 추가»)
       // ROLE-MODEL-TIERS-MIX: the review mix is derived from roles.yaml (no-subscription column = the test universe's phase)
       const mix = composeReviewMix(p).review_mix as Record<string, number>;
       const live = Object.entries(mix).filter(([, v]) => v > 0).map(([k]) => k);
-      expect(live).toEqual(['claude-acp', 'gemini-acp']);
-      expect(w.prs.map(n => live[n % 2]).filter(x => x === 'claude-acp').length).toBe(20);
+      expect(live).toEqual(['claude-acp', 'gemini-acp', 'agy-claude']);
     });
 
     test(`seed ${seed} — engine B (consumer kits on the pack views)`, () => {
@@ -70,24 +70,25 @@ describe('LLM routing policy pack sim (seed 1~5 · two engines)', () => {
       const author = parseAuthoringPolicy(composeAuthoring(p));
       expect(author.primary).toBe('acp');
       expect(author.fallback.map(f => `${f.acpBackend}/${f.model}`)).toEqual(['claude/opus', 'agy/gemini-4-carbon-high']);
-      // ② ③ DSP: a hard cell → the idle Claude hand · a medium cell → the idle eln hand tab (OpenRouter) · a codex hand gets nothing before the reset
+      // ② ③ DSP: a hard cell → the idle Claude hand · a medium cell → the idle eln hand tab (OpenRouter) · a lone codex hand takes the cell (no pause since #42269)
       const { policy, errors } = loadDispatchPolicy();
       expect(errors).toEqual([]);
       const idle = [{ seat: 'HAND-CX-1', kind: 'codex-hand' }, { seat: 'HAND-03', kind: 'hand-tab' }, { seat: 'HAND-AGY-1', kind: 'agy-hand' }, { seat: 'HAND-CC-1', kind: 'claude-hand' }];
       expect(pickWorker(w.hard, idle, policy!, ['code'], NOW)).toMatchObject({ seat: 'HAND-CC-1', kind: 'claude-hand', tier: 'hard' });
       expect(pickWorker(w.medium, idle, policy!, ['code'], NOW)).toMatchObject({ seat: 'HAND-03', kind: 'hand-tab', tier: 'medium' });
-      expect(pickWorker(w.hard, [idle[0]!], policy!, ['code'], NOW)).toMatchObject({ seat: null, to: 'GUARDIAN' });
-      // ④ the review kit: 50:50 over 40 consecutive PRs · every re-review keeps its reviewer
+      // codex hands reopened (#42269 · 12-03): a lone idle codex hand now takes the hard cell instead of routing to GUARDIAN
+      expect(pickWorker(w.hard, [idle[0]!], policy!, ['code'], NOW)).toMatchObject({ seat: 'HAND-CX-1', kind: 'codex-hand', tier: 'hard' });
+      // ④ the review kit: 40 consecutive PRs spread over the three live reviewers (none starved) · every re-review keeps its reviewer
       const review = parseReviewMixPolicy(composeReviewMix(p));
       const picks = w.prs.map(pr => decideReviewer({ pr, policy: review, signals: signals() }).reviewer);
-      expect(picks.filter(x => x === 'claude-acp').length).toBe(20);
-      expect(picks.filter(x => x === 'gemini-acp').length).toBe(20);
+      for (const r of ['claude-acp', 'gemini-acp', 'agy-claude']) expect(picks.filter(x => x === r).length).toBeGreaterThanOrEqual(8);
+      expect(picks.filter(x => x === 'claude-acp' || x === 'gemini-acp' || x === 'agy-claude').length).toBe(40);
       expect(w.prs.map(pr => decideReviewer({ pr, policy: review, signals: signals() }).reviewer)).toEqual(picks);
-      // ⑤ agy gemini 5h at its floor → every PR to Claude ACP · both out → grok/terra out too → none (waiver path) · never GLM
+      // ⑤ agy gemini 5h at its floor → every PR to the Claude family (Claude ACP · agy Claude) · both out → grok/terra out too → none (waiver path) · never GLM
       const gemOut = agyGroupBlocked(p, 'gemini', { five_hour: w.gemini5h });
       expect(gemOut).not.toBeNull();
-      expect(new Set(w.prs.map(pr => decideReviewer({ pr, policy: review, signals: signals({ geminiBlocked: gemOut }) }).reviewer))).toEqual(new Set(['claude-acp']));
-      const none = decideReviewer({ pr: w.prs[0]!, policy: review, signals: signals({ geminiBlocked: gemOut, claude: { account: null, home: null, looked: [], unmeasured: false } }) });
+      expect(new Set(w.prs.map(pr => decideReviewer({ pr, policy: review, signals: signals({ geminiBlocked: gemOut }) }).reviewer))).toEqual(new Set(['claude-acp', 'agy-claude']));
+      const none = decideReviewer({ pr: w.prs[0]!, policy: review, signals: signals({ geminiBlocked: gemOut, claude: { account: null, home: null, looked: [], unmeasured: false }, failing: { 'agy-claude': 'sim: agy Claude group out too' } }) });
       expect(none.reviewer).toBeNull();
       expect(none.order).toEqual([]);
     });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SEAT-AUTOPILOT-DEFAULT-OFF": {
+      "expect": "green",
+      "reason": "Fresh and legacy coordinator defaults are off. Explicit opt-in survives restart.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

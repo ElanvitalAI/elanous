@@ -66,6 +66,7 @@ export interface HostRow {
   readonly tags: readonly string[];
   readonly state: string;
   readonly health: string | null;
+  readonly registryHealthRevision?: number;
   readonly guardian: Readonly<Record<string, unknown>>;
 }
 
@@ -89,6 +90,7 @@ export function hostRowOf(actors: readonly Pick<WorldActor, 'id' | 'kind' | 'hos
     tags: Array.isArray(m.tags) ? (m.tags as unknown[]).filter((t): t is string => typeof t === 'string') : [],
     state: typeof m.registryState === 'string' ? m.registryState : 'active',
     health: typeof m.registryHealth === 'string' ? m.registryHealth : null,
+    ...(typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
     guardian,
   };
 }
@@ -184,12 +186,14 @@ function routePurposes(): readonly string[] {
 /** Pure: plan one write against the current row — the whole CRUD contract (authority · validation · idempotency · audit). */
 /** `healthReason` = the reason of the write that last set the current health (healthReasonOf) — a write that names the health with a
  *  different reason is applied even when the row is otherwise unchanged (HOST-HEALTH-REASON-OPERATOR-HOLD r1). */
-export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string, healthReason: string | null = null): HostWritePlan {
+/** `confirmed` = GUARDIAN-DIRECTOR-PRIORITY's seat check, computed only inside writeHostConfirmed (never read from the write itself). */
+export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string, healthReason: string | null = null, confirmed?: boolean): HostWritePlan {
   const by = norm(w.by);
   const change: Record<string, unknown> = {};
   for (const k of ['addTags', 'removeTags', 'kind', ...GUARDIAN_FIELDS] as const) if (w[k] !== undefined) change[k] = w[k];
   const proposal = (result: 'proposed' | 'refused', why: string): HostWritePlan => {
-    const ev: WorldHostProposalEvent = { event: 'world-host-proposal', at, by: by || 'unknown', host: w.host, op: w.op, change, reason: w.reason?.trim() || '(none)', result, why };
+    const ev: WorldHostProposalEvent = { event: 'world-host-proposal', at, by: by || 'unknown', host: w.host, op: w.op, change, reason: w.reason?.trim() || '(none)', result, why,
+      ...(confirmed !== undefined ? { byConfirmed: confirmed } : {}) };
     return { result, why, events: [ev], before: current, after: null };
   };
   const invalid = validateHostWrite(w, schema);
@@ -214,7 +218,12 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   if (w.op === 'restore' && (health === 'retired' || health === null)) health = 'onboarding';
   const guardian: Record<string, unknown> = { ...(current?.guardian ?? {}) };
   for (const k of GUARDIAN_FIELDS) if (k !== 'health' && w[k] !== undefined) guardian[k] = k === 'capacity' ? mergeCapacity(guardian.capacity, w.capacity!) : w[k];
-  const after: HostRow = { host: w.host, kind, registered: true, tags: [...tags].sort(), state, health, guardian };
+  // The ledger lock orders even multiple health changes in one millisecond.
+  const changedHealth = health !== null && health !== (current?.health ?? null);
+  const revision = changedHealth ? (current?.registryHealthRevision ?? 0) + 1 : current?.registryHealthRevision;
+  const after: HostRow = { host: w.host,
+    ...(revision !== undefined ? { registryHealthRevision: revision } : {}),
+    kind, registered: true, tags: [...tags].sort(), state, health, guardian };
   // HOST-HEALTH-REASON-OPERATOR-HOLD r1: `set --health down --reason 'maintenance …'` on a host already down for a transport reason
   // changes no row field but changes WHY it is down — dropping it as a noop left the transport reason and the probes lifted the hold.
   const reasonMoves = w.health !== undefined && health === current?.health && w.reason.trim() !== (healthReason ?? '').trim();
@@ -222,6 +231,12 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
 
   const meta: Record<string, unknown> = { tags: after.tags, registryState: state, registryOp: w.op, registryReason: w.reason.trim(), registryBy: by, ...guardian };
   if (health !== null) meta.registryHealth = health;
+  // HOST-READINESS-GATE (OP 12-19 «전환 시각보다 새로운 측정만 유효»): the moment the health changed — a readiness verdict measured
+  // before it says nothing about the machine after it (kit/host-readiness readinessBlocks voids it)
+  if (changedHealth) {
+    meta.registryHealthAt = at;
+    meta.registryHealthRevision = revision;
+  }
   // HOST-HEALTH-REASON-OPERATOR-HOLD: this write named the health itself (even unchanged) — its reason is the health reason
   if (w.health !== undefined) meta.registryHealthSet = true;
   const actor: WorldActorFields = {
@@ -242,6 +257,25 @@ export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
   return applyHostWrite(w, deps);
 }
 
+/** GUARDIAN-DIRECTOR-PRIORITY: the proposal door that may carry a priority claim. A writer that names a priority seat
+ *  (host-registry.yaml proposals.priority_from · DIRECTOR · OP) is checked here against the els server's seat for the calling pane —
+ *  the proposal row records byConfirmed true only when they match, false otherwise; any other writer is not asked. The check lives in
+ *  the write path, never in the write: a HostWrite carrying `byConfirmed` (or writeHost) gets no priority. The seat is asked of the
+ *  els server over this process's own pane credentials (src/els/confirmed-pane-seat.ts) — no caller port replaces it. */
+export async function writeHostConfirmed(w: HostWrite, deps: WriteDeps = {}): Promise<HostWritePlan> {
+  let list: readonly string[] | null = null;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  try { list = (require('./host-proposals.js') as typeof import('./host-proposals.js')).tryProposalPolicy()?.priorityFrom ?? null; } catch { list = null; }
+  const claim = norm(w.by).toUpperCase();
+  let confirmed: boolean | undefined;
+  if (list && list.some(s => s.toUpperCase() === claim)) {
+    const { resolveServerConfirmedSeat } = await import('../els/confirmed-pane-seat.js');
+    const seat = await resolveServerConfirmedSeat().catch(() => undefined);
+    confirmed = (seat ?? '').trim().toUpperCase() === claim;
+  }
+  return applyHostWrite(w, deps, undefined, confirmed);
+}
+
 /** Mirror the service lease into the registry under the same lock as ordinary host writes. */
 export function writeServiceHost(host: string, provider: string, active: boolean, leaseId: string, deps: WriteDeps): void {
   const plan = applyHostWrite({
@@ -252,7 +286,7 @@ export function writeServiceHost(host: string, provider: string, active: boolean
   if (plan.result === 'refused' || plan.result === 'proposed') throw new Error(plan.why);
 }
 
-function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string): HostWritePlan {
+function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string, confirmed?: boolean): HostWritePlan {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const r = require('./resource-ledger.js') as typeof import('./resource-ledger.js');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -275,7 +309,7 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string)
     const write = serviceProvider && w.op === 'add' && current?.registered && current.state !== 'active'
       ? { ...w, op: 'restore' as const }
       : w;
-    plan = planHostWrite(current, write, schema, now.toISOString(), write.health !== undefined ? healthReasonOf(events, w.host) : null);
+    plan = planHostWrite(current, write, schema, now.toISOString(), write.health !== undefined ? healthReasonOf(events, w.host) : null, confirmed);
     // GUARDIAN-OP-ANSWER-NOT-APPLIED: a non-applied row equal to one written within proposals.dedupe_min appends nothing
     // (12-11: one standing refusal re-appended ~680×/day and buried the proposals GUARDIAN must answer).
     const ev = plan.events[0];

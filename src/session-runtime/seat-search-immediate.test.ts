@@ -30,3 +30,12 @@ test('a seat turn dispatches DocsSearch through the session runtime (not only th
   };
   await expect(dispatchSessionRuntimeTool('DocsSearch', { query: '' }, deps)).rejects.toThrow('query is required');
 });
+
+test('a coordinator-defer mark never hides the Agent supervise/collect trio (DIRECTOR-AGENT-COLLECT-IMMEDIATE)', async () => {
+  const { COORDINATOR_DEFERRED_TOOLS, SEAT_IMMEDIATE_AGENT_SUPERVISION_TOOLS } = await import('./tier-flip.js');
+  const spec = (name: string) => ({ name, description: name, parameters: { type: 'object', properties: {} }, coordinatorDefer: true });
+  const split = splitDeferredToolSpecs(['AgentOutput', 'AgentList', 'AgentStop', 'Edit', 'Write'].map(spec));
+  expect(split.active.map((s) => s.name)).toEqual(expect.arrayContaining(['AgentList', 'AgentOutput', 'AgentStop']));
+  expect(split.deferred.map((s) => s.name).sort()).toEqual(['Edit', 'Write']);
+  for (const name of SEAT_IMMEDIATE_AGENT_SUPERVISION_TOOLS) expect(COORDINATOR_DEFERRED_TOOLS.has(name)).toBe(false);
+});

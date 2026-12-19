@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-ADMIT-MODEL-FAIL-HELD": {
+      "expect": "green",
+      "reason": "Intake, train and single lane hold a demoted core failure and admit an edge warning and a reviewed repair.",
+      "greenSince": "2026-12-16"
+    }
+  }
+}

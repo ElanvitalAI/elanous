@@ -12,6 +12,7 @@
 import { dirname } from 'node:path';
 import { pickHost, ratio, isPaid, type HostProbe } from './hosts.js';
 import { gp } from './def.js';
+import { countCard, dayCount, loadPaidVmCardGate, sustained, type PaidVmCardGate } from '../kit/paid-vm-card-gate/index.js';
 import { planReap, type reapHostGitLocks, type Proc, type ReapCandidate, type Registration } from '../kit/reap/index.js';
 import { guardianPolicyDefaults, resolveCapacityConflict, type GuardianPolicy } from '../kit/guardian-pulse/hardening.js';
 import { fixed, kpiBreached, type KpiTarget } from '../kit/kpi/index.js';
@@ -48,6 +49,8 @@ export interface GuardianView {
   readonly cutWindow?: boolean;
   /** DETECT-TO-ACTION: «미정상화 사건» (kit/case-ledger open cases · target 0) · null/absent = unread. */
   readonly cases?: { readonly open: number; readonly overdue: number } | null;
+  /** GUARDIAN-PAID-VM-CARD-GATE: guardian-paid-vm-card.yaml ⊕ ops-value overlay (absent = loaded live). */
+  readonly paidVmGate?: PaidVmCardGate;
 }
 
 export interface GuardianPorts {
@@ -70,6 +73,8 @@ export interface GuardianPlan {
   readonly scaleUp: { readonly hosts: string[]; readonly count: number; readonly tier: 'high' | 'mid'; readonly why: string } | null;
   readonly scaleDown: string[];
   readonly paidEscalation: string | null;
+  /** idle hands > gate.idleHandsMax with ready demand and no local room = an assignment problem (DSP), never a VM card. */
+  readonly assignSignal?: string | null;
   readonly budgetHold?: string | null;
   readonly kpi: { maxRatio: number | null; overloaded: string[]; orphansOver2h: number; unnormalized?: number | null };
 }
@@ -89,7 +94,8 @@ export function planGuardian(view: GuardianView): GuardianPlan {
   const overloaded = measured.filter(p => kpiBreached(LOAD_KPI, ratio(p)) === true).map(p => p.host); // raw ratio vs target (kit/kpi)
   const maxRatio = measured.length ? Math.max(...measured.map(ratio)) : null;
   const orphansOver2h = [...reap.values()].reduce((n, c) => n + c.length, 0);
-  let scaleUp: GuardianPlan['scaleUp'] = null; let paidEscalation: string | null = null;
+  let scaleUp: GuardianPlan['scaleUp'] = null; let paidEscalation: string | null = null; let assignSignal: string | null = null;
+  const gate = view.paidVmGate ?? loadPaidVmCardGate();
   const idle = view.hands?.filter(h => h.state === 'idle').length ?? null;
   const SCALE_RATIO = pol.scaleRatio; const SCALE_HEADROOM = pol.scaleHeadroom; const IDLE_HAND_SCALE_DOWN_MS = gp('idle_hand_scale_down_h') * 3_600_000;
   if (view.ready && idle !== null && view.ready.total >= SCALE_RATIO * Math.max(1, idle)) {
@@ -101,15 +107,17 @@ export function planGuardian(view: GuardianView): GuardianPlan {
       const hosts: string[] = [];
       for (let i = 0; i < want; i++) hosts.push(room[i % room.length]!.host);
       scaleUp = { hosts, count: want, tier: view.ready.p0 > 0 ? 'high' : 'mid', why: `ready ${view.ready.total} ≥ ${SCALE_RATIO} × idle ${idle} · headroom ${room.map(p => `${p.host} ${ratio(p).toFixed(2)}`).join(' ')}` };
-    } else paidEscalation = `ready ${view.ready.total} ≥ ${SCALE_RATIO} × idle ${idle} but no local host under ${SCALE_HEADROOM} load/ncpu — a paid VM (res lease) is OP's call`;
+    } else if (idle <= gate.idleHandsMax) paidEscalation = `ready ${view.ready.total} ≥ ${SCALE_RATIO} × idle ${idle} but no local host under ${SCALE_HEADROOM} load/ncpu — a paid VM (res lease) is OP's call`;
   }
+  // GUARDIAN-PAID-VM-CARD-GATE: idle hands next to ready cells = an assignment problem, whatever the room or the ratio (OPS-RULES 12-19)
+  if (view.ready && idle !== null && view.ready.total > 0 && idle > gate.idleHandsMax) assignSignal = `유휴 손 ${idle} · 준비 칸 ${view.ready.total} — 배정 문제 (VM 아님 · 유휴 손 > ${gate.idleHandsMax})`;
   let budgetHold: string | null = null;
   if (scaleUp || paidEscalation) {
     const conflict = resolveCapacityConflict({ scaleWanted: true, fuelLow: !!view.fuelLow, cutWindow: !!view.cutWindow, p0Ready: view.ready?.p0 ?? 0 });
     if (conflict.winner === 'budget') { budgetHold = conflict.why; scaleUp = null; paidEscalation = null; }
   }
   const scaleDown = (view.hands ?? []).filter(h => h.state === 'idle' && h.idleMs >= IDLE_HAND_SCALE_DOWN_MS).map(h => h.seat);
-  return { reap, route, scaleUp, scaleDown, paidEscalation, ...(budgetHold ? { budgetHold } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
+  return { reap, route, scaleUp, scaleDown, paidEscalation, ...(assignSignal ? { assignSignal } : {}), ...(budgetHold ? { budgetHold } : {}), kpi: { maxRatio, overloaded, orphansOver2h, ...(view.cases !== undefined ? { unnormalized: view.cases?.open ?? null } : {}) } };
 }
 
 export interface GuardianReport {
@@ -185,6 +193,17 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
     const id = ports.post(`scale-down:${now.toISOString().slice(0, 13)}`, GUARDIAN_SUPERVISOR, `[수호자 · 손 줄이기 제안] ${IDLE_H}h 넘게 유휴: ${plan.scaleDown.slice(0, 12).join(', ')} — 닫기 전 몫 이관(seat-close-needs-ownership-handoff).`, 'request');
     if (id !== null) { state.sent['scale-down'] = now.toISOString(); report.proposals.push(`scale-down#${id}`); mem.appendCase(kase('hand-scale-down', plan.scaleDown.join(','), `idle > ${IDLE_H}h`, now, [`msg:${id}`])); }
   }
+  // GUARDIAN-PAID-VM-CARD-GATE: idle hands → one DSP «배정 문제» signal per window (the DSP assign door · pulse.ts assign-proposal)
+  const gate = view.paidVmGate ?? loadPaidVmCardGate();
+  const every = (key: string, min: number) => { const at = state.sent[key]; return !at || nowMs - Date.parse(at) >= min * 60_000; };
+  if (steps.has('scale') && plan.assignSignal && every('assign-signal', gate.assignSignalEveryMin)) {
+    const id = ports.post(`guardian-assign:${now.toISOString().slice(0, 16)}`, 'DSP', `[수호자 → DSP · 배정 문제] ${plan.assignSignal} — 준비 칸을 쉬는 손에 배정 (유료 VM 카드는 내지 않음)`, 'request');
+    if (id !== null) { state.sent['assign-signal'] = now.toISOString(); report.proposals.push(`assign#${id}`); mem.appendCase(kase('hand-propose', 'DSP', plan.assignSignal, now, [`msg:${id}`])); }
+  }
+  // The OP VM card only when idle ≤ max ∧ ready > ready_min held ≥ sustain_min (first-seen kept in state) · ≤ per_day_max per KST day.
+  // The standing-no → spot ladder keeps its old trigger (no sustain · no ready_min — OP 12-19 «스팟 적극 · 수호자 통제»).
+  const vmCond = steps.has('scale') && !!plan.paidEscalation && (view.ready?.total ?? 0) > gate.readyMin;
+  const held = steps.has('scale') ? sustained(state.sent, vmCond, now, gate) : { ok: false, heldMin: 0 };
   if (steps.has('scale') && plan.paidEscalation) {
     // fileMemory lives at <stateRoot>/loop-agents/<agent>; both ledgers share that instance root.
     const stateRoot = dirname(dirname(mem.root));
@@ -214,9 +233,9 @@ export function runGuardian(view: GuardianView, ports: GuardianPorts, steps: Rea
           }
         } finally { db.close(); }
       }
-    } else if (hourly('paid')) {
+    } else if (vmCond && held.ok && hourly('paid') && dayCount(state.sent, now) < gate.perDayMax) {
       const id = ports.post(`paid-vm:${now.toISOString().slice(0, 13)}`, 'OP', `[수호자 → OP · 유료 VM 판단] ${plan.paidEscalation}. 수호자는 유료 VM 을 켜지 않는다 — eln res lease request --host <vm> 은 OP 결정.`, 'request');
-      if (id !== null) { state.sent['paid'] = now.toISOString(); report.escalations.push(`paid#${id}`); mem.appendCase(kase('paid-escalate', 'OP', plan.paidEscalation, now, [`msg:${id}`])); }
+      if (id !== null) { state.sent['paid'] = now.toISOString(); countCard(state.sent, now); report.escalations.push(`paid#${id}`); mem.appendCase(kase('paid-escalate', 'OP', plan.paidEscalation, now, [`msg:${id}`])); }
     }
   }
   // report: RES digest at most every 30 min, only when something moved

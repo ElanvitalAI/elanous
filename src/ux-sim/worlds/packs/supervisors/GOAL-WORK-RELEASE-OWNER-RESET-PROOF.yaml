@@ -1,0 +1,10 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-WORK-RELEASE-OWNER-RESET-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-WORK-RELEASE-OWNER-RESET-PROOF.ts
+fixtures:
+  seat: HAND-1
+  coordinator: OP
+  other: OTHER
+  cell: WORK-RELEASE-OWNER-RESET

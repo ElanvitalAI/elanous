@@ -26,6 +26,8 @@ import { LogStore, logsDbPath } from './mss/logging/log-store.js';
 import { _resetGlobalPersonaRegistryForTest, setGlobalPersonaRegistryDir } from './persona/global-registry.js';
 import { addSelfDevRunParticipant, checkpointDependenciesForRun, loadSelfDevRun, saveSelfDevRun, type SelfDevRunState } from './self-dev/run-store.js';
 import { registerMcpClients } from './nexus/boot/register-mcp-clients.js';
+import { registerReviewStats } from './cli/review-stats.js';
+import { registerReviewWatch } from './cli/review-watch.js';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -154,7 +156,7 @@ describe('know CLI entry', () => {
     const names = program.commands.map(command => command.name());
     // `def` and `land` register between `loop` and `resource` (src/index.ts).
     expect(names.indexOf('resource')).toBe(names.indexOf('loop') + 3);
-    expect(program.commands.find(command => command.name() === 'resource')?.commands.map(command => command.name())).toEqual(['optimize', 'goal-line', 'status']);
+    expect(program.commands.find(command => command.name() === 'resource')?.commands.map(command => command.name())).toEqual(['optimize', 'steward-pregate', 'goal-line', 'status']);
   });
 
   test('elanous know AUTHOR-POD --json routes injected readers through the Commander action', async () => {
@@ -233,6 +235,26 @@ describe('Codex account import guidance', () => {
     expect(execution).toBe("이 계정으로 «한 런만» 쓰려면: ELANOUS_CODEX_ACCOUNT='b' ELANOUS_CODEX_ACCOUNT_HOME='/tmp/codex home' bun bin/elanous.mjs <명령>");
     expect(execution).not.toContain('provider codex usage');
   });
+});
+
+test('review registrations independently reproduce the agent-mission command surface', async () => {
+  const agent = program.commands.find(cmd => cmd.name() === 'agent-mission')!;
+  expect(agent.aliases()).toContain('codex');
+  for (const [name, register] of [
+    ['review-stats', registerReviewStats],
+    ['review-watch', registerReviewWatch],
+  ] as const) {
+    const isolated = new Command();
+    register(isolated);
+    expect(isolated.commands.map(cmd => cmd.name())).toEqual([name]);
+    const live = agent.commands.filter(cmd => cmd.name() === name);
+    expect(live).toHaveLength(1);
+    const flags = live[0]!.options.map(o => o.flags);
+    if (name === 'review-stats') expect(flags).toEqual(['--json']);
+    else expect(flags).toEqual(expect.arrayContaining(['--once', '--dry-run', '--no-verify-merge', '--auto-initial-review']));
+    const options = (cmd: Command) => cmd.options.map(o => [o.flags, o.defaultValue]);
+    expect(options(live[0]!)).toEqual(options(isolated.commands[0]!));
+  }
 });
 
 describe('review-stats human percentage formatting', () => {

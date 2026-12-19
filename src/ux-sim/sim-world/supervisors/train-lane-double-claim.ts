@@ -173,9 +173,11 @@ async function runTrainLaneDoubleClaim(ctx: SimWorldScenarioContext): Promise<Si
   const claimedHead = sha('b', claimedPr);
   const { mainSha, prSha } = setupTinyRepo(e1Repo, `pr-${readyPr}`);
 
+  // The claim is in flight, not an orphan: use one clock for the row and reconciliation.
+  const claimNow = new Date();
   mkdirSync(join(e1State, 'land-graph'), { recursive: true });
   appendLedger(e1State, {
-    at: '2026-12-10T00:11:00Z',
+    at: claimNow.toISOString(),
     pr: claimedPr,
     head: claimedHead,
     mode: 'live',
@@ -215,7 +217,7 @@ async function runTrainLaneDoubleClaim(ctx: SimWorldScenarioContext): Promise<Si
   const readyPrInfo = makePr(readyPr, prSha);
   const readyReceipt = makeReceipt(readyPr, prSha);
   const e1Deps: LandDeps = {
-    now: () => new Date(),
+    now: () => claimNow,
     stateRoot: e1State,
     mode: 'live',
     slots: 1,

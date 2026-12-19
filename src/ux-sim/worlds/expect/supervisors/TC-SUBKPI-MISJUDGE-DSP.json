@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-SUBKPI-MISJUDGE-DSP": {
+      "expect": "green",
+      "greenSince": "TC-SUBKPI-MISJUDGE-DSP",
+      "reason": "A coordinator tick whose primary flow line is met says kpiOk true even when its control KPI is breached (controlKpiOk keeps that) — TC's sub watch files no misjudge; a missed flow line says false; an unmeasured one keeps the body's verdict."
+    }
+  }
+}

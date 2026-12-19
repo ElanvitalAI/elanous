@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONDEMAND-KEEP-LEASE-DOOR": { "expect": "green", "reason": "One keep door records a keep: lease and the on-demand justification; vm-roster keeps then stops, the daily review keeps then proposes drain.", "greenSince": "ONDEMAND-KEEP-LEASE-DOOR" }
+  }
+}

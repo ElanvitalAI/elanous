@@ -1,0 +1,21 @@
+schema: 1
+world: self-implement
+scenarios:
+  - id: HOT-FILE-SPLIT-ORCHESTRATOR-A3B641
+    module: src/ux-sim/sim-world/self-implement/orchestrator-hot-split.ts
+fixture:
+  orchestrator: src/self-implement/orchestrator.ts
+  concerns:
+    - { symbol: runSelfImplement, file: src/self-implement/orchestrator.ts }
+    - { symbol: decideGateFailureDisposition, file: src/self-implement/orchestrator-gate-policy.ts }
+    - { symbol: detectDeclaredScopeDiff, file: src/self-implement/declared-scope-diff.ts }
+    - { symbol: classifyObservationMeasurement, file: src/self-implement/observation-measurement.ts }
+  # Synthetic pairs use the board's daily weights and total pair count.
+  # The original calendar dates and PR-to-concern attribution are outside this fixture.
+  snapshots:
+    - { pairs: 9, weight: 11.43 }
+    - { pairs: 6, weight: 1.89 }
+    - { pairs: 6, weight: 4.79 }
+  before: 18.11
+  after: 2.383
+  seeds: [1, 2, 3]

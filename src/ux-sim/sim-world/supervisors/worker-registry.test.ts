@@ -39,3 +39,8 @@ test('registration and policy: worker-watch acts through v3 rights and resolves 
 test('run-doctor recheck: a stalled worker that recovers before the act gets no restart call', async () => {
   await expectGreenScenes([recoveredScene], shardExpect(recoveredScene));
 }, sceneTimeoutMs);
+
+test('integrated registry persists exactly one orphan stop and excludes the exited child on restart', async () => {
+  const id = 'GOAL-SUPERVISE-VIA-WORKER-REGISTRY-7-PROOF';
+  await expectGreenScenes([id], shardExpect(id));
+}, sceneTimeoutMs);

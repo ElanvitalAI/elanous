@@ -21,13 +21,14 @@
 //                 the hourly turn cap counted every mail turn and stopped OP in 10 min — removed; a stored
 //                 «시간당 자율 턴 상한» stop is cleared on load, logged once). Cost guard: no per-seat token budget
 //                 exists in config yet → skipped.
+import { isSeatCoordinator } from '../kit/seat-area/index.js';
 import { nextGoalDriveClockAt } from './goal-drive-clock.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { CLOSED_FIRST_CLASS_KEEP, GOAL_FEED_MARK, deriveEffectiveGoal, firstClassText as firstClassGoalText, firstClassFromMail, GOAL_TASK_REF, goalFeedBlock, sanitizeGoalText, sameDerived, type DerivedGoal, type FirstClassGoal, type GoalMailSignal } from './dynamic-goal.js';
-import { goalApplyFromMail, goalAppliedLine, goalSetterVerdict, type GoalLadder } from './crown-goal-apply.js';
+import { crownGoalAutoApplyEnabled, goalApplyFromMail, goalAppliedLine, goalSetterVerdict, type GoalLadder } from './crown-goal-apply.js';
 import { addPin, expirePins, pinPriority, pinToClose, taskPinEntries, taskPinFeed, taskPinRows, type PinEntry, type ExpiredPin, type PinPriority, type TaskPin } from './task-pins.js';
 import { BLOCKED_MS, GOAL_DEFAULT_DEADLINE_MS, GOAL_RATE_WINDOW_MS, GOAL_EXPIRE_GRACE_MS, GOAL_REJECT_TEXT, GOAL_REPLACE_REF, HISTORY_KEEP, HISTORY_ROW_SHOW_MS, LOOP_SIG_KEEP, NARROW_DEADLINE_MS, SLOW_CHECK_EVERY_MS,
   THRASH_REPLACEMENTS, THRASH_WINDOW_MS, FREEZE_MS, blockedDue, burnDue, checklistCheckTrue, clearedLine, crownPinBar, describeCheck, escapeLine, expiredLine, fileCheckTrue,
@@ -36,6 +37,7 @@ import { BLOCKED_MS, GOAL_DEFAULT_DEADLINE_MS, GOAL_RATE_WINDOW_MS, GOAL_EXPIRE_
 import { DRIVE_BLOCK_AFTER_UNCHANGED, DRIVE_CONTINUE_PROMPT, DRIVE_HAND_PULL_PROMPT, decideGoalDrive, driveWindow, isTaskGoal, type HandPullInput } from './goal-drive.js';
 import { observeChecklistHighWater, type ChecklistCountObservation } from './goal-progress.js';
 import { autopilotGoalsFile, goalLines, nearestGoalChip, OP_GOAL_SEED, readGoals, seedGoalsIfMissing, takeProgressCardsDue, timeToDue, type AutopilotGoal } from './goals.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const AUTOPILOT_DEFAULT_CADENCE_MS = 30 * 60_000;
 /** Sooner wake when the turn left open work (a requirement or goal continuation still pending). */
@@ -72,7 +74,7 @@ export interface AutopilotState {
   backoff?: { since: number; reason: string; cardId?: string; repairId?: string };
   nextWakeAt?: number;
   wakeId?: string;
-  /** Who last changed the switch: 'default' (coordinator boot) · 'tool' · 'slash'. */
+  /** Who last changed the switch: 'default-off' (coordinator boot · SEAT-AUTOPILOT-DEFAULT-OFF) · legacy 'default' (old boot ON) · 'tool' · 'slash'. */
   by?: string;
   /** Origin of the turn now running (written by the TUI at turn start) — the goal tools refuse writes in an 'auto' turn. */
   turnOrigin?: 'human' | 'auto';
@@ -387,6 +389,9 @@ export function parseAutopilotUntil(value: string, now: number): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+/** SEAT-AUTOPILOT-DEFAULT-OFF — `by` of a coordinator's boot-default OFF state (an explicit on/off later replaces it). */
+export const AUTOPILOT_DEFAULT_OFF = 'default-off';
+
 export function createAutopilot(deps: AutopilotDeps) {
   const now = deps.now ?? Date.now;
   const log = (event: string, data: Record<string, unknown>): void => {
@@ -421,10 +426,18 @@ export function createAutopilot(deps: AutopilotDeps) {
         log('migrated', { cleared: 'stopped', reason: stopped.reason, ...(stopped.decisionId ? { decisionId: stopped.decisionId } : {}) });
         save();
       }
+      // SEAT-AUTOPILOT-DEFAULT-OFF (대표 12-19 «auto pilot 은 항상 기본 꺼짐») — a coordinator ON only because of the old boot default
+      // (by 'default') is switched OFF once; an explicit on (`/autopilot on` · the tool · a crown goal mail) is kept.
+      if (deps.coordinator && state.on && state.by === 'default') {
+        const { since: _since, until: _until, paused: _paused, ...rest } = state;
+        state = { ...rest, on: false, by: AUTOPILOT_DEFAULT_OFF };
+        log('migrated', { cleared: 'default-on', to: 'off' });
+        save();
+      }
     } else if (deps.coordinator) {
-      // Coordinator default: ON without a goal, persisted (an explicit off later is kept) — goals come only from an ask or a crown goal.
-      state = { v: 1, on: true, since: now(), by: 'default' };
-      log('on', { reason: 'coordinator-default' });
+      // SEAT-AUTOPILOT-DEFAULT-OFF — coordinator default: OFF, persisted. Only an explicit `/autopilot on` or a crown request turns it on.
+      state = { v: 1, on: false, by: AUTOPILOT_DEFAULT_OFF };
+      log('off', { reason: 'coordinator-default-off' });
       save();
     }
     if (deps.coordinator) { try { seedGoalsIfMissing(goalsFile, OP_GOAL_SEED); } catch (error) { log('goals-seed-failed', { error: String(error) }); } }
@@ -686,6 +699,8 @@ export function createAutopilot(deps: AutopilotDeps) {
     else if (state.stopped) blocked = 'autopilot-stopped';
     else if (!state.on) {
       if (state.by === 'tool' || state.by === 'slash') blocked = 'autopilot-off';
+      // SEAT-AUTOPILOT-DEFAULT-OFF — a default-off seat is switched on only by a crown goal (대표 request), never a setter's goal.
+      else if (state.by === AUTOPILOT_DEFAULT_OFF && !decision.crown) blocked = 'autopilot-default-off';
       else {
         state = { ...state, on: true, since: t, by: 'goal-mail' };
         log('on', { reason: 'goal-mail', by: decision.by, msgId: m.msgId ?? null, goal: decision.goal });
@@ -888,6 +903,7 @@ export function createAutopilot(deps: AutopilotDeps) {
     observeMail(mails: readonly GoalMailSignal[] | undefined): boolean {
       if (!mails?.length) return false;
       const t = now();
+      const crownAutoApply = crownGoalAutoApplyEnabled(deps.file);
       // CROWN-GOAL-APPLY — a structured `goal` field from OP / CLAUDE-OP (or a crown mail) sets the goal by itself.
       const goalApplied = new Set<GoalMailSignal>();
       let applied = false;
@@ -911,6 +927,11 @@ export function createAutopilot(deps: AutopilotDeps) {
       }
       for (const m of mails) {
         if (typeof m.goal !== 'string' || !m.goal.trim()) continue;
+        if (!crownAutoApply && m.crownDirective?.trim()) {
+          log('goal-apply-skipped', { reason: 'crown-auto-apply-disabled', msgId: m.msgId ?? null });
+          goalApplied.add(m);
+          continue;
+        }
         refresh();
         if (applyMailGoal(m)) applied = true;
         goalApplied.add(m);
@@ -959,6 +980,10 @@ export function createAutopilot(deps: AutopilotDeps) {
         cleared = cleared || !sameDerived(before, state.derived);
       }
       cleared = cleared || applied;
+      if (!crownAutoApply) {
+        for (const m of mails) if (!goalApplied.has(m) && m.crownDirective?.trim()) log('goal-apply-skipped', { reason: 'crown-auto-apply-disabled', msgId: m.msgId ?? null });
+        return cleared;
+      }
       const crowns = mails.filter((m) => !goalApplied.has(m)).map((m) => ({ m, fc: firstClassFromMail(m, t) })).filter((x): x is { m: GoalMailSignal; fc: FirstClassGoal } => x.fc !== null);
       if (crowns.length === 0) return cleared;
       refresh();
@@ -1307,7 +1332,9 @@ export function createAutopilot(deps: AutopilotDeps) {
       {
         const life = activeLife();
         let handPull: HandPullInput | undefined;
-        try { handPull = deps.handPull?.(); } catch { handPull = undefined; }
+        if (deps.handPull && !deps.coordinator && !(deps.seat && isSeatCoordinator(deps.seat))) {
+          try { handPull = deps.handPull(); } catch { handPull = undefined; }
+        }
         const driveKey = life ? life.id : handPull ? 'hand-pull' : undefined;
         const history = state.drive && driveKey && state.drive.key === driveKey ? driveWindow(state.drive.at, t) : [];
         const toolSig = end.toolSigs && end.toolSigs.length > 0 ? createHash('sha256').update(end.toolSigs.join('\n')).digest('hex').slice(0, 16) : undefined;
@@ -1388,7 +1415,7 @@ export function createAutopilot(deps: AutopilotDeps) {
       if (state.paused) { save(); return { arm: null, ...(state.backoff ? { backoff: state.backoff.reason } : {}) }; }
       if (end.scheduledWakeAt !== undefined) { state = { ...state, nextWakeAt: end.scheduledWakeAt }; save(); return withNudge({ arm: null }); }
       if (end.rhythmActive && deps.coordinator && !state.backoff) { save(); return withNudge({ arm: null }); }
-      const delayMs = state.backoff ? AUTOPILOT_BACKOFF_CADENCE_MS : end.openWork ? AUTOPILOT_OPEN_WORK_CADENCE_MS : deps.seat === 'OP' ? nextGoalDriveClockAt(t, 'Asia/Seoul') - t : AUTOPILOT_DEFAULT_CADENCE_MS;
+      const delayMs = state.backoff ? AUTOPILOT_BACKOFF_CADENCE_MS : end.openWork ? AUTOPILOT_OPEN_WORK_CADENCE_MS : isOpFaceSeat(deps.seat) ? nextGoalDriveClockAt(t, 'Asia/Seoul') - t : AUTOPILOT_DEFAULT_CADENCE_MS;
       save();
       return withNudge({ arm: { delayMs, reason: `🚗 자율주행: 목표를 향해 이어서 진행${state.goal ? ` — ${state.goal}` : ''}` }, ...(state.backoff ? { backoff: state.backoff.reason } : {}) });
     },

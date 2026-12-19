@@ -10,6 +10,7 @@
 import { existsSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import type { CeoChannel } from './ceo-channel.js';
+import { OP_FACE_SEATS } from '../seat/director-seat.js';
 import type { CeoReplyBinding } from './ceo-reply-proof.js';
 
 /** The mail ledger the els state owns (read-only here). */
@@ -73,7 +74,12 @@ export const chatIdFromRefs = (refsJson: string | null): string | null => {
 export async function scanCeoMail(opts: CeoMailWatchOpts & { cursor: number }): Promise<{ acted: number; cursor: number; openSince: number }> {
   const channel = opts.channel;
   const mail = opts.mail;
-  const seat = opts.seat ?? 'OP';
+  // SEAT-RENAME-DIRECTOR: a CEO message is answered by the OP seat — DIRECTOR or (before the cutover) OP. Earliest reply wins.
+  const seats: readonly string[] = opts.seat ? [opts.seat] : OP_FACE_SEATS;
+  const nextReply = (messageId: number, afterId: number): CeoMailReply | null => seats
+    .map((s) => mail.firstReplyAfter(messageId, s, afterId))
+    .filter((r): r is CeoMailReply => !!r)
+    .sort((a, b) => a.id - b.id)[0] ?? null;
   const log = opts.log ?? defaultLog;
   let cursor = opts.cursor;
   let acted = 0;
@@ -95,7 +101,7 @@ export async function scanCeoMail(opts: CeoMailWatchOpts & { cursor: number }): 
     let settled = false;
     // A forged first reply cannot hide a later legitimate one. Cap each poll and resume next time.
     for (let examined = 0; examined < 256; examined += 1) {
-      const reply = mail.firstReplyAfter(row.id, seat, after);
+      const reply = nextReply(row.id, after);
       if (!reply) break;
       const verdict = opts.verifyReply?.(row, key, reply) ?? null;
       if (verdict === 'pending') {
@@ -133,8 +139,8 @@ export function openCeoMailDb(path: string): CeoMailDb | null {
   db.exec('PRAGMA busy_timeout = 5000');
   const canonical = (value: string): string => value.trim().toUpperCase();
   const ceoRows = (afterId: number) => (db.query(
-    "SELECT id, refs_json AS refsJson, created_at AS createdAt FROM msg_messages WHERE sender = 'CEO' AND recipient = ? AND id > ? ORDER BY id ASC",
-  ).all('OP', afterId) as Array<{ id: number; refsJson: string | null; createdAt: string }>);
+    `SELECT id, refs_json AS refsJson, created_at AS createdAt FROM msg_messages WHERE sender = 'CEO' AND recipient IN (${OP_FACE_SEATS.map(() => '?').join(', ')}) AND id > ? ORDER BY id ASC`,
+  ).all(...OP_FACE_SEATS, afterId) as Array<{ id: number; refsJson: string | null; createdAt: string }>);
   return {
     ceoRows,
     firstReplyAfter: (messageId, seat, afterId) => (db.query(

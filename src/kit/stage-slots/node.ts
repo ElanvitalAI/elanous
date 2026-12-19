@@ -23,10 +23,13 @@ function knobGate(snapshot: StageSlotsSnapshot, policy: StageSlotsPolicy, action
     const { gateStageSlots } = require('./knob.js') as typeof import('./knob.js');
     const root = elanousStateRoot(); const ep = el.loadElanLedgerPolicy(); const elan = 'GUARDIAN';
     const file = el.knobPath(root, elan, ep);
-    const g = gateStageSlots({ snapshot, policy, ledger: el.readKnobs(file), elan, parent: ep.rx.successionTail[0]!, now: new Date(), elanPolicy: ep });
+    const { liveStageVerification } = require('./verify-demand.js') as typeof import('./verify-demand.js');
+    const now = new Date();
+    const g = gateStageSlots({ snapshot, policy, ledger: el.readKnobs(file), elan, parent: ep.rx.successionTail[0]!, now, elanPolicy: ep, actions,
+      verifyStage: liveStageVerification(root, now.getTime(), actions) });
     el.appendKnob(file, g.rows);
     if (g.escalations.length) el.appendRxOnce(el.rxPath(root, 'guardian', {}, ep), g.escalations);
-    for (const r of g.rows) actions.push(`knob ${r.knob} ${r.from}→${r.to} ${r.status}`);
+    for (const r of g.rows) actions.push(`knob ${r.knob} ${r.from}→${r.to} ${r.status}${r.why ? ` · ${r.why}` : ''}`);
     return g.snapshot;
   } catch (e) { actions.push(`knob-gate error: ${String(e).slice(0, 160)}`); return snapshot; }
 }

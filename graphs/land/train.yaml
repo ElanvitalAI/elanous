@@ -30,7 +30,14 @@
 graph_id: land-train
 version: 2
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
+  - ref: 'loop:train-manager@1'
+    role: primary
+    scope: run
+    authority: [reroute, repair, hitl]
+    # A red bare-main probe fences intake and the merge lock until the tip changes.
+    # Resolve the repair by the exact cell ID or the PR linked from main status / conductor.
+    params:
+      main_ratchet_repair: { kind: main-red, cell: RATCHET, world: ops }
 entry_node: intake
 terminal_nodes: [done, failed]
 nodes:

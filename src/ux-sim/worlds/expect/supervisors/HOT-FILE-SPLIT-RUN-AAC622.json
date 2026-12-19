@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-RUN-AAC622": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "DSP still assigns, refills and reclaims work, and rejects a world missing cells."
+    }
+  }
+}

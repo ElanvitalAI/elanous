@@ -27,7 +27,7 @@ identity:
   soul: soul.md
 supervisor:
   duty: escalation-parent
-space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): this agent is a stage A of the ONE pipeline contract — A · hand-off ledgers · SLA · KPI · capacity
 # knob · exception ladder live there (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`) · eln federation lint checks both sides.
 contract: { file: graphs/contracts/pipeline.yaml, stage: pregate }

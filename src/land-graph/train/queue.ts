@@ -275,6 +275,7 @@ function settleQueue(queue: QueueStore, prs: readonly number[], back: readonly Q
 }
 
 export interface ServeDeps {
+  mainRatchet?: { pin(): Promise<number | null | undefined>; allows(pr: number): boolean };
   queue: QueueStore;
   departureLease?(): DepartureLease;
   /** Atomically exclude single-lane claims and publish the take. */
@@ -379,7 +380,9 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   const canTake = () => beforeTake ? beforeTake() : departureDecision(deps)?.run !== false;
   const t = deps.now?.() ?? Date.now();
   // A PR in loop backoff or parked in the repair lane waits out of the window so unrelated cars can board.
-  const eligible = deps.queue.read().filter((q) => !busyPrs.has(q.pr) && !isRepairParkedNote(q.note) && !deps.breaker?.blockedUntil(`car:${q.pr}`, t));
+  const pin = await deps.mainRatchet?.pin();
+  if (pin === null) return [];
+  const eligible = deps.queue.read().filter((q) => (pin === undefined || q.pr === pin) && !busyPrs.has(q.pr) && !isRepairParkedNote(q.note) && !deps.breaker?.blockedUntil(`car:${q.pr}`, t));
   const byQueuePr = new Map(eligible.map((line) => [line.pr, line]));
   const parentOf = new Map(eligible.map((line) => [line.pr, stackParentOf(line.note)]));
   const p0 = new Set<number>();
@@ -542,7 +545,7 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   const take = (cars: Car[]) => {
     takeCalled = true; takeOffered = new Set(cars.map((car) => car.pr));
     if (!cars.length) return;
-    if (!canTake()) { fenced = true; return; }
+    if (!canTake() || cars.some(car => deps.mainRatchet && !deps.mainRatchet.allows(car.pr))) { fenced = true; return; }
     logSkipped(cars);
     const prs = cars.map(c => c.pr);
     deps.ledger({ event: 'train.take', prs, ...(retainBoarded ? { retained: true } : {}) });

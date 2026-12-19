@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RNR-LEDGER-SYNC-TC-SPACE": {
+      "expect": "green",
+      "greenSince": "2026-12-19 RNR-LEDGER-SYNC-TC-SPACE",
+      "reason": "liaison-map up is the one membership source (CEO 12-19 08:3x «중복된 원장은 제거»): the view tab space derives from it and the cache keeps no space — a 12-09 cache (BOTTLENECK-DOCTOR · BRD · DSP in OP · TRAIN-MANAGER · RUN-DOCTOR · GATE-DESK in SUP) is moved to TC by one reconciler pass, a second pass and an empty cache change nothing; one changed line (DSP up TC → OP) moves membership, the els ls row and the tab; an unreadable liaison-map moves nothing; honoring the cache ws or turning the derivation off is RED. The lint refuses an organ member climbing elsewhere, a duplicate agent.yaml space, a TC child outside TC or outside the TC organ, and a TC loop row with no agent."
+    }
+  }
+}

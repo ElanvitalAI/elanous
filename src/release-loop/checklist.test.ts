@@ -18,6 +18,7 @@ import { collectChecklistEvidenceStages, registerReleaseChecklistReadCommands, t
 import * as features from './feature-store.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import { MsgStore } from '../msg/msg-store.js';
+import { rolloverAtCutBoard } from './cut-rollover.js';
 
 const roots: string[] = [];
 function root(): string { const dir = mkdtempSync(join(tmpdir(), 'release-checklist-')); roots.push(dir); setElanousConfigDir(dir); return dir; }
@@ -1469,4 +1470,22 @@ test('CHECKLIST-OWNER-HAND-SEATS: a v2-registered hand seat is a valid owner · 
   rmSync(registryPath);
   expect(() => parseOwner('HAND-ELN-V2X')).toThrow(CliUserError);
   expect(() => assignItem('9.9.9', 'ASSIGN-1', 'HAND-ELN-V2X', { actor: 'OP', reason: 'gone' })).toThrow(CliUserError);
+});
+
+test('RELEASE-ROLLOVER-DUP-ID merges once, including separately appended evidence', async () => {
+  root();
+  const from = '9.9.1', to = '9.9.2', id = 'LAND-REPAIR-46951';
+  addItem(from, { id, title: 'old', priority: 'P0' });
+  addItem(to, { id, title: 'next', priority: 'P2' }, { allowDuplicateId: true });
+  setItem(from, id, { evidence: 'old' }, 'OP');
+  setItem(to, id, { evidence: 'next' }, 'OP');
+  features.evidenceAdd(id, from, 'shared', 'OP');
+  features.evidenceAdd(id, to, 'shared', 'TC');
+  features.evidenceAdd(id, from, 'source ref', 'UX');
+  expect(rolloverAtCutBoard({ from, to })).toMatchObject({ moved: [], skippedAlreadyInTarget: [id], remainingEligibleInSource: 0 });
+  expect(rolloverAtCutBoard({ from, to }).skippedAlreadyInTarget).toEqual([]);
+  const board = listChecklist(to);
+  expect(board.items[0]).toMatchObject({ title: 'next', priority: 'P0', evidence: 'next\nshared\nold\nsource ref' });
+  expect(features.details(id)?.evidence.map(row => [row.version, row.ref, row.by])).toContainEqual([to, 'source ref', 'UX']);
+  expect(board.history.filter(row => row.field === 'rollover.merge')).toHaveLength(1);
 });

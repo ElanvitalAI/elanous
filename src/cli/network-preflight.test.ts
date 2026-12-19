@@ -57,6 +57,42 @@ describe('classify', () => {
 });
 
 describe('report', () => {
+  test('each policy target independently reports pass, refusal, slow, proxy 407 and TLS interception', async () => {
+    const policy = preflightPolicy();
+    for (const target of policy.targets) {
+      for (const scenario of ['pass', 'refused', 'slow', 'proxy', 'tls'] as const) {
+        let now = 0;
+        const calls: string[] = [];
+        const fetchImpl: FetchLike = async (url, init) => {
+          calls.push(`${init.method} ${init.redirect} ${url}`);
+          if (url !== target.url) return { status: 200 };
+          if (scenario === 'refused') throw new Error('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+          if (scenario === 'tls') throw new Error('SELF_SIGNED_CERT_IN_CHAIN');
+          if (scenario === 'proxy') return { status: 407 };
+          // Let all other probes finish before advancing the shared fake clock.
+          if (scenario === 'slow') { await new Promise(resolve => setTimeout(resolve, 0)); now = policy.slowMs; }
+          return { status: 200 };
+        };
+        const report = await runNetworkPreflight({ policy, fetchImpl, now: () => now, platform: 'linux', env: {} });
+        expect(calls.sort()).toEqual(policy.targets.map(t => `HEAD manual ${t.url}`).sort());
+        const row = report.results.find(r => r.id === target.id)!;
+        const expected = scenario === 'pass' ? 'pass' : scenario === 'slow' ? 'slow' : 'blocked';
+        expect(row.status).toBe(expected);
+        expect(report.results.filter(r => r.id !== target.id).every(r => r.status === 'pass')).toBe(true);
+        expect(row.tlsInterception).toBe(scenario === 'tls');
+        expect(report.blocked).toEqual(expected === 'blocked' ? [target.id] : []);
+        expect(report.slow).toEqual(expected === 'slow' ? [target.id] : []);
+        if (expected === 'pass') {
+          expect(report.itRequest).toBeNull();
+        } else {
+          expect(row.alternatives.map(a => a.id)).toEqual(target.alternatives);
+          expect(row.alternatives.every(a => a.available)).toBe(true);
+          expect(report.itRequest!.ko).toContain(`허용 대상 도메인: ${target.host}`);
+          expect(report.itRequest!.en).toContain(`Domains: ${target.host}`);
+        }
+      }
+    }
+  });
   test('registry + our domain blocked → both blocked, GitHub mirror and the kit offered, IT text names exactly those hosts', async () => {
     const r = await runNetworkPreflight({ ...network(['registry.npmjs.org', 'updates.elanous.ai']), env: {}, platform: 'linux' });
     expect(r.blocked.sort()).toEqual(['npm-registry', 'updates-cdn']);

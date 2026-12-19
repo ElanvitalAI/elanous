@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-STAGE-SLOTS-RUNTIME-OVERRIDE-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A recorded runtime decision changes stage policy until its expiry; invalid decisions are rejected."
+    }
+  }
+}

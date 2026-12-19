@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/GOAL-TRIGGER-START-RATE-SATURATED-PROOF": {"expect": "green", "greenSince": "2026-12-19", "reason": "A crowded owner leaves ordinary starts for fed-observe and rail."}}}

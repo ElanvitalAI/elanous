@@ -80,9 +80,18 @@ export function parseVerdict(text: string | null | undefined, p: ScreenJudgePoli
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) return null;
   let o: unknown; try { o = JSON.parse(m[0]); } catch { return null; }
+  return checkedVerdict(o, p);
+}
+
+/** SECURITY-FU-47898: every verdict that can reach `els pane send-keys` passes here — a fresh LLM answer AND a cache row.
+ *  A cache row is a local file written by an earlier spawn (or anyone with the state dir): it may predate a narrower
+ *  allowed_keys, or carry `keys` as a string (spread into send-keys = one key per character). Off-policy → null (no keys). */
+export function checkedVerdict(o: unknown, p: ScreenJudgePolicy): ScreenVerdict | null {
   if (!isObj(o) || !(SCREEN_STATES as readonly unknown[]).includes(o.state)) return null;
-  const keys = strs(o.keys);
-  if (keys.some(k => !p.allowedKeys.includes(k))) return null;
+  if (o.keys !== undefined && !Array.isArray(o.keys)) return null;
+  const raw = (o.keys ?? []) as unknown[];
+  const keys = strs(raw);
+  if (keys.length !== raw.length || keys.some(k => !p.allowedKeys.includes(k))) return null;
   return { state: o.state as ScreenState, keys, why: typeof o.why === 'string' ? o.why.slice(0, 160) : '' };
 }
 
@@ -96,7 +105,8 @@ export class ScreenJudge {
     const hash = screenHash(screen);
     const lines = screen.split(/\r?\n/).map(l => l.trim());
     if (lines.some(l => this.seeds.includes(l))) return { state: 'ready', keys: [], why: 'seed prompt line', source: 'seed', hash };
-    const hit = this.ports.cache?.get(hash);
+    const row = this.ports.cache?.get(hash);
+    const hit = row ? checkedVerdict(row, this.p) : null;  // an off-policy row is ignored (re-asked), never sent
     if (hit) return { ...hit, source: 'cache', hash };
     const seen = this.asked.get(hash);
     if (seen) return { ...seen, source: 'llm', hash };
@@ -123,7 +133,11 @@ export function fileVerdictCache(path: string, max = 500): NonNullable<ScreenJud
     try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, ScreenVerdict> : {}; } catch { return {}; }
   };
   return {
-    get: (h) => { const v = read()[h]; return v && (SCREEN_STATES as readonly string[]).includes(v.state) ? { state: v.state, keys: v.keys ?? [], why: v.why ?? '' } : null; },
+    get: (h) => {
+      const v = read()[h];
+      if (!v || !(SCREEN_STATES as readonly string[]).includes(v.state) || (v.keys !== undefined && !Array.isArray(v.keys))) return null;
+      return { state: v.state, keys: strs(v.keys), why: typeof v.why === 'string' ? v.why : '' };
+    },
     put: (h, v) => {
       const all = read(); all[h] = { ...v, at: new Date().toISOString() } as ScreenVerdict;
       const keep = Object.entries(all).slice(-max);

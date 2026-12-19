@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { boardRefreshes } from '../../../tui/board-terminal.js';
 import { loopViewBoardOptions, loopViewSession } from '../../../loop-agent/v3/loop-view-cli.js';
-import { loadLoopViewPolicy, planLoopViewTabs, readLoopViewTabs, writeLoopViewTab } from '../../../loop-agent/v3/loop-view.js';
+import { loadLoopViewPolicy, placeLoopViewTabs, planLoopViewTabs, readLoopViewTabs, writeLoopViewTab } from '../../../loop-agent/v3/loop-view.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -15,8 +15,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = join(ctx.universeRoot, 'state');
     mkdirSync(root, { recursive: true });
-    writeLoopViewTab(root, { agent: 'steward-mail', ws: 'OP' });
-    const declarations = readLoopViewTabs(root);
+    writeLoopViewTab(root, { agent: 'steward-mail', open: true });
+    const declarations = placeLoopViewTabs(readLoopViewTabs(root), () => 'OP');
     const known = new Map([['steward-mail', 'COS']]);
     const command = ['eln', 'loop', 'view', 'steward-mail'];
     const policy = loadLoopViewPolicy();

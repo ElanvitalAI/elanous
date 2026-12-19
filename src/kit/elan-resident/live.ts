@@ -70,12 +70,29 @@ export function liveElanOrganDeps(agentId: string, stateRoot: string, existence:
       write: (f) => writeContractFile(stateRoot, f),
       missing: (row) => appendJsonl(missingOrgansPath(stateRoot), row),
       outcome: (row) => appendJsonl(pickOutcomesPath(stateRoot, agentId), row),
+      // ELAN-BODYLESS-ORGAN-RUNTIME: the shared prescription ladder (tc organ ledger) · the measure producer = the KPI tree owner
+      ...(() => { try { return { ladder: (require('./ladder.js') as typeof import('./ladder.js')).liveLadder(stateRoot) }; } catch { return {}; } })(),
+      lint: (key, to, body) => {
+        const { openMsgStore, defaultMsgStorePath } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+        const store = openMsgStore(defaultMsgStorePath());
+        try { return store.appendWithProvenance({ from: agentId.toUpperCase(), to, kind: 'request', intent: 'request', priority: 2, refs: [`loop:${agentId}`, 'elan-contract-lint'], body }, key).id; }
+        finally { store.close(); }
+      },
+      measureOwner: (kpi) => {
+        const { loadLiaisonMap } = require('../liaison/index.js') as typeof import('../liaison/index.js');
+        return loadLiaisonMap()?.kpiTree.stages.find(st => st.kpi === kpi)?.owner || null;
+      },
       bus: (key, line) => {
         const { busPost } = require('../../op-context-bus/bus.js') as typeof import('../../op-context-bus/bus.js');
         busPost(stateRoot, { type: 'status', from: agentId.toUpperCase(), body: line, refs: [`loop:${agentId}`, 'notice:elan-contract'], key }, { space: 'OP' });
       },
     },
     build: liveBuildFacts,
+    // ELAN-DECISION-TEMPLATE — an owner the judge names must be a liaison-map actor (an address with a body to hand it to).
+    owners: () => {
+      const { loadLiaisonMap } = require('../liaison/index.js') as typeof import('../liaison/index.js');
+      return [...(loadLiaisonMap()?.actors.keys() ?? [])];
+    },
     repair: (key, to, body) => {
       const { openMsgStore, defaultMsgStorePath } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
       const store = openMsgStore(defaultMsgStorePath());

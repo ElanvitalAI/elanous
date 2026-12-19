@@ -7,7 +7,7 @@
 # C: «먼저 끝나는 창 먼저 · 창 끝에 딱 맞게 · 섞어 쓰기» lived nowhere; every reader walked a fixed order.
 # Q: one YAML that says the base share each use gives each payer, how the live burn speed bends it, and what each phase changes?
 # A: this file. ONE reader: src/kit/resource-facts/llm-mix.ts (pace · factor · weighted order · lint · show).
-#    Effective weight of a member = mix (base %) × adjust[pace state of its payer] × phases[op phase][payer], renormalised to 100.
+#    Effective weight of a member = mix (base %) × usage_curve × adjust[pace state of its payer] × phases[op phase][payer], renormalised to 100.
 #    A weighted draw (seeded per cell / per turn — never pinned to a seat) picks who goes FIRST; the rest of the reader's own chain
 #    (roles.yaml order ⊕ fallback · uses.yaml grades) follows in its own order, zero-weight members last.
 #    Within one provider the llm-accounts route puts the lowest-pace account first (accounts even out) · a hot account is demoted.
@@ -100,19 +100,21 @@ phases:
   BUDGET-TIGHT: { openrouter: 0 }                  # 예산 긴축 — 선불(OpenRouter) 몫 0
   MAINT: { openai-codex: 0.5, claude: 0.5 }        # 정비 — 구독 아끼기
 
-# Time-bounded payer factors (each row expires — `until` required). They multiply on top of adjust × phases.
-# 대표 12-02 17:2x «GLM 주간 창(12-05) 끝 전 가중 ↑ · 12-05 뒤 terra·luna 로 이동»: the GLM week (zai) is raised until it resets
-# (the at_cap rule still stops it at its cap) · after the reset its share is halved until the codex week ends — the lost share
-# goes to the free subscription members (terra · luna on codex) by the effective-mix rule.
-dated:
-  # (the two zai rows of 12-02 expired 12-05 / 12-09 — removed 12-13 · git history)
-  # CLAUDE-PAYER-ZERO-UNTIL-RESET (OP 12-13 14:3x · 대표 14:0x «Claude 한도·유료 크레딧 — 쓰지 말 것» ⊕ 14:1x «codex 가 남는데 claude/agy 를 과하게»):
-  # the claude payer factor read 1.2 while «all models» sat at 100 % — payerFactors takes the BEST account (claude:Fable 0 % → even ×1)
-  # × ACCEL 1.2, so the HQ relay gate never said payer-at-cap (claude served 1769 relayed turns in 24 h · 4 in the last hour, on paid
-  # credits once the window was full). This row zeroes the payer in every mix reader (relay gate · hand/voice draws · body_fallback ·
-  # fleet capsule draw) until the Claude week resets. #45970 stops the review / hand rows; this stops the payer. Structural fix =
-  # a payer whose «all models» row is at_cap is at_cap (cell CLAUDE-PAYER-ALL-MODELS-CAP).
-  - { until: '2026-12-18T09:00:00+09:00', payers: { claude: 0 }, why: 'Claude all-models 100 % until the 12-18 09:00 reset — no Claude turn (paid credits)' }
+# LLM-USAGE-PARTICIPATION-CURVE (CEO 12-19 22:3x)
+# S: A subscription can burn at an even pace close to its cap.
+# C: A hard cutoff shifts the whole load at once.
+# Q: How can participation taper and recover automatically after reset?
+# A: Interpolate used % → multiplier linearly, clamping to the nearest end.
+#    CEO 12-19 22:5x final points. Account caps still take precedence.
+usage_curve:
+  enabled: true
+  claude:       { '60': 1.0, '70': 0.2, '80': 0 }
+  openai-codex: { '70': 1.0, '80': 0.5, '90': 0.1, '95': 0 }
+  agy:          { '70': 1.0, '80': 0.5, '90': 0.1, '95': 0 }
+  grok:         { '60': 1.0, '70': 0.2, '80': 0 }
+
+# The temporary Claude hold expired on 12-18. usage_curve follows the live window.
+dated: []
 
 # Base shares (%) per use × codex subscription phase (roles.yaml phase: subscription = a codex window open). Each row sums to 100.
 #   hand-hard · hand-medium · hand-easy  the eln / codex hand model directive (members = hands.yaml models)

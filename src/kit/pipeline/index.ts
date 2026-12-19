@@ -356,6 +356,11 @@ export function decideStageCapacity(c: PipelineContract, board: PipelineBoard, s
 // ── capsule health (대표 12-02 17:0x «10시간 아무도 몰랐다») — the scale-out receipts → success ratio ⊕ fail streak ──────────────
 
 export interface CapsuleHealth { readonly successRatio: number | null; readonly window: number; readonly failStreak: number; readonly lastError: string | null; readonly staleDropped?: number }
+export function countedCapsule(r: { readonly doorOutcome?: { readonly outcomeClass?: unknown } | null }): boolean {
+  const cls = r.doorOutcome?.outcomeClass;
+  return cls !== 'infra' && cls !== 'scene-missing';
+}
+
 /** Pure: over the newest `window` receipts (oldest first in) — ok share · the consecutive failures at the end · the newest failure's summary.
  *  JUDGE-CAPSULE-RATIO-FRESH (12-14 · judge_capsule_success_ratio 0.36 «위반» for 6 h+ while no capsule ran since 03:37Z): with
  *  `fresh`, receipts finished before now − maxAgeMin are left out — none left = null («모름»), never yesterday's ratio as today's. */
@@ -364,7 +369,7 @@ export function capsuleHealth(receipts: readonly { readonly finishedAt?: unknown
   const sinceMs = fresh ? fresh.nowMs - fresh.maxAgeMin * 60_000 : null; // not-policy: unit conversion
   const recent = sinceMs === null ? receipts : receipts.filter(r => typeof r.finishedAt === 'string' && Date.parse(r.finishedAt) >= sinceMs);
   // CAPSULE-OUTCOME-CLASS: an infra refusal (busy slot · host refused) says nothing about the work — left out of the window
-  const last = recent.filter(r => r.doorOutcome?.outcomeClass !== 'infra').slice(-window);
+  const last = recent.filter(countedCapsule).slice(-window);
   // a judged «no» (pregate RED · pinned review verdict) is the capsule doing its job — it counts as success
   const done = (r: (typeof last)[number]): boolean => r.doorOutcome?.ok === true || r.doorOutcome?.outcomeClass === 'judged';
   const ok = last.filter(done).length;

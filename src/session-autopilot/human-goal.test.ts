@@ -25,11 +25,12 @@ function harness(seed?: Record<string, unknown>) {
   const pilot = createAutopilot({ file, now: () => T0, coordinator: true, log: (e, d) => { logs.push([e, d]); },
     raiseDecision: () => 'D-x', postProgress: () => {} });
   pilot.refresh();
+  if (!seed) pilot.set({ on: true }, 'slash'); // SEAT-AUTOPILOT-DEFAULT-OFF — a person switched it on
   const derived = () => logs.filter(([e]) => e === 'goal-derived').map(([, d]) => d);
   return { pilot, logs, derived };
 }
 
-const staleSeed = { v: 1, on: true, by: 'default', goal: STALE, standing: { version: '0.3.36', phase: '개발' }, releaseSeen: '0.3.36',
+const staleSeed = { v: 1, on: true, by: 'slash', goal: STALE, standing: { version: '0.3.36', phase: '개발' }, releaseSeen: '0.3.36',
   firstClass: [{ id: 'crown:31', source: 'crown', text: STALE, at: 1 }],
   derived: { tier: 'first-class', source: 'crown:31', goal: STALE } };
 

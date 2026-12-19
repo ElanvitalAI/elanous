@@ -1,0 +1,5 @@
+# Isolated headless daemon. Reserve time for local store closes after drains.
+budgetMs: 8000
+stepMs: 3500
+minMs: 100
+maxMs: 30000

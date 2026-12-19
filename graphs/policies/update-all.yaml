@@ -3,6 +3,9 @@
 # Change numbers here, not in TypeScript.
 version: 1
 
+# Only explicit registry evidence exempts a failed migration. Unknown and degraded stay actionable.
+unreachable_host_health: [down, retired]
+
 non_eln_runtimes: [codex, claude, grok, agy, shell]
 
 remote_retry:

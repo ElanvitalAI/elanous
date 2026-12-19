@@ -1,6 +1,6 @@
 // AUTOPILOT-DYNAMIC-GOAL-FEED — literal expectations (fresh temp universe per test · injected clock · no release-derived goal).
 import { afterAll, beforeEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAutopilot, readAutopilotState } from './autopilot.js';
@@ -16,11 +16,12 @@ beforeEach(() => { dir = join(root, `u${++n}`); mkdirSync(dir, { recursive: true
 
 const T0 = Date.parse('2026-11-25T03:00:00.000Z');
 
-function harness() {
+function harness(on = true) {
   const logs: Array<[string, Record<string, unknown>]> = [];
   const pilot = createAutopilot({ file, now: () => T0, coordinator: true, log: (e, d) => { logs.push([e, d]); },
     raiseDecision: () => 'D-x', postProgress: () => {} });
   pilot.refresh();
+  if (on) pilot.set({ on: true }, 'slash'); // SEAT-AUTOPILOT-DEFAULT-OFF — a person switched it on
   const derived = () => logs.filter(([e]) => e === 'goal-derived').map(([, d]) => d);
   return { pilot, logs, derived };
 }
@@ -28,9 +29,27 @@ function harness() {
 const ordinary = (i: number) => ({ msgId: 100 + i, crownDirective: null, text: `[from TC · request]\nmsg:${100 + i} · PR #${4000 + i} 리뷰 부탁` });
 const crown = { msgId: 200, crownDirective: '777', text: '[from OPC · request · crown]\nmsg:200 · 데모 전 TUI 답변 소멸 결함 먼저 고쳐라\n세부는 칸 참조' };
 
-test('a coordinator starts ON with no goal (NO-RELEASE-GOAL: nothing derived from the release)', () => {
+test('persistent crown config disables both mail paths and can be re-enabled without restart', () => {
   const h = harness();
-  expect(h.pilot.state().on).toBe(true);
+  const config = join(dir, '.autopilot', 'crown-goal-config.json');
+  mkdirSync(join(dir, '.autopilot'), { recursive: true });
+  writeFileSync(config, '{"autoApply":false}');
+  const structured = { msgId: 201, sender: 'OP', crownDirective: '778', goal: 'structured crown goal' };
+  expect(h.pilot.observeMail([crown, structured])).toBe(false);
+  expect(h.pilot.state().goal).toBeUndefined();
+  expect(readAutopilotState(file)?.firstClass ?? []).toEqual([]);
+  const restarted = createAutopilot({ file, now: () => T0, coordinator: true });
+  expect(restarted.observeMail([structured])).toBe(false);
+  writeFileSync(config, 'invalid');
+  expect(restarted.observeMail([crown])).toBe(false);
+  writeFileSync(config, '{"autoApply":true}');
+  expect(restarted.observeMail([structured])).toBe(true);
+  expect(restarted.state().goal).toBe('[지시] structured crown goal');
+});
+
+test('a coordinator starts OFF with no goal (SEAT-AUTOPILOT-DEFAULT-OFF · NO-RELEASE-GOAL: nothing derived from the release)', () => {
+  const h = harness(false);
+  expect(h.pilot.state().on).toBe(false);
   expect(h.pilot.state().goal).toBeUndefined();
   expect(h.derived()).toEqual([]);
   expect(h.pilot.goalFeed()).toBeNull();

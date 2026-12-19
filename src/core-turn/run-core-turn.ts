@@ -1372,6 +1372,7 @@ export async function runCoreTurn(
       ...(ctx.reasoningEffort !== undefined ? { reasoningEffort: ctx.reasoningEffort } : {}),
       toolResultInlineLimitBytes: CORE_TURN_TOOL_RESULT_INLINE_LIMIT_BYTES,
       ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+      ...(!researchTurn && ctx.toolTurnMultiplier ? { toolTurnMultiplier: ctx.toolTurnMultiplier } : {}),
       ...(maxToolTurns !== undefined ? { maxTurns: maxToolTurns } : {}),
       ...(ctx.initialProvider !== undefined
         ? { initialProvider: ctx.initialProvider, ...(ctx.skipProviders ? { skipProviders: ctx.skipProviders } : {}) }

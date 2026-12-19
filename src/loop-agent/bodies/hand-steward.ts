@@ -1,3 +1,4 @@
+import type { OwnerRelease } from '../../kit/work-pull/stale-owners.js';
 import { tickHasTime, tickRead } from '../../kit/tick-clock/index.js';
 import { cardLabel, postedMsgRef } from '../posted-ref.js';
 // DSP 몸 — 파일명은 PLUGIN-FIRST 래칫 기준선 때문에 유지 · FU PLUGIN-FIRST-RENAME
@@ -32,7 +33,7 @@ import { join } from 'node:path';
 import { queueAgeMinutes } from '../../kit/stage-slots/index.js';
 import { RECIPE_DOOR_LINE } from '../../kit/recipe-book/index.js';
 import { filterByActivePool, type ActivePoolPolicy } from '../../kit/resource-facts/llm-pack.js';
-import { areaCellOf, pickByArea } from '../../kit/seat-area/index.js';
+import { areaCellOf, isSeatCoordinator, pickByArea } from '../../kit/seat-area/index.js';
 import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
 import { readLoopThreads, threadBacklog, type LoopThreadsDecl, type ThreadStat } from '../../kit/loop-threads/index.js';
 import { cardsRoot, type AgentCard } from '../card.js';
@@ -139,6 +140,8 @@ export interface DspDeps {
   /** WORKER-UNIFY — the one worker census (src/worker/census.ts) the «일하는 손 비율» KPI is counted over (hands ⊕ ACP harness
    *  children). Absent / null = the KPI is unobservable this tick (never a fake ratio). */
   readCensus?(now: Date): Promise<WorkerCensus | null> | WorkerCensus | null;
+  /** Plan audited owner releases from the same census used for dispatch. */
+  staleOwners?(now: Date, version: string, census: WorkerCensus, marks: Record<string, string>, asking: ReadonlySet<string>): OwnerRelease[];
   /** The KPI file of working_hands_ratio (agent.yaml kpis · from working-hands.json). Absent = not written. */
   writeWorkingHands?(row: { at: string; kpi: { working_hands_ratio: number | null }; facet: WorkingHandsKpi; line: string }): void;
   /** The KPI file of blocked_hands (agent.yaml kpis · from blocked-hands.json). Absent = not written. */
@@ -273,6 +276,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
   let lastNoStart: Array<{ cell: string; seat: string; ageMin: number }> = [];
   let lastHold: RecoveryHold | null = null;
   let lastStuck: StuckRead | null = null;
+  let absent: OwnerRelease[] = [];
   let lastRelease: Array<UnhealthyLease & { readonly decision: ElanDecision }> = [];
   let lastStalled: string[] = [];
   let reapCandidates: string[] = [];
@@ -355,6 +359,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         claim: { usedMs: 0, done: 0, deferred: 0, lagMin: null, budgetSec: specBudget('claim') },
       };
       lastThreadOver = {};
+      absent = [];
       tickTouched = new Set<string>();
       const nowMs = ctx.now.getTime();
       const askingMin = readPolicy('asking_fresh_min');
@@ -438,6 +443,12 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         if (!deps.readCensus) return null;
         try { return await tickRead(Infinity, () => deps.readCensus!(ctx.now)); } catch { return null; }
       })();
+      if (censusSnap && deps.staleOwners && ctx.state) {
+        try {
+          absent = deps.staleOwners(ctx.now, board.version, censusSnap, ctx.state.marks ??= {}, askingSeats);
+          if (absent.length) facts.push(`Dead owners without leases: ${absent.length} cells`);
+        } catch (error) { facts.push(`Owner release deferred: ${String(error).slice(0, 200)}`); }
+      }
       const working = censusSnap ? censusWorkingHands(censusSnap, ready.filter(x => !heldWhy(x)).length) : null;
       if (working) {
         const line = formatWorkingHandsLine(working);
@@ -601,7 +612,7 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const pairsNow = pairsFitting(idle, board.cells.filter(c => !heldWhy(c)), hints, deps.seatFit ? (seat, c) => deps.seatFit!(seat, c) : undefined);
       if (!pairsNow.length) declined.assign = idleFree.length === 0 ? `every idle hand already hinted (${idle.length - idleFree.length}) — hints not taken yet` : readyFree.length === 0 ? 'every ready cell already hinted' : 'no idle hand fits a ready cell (area)';
       if (!lastStale.length) declined['claim-for'] = deps.claimFor ? `no hint untaken ≥ claim_after_hint_min` : 'no claim door in this world';
-      if (!lastNoStart.length) declined.unclaim = 'no claimed-for cell without a turn';
+      if (!lastNoStart.length && !absent.length) declined.unclaim = 'no claimed-for cell without a turn';
       declined.unassign = 'brain-only (a hint the hand never took · closed table)';
       if (idle.length > 0 || ready.length === 0) {
         declined['spawn-hand'] = ready.length === 0 ? 'no ready cells waiting' : 'idle hands available for assignment';
@@ -666,7 +677,8 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       const claim = lastStale.map(({ cell, hand, ageMin }) => ({ action: 'claim-for', target: target(cell.id, hand.seat), why: `${hand.seat} 가 ${cell.id} 힌트를 ${Math.round(ageMin)}분 안 잡음 — 대신 잡고 깨움` }));
       const fit = deps.seatFit ? (seat: string, cell: Cell) => deps.seatFit!(seat, cell) : undefined;
       const cells = lastHold ? lastCells.filter(c => !heldWhy(c)) : lastCells; // OP-PHASE RECOVERY: the cause's cells wait
-      return [...sick, ...requeue, ...recover, ...recoverStopped, ...release, ...claim, ...pairsFitting(lastEligible, cells, lastHints, fit).map(({ hand, cell }) => {
+      const expired = absent.map(r => ({ action: 'unclaim', target: target(r.cell, r.seat), why: 'owner-dead-lease' }));
+      return [...expired, ...sick, ...requeue, ...recover, ...recoverStopped, ...release, ...claim, ...pairsFitting(lastEligible, cells, lastHints, fit).map(({ hand, cell }) => {
         const f = fit?.(hand.seat, cell);
         return { action: 'assign', target: target(cell.id, hand.seat),
           why: `${hand.seat} idle · ${cell.id} ${cell.priority ?? '-'} 준비(${cell.coordinatorHeld ? `조율자 ${cell.owner} 보유` : '주인 없음'} · 선행 닫힘)${f?.ok ? ` · area match: ${f.rule}` : ''}` };
@@ -802,6 +814,10 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
         async run(t): Promise<ActionResult> {
           const p = parseTarget(t);
           if (!p) return { ok: false, line: `${t}: 대상은 <칸>@<손>` };
+          const stale = absent.find(r => r.cell === p.cell && r.seat === p.seat);
+          if (stale) return runThreaded('claim', t, () => stale.release()
+            ? { ok: true, line: `${t} released (owner-dead-lease)`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
+            : { ok: false, line: `${t} changed before release` });
           return runThreaded('claim', t, () =>
             deps.unclaim?.(p.cell, p.seat) ? { ok: true, line: `${p.cell} 를 ${p.seat} 에게서 비움`, ref: `cell:${p.cell}`, undo: `claim-for ${t}` }
               : { ok: false, line: `${p.cell}: 이제 ${p.seat} 의 칸이 아니다(이미 바뀜)` });
@@ -1050,6 +1066,12 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
     // WORKER-UNIFY (one join · one idle definition): the hands are the census' hand rows — the same pane listing, discovery
     // fold, brain (observed, else the seat-model directive) and idle predicate GUARDIAN and RUN-DOCTOR read. One census per tick.
     readCensus: (now) => censusOnce(now),
+    staleOwners(now, version, snapshot, marks, asking) {
+      const { workNextDoorContexts } = require('../../kit/work-pull/board-walk-live.js') as typeof import('../../kit/work-pull/board-walk-live.js');
+      const { staleOwners } = require('../../kit/work-pull/stale-owners.js') as typeof import('../../kit/work-pull/stale-owners.js');
+      doorContexts ??= workNextDoorContexts(io.workNextContext);
+      return staleOwners(doorContexts(now, false), instanceRoot(), version, snapshot, marks, asking);
+    },
     readHostBrains: (now) => readWorldHostBrains(now),
     readQuarantined: (now) => quarantinedOnce(now),
     readAskingSeats: (now, freshMin) => {
@@ -1160,6 +1182,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       return true;
     },
     modelFor(seat, cell, now) {
+      if (isSeatCoordinator(seat)) return { line: 'Coordinator keeps its seat model', tier: 'seat' };
       const m = require('../../seat/model-by-difficulty.js') as typeof import('../../seat/model-by-difficulty.js');
       const { priorAttempts } = require('../../seat/seat-assign-live.js') as typeof import('../../seat/seat-assign-live.js');
       const d = m.directiveFor({ seat, cell: cell.id, facts: { cellId: cell.id, paths: cell.paths, priorAttempts: priorAttempts(cell.id) }, usedShare: m.liveUsedShare, by: AGENT_ID, now });

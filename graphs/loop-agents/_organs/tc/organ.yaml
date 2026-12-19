@@ -3,6 +3,9 @@
 # TC decides · delegates · orders threads; execution stays with the helpers it convenes (existing Elans first — Occam):
 #   DSP (assignment · idle hands) · REVIEW-LOOP (review convergence) · GATE-DESK (gate capacity order) · TRAIN-MANAGER (landing) ·
 #   RUN-DOCTOR (stalled members) · JUDGE-BUTLER (green signing · OP 12-09 20:5x) · a Decompose task Elan (big goals → pieces through the elan-captain decomposer).
+#   BRD (board supply) ⊕ the stage gauge BOTTLENECK-DOCTOR (the TC's eyes — senses only, never prescribes) join under ORG-SUPPLY-UNDER-TC
+#   (지시 12-18) · RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 07:5x): every liaison-map actor whose up is TC is a member here and sits in the TC
+#   els space — src/kit/elan-organ/organ-rnr-lint.ts refuses a drift (OP organ carrying a TC child · a TC child declared elsewhere).
 # Body = the shared node kind elan-organ.observe (src/kit/elan-organ/coordinator-observe.ts — no per-agent TS): seat-cells:TC → one
 # organ tick → the front red (the cell waiting longest) → one prescription row (owner · door · due · verify) for the supply member.
 # Resources (hosts · brains · spot) are the guardian's doors only — TC writes a prescription row, never acts on them.
@@ -14,17 +17,30 @@ level: live  # no shadow mode
 priority: $policies.priority
 members:
   - { role: convener, kind: resident, agent: tc-super-agent, label: TC, duty: "캡틴 · 판단 · 위임 · 쓰레드 우선순위 — 처방 행만 쓰고 실행 문은 조력자 것" }
-  - { role: supply, kind: resident, agent: dsp, label: DSP, duty: "배정 · 노는 손 — 처방의 문(eln work next --seat TC) 주인" }
-  - { role: review, kind: resident, agent: review-loop, duty: "리뷰 수렴 · 리뷰어 교체" }
-  - { role: gate, kind: resident, agent: gate-desk, duty: "게이트 줄 용량·순서" }
-  - { role: landing, kind: resident, agent: train-manager, duty: "착지 열차 · 착지 수리 인계" }
-  - { role: judge, kind: resident, agent: judge-butler, duty: "판정 집사 · 초록 서명(greens_per_hour) — TC 파이프라인의 마지막 관문" }
-  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기" }
   - { role: decompose, kind: task, template: mission, isolation: none, max: $policies.delegates_max, brain: apex, label: Decompose, duty: "큰 골 하나를 조각 칸으로 분해·위임 (elan-captain 분해)" }
+# ORGAN-MEMBERS-FROM-LIAISON (대표 12-19 08:3x «기관 멤버도 liaison-map 에서 생성»): the resident members are GENERATED from
+# graphs/policies/liaison-map.yaml — every loop actor with `up: TC` that runs an agent.yaml (src/kit/elan-organ/liaison-members.ts).
+# `slots` only says which generated member fills a behaviour role (captain.order · subscribers · coordinator-observe «supply»); a slot
+# never adds a member — a slot whose agent no longer climbs to TC is unfilled (dropped from order/subscribers, shown in spec.liaison).
+members_from:
+  liaison: TC
+  slots:
+    supply: { agent: dsp, label: DSP, duty: "배정 · 노는 손 — 처방의 문(eln work next --seat TC) 주인" }
+    board: { agent: brd, label: BRD, duty: "판 공급 · ready 큐 · 다음 판 당겨오기 (ORG-SUPPLY-UNDER-TC 12-18)" }
+    review: { agent: review-loop, duty: "리뷰 수렴 · 리뷰어 교체" }
+    gate: { agent: gate-desk, duty: "게이트 줄 용량·순서" }
+    landing: { agent: train-manager, duty: "착지 열차 · 착지 수리 인계" }
+    judge: { agent: judge-butler, duty: "판정 집사 · 초록 서명(greens_per_hour) — TC 파이프라인의 마지막 관문" }
+    doctor: { agent: run-doctor, duty: "멈춘 멤버 거두기" }
+    gauge: { agent: bottleneck-doctor, label: Doctor, duty: "단계 계기판(감지만) — 착지/h · 초록/h · 단계 대기 · 가장 앞 빨강을 매 틱 기록 · 처방·사다리는 TC 처방 사다리가 유일 주인" }
 form:
   source: seat-cells:TC  # src/kit/elan-organ/sources.ts — yellow cells owned by TC on every board not yet cut
   units_at_least: $policies.form_min
   window_min: $policies.window_min
+  # TC-ELAN-ACT-ZERO (대표 12-19 서저리 · TC acted 0 for 184 min): the front-red row's owner window and the levers it climbs on a miss —
+  # DSP (pairs the cell first) → GUARDIAN (hand · capsule capacity) → OP → DIRECTOR (policy tail) · each rung woken by one request line
+  rx_due_min: $policies.rx_due_min
+  rx_ladder: [GUARDIAN]
 dissolve:
   when_all_done: false
   on_budget_exhausted: false
@@ -48,7 +64,7 @@ supervisor:
     authority: [repair]
 signals:
   topics: [tc.front-red, tc.prescription.open, tc.prescription.verified, tc.prescription.failed]
-  subscribers: [convener, supply, review, gate, landing, judge, doctor]
+  subscribers: [convener, supply, board, review, gate, landing, judge, doctor, gauge]
 contract:
   kpis:
     - { name: seat_cells_waiting, at_most: $policies.seat_cells_waiting_max }
@@ -61,6 +77,7 @@ policies:
   delegates_max: 2
   form_min: 1
   window_min: 60
+  rx_due_min: 60  # one owner window (관측 정의: the organ window) — a count breach no longer waits the 1440-min wait target
   idle_min: 1440
   delegate_runs_max: 6
   wall_min: 1440

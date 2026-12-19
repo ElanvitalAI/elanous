@@ -62,11 +62,22 @@ describe('임대관 host facts', () => {
     const fed = join(getElanousConfigDir(), 'federation.yaml');
     mkdirSync(getElanousConfigDir(), { recursive: true });
     writeFileSync(fed, 'version: 1\nhosts:\n  mshq: { ssh: mshq }\nhq:\n  authorityLocation: mshq\n');
+    const previousLedger = process.env.RESOURCE_FACTS_LEDGER;
+    const dir = mkdtempSync(join(tmpdir(), 'placement-host-facts-'));
+    process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
     resetResourceFactsCache();
     try {
+      // Supply both candidates in the isolated registry before checking the HQ exclusion.
+      expect(writeHostFacts([up('mshq', 1, 16), up('msb1', 1, 16)], new Date(), process.env.RESOURCE_FACTS_LEDGER)).toBe(2);
       const facts = (host: string) => ({ host, load1Pct: 10, load15Pct: 10, memoryAvailablePct: 80, diskUsedPct: 20, tools: ['repo', 'bun', 'node_modules', 'codex'], ssh: true, maintenance: false, runningKinds: [], tabCount: 0, trainRows: 0, warmPoolPods: 0 });
       for (const workKind of ['tsc', 'test', 'review', 'tab'] as const) expect(filterPlacementCandidates({ workKind, hosts: [facts('mshq'), facts('msb1')] }).map(c => c.host)).toEqual(['msb1']);
-    } finally { rmSync(fed, { force: true }); resetResourceFactsCache(); }
+    } finally {
+      if (previousLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
+      else process.env.RESOURCE_FACTS_LEDGER = previousLedger;
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(fed, { force: true });
+      resetResourceFactsCache();
+    }
   });
 });
 

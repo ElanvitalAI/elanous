@@ -204,6 +204,12 @@ proposals:
   max_age_hours: 24
   # proposers whose proposal GUARDIAN applies after its own checks (as loop:guardian) — anyone else is answered «left for CROWN»
   apply_from: [OP, CROWN, DIRECTOR, COS]
+  # GUARDIAN-DIRECTOR-PRIORITY (대표 12-19 07:2x «DIRECTOR 의 요청이 최우선»): a proposal by one of these seats whose pane seat the els
+  # server confirmed heads the queue — before older proposals, outside consume_per_tick, answered before the pulse's own probes.
+  # Order only: apply_from and every write check stay. A typed --by without the confirmed seat is an ordinary proposal.
+  priority_from: [DIRECTOR, OP]
+  # a priority proposal still unanswered this long (guardian shadow / off / a failing pass) → one alarm to the proposer ⊕ the supervisor
+  priority_alarm_min: 6
   # a health→ready proposal is refused while the host's latest observation within this window failed (a dead host never comes back by a word)
   ready_block_on_failed_observation_min: 30
   # the same non-applied row (by · host · op · change · result · why) within this window appends nothing (it is folded)

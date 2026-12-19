@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-PRIORITY-ROSTER": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Five cut-critical PRs pass 60 older OP requests in MUST, P0, cut and roster order. An expired MUST yields to FIFO."
+    }
+  }
+}

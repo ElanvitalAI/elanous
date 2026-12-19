@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CFG-DEFAULT-AUTOCOMPACT-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The loader returns 1, 4 and 0.85 from the shipped policy, reads changed version 1 values and rejects version 2."
+    }
+  }
+}

@@ -1,6 +1,6 @@
 // LLM-SUBSCRIPTION-PACING sim world (pure · no IO): a 7-day week of hourly demand over subscription windows — the mix.yaml pace
 // rules decide each hour's split. Used by llm-mix.sim.test.ts (literal expectations) and `eln llm policy show`-free proofs.
-import { effectiveMix, paceOf, paceRowsWithBudgets, payerFactors, type MixPolicy, type PaceRow, type UsageRowWithDaily } from './llm-mix.js';
+import { effectiveMix, subscriptionPaceOf, paceRowsWithBudgets, payerFactors, type MixPolicy, type PaceRow, type UsageRowWithDaily } from './llm-mix.js';
 
 export interface SimWindow { readonly id: string; readonly capPercent: number; readonly windowHours: number; readonly endHour: number; readonly usedAtStart: number; readonly unitsPerPercent: number }
 export interface SimResult {
@@ -56,7 +56,7 @@ export function simulatePrepaidWeek(input: { policy: MixPolicy; base: Readonly<R
     for (const s of st) if (h >= s.end) { left[`${s.w.id}#${s.n}`] = Math.round((s.w.capPercent - s.used) * 10) / 10; s.n += 1; s.used = 0; s.end += s.w.windowHours; capHit[`${s.w.id}#${s.n}`] = null; }
     if (h > 0 && h % 24 === 0) spentTodayUsd = 0;
     const nowMs = t0 + h * H;
-    const rows: PaceRow[] = st.map(s => paceOf({ id: s.w.id, usedPercent: s.used, capPercent: s.w.capPercent, windowMs: s.w.windowHours * H, endMs: t0 + s.end * H, nowMs }, input.policy.pacing, input.policy.adjust));
+    const rows: PaceRow[] = st.map(s => subscriptionPaceOf({ id: s.w.id, usedPercent: s.used, capPercent: s.w.capPercent, windowMs: s.w.windowHours * H, endMs: t0 + s.end * H, nowMs }, input.policy));
     if (input.prepaid) {
       const snapRow: UsageRowWithDaily = { provider: prepaidProvider, account: prepaidAccount, usedPercent: null, leftUsd: balanceUsd, spentTodayUsd, status: 'ok' };
       const dailyRows = paceRowsWithBudgets([snapRow], { [prepaidId]: null }, input.policy, nowMs, nowMs, { [prepaidId]: { dailyCreditBudget: input.prepaid.dailyCreditBudget, creditFloor: input.prepaid.creditFloor } });

@@ -204,6 +204,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   let policy: RepairCellPolicy;
   let board: { version: string; ids: ReadonlySet<string> } | null;
   try { policy = rc.policy(); } catch (e) { return { outcomes: [], error: `policy unreadable: ${String(e).slice(0, 200)}` }; }
+  if (canStart && !canStart()) return { outcomes: [] };
   try { board = rc.board(); } catch (e) { return { outcomes: [], error: `board unreadable: ${String(e).slice(0, 200)}` }; }
   if (!board) return { outcomes: [], error: 'no current board' };
   const refused: RefusedPr[] = [];
@@ -219,13 +220,14 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     const fin = x.next?.owner === 'land-graph' && x.next.action.startsWith('finisher ') ? x.next.action.slice('finisher '.length).split(' ')[0]! : null;
     // LAND-REFUSAL-SELF-HEAL ④: a pregate RED goes to the fleet repair capsule with the red line itself, not only the step name.
     const r = x.cls === 'pregate-red' ? red?.get(x.pr) : undefined;
-    const lines = r && rc.redLine ? r.steps.flatMap(s => { try { const l = rc.redLine!(r.dir, s); return l ? [`${s}: ${l}`] : []; } catch { return []; } }) : [];
+    const lines = r && rc.redLine ? r.steps.flatMap(s => { if (canStart && !canStart()) return []; try { const l = rc.redLine!(r.dir, s); return l ? [`${s}: ${l}`] : []; } catch { return []; } }) : [];
     // CONFLICT-REWORK-CLS-GAPS: tsc-preflight and content-vanished are the same shape — a repair-lane skip the author owns,
     // with no finisher job. Without this flag the plan says «no finisher kind» and hides which skip it was.
     const rework = x.action === 'skip' && (x.cls === 'merge-conflict' || x.cls === 'tsc-preflight' || x.cls === 'content-vanished') && x.next?.owner === 'author';
     // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a review refusal carries the findings that block it (the repairer fixes those, not a guess)
     let must: readonly string[] | null = null;
     if (policy.reviewClasses?.includes(x.cls)) {
+      if (canStart && !canStart()) break;
       try { must = rc.mustFix ? rc.mustFix(x.pr, pr.head) : null; } catch { must = null; }
       // no findings read = no cell this tick (a cell without them would block the next ones: its id is then «on the board»)
       if (!must?.length) { held.push({ pr: x.pr, action: 'skip', why: `${x.cls}: the review findings of ${pr.head.slice(0, 12)} are not readable yet — retried next tick` }); continue; }
@@ -240,9 +242,11 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     const [id] = ids;
     if (!id || !board.ids.has(id)) return undefined;
     const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+    if (canStart && !canStart()) return undefined;
     sourceRows ??= listChecklist(board.version).items;
     return sourceRows.find(item => item.id === id && item.contract && !missingContractBlocks(item.contract).length)?.contract;
   };
+  if (canStart && !canStart()) return { version: board.version, outcomes };
   let plans: RepairCellPlan[];
   try { plans = planRepairCells(refused, jobs, board.ids, policy, originalOf); }
   catch (e) { return { version: board.version, outcomes, error: `repair planning failed: ${String(e).slice(0, 200)}` }; }
@@ -255,6 +259,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
       // CONFLICT-REWORK-SKIP-VERDICT: the id lives on another board (an older release's cell for this PR) — reuse the id on the
       // current board instead of failing every tick (12-10 01:48: «#43271 다른 판에 이미 있는 칸» ate a slot each tick).
       if (!OTHER_BOARD.test(String(e))) { outcomes.push({ pr: p.pr, id: p.id, action: 'add-failed', why: String(e).slice(0, 200) }); continue; }
+      if (canStart && !canStart()) break;
       try { rc.add(board.version, p.input, { reuse: true }); outcomes.push({ pr: p.pr, id: p.id, action: 'reused', why: `id on another board — re-registered on ${board.version} · ${p.deadEnd}`.slice(0, 300) }); }
       catch (e2) { outcomes.push({ pr: p.pr, id: p.id, action: 'add-failed', why: String(e2).slice(0, 200) }); }
     }

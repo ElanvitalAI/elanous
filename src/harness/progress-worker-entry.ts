@@ -1,3 +1,4 @@
+import '../platform/windows-child-hide-install.js';
 import { parentPort } from 'node:worker_threads';
 import { queryRunningRuns, type RunningRunsResult } from '../self-implement/running-runs.js';
 

@@ -154,6 +154,17 @@ export const NEXT_TUI_ROUTE_REGISTRY: readonly NextTuiRoute[] = [
     helpSummary: 'Seat driver: status · takeover [force] (a passive duplicate tab takes the seat)',
   },
   {
+    id: 'goal',
+    action: 'command',
+    slash: ['/goal'],
+    slashPrefixes: ['/goal'],
+    phrases: [],
+    roles: ['human'],
+    minimumMaturity: 'stable',
+    requiredFlags: [],
+    helpSummary: 'Clear the current first-class goal: /goal clear',
+  },
+  {
     id: 'autopilot',
     action: 'command',
     slash: ['/autopilot'],

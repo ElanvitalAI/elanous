@@ -3332,3 +3332,25 @@ test('Windows native Node repair does not also prompt for a winget Node install'
   expect(JSON.parse(output.at(-1)!).plan.items).toContainEqual(expect.objectContaining({ id: 'win-node', status: 'fixable' }));
   expect(prompts).toBe(0);
 });
+
+test('self-runtime accepts pinned Bun off PATH and still detects a missing runtime', async () => {
+  for (const [onPath, runtime, expectedExit] of [[false, '/x/bun', 0], [false, null, 1], [true, null, 0]] as const) {
+    const program = new Command().exitOverride();
+    let exit = 0;
+    const output: string[] = [];
+    registerDoctorCommand(program, {
+      ...options({
+        readFile: path => path.endsWith('.env.example') ? example : path.endsWith('external-commands.yaml')
+          ? 'commands: [{name: bun, tier: required, probe: self-runtime}]' : '',
+        commandExists: () => onPath, selfRuntime: () => runtime,
+      }),
+      out: { log: line => output.push(line) }, setExitCode: code => { exit = code; },
+    });
+    await program.parseAsync(['doctor', '--json'], { from: 'user' });
+    const report = JSON.parse(output.join(''));
+    expect(report.externalCommands).toEqual([{ name: 'bun', tier: 'required', status: expectedExit ? 'missing' : 'found',
+      ...(runtime ? { detail: 'running Elanous runtime (not on PATH)' } : {}) }]);
+    expect(report.requiredMissing).toEqual(expectedExit ? ['bun'] : []);
+    expect(exit).toBe(expectedExit);
+  }
+});

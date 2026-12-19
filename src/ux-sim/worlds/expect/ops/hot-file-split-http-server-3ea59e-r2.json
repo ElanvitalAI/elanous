@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-HTTP-SERVER-3EA59E-R2": {
+      "expect": "green",
+      "reason": "Port selection skips occupied ports and fails open on timeout. Only valid Telegram events reach the workflow.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

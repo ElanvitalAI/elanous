@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-RUN-AAC622
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-RUN-AAC622.ts
+fixture:
+  scene: ../../elan-sim/scenes/dsp/ELAN-SIM-BIND-DSP.yaml
+  invalidWorld: { hands: [] }
+  error: DSP world requires hands and cells arrays

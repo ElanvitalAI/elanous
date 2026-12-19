@@ -8,6 +8,10 @@ import { APP_BUILD_PLUGIN_ID, appBuildPluginSpecs, runAppBuild } from './app-bui
 import { bashApprovalFinding } from '../tool-runtime/bash-approval.js';
 import { appBuildDeclinedFailure, createAppBuildDeclineTurnGuard } from '../plugins/core/app-build-decline-guard.js';
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
+import { mkdtempSync as mkdtempWallCap, realpathSync as realpathWallCap, rmSync as rmWallCap } from 'node:fs';
+import { tmpdir as tmpdirWallCap } from 'node:os';
+import { join as joinWallCap } from 'node:path';
+import { wallCapScene } from '../ux-sim/sim-world/supervisors/APP-BUILD-TOOL-WALL-CAP.js';
 
 const shared = buildSharedAppTools();
 const OWNER: NonNullable<ToolRuntimeContext['verifiedOwner']> = { id: 'member-1', appSlug: 'yongpyong-ski' };
@@ -269,4 +273,11 @@ test('declined or unanswered build blocks direct builds and exposure, and exposu
   expect(bashApprovalFinding('tailscale serve --bg 3000', 'dangerous')).not.toBeNull();
   expect(bashApprovalFinding('tailscale funnel 3000', 'dangerous')).not.toBeNull();
   expect(bashApprovalFinding('echo hello', 'dangerous')).toBeNull();
+});
+
+test('app_build completes past the old wall cap and ordinary resume polls the interrupted owner approval', async () => {
+  const root = realpathWallCap(mkdtempWallCap(joinWallCap(tmpdirWallCap(), 'app-build-cap-')));
+  try {
+    expect(await wallCapScene(root, { event: (kind, data) => console.log(kind, JSON.stringify(data)) })).toBe(true);
+  } finally { rmWallCap(root, { recursive: true, force: true }); }
 });

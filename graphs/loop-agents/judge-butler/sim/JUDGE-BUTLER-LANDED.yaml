@@ -1,0 +1,36 @@
+schema: elan-sim-scene@1
+id: JUDGE-BUTLER-LANDED
+agent: judge-butler
+start: '2026-12-12T00:00:00Z'
+brain: stub
+ticks:
+  - context:
+      judge-view:
+        version: '0.4.14'
+        cells:
+          - { id: SIM-RECEIPT, title: Receipt ready, status: yellow, owner: SIM-H, evidence: '#101 merged', doneCriterion: Focused tests passed }
+          - { id: SIM-MISSING, title: Receipt missing, status: yellow, owner: SIM-H, evidence: '#102 merged', doneCriterion: 'Focused tests passed (bun test src/sample.test.ts)' }
+        prFacts:
+          - pr: 101
+            merged: true
+            landedHead: &landed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            files: &files [src/sample.ts, src/sample.test.ts]
+            securityFindings: []
+            binding: { declared: [SIM-RECEIPT], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }
+            receipt: { head: *landed, dir: PREGATE-GREEN/101-aaaaaaaaaaaa-sim, focusedFiles: 1, focused: { exit: 0 }, grade: L2, focusedExit: 0 }
+          - pr: 102
+            merged: true
+            landedHead: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+            files: *files
+            securityFindings: []
+            binding: { declared: [SIM-MISSING], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] }
+            receipt: null
+    brain:
+      - trusted: true
+        policyVersion: sim
+        requirements: [{ id: criterion, classification: must, fulfilled: true, evidenceIds: [PR-101], reason: Focused receipt passed }]
+expect:
+  - { tick: 1, kind: acted, row: landed-receipt-green, count: 1 }
+  - { tick: 1, kind: acted, row: landed-no-receipt-evidence, count: 1 }
+  - { kind: acted, count: 2 }
+  - { kind: mail, none: true }

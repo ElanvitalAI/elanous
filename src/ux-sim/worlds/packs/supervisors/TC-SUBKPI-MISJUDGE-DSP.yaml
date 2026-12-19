@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TC-SUBKPI-MISJUDGE-DSP, module: src/ux-sim/sim-world/supervisors/TC-SUBKPI-MISJUDGE-DSP.ts }

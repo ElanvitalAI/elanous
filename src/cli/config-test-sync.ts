@@ -127,18 +127,16 @@ export function buildTestSafeRawConfig(raw: Record<string, unknown>): Record<str
   delete tg.channels;
   out.telegram = tg;
   out.discord = { ...((raw.discord ?? {}) as Record<string, unknown>), enabled: false };
-  // TEST-UNIVERSE-NO-TAILNET-SHARE — the test copy never carries the operational tailnet share (the daemon also reads it
-  // as disabled outside production; this keeps the copy itself honest). Other `global` keys are kept as they are.
-  const global = raw.global && typeof raw.global === 'object' && !Array.isArray(raw.global) ? { ...(raw.global as Record<string, unknown>) } : undefined;
-  if (global) {
-    const nexus = global.nexus && typeof global.nexus === 'object' && !Array.isArray(global.nexus) ? { ...(global.nexus as Record<string, unknown>) } : undefined;
-    const pwa = nexus?.pwa && typeof nexus.pwa === 'object' && !Array.isArray(nexus.pwa) ? { ...(nexus.pwa as Record<string, unknown>) } : undefined;
-    if (nexus && pwa && 'shareTailnet' in pwa) {
-      pwa.shareTailnet = 'disabled';
-      nexus.pwa = pwa;
-      global.nexus = nexus;
-      out.global = global;
-    }
+  // Materialize the off decision even when the source would default to the first-boot share prompt.
+  const record = (value: unknown): Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  const global = record(raw.global);
+  const nexus = record(global.nexus);
+  if ('global' in raw) {
+    out.global = {
+      ...global,
+      nexus: { ...nexus, pwa: { ...record(nexus.pwa), shareTailnet: 'disabled' } },
+    };
   }
 
   const paths: string[] = [];
@@ -220,7 +218,7 @@ export function syncTestConfig(testDir: string, srcDir: string = prodConfigDir()
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  const transformed = buildTestSafeRawConfig(raw); // 운영 비밀을 제거한 뒤에만 사본을 저장한다.
+  const transformed = buildTestSafeRawConfig({ global: {}, ...raw }); // 운영 비밀을 제거한 뒤에만 사본을 저장한다.
   // No real test-channel token is safe to inherit from the operating config.
   // Explicit fake credentials may be installed directly in the test universe.
   const telegram = transformed.telegram as Record<string, unknown>;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ROSTER-SUPPLY-FOLLOW-RANK": {
+      "expect": "green",
+      "greenSince": "2026-12-19 ROSTER-SUPPLY-FOLLOW-RANK",
+      "reason": "Roster top cells blocked by unranked open predecessors lift those predecessors for work next and the fleet read; the fleet gates open predecessors, names roster-blocked cells for BRD and revives a carded ranked cell once."
+    }
+  }
+}

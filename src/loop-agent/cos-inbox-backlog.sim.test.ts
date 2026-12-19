@@ -308,15 +308,17 @@ test('unreadCap (50) enforces cap overflow on oldest unique requests while prese
     const rep = disposeInboxBacklog({ address: 'COS', store, now });
     expect(rep.ok).toBe(true);
     expect(rep.entry?.beforeUnread).toBe(72);
-    expect(rep.entry?.afterUnread).toBe(50);
-    expect(rep.entry?.disposed.capOverflow).toBe(22);
+    // GUARDIAN-MAIL-NO-REPLY (12-19): crown is never folded, so it no longer shrinks the request budget — 80 crown rows had made it 0
+    // and cap-folded every fresh ask. The cap bounds the foldable requests: newest 50 kept + 2 crown.
+    expect(rep.entry?.afterUnread).toBe(52);
+    expect(rep.entry?.disposed.capOverflow).toBe(20);
     expect(rep.entry?.kept.crown).toBe(2);
-    expect(rep.entry?.kept.requests).toBe(48);
+    expect(rep.entry?.kept.requests).toBe(50);
     expect(rep.entry?.deleted).toBe(0);
-    // Oldest 22 acked; newest 48 + 2 crown remain unread
+    // Oldest 20 acked; newest 50 + 2 crown remain unread
     expect(store.explicitAck('COS', reqIds[0]!)).toBe('acked');
-    expect(store.explicitAck('COS', reqIds[21]!)).toBe('acked');
-    expect(store.explicitAck('COS', reqIds[22]!)).toBe(null);
+    expect(store.explicitAck('COS', reqIds[19]!)).toBe('acked');
+    expect(store.explicitAck('COS', reqIds[20]!)).toBe(null);
     expect(store.explicitAck('COS', reqIds[69]!)).toBe(null);
     expect(store.explicitAck('COS', crownIds[0]!)).toBe(null);
     expect(store.explicitAck('COS', crownIds[1]!)).toBe(null);

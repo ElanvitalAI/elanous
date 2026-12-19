@@ -56,13 +56,18 @@ export function coordinatorKpi(id: string, address: string, stateRoot: string, n
 }
 
 /** The tick record the coordinator writes (cli.ts → runLockedTick → last-tick.json): the printed flow line and kpiOk tell the same
- *  story. A missed flow KPI makes kpiOk false even when the body's control KPI held (controlKpiOk keeps the body's verdict) · an
+ *  story. A measured flow KPI is kpiOk — missed → false even when the body's control KPI held, met → true even when it did not
+ *  (controlKpiOk keeps the body's verdict) · an
  *  unmeasured flow KPI is marked «flow unmeasured» with flowKpiOk null — never counted as met by the rollup (kit/kpi/rollup) · it
  *  blocks nothing (no restart · no ladder: the body's breach state is untouched). */
 export function withFlowVerdict<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(r: T, flow: { line: string; ok: boolean | null } | undefined): T {
   if (!flow) return r;
   return { ...r, kpiLine: flow.ok === null ? `${flow.line} · flow unmeasured` : flow.line, controlKpiLine: r.kpiLine, controlKpiOk: r.kpiOk, flowKpiOk: flow.ok,
-    ...(flow.ok === false ? { kpiOk: false } : {}) };
+    // TC-SUBKPI-MISJUDGE-DSP (12-18 TC sub watch): a MET flow line kept the body's control verdict — DSP's tick printed
+    // «hand_switch_p50_min 0.4 분 (target ≤ 3)» with kpiOk false (its control KPI idle_hands_with_ready_cells breached) and TC filed a
+    // misjudge. One verdict source: a measured flow line IS kpiOk (met → true · missed → false) · the body's own verdict stays in
+    // controlKpiOk · unmeasured (null) keeps the body's kpiOk (the line says «flow unmeasured» and is never read as met).
+    ...(flow.ok !== null ? { kpiOk: flow.ok } : {}) };
 }
 
 /** The coordinator tick's record step — `eln loop agent tick <id>` (src/loop-agent/cli.ts card path, inside runLockedTick) returns

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: ATELIER-GEN3D-GUARD-TESTS-RED
+    module: src/ux-sim/sim-world/ops/atelier-gen3d-guard-tests-red.ts

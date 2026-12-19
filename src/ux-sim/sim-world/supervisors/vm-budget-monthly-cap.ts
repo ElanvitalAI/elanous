@@ -4,7 +4,7 @@
 //   - >80% (2,450,000) -> allow + OP warn card
 //   - 2,900,000 + 200,000 -> deny + OP/CEO over-cap card
 //   - prior-month alloc ledger rows excluded from current-month accumulation
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -26,7 +26,7 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({
 async function runVmBudgetMonthlyCap(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = mkdtempSync(join(tmpdir(), `sim-vm-budget-${ctx.engine}-s${ctx.seed}-`));
   try {
-    const policy = loadVmBudgetPolicy();
+    const policy = { ...loadVmBudgetPolicy(), monthlyCapKrw: 3_000_000 };   // the scene's month (see the pinned file below)
     const now = new Date(Date.UTC(2026, 11, 5 + ctx.seed, 9, 0, 0));
 
     // Prior-month spend should be ignored.
@@ -49,7 +49,11 @@ async function runVmBudgetMonthlyCap(ctx: SimWorldScenarioContext): Promise<SimW
     if (!guardianRights) return fail('guardian-rights-missing', {});
     const runViaProfile = async (argv: string[]) => {
       const execs: string[][] = [];
-      const base = liveProfilePorts(root, { now: () => now });
+      // the scene's month = 3,000,000 KRW (its 200만 · 290만 steps are written against it) — a copy of the shipped policy with only that
+      // number pinned · the shipped cap moves by CEO (12-19 10:2x → 4,200,000) without changing what the scene proves
+      const pinned = join(root, 'vm-budget-3m.yaml');
+      writeFileSync(pinned, readFileSync(join(import.meta.dir, '../../../../graphs/policies/vm-budget.yaml'), 'utf8').replace(/^monthly_cap_krw: \d+/mu, 'monthly_cap_krw: 3000000'));
+      const base = liveProfilePorts(root, { now: () => now, budgetPolicyPath: pinned });
       const res = await runProfileCommand(
         guardianRights,
         { cmd: 'run', argv },

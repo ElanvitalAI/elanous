@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: MISSION-HARVEST-DONE-MISCLASSIFIED-AUTH-FU
+    module: src/ux-sim/sim-world/ops/mission-harvest-done-misclassified-auth-fu.ts

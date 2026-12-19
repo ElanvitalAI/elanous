@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RATCHET-WALL-HOST-LOAD-PROOF
+    module: src/ux-sim/sim-world/supervisors/ratchet-wall-host-load.ts

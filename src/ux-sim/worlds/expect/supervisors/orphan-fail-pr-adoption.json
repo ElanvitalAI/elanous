@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORPHAN-FAIL-PR-ADOPTION": {
+      "expect": "green",
+      "greenSince": "ORPHAN-FAIL-PR-ADOPTION",
+      "reason": "A review-FAILed PR whose author body ended is adopted into DSP supply (its stale conductor row archived · its head pushable); a fresh FAIL, a live writer, an acting author loop keep it with the author; an old one is a close candidate; nobody to receive it writes one stand-in row."
+    }
+  }
+}

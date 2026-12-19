@@ -21,6 +21,10 @@
 // convenience (C3 resolution). R1 (session-lock) same — you can lock
 // to Opus but still get a "really?" at 97%.
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import { matchDoor, unitsOf, type DoorPolicy } from '../kit/mail-act-door/index.js';
 import type {
   PolicyRule,
   PolicyResult,
@@ -310,4 +314,31 @@ export function pickTopCandidate(
     if (c.availability === 'ok') return c;
   }
   return candidates[0];
+}
+
+// Elan talk keeps authorization in the agent's declared doors and confirmation policy.
+export const ELAN_TALK_SURFACE = 'surface:els-loop-tab';
+export const ELAN_TALK_HELD = 'talk:held';
+export const ELAN_TALK_RX = 'talk:rx';
+
+export function isElanTalk(mail: { origin?: { kind: string } | null; refs?: readonly string[] | null }): boolean {
+  return mail.origin?.kind === 'human' && !!mail.refs?.includes(ELAN_TALK_SURFACE);
+}
+
+export function elanTalkRule(text: string, doors: readonly DoorPolicy[]) {
+  const raw = parseYaml(readFileSync(resolve(import.meta.dir, '../../graphs/policies/elan-talk.yaml'), 'utf8')) as {
+    instruction: string;
+    aliases: Array<{ match: string; ref: string }>;
+    reversible: string[];
+    verify: string;
+  };
+  const explicit = /^지시\s+(\S+)/u.exec(text)?.[1];
+  const alias = raw.aliases.find(a => new RegExp(a.match, 'iu').test(text));
+  const ref = explicit ?? (alias && text.replace(new RegExp(alias.match, 'iu'), alias.ref));
+  if (!ref && !new RegExp(raw.instruction, 'iu').test(text)) return { kind: 'question' } as const;
+  const match = ref ? matchDoor(doors, { refs: [ref] }) : null;
+  if (!match || unitsOf(match) === null) return { kind: 'refuse' } as const;
+  const door = `${match.door.id}.${match.intent.id}`;
+  return { kind: 'prescribe', door, ref: ref!, dueMin: match.door.slaMin, verify: raw.verify,
+    confirm: !raw.reversible.includes(door) || match.intent.budget } as const;
 }

@@ -1,0 +1,48 @@
+# HOST-READINESS-GATE (0.4.20 P0 · 대표 12-19 06:0x «스팟 이미지 같은 건 수호자 책임 · 신병(새 호스트) 준비가 제대로 되어 있는지 절차가 별도로»)
+#
+# S: 12-18 밤 스팟 8대(Ubuntu 24.04 arm64 · golden-aws)가 bun 만 있고 node 없이 풀에 들어갔다 — pregate focused «/usr/bin/env: node» ·
+#    ratchet node-pty 해석 실패 = 가짜 RED 19 PR. OP 가 손으로 node 를 깔았다. 온보딩 smoke(bun test 한 줄)는 node 를 묻지 않아 통과했다.
+# C: «새 호스트가 일할 준비가 됐나» 를 재는 절차가 없었다 — 이미지에 무엇이 빠졌는지는 손님(PR)이 RED 로 알려 줬다.
+# Q: 새로 뜨는 스팟·VM·복귀 호스트가 배치 후보가 되기 전에 무엇을 재고, 어떻게 빼나?
+# A: 수호자 몸의 준비 점검 하나(graphs/triggers/host-readiness.yaml · src/kit/host-readiness) — ssh 한 번으로 아래 checks 를 잰다
+#    (pregate 와 같은 PATH) → 원장 host 행 meta.readiness {verdict · failed · at}. 호스트에는 아무것도 바꾸지 않는다.
+#    입장 관문 = resource-facts eligibility 한 곳(src/kit/resource-facts/route.ts) — gate.purposes 의 후보(pregate · tsc 열차 shard ·
+#    test-run · 손 배치)는 verdict ready 만. 이름 리터럴 없음: 일회용 판정은 guardian-spot-workers.yaml onboard.done.relay_host_when.
+#    OP 결정(12-19): registry health 가 바뀌면(onboarding→ready · down→ready …) 그 전 측정은 무효 — 전환 뒤 첫 측정이 ready 여야 입장.
+#    빠진 것을 고치는 쪽(node tarball · node_modules · 격리 · 이미지 부트 핀)은 EDGE 칸 HOST-READINESS-AUTO-REPAIR.
+# 세 얼굴: 관측 = {stateRoot}/host-readiness/last.json ⊕ 원장 meta.readiness · 판단 근거 = 이 파일 · 수복과 인계 = 배치에서 빼고 OP 한 줄.
+# No shadow mode — 관문은 바로 live. 되돌리기 = gate.on: false (한 줄).
+schema: 1
+
+gate:
+  on: true
+  # 이 목적들의 후보는 readiness ready 여야 한다 (route.ts ROUTE_PURPOSES 의 이름)
+  purposes: [pregate, full-gate, tsc, test-run, ta-launch, hand-placement, review]
+  # 행이 아직 없는 호스트: 일회용(relay · 새 스팟)은 «미측정» 으로 막고, 상주 호스트는 첫 점검 전까지 지금 입장을 유지한다.
+  # 복귀 호스트(registry health onboarding)는 행과 무관하게 막는다 · health 가 바뀐 시각 이전 측정은 무효(OP 12-19).
+  require_row: { relay: true, permanent: false, registry_health: [onboarding] }
+
+sweep:
+  # Suppress repeated recovery work during flaps. The periodic sweep still checks every worker.
+  recovery_debounce_s: 120
+  # 몇 대를 한 번에 재나 · ssh 한 번의 시계
+  concurrency: 8
+  probe_timeout_s: 40
+  # pregate 원격 실행과 같은 PATH 앞머리(src/self-implement/gate-remote.ts) — 점검이 손님보다 너그러우면 가짜 초록이 된다
+  path_prefix: '$HOME/.bun/bin:/opt/homebrew/bin'
+
+checks:
+  tailnet: { required: true }
+  bun: { required: true }
+  # node: 본부 게이트 호스트의 메이저 이상(12-19 측정: 게이트 호스트 v25 · v26).
+  node: { required: true, min_major: 25 }
+  git: { required: true }
+  # 저장소 체크아웃: 이 중 처음으로 있는 것 (HOME 기준)
+  repo: { required: true, paths: [source/elanous-agent, source/elanous-ready, elanous-hq/repo.git] }
+  # node_modules: 위에서 고른 그 체크아웃의 node_modules 에서 node 로 네이티브 모듈을 로드한다(다른 디렉터리 것은 세지 않는다)
+  # SPOT-IMAGE-NODE-PTY-MISSING (12-19): some spot images lacked node-pty AND bufferutil (websocket ← telegram · bun build resolves it)
+  # → release-build-gate RED on the host. Each module is loaded on its own so the row names the missing one (native=fail:<names>).
+  node_modules: { required: true, native: [node-pty, bufferutil] }
+  disk: { required: true, min_free_gb: 20 }
+  memory: { required: true, min_total_gb: 8 }
+  clock: { required: true, max_skew_s: 120 }

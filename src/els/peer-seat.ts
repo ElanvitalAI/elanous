@@ -11,6 +11,7 @@ import {
   readLinuxSoPeerCred,
 } from './linux-peer-cred.js';
 import { runtimeProcessIdentity, type RuntimeProcess } from './seat-runtime.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const peerIdentitySupported = (platform: string): boolean => isLinuxPeerPlatformSupported(platform);
 export const validHerdrPane = (pane: string): boolean => /^w[A-Za-z0-9]+:p[0-9]+$(?![\s\S])/.test(pane);
@@ -179,7 +180,7 @@ export async function resolvePeerSeatWithAnchor(pid: number | undefined, baselin
     for (const row of rows) {
       const [seat, pane] = row;
       if (!pane || !seat || rows.filter(r => r[0] === seat || r[1] === pane).length !== 1) return;
-      if (seat !== 'OP' && seat !== 'RES-INFRA') continue;
+      if (!isOpFaceSeat(seat) && seat !== 'RES-INFRA') continue;
       if (!validHerdrPane(pane)) return;
       // An unavailable candidate grants nothing, but must not deny a different,
       // independently verified seat. Ledger-wide ambiguity is still fatal above.

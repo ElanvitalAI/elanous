@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SEAT-MODEL-CELL-TIER-OVERRIDE-COORD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 SEAT-MODEL-CELL-TIER-OVERRIDE-COORD",
+      "reason": "An easy hand claim cannot change a coordinator's ledger model or grant it a hand lease."
+    }
+  }
+}

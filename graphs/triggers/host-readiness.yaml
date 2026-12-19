@@ -1,0 +1,40 @@
+graph_id: host-readiness
+version: 1
+# HOST-READINESS-GATE (0.4.20 P0 · 대표 12-19 06:0x «스팟 이미지 같은 건 수호자 책임 · 신병(새 호스트) 준비가 제대로 되어 있는지 절차가 별도로»).
+# 12-18 밤: node 없는 스팟 8대가 pregate 풀에 들어가 가짜 RED 19 PR. 정책 = graphs/policies/host-readiness.yaml.
+# Every 5 min on the HQ: each active non-HQ worker host (registry ⊕ spot rows) is probed over one ssh with the pregate PATH
+# (tailnet · bun · node major · git · checkout · node_modules native load · disk · memory · clock) → meta.readiness on its registry row.
+# Nothing on a host is changed here — a host that is not ready is held out and named to OP (fixing it = EDGE HOST-READINESS-AUTO-REPAIR).
+# A verdict measured before the host's registry health last changed is void (OP 12-19) — the next probe decides.
+# The admission gate (resource-facts eligibility) admits only verdict ready into pregate · tsc shards · test-run · hand placement.
+# Node kinds: code (agent · cmd) = sweep · judge = verify · autopsy = a failed run's class ⊕ lesson. No shadow mode.
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+loop:
+  title: Host readiness (new / returning hosts → probe → verdict · placement gate)
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    Every 5 min on the HQ: probe every worker host's readiness and write the verdict the placement gate reads. Changes nothing on a host.
+  owner: GUARDIAN
+  trigger:
+    cron: '*/5 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/host-readiness/last.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 1
+    backoff_sec: [60]
+entry_node: sweep
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: sweep, kind: agent, recipe: 'cmd:host-readiness-sweep', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'cmd:host-readiness-verify', max_visits: 1 }
+  - { node_id: autopsy, kind: agent, recipe: 'cmd:host-readiness-autopsy', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: sweep, on: outcome, map: { ok: verify, fail: verify, error: autopsy } }
+  - { from: verify, on: outcome, map: { ok: done, fail: autopsy, error: autopsy } }
+  - { from: autopsy, on: outcome, map: { ok: failed, fail: failed, error: failed } }

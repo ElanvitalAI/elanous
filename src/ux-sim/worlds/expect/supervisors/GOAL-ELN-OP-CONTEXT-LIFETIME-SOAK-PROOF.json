@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELN-OP-CONTEXT-LIFETIME-SOAK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "One Next TUI session drives 48 turns, including a queued duplicate and two Read follow-ups. All serialized Codex POSTs stay within 400,000 characters."
+    }
+  }
+}

@@ -82,14 +82,14 @@
       "reason": "Chaos baseline 12-18: the real auto-updater recovers or refuses with one status line; no tampered install, no half state, no retry loop."
     },
     "desktop/DRC-AU-NET-MITM-CERT": {
-      "expect": "red",
-      "reason": "TLS interception (net::ERR_CERT_*) is classified network = offline; a corporate-proxy cert problem gets offline guidance. Swapped unsigned installer is still refused.",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT",
+      "reason": "TLS interception (net::ERR_CERT_*) is classified tls-intercepted, not offline; a swapped unsigned installer is still refused."
     },
     "desktop/DRC-AU-NET-SLOW-HANG": {
-      "expect": "red",
-      "reason": "checkNow has no own bound: a feed that never answers leaves inFlight pending forever with no status.",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT",
+      "reason": "A feed that never answers ends at the policy check bound (client_check_timeout_ms) as kind timeout with one status; no install."
     },
     "desktop/DRC-AU-GUIDANCE-ONE-LINE": {
       "expect": "red",

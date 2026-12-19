@@ -8,6 +8,7 @@
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
 import { MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb, validDiskFreeMb } from '../kit/resource-facts/capacity';
 import { spawnSync } from 'node:child_process';
+import { loadActorContractPolicy } from '../worker/actor-register.js';
 import { cpus, freemem, hostname, loadavg } from 'node:os';
 import { debug } from '../debug/log.js';
 import { activeResourceLeases, recordWorldEventsWith, resourceLedgerPath, slotLeaseRecords, type ResourceLedgerEvent } from '../resource-ledger/resource-ledger.js';
@@ -32,8 +33,12 @@ export interface HostProbe { readonly host: string; readonly reachable: boolean;
   /** The HQ host (resource facts `hq` · lease holder ⊕ federation.yaml) — never runs heavy work (HQ_HEAVY_FORBIDDEN). */
   readonly hq?: boolean;
   /** HOST-PROBE-RC-NOT-TRANSPORT: the ssh exit code of a failed probe (255 = transport · 1 = the remote shell answered but the POSIX
-   *  probe did not run · 0 = answered, unparsable) · absent = no ssh ran (tailnet offline · timeout) */
-  readonly rc?: number | null }
+   *  probe did not run · 0 = answered, unparsable) · absent or null = no exit status */
+  readonly rc?: number | null;
+  /** Remote output proves the command answered, even when no measurement or exit code survived. */
+  readonly commandFailure?: 'probe-command-failed' | 'unknown';
+  readonly rawOutput?: Buffer;
+}
 export const ratio = (p: HostProbe): number => (p.load1 !== null && p.ncpu ? p.load1 / p.ncpu : Number.POSITIVE_INFINITY);
 export const isPaid = (host: string): boolean => (PAID_HOSTS as readonly string[]).includes(host);
 
@@ -52,9 +57,19 @@ export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boole
 }
 
 const short = (h: string) => h.split('.')[0]!.toLowerCase();
+export type ProbeDeps = { ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string };
+
+function decodeOutput(bytes: Buffer): string | null {
+  for (const encoding of ['utf-8', 'euc-kr']) {
+    try { return new TextDecoder(encoding, { fatal: true }).decode(bytes).trim(); }
+    catch { /* Windows cmd may use CP949. Keep undecodable bytes for diagnosis. */ }
+  }
+  return null;
+}
+
 /** Live probe: this machine directly (OS hostname or its HQ identity), a tailnet-offline host without ssh (CLOUD-HQ-FORMAL ·
  *  replaces the ssh ProxyCommand hack), others over one ssh (BatchMode · 10 s). Never throws. */
-export function probeHost(host: string, deps: { ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string } = {}): HostProbe {
+export function probeHost(host: string, deps: ProbeDeps & { windows?: boolean } = {}): HostProbe {
   let me = short(hostname());
   try { me = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
   if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30), diskFreeMb: localDiskFreeMb() };
@@ -62,41 +77,41 @@ export function probeHost(host: string, deps: { ssh?: typeof spawnSync; tailnetP
     const { liveTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
     if ((deps.tailnetPresence ?? liveTailnetPresence)(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
   } catch { /* no tailnet view → the ssh probe decides */ }
-  const r = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}'`], { encoding: 'utf8', timeout: 10_000 });
-  // WIN-PS51-OVER-SSH: the shell answered but the POSIX probe did not run (rc ≠ 255 · or rc 0 with no numbers) → the same four
-  // lines from PowerShell 5.1 (a Windows host · elangram). ssh 255 / timeout is transport: no second try.
+  const run = (argv: string[]) => {
+    const result = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, ...argv], { timeout: 10_000 });
+    const status = result.status ?? null;
+    const stdout = String(result.stdout ?? '');
+    const raw = Buffer.from(result.stderr?.length ? result.stderr : result.stdout ?? '');
+    const err = decodeOutput(raw);
+    const transport = (status === null || status === 255)
+      && (!raw.length || (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || SSH_TRANSPORT_ERR.test(err ?? raw.toString()));
+    return { status, stdout, raw, err, transport, why: err || result.error?.message || `rc ${status}` };
+  };
   const parsed = (out: string) => {
     const lines = out.replace(/\r/gu, '').trim().split('\n');
     const ncpu = Number(lines[0]); const load = Number((lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0]);
     return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), diskFreeMb: parseDiskFreeKb(lines[3]) } : null;
   };
-  const first = r.status === 0 ? parsed(r.stdout ?? '') : null;
-  if (first) return first;
-  // ssh's own transport words on stderr, an empty stderr with 255, or no exit at all = the host was not reached: no second ssh
-  // (pulse budget). A remote cmd.exe can exit 255 too (12-17 elangram — its stderr is cmd's own text), so the rc alone does not decide.
-  const status = typeof r.status === 'number' ? r.status : null;
-  const err = String(r.stderr ?? '').trim();
-  const transport = (st: number | null, e: string) => st === null || (st === 255 && (!e || SSH_TRANSPORT_ERR.test(e)));
-  let rc: number | null = status;
-  let why = (err || r.error?.message || `rc ${r.status}`).slice(0, 80);
-  if (!transport(status, err)) {
-    const w = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, ...ps51Argv(WIN_PROBE_PS)], { encoding: 'utf8', timeout: 10_000 });
-    const win = w.status === 0 ? parsed(w.stdout ?? '') : null;
-    if (win) return win;
-    // the second answer decides: timeout · 255 with an empty or ssh-own stderr = transport · 255 with a remote program's own words
-    // (the host answered twice — 12-17 r1 should 1) = answered, not measurable (1) · 0 = answered, unparsable · other rc = that rc
-    const w2 = typeof w.status === 'number' ? w.status : null;
-    const e2 = String(w.stderr ?? '').trim();
-    // r1 should 2: a first answer with a real exit (0 unparsable · 1 · 127 …, not 255) already proved the host reached — a second
-    // that times out or dies in transport must not turn it into a transport fail (3 of those would down a live host): keep the first rc
-    const reached = status !== null && status !== 255;
-    rc = transport(w2, e2) ? (reached ? status : w2) : w2 === 255 ? 1 : w2;
-    const werr = e2 || (w.error?.message ?? '') || `rc ${w.status}`;
-    why = `${why} · ps51: ${werr}`.slice(0, 160);
-    if (rc === 0) return { host, reachable: false, load1: null, ncpu: null, rc: 0, why: 'unparsable probe' };
-  }
-  if (r.status !== 0 || rc !== 0) return { host, reachable: false, load1: null, ncpu: null, rc, why };
-  return { host, reachable: false, load1: null, ncpu: null, rc: 0, why: 'unparsable probe' };
+  const failed = { host, reachable: false, load1: null, ncpu: null };
+  const attempt = (argv: string[]) => {
+    const r = run(argv);
+    const measured = r.status === 0 ? parsed(r.stdout) : null;
+    if (measured) return { ...r, probe: measured };
+    if (!r.transport && r.err === null) return { ...r, probe: { ...failed, rc: r.status, commandFailure: 'unknown' as const, why: 'undecodable probe output', rawOutput: r.raw } };
+    if (!r.transport && r.status === null) return { ...r, probe: { ...failed, rc: null, commandFailure: 'probe-command-failed' as const, why: r.why.slice(0, 120) } };
+    return { ...r, probe: null };
+  };
+  const posix = [`sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; df -Pk "$HOME" 2>/dev/null | awk 'NR==2 {print $4}'`];
+  const first = attempt(deps.windows ? ps51Argv(WIN_PROBE_PS) : posix);
+  if (first.probe) return first.probe;
+  if (first.transport) return { ...failed, rc: first.status, why: first.why.slice(0, 80) };
+
+  // Untagged hosts may still be Windows. A real first exit proves reachability even if the retry times out.
+  const last = deps.windows ? first : attempt(ps51Argv(WIN_PROBE_PS));
+  if (last.probe) return last.probe;
+  const rc = last.transport ? (first.status !== 255 ? first.status : last.status) : last.status === 255 ? 1 : last.status;
+  const why = deps.windows ? last.why : `${first.why.slice(0, 80)} · ps51: ${last.why}`;
+  return { ...failed, rc, why: rc === 0 ? 'unparsable probe' : why.slice(0, 160) };
 }
 /** ssh's own failure lines (never a remote program's) */
 const SSH_TRANSPORT_ERR = /^(ssh: |ssh_exchange_identification:|kex_exchange|client_loop:|mux_client_|Received disconnect|Disconnected from|Connection (timed out|refused|closed|reset)|Connection to \S+ closed|packet_write_wait:|Read from remote host|Permission denied|Host key verification|banner exchange|Could not resolve)/mu;
@@ -119,8 +134,8 @@ export interface HostFacts { readonly health: 'healthy' | 'unhealthy' | 'reserve
   readonly diskFreeMb?: number | null;
 }
 
-/** A rewrite is due at least this often even when nothing changed (the row's heartbeat). */
-export const FACTS_REFRESH_MS = 5 * 60_000;
+/** Use the same heartbeat interval and stall limit as registered actors. */
+export const FACTS_REFRESH_MS = loadActorContractPolicy().refreshMs;
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const prevFacts = (m: Record<string, unknown> | undefined): HostFacts | null => {
@@ -169,6 +184,16 @@ export function factsChanged(prev: HostFacts | null, next: HostFacts): boolean {
     || Date.parse(next.factsAt) - Date.parse(prev.factsAt) >= FACTS_REFRESH_MS;
 }
 
+/** RES-LEDGER-WRITE-ON-CHANGE: capacity (and its heartbeat) is rewritten only when the measured capacity moved or the
+ *  last heartbeat is older than the keepalive. An observed probe whose row already says the same thing writes nothing. */
+function capacityChanged(prev: Record<string, unknown> | undefined, capacity: Record<string, unknown> | null, at: string, by: string): boolean {
+  if (!capacity) return false;
+  const prior = prev?.capacity;
+  const beat = typeof prev?.lastHeartbeatAt === 'string' ? Date.parse(prev.lastHeartbeatAt) : Number.NaN;
+  const moved = !prior || typeof prior !== 'object' || JSON.stringify(prior) !== JSON.stringify(capacity) || prev?.lastHeartbeatSource !== by;
+  return moved || !Number.isFinite(beat) || Date.parse(at) - beat >= FACTS_REFRESH_MS;
+}
+
 /** Pure: active slot + resource leases per host from the lease ledger. */
 export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<string, number> {
   const out: Record<string, number> = {};
@@ -198,8 +223,11 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
       ...(typeof p.memAvailGb === 'number' ? { memAvailGb: p.memAvailGb } : {}),
       ...(validDiskFreeMb(p.diskFreeMb) ? { diskFreeGb: p.diskFreeMb / 1024 } : {}),
     } : null;
-    if (!factsChanged(prev, next) && !observed) return [];
-    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}), ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
+    const writeCapacity = capacityChanged(meta, capacity, at, by);
+    // An observed probe used to append a world-actor row every pulse (hosts.ts observed ⇒ always write). Same facts and a
+    // fresh heartbeat write nothing; a material change or a keepalive past FACTS_REFRESH_MS still writes one row.
+    if (!factsChanged(prev, next) && !writeCapacity) return [];
+    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(writeCapacity && capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}), ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
   });
 }
 

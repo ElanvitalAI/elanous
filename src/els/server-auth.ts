@@ -9,6 +9,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { authorize, defaultDecision, loadAllowList, pinAllowList, type AllowRule, type ControlTarget, type Principal } from './control.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const AUTH_PANE_TOKEN_ENV = 'ELANOUS_ELS_PANE_TOKEN';
 
@@ -71,7 +72,7 @@ export class PaneRegistry {
 
   /** JUD #39057 ⓒ1 ③ — `els seat set OP`: the server owner's explicit OP registration. */
   registerSeat(seat: string): boolean {
-    if (seat !== 'OP') return false;
+    if (!isOpFaceSeat(seat)) return false;
     this.ownerRegistered = true;
     return true;
   }
@@ -210,7 +211,7 @@ export function hqReadObserver(seat: string | undefined, callerPane: string | un
 /** HQ only: OP, the journal's HQ coordinator, or a seatless pane in an OP/HQ-coordinated workspace. */
 export function hqObserver(seat: string | undefined, callerPane: string | undefined, journal: ObserverJournal): boolean {
   const hq = journal.hqCoordinatorSeat;
-  const isHq = (name: string | undefined): boolean => name === 'OP' || (!!hq && name === hq);
+  const isHq = (name: string | undefined): boolean => isOpFaceSeat(name) || (!!hq && name === hq);
   if (isHq(callerSeatOf(seat, callerPane, journal))) return true;
   if (seat !== undefined && seat !== 'unknown') return false;
   const row = callerPane ? journal.panes.find(p => p.id === callerPane) : undefined;
@@ -314,13 +315,13 @@ export function coordinatorGrant(authority: CoordinatorAuthority | undefined,
     const owner = paneSeatOf(row);   // COORD-RIGHTS: live seat panes carry seatIdentity / a seat cwd, not ownerSeat
     if (!row || !federated(owner) || !inScope(workspaceOfTab(row.tabId))) return undefined;
     // Closing the HQ coordinator's own pane stays a person's call.
-    if (request.op === 'close' && (owner === 'OP' || owner === journal.hqCoordinatorSeat)) return undefined;
+    if (request.op === 'close' && (isOpFaceSeat(owner) || owner === journal.hqCoordinatorSeat)) return undefined;
     return audit({ pane: row.id, owner });
   }
   if (request.op === 'close-tab') {
     const panes = journal.panes.filter(p => p.tabId === request.tab);
     if (!panes.length || !inScope(workspaceOfTab(request.tab)) || !panes.every(p => federated(p.ownerSeat))) return undefined;
-    if (panes.some(p => p.ownerSeat === 'OP' || p.ownerSeat === journal.hqCoordinatorSeat)) return undefined;
+    if (panes.some(p => isOpFaceSeat(p.ownerSeat) || p.ownerSeat === journal.hqCoordinatorSeat)) return undefined;
     return audit({ tab: request.tab, owners: [...new Set(panes.map(p => p.ownerSeat))] });
   }
   return undefined;
@@ -330,7 +331,7 @@ export function coordinatorGrant(authority: CoordinatorAuthority | undefined,
 export function coordinatorTabScope(role: ServerRole, request: { readonly op: string; readonly ws?: string; readonly kind?: string; readonly id?: string; readonly before?: string },
   journal: { readonly hqCoordinatorSeat?: string; readonly workspaces: readonly { readonly id: string; readonly name: string; readonly coordinatorSeat?: string }[]; readonly tabs: readonly { readonly id: string; readonly workspaceId: string }[] }): AuthVerdict | undefined {
   if (role.kind !== 'hand' && role.kind !== 'peer') return undefined;
-  if (!role.seat || role.seat === 'unknown' || role.seat === 'OP') return undefined;
+  if (!role.seat || role.seat === 'unknown' || isOpFaceSeat(role.seat)) return undefined;
   // OP-HANDLES-L2: the HQ coordinator seat is not confined to the one space it also coordinates.
   if (journal.hqCoordinatorSeat && role.seat === journal.hqCoordinatorSeat) return undefined;
   const spaces = journal.workspaces.filter(ws => ws.coordinatorSeat === role.seat);
@@ -376,9 +377,9 @@ export function resolveTabCloseScope(
     const seats = new Set(owners.map((entry) => entry.seat));
     return owners.length && seats.size === 1 ? owners[0]!.seat ?? null : null;
   });
-  const opTab = rows.some((row) => row.seat === 'OP'
-    || registrations.some((entry) => entry.pane === row.pane && (entry.role === 'op' || entry.seat === 'OP')));
-  const opSeatOnly = rows.length > 0 && rows.every((row) => row.seat === 'OP') && ownerSeats.every((seat) => seat === null || seat === 'OP');
+  const opTab = rows.some((row) => isOpFaceSeat(row.seat)
+    || registrations.some((entry) => entry.pane === row.pane && (entry.role === 'op' || isOpFaceSeat(entry.seat))));
+  const opSeatOnly = rows.length > 0 && rows.every((row) => isOpFaceSeat(row.seat)) && ownerSeats.every((seat) => seat === null || isOpFaceSeat(seat));
   return { tabId: tab.id, workspace, ownerSeats, opTab, opSeatOnly, ...(tab.label ? { label: tab.label } : {}), paneCount: rows.length };
 }
 
@@ -418,7 +419,7 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
     // local operator (outsider: the socket is 0600, same uid only) may do it. A runtime claim is still verified by
     // registerSeatRuntime; a hand or another seat's peer stays refused. Only `OP` is a registrable seat (PaneRegistry.registerSeat).
     // ELS-CLAUDE-OP-MASTER (대표 12-01 13:0x): the peer the server verified as OP (eln OP's runtime · the Claude OP session) too.
-    return ownerRoles.has(role) || (request.seat === 'OP' && (role.kind === 'op' || role.kind === 'outsider' || (role.kind === 'peer' && role.seat === 'OP')))
+    return ownerRoles.has(role) || (isOpFaceSeat(request.seat) && (role.kind === 'op' || role.kind === 'outsider' || (role.kind === 'peer' && isOpFaceSeat(role.seat))))
       ? { allow: true }
       : { allow: false, reason: `els: seat-set denied — only the server owner may register the OP seat (${role.kind === 'hand' ? `hand seat ${role.seat}` : role.kind === 'peer' ? `peer seat ${role.seat}` : role.kind === 'op' ? `OP pane ${role.pane}` : role.note})` };
   }
@@ -439,11 +440,11 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
     && !tabScope?.ownerSeats.some((seat) => seat))
     return { allow: false, reason: 'els: close-tab denied — a tab no seat owns closes only with confirm:true (a person\'s confirmation)' };
   if (role.kind === 'outsider' || role.kind === 'owner') return { allow: true };
-  if (request.op === 'move-tab' || request.op === 'side-panel') return role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp
+  if (request.op === 'move-tab' || request.op === 'side-panel') return role.kind === 'op' || (role.kind === 'peer' && isOpFaceSeat(role.seat)) || actingOp
     ? { allow: true } : { allow: false, reason: `els: ${request.op} denied — OP authority required` };
   // Coordinator assignment is global, never delegated by a workspace allow-list.
   if (request.op === 'coordinator' || request.op === 'coordinator-unset' || request.op === 'hq-coordinator') {
-    return role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp
+    return role.kind === 'op' || (role.kind === 'peer' && isOpFaceSeat(role.seat)) || actingOp
       ? { allow: true }
       : { allow: false, reason: `els: ${request.op} denied — OP authority required` };
   }
@@ -451,7 +452,7 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   // ELS-ZAXIS act-view (#40244 §2-3 · 대표 decision 2): OP (pane, verified peer, acting baton) on every space; any other pane
   // only on its own workspace — the overlay's owner workspace, resolved by the server (never a caller field alone).
   if (request.op === 'overlay') {
-    if (role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp) return { allow: true };
+    if (role.kind === 'op' || (role.kind === 'peer' && isOpFaceSeat(role.seat)) || actingOp) return { allow: true };
     if (role.kind === 'hand' && workspace !== undefined && role.workspaces.includes(workspace)) return { allow: true };
     return { allow: false, reason: 'els: overlay denied — a pane acts on overlays of its own workspace only (OP: every space)' };
   }
@@ -479,7 +480,7 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
   // ELS-OP-CLOSE-TAB (대표 11-24 «보안 기본 완화»): closing a seat tab is a routine coordinator action — the OP pane, a
   // ledger-verified OP peer and the baton's acting OP close a non-OP tab without a person (the OP tab is refused above).
   // OP-HANDLES-L2: `granted` = the server found a coordinator grant (coordinatorGrant) for this exact request.
-  const coordinator = role.kind === 'op' || (role.kind === 'peer' && role.seat === 'OP') || actingOp || granted;
+  const coordinator = role.kind === 'op' || (role.kind === 'peer' && isOpFaceSeat(role.seat)) || actingOp || granted;
   if (request.op === 'close-tab') {
     if (request.confirmed !== true && !coordinator) return { allow: false, reason: 'els: close-tab denied — close needs confirm:true (human confirmation)' };
     if (!tabScope || tabScope.tabId !== request.tab || tabScope.workspace !== workspace || !tabScope.workspace)
@@ -487,7 +488,7 @@ export function authorizeRequest(role: ServerRole, request: RequestShape, worksp
     // SEAT-TUI-SINGLETON-PASSIVE (12-06 · `els tab close tfe364aa2 --yes` refused ×2): the help promises «--yes … a duplicate OP
     // tab». A pane seated OP (server-minted registration — e.g. the Claude OP pane) closes, with confirm:true, a tab whose every
     // pane the journal seats OP even when a person spawned that pane unregistered (owner null). Other seats keep the rule.
-    const duplicateOpTab = request.confirmed === true && role.kind === 'hand' && role.seat === 'OP' && tabScope.opSeatOnly === true;
+    const duplicateOpTab = request.confirmed === true && role.kind === 'hand' && isOpFaceSeat(role.seat) && tabScope.opSeatOnly === true;
     if (!coordinator && !duplicateOpTab && (role.kind === 'hand' || role.kind === 'peer')
       && (!tabScope.ownerSeats.length || tabScope.ownerSeats.some((seat) => seat !== role.seat)))
       return { allow: false, reason: 'els: close-tab denied — tab contains another or unverified seat owner' };
@@ -562,6 +563,6 @@ export function spawnParentOf(role: ServerRole): SpawnParent | undefined {
   if (role.kind === 'hand') return { kind: 'hand', seat: role.seat, workspaces: role.workspaces };
   // A verified OP peer's child panes inherit the OP role; any other peer seat hands no
   // credentialed parent — registerSpawn fails closed to 'hand'.
-  if (role.kind === 'peer' && role.seat === 'OP') return { kind: 'op' };
+  if (role.kind === 'peer' && isOpFaceSeat(role.seat)) return { kind: 'op' };
   return undefined;
 }

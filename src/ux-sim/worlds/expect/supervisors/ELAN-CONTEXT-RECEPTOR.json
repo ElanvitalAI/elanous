@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-CONTEXT-RECEPTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-19 ELAN-CONTEXT-RECEPTOR",
+      "reason": "OP addresses context to DSP · COS · TRAIN-MANAGER on the HQ bus with no mail: the next tick's voice reads it (channel bus) · one «맥락 수용» status back in the L0 space (ref bus:<id>) · HQ cursor acked · next tick quiet · own commitment echo takes no turn · a mail turn carries it once · receptor off = acked unseen (control)"
+    }
+  }
+}

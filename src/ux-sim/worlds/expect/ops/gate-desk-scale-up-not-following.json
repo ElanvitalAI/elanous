@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-SCALE-UP-NOT-FOLLOWING": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GATE-DESK-SCALE-UP-NOT-FOLLOWING",
+      "reason": "The next pregate tick requests capacity and signed guardian grants close the 26-slot deficit."
+    }
+  }
+}

@@ -302,6 +302,7 @@ export function stripQueueModelContext(text: string): string {
   // words follow it untouched, and every «is this my line?» comparison must see those words, not the card.
   let rest = text.startsWith(BULK_TRIAGE_MARK) ? withBulkTriageCard(text, null) : text;
   rest = stripInterruptedOnPurposeContext(rest);
+  rest = stripHeldMailContext(rest);
   rest = stripPassiveResultContext(rest);
   if (rest.startsWith(REPLACEMENT_CANDIDATE_NOTE_PREFIX)) {
     const end = rest.indexOf('\n\n');
@@ -351,6 +352,26 @@ export function withPassiveResultContext(text: string, lines: readonly string[])
   if (lines.length === 0) return text;
   const body = lines.map((line) => formatPassiveResultLine(line)).join('\n');
   return `${PASSIVE_RESULT_NOTE_PREFIX}${body.length}]\n${body}\n\n${text}`;
+}
+
+/**
+ * SEAT-MAIL-WAKE-CROWN-COS-ONLY — the held-mail list a quiet seat pulls into its next turn. Model context only (length-prefixed
+ * like the passive results): {@link stripQueueModelContext} removes it, so a person's turn keeps it OUT of `<human from="CEO">`. 순수.
+ */
+const HELD_MAIL_NOTE_PREFIX = '[held-mail:';
+export function withHeldMailContext(text: string, block: string): string {
+  if (!block) return text;
+  return `${HELD_MAIL_NOTE_PREFIX}${block.length}]\n${block}\n\n${text}`;
+}
+
+function stripHeldMailContext(text: string): string {
+  if (!text.startsWith(HELD_MAIL_NOTE_PREFIX)) return text;
+  const end = text.indexOf(']\n', HELD_MAIL_NOTE_PREFIX.length);
+  if (end < 0) return text;
+  const length = Number(text.slice(HELD_MAIL_NOTE_PREFIX.length, end));
+  if (!Number.isSafeInteger(length) || length < 0) return text;
+  const bodyEnd = end + 2 + length;
+  return text.slice(bodyEnd, bodyEnd + 2) === '\n\n' ? text.slice(bodyEnd + 2) : text;
 }
 
 function stripPassiveResultContext(text: string): string {

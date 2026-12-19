@@ -1,4 +1,4 @@
-// RESOURCE-LEDGER-COMPACT — roll allocations closed long ago out of the live resource ledger (graphs/policies/resource-ledger-compact.yaml).
+// RESOURCE-LEDGER-COMPACT — roll superseded observations, actor patches and closed allocations out of the live resource ledger (graphs/policies/resource-ledger-compact.yaml).
 // S: 12-06 the ledger was 132 MB · 378k rows, 82 % alloc.reserve/grant/release triples. Every grant and every world write reads the
 //    whole file inside the one ledger lock (recordAllocEventsWith · recordWorldEventsWith) — 3.7 s a read, writers queued for minutes.
 // A: planCompaction (pure) marks every row of an allocation whose close (alloc.release · alloc.reclaim) is older than the retention;
@@ -7,37 +7,162 @@
 //    Appends are the only writes (every writer appends under the lock), so the prefix cannot change underneath.
 // 세 얼굴: 관측 = {stateRoot}/resource-ledger/compact.json · 판단 근거 = the policy file · 수복과 인계 = the archive segment holds every
 //          moved row byte for byte · any failure leaves the live file as it was (the temp file is removed).
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { parse } from 'yaml';
-import { resourceLedgerPath, withResourceLedgerLock } from './resource-ledger.js';
+import { randomUUID } from 'node:crypto';
+import { capacityDoorActor } from '../kit/capacity-door/live.js';
+import { actorCheckpoint, emptyWorldFold, foldWorldInto, judgeActor } from './world-registry.js';
+import { validWorldLedgerEvent, type WorldActorEvent, type WorldSweepEvent } from './world-ledger-events.js';
+import { validResourceObservationEvent } from './resource-observation.js';
+import { SEED_ID } from './world-seed.js';
+import { parseResourceLedgerEvents, resourceLedgerPath, withResourceLedgerLock } from './resource-ledger.js';
 
-export interface CompactPolicy { readonly retainClosedAllocHours: number; readonly minBytes: number; readonly archiveKeepDays: number }
+const HOUR = 3_600_000;
+export interface CompactPolicy {
+  readonly retainHours: Record<string, number>;
+  readonly retireKinds: string[];
+  readonly brainFailureSuffix: number;
+  readonly retainClosedAllocHours: number;
+  readonly minBytes: number;
+  /** Legacy policy field. Archive retention is indefinite. */
+  readonly archiveKeepDays: number;
+}
 export const compactPolicyPath = (repo = resolve(import.meta.dir, '../..')): string => join(repo, 'graphs', 'policies', 'resource-ledger-compact.yaml');
 export function parseCompactPolicy(text: string): CompactPolicy {
   const d = parse(text) as Record<string, unknown> | null;
   const n = (k: string): number => { const v = d?.[k]; if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`resource-ledger-compact policy: ${k} must be a number ≥ 0`); return v; };
-  return { retainClosedAllocHours: n('retain_closed_alloc_hours'), minBytes: n('min_bytes'), archiveKeepDays: n('archive_keep_days') };
+  const hours = d?.retain_hours;
+  if (!hours || typeof hours !== 'object' || Array.isArray(hours)
+    || !Object.hasOwn(hours, 'world-actor') || !Object.hasOwn(hours, 'world-sweep')
+    || Object.values(hours).some(v => !Number.isFinite(v) || v < 0)
+    || !Array.isArray(d?.retire_kinds) || !d.retire_kinds.every(k => typeof k === 'string'))
+    throw new Error('resource-ledger-compact: invalid retention table');
+  const brainFailureSuffix = n('brain_failure_suffix');
+  if (!Number.isSafeInteger(brainFailureSuffix) || !brainFailureSuffix) throw new Error('invalid brain_failure_suffix');
+  return { retainHours: hours as Record<string, number>, retireKinds: d.retire_kinds, brainFailureSuffix,
+    retainClosedAllocHours: n('retain_closed_alloc_hours'), minBytes: n('min_bytes'), archiveKeepDays: n('archive_keep_days') };
 }
 
 const ALLOC_ROWS = new Set(['alloc.reserve', 'alloc.grant', 'alloc.queue', 'alloc.release', 'alloc.reclaim']);
 const CLOSES = new Set(['alloc.release', 'alloc.reclaim']);
 
-/** Pure: which lines leave (true = moved). An allocation leaves whole — every row of an id whose close is older than `cutMs`. */
-export function planCompaction(lines: readonly string[], cutMs: number): { moved: boolean[]; ids: number } {
-  const rows = lines.map((l) => { try { return JSON.parse(l) as { event?: string; id?: string; at?: string }; } catch { return null; } });
+/** Unknown, malformed and unlisted rows stay. Keep only indexes and fold state while scanning the prefix. */
+export function planCompaction(lines: readonly (string | Buffer)[], cutMs: number, policy?: CompactPolicy) {
+  const moved = lines.map(() => false);
+  const replacements = new Map<number, Buffer>();
+  const alloc = new Map<string, number[]>();
+  const billed = new Set<string>();
   const closedAt = new Map<string, number>();
-  for (const r of rows) if (r?.event && CLOSES.has(r.event) && typeof r.id === 'string' && typeof r.at === 'string') {
-    const t = Date.parse(r.at); if (Number.isFinite(t)) closedAt.set(r.id, Math.max(closedAt.get(r.id) ?? 0, t));
+  const world = emptyWorldFold();
+  const actors = new Map<string, number[]>();
+  const protectedIds = new Set<string>();
+  const lastTouch = new Map<string, number>();
+  const latest = new Map<string, { index: number; time: number }>();
+  const failures = new Map<string, number[]>();
+  const now = cutMs + (policy?.retainClosedAllocHours ?? 0) * HOUR;
+  const date = new Date(now);
+  const monthStart = Date.UTC(date.getUTCFullYear(), date.getUTCMonth());
+  const old = (kind: string, time: number) => !!policy && time < now - policy.retainHours[kind]! * HOUR;
+  const keepLatest = (key: string, index: number, time: number) => {
+    if (time >= (latest.get(key)?.time ?? -Infinity)) latest.set(key, { index, time });
+  };
+
+  for (const [i, line] of lines.entries()) {
+    let row: Record<string, unknown>;
+    try { row = JSON.parse(line.toString()); } catch { continue; }
+    if (!row || typeof row.event !== 'string') continue;
+    const { event, id, at } = row;
+    const time = typeof at === 'string' ? Date.parse(at) : NaN;
+    if (ALLOC_ROWS.has(event) && typeof id === 'string') {
+      const group = alloc.get(id) ?? [];
+      group.push(i); alloc.set(id, group);
+      // Monthly spend folds need the reserve/grant identity as well as release usage.
+      if (event === 'alloc.release' && time >= monthStart && (row.usage as { usd?: number } | undefined)?.usd) billed.add(id);
+      if (CLOSES.has(event) && Number.isFinite(time)) closedAt.set(id, Math.max(closedAt.get(id) ?? 0, time));
+      continue;
+    }
+    if (!policy || !Object.hasOwn(policy.retainHours, event) || !Number.isFinite(time)) continue;
+    if (event === 'world-actor' || event === 'world-sweep') {
+      if (!validWorldLedgerEvent(row)) continue;
+      const e = row as unknown as WorldActorEvent | WorldSweepEvent;
+      foldWorldInto(world, [e]);
+      if (e.event === 'world-actor') {
+        const { id, kind } = e.actor;
+        const group = actors.get(id) ?? [];
+        group.push(i); actors.set(id, group);
+        // Registry readers inspect raw health transitions. Seed detection also reads by directly.
+        if (kind === 'host' || kind === 'vm' || e.by === SEED_ID) protectedIds.add(id);
+        lastTouch.set(id, Math.max(time, lastTouch.get(id) ?? 0));
+      } else {
+        const touched = [...e.appeared, ...e.gone, ...Object.keys(e.beats)];
+        for (const id of touched) lastTouch.set(id, Math.max(time, lastTouch.get(id) ?? 0));
+        moved[i] = !touched.length && old(event, time);
+        latest.set('sweep:' + e.scope, { index: i, time });
+        if (e.ok) latest.set('ok:' + e.scope, { index: i, time });
+      }
+    } else if (event === 'world-host-observation') {
+      moved[i] = old(event, time) && validWorldLedgerEvent(row);
+    } else if (event === 'host-readiness-heartbeat') {
+      try {
+        const [e] = parseResourceLedgerEvents(line.toString());
+        if (e?.event !== 'host-readiness-heartbeat') continue;
+        const key = 'readiness:' + e.heartbeat.host;
+        const measured = Date.parse(e.heartbeat.at);
+        moved[i] = old(event, measured);
+        keepLatest(key, i, measured);
+      } catch { /* leave invalid rows in place */ }
+    } else if (event === 'res-decision') {
+      if (!old(event, time)) continue;
+      try {
+        const [e] = parseResourceLedgerEvents(line.toString());
+        moved[i] = e?.event === 'res-decision' && e.row.actor !== capacityDoorActor;
+      } catch { /* invalid decisions remain visible to the ledger reader */ }
+    } else if (validResourceObservationEvent(row)) {
+      const measured = typeof row.receivedAt === 'string' ? Math.min(time, Date.parse(row.receivedAt)) : time;
+      moved[i] = old(event, measured);
+      if (event === 'brain-observed') {
+        const key = JSON.stringify([event, row.host, row.provider, row.account ?? '*', row.fact]);
+        if (row.fact === 'fail') {
+          const suffix = failures.get(key) ?? [];
+          suffix.push(i);
+          if (suffix.length > policy.brainFailureSuffix) suffix.shift();
+          failures.set(key, suffix);
+        } else latest.set(key, { index: i, time });
+      } else {
+        const key = JSON.stringify([event, event === 'subscription-observed' ? row.provider : row.host]);
+        keepLatest(key, i, measured);
+      }
+    }
   }
-  const gone = new Set([...closedAt].filter(([, t]) => t < cutMs).map(([id]) => id));
-  return { moved: rows.map(r => !!r?.event && ALLOC_ROWS.has(r.event) && typeof r.id === 'string' && gone.has(r.id)), ids: gone.size };
+  let ids = 0;
+  for (const [id, time] of closedAt) if (time < cutMs && !billed.has(id)) {
+    ids++;
+    for (const i of alloc.get(id)!) moved[i] = true;
+  }
+  for (const { index } of latest.values()) moved[index] = false;
+  for (const suffix of failures.values()) for (const i of suffix) moved[i] = false;
+  let retired = 0;
+  for (const [id, group] of actors) {
+    if (protectedIds.has(id)) continue;
+    const actor = world.m.get(id)!;
+    const retire = policy?.retireKinds.includes(actor.kind) && !actor.present
+      && (actor.scope || actor.declaredState === 'off') && old('world-actor', lastTouch.get(id)!)
+      && judgeActor(actor, new Date(now)).state === 'off';
+    if (!retire && group.length === 1) continue;
+    for (const i of group) moved[i] = true;
+    if (retire) { retired++; continue; }
+    const last = JSON.parse(lines[group.at(-1)!]!.toString()) as WorldActorEvent;
+    replacements.set(group[0]!, Buffer.from(JSON.stringify(actorCheckpoint(actor, last.by)) + '\n'));
+  }
+  return { moved, ids, replacements, retired };
 }
 
 export interface CompactReport {
   readonly at: string; readonly outcome: 'compacted' | 'skipped' | 'nothing' | 'error';
   readonly why?: string; readonly beforeBytes?: number; readonly afterBytes?: number; readonly movedRows?: number; readonly allocations?: number;
-  readonly tailBytes?: number; readonly segment?: string; readonly prunedSegments?: number;
+  readonly retired?: number; readonly checkpoints?: number; readonly tailBytes?: number; readonly segment?: string; readonly archive?: string; readonly prunedSegments?: number;
 }
 
 function readFrom(path: string, offset: number): Buffer {
@@ -64,40 +189,56 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
   if (beforeBytes < policy.minBytes) return { at, outcome: 'skipped', why: `${beforeBytes} B < min_bytes ${policy.minBytes}`, beforeBytes };
   const all = readFileSync(path);
   const { lines, end } = lineSlices(all);                   // a half-written last line stays for the tail
-  const plan = planCompaction(lines.map(l => l.toString('utf8')), now.getTime() - policy.retainClosedAllocHours * 3_600_000);
+  const plan = planCompaction(lines, now.getTime() - policy.retainClosedAllocHours * HOUR, policy);
   const movedRows = plan.moved.filter(Boolean).length;
   if (!movedRows) return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0 };
   const archiveDir = join(dirname(path), 'archive'); mkdirSync(archiveDir, { recursive: true });
-  const segment = join(archiveDir, `events-${at.replace(/[-:]/g, '').slice(0, 15)}-${process.pid}.jsonl`);
-  const tmp = `${path}.compact-${process.pid}.tmp`;
+  const segment = join(archiveDir, `events-${at.replace(/[-:]/g, '').slice(0, 15)}-${randomUUID()}.jsonl`);
+  const archive = segment + '.gz';
+  const pending = archive + '.tmp';
+  const tmp = `${path}.compact-${randomUUID()}.tmp`;
   let tailBytes = 0;
   try {
+    // Compress the original prefix outside the writer lock. The plain moved-row
+    // segment remains the compatibility surface for selective replay.
+    writeFileSync(pending, gzipSync(all.subarray(0, end)), { flag: 'wx', flush: true });
     // the archive first (a unique segment): the moved rows exist there before the live file stops holding them
     writeFileSync(segment, Buffer.concat(lines.filter((_, i) => plan.moved[i])), { flag: 'wx' });
-    writeFileSync(tmp, Buffer.concat(lines.filter((_, i) => !plan.moved[i])));          // bytes as read (no re-encoding)
+    const kept: Buffer[] = [];
+    lines.forEach((line, i) => {
+      const checkpoint = plan.replacements.get(i);
+      if (checkpoint) kept.push(checkpoint);
+      else if (!plan.moved[i]) kept.push(line);
+    });
+    writeFileSync(tmp, Buffer.concat(kept));
     seam.beforeLock?.();
     let done: string | null = 'ledger lock refused';
     withResourceLedgerLock(path, () => {
       // the file must be the one we read, only grown: another compaction (or anything that replaced it) since our read = no rename
       const cur = statSync(path);
       if (cur.ino !== st.ino || cur.dev !== st.dev || cur.size < end) { done = 'the ledger was replaced since the read — the next run compacts'; return; }
-      const tail = readFrom(path, end); tailBytes = tail.length;   // rows appended since the read (appends only — the prefix is as read)
-      if (tail.length) appendFileSync(tmp, tail);
+      const tail = readFrom(path, end); tailBytes = tail.length;
+      if (tailBytes !== cur.size - end) { done = 'short ledger tail read — retry'; return; }
+      // A concurrent discovery may revive an off actor using its old fields. Retry against the full prefix.
+      if (plan.retired && tail.length && (tail.includes('world-actor') || tail.includes('world-sweep') || tail.at(-1) !== 0x0a)) {
+        done = 'world changed during retirement — retry'; return;
+      }
+      if (tail.length) {
+        // Concatenated gzip members decompress to the exact prefix + locked tail.
+        appendFileSync(pending, gzipSync(tail), { flush: true });
+        appendFileSync(tmp, tail);
+      }
+      renameSync(pending, archive);
       renameSync(tmp, path); done = null;
     });
     if (done) throw new Error(done);
   } catch (e) {
+    rmSync(pending, { force: true });
     rmSync(tmp, { force: true }); rmSync(segment, { force: true });   // the live file is untouched → its rows were never moved
     return { at, outcome: 'error', why: (e instanceof Error ? e.message : String(e)).slice(0, 200), beforeBytes };
   }
-  let prunedSegments = 0;
-  try {
-    for (const f of readdirSync(archiveDir)) {
-      const p = join(archiveDir, f);
-      if (f.startsWith('events-') && now.getTime() - statSync(p).mtimeMs > policy.archiveKeepDays * 86_400_000) { rmSync(p, { force: true }); prunedSegments++; }
-    }
-  } catch { /* pruning is housekeeping */ }
-  return { at, outcome: 'compacted', beforeBytes, afterBytes: statSync(path).size, movedRows, allocations: plan.ids, tailBytes, segment, prunedSegments };
+  // Historical patches and allocation evidence have no expiry.
+  return { at, outcome: 'compacted', beforeBytes, afterBytes: statSync(path).size, movedRows, allocations: plan.ids, retired: plan.retired, checkpoints: plan.replacements.size, tailBytes, segment, archive, prunedSegments: 0 };
 }
 
 /** The node's stdout line and report files: a run that compacted / found nothing / was skipped is `ok` and touches the goal file

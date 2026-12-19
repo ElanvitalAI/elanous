@@ -19,8 +19,9 @@ import { withTestHome } from '../../test/helpers/with-test-home.js';
 import { isObviouslyLongAskPath, program } from '../index.js';
 
 const testHome = mkdtempSync(join(tmpdir(), 'elanous-ask-home-'));
-afterAll(() => rmSync(testHome, { recursive: true, force: true }));
-const cli = program.commands.find((command) => command.name() === 'dev');
+// the guard below throws when index does not register `dev`; the assertion carries that into the closures for tsc
+// index registers `dev` (the import above fails first if it does not) — non-null for the type checker
+const cli = program.commands.find((command) => command.name() === 'dev')!;
 if (!cli) throw new Error('dev command is not registered');
 const registeredParent = cli.parent;
 const initialOptionState = cli.options.map((option: Option) => ({

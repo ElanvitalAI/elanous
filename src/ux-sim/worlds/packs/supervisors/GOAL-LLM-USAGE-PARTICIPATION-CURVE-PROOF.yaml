@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LLM-USAGE-PARTICIPATION-CURVE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-LLM-USAGE-PARTICIPATION-CURVE-PROOF.ts }

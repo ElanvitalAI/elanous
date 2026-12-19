@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45718-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 LAND-REPAIR-45718",
+      "reason": "The merged head runs the real talk entrypoint through mandate, human-first response, and confirmed execution"
+    }
+  }
+}

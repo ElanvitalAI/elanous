@@ -4,6 +4,7 @@
 // this PR@head, a main that is an ancestor of the current main, and is younger than the policy age). Every other guard of the land
 // command (base · stale-base revert · name diff · waiver · JUD hold at merge · squash --match-head-commit) still runs per car.
 // v2 absorbs the preflight scripts into graph nodes (map-reduce check units on the worker pool).
+import { mainRedStatePath, type MainRedState } from '../../kit/silence-sources/index.js';
 import { fileURLToPath } from 'node:url';
 import { recordBatchLandOrder } from '../../task-agent/land-order-ledger.js';
 import { taskAgentStatePath } from '../../task-agent/task-card-state.js';
@@ -105,13 +106,14 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
     /** TRAIN-STALE-PR-EVICT: head ⊕ commit date (git fetch of refs/pull/N/head · only for PRs past min_refusals) */
     headAge: (pr: number) => livePrHeadAgeAsync(paths.repo, pr, gitTimeoutMs),
     // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2 (#46773 r2): the intake reads the review FAIL again under the queue lock before it writes a row.
-    reviewFailNow: (pr: number, head: string) => greenIntakeReviewFail(paths, pr, head, {}),
+    reviewFailNow: (pr: number, head: string) => greenIntakeReviewFail(paths, pr, head, {}, () => liveReviewHoldFor(paths.stateRoot, getElanousConfigDir(env), paths.repo)),
     async facts(prs: readonly number[], checkRounds = true) {
       const open = new Set((await github.listPrs()).map(pr => pr.number));
       const heads = await github.heads(prs.filter(n => open.has(n)));
       const facts = new Map<number, GreenPr>();
       // TRAIN-HONOR-LAND-HOLD: the binding land hold per PR — the same mark boardingBlock (vetoFor) parks a queued car on
       const holds = readHolds(paths.stateRoot);
+      const reviews = liveReviewHoldFor(paths.stateRoot, getElanousConfigDir(env), paths.repo);
       for (const n of prs) {
         const listed = open.has(n);
         // Snapshot pagination can omit an open PR. A direct GitHub read supplies its state and head.
@@ -123,7 +125,7 @@ export function liveGreenSource(paths: LivePaths, githubIn?: GreenGitHub, env = 
         const held = holdVerdict(holds[String(n)]).block;
         // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the open-must review FAIL of this head as the land admission reads it (the train's verify
         // and the single lane read the same gate) — the intake never queues it.
-        const reviewFail = pr.state === 'OPEN' ? greenIntakeReviewFail(paths, n, head, pr as Partial<PrInfo>) : null;
+        const reviewFail = pr.state === 'OPEN' ? greenIntakeReviewFail(paths, n, head, pr as Partial<PrInfo>, () => reviews) : null;
         facts.set(n, { ...pr, head, roundCap, ...(roundCap ? { roundVerdict: roundCapVerdict(paths, n) } : {}), ...(held ? { held } : {}), ...(reviewFail ? { reviewFail } : {}) });
       }
       return facts;
@@ -906,6 +908,19 @@ export function benchedColdHosts(lines: string, kind: ShardKind, bench: { after:
   return new Set([...trail].filter(([, v]) => v.length >= bench.after && v.slice(-bench.after).every(x => x === 'cold')).map(([h]) => h));
 }
 
+export function ratchetRuns(output: string, rc?: number) {
+  const runs = Array.from(output.matchAll(/^RATCHET_HOST host=(\S+) sec=(\d+) result=(passed|failed|unmeasured) rc=(\d+)$/gm),
+    ([, host, sec, result, rc]) => ({ host: host!, sec: Number(sec), rc: Number(rc),
+      verdict: result === 'passed' ? 'green' : result === 'failed' ? 'red' : 'unmeasured' }));
+  // A train timeout interrupts synchronous SSH before the dispatcher can report its result.
+  if (rc === 124) {
+    const last = Array.from(output.matchAll(/^RATCHET_(START|HOST|BUSY) host=(\S+)(?: at=(\d+))?/gm)).at(-1);
+    if (last?.[1] === 'START' && last[3]) runs.push({ host: last[2]!, rc, verdict: 'unmeasured',
+      sec: Math.max(0, Math.round((Date.now() - Number(last[3])) / 1000)) });
+  }
+  return runs;
+}
+
 /** One check shard (the v1 preflight scripts, one per shard) on one pool host · a spot host that dies under it = preempted. */
 async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKind, host: { host: string; spot: boolean }, commit: string, main: string, cars: readonly Car[], pretscHosts?: readonly string[], pretscPrePool?: readonly string[], runtime?: { signal?: AbortSignal; timeoutMs?: number }): Promise<ShardResult> {
   if (runtime?.signal?.aborted) return { verdict: 'unmeasured', detail: `${pretscHosts ? 'pre-' : ''}${kind}@- rc=124 · aborted`, signature: `${kind}:124` };
@@ -935,14 +950,22 @@ async function runShard(paths: LivePaths, policy: LandTrainPolicy, kind: ShardKi
   const r = await sh(cmd, args, { env: { ...env, ...extra }, timeoutMs, ...(runtime?.signal ? { signal: runtime.signal } : {}) });
   // PRETSC-TIMEOUT-MEASURED (12-08): the attempt row carries its wall time, so a host's p50 and its tail are read from the ledger.
   const sec = Math.round((Date.now() - startedAt) / 1000);
+  return finishShard(paths, kind, host, chosen, cars, !!pretscOrder, timeoutMs, sec, r);
+}
+
+export function finishShard(paths: LivePaths, kind: ShardKind, host: { host: string; spot: boolean }, chosen: string,
+  cars: readonly Car[], pretscOrder: boolean, timeoutMs: number, sec: number, r: { rc: number; out: string }): ShardResult {
+  const runs = kind === 'ratchet' ? ratchetRuns(r.out, r.rc) : [];
+  const actual = runs.at(-1)?.host ?? chosen;
   const errors = failLines(r.out);
-  const detail = `${pretscOrder ? 'pre-' : ''}${kind}@${chosen} rc=${r.rc} · ${r.out.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300)}`;
+  const detail = `${pretscOrder ? 'pre-' : ''}${kind}@${actual} rc=${r.rc} · ${r.out.split('\n').filter(Boolean).slice(-2).join(' | ').slice(0, 300)}`;
   const verdict = r.rc === 0 ? 'green' : unmeasuredRc(r.rc) || (pretscOrder && (r.rc !== 1 || !/^TSC_PREFLIGHT result=failed\b/m.test(r.out))) ? 'unmeasured' : 'red';
   const carsKey = JSON.stringify(cars.map(c => [c.pr, c.head]).sort((a, b) => Number(a[0]) - Number(b[0])));
-  try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, host: chosen, carsKey, verdict, sec, timeoutSec: timeoutMs / 1000, ...(pretscOrder ? { pretsc: true } : {}), rc: r.rc }) + '\n'); } catch { /* next attempt starts without this history */ }
+  for (const run of runs.length ? runs : [{ host: chosen, verdict, sec, rc: r.rc }])
+    try { appendFileSync(paths.ledgerFile, JSON.stringify({ at: new Date().toISOString(), event: 'train.shard-attempt', shard: kind, ...run, carsKey, timeoutSec: timeoutMs / 1000, ...(pretscOrder ? { pretsc: true } : {}) }) + '\n'); } catch { /* next attempt starts without this history */ }
   if (verdict === 'green') return { verdict, detail };
-  if (verdict === 'unmeasured') return { verdict: host.spot && chosen === host.host && r.rc !== 2 ? 'preempted' : verdict, detail, signature: `${kind}:${r.rc}` };
-  return { verdict, detail: pretscOrder ? `${detail} · ${errors.join(' | ').slice(0, 600)}` : detail, signature: JSON.stringify([kind, r.rc, errors]), measuredHost: chosen, failingFiles: [...new Set(namedFiles(r.out))] };
+  if (verdict === 'unmeasured') return { verdict: host.spot && actual === host.host && r.rc !== 2 ? 'preempted' : verdict, detail, signature: `${kind}:${r.rc}` };
+  return { verdict, detail: pretscOrder ? `${detail} · ${errors.join(' | ').slice(0, 600)}` : detail, signature: JSON.stringify([kind, r.rc, errors]), measuredHost: actual, failingFiles: [...new Set(namedFiles(r.out))] };
 }
 
 /** LAND-TRAIN-BATCH-RESTORE: the code revision this process LOADED (a file swapped under it later does not change it). */
@@ -1086,7 +1109,98 @@ export function trainClassifyMemory(file: string, keep = 400): NonNullable<Train
   };
 }
 
-export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps()): TrainPorts {
+// A confirmed main-only ratchet failure survives a serve restart. undefined = normal,
+// null = hold all, a PR = the sole candidate (still subject to every ordinary admission check).
+export function mainRatchetGate(root: string, tip: () => string,
+  open: () => Promise<readonly Pick<PrInfo, 'number' | 'state' | 'title' | 'body'>[]>,
+  log: (message: string) => void = () => {}) {
+  const file = mainRedStatePath(root);
+  let pending: Promise<number | null | undefined> | undefined;
+  let pinned: { head: string; pr: number } | undefined;
+  const current = (): MainRedState | undefined => {
+    if (!existsSync(file)) return;
+    const row = JSON.parse(readFileSync(file, 'utf8')) as MainRedState;
+    if (row.status !== 'red' || !row.failingChecks?.some(check => /ratchet/i.test(check))) return;
+    const main = tip();
+    if (!main) throw new Error('main tip unreadable during ratchet hold');
+    return main === row.head ? row : undefined;
+  };
+  const resolve = async () => {
+    const red = current();
+    if (!red) return;
+    const { loadFleetConductorPolicy, readLedger } = await import('../../kit/fleet-conductor/graph-nodes.js');
+    const { loadPipelineCheckPolicy } = await import('../../kit/pipeline-check/index.js');
+    const { withConductorLock, elanGoalContract } = await import('../../kit/fleet-conductor/external-goal.js');
+    const { releaseLine } = await import('../../release-loop/release-line.js');
+    const policy = loadFleetConductorPolicy();
+    const graph = parseYaml(readFileSync(LAND_TRAIN_GRAPH, 'utf8')) as {
+      supervisors: { role: string; params: { main_ratchet_repair: { kind: string; cell: string; world: string } } }[];
+    };
+    const repair = graph.supervisors.find(s => s.role === 'primary')!.params.main_ratchet_repair;
+    const rule = policy.board.kinds.find(k => k.kind === repair.kind);
+    if (!rule) throw new Error('missing main ratchet repair goal kind');
+    const id = rule.prefix + repair.cell + '-' + red.head.toUpperCase();
+    const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
+    const prior = readLedger({ dir }).goals[id];
+    const prs = await open();
+    if (current()?.head !== red.head) return null;
+    const candidates = prs.filter(p => p.state === 'OPEN');
+    const fix = candidates.find(p => p.number === red.fixPr) ?? candidates.find(p => p.number === prior?.pr)
+      ?? candidates.find(p => p.title.toUpperCase().split(/[^A-Z0-9-]+/).includes(id)
+        || p.body?.split('\n').some(line => line.trim().toUpperCase() === '칸: ' + id));
+    if (fix) {
+      pinned = { head: red.head, pr: fix.number };
+      log(`LAND_TRAIN main-red ${id} pin #${fix.number}`);
+      return fix.number;
+    }
+    pinned = undefined;
+    if (prior) {
+      log(`LAND_TRAIN main-red ${id} hold · conductor ${prior.status} · check repair if stalled`);
+      return null;
+    }
+    const now = new Date();
+    const done = `Restore the failing main ratchet on ${red.head} without weakening it. Include ${id} in the PR title.`;
+    const result = withConductorLock(dir, `train-${process.pid}`, now, policy.lock.staleMin, ledger => {
+      if (ledger.goals[id]) return;
+      ledger.goals[id] = { id, kind: rule.kind, world: repair.world, version: releaseLine().working,
+        priority: policy.board.priorities[0]!, route: 'goal', status: 'routed', at: now.toISOString(),
+        title: `${id} ${red.failingChecks?.join(' ')}`, done, why: 'train.main-red', attempts: 0,
+        triedHosts: [], contract: elanGoalContract(id, done) };
+    });
+    log(`LAND_TRAIN main-red ${id} ${result.ok ? 'routed' : result.busy}`);
+    return null;
+  };
+  const pin = () => pending ??= resolve().catch(error => {
+    pinned = undefined;
+    log(`LAND_TRAIN main-red hold: ${String(error)}`);
+    return null;
+  }).finally(() => { pending = undefined; });
+  return {
+    pin,
+    allows(pr: number) {
+      const red = current();
+      return !red || (pinned?.head === red.head && pinned.pr === pr);
+    },
+    observe(event: Record<string, unknown>) {
+      if (event.event !== 'train.main-red' || typeof event.main !== 'string' ||
+          typeof event.signature !== 'string' || !event.signature.includes('["ratchet",') || tip() !== event.main) return;
+      if (!current()) {
+        mkdirSync(dirname(file), { recursive: true });
+        const tmp = file + '.' + randomUUID();
+        writeFileSync(tmp, JSON.stringify({ status: 'red', head: event.main, redSince: new Date().toISOString(),
+          failingChecks: [event.signature] } satisfies MainRedState));
+        renameSync(tmp, file);
+      }
+      return pin();
+    },
+  };
+}
+
+export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(), log: (line: string) => void = (l) => console.error(l), d = defaultLandDeps()): TrainPorts & { mainRatchet: ReturnType<typeof mainRatchetGate> } {
+  const mainRatchet = mainRatchetGate(paths.stateRoot, () => {
+    const result = git(paths.repo, ['rev-parse', '--verify', 'origin/main']);
+    return result.ok ? result.out : '';
+  }, () => d.listPrs(), log);
   const identity = createReceiptIdentity({ git: gitAt(paths.repo), policy: loadReceiptIdentityPolicy, store: sharedIdentityStore(paths.stateRoot) });
   const dispatchReview = liveReviewDispatcher(policy, paths);
   const repairFiles = [repairLedgerPath(paths.stateRoot), repairWakePath(paths.stateRoot)];
@@ -1112,6 +1226,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     });
   };
   return {
+    mainRatchet,
     postLand() {
       postLandState = liveSecurityReviewState(new Date(this.now()));
       return postLandState.advisory;
@@ -1237,6 +1352,13 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
         opts.isolation ? run('isolation') : Promise.resolve({ rc: 0, out: 'isolation skipped (scene-only train)' }),
       ]);
       log(`LAND_TRAIN check ${commit.slice(0, 12)} on ${main.slice(0, 12)} ${JSON.stringify({ ratchet: ratchet.rc, tsc: tsc.rc, isolation: iso.rc })}`);
+      // Main probes and pooled checks encode their signatures differently. A measured
+      // ratchet RED on bare main is sufficient even when the combined signatures differ.
+      if (!cars.length && commit === main) {
+        const pass = { rc: 0, out: '' };
+        const probe = classifyCheck({ ratchet, tsc: pass, isolation: pass });
+        if (probe.verdict === 'red') await mainRatchet.observe({ event: 'train.main-red', main, signature: probe.signature });
+      }
       return classifyCheck({ ratchet, tsc, isolation: iso });
     },
     async land(car, receipt, signal, beforeLand, drillAdmission) {
@@ -1282,6 +1404,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
       try {
         locked = await withTrainMergeLock(paths.landLock, () => {
           if (beforeLand && !beforeLand()) throw new Error('DR train admission expired while waiting for merge lock');
+          if (!mainRatchet.allows(car.pr)) throw new Error('main ratchet red: waiting for repair');
           return sh(guarded[0]!, guarded.slice(1),
           { env: { ...process.env, LAND_BATCH_RECEIPT: file, ELANOUS_ACTOR: process.env.ELANOUS_ACTOR ?? 'land-train',
             ...(drillAdmission ? { ELANOUS_TRAIN_DR_ADMISSION: JSON.stringify(drillAdmission) } : {}) },
@@ -1462,6 +1585,7 @@ export function livePorts(policy: LandTrainPolicy, paths: LivePaths = livePaths(
     lesson(line) { try { appendFileSync(paths.knowhowFile, line + '\n'); } catch (e) { log(`LAND_TRAIN lesson not written: ${String(e)}`); } },
     now: () => Date.now(),
     ledger(event) {
+      if (event.event === 'train.main-red') void mainRatchet.observe(event);
       // The review node records the skip before landing. Preserve that decision through same-diff head refreshes.
       if (event.event === 'train.review-skipped' && typeof event.pr === 'number' && postLandState?.advisory) {
         skippedReviews.set(event.pr, postLandState.receiptLine);

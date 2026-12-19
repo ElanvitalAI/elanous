@@ -29,6 +29,7 @@ import { acquireLockAsync, withFileLockSync } from '../storage/file-lock.js';
 import { spawnElanousSync } from '../instance/spawn-elanous';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { loadReadinessPolicy } from '../kit/host-readiness/index.js';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
@@ -41,7 +42,8 @@ import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
 import { pregateLaneDir } from '../kit/receipt/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { GUARDIAN_SPOT_NOTE, policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
-import { newWorkHold } from '../kit/resource-facts/route.js';
+import { proofRequestPath, repairDepth, type SpotProofRequest } from '../kit/fleet-conductor/spot-proof.js';
+import { hostsFor, newWorkHold } from '../kit/resource-facts/route.js';
 import { hostRoom } from '../kit/stage-slots/index.js';
 import { liveLaneHosts, liveStageSlotsPolicy, withGuardianHeadroom } from '../kit/stage-slots/live.js';
 import { meshPeersFromWorld, parseWorkerMeshPolicy, WORKER_MESH_POLICY_PATH } from './worker-mesh.js';
@@ -94,7 +96,7 @@ export interface SpotPolicy {
   drillOffer: SpotOffer;
   /** same-shape spot for an on-demand host being replaced (대표 12-04 07:02) — launched by id, never by demand */
   replaceOffers: SpotOffer[];
-  providers: { sshKey: string; aptPackages: string[]; repoSubdir: string; joinBucket: string; joinRegion: string; aws: { keyName: string; securityGroup: string; user: string }; gcp: { project: string; impersonate: string; user: string; diskGb: number } };
+  providers: { sshKey: string; aptPackages: string[]; repoSubdir: string; joinBucket: string; joinRegion: string; aws: { node: { version: string; url: string; sha256: string; target: string; apt: string[] }; keyName: string; securityGroup: string; user: string }; gcp: { project: string; impersonate: string; user: string; diskGb: number } };
   /** worker mesh = the world registry's healthy, non-HQ hosts holding any of these roles (no host literal in the policy) */
   meshPeerRoles: string[];
   /** SPOT-IMPLEMENT-ROLE: `hand` in registerRoles is written only after one real fleet capsule PASSed on a worker of the same image
@@ -145,6 +147,12 @@ export function parseSpotPolicy(text: string, path = spotPolicyPath()): SpotPoli
   const maxWorkers = Math.floor(num(fl, 'max_workers', 'fleet'));
   const mp = rec(d.mass_preemption, 'mass_preemption'); const pr = rec(d.price, 'price'); const b = rec(d.budget, 'budget');
   const pv = rec(d.providers, 'providers'); const aws = rec(pv.aws, 'providers.aws'); const gcp = rec(pv.gcp, 'providers.gcp');
+  const pin = rec(aws.node, 'providers.aws.node');
+  const node = { apt: strList(pin.apt, 'providers.aws.node.apt'), version: str(pin, 'version', 'providers.aws.node'), url: str(pin, 'url', 'providers.aws.node'),
+    sha256: str(pin, 'sha256', 'providers.aws.node'), target: str(pin, 'target', 'providers.aws.node') };
+  if (!/^v\d+\.\d+\.\d+$/.test(node.version) || !/^[a-f0-9]{64}$/.test(node.sha256)
+    || !node.url.startsWith('https://') || !node.url.endsWith('/node-' + node.version + '-linux-arm64.tar.xz')
+    || !/^\/(?:[\w-]+\/)+node$/.test(node.target)) fail('invalid providers.aws.node pin');
   const ob = rec(d.onboard, 'onboard');
   const dm = rec(d.demand, 'demand'); const rp = rec(d.report, 'report'); const ph = rec(d.phases, 'phases');
   const phaseOf = (k: SpotPhase) => { const r = rec(ph[k], `phases.${k}`); return { minWorkers: num(r, 'min_workers', `phases.${k}`), spotFirst: bool(r, 'spot_first', `phases.${k}`) }; };
@@ -200,7 +208,7 @@ export function parseSpotPolicy(text: string, path = spotPolicyPath()): SpotPoli
       burstFile: b.burst_file === undefined ? null : str(b, 'burst_file', 'budget') },
     offers, drillOffer: offerOf(d.drill_offer, 'drill_offer'),
     replaceOffers: (Array.isArray(d.replace_offers) ? d.replace_offers as unknown[] : []).map((o, i) => offerOf(o, `replace_offers[${i}]`)),
-    providers: { sshKey: str(pv, 'ssh_key', 'providers'), aptPackages: pv.apt_packages === undefined ? [] : strList(pv.apt_packages, 'providers.apt_packages'), repoSubdir: str(pv, 'repo_subdir', 'providers'), joinBucket: str(pv, 'join_bucket', 'providers'), joinRegion: str(pv, 'join_region', 'providers'), aws: { keyName: str(aws, 'key_name', 'providers.aws'), securityGroup: str(aws, 'security_group', 'providers.aws'), user: str(aws, 'user', 'providers.aws') },
+    providers: { sshKey: str(pv, 'ssh_key', 'providers'), aptPackages: pv.apt_packages === undefined ? [] : strList(pv.apt_packages, 'providers.apt_packages'), repoSubdir: str(pv, 'repo_subdir', 'providers'), joinBucket: str(pv, 'join_bucket', 'providers'), joinRegion: str(pv, 'join_region', 'providers'), aws: { node, keyName: str(aws, 'key_name', 'providers.aws'), securityGroup: str(aws, 'security_group', 'providers.aws'), user: str(aws, 'user', 'providers.aws') },
       gcp: { project: str(gcp, 'project', 'providers.gcp'), impersonate: str(gcp, 'impersonate', 'providers.gcp'), user: str(gcp, 'user', 'providers.gcp'), diskGb: num(gcp, 'disk_gb', 'providers.gcp', true) } },
     meshPeerRoles: [...mesh.world_roles],
     onboard: { gateRamHeadroomGb: num(ob, 'gate_ram_headroom_gb', 'onboard'), smokeTests: strList(ob.smoke_tests, 'onboard.smoke_tests'), taskBudgetS: taskBudgetOf(rec(ob.task_budget_s, 'onboard.task_budget_s')), registerRoles: strList(ob.register_roles, 'onboard.register_roles'),
@@ -244,9 +252,11 @@ export function taskArg(pol: SpotPolicy, tests: readonly string[]): Record<strin
 }
 export function offerArg(o: SpotOffer, pol: SpotPolicy, maxPriceUsd?: number): Record<string, unknown> {
   const p = o.provider === 'aws' ? pol.providers.aws : pol.providers.gcp;
-  return { ...o, ...(o.provider === 'aws' ? { keyName: pol.providers.aws.keyName, securityGroup: pol.providers.aws.securityGroup }
+  return { ...o, ...(o.provider === 'aws' ? { node: pol.providers.aws.node, keyName: pol.providers.aws.keyName, securityGroup: pol.providers.aws.securityGroup }
     : { project: pol.providers.gcp.project, impersonate: pol.providers.gcp.impersonate, diskGb: pol.providers.gcp.diskGb }),
-    user: p.user, sshKey: pol.providers.sshKey, aptPackages: pol.providers.aptPackages, joinBucket: pol.providers.joinBucket, joinRegion: pol.providers.joinRegion, repoDir: workerRepoDir(pol), ...(maxPriceUsd !== undefined ? { maxPriceUsd: String(maxPriceUsd) } : {}) };
+    user: p.user, sshKey: pol.providers.sshKey,
+    aptPackages: o.provider === 'aws' ? [...pol.providers.aptPackages, ...pol.providers.aws.node.apt] : pol.providers.aptPackages,
+    joinBucket: pol.providers.joinBucket, joinRegion: pol.providers.joinRegion, repoDir: workerRepoDir(pol), ...(maxPriceUsd !== undefined ? { maxPriceUsd: String(maxPriceUsd) } : {}) };
 }
 
 // ── the fleet ledger ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -388,7 +398,7 @@ export function spotDaySpendUsd(fleet: SpotFleet, now: Date): number {
 }
 
 export type StageSlots = { at?: string; stages?: Record<string, { cap?: number; requestedCap?: number; localRoom?: number; localUnknown?: true; queueDepth?: number; waitP50Min?: number | null; signalAgeMin?: number; blocked?: string | null; kpi?: { waitPerSlot?: number | null } }> } | null;
-export interface SpotDemand { extra: number; why: string; stageLocal?: true; hold?: true; tscDemand?: true; minMemGb?: number; desk?: DeskAsk }
+export interface SpotDemand { repairs?: number; repairWorkers?: number; extra: number; why: string; stageLocal?: true; hold?: true; tscDemand?: true; minMemGb?: number; desk?: DeskAsk }
 type DeskAsk = { workers: number; why: string; tscDemand?: true; sustained?: true;
   /** SPOT-WANT-FROM-QUEUE-DEPTH r1: the oldest queue-depth ask counted — its need already subtracted the room/running of then; spots
    *  that turned ready after it are NOT added on top (else every new ready spot lifts the target again for the ask's 45 min) */
@@ -643,10 +653,11 @@ export function offerHold(o: Pick<SpotOffer, 'provider' | 'region'>, scopes: Rea
 }
 
 function spotTarget(count: number, facts: SpotFacts, pol: SpotPolicy, autoscale: SpotFacts['autoscale'], ready: number): number {
+  const repair = Math.min(pol.fleet.maxWorkers, facts.demand?.repairWorkers ?? 0);
   const desk = facts.demand?.desk ? Math.min(pol.fleet.maxWorkers, ready + facts.demand.desk.workers) : 0;
-  if (facts.demand?.stageLocal) return Math.max(desk, facts.demand.hold ? count : Math.min(pol.fleet.maxWorkers, Math.floor(facts.demand.extra)));
+  if (facts.demand?.stageLocal) return Math.max(repair, desk, facts.demand.hold ? count : Math.min(pol.fleet.maxWorkers, Math.floor(facts.demand.extra)));
   const pressure = autoscale?.pressureOn && autoscale.sustained && !(pol.launchWhen.requireOnDemandPoolExhausted && autoscale.onDemandStartAllowed);
-  return Math.min(pol.fleet.maxWorkers, Math.max(pol.fleet.minWorkers, Math.floor(facts.demand?.extra ?? 0), desk, pressure ? count + 1 : 0));
+  return Math.min(pol.fleet.maxWorkers, Math.max(repair, pol.fleet.minWorkers, Math.floor(facts.demand?.extra ?? 0), desk, pressure ? count + 1 : 0));
 }
 
 export function scaleUpInspection(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, now: Date) {
@@ -805,7 +816,7 @@ export function guardSpot(fleet: SpotFleet, facts: SpotFacts, pol: SpotPolicy, n
   }
   // The approved cloud pilot has its own cap. Demand-driven expansion needs fresh, sustained local pressure.
   const fillingPilotFloor = !facts.demand?.stageLocal && count < pol.fleet.minWorkers;
-  if (!fillingPilotFloor && !inspection.sustainedPressure) {
+  if (!fillingPilotFloor && !inspection.sustainedPressure && count >= (facts.demand?.repairWorkers ?? 0)) {
     out.push({ action: 'launch', host: null, allowed: false, deny: 'local pressure not observed sustained', why });
     return out;
   }
@@ -907,6 +918,8 @@ export interface SpotDeps {
   newHost?(offer: SpotOffer): string;
   /** the worker mesh whose public keys a new spot worker trusts (default: none) */
   meshPeers?(): string[];
+  conductorDir?: string;
+  launchHosts?(): string[];
   /** the guardian's stage-slots (demand) · null = none */
   stageSlots?(): StageSlots;
   /** GUARDIAN-SCALE-ON-DESK-REQUEST: the gate desk's capacity ledger rows ({stateRoot}/gate-desk/capacity.jsonl) · absent = no desk */
@@ -1175,6 +1188,11 @@ export async function nodeFacts(d: SpotDeps): Promise<Out> {
     step: (() => { const l = readJson<StepdownLedger | null>(join(dirOf(d), 'stepdown.json'), null); return l && d.policy.stepdown ? d.policy.stepdown.steps.find(s => s.step === l.step) ?? null : null; })(),
     worldHosts: (() => { try { return d.worldHosts?.() ?? null; } catch { return null; } })(),
     placed: (() => { try { return d.placedBatches?.() ?? null; } catch { return null; } })(), desk: deskRead, deskCompletedAt, deskQueued };
+  const repair = await reconcileRepair(d);
+  if (repair) {
+    const base = facts.demand ?? { extra: 0, why: 'no stage demand' };
+    facts.demand = { ...base, ...repair, why: `${base.why} · fleet repairs ${repair.repairs} → ${repair.repairWorkers} spot(s)` };
+  }
   writeJson(join(dirOf(d), 'facts.json'), facts);
   return { outcome: 'ok', workers: fleet.workers.filter(live).length, pressure: autoscale?.pressureOn ?? null, onDemandReviews };
 }
@@ -1354,8 +1372,10 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
         if (w.quota) quotaUsed.set(w.quota.pool, (quotaUsed.get(w.quota.pool) ?? 0) + w.quota.units);
       }
       const wave: Array<{ w: SpotWorker; offer: SpotOffer }> = [];
-      // Without sustained pressure, an allowed pilot launch can fill only the remaining floor slots.
-      const launchTarget = inspection.sustainedPressure ? inspection.want : Math.min(inspection.want, pol.fleet.minWorkers);
+      // A durable repair queue authorizes only its own shortfall, never an unrelated unsustained spike.
+      const floor = facts.demand?.stageLocal ? 0 : pol.fleet.minWorkers;
+      const launchTarget = inspection.sustainedPressure ? inspection.want
+        : Math.min(inspection.want, Math.max(floor, facts.demand?.repairWorkers ?? 0));
       const limit = only ? room : Math.min(room, launchTarget - count, inspection.launchLimit - inspection.recentLaunches);
       for (let i = 0; i < limit; i++) {
         const spent = facts.monthSpendUsd + (facts.spotMonthUsd ?? 0) + liveSpendUsd(fleet, pol.budget.horizonH);
@@ -1476,6 +1496,76 @@ export async function nodeJoin(d: SpotDeps, host?: string): Promise<Out> {
 
 /** The existing door (resource-onboard-verify-first): a spot worker is usable only after sanitize ⊕ one real task PASS. */
 // ── SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도») ────────────────────────────────────────────────────────────
+// One leased, single-use request bridges the guardian and the conductor. Never grant hand on smoke alone.
+async function reconcileRepair(d: SpotDeps) {
+  const dir = d.conductorDir;
+  const hand = d.policy.onboard.hand;
+  if (!dir || !hand || !d.policy.onboard.registerRoles.includes(hand.role) ||
+      !d.policy.demand.stages.some(s => s.stage === 'impl' && s.on)) return null;
+  let demand: { repairs: number; repairWorkers: number } | null = null;
+  try {
+    const fc = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+    const ledger = fc.readLedger({ dir });
+    const repairs = repairDepth(ledger, fc.loadFleetConductorPolicy());
+    const path = proofRequestPath(dir);
+    const req = readJson<SpotProofRequest | null>(path, null);
+    if (!repairs && !req) return null;
+    const ready = loadFleet(d.root).workers.filter(w => w.market === 'spot' && w.state === 'ready' && !w.quarantineRetiring);
+    if (repairs) demand = { repairs, repairWorkers: 1 };
+    const hosts = d.launchHosts?.() ?? [];
+    const eligible = ready.some(w => hosts.includes(w.host));
+    // Before the first PASS, warm just one. After it, use the existing slot and fleet bounds.
+    if (demand && eligible) demand.repairWorkers = Math.min(d.policy.fleet.maxWorkers, Math.ceil(repairs / d.policy.demand.slotsPerWorker));
+    const pending = ready.find(w => w.host === req?.host && w.launchedAt === req.launchedAt);
+    const batch = req && Object.values(ledger.batches).find(b => b.proofRequest === req.at && b.host === req.host);
+    if (pending && batch) {
+      if (batch.state === 'placed' || batch.goals.some(id => ledger.goals[id]?.status === 'ship')) return demand;
+      if (batch.state === 'harvested' && batch.goals.length === 1) {
+        const result = await nodeHand(d, 'hand-proof', pending.host, batch.id, batch.goals[0]);
+        if (result.outcome === 'ok') {
+          writeJson(path, null);
+          return demand;
+        }
+      }
+    }
+    if (!repairs || eligible) {
+      if (req) writeJson(path, null);
+      return demand;
+    }
+    if (req && pending && !batch && Date.parse(req.expires) > +d.now) return demand;
+    const worker = ready.find(w => !w.roles?.includes(hand.role));
+    if (!worker) return demand;
+    const offer = offerById(d.policy, worker.offerId);
+    if (!offer) return demand;
+    if (readHandProof(d, offer.imageFamily)) {
+      const gate = await handGate(d, worker, offer);
+      if (!gate.held) promoteHand(d, worker, gate.roles);
+      event(d, { kind: 'hand-retry', host: worker.host, held: gate.held });
+      if (req) writeJson(path, null);
+    } else if ((await nodeHand(d, 'hand-lease', worker.host)).outcome === 'ok') {
+      const request: SpotProofRequest = { host: worker.host, launchedAt: worker.launchedAt, at: d.now.toISOString(),
+        expires: new Date(+d.now + d.policy.launchWhen.maxFactAgeMin * 60_000).toISOString() };
+      writeJson(path, request);
+      event(d, { kind: 'hand-proof-request', ...request, repairs });
+    }
+    return demand;
+  } catch (e) {
+    event(d, { kind: 'hand-proof-held', why: String(e) });
+    return demand;
+  }
+}
+
+function promoteHand(d: SpotDeps, worker: SpotWorker, roles: string[]) {
+  return withFleetLock(d, () => {
+    const fleet = readFleet(d.root);
+    const current = fleet.workers.find(w => w.host === worker.host && w.launchedAt === worker.launchedAt);
+    if (!current || current.state !== 'ready' || current.quarantineRetiring) return false;
+    registerSpotRow(d, current, roles, current.ncpu ?? null);
+    saveFleetLocked(d, fleet);
+    return true;
+  });
+}
+
 /** The capsule proof of one image family: a real fleet capsule PASSed end to end on a spot worker built from it. */
 export interface HandProof { imageFamily: string; host: string; batch: string; at: string; envelopes: Array<{ id: string; state: string; pr: number | null }> }
 const proofPath = (d: Pick<SpotDeps, 'root' | 'policy'>, family: string): string | null =>
@@ -1555,7 +1645,7 @@ export function passedEnvelopes(batchOut: string): HandProof['envelopes'] {
 }
 /** hand-lease <host> — the brain keys onto one ready spot worker (before its proof capsule) · hand-proof <host> <batch> — a PASS on it
  *  writes the image's proof and gives the host the hand role (lease first). Only rows of the guardian's own fleet, never a host name. */
-export async function nodeHand(d: SpotDeps, step: 'hand-lease' | 'hand-proof', host: string, batchId?: string): Promise<Out> {
+export async function nodeHand(d: SpotDeps, step: 'hand-lease' | 'hand-proof', host: string, batchId?: string, goalId?: string): Promise<Out> {
   const h = d.policy.onboard.hand;
   if (!h) return { outcome: 'error', error: 'onboard.hand not in the policy' };
   const fleet = loadFleet(d.root);
@@ -1572,22 +1662,26 @@ export async function nodeHand(d: SpotDeps, step: 'hand-lease' | 'hand-proof', h
   const out = d.readBatch?.(host, batchId) ?? null;
   const own = out ? passedEnvelopes(out) : [];
   const shipped = (d.shippedBatch?.(host, batchId) ?? []).filter(e => !own.some(o => o.id === e.id));
-  const passed = [...own, ...shipped];
+  const passed = [...own, ...shipped].filter(e => goalId === undefined || e.id === goalId);
   if (!passed.length) { event(d, { kind: 'hand-proof', host, batch: batchId, ok: false }); return { outcome: 'fail', why: out ? 'no done envelope with a PR (and no HQ-shipped PR)' : 'no batch output' }; }
   const offer = offerById(d.policy, w.offerId);
   if (!offer) return { outcome: 'error', error: `unknown offer ${w.offerId}` };
   const proof: HandProof = { imageFamily: offer.imageFamily, host, batch: batchId, at: d.now.toISOString(), envelopes: passed };
   writeJson(proofPath(d, offer.imageFamily)!, proof);
   const gate = await handGate(d, w, offer);
-  registerSpotRow(d, w, gate.roles, w.ncpu ?? null); saveFleet(d, fleet);
+  if (!promoteHand(d, w, gate.roles)) return { outcome: 'held', why: 'worker no longer ready' };
   event(d, { kind: 'hand-proof', host, batch: batchId, ok: true, imageFamily: offer.imageFamily, prs: passed.map(e => e.pr), roles: gate.roles, ...(gate.held ? { handHeld: gate.held } : {}) });
   return { outcome: gate.held ? 'held' : 'ok', proof, roles: gate.roles, ...(gate.held ? { handHeld: gate.held } : {}) };
 }
 
-/** SPOT-CATCHUP-TO-HQ (pure): the catch-up offer — the HQ's installed commit ⊕ the worker's source checkout · null = check only. */
-export function catchupArg(pol: SpotPolicy, hqSha: string | null, gateMirror: string | null = null): { wantSha?: string; sourceDir?: string; aptPackages: string[]; gateMirror?: string } {
-  const mirror = gateMirror ? { gateMirror } : {};
-  return hqSha && /^[0-9a-f]{40}$/.test(hqSha) && pol.onboard.catchupSourceDir ? { wantSha: hqSha, sourceDir: pol.onboard.catchupSourceDir, aptPackages: pol.providers.aptPackages, ...mirror } : { aptPackages: pol.providers.aptPackages, ...mirror };
+/** Catch-up always installs the readiness packages, even without a target commit. */
+export function catchupArg(pol: SpotPolicy, hqSha: string | null, gateMirror: string | null = null) {
+  const { repoPaths, native } = loadReadinessPolicy();
+  const { elanousOptionalIntegrations: ranges } = JSON.parse(readFileSync(resolve(HERE, '../../package.json'), 'utf8'));
+  const nativePackages = native.map(name => Object.hasOwn(ranges, name) ? `${name}@${ranges[name]}` : name);
+  const target = hqSha && /^[0-9a-f]{40}$/.test(hqSha) && pol.onboard.catchupSourceDir
+    ? { wantSha: hqSha, sourceDir: pol.onboard.catchupSourceDir } : {};
+  return { ...target, aptPackages: pol.providers.aptPackages, ...(gateMirror ? { gateMirror } : {}), repoPaths, nativePackages };
 }
 
 export async function nodeOnboard(d: SpotDeps, host?: string): Promise<Out> {
@@ -1595,6 +1689,7 @@ export async function nodeOnboard(d: SpotDeps, host?: string): Promise<Out> {
   const workers = fleet.workers.filter(w => w.state === 'onboarding' && (!host || w.host === host));
   if (!workers.length) return { outcome: 'fail', why: 'no onboarding worker' };
   const outcomes = await Promise.all(workers.map(w => onboardSpotWorker(d, w.host)));
+  await reconcileRepair(d);
   const current = loadFleet(d.root);
   const results = outcomes.map(result => result.outcome === 'registered'
     ? { outcome: 'ok', host: result.host, roles: current.workers.find(w => w.host === result.host)?.roles,
@@ -2085,6 +2180,8 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
   });
   const t = (step: string) => spotStepTimeoutMs(step, policy);
   return {
+    conductorDir: join(stateRoot, 'loop-agents', 'fleet-conductor'),
+    launchHosts: () => hostsFor('ta-launch', { facts: resourceFacts({ fresh: true }) }),
     now: new Date(), root, seatState, policy, worldLedgerPath: resourceLedgerPath(stateRoot),
     gateMirror: () => resolveGateRemoteSettings(getUserConfig().gateRemote).mirror,   // throws → the catch-up step fails (no silent skip)
     hqSha: () => {

@@ -21,7 +21,7 @@ export type NodeKind =
 export type Market = 'KR' | 'US' | 'GLOBAL';
 export type EdgeRelation =
   | 'belongs_to' | 'supplies' | 'affects' | 'causes'
-  | 'cross_market' | 'competes_with' | 'correlates' | 'hedges';
+  | 'cross_market' | 'competes_with' | 'correlates' | 'hedges' | 'references';
 export type EdgeHypothesisStatus = 'hypothesis' | 'confirmed' | 'refuted';
 
 export interface KgEdgeMeta extends Record<string, unknown> {

@@ -15,11 +15,11 @@
 #    it records what was measured so `elanous doctor` can name the gap.
 #
 # ⛔ `probe` — HOW a command is detected. Absent means `path` (is the name on
-#    PATH). One entry is NOT a PATH command and says so: elanous finds Chrome by
+#    PATH). For example, elanous finds Chrome by
 #    scanning known install locations (`discoverChromeBinary`), so a PATH check
 #    reports `missing` on a macOS that HAS Chrome — measured 2026-09-20, and
 #    that false negative is exactly why this field exists.
-#    `native-module` is the other non-PATH probe: `require(name)` must succeed.
+#    `native-module` checks that `require(name)` succeeds.
 #    `node-pty` can sit in optionalDependencies and still be absent or unusable
 #    — a PATH check would never name it. Measured 2026-09-22: on Linux the
 #    blocker is the build toolchain (make, g++), NOT node-gyp (bunx fetches it);
@@ -56,6 +56,7 @@ commands:
       operations that invoke Git are unavailable
 
   - name: bun
+    probe: self-runtime   # Desktop can run the pinned Bun executable outside PATH.
     tier: required
     spawn_sites: 28
     used_for: the runtime itself, child agents, gates

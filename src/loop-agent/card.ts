@@ -54,7 +54,7 @@ export interface AgentCard {
 
 export const CARD_ID_RE = /^[a-z][a-z0-9-]{0,62}$/;
 /** Seats that may change any agent's level / policy besides its own L0. */
-export const HQ_POLICY_SEATS: readonly string[] = ['OP', 'CLAUDE-OP', 'CEO'];
+export const HQ_POLICY_SEATS: readonly string[] = ['OP', 'DIRECTOR', 'CLAUDE-OP', 'CEO'];
 
 export const cardsRoot = (root = resolve(import.meta.dir, '../..')): string => join(root, 'graphs', 'loop-agents');
 

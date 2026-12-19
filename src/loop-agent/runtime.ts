@@ -293,6 +293,15 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     const queue = carried.size ? [...planned.filter(p => carried.has(keyOf(p))), ...planned.filter(p => !carried.has(keyOf(p)))] : planned;
     r.plan = queue.filter(p => {
       if (!card.rights.actions.includes(p.action) || isParked(state, `${p.action}:${p.target}`, now)) return false;
+      // Cooldowns are waits, not attempts: scan past them before reserving the limited action window.
+      const def = r.body.actions[p.action];
+      const last = state.acted[`${p.action}:${p.target}`];
+      const override = def?.cooldownMin?.(p.target, ctx);
+      const minutes = override !== undefined && Number.isFinite(override) && override >= 0 ? override : card.rights.cooldownMin;
+      if (def && last && now.getTime() - Date.parse(last) < minutes * 60_000) {
+        r.deferred.push(`${p.action}:${p.target}: ${minutes}분 쿨다운 안 (마지막 ${last.slice(11, 16)}Z)`);
+        return false;
+      }
       if (r.body.slotLimitedActions?.has(p.action)) return true;
       if (r.actionSlotsUsed >= card.rights.maxPerTick) return false;
       // Reserve slots across every act-node visit, even if an attempt is deferred.

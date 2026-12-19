@@ -142,7 +142,7 @@ const SHA40 = /^[0-9a-f]{40}$/;
  *  kept · `--stable` and `git cherry` strip it and would call a whitespace-different change landed).
  *    ancestor       `git merge-base --is-ancestor <head> <main>` exited 0
  *    missionPatch   `git diff <fork> <head> | git patch-id --verbatim` — one «<patch-id> <zero id>» line (none = an empty diff)
- *    missionCommits `git log -p --no-merges <fork>..<head> | git patch-id --verbatim` — «<patch-id> <commit>» per mission commit
+ *    missionCommits `git log -p --diff-merges=first-parent <fork>..<head> | git patch-id --verbatim` — «<patch-id> <commit>» per mission commit
  *    mainPatches    `git log --first-parent -p <fork>..<main> | git patch-id --verbatim` — «<patch-id> <commit>» lines
  *    mainSubjects   `git log --first-parent --format='%H %s' <fork>..<main>` — the squash number of the matching main commit */
 export function missionInMainOf(i: { readonly head: string; readonly ancestor: boolean; readonly missionPatch: string; readonly missionCommits: string;

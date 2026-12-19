@@ -149,6 +149,19 @@ describe('facts carry tags · state · registry health', () => {
     expect(f.hosts.find(h => h.host === 'seedOnly')!.registryHealth).toBe('unmeasured');
     expect(hostsByTag('role:codex-mirror', { facts: f, schema })).toEqual(['vmD']);
   });
+  test('ratchet computes effective tags even when raw tags are present', () => {
+    const f = resolveFacts({ ledger: null, actors: [], tagSchema: schema, policy: { hosts: {
+      gate: { roles: ['gate'], health: 'healthy' },
+      other: { roles: ['test'], health: 'healthy' },
+    } } });
+    const gate = f.hosts.find(h => h.host === 'gate')!;
+    const other = f.hosts.find(h => h.host === 'other')!;
+    const rows = [{ ...gate, tags: [] }, { ...gate, host: 'tagged', tags: ['cloud:gcp'] }, { ...other, tags: [] },
+      { ...gate, host: 'down', tags: [], registryHealth: 'down' as const },
+      { ...gate, host: 'hq', tags: [], hq: true }, { ...gate, host: 'paid', tags: [], paid: true, paidApproved: false }];
+    expect(ratchetGateHosts(rows, schema)).toEqual(['gate', 'tagged']);
+    expect(ratchetGateHosts(rows, schema, ['paid', 'tagged', 'gate', 'tagged'])).toEqual(['tagged', 'gate']);
+  });
   test('ratchet permits only ready gate hosts and preserves explicit placement order', () => {
     const f = resolveFacts({ ledger: null, actors: [], tagSchema: schema, policy: { hosts: {
       first: { roles: ['gate'], health: 'healthy' },

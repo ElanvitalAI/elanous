@@ -56,7 +56,7 @@ async function defaultModelId(): Promise<string | undefined> {
  */
 export async function compactNextTuiSession(
   sessionId: string,
-  input: { readonly force: boolean; readonly modelId?: string | null },
+  input: { readonly force: boolean; readonly stallRepair?: boolean; readonly modelId?: string | null },
   deps: NextTuiCompactDeps = {},
 ): Promise<NextTuiCompactOutcome> {
   const auto = !input.force;
@@ -68,6 +68,7 @@ export async function compactNextTuiSession(
     const result = await compactSessionHistory(sessionId, {
       config,
       force: input.force,
+      stallRepair: input.stallRepair,
       ...(modelId ? { modelId } : {}),
       ...(deps.provider ? { provider: deps.provider } : {}),
     });

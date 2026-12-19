@@ -19,11 +19,11 @@ ops:
   effect: 착지 뒤 24시간 안 되돌림 0 · 가드 STOP 사유가 원장에 이름으로 남는 비율 100% · GREEN 열차 5대 < 7분(가드 병렬 · 병합 직렬)
   inputs: { pr: pr, head: head40, reason: text, extra: path, batch_receipt: path }
   rights:
-    run: [OP, CLAUDE-OP, CROWN, TRAIN-MANAGER]
+    run: [OP, DIRECTOR, CLAUDE-OP, CROWN, TRAIN-MANAGER]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
     # TRAIN-MANAGER = 착지 몸(열차 land-train · land-graph op-land-chain 차선 · step.actor_aliases) — 조율자 LLM 의 graph run 은
     # agent-rights coordinator.yaml 이 따로 거부한다(merge · direct-land 의도).
     nodes:
-      merge: [OP, CLAUDE-OP, CROWN, TRAIN-MANAGER]
+      merge: [OP, DIRECTOR, CLAUDE-OP, CROWN, TRAIN-MANAGER]
 loop:
   title: Land one PR (train · land graph · OP · Claude OP · CROWN)
   root: 판정국

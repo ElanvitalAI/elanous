@@ -13,10 +13,7 @@
 //          graphs/policies/elan-sim.yaml (detector thresholds) / 수복과 인계 = exit 1 names the failed expect rows · exit 2 =
 //          unsupported (kind · brain mode) or infra, never counted as a pass.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { loadLoopViewPolicy, loopViewPolicyPath, loopLiveness } from '../../loop-agent/v3/loop-view.js';
-import { createCoordHomeostasisBody, COORD_HOMEOSTASIS_KIND } from '../../loop-agent/v3/coord-homeostasis-kind.js';
-import { buildAgentDump, loadLoopDumpPolicy, loopDumpPolicyPath } from '../../loop-agent/v3/loop-dump.js';
-import { homeostasisPolicyPath, loadHomeostasisPolicy, observeCycle } from '../../kit/coord-homeostasis/live.js';
+import { COORD_HOMEOSTASIS_KIND } from '../../loop-agent/v3/coord-homeostasis-kind.js';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,33 +21,32 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { canonicalJson } from '../sim-world/recorder.js';
 import { loadCard, kpiOk, type AgentCard } from '../../loop-agent/card.js';
 import { fileAgentMemory } from '../../loop-agent/memory.js';
-import type { AgentBody, AgentPorts, TickReport, VoiceLlm } from '../../loop-agent/runtime.js';
+import type { AgentBody, AgentPorts, TickReport } from '../../loop-agent/runtime.js';
 import { lintSupervisor, supervisorDef, supervisorTick } from '../../loop-agent/v3/supervisor.js';
 import { openLintRefusals } from '../../loop-agent/v3/agent-lint-gate.js';
 import { genGoalYaml } from '../../loop-agent/v3/card-gen.js';
-import { createRightsTurnBody, parseRightsTurnSpec, RIGHTS_TURN_KIND, type RightsTurnDeps, type RightsTurnSpec } from '../../loop-agent/v3/rights-turn-kind.js';
-import { loadRights, type RightsPorts } from '../../kit/agent-rights/index.js';
+import { parseRightsTurnSpec, RIGHTS_TURN_KIND } from '../../loop-agent/v3/rights-turn-kind.js';
+import { loadRights } from '../../kit/agent-rights/index.js';
 import { loadIncidentPolicy, readIncidents, type IncidentIo } from '../../kit/incident/index.js';
-import { detectAll, type Alarm, type AlarmKind, type OwnerTick, type TraceRow } from './detectors.js';
+import { detectAll, type Alarm, type OwnerTick } from './detectors.js';
 import { loadElanSimPolicy, REPO_ROOT, type ElanSimPolicy } from './policy.js';
-import { parseElanSimScene, type ElanSimScene, type ExpectKind, type SceneCell, type SceneExpect, type SceneTick, type SceneMail } from './scene.js';
+import { parseElanSimScene, type ElanSimScene, type SceneTick } from './scene.js';
 import { behaviorConfig, lintBehavior, matchBehavior } from './behavior.js';
+import { bindJudgeButler, JUDGE_BUTLER_KIND } from './judge-butler-binder.js';
 import { bindRunDoctor } from './run-doctor-binder.js';
 import { behaviorRowId, loadBehavior, type BehaviorExpect } from './run-doctor-behavior.js';
-import type { WorkerWatchDeps } from '../../loop-agent/v3/worker-watch-kind.js';
 import { worldRunner, WorldSpecError } from './worlds/index.js';
-import { createBody as createDspBody, isReady, type Cell, type Hand, type Hint, type DspDeps } from '../../loop-agent/bodies/hand-steward.js';
-import { runSupplyRefill } from '../../kit/supply-refill/live.js';
-import { loadPipelineCheckPolicy } from '../../kit/pipeline-check/index.js';
-import { loadPullPolicy } from '../../kit/work-pull/policy.js';
-import type { ChecklistItem } from '../../release-loop/checklist.js';
-import type { TickNodeRunner } from '../../loop-agent/runtime.js';
-import { liveStageTargets as liveTargets } from '../../kit/elan-organ/stage-jam-live.js';
+import { bindTrainManager } from './bind-train-manager.js';
+import type { Cell } from '../../loop-agent/bodies/hand-steward.js';
+import { bindDsp } from './bind-dsp.js';
+import { bindRightsTurn } from './bind-rights-turn.js';
+import { bindOrganObserve } from './bind-organ-observe.js';
+import { bindHomeostasis } from './bind-homeostasis.js';
+import { MIN_MS, UnsupportedError, type Binder, type ElanSimEvent, type Recorder, type World } from './binder.js';
 
+export type { ElanSimEvent } from './binder.js';
 export const ELAN_SIM_RECEIPT_SCHEMA = 'elan-sim-receipt@1';
-const MIN_MS = 60_000;
 
-export interface ElanSimEvent { readonly tick: number; readonly kind: ExpectKind | 'diagnosis'; readonly row?: string; readonly to?: string; readonly alarm?: AlarmKind; readonly detail: string }
 export interface ElanSimTickRow {
   readonly tick: number; readonly at: string; readonly woke: boolean;
   readonly kpi: { readonly name: string; readonly value: number | null; readonly ok: boolean | null };
@@ -92,295 +88,6 @@ export interface ElanSimRunOptions {
   readonly universeRoot?: string;
 }
 
-// ── the binder: kind → the deps of that kind's body on the scene world. ──────────────
-interface World {
-  measures: Record<string, number | null>;
-  boards: { current: string; next: string | null; ready: Record<string, SceneCell[]> } | null;
-  tabs: Record<string, boolean>;
-  context: Record<string, string>;
-  situation: string;
-  brain: string[] | null;
-  brainCalls: number;
-  /** TC-ELAN-ACTS-ON-MAIL: the Elan's unread mail (scene mail arrives per tick · an ack removes it) */
-  inbox: SceneMail[];
-}
-interface Recorder { tick: number; events: ElanSimEvent[]; trace: TraceRow[] }
-
-interface Binder {
-  readonly body: AgentBody;
-  readonly workerWatch?: WorkerWatchDeps;
-  behaviorFacts?(): Readonly<Record<string, number | null>>;
-  /** the world's KPI value for the card's KPI (a tick the agent did not wake) */
-  worldKpi(): number | null;
-  readonly nodeRunners?: Readonly<Record<string, TickNodeRunner>>;
-}
-
-function bindDsp(card: AgentCard, stateRoot: string, facts: Readonly<Record<string, unknown>>, rec: Recorder, board?: Cell[]): Binder {
-  if (!Array.isArray(facts.hands) || !Array.isArray(facts.cells)) throw new Error('DSP world requires hands and cells arrays');
-  const hands = facts.hands as Hand[];
-  const cells: (Cell & { owner?: string })[] = board ?? (facts.cells as Cell[]).map(c => ({ ...c }));
-  if (hands.some(h => !h || typeof h.seat !== 'string' || !['idle', 'working', 'no-pane'].includes(h.state)) ||
-      cells.some(c => !c || typeof c.id !== 'string' || typeof c.title !== 'string' || typeof c.status !== 'string' || !Array.isArray(c.paths))) {
-    throw new Error('DSP world has invalid hands or cells');
-  }
-  const mainPaths = facts.mainPaths ?? [];
-  if (!Array.isArray(mainPaths) || mainPaths.some(path => typeof path !== 'string')) {
-    throw new Error('DSP world requires mainPaths to be an array of paths');
-  }
-  const hints = new Map<string, Hint>();
-  const leaseMin = loadPullPolicy().writerLeaseMin;
-  const pipeline = loadPipelineCheckPolicy();
-  const conductorDir = pipeline.sources.paths.conductor_dir?.replace('{stateRoot}', stateRoot);
-  if (!conductorDir) throw new Error('Pipeline policy has no conductor directory');
-  mkdirSync(conductorDir, { recursive: true });
-  writeFileSync(join(conductorDir, 'ledger.json'), JSON.stringify({ goals: {} }));
-  let now = new Date(0);
-  const deps: DspDeps = {
-    readHands: at => { now = at; return hands; },
-    readCells: () => ({ version: 'simulation', cells }),
-    readHints: at => {
-      for (const [cell, hint] of hints) if (Date.parse(hint.until) <= at.getTime()) hints.delete(cell);
-      return Object.fromEntries(hints);
-    },
-    hint: (cell, seat, _by, at) => {
-      hints.set(cell, { seat, until: new Date(at.getTime() + leaseMin * MIN_MS).toISOString() });
-    },
-    unhint: cell => hints.delete(cell),
-    claimFor: seat => {
-      const hinted = [...hints].find(([, hint]) => hint.seat === seat);
-      const cell = cells.find(c => c.id === hinted?.[0] && !c.owner);
-      if (!cell) return { ok: false, line: 'No claimable cell' };
-      cell.owner = seat;
-      rec.events.push({ tick: rec.tick, kind: 'acted', row: 'claim-for', detail: `${cell.id}@${seat}` });
-      return { ok: true, cell: cell.id, line: 'Claimed' };
-    },
-    unclaim: (id, seat) => {
-      const cell = cells.find(c => c.id === id && c.owner === seat);
-      if (!cell) return false;
-      delete cell.owner;
-      rec.events.push({ tick: rec.tick, kind: 'acted', row: 'unclaim', detail: `${id}@${seat}` });
-      return true;
-    },
-    modelFor: () => ({ line: 'synthetic directive', tier: 'synthetic' }),
-    post: (_key, to, detail) => {
-      rec.events.push({ tick: rec.tick, kind: 'mail', to, detail });
-      return rec.events.length;
-    },
-    wake: (seat, cell) => {
-      rec.events.push({ tick: rec.tick, kind: 'acted', row: 'wake', detail: `${cell}@${seat}` });
-      return 'Synthetic wake';
-    },
-  };
-  return {
-    body: createDspBody({ stateRoot, card }, deps),
-    worldKpi: () => null,
-    nodeRunners: {
-      'dsp.supply-refill': async () => {
-        const closed = new Set(cells.filter(c => c.status === 'green' || c.status === 'done').map(c => c.id));
-        const ready = cells.filter(c => !hints.has(c.id) && isReady(c, closed));
-        const candidates = ready.filter(c => !c.dispatchKind || c.dispatchKind === 'code');
-        const items = [...candidates, ...cells.filter(c => closed.has(c.id))].map((c): ChecklistItem => ({
-          id: c.id, title: c.title, owner: c.owner,
-          status: c.status === 'green' || c.status === 'done' ? c.status : 'yellow',
-          predecessors: c.predecessors ? [...c.predecessors] : undefined,
-          priority: c.priority === 'P0' || c.priority === 'P1' || c.priority === 'P2' ? c.priority : undefined,
-          body: c.paths.length ? `Target paths: ${c.paths.join(' · ')}` : '',
-          doneCriterion: `Verify ${c.id}`, updatedAt: now.toISOString(), updatedBy: 'DSP',
-        }));
-        const { result } = await runSupplyRefill(stateRoot, {
-          now: () => now,
-          boards: () => [{ version: 'simulation', items }],
-          openPrs: () => [],
-          git: ([command]) => command === 'ls-tree' ? mainPaths.join('\n') : '',
-          setCellBody: (_version, id, body) => {
-            const item = items.find(c => c.id === id);
-            if (item) item.body = body;
-          },
-          hotFiles: () => [],
-        });
-        rec.events.push({ tick: rec.tick, kind: 'acted', row: 'supply-refill', detail: `ready=${ready.length}; ${result.status}` });
-        for (const id of result.injected) rec.events.push({ tick: rec.tick, kind: 'acted', row: 'refill-injected', detail: id });
-        return 'ok';
-      },
-    },
-  };
-}
-
-function bindRightsTurn(card: AgentCard, address: string, stateRoot: string, cardsRoot: string, repoRoot: string, world: World, rec: Recorder, warn: (w: string) => void): Binder {
-  const doc = parseYaml(readFileSync(join(cardsRoot, card.id, 'agent.yaml'), 'utf8')) as { rights_turn?: unknown } | null;
-  const parsed = parseRightsTurnSpec(doc?.rights_turn);
-  if (!parsed.spec) throw new UnsupportedError(`rights_turn refused: ${parsed.errors.join(' · ')}`);
-  const spec: RightsTurnSpec = parsed.spec;
-  let mailId = 0;
-  const ev = (e: Omit<ElanSimEvent, 'tick'>) => rec.events.push({ tick: rec.tick, ...e });
-  const ports: RightsPorts = {
-    record: (kind, subject, why) => {
-      if (kind === 'rights' && subject.startsWith('no-action-refused ')) ev({ kind: 'no-action-refused', detail: `${subject} — ${why}`.slice(0, 300) });
-      return 'case:rights:sim';
-    },
-    receipt: () => true,
-    mail: (to, body) => {
-      mailId += 1;
-      ev({ kind: 'mail', to, detail: body.slice(0, 300) });
-      rec.trace.push({ t: rec.tick, from: address, to, verb: 'mail', subject: body.slice(0, 80) });
-      return mailId;
-    },
-    eln: argv => {
-      // the board of the world: a move takes the cell off the source board and onto the target board
-      if (argv[0] === 'release' && argv[2] === 'move' && world.boards) {
-        const id = argv[3] ?? ''; const from = argv[argv.indexOf('--from') + 1] ?? ''; const to = argv[argv.indexOf('--to') + 1] ?? '';
-        const c = (world.boards.ready[from] ?? []).find(x => x.id === id);
-        if (!c) return { ok: false, out: `${id} not on ${from}` };
-        world.boards.ready[from] = world.boards.ready[from]!.filter(x => x.id !== id);
-        (world.boards.ready[to] ??= []).push(c);
-        rec.trace.push({ t: rec.tick, from: address, to: address, verb: 'move', subject: id });
-      }
-      return { ok: true, out: '' };
-    },
-  };
-  const stub: VoiceLlm = {
-    async complete() {
-      world.brainCalls += 1;
-      const a = world.brain?.shift();
-      if (a === undefined) { warn(`tick ${rec.tick}: 스텁 두뇌 답이 모자라다(호출 ${world.brainCalls}) — 빈 답`); return { text: '{"summary":"","commands":[]}', model: 'stub' }; }
-      return { text: a, model: 'stub' };
-    },
-  };
-  const deps: RightsTurnDeps = {
-    spec: () => spec,
-    table: ref => loadRights(ref, repoRoot),
-    measure: key => (Object.hasOwn(world.measures, key) ? world.measures[key]! : null),
-    boards: () => (world.boards ? { current: world.boards.current, next: world.boards.next } : null),
-    readyOn: v => [...(world.boards?.ready[v] ?? [])],
-    situation: () => world.situation,
-    tabLive: seat => world.tabs[seat] === true,
-    context: argv => (Object.hasOwn(world.context, argv.join(' ')) ? world.context[argv.join(' ')]! : null),
-    llm: () => (world.brain === null ? null : stub),
-    ports,
-    post: (_key, to, body) => { ev({ kind: 'card', to, detail: body.slice(0, 300) }); rec.trace.push({ t: rec.tick, from: address, to, verb: 'card', subject: body.slice(0, 80) }); mailId += 1; return mailId; },
-  };
-  return {
-    body: createRightsTurnBody({ stateRoot, card }, deps),
-    worldKpi: () => deps.measure(spec.measure),
-  };
-}
-
-/** TC-ELAN-ACTS-ON-MAIL: the coordinator super Elans (TC · UX · MK) — the shared elan-organ.observe body on the shipped organ
- *  declarations, its mail port on the scene inbox. Events: receipt = mail →sender · ack = acted seen →sender · cell door = acted
- *  fleet-goal →DSP · COS card = card →COS · an intake Rx row = acted prescribe →the mail's sender. */
-function bindOrganObserve(card: AgentCard, address: string, stateRoot: string, _cardsRoot: string, _repoRoot: string, world: World, rec: Recorder): Binder {
-  const ev = (e: Omit<ElanSimEvent, 'tick'>) => rec.events.push({ tick: rec.tick, ...e });
-  let posted = 1_000_000; // not-policy: sim mail ids for the Elan's own posts (above any scene id)
-  const port = {
-    unread: (to: string, max: number) => (to === address ? world.inbox.slice(0, max).map(m => ({ ...m })) : []),
-    reply: (to: string, from: string, body: string) => {
-      posted += 1;
-      ev({ kind: 'mail', to, detail: body.slice(0, 300) });
-      rec.trace.push({ t: rec.tick, from, to, verb: 'mail', subject: body.slice(0, 80) });
-    },
-    ack: (_to: string, id: number) => {
-      const m = world.inbox.find(x => x.id === id);
-      world.inbox = world.inbox.filter(x => x.id !== id);
-      if (m) ev({ kind: 'acted', row: 'seen', to: m.from, detail: `ack ⊕ seen #${id} (${m.kind ?? 'request'} from ${m.from})` });
-    },
-    fileGoal: (cell: string, title: string) => { ev({ kind: 'acted', row: 'fleet-goal', to: 'DSP', detail: `cell door → ${cell} ${title}`.slice(0, 300) }); return cell; },
-    cosCard: (_from: string, body: string) => { ev({ kind: 'card', to: 'COS', detail: body.slice(0, 300) }); return true; },
-    // TC-STAGE-JAM-PRESCRIBE: a wake line to a prescription owner / the runaway line to OP (once per key, like the live appendOnce)
-    notify: (to: string, from: string, body: string, key: string) => {
-      if (notified.has(key)) return false;
-      notified.add(key); ev({ kind: 'mail', to, detail: body.slice(0, 300) }); rec.trace.push({ t: rec.tick, from, to, verb: 'mail', subject: body.slice(0, 80) });
-      return true;
-    },
-  };
-  const notified = new Set<string>();
-  // the stage facts are the scene's measures (a `phase:<name>` key is the phase target in force — the world's ledger, not a hint)
-  // `facts_age_min` = the age of the doctor observation the facts come from (absent = fresh) — a stale world is unmeasured to TC
-  const stageFacts = () => ({ facts: Object.fromEntries(Object.entries(world.measures).filter(([k]) => !k.startsWith('phase:') && k !== 'facts_age_min')),
-    ageMin: typeof world.measures.facts_age_min === 'number' ? world.measures.facts_age_min : null });
-  // TC-SUBCOORD-WATCH: a sub-coordinator's own last tick is world context `subtick:<ADDRESS>` (JSON: ageMin · kpiOk · kpiLine · acted)
-  const subTicks = () => Object.fromEntries(Object.entries(world.context).filter(([k]) => k.startsWith('subtick:')).map(([k, v]) => [k.slice('subtick:'.length), JSON.parse(v) as import('../../kit/elan-organ/subcoord-watch.js').SubTick]));
-  const stageTargets = (now: Date) => {
-    const phase = Object.entries(world.measures).filter(([k, v]) => k.startsWith('phase:') && typeof v === 'number').map(([k, v]) => [k.slice('phase:'.length), v] as const);
-    return phase.length ? Object.fromEntries(phase) : liveTargets(stateRoot, now);
-  };
-  let kpi: number | null = null;
-  return {
-    body: {
-      async observe(ctx) {
-        const { observeCoordinatorOrgan, prescriptionsPath } = await import('../../kit/elan-organ/coordinator-observe.js');
-        const { readRx } = await import('../../kit/elan-ledger/index.js');
-        const before = new Map(readRx(prescriptionsPath(stateRoot, address.toLowerCase())).map(r => [r.id, r] as const));
-        const o = await observeCoordinatorOrgan({ stateRoot, agentId: card.id, now: ctx.now, mail: port, stageFacts, stageTargets, subTicks });
-        for (const r of readRx(prescriptionsPath(stateRoot, address.toLowerCase()))) {
-          // TC-STAGE-JAM-PRESCRIBE rows: written = acted prescribe →owner · verified / handoff / escalated = the sweep moved it
-          if (r.id.includes(':stage-jam:') || r.id.includes(':subcoord:')) {
-            const was = before.get(r.id);
-            if (!was) ev({ kind: 'acted', row: 'prescribe', to: r.actor, detail: `${r.id} → ${r.actor} via ${r.door} · verify ${r.verify}` });
-            else if (was.status !== r.status || was.actor !== r.actor) ev({ kind: 'acted', row: `rx-${r.status}`, to: r.actor, detail: `${r.id}: ${was.actor}/${was.status} → ${r.actor}/${r.status} · ${r.why ?? ''}`.slice(0, 300) });
-            continue;
-          }
-          if (before.has(r.id) || !r.id.includes(':mail#')) continue;
-          const from = /^mail #\d+ from ([^:]+):/u.exec(r.symptom)?.[1] ?? '?';
-          ev({ kind: 'acted', row: 'prescribe', to: from, detail: `${r.id} → ${r.actor} via ${r.door} (${r.status})` });
-        }
-        kpi = o.kpi.breaches;
-        return { kpi, subjects: [], facts: [o.why], summary: o.why };
-      },
-      plan: () => [],
-      actions: {},
-    },
-    worldKpi: () => kpi,
-  };
-}
-
-// Each context snapshot is JSONL, one last-tick observation per scheduled coordinator.
-// Only the devices are synthetic. The dump, grading, prescription and next-cycle state are real.
-function bindHomeostasis(card: AgentCard, _address: string, stateRoot: string, _cards: string, repoRoot: string, world: World, rec: Recorder): Binder {
-  const policy = loadHomeostasisPolicy(homeostasisPolicyPath(repoRoot));
-  const { defaultCadenceMin: cadenceMin, staleAfterCadences } = loadLoopViewPolicy(loopViewPolicyPath(repoRoot));
-  const dumpPolicy = loadLoopDumpPolicy(loopDumpPolicyPath(repoRoot));
-  const sent = new Set<string>();
-  const body = createCoordHomeostasisBody({ card, stateRoot }, {
-    async observe(now) {
-      const text = world.context['facts.jsonl'] ?? '';
-      const ids = new Set<string>();
-      const loops = text.split(/\r?\n/u).filter(line => line.trim()).map(line => {
-        const fact = JSON.parse(line);
-        const { id, lastTickAt } = fact ?? {};
-        if (typeof id !== 'string' || !/^[a-z][a-z0-9-]*$/u.test(id) || ids.has(id) ||
-            typeof lastTickAt !== 'string' || !Number.isFinite(Date.parse(lastTickAt))) {
-          throw new Error('facts.jsonl requires a unique coordinator id and lastTickAt timestamp');
-        }
-        ids.add(id);
-        return buildAgentDump({
-          id, name: id, address: id.toUpperCase(), host: '', space: '', l0: card.supervisor, rank: null,
-          level: 'live', levelBy: 'yaml', lastTickAt, cadenceMin, staleAfterMin: cadenceMin * staleAfterCadences, refused: null,
-          liveness: loopLiveness('live', (now.getTime() - Date.parse(lastTickAt)) / MIN_MS, cadenceMin, staleAfterCadences),
-          llm: { voiceModel: null, turnsPerHour: null, voicePerHourMax: null }, judgeTurnsMs: [], rightsProfile: null,
-          triggers: [{ graphId: id, stage: 'live', lastStatus: null, lastAt: lastTickAt, lastWindow: null, schedule: '' }],
-          fires: [], journal: [], cases: [], exec: [], lastTick: null, kpis: [], kpiHistory: [],
-          voiceTurnsMs: [], speak: [], incidents: [], logs: [], unreadable: [],
-          mail: { unread: 0, oldestUnreadAt: null, unreadRows: [], sent: [] },
-        }, now, dumpPolicy, policy.windowMin);
-      });
-      const at = now.toISOString();
-      return observeCycle({ stateRoot, now, policy, ports: {
-        dump: async () => ({ at, dir: null, sinceMin: policy.windowMin, hosts: [], hostErrors: [], loops, seats: [],
-          read: { bytes: Buffer.byteLength(text), full: 1, incremental: 0, ms: 0 } }),
-        liaison: () => ({ owner: null, slaMin: null }), fleet: () => null, overduePromises: () => 0,
-        infra: () => ({ ok: true, at, rows: [] }), retiredHosts: () => new Set(), hasDeputy: () => null,
-        consumed: () => ({ complete: true, rows: [] }), drill: async () => null,
-        post(key, to, message) {
-          if (sent.has(key)) return null;
-          sent.add(key);
-          rec.events.push({ tick: rec.tick, kind: 'mail', to, detail: message.replaceAll(stateRoot, '<state>').slice(0, 300) });
-          return sent.size;
-        },
-      } });
-    },
-  });
-  return { body, worldKpi: () => null };
-}
 
 const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = {
   [COORD_HOMEOSTASIS_KIND]: bindHomeostasis,
@@ -389,9 +96,7 @@ const BINDERS: Readonly<Record<string, typeof bindRightsTurn>> = {
   'run-doctor.observe': (card, _address, stateRoot, _cards, repoRoot, world, rec) =>
     bindRunDoctor(card, stateRoot, repoRoot, world, event => rec.events.push({ tick: rec.tick, ...event })),
 };
-export const supportedKinds = (): string[] => Object.keys(BINDERS).sort();
-
-class UnsupportedError extends Error {}
+export const supportedKinds = (): string[] => [...Object.keys(BINDERS), JUDGE_BUTLER_KIND].sort();
 
 // ── the agent package on a temp tree (+ overlay) ────────────────────────────────────────────────────────────────
 function deepMerge(base: unknown, patch: unknown): unknown {
@@ -540,6 +245,34 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     mkdirSync(stateRoot, { recursive: true });
     const lint = lintSupervisor(scene.agent, cards, { overlayPath: false });
     const kind = lint.compiled?.body.nodes.find(n => n.node_id === lint.compiled!.body.entry)?.kind ?? null;
+    if (kind === JUDGE_BUTLER_KIND && lint.ok && lint.compiled) {
+      const compiled = lint.compiled;
+      const binder = bindJudgeButler(compiled, cards, stateRoot);
+      const events: ElanSimEvent[] = [];
+      const ticks: ElanSimTickRow[] = [];
+      const unknown: string[] = [];
+      for (const [i, t] of all.entries()) {
+        const now = new Date(t0 + i * tickMin * MIN_MS);
+        const r = t.wake ? await binder.tick(t, now) : null;
+        const tickEvents = (r?.events ?? []).map(e => ({ ...e, tick: i + 1 }));
+        events.push(...tickEvents);
+        unknown.push(...(r?.unknown ?? []));
+        ticks.push({
+          tick: i + 1, at: now.toISOString(), woke: t.wake,
+          kpi: { name: compiled.kpis[0]?.name ?? '?', value: r?.value ?? null, ok: null },
+          judgement: r?.summary ?? '트리거 안 깸 — 틱 없음',
+          actions: tickEvents.filter(e => e.kind === 'acted' || e.kind === 'mail').map(e => ({ row: e.row!, line: e.detail })),
+          refused: tickEvents.filter(e => e.kind === 'refused').map(e => e.detail),
+          events: tickEvents, resources: { brainCalls: r?.brainCalls ?? 0, costUsd: 0 },
+        });
+      }
+      const expect = scene.expect.map(e => e.row && !binder.ids.has(e.row)
+        ? { expect: e, pass: false, why: `미정 — behavior.yaml 행 없음: ${e.row}` }
+        : matchExpect(e, events));
+      return finish({ ...head, kind, verdict: !unknown.length && expect.every(e => e.pass) ? 'pass' : 'fail',
+        reason: unknown.length ? `미정 — ${unknown.join(' · ')}` : null,
+        lint: { ok: true, errors: [] }, ticks, expect, alarms: [], warnings }, [tmp], scene);
+    }
     // a v3 package with no goal.yaml (tc/ux/mk-super-agent): the v2 card is generated from agent.yaml — the same generator the
     // runtime's parity lint names (card-gen.ts) — never a second definition
     const goalYaml = join(cards, scene.agent, 'goal.yaml');
@@ -602,7 +335,8 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
     let binder: Binder | null = null;
     if (!def.refused) {
       const bind = kind ? BINDERS[kind] : undefined;
-      if (kind === 'dsp.observe' && scene.world) binder = bindDsp(def.card, stateRoot, scene.world, rec, shared?.board);
+      if (kind === 'train-manager.observe' && scene.world) binder = bindTrainManager(def.card, stateRoot, scene.world, rec);
+      else if (kind === 'dsp.observe' && scene.world) binder = bindDsp(def.card, stateRoot, scene.world, rec, shared?.board);
       else {
         if (!bind) return finish({ ...head, kind, verdict: 'unsupported', reason: `unsupported-kind ${kind ?? '—'} — M0 바인더: ${supportedKinds().join(', ')}`, lint: lintRow, ticks: [], expect: [], alarms: [], warnings }, [tmp]);
         binder = bind(def.card, address, stateRoot, cards, repoRoot, world, rec, warn);
@@ -734,12 +468,14 @@ export function scenesDir(agent: string, policy: ElanSimPolicy = loadElanSimPoli
 }
 
 /** Registered scene files of one agent (sorted) — [] when none. */
-export function registeredScenes(agent: string, policy?: ElanSimPolicy, repoRoot?: string): string[] {
+export function registeredScenes(agent: string, policy?: ElanSimPolicy, repoRoot = REPO_ROOT): string[] {
   const dir = scenesDir(agent, policy, repoRoot);
-  if (!existsSync(dir)) return [];
+  // ELAN-SIM-PACK-JUDGE-BUTLER: an agent with no scenes dir under the sim root keeps its scenes beside its card (graphs/loop-agents/<agent>/sim).
+  const source = existsSync(dir) ? dir : join(repoRoot, 'graphs', 'loop-agents', agent, 'sim');
+  if (!existsSync(source)) return [];
   // Separate SimKit shards own their scene sources under packs/; the legacy shared shard owns the top-level files.
-  const packs = join(dir, 'packs');
-  return [dir, ...(existsSync(packs) ? [packs] : [])]
+  const packs = join(source, 'packs');
+  return [source, ...(existsSync(packs) ? [packs] : [])]
     .flatMap(root => readdirSync(root).filter(f => /\.ya?ml$/u.test(f)).sort().map(f => join(root, f)));
 }
 

@@ -49,10 +49,15 @@ export interface BoardItem {
   /** FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT: the cell's goal-contract@1 (the cell door's core-edge-proof) — the goal carries it as
    *  its `## CONTRACT` block, because `eln mission run` / `eln fleet batch` refuse a goal without one at launch */
   readonly contract?: unknown;
+  /** ROSTER-SUPPLY-FOLLOW-RANK: cells that must be green/done first (this board or another version) */
+  readonly predecessors?: readonly string[] | null;
 }
 
 export interface Candidate {
   readonly split?: { parent: string; files: string[]; text: string };
+  /** ROSTER-SUPPLY-FOLLOW-RANK: the cell's place on OP's roster (lifted · 0 = first) — the goal row keeps it so write ⊕ place keep the
+   *  roster order · absent = unranked */
+  readonly rosterRank?: number;
   readonly id: string;
   readonly version: string;
   readonly priority: string;
@@ -101,6 +106,18 @@ export interface FleetConductorPolicy {
     readonly defaultKind: GoalKind;
     readonly worlds: readonly (readonly [string, string])[];
     readonly defaultWorld: string;
+    /** ROSTER-SUPPLY-FOLLOW-RANK — OP's roster (`eln work roster`) leads the pick: ranked cells (and their open predecessors,
+     *  lifted to just before them) before priority · a cell with an open predecessor is not goaled · the top ranked cells no path
+     *  can take are named on a `roster-blocked` row · a top ranked cell carded/failed without a PR goes back once (revive). null =
+     *  no roster section (priority-only pick, the pre-roster conductor). */
+    readonly roster: {
+      readonly follow: boolean;
+      readonly predecessorGate: boolean;
+      readonly blockedTop: number;
+      readonly reviveTop: number;
+      readonly reviveAfterH: number;
+      readonly reviveMax: number;
+    } | null;
   };
   readonly route: { readonly rules: readonly RouteRule[]; readonly default: Route };
   readonly cards: { readonly from: string; readonly to: string };
@@ -208,6 +225,13 @@ function rec(v: unknown, at: string): Rec { if (!isRec(v)) throw new Error(`flee
 function str(d: Rec, k: string, at: string): string {
   const v = d[k]; if (typeof v !== 'string' || !v) throw new Error(`fleet-conductor policy: ${at}.${k} must be a non-empty string`); return v;
 }
+function rosterOf(raw: unknown): FleetConductorPolicy['board']['roster'] {
+  if (raw === undefined || raw === null) return null;
+  const r = rec(raw, 'board.roster');
+  const flag = (k: string): boolean => { if (typeof r[k] !== 'boolean') throw new Error(`fleet-conductor policy: board.roster.${k} must be true or false`); return r[k] as boolean; };
+  return { follow: flag('follow'), predecessorGate: flag('predecessor_gate'), blockedTop: num(r, 'blocked_top', 'board.roster', false),
+    reviveTop: num(r, 'revive_top', 'board.roster', false), reviveAfterH: num(r, 'revive_after_h', 'board.roster', false), reviveMax: num(r, 'revive_max', 'board.roster', false) };
+}
 function num(d: Rec, k: string, at: string, positive = true): number {
   const v = d[k];
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (positive && v === 0)) throw new Error(`fleet-conductor policy: ${at}.${k} must be a ${positive ? 'positive' : 'non-negative'} number`);
@@ -313,6 +337,7 @@ export function parseFleetConductorPolicy(doc: unknown, layout?: HostLayout): Fl
       timeoutSec: num(b, 'timeout_sec', 'board'), priorities: strs(b, 'priorities', 'board'), statuses: strs(b, 'statuses', 'board'),
       evidenceMarker: str(b, 'evidence_marker', 'board'), skip: strs(b, 'skip', 'board', true),
       kinds, defaultKind, worlds, defaultWorld: str(b, 'default_world', 'board'),
+      roster: rosterOf(b.roster),
     },
     route: { rules, default: routeDefault },
     cards: { from: str(c, 'from', 'cards'), to: str(c, 'to', 'cards') },
@@ -464,19 +489,32 @@ export function splitOf(x: Pick<BoardItem, 'source' | 'body'>): Candidate['split
   return undefined;
 }
 
+/** ROSTER-SUPPLY-FOLLOW-RANK: ranked before unranked, then by rank · 0 when neither is ranked (the priority order stands). */
+/** ROSTER-SUPPLY-FOLLOW-RANK: goal rows by their kept roster place (ranked first) · 0 when neither carries one. */
+export function rosterRowCmp(a: { rosterRank?: number }, b: { rosterRank?: number }): number {
+  const ra = a.rosterRank ?? Number.POSITIVE_INFINITY; const rb = b.rosterRank ?? Number.POSITIVE_INFINITY;
+  return ra === rb ? 0 : ra < rb ? -1 : 1;
+}
+export function rosterCmp(rank: ReadonlyMap<string, number> | undefined, a: string, b: string): number {
+  if (!rank?.size) return 0;
+  const ra = rank.get(a) ?? Number.POSITIVE_INFINITY; const rb = rank.get(b) ?? Number.POSITIVE_INFINITY;
+  return ra === rb ? 0 : ra < rb ? -1 : 1;
+}
+
 /** Rank board cells within the given limit. The read node admits cells before ranking. */
-export function pickCandidates(version: string, items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, limit: number, nowMs = Date.now()): Candidate[] {
+export function pickCandidates(version: string, items: readonly BoardItem[], taken: ReadonlySet<string>, p: FleetConductorPolicy, limit: number, nowMs = Date.now(), rank?: ReadonlyMap<string, number>): Candidate[] {
   const prio = (x: BoardItem): number => p.board.priorities.indexOf(x.priority ?? '');
   const kindRank = (x: BoardItem): number => { const k = p.board.kinds.findIndex(k => x.id.startsWith(k.prefix)); return k < 0 ? p.board.kinds.length : k; };
   return items
     .filter(x => boardCandidateEligible(x, taken, p, nowMs))
     .map((x, i) => ({ x, i }))
-    .sort((a, b) => prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i)
+    .sort((a, b) => rosterCmp(rank, a.x.id, b.x.id) || prio(a.x) - prio(b.x) || kindRank(a.x) - kindRank(b.x) || a.i - b.i)
     .slice(0, Math.max(0, limit))
     .map(({ x }) => {
       const contract = cellContractOf(x);
       const split = splitOf(x);
-      return { ...(split ? { split } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
+      const rr = rank?.get(x.id);
+      return { ...(split ? { split } : {}), ...(rr !== undefined ? { rosterRank: rr } : {}), id: x.id, version, priority: x.priority ?? '', title: (x.title ?? '').trim(), done: (x.doneCriterion ?? '').trim(),
         kind: kindOf(x.id, p), world: worldOf(x.id, p), ...(contract ? { contract } : {}) };
     });
 }
@@ -515,11 +553,11 @@ export function inheritedContract(g: { id: string; kind: string; goal?: string; 
 
 /** Candidates from several boards (working board first, then the future boards in release order) → one list: priority first
  *  across every board (all P0 before any P1), then board order, then each board's own order · ≤ limit. Each keeps its board. */
-export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: FleetConductorPolicy, limit: number): Candidate[] {
+export function mergeBoards(perBoard: ReadonlyArray<readonly Candidate[]>, p: FleetConductorPolicy, limit: number, rank?: ReadonlyMap<string, number>): Candidate[] {
   const prio = (c: Candidate): number => p.board.priorities.indexOf(c.priority);
   const seen = new Set<string>();
   return perBoard.flatMap((cs, b) => cs.map((c, i) => ({ c, b, i })))
-    .sort((x, y) => prio(x.c) - prio(y.c) || x.b - y.b || x.i - y.i)
+    .sort((x, y) => rosterCmp(rank, x.c.id, y.c.id) || prio(x.c) - prio(y.c) || x.b - y.b || x.i - y.i)
     .filter(({ c }) => (seen.has(c.id) ? false : (seen.add(c.id), true)))
     .slice(0, Math.max(0, limit)).map(({ c }) => c);
 }

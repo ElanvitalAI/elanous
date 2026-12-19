@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ATELIER-D1-CONNECT-TEST-REALPATH": {
+      "expect": "green",
+      "reason": "The Studio connect suite passes through a symlinked temporary directory.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

@@ -1,12 +1,22 @@
 // SMART-RECEIPT-GAPS-REVIEW (0.4.18 P0 · 대표 12-17 «스마트 영수증 보강») — who added `--full`, and why, reaches the `self review` child.
 // Scene on the real review route loop (runRoutedReview · only gh / usage / the child faked): a delta over budget makes the router
 // retry `--full` — that child carries `review-route:retry-full|<why>`; a caller's own `--full` is never re-labelled by the router.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { runRoutedReview } from '../../llm-route/route-cli.js';
 import type { RouterPorts, RouterState } from '../../llm-route/router.js';
 import { DEFAULT_ROUTE_POLICY } from '../../llm-route/route-store.js';
-import { loadReviewMixPolicy } from '../review-mix/index.js';
+import { loadCard } from '../../loop-agent/card.js';
+import { withPolicies } from '../../loop-agent/policy-context.js';
+import type { BodyCtx } from '../../loop-agent/runtime.js';
+import { createReviewLoopBody, type ReviewLoopDeps } from '../../loop-agent/v3/review-loop-kind.js';
+import { loadReviewMixPolicy, REVIEWERS } from '../review-mix/index.js';
 import { REVIEW_FULL_BY_ENV, fullByValue, fullRequestOf } from './full-request.js';
+
+import { proactiveGreenWaits } from './index.js';
+import { livePullPolicy } from '../work-pull/index.js';
 
 describe('full-request — the adder of --full is recorded', () => {
   test('value round-trips · absent env = direct cli · newlines and pipes cannot forge a second field', () => {
@@ -52,4 +62,54 @@ describe('full-request — the adder of --full is recorded', () => {
     const { calls } = route(['--full']);
     expect(calls.every(c => c.full && c.by === undefined)).toBe(true);
   });
+});
+
+test('proactive GREEN requests use roster, board priority and receipt age, excluding closed or unknown draft state', () => {
+  const prs = [1, 2, 3, 4, 5, 6].map(number => ({
+    number, headRefOid: String(number).repeat(40), files: [], state: number === 5 ? 'CLOSED' : 'OPEN',
+    ...(number === 6 ? {} : { isDraft: false }), body: `칸: CELL-${number}`,
+  }));
+  const cells = prs.map(({ number }) => ({ id: `CELL-${number}`, priority: number === 2 ? 'P0' : 'P1' }));
+  const waits = proactiveGreenWaits([...prs, ...prs], cells, livePullPolicy().policy, new Map([['CELL-4', 0]]), pr => 10 - pr);
+  expect(waits.map(w => w.pr)).toEqual([4, 2, 3, 1]);
+});
+
+test('proactive GREEN candidate without an eligible reviewer creates neither waiver-card steps nor organChoices', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'proactive-no-waiver-'));
+  try {
+    const now = new Date('2026-12-18T12:00:00Z');
+    const card = loadCard('review-loop');
+    const reviewer = REVIEWERS[0]!;
+    const proactiveHead = 'a'.repeat(40);
+    const explicitHead = 'b'.repeat(40);
+    const deps: ReviewLoopDeps = {
+      landRows: () => [],
+      trainRequests: () => [{ pr: 202, head: explicitHead, since: now.toISOString(), trainAskedAt: now.toISOString() }],
+      proactiveGreenWaits: () => [{ pr: 101, head: proactiveHead, since: now.toISOString(), proactive: true }],
+      decide: pr => ({
+        pr, primary: reviewer, reviewer: null, order: [], fallback: [],
+        blocked: { [reviewer]: 'pace' }, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: 'no reviewer',
+      }),
+      freeSlots: () => 1,
+      result: () => null,
+      alive: () => true,
+      logTail: () => '',
+      start: () => ({ ok: false, why: 'unexpected start' }),
+      release() {},
+      heartbeat() {},
+      stop: () => true,
+      writeTriage: () => false,
+      post: () => null,
+    };
+    const body = createReviewLoopBody({ stateRoot, card }, deps);
+    const ctx = { now, card } as BodyCtx;
+    const obs = await withPolicies(card.policies, () => Promise.resolve(body.observe(ctx)));
+    const planned = body.plan(obs, ctx);
+    const organChoices = (obs as { elan?: { organChoices?: Array<{ action: string; target?: string }> } }).elan?.organChoices ?? [];
+    expect(planned.some(a => a.action === 'waiver-card' && a.target?.startsWith('101@'))).toBe(false);
+    expect(organChoices.some(c => c.action === 'waiver-card' && c.target?.startsWith('101@'))).toBe(false);
+    expect(planned.some(a => a.action === 'waiver-card' && a.target?.startsWith('202@'))).toBe(true);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
 });

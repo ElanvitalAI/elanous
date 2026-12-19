@@ -38,6 +38,7 @@ import { checklistHistory, listChecklist, type Checklist } from '../release-loop
 import { readSchedules, releasedVersion } from '../release-loop/feature-store.js';
 import { runOpDecide, type OpDecideCandidate } from './op-decide.js';
 import { readHandedCells, readTrafficSignal, type TrafficSignalRead } from './traffic-signal.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 // `kind`/`createdAt` are the V3 shadow-compare keys (내부 문서 `METHOD-v3-shadow-compare-2026-10-02` · MK 10-02 18:54).
 export type SeatItem = { source: 'request' | 'checklist' | 'hook' | 'seat-question' | 'idle'; kind?: 'request' | 'cell' | 'hook-task' | 'seat-question'; id: string; title: string; text: string; evidence?: string; status?: string; version?: string; seat?: string; evidenceHash?: string; asOf?: string; queuedAt?: string; createdAt?: string; from?: SeatId; idleRung?: 1 | 2 | 3 | 4 | 5 };
@@ -1295,7 +1296,7 @@ export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promis
     watchNeighbors(at);
   }, deps.heartbeatIntervalMs ?? heartbeatEveryMs / 2);
   heartbeatTimer.unref();
-  if (seat === 'OP') opDecidePass(config, deps, now, path, stateRoot, ledger);
+  if (isOpFaceSeat(seat)) opDecidePass(config, deps, now, path, stateRoot, ledger);
   let turnError: unknown;
   try {
   if (config.mode === 'on' && config.questions === 'on') {
@@ -1421,11 +1422,11 @@ export async function runSeatLoopOnce(seat: string, deps: SeatDeps = {}): Promis
       observe('tc-shadow-candidate', { seat, candidate });
     }
   }
-  if (seat === 'OP' && config.mode === 'live-safe') {
+  if (isOpFaceSeat(seat) && config.mode === 'live-safe') {
     const unreadable = checkOpLandingCutoff(deps, now, path, stateRoot);
     if (unreadable) return unreadable;
   }
-  if (seat === 'OP' && !seatQuestions(stateRoot, 'OP').some((question) =>
+  if (isOpFaceSeat(seat) && !seatQuestions(stateRoot, 'OP').some((question) =>
     !hasSeatAnswer(stateRoot, question)
     && !handledKeys(ledger, config.mode !== 'on' || config.questions !== 'on', stateRoot).has(`seat-question::${question.id}`))) {
     const append = deps.append ?? defaultAppend;

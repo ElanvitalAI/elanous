@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
 import { buildFederationLadder, handClosedOn, readHandMail } from '../msg/hand-raise-ladder.js';
-import { busPost, readAcks } from '../op-context-bus/bus.js';
+import { busPost, readAcks, readBus } from '../op-context-bus/bus.js';
 import { answerOwnHands, foldOwnBacklog, ownBusSpaces, runOwnInboxPass, undoBacklogFold } from './own-inbox-pass.js';
 import { loopVoiceLine } from './voice-line.js';
 import { budget, withTickBudget } from '../kit/tick-clock/index.js';
@@ -109,7 +109,8 @@ test('the pass reads the bus like a tab: an item addressed to the agent rides th
     const q = store.post({ from: 'TC', to: 'TRAIN-MANAGER', kind: 'question', body: '다음 착지 순서?' }).id;
     const bodies: string[] = [];
     const r = await runOwnInboxPass({ address: 'TRAIN-MANAGER', l0: 'OP', space: 'OP', store, stateRoot: dir, now: new Date(),
-      voice: async (m) => { bodies.push(m.body); return { reply: `#${q} 다음은 #40950`, refs: [], folded: false }; } });
+      voice: async (m) => { bodies.push(m.body); return { reply: `#${q} 다음은 #40950`, refs: [], folded: false, model: 'test/brain' }; }, // ELAN-CONTEXT-RECEPTOR: a named model = the digest was thought over
+      bus: (item, space) => { const p = busPost(dir, item, { space }); return p.kind === 'posted' ? p.entry.id : p.id; } }); // ⊕ the «맥락 수용» status goes back on the bus
     expect(r).toMatchObject({ read: 1, answered: 1, seen: 1, busRead: 2 });
     expect(r.busAcked.sort()).toEqual(['HQ', 'OP']);
     expect(bodies.length).toBe(1);
@@ -118,7 +119,10 @@ test('the pass reads the bus like a tab: an item addressed to the agent rides th
     expect(readAcks(dir, 'OP').map(x => [x.id, x.by])).toEqual([[h.kind === 'posted' ? h.entry.id : '?', 'TRAIN-MANAGER']]);
     expect(readAcks(dir, 'HQ').map(x => x.by)).toEqual(['TRAIN-MANAGER']);
     const again = await runOwnInboxPass({ address: 'TRAIN-MANAGER', l0: 'OP', space: 'OP', store, stateRoot: dir, now: new Date(), voice: async () => { throw new Error('not called'); } });
-    expect(again).toMatchObject({ read: 0, busRead: 0, busAcked: [] });
+    // the only new bus row is its own «맥락 수용» status (refs bus:<handoff>) — read and acked, no voice turn, no second receptor
+    expect(again).toMatchObject({ read: 0, busRead: 1, busAcked: ['OP'] });
+    expect(again?.receptor).toBeUndefined();
+    expect(readBus(dir, 'OP').filter(i => i.type === 'status' && i.from === 'TRAIN-MANAGER').map(i => i.refs)).toEqual([[`bus:${h.kind === 'posted' ? h.entry.id : '?'}`]]);
   } finally { store.close(); }
 });
 

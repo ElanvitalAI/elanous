@@ -1,3 +1,4 @@
+import type { MissingScene } from '../jud-loop-e4/scene-missing.js';
 // LOOP-AGENT-SCALE-OUT (0.4.1 P0 · WORKER-UNIFY §6) — shared horizontal scale-out kit for any loop agent.
 //
 // S: one loop agent (e.g. judge-butler) ran heavy items serially inside a single tick; under burst load
@@ -27,6 +28,7 @@ export interface ScaleWorkItem {
   readonly estDurationMs: number;
   readonly estCostUsd: number;
   /** JUDGE-SCALE-OUT-WIRE: the preferred supply lane (e.g. a reviewer half) — a plan without it never blocks the item. */
+  readonly scenePath?: string;
   readonly lane?: string;
 }
 
@@ -215,6 +217,31 @@ export class ScaleOutExecutor {
   private readonly nowFn: () => number;
   private readonly queue: ScaleWorkItem[] = [];
   private readonly active = new Map<string, InternalLease>(); // keyed by workerId
+  private readonly missingScenes = new Map<string, MissingScene>();
+
+  holdScene(lease: LeasedCapsule, path?: string): void {
+    const { cell, head } = lease.item;
+    path ??= lease.item.scenePath;
+    this.missingScenes.set(lease.shardKey, { cell, head, ...(path ? { path } : {}) });
+  }
+
+  // Keep the unsigned commit across wakes. An unavailable mailbox retries delivery only.
+  refreshScenes(port: { present(path: string): boolean; supply(row: MissingScene): void }): void {
+    for (const [key, row] of this.missingScenes) {
+      const present = !!row.path && port.present(row.path);
+      if (present && row.wasPresent === false) {
+        this.committedShards.delete(key);
+        this.missingScenes.delete(key);
+        continue;
+      }
+      row.wasPresent = present;
+      if (!row.sent) {
+        port.supply(row);
+        row.sent = true;
+      }
+    }
+  }
+
   private readonly committedShards = new Set<string>();
   private readonly committedItems = new Set<string>();
   private readonly knownShards = new Set<string>();
@@ -867,6 +894,7 @@ export class ScaleOutExecutor {
       queue: [...this.queue],
       active: [...this.active.values()].filter((e) => e.state === 'working' || e.state === 'stalled').map((e) => ({ lease: e.lease, expiresAtMs: e.expiresAtMs, state: e.state })),
       committed: [...this.committedShards],
+      missingScenes: Object.fromEntries(this.missingScenes),
       known: [...this.knownShards],
       capsuleSeq: this.capsuleSeq,
       budgetEpisodeOpen: this.budgetEpisodeOpen,
@@ -883,6 +911,7 @@ export class ScaleOutExecutor {
     this.queue.splice(0, this.queue.length, ...st.queue);
     this.active.clear();
     for (const a of st.active) this.active.set(a.lease.workerId, { lease: a.lease, completeCb: null, state: a.state === 'stalled' ? 'stalled' : 'working', expiresAtMs: a.expiresAtMs });
+    this.missingScenes.clear(); for (const [k, v] of Object.entries(st.missingScenes ?? {})) this.missingScenes.set(k, v);
     this.committedShards.clear(); for (const k of st.committed) this.committedShards.add(k);
     this.knownShards.clear(); for (const k of st.known) this.knownShards.add(k);
     this.capsuleSeq = Math.max(this.capsuleSeq, st.capsuleSeq);
@@ -935,6 +964,7 @@ export interface ScaleOutState {
   readonly queue: readonly ScaleWorkItem[];
   readonly active: ReadonlyArray<{ readonly lease: LeasedCapsule; readonly expiresAtMs: number; readonly state: 'working' | 'stalled' | 'done' | 'failed' }>;
   readonly committed: readonly string[];
+  readonly missingScenes?: Readonly<Record<string, MissingScene>>;
   readonly known: readonly string[];
   readonly capsuleSeq: number;
   readonly budgetEpisodeOpen: boolean;

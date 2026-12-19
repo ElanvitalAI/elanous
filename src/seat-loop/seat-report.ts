@@ -14,6 +14,7 @@ import { readTaskAgentCover } from '../cli/tasks-cli.js';
 import { formatTaskAgentCover } from '../task-agent/cover.js';
 import type { TasksCliDeps } from '../cli/tasks-cli.js';
 import { seatDay, seatLedgerPath, type OpCandidate, type SeatEntry } from './seat-loop.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export type SeatReportDeps = {
   root?: string;
@@ -96,7 +97,7 @@ export async function seatReport(seat: string, deps: SeatReportDeps = {}): Promi
       filtered[entry.candidate.verdict] += 1;
       continue;
     }
-    if (seat === 'OP' && entry.candidate && 'verdict' in entry.candidate) {
+    if (isOpFaceSeat(seat) && entry.candidate && 'verdict' in entry.candidate) {
       if (entry.candidate.verdict === 'none') {
         if (entry.candidate.id) {
           const key = entry.candidate.kind === 'unassigned-cell'
@@ -129,7 +130,7 @@ export async function seatReport(seat: string, deps: SeatReportDeps = {}): Promi
   const opDetail = (classified.length ? ` · 결정 카드 후보: ${classified.filter((row) => row.kind === 'card').map((row) => row.text).join(' / ') || '없음'} · OP 가 할 일: ${classified.filter((row) => row.kind === 'todo').map((row) => row.text).join(' / ') || '없음'}` : '')
     + (filtered.auto + filtered.route ? ` · 카드 거르기: 자동 ${filtered.auto} · 넘김 ${filtered.route}` : '');
   let draftDetail = '';
-  if (seat === 'OP') {
+  if (isOpFaceSeat(seat)) {
     try {
       const metrics = await (deps.draftMetrics ?? (async (clock: Date) => {
         const [{ resolveRepositoryName }, { githubDraftSweepAdapters }] = await Promise.all([

@@ -36,10 +36,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       };
     };
     const both = lane([['minim5', 18], ['msb1', 11]]);
+    // The setup needs a genuine host-bound freeze. Spare room at verification now keeps the step.
+    const busy = lane(both.open.map(({ host }) => [host, 1]));
     const freeze = (tick: ReturnType<typeof run>) => {
       tick(4, 10, 80, both, 0);                       // 04:04 4 → 10
-      tick(10, 20, 81, both, 10);                     // verify 4→10 (no land) · 10 → 20
-      return tick(20, 29, 81, both, 20);              // verify 10→20 (no land) → frozen · own up-step held
+      tick(10, 20, 81, busy, 10);                     // verify 4→10 (no land) · 10 → 20
+      return tick(20, 29, 81, busy, 20);              // verify 10→20 (no land) → frozen · own up-step held
     };
     // C1 · U1 — msb1 leaves (registry health down) · spot hosts open
     const lost = run('lost');

@@ -115,7 +115,7 @@ export function fileWaveIo(stateRoot: string): WaveIo {
     // Before waveId existed, startedAt was the ledger identity.
     const waveId = wave.waveId ?? wave.startedAt;
     if (readUpdateAllWaveHistory(stateRoot, Number.MAX_SAFE_INTEGER).some(row => row.waveId === waveId)) return;
-    const rows = wave.rows.map(row => ({ target: row.tab, ok: row.result === 'updated' || row.result === 'skipped', cause: row.cause ?? null }));
+    const rows = wave.rows.map(row => ({ target: row.tab, ok: row.result === 'updated' || row.result === 'skipped' || row.result === 'skipped-unreachable', cause: row.cause ?? null }));
     const causeCounts: Record<string, number> = Object.create(null);
     for (const row of rows) if (row.cause !== null) causeCounts[row.cause] = (causeCounts[row.cause] ?? 0) + 1;
     if (!appendAuditSafe(historyPath, 'update-all-wave-history/1',

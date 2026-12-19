@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SEAT-RENAME-DIRECTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "CEO request reaches the DIRECTOR seat (OP before the cutover); coordinator prescriptions stay with the OP organ; DIRECTOR holds the OP seat rights and reads the OP organ."
+    }
+  }
+}

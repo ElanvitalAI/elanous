@@ -19,15 +19,18 @@ const POLICY = readFileSync('graphs/policies/guardian-spot-workers.yaml', 'utf8'
 /** The r8g.2xlarge ⊕ gcp ⊕ on-demand subset — the tests that pin prices/caps of that shape (the diversified shapes are tested on their own). */
 const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.offers.filter(o => o.type === 'r8g.2xlarge' || o.provider === 'gcp') });
 
+/** the pace arithmetic below was written against the 3,000,000원 month (≈ $2,143) — pinned here so the shipped value (대표 12-19
+ *  4,200,000원) is asserted once, by name, and these cases keep testing the rule, not the number */
+const at3m = <T extends { budget: { monthlyKrw: number } }>(p: T): T => ({ ...p, budget: { ...p.budget, monthlyKrw: 3000000 } });
 test('policy: the checked-in file parses · a missing number throws (never launches on a guess)', () => {
   const p = loadSpotPolicy();
-  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 3000000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
+  expect([p.fleet.maxWorkers, p.budget.monthlyKrw, p.offers.length, p.drillOffer.type, p.onboard.registerRoles]).toEqual([20, 4200000, 22, 'r8g.xlarge', ['gate', 'test', 'hand']]);
   expect(() => parseSpotPolicy(POLICY.replace('  horizon_h: 4', '  horizon_h: four'))).toThrow('budget.horizon_h must be a non-negative number');
   expect(() => parseSpotPolicy(POLICY.replace('provider: gcp, market: spot', 'provider: azure, market: spot'))).toThrow('provider must be aws|gcp');
 });
 
 test('rankOffers: cap · spike · gcp unpriced · budget · mass hold · spot before on-demand', () => {
-  const p = r8gOnly(loadSpotPolicy());
+  const p = at3m(r8gOnly(loadSpotPolicy()));
   const od = { 'r8g.2xlarge': 0.56848 };
   const a = rankOffers(p, { prices: { 'aws-spot-r8g-2xl-c': 0.36, 'aws-spot-r8g-2xl-a': 0.2, 'aws-spot-r8g-2xl-b': 0.2 }, onDemand: od, hold: null, spentUsd: 0 });
   expect(a.usable.map(u => u.offer.id)).toEqual(['aws-spot-r8g-2xl-a', 'aws-spot-r8g-2xl-b', 'aws-od-r8g-2xl-b']);
@@ -194,12 +197,12 @@ test('the floor rides its own daily cap ($12): a third floor slot would not fit,
   const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z', 0.26), worker('spot-b', 'ready', '2026-12-15T00:10:00Z', 0.26)] };
   // (0.26 + 0.26 + the cheapest cap 0.35) × 24 = 20.88 > 12
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 } }) as never, p, NOW).map(c => c.deny)).toEqual(['floor cap: $20.88/day > $12/day']);
-  const p2 = r8gOnly(loadSpotPolicy());
+  const p2 = at3m(r8gOnly(loadSpotPolicy()));
   expect(guardSpot(two, facts({ load: { 'spot-a': 1, 'spot-b': 1 }, runRateUsd: 8.12 }) as never, p2, NOW).map(c => [c.action, c.allowed, c.deny])).toEqual([['launch', false, 'runaway: budget pace $3456 > $2143']]);
 });
 
 test('budget pace: above the floor a launch is denied at month end over budget, and a breach shrinks the newest worker', () => {
-  const p = r8gOnly(loadSpotPolicy());
+  const p = at3m(r8gOnly(loadSpotPolicy()));
   const two = { ...emptyFleet(), workers: [worker('spot-a', 'ready', '2026-12-15T00:00:00Z'), worker('spot-b', 'ready', '2026-12-15T00:10:00Z')] };
   const slots = { stages: { test: { cap: 7, blocked: 'host-room', kpi: { waitPerSlot: 12 } } } };
   const d = demandExtra(slots, p, 3)!;
@@ -356,10 +359,12 @@ test('SPOT-JOIN-HQ-KEY: the actuator refuses a launch before any cloud call when
 test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commit · no HQ commit = check only', () => {
   const p = loadSpotPolicy();
   const sha = '91b5660089593eec2a6b5974ac8925f20f34b71c';
-  expect(catchupArg(p, sha)).toEqual({ wantSha: sha, sourceDir: 'source/elanous-ready', aptPackages: ['ripgrep', 'zsh'] });
-  expect(catchupArg(p, null)).toEqual({ aptPackages: ['ripgrep', 'zsh'] });
-  expect(catchupArg(p, 'not-a-sha')).toEqual({ aptPackages: ['ripgrep', 'zsh'] });
-  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual({ aptPackages: ['ripgrep', 'zsh'] });
+  expect(catchupArg(p, sha)).toMatchObject({ wantSha: sha, sourceDir: 'source/elanous-ready', aptPackages: ['ripgrep', 'zsh'] });
+  const { nativePackages, repoPaths } = catchupArg(p, null);
+  expect(nativePackages).toContain('node-pty@^1.1.0');
+  expect(catchupArg(p, null)).toEqual({ nativePackages, repoPaths, aptPackages: ['ripgrep', 'zsh'] });
+  expect(catchupArg(p, 'not-a-sha')).toEqual({ nativePackages, repoPaths, aptPackages: ['ripgrep', 'zsh'] });
+  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual({ nativePackages, repoPaths, aptPackages: ['ripgrep', 'zsh'] });
   // the actuator: a worker already at the commit passes without touching the checkout; an older one runs the update, then must match
   const home = mkdtempSync(join(tmpdir(), 'spot-cu-'));
   try {
@@ -422,7 +427,7 @@ test('SPOT-CATCHUP-NO-ACTOR: the remote self-update names an actor (ACTOR → TR
 
 test('SPOT-GATE-MIRROR: catch-up prepares the remote pregate mirror (bare · HEAD=main) · a bad path is refused', () => {
   const p = loadSpotPolicy();
-  expect(catchupArg(p, null, '~/mirror/elanous-agent.git')).toEqual({ aptPackages: ['ripgrep', 'zsh'], gateMirror: '~/mirror/elanous-agent.git' });
+  expect(catchupArg(p, null, '~/mirror/elanous-agent.git')).toMatchObject({ aptPackages: ['ripgrep', 'zsh'], gateMirror: '~/mirror/elanous-agent.git' });
   const home = mkdtempSync(join(tmpdir(), 'spot-gm-'));
   try {
     const bin = join(home, '.bun', 'bin'); spawnSync('mkdir', ['-p', bin]);

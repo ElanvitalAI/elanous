@@ -31,7 +31,9 @@ export interface DatedFactor { readonly fromMs: number | null; readonly untilMs:
 export interface PacingRules { readonly spillTo: readonly string[];
   /** LLM-HYDROGEN-SUB-FIRST (대표 12-07): a spill payer's member gets weight only when every subscription member of the row is at 0. */
   readonly prepaidLast?: boolean; readonly target: number; readonly warmAbove: number; readonly hotAbove: number; readonly coldBelow: number; readonly coldWindowHours: number; readonly minElapsedPercent: number; readonly windowHours: Readonly<Record<string, number>> }
+type CurvePoint = readonly [used: number, factor: number];
 export interface MixPolicy {
+  readonly usageCurve?: { readonly enabled: boolean; readonly points: Readonly<Record<string, readonly CurvePoint[]>> };
   readonly pacing: PacingRules;
   readonly adjust: Readonly<Record<PaceState, number>>;
   readonly payers: Readonly<Record<string, string>>;
@@ -75,6 +77,28 @@ export function parseMix(raw: unknown, file = 'mix.yaml'): { policy: MixPolicy |
   }
   const payers: Record<string, string> = {};
   if (isObj(raw.payers)) for (const [k, v] of Object.entries(raw.payers)) if (typeof v === 'string' && v.trim()) payers[k] = v.trim(); else errors.push(`${file} payers.${k}: a payer name`);
+  const points: Record<string, CurvePoint[]> = Object.create(null);
+  const curve = raw.usage_curve;
+  if (curve !== undefined && !isObj(curve)) errors.push(`${file} usage_curve: expected a map`);
+  if (isObj(curve)) {
+    if (curve.enabled !== undefined && typeof curve.enabled !== 'boolean') errors.push(`${file} usage_curve.enabled: expected boolean`);
+    for (const [payer, row] of Object.entries(curve)) {
+      if (payer === 'enabled') continue;
+      const path = `${file} usage_curve.${payer}`;
+      if (!isObj(row) || !Object.keys(row).length) { errors.push(`${path}: expected at least one point`); continue; }
+      const sorted: CurvePoint[] = [];
+      for (const [key, value] of Object.entries(row)) {
+        const used = Number(key);
+        if (!/^\d+(?:\.\d+)?$/.test(key) || used > 100 || sorted.some(([x]) => x === used))
+          errors.push(`${path}.${key}: expected a unique percentage 0–100`);
+        else if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)
+          errors.push(`${path}.${key}: expected a multiplier 0–1`);
+        else sorted.push([used, value]);
+      }
+      points[payer] = sorted.sort(([a], [b]) => a - b);
+    }
+  }
+  const usageCurve = { enabled: isObj(curve) && curve.enabled !== false, points };
   const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   const forbidMembers: Partial<Record<'always' | MixPhase, string[]>> = Array.isArray(raw.forbid_members) ? { always: strList(raw.forbid_members) } : {};
   if (isObj(raw.forbid_members)) for (const [k, v] of Object.entries(raw.forbid_members)) {
@@ -116,7 +140,7 @@ export function parseMix(raw: unknown, file = 'mix.yaml'): { policy: MixPolicy |
       mix[use]![ph as MixPhase] = out;
     }
   }
-  return { policy: { pacing, adjust, payers, forbidMembers, phases, dated, mix }, errors };
+  return { policy: { pacing, adjust, usageCurve, payers, forbidMembers, phases, dated, mix }, errors };
 }
 
 // ── pace ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -138,6 +162,7 @@ export interface PaceRow {
   /** null = not judged (no usage / window fact). */
   readonly pace: number | null;
   readonly state: PaceState;
+  readonly curveFactor?: number;
   readonly factor: number;
   readonly elapsedPercent: number | null;
   readonly hoursLeft: number | null;
@@ -153,6 +178,23 @@ export interface PaceRow {
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
 const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export function usageCurveFactor(policy: Pick<MixPolicy, 'usageCurve'>, payer: string, usedPercent: number | null): number {
+  const curve = policy.usageCurve;
+  if (!curve?.enabled || usedPercent === null || !Number.isFinite(usedPercent)) return 1;
+  const points = curve.points[payer];
+  if (!points?.length) return 1;
+  let [x, y] = points[0]!;
+  if (usedPercent <= x) return y;
+  for (let i = 1; i < points.length; i++) {
+    const [next, value] = points[i]!;
+    if (usedPercent === next) return value;
+    if (usedPercent < next) return y + (value - y) * ((usedPercent - x) / (next - x));
+    x = next;
+    y = value;
+  }
+  return y;
+}
 
 /** Pure: one subscription window's pace. */
 export function paceOf(i: PaceInput, rules: PacingRules, adjust: Readonly<Record<PaceState, number>>): PaceRow {
@@ -183,7 +225,17 @@ export function paceOf(i: PaceInput, rules: PacingRules, adjust: Readonly<Record
     dailyTargetPercent: r1(remaining / daysLeft), dailyActualPercent: r1(dailyActual), projectedFullMs, why };
 }
 
-/** The usage snapshot row shape this module reads (statusline llm-usage · guardian fuel UsageAccount). */
+/** Live snapshots and the weekly simulator share this subscription-only adjustment. */
+export function subscriptionPaceOf(input: PaceInput, policy: MixPolicy): PaceRow {
+  // A window whose reset has passed says nothing about the new one — judge it as unknown (factor 1 · never the old used %).
+  const expired = input.endMs !== null && input.endMs <= input.nowMs;
+  const row = paceOf(expired ? { ...input, usedPercent: null } : input, policy.pacing, policy.adjust);
+  const curveFactor = usageCurveFactor(policy, row.provider, row.usedPercent);
+  // No rounding: a small positive tail (e.g. claude 79.9 % → 0.002) must reach the consumers, never a silent 0 before the end point.
+  return { ...row, curveFactor, factor: row.factor * curveFactor,
+    why: `${row.why} · curve ×${r2(curveFactor)} @${row.usedPercent ?? '?'}%` };
+}
+
 export interface UsageRowLike { readonly provider: string; readonly account: string; readonly usedPercent: number | null; readonly resetsIn?: string; readonly resetsAt?: number; readonly leftUsd?: number; readonly status: string }
 /** Usage-snapshot provider names → payer names (the snapshot says `codex`). */
 export const SNAPSHOT_PAYER: Readonly<Record<string, string>> = { codex: 'openai-codex' };
@@ -262,7 +314,7 @@ export function paceRowsWithBudgets(
     const wh = windowHoursOf(policy.pacing, id);
     if (wh === null && u.usedPercent === null) continue; // not a window we know (e.g. zai extra-usage)
     const left = typeof u.resetsAt === 'number' ? u.resetsAt - nowMs : (() => { const ms = parseResetsIn(u.resetsIn); return ms === null ? null : ms - (nowMs - snapshotTs); })();
-    out.push(paceOf({ id, usedPercent: u.status === 'ok' ? u.usedPercent : null, capPercent: cap, windowMs: wh === null ? null : wh * 3_600_000, endMs: left === null ? null : nowMs + left, nowMs }, policy.pacing, policy.adjust));
+    out.push(subscriptionPaceOf({ id, usedPercent: u.status === 'ok' ? u.usedPercent : null, capPercent: cap, windowMs: wh === null ? null : wh * 3_600_000, endMs: left === null ? null : nowMs + left, nowMs }, policy));
   }
   return out;
 }
@@ -278,7 +330,12 @@ export function payerFactors(rows: readonly PaceRow[], policy: MixPolicy, opPhas
   const ph = (opPhase && policy.phases[opPhase]) || {};
   const dated = nowMs === undefined ? [] : datedInForce(policy, nowMs);
   const payers = new Set([...Object.values(policy.payers), ...Object.keys(out), ...Object.keys(ph), ...dated.flatMap(d => Object.keys(d.payers))]);
-  for (const p of payers) out[p] = r2(dated.reduce((f, d) => f * (d.payers[p] ?? 1), (out[p] ?? policy.adjust.unknown) * (ph[p] ?? 1)));
+  // 6 decimals for display stability — but a positive factor (usage-curve tail) never rounds to a silent 0 at the consumer.
+  for (const p of payers) {
+    const raw = dated.reduce((f, d) => f * (d.payers[p] ?? 1), (out[p] ?? policy.adjust.unknown) * (ph[p] ?? 1));
+    const rounded = Math.round(raw * 1e6) / 1e6;
+    out[p] = raw > 0 && rounded === 0 ? raw : rounded;
+  }
   return out;
 }
 
@@ -397,6 +454,8 @@ export interface MixLintContext {
 export function lintMix(policy: MixPolicy, ctx: MixLintContext, file = 'mix.yaml'): string[] {
   const out: string[] = [];
   const knownPayers = new Set([...ctx.payers, 'mixed']);
+  for (const payer of Object.keys(policy.usageCurve?.points ?? {}))
+    if (!Object.values(policy.payers).includes(payer)) out.push(`${file} usage_curve.${payer}: not a mapped payer`);
   for (const k of ctx.kinds) if (!(k in policy.payers)) out.push(`${file} payers.${k}: the DSP worker kind ${k} has no payer`);
   for (const [m, p] of Object.entries(policy.payers)) if (!knownPayers.has(p)) out.push(`${file} payers.${m}: ${p} is not a payer (${[...knownPayers].join(' · ')})`);
   for (const p of policy.pacing.spillTo) if (!knownPayers.has(p)) out.push(`${file} pacing.spill_to: ${p} is not a payer`);
@@ -443,7 +502,7 @@ export function paceUsageLines(rows: readonly PaceRow[], order: readonly string[
   const L = ['페이스 (graphs/policies/llm/mix.yaml · pace 1.0 = 창 끝에 상한에 딱 맞음)'];
   for (const r of rows) {
     const early = r.projectedFullMs !== null && r.endMs !== null && r.projectedFullMs < r.endMs;
-    L.push(`  ${r.id.padEnd(22)} 사용 ${r.usedPercent ?? '?'}%/${r.capPercent}% · pace ${r.pace ?? '-'} · ${STATE_KO[r.state]} ×${r.factor} · 하루 목표 ${r.dailyTargetPercent ?? '-'}%/일 · 실측 평균 ${r.dailyActualPercent ?? '-'}%/일 · 예상 소진 ${r.projectedFullMs === null ? '-' : kst(r.projectedFullMs)}${early ? ' ⚠ 창 끝 전' : ''} · 창 끝 ${kst(r.endMs)}`);
+    L.push(`  ${r.id.padEnd(22)} 사용 ${r.usedPercent ?? '?'}%/${r.capPercent}% · pace ${r.pace ?? '-'} · ${STATE_KO[r.state]} ×${r.factor}${r.curveFactor === undefined ? '' : ` · curve ×${r2(r.curveFactor)}`} · 하루 목표 ${r.dailyTargetPercent ?? '-'}%/일 · 실측 평균 ${r.dailyActualPercent ?? '-'}%/일 · 예상 소진 ${r.projectedFullMs === null ? '-' : kst(r.projectedFullMs)}${early ? ' ⚠ 창 끝 전' : ''} · 창 끝 ${kst(r.endMs)}`);
   }
   L.push(`  권장 소진 순서: ${order.join(' → ')}`);
   return L;
@@ -454,6 +513,10 @@ export function mixShowLines(policy: MixPolicy, phase: MixPhase, factors: Readon
   const L = [`mix (graphs/policies/llm/mix.yaml · ${phase} · eln phase ${opPhase ?? '-'}) — base% → now%`];
   const fl = Object.entries(factors).filter(([, f]) => f !== 1).map(([p, f]) => `${p}×${f}`);
   L.push(`  payer factors: ${fl.join(' · ') || 'all ×1'}`);
+  if (policy.usageCurve?.enabled) {
+    for (const [payer, points] of Object.entries(policy.usageCurve.points))
+      L.push(`  curve ${payer}: ${points.map(([x, y]) => `${x}% ×${y}`).join(' · ')}`);
+  } else L.push('  usage curve disabled');
   for (const d of policy.dated) L.push(`  dated: ${Object.entries(d.payers).map(([p, f]) => `${p}×${f}`).join(' · ')} ${d.fromMs === null ? '' : `from ${kst(d.fromMs)} `}until ${kst(d.untilMs)} — ${d.why}`);
   for (const [use, cols] of Object.entries(policy.mix)) {
     const base = cols[phase];

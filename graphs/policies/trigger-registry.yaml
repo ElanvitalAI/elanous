@@ -165,6 +165,14 @@ run_concurrency:
     # 12-13 15:07–16:47Z: 6 ordinary-share defers in 10 windows → 0 ordinary-share defers with reserve admission.
     # A judge first attempt can use the remaining starts even after the supervisor start share fills.
     capacity_reserve: [guardian-spot-workers, judge-butler]
+    # Ordinary starts per owner or loop.group within the shared window.
+    group_budget:
+      default: 2
+      range: [1, 5]
+      size_warn: 30
+      per_group:
+        GUARDIAN: 3
+        OP: 3
   # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
   # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
   # notifier · the silence readback) sat in «hq_max − reserve reached» behind LLM turns of 45–600 s. A trigger that declares

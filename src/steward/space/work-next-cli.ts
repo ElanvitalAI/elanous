@@ -17,7 +17,8 @@ import { readActiveIncident } from '../../ops/incident-mode.js';
 import { loadFederationLadder } from '../../msg/hand-raise-ladder.js';
 import { isJudgeRole } from '../../seat/hand-pool.js';
 import { livePullRequiresDoneWhen } from '../../seat/seat-assign-wip1.js';
-import { listChecklist, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
+import { listChecklist, setItem, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
+import { closedRepairDeps } from '../../kit/work-pull/closed-repair-live.js';
 import { acquireLease, activeLease, fileLeaseStore, releaseLease, sweepSilent, writerLeaseSilenceMin, type CellWriterLease } from '../../nexus/cell-writer-lease.js';
 import { claimCell, loadAssignPolicy, offerable } from '../../worker/assign.js';
 import type { WorkingVersion } from '../../release-loop/working-version.js';
@@ -266,6 +267,18 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     mergedPrCache.set(pr, merged);
     return merged;
   };
+  // LAND-REPAIR-CLOSED-PR-CLAIMABLE — CLOSED (unmerged) is read positively (gh, bounded per pull, terminal answers cached on
+  // disk); a PR the open snapshot lists is never closed, and an unreadable answer is «not closed» (the pre-fix behaviour).
+  const { prClosed, successorPrOf, closeObsoleteRepair } = closedRepairDeps({
+    pullKey: ctx, version, seat, now,
+    cachePath: join(effectiveInstanceRoot(), 'work-pull', 'closed-prs.json'),
+    openPrs: () => ctx.openPrs(),
+    stateOf: (pr, timeoutMs) => {
+      const { resolveGhTarget, liveGhTargetDeps, ghJson } = require('./sources.js') as typeof import('./sources.js');
+      const v = ghJson(['pr', 'view', String(pr), '--json', 'state'], resolveGhTarget(undefined, liveGhTargetDeps()), timeoutMs) as { state?: string };
+      return typeof v?.state === 'string' ? v.state : null;
+    },
+  });
   const restrictionRequest = (() => {
     try { return { ok: true as const, bound: bindRestrictionRequest(join(import.meta.dir, '../../../graphs/policies/judging.yaml'), new Date(now)) }; }
     catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
@@ -273,6 +286,9 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
   const out: WorkNextDeps & { readonly prsNaming: (cell: BoardCell) => readonly number[] } = {
     ownPrCells: ownPrs,
     prMerged,
+    prClosed,
+    successorPrOf,
+    closeObsoleteRepair,
     openPrNumbers: openPrNums,
     ...(ctx.hostDisk ? { hostDisk: ctx.hostDisk } : {}),
     restrictionOf: (hand, cell) => restrictionRequest.ok
@@ -303,6 +319,27 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     })(),
     prUpdatedMs,
     busyOf: liveBusyOf(seat, version, now, ctx, opts.stateRoot),
+    // WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN — the freeze switch (work-pull.yaml new_claim_freeze ⊕ the ops-value ledger · read once per pull).
+    claimFreeze: (() => {
+      let memo: { on: boolean; repairLanes: readonly string[]; adoptDraftPrs: boolean; line: string } | undefined;
+      return () => (memo ??= (() => {
+        const p = (require('../../kit/work-pull/claim-freeze-live.js') as typeof import('../../kit/work-pull/claim-freeze-live.js')).liveClaimFreezePolicy();
+        return { on: p.enabled, repairLanes: p.repairLanes, adoptDraftPrs: p.adoptDraftPrs, line: 'release: eln work freeze off' };
+      })());
+    })(),
+    // WORK-CLAIM-FREEZE — an open PR naming the cell whose author's hold ran out (no recent declaration · no live writer checked by
+    // work next) = an ownerless PR a frozen hand may adopt · a draft too when policy adopt_draft_prs (open_pr_hold covers drafts).
+    orphanPrOf: (cell) => {
+      const drafts = out.claimFreeze?.()?.adoptDraftPrs !== false;
+      const prs = (ctx.waitFacts()?.prs ?? []).filter((pr) => (drafts || !pr.draft) && prNamesCell(pr, cell.id)).map((pr) => pr.number);
+      if (!prs.length) return undefined;
+      try {
+        const open = ctx.openPrs();
+        if (recentDeclaredPr(cell.id, open, now, pull.policy)) return undefined;
+        if (openPrHolder(cell.id, seat, open.map((pr) => ({ ...pr, author: authorOfBranch(pr.branch, ctx.knownSeats()) })), now, pull.policy) !== undefined) return undefined;
+      } catch { return undefined; }
+      return prs[0];
+    },
     prProtected: (cell) => {
       try {
         const prs = ctx.openPrs();
@@ -501,6 +538,7 @@ export async function runWorkNextCli(opts: { scope?: string; seat?: string; vers
   const pointerLine: string | null = result.code === 0 ? formatDataPointerLine(extractDataPointer(result.cell)) : null;
   if (opts.json) console.log(JSON.stringify(result));
   else {
+    if (result.code === 0 && result.freeze) console.log(result.freeze);
     console.log(result.line);
     if (pointerLine) console.log(pointerLine);
     if (result.versionLine) console.log(`(${result.versionLine})`);

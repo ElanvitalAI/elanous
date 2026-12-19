@@ -4,7 +4,7 @@
 version: 1
 
 report_cadence_minutes: 10
-allowed_openers: [OP, CLAUDE-OP, TC, GUARDIAN, REL]
+allowed_openers: [OP, DIRECTOR, CLAUDE-OP, TC, GUARDIAN, REL]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR)
 freeze_targets: [land, rail]
 batch_info_mail: true
 unfolded_mail_kinds: [alert, decision, urgent]

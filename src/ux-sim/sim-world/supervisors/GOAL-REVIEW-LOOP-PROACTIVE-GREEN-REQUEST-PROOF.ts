@@ -1,0 +1,67 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
+import { writePregateReceipt } from '../../../kit/receipt/index.js';
+import { REVIEWERS } from '../../../kit/review-mix/index.js';
+import { loadStageCapacity, reviewReadings } from '../../../kit/stage-capacity/live.js';
+import { writeRoster } from '../../../kit/work-pull/index.js';
+import { loadCard } from '../../../loop-agent/card.js';
+import { withPolicies } from '../../../loop-agent/policy-context.js';
+import type { BodyCtx, Observation } from '../../../loop-agent/runtime.js';
+import { createReviewLoopBody, liveReviewLoopDeps, type ReviewLoopDeps } from '../../../loop-agent/v3/review-loop-kind.js';
+import type { SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'GOAL-REVIEW-LOOP-PROACTIVE-GREEN-REQUEST-PROOF',
+  title: 'REVIEW-LOOP serves unrequested GREEN heads in roster order within reviewer pace',
+  async run({ random }) {
+    const stateRoot = mkdtempSync(join(tmpdir(), 'review-green-'));
+    try {
+      const now = new Date('2026-12-18T12:00:00Z');
+      const card = loadCard('review-loop');
+      const greenDir = join(stateRoot, 'green');
+      const live = liveReviewLoopDeps({ stateRoot, card }, { greenDir, resolveRepo: () => ({ root: stateRoot, slug: null }) });
+      const file = snapshotPath(stateRoot, { slug: null });
+      mkdirSync(dirname(file), { recursive: true });
+      const prs = [1, 2, 3, 4].map(number => {
+        const head = number.toString().repeat(40);
+        writePregateReceipt(join(greenDir, `${number}-${head.slice(0, 12)}-sim`), { pr: number, head, status: 'GATES_PASS_REVIEW_REQUIRED' });
+        return { number, headRefOid: number === 3 ? 'f'.repeat(40) : head, isDraft: number === 2, state: 'OPEN', body: `칸: GREEN-CELL-${number}`, files: [] };
+      });
+      if (random() < 0.5) prs.reverse();
+      writeFileSync(file, JSON.stringify({ v: 1, slug: null, fetchedAt: now.getTime(), prs: [...prs, ...prs] }));
+      writeRoster(stateRoot, { version: '0.4.20', cells: ['GREEN-CELL-2', 'GREEN-CELL-3', 'GREEN-CELL-4'], by: 'OP', nowMs: now.getTime() });
+      const started: number[] = [];
+      const reviewer = REVIEWERS[0]!;
+      let blocked = true;
+      let free = 1;
+      const deps: ReviewLoopDeps = {
+        landRows: () => null, proactiveGreenWaits: live.proactiveGreenWaits,
+        decide: pr => ({ pr, primary: reviewer, reviewer: null, order: [reviewer], fallback: [], blocked: blocked ? { [reviewer]: 'pace' } : {},
+          claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '' }),
+        freeSlots: () => free, result: () => null, alive: () => true, logTail: () => '',
+        start: pr => { started.push(pr); return { ok: true, token: String(pr), pid: pr }; },
+        release() {}, heartbeat() {}, stop: () => true, writeTriage: () => false, post: () => null,
+      };
+      const body = createReviewLoopBody({ stateRoot, card }, deps);
+      const tick = () => withPolicies(card.policies, async () => {
+        const ctx = { now, card } as BodyCtx;
+        const obs = await body.observe(ctx) as Observation;
+        for (const a of body.plan(obs, ctx)) await body.actions[a.action]!.run(a.target ?? '', { ...ctx, obs, by: 'test' });
+        return reviewReadings(stateRoot, now.getTime(), loadStageCapacity()).requestsPerHour;
+      });
+      const held = await tick();
+      blocked = false;
+      free = 0;
+      const full = await tick();
+      free = 1;
+      const first = await tick();
+      const next = await tick();
+      const repeat = await tick();
+      if (held || full || first !== 1 || next !== 2 || repeat !== 2 || started.join() !== '4,1')
+        return { ok: false, reason: 'expected roster then ordinary GREEN, one request per free tick', diff: JSON.stringify({ held, full, first, next, repeat, started }) };
+      return { ok: true };
+    } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+  },
+}];

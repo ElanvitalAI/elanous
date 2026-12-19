@@ -6,6 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { FederatedHost } from './hosts.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
 import { loadUpdateAllPolicy, type UpdatePane, type UpdateResultRow } from './update-all.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 const SHA = /^[a-f0-9]{40}$/i;
 const MAX_OUTPUT = 1024 * 1024;
@@ -129,7 +130,7 @@ export async function runRemoteUpdate(
   // Older or malformed federation responses cannot prove that an OP pane is absent.
   if (panes.some(pane => pane.seat === undefined)) throw new Error(`${host.name}: remote seat identity unavailable`);
   // A seatless remote pane is named by its folder on the remote side (SEAT-IDENTITY-WITHOUT-SEAT-STATE) — a seats/OP folder is OP.
-  if (host.update?.catchUpSeat === 'OP' || panes.some(pane => pane.seat === 'OP' || (!pane.seat && seatOfFolder(pane.cwd) === 'OP')))
+  if (isOpFaceSeat(host.update?.catchUpSeat) || panes.some(pane => isOpFaceSeat(pane.seat) || (!pane.seat && isOpFaceSeat(seatOfFolder(pane.cwd)))))
     throw new Error(`${host.name}: remote OP seat requires its own approved HITL path`);
   const { argv, script } = remoteUpdateCommand(host, desired, actor, progress);
   const lines = progress ? remoteProgressLines(host.name, progress) : undefined;

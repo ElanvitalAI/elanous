@@ -198,6 +198,26 @@ case $step in
       # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
       pk=$(j '.aptPackages // [] | map(select(test("^[a-z0-9][a-z0-9.+-]*$"))) | join(" ")')
       [[ -n $pk ]] && printf 'command -v apt-get >/dev/null && { apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq %s || true; }\n' "$pk"
+      # SPOT-IMAGE-NO-NODE: install only the verified binary. A failed boot cannot join or take a gate.
+      if [[ $prov == aws ]]; then
+        printf '# BEGIN spot-node\nNV=%q; URL=%q; SUM=%q; NODE=%q\n' "$(j .node.version)" "$(j .node.url)" "$(j .node.sha256)" "$(j .node.target)"
+        cat <<'NODE_BOOT'
+if [[ $("$NODE" --version 2>/dev/null) != "$NV" || -z $NV ]]; then
+  (
+    set -e
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL "$URL" > "$work/node.tar.xz"
+    echo "$SUM  $work/node.tar.xz" | sha256sum -c -
+    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=2 "node-$NV-linux-arm64/bin/node"
+    [[ $("$work/node" --version) == "$NV" ]]
+    install -m 755 "$work/node" "$NODE"
+  )
+  if (( $? != 0 )); then echo 'spot-node install failed' >&2; exit 1; fi
+fi
+# END spot-node
+NODE_BOOT
+      fi
       # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
       # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
       # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
@@ -281,6 +301,22 @@ case $step in
     if [[ -n $pk ]]; then
       ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "dpkg -s $pk >/dev/null 2>&1 || { sudo -n apt-get update -qq >/dev/null 2>&1; sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq $pk >/dev/null 2>&1; dpkg -s $pk >/dev/null 2>&1; }" \
         || die 1 "packages missing on $host: $pk"
+    fi
+    # Even a current image needs the optional modules in each checkout the readiness probe can select.
+    native=$(j '(.nativePackages // []) | @sh') || die 2 "invalid native packages"
+    if [[ -n $native ]]; then
+      dirs=$(j '(.repoPaths // []) | @sh') || die 2 "invalid readiness paths"
+      [[ -n $dirs && $dirs != *..* ]] || die 2 "invalid readiness paths for $native"
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "
+        found=false
+        for path in $dirs; do
+          dir=\"\$HOME/\$path\"
+          [ -e \"\$dir/.git\" ] || continue
+          found=true
+          (cd \"\$dir\" && bun add --no-save --trust $native >/dev/null &&
+            changes=\$(git status --porcelain -- package.json bun.lock bun.lockb) && [ -z \"\$changes\" ]) || exit 1
+        done
+        \$found" || die 1 "native install failed on $host: $native"
     fi
     # SPOT-SIM-USERNS: a worker joined before the boot line (or an image that resets it) is fixed here — the sim sandbox probe must pass
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'unshare -rn true 2>/dev/null || { sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 && echo kernel.apparmor_restrict_unprivileged_userns=0 | sudo -n tee /etc/sysctl.d/60-elanous-sim-userns.conf >/dev/null; unshare -rn true; }' \

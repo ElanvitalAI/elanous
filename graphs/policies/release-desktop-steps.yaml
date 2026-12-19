@@ -5,3 +5,12 @@ steps:
   - { id: desktop-win-sign, needs: desktop-build, minutes: 10 }
   - { id: desktop-win-feed-stage, needs: desktop-win-sign, minutes: 1 }
   - { id: desktop-feed-publish, needs: desktop-win-feed-stage, minutes: 2 }
+# DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL (P0 · 0.4.19 Windows feed skipped by a verify flake · 12-18): verify is advisory for
+# the release, so the desktop tail also accepts verify's soft-fail waiver and an OP/REL mark with a ref. It still blocks when
+# the verify receipt names a cause the installers depend on — the public release installs another version than this cut
+# (installers are built from the cut ⊕ the prepared CLI package, so a failed install in the graph env is advisory: the
+# 0.4.19 graph rerun failed install rc 1 while a hand rerun passed). Gate code: src/kit/release-desktop-gate. A block is
+# never silent: ledger row `desktop-blocked` ⊕ one OP card.
+verify_gate:
+  accept: [soft-fail, mark]
+  desktop_hard_causes: [cli-version]

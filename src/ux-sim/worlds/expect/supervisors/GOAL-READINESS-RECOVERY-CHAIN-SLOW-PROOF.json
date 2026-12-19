@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-READINESS-RECOVERY-CHAIN-SLOW-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 READINESS-RECOVERY-CHAIN-SLOW",
+      "reason": "An applied return refreshes the void row and reaper mark before one live slot request. A second return inside the debounce adds no probe."
+    }
+  }
+}

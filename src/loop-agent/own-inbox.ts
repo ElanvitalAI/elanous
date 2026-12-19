@@ -23,6 +23,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Message, MsgStore } from '../msg/msg-store.js';
 import { readPrescriptionMailPolicy } from '../kit/mail-door/prescription-mail.js';
+import { ELAN_TALK_HELD, ELAN_TALK_RX, ELAN_TALK_SURFACE, isElanTalk } from '../policy/rules.js';
 import type { VoiceMessage } from './runtime.js';
 
 /** Mail older than this is not answered by the door (a stale question is the L0's). */
@@ -63,7 +64,12 @@ export const OWN_INBOX_REPLY_MAX = 700; // not-policy: a display bound
 
 /** `withheld` (DSP-VOICE-REFUSAL-LOOP): the voice refused its role on every model — no reply is mailed; the mail is acked (the
  *  incident voice-refused:<agent> carries it) so the next tick does not ask again. */
-export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean; readonly withheld?: boolean }
+/** `model` = the LLM that answered · null = no LLM thought (the «묶음» batched lane answers folded:false with model null) · absent =
+ *  unknown (a door answer · a sim spy) — never read as «thought». */
+export interface OwnInboxVoice { readonly reply: string; readonly refs: readonly string[]; readonly folded: boolean; readonly escalated?: boolean; readonly withheld?: boolean; readonly model?: string | null }
+
+/** ELAN-CONTEXT-RECEPTOR: did a named model actually think over what this turn carried? Unknown = no (no false «수용» claim). */
+export const voiceThought = (v: OwnInboxVoice): boolean => !v.folded && !v.withheld && typeof v.model === 'string' && v.model.trim().length > 0;
 export interface OwnInboxDeps {
   readonly address: string;
   readonly store: MsgStore;
@@ -78,6 +84,8 @@ export interface OwnInboxDeps {
   readonly phases?: PhaseClock;
   readonly answerCursorFile?: string;
   readonly answerAfterId?: boolean;
+  /** DSP-INBOX-DEAD-SINCE-1213 switch — false = the pre-fix pager (the cursor walk alone · sims prove the RED). Default head-first. */
+  readonly answerHeadFirst?: boolean;
   /** The agent's bus digest for this tick (readOwnBus) — rides each voice turn as read-only context, like a tab's turn. */
   readonly context?: string | null;
   /** GUARDIAN-CAPACITY-DOOR: the agent's declared doors (kit/mail-act-door) — a mail carrying a door ref is executed and answered
@@ -89,7 +97,9 @@ export interface OwnInboxDeps {
 export interface DoorReply { readonly reply: string; readonly refs: readonly string[]; readonly retry?: boolean }
 /** A door sheet (status) is longer than a one-line voice answer. */
 export const OWN_INBOX_DOOR_REPLY_MAX = 3_000; // not-policy: a display bound
-export interface OwnInboxReport { read: number; answered: number; seen: number; bus: string[]; failed: number[]; withheld?: number[]; deferred?: boolean }
+/** `contextRode` (ELAN-CONTEXT-RECEPTOR) = voice turns that carried the bus digest (`d.context`) and thought (not folded) — the
+ *  receptor acks the bus only when a brain saw it. */
+export interface OwnInboxReport { read: number; answered: number; seen: number; bus: string[]; failed: number[]; withheld?: number[]; deferred?: boolean; contextRode?: number }
 
 const flat = (s: string): string => s.replace(/\s*\n+\s*/gu, ' · ').replace(/[ \t]+/gu, ' ').trim();
 const cut = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1)}…`);
@@ -111,14 +121,16 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
   if (!tickHasTime()) return [];
   const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE recipient = ? AND sender != ? AND created_at >= ?
     AND (m.refs_json IS NULL OR (m.refs_json NOT LIKE '%"door-tier:%' AND m.refs_json NOT LIKE '%"block:%'))
+    AND (m.refs_json IS NULL OR m.refs_json NOT LIKE ?)
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     AND NOT (m.kind = 'reply' AND m.reply_to IS NOT NULL AND EXISTS (SELECT 1 FROM msg_messages orig WHERE orig.id = m.reply_to AND orig.sender = ?))
     ${opts.retryUnackedAnswers ? '' : 'AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id)'}
     AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = ?) -- DSP-INBOX-BACKLOG-38: seen (= acked — answered inside a same-hand bundle) is not pending
-    ORDER BY CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN 0 ELSE 1 END,
+    ORDER BY CASE WHEN m.from_kind = 'human' AND m.refs_json LIKE ? THEN 0 ELSE 1 END,
+      CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN 0 ELSE 1 END,
       CASE WHEN UPPER(TRIM(m.sender)) IN (SELECT value FROM json_each(?)) AND m.deadline_at IS NOT NULL AND (m.intent = 'request' OR m.kind = 'request') THEN m.deadline_at END ASC,
       CASE WHEN ${QUESTION_SQL} THEN 0 ELSE 1 END, m.id DESC LIMIT ?`)
-    .all(...(page ? [JSON.stringify(page.ids)] : []), address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), address, ...(opts.retryUnackedAnswers ? [] : [address]), address, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
+    .all(...(page ? [JSON.stringify(page.ids)] : []), address, address, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), `%"${ELAN_TALK_HELD}"%`, address, ...(opts.retryUnackedAnswers ? [] : [address]), address, `%"${ELAN_TALK_SURFACE}"%`, JSON.stringify(senders), JSON.stringify(senders), max) as Array<{ id: number }>;
   const pending: Message[] = [];
   for (const row of rows) {
     if (!tickHasTime()) break;
@@ -202,7 +214,8 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   const policy = loadOwnInboxPolicy();
   try {
     const cursor = readInboxCursor(d.answerCursorFile);
-    page = tickInboxPage(d.store, d.address, cursor, d.answerAfterId);
+    page = d.answerAfterId || d.answerHeadFirst === false ? tickInboxPage(d.store, d.address, cursor, d.answerAfterId)
+      : answerInboxPage(d.store, d.address, cursor, d.now.getTime());
     out.seen += ackInboundReplies(d.store, d.address, d.now.getTime(), d.answerAfterId ? page?.ids.length : undefined, page);
     out.seen += ackSelfInformational(d.store, d.address, policy.selfInfoAckPerTick);
     if (!tickHasTime()) return { ...out, deferred: true };
@@ -213,7 +226,8 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
   const bySender = new Map<string, Message[]>();
   const prescription = readPrescriptionMailPolicy();
   for (const m of mails) {
-    const separate = prescription?.requestDuty.senders.includes(m.from.trim().toUpperCase()) && m.deadlineAt && (m.intent === 'request' || m.kind === 'request');
+    // DSP-INBOX-DEAD-SINCE-1213 r1: a reply-duty sender's request is answered on its own (reply_to each) — with or without a deadline
+    const separate = isElanTalk(m) || prescription?.requestDuty.senders.includes(m.from.trim().toUpperCase()) && (m.intent === 'request' || m.kind === 'request');
     const key = separate ? `request:${m.id}` : `sender:${m.from}`;
     const g = bySender.get(key);
     if (g) g.push(m); else bySender.set(key, [m]);
@@ -232,6 +246,13 @@ export async function answerOwnInbox(d: OwnInboxDeps): Promise<OwnInboxReport> {
     if (page.more) out.deferred = true;
   }
   return out;
+}
+
+/** A human turn takes the next slot. Keep the automatic turn queued if it can be served now. */
+export async function runElanTalkFirst(store: MsgStore, address: string, now: Date, answer: () => Promise<number>): Promise<boolean> {
+  let next: Message | undefined;
+  try { next = pendingOwnMail(store, address, now.getTime(), 1)[0]; } catch { return false; }
+  return !!next && isElanTalk(next) && (await answer()) > 0;
 }
 
 function inboxVoice(d: OwnInboxDeps, msg: VoiceMessage): Promise<OwnInboxVoice> {
@@ -256,7 +277,15 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
     if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
     return;
   }
-  const body = d.context ? `${m.body}\n\n${d.context}` : m.body;
+  if (isElanTalk(m) && m.refs?.includes(ELAN_TALK_RX)) {
+    // A prescription can execute only through its declared door, including after a policy change.
+    out.failed.push(m.id);
+    return;
+  }
+  // ELAN-CONTEXT-RECEPTOR: the digest rides until one turn thought over it — not every reply of the tick (12-19 probe: one bus line
+  // echoed into 5 unrelated replies to 5 senders)
+  const context = out.contextRode ? null : d.context;
+  const body = context ? `${m.body}\n\n${context}` : m.body;
   let v: OwnInboxVoice;
   try { v = await inboxVoice(d, { id: m.id, from: m.from, body, at: m.createdAt, channel: 'mail', thread: `mail:${m.from}`, kind: m.intent ?? m.kind ?? null, priority: m.priority ?? null, refs: m.refs ?? [], rawBody: m.body }); }
   catch (e) {
@@ -264,6 +293,7 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
     else { receipt(d.store, m.id, d.address, 'delivered'); out.failed.push(m.id); }
     return;
   }
+  if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
   // Some mail is auto-acked on delivery. Commit delivery only after a voice result.
   receipt(d.store, m.id, d.address, 'delivered');
@@ -273,10 +303,10 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
     (out.withheld ??= []).push(m.id);
     return;
   }
-  let replyId: number;
+  let replyId: number | null;
   try {
-    replyId = d.store.post({ from: d.address, to: m.from, body: oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
-      refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }, { dedupe: false }).id;
+    replyId = postedReplyId(d.store.post({ from: d.address, to: m.from, body: oneLineReply(v.reply, m.id), kind: 'reply', replyTo: m.id,
+      refs: [`msg:${m.id}`, ...v.refs.filter(r => r !== `mail:${m.id}`)].slice(0, 12) }, { dedupe: false }));
   } catch { out.failed.push(m.id); return; }
   out.answered += 1;
   if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
@@ -307,7 +337,8 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
   if (!voiceMails.length) return;
   const oldest = [...voiceMails].sort((a, b) => a.id - b.id)[0]!;
   const items = voiceMails.map(m => `msg:${m.id}: ${m.body}`).join('\n\n');
-  const body = d.context ? `${items}\n\n${d.context}` : items;
+  const context = out.contextRode ? null : d.context;
+  const body = context ? `${items}\n\n${context}` : items;
   const bundledRefs = [...new Set(voiceMails.flatMap(m => m.refs ?? []))];
   let v: OwnInboxVoice;
   try { v = await inboxVoice(d, { id: oldest.id, from: oldest.from, body, at: oldest.createdAt, channel: 'mail', thread: `mail:${oldest.from}`, kind: oldest.intent ?? oldest.kind ?? null, priority: oldest.priority ?? null, refs: bundledRefs, rawBody: items }); }
@@ -319,6 +350,7 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     }
     return;
   }
+  if (context && voiceThought(v)) out.contextRode = (out.contextRode ?? 0) + 1;
   if (!tickHasTime()) { out.deferred = true; return; }
   for (const m of voiceMails) receipt(d.store, m.id, d.address, 'delivered');
   if (v.withheld) {
@@ -330,10 +362,10 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     return;
   }
   const itemRefs = [...new Set([`msg:${oldest.id}`, ...voiceMails.map(m => `msg:${m.id}`), ...v.refs.filter(r => r !== `mail:${oldest.id}`)])];
-  let replyId: number;
+  let replyId: number | null;
   try {
-    replyId = d.store.post({ from: d.address, to: oldest.from, body: oneLineReply(v.reply, oldest.id), kind: 'reply', replyTo: oldest.id,
-      refs: itemRefs.slice(0, 12) }, { dedupe: false }).id;
+    replyId = postedReplyId(d.store.post({ from: d.address, to: oldest.from, body: oneLineReply(v.reply, oldest.id), kind: 'reply', replyTo: oldest.id,
+      refs: itemRefs.slice(0, 12) }, { dedupe: false }));
   } catch { out.failed.push(...voiceMails.map(m => m.id)); return; }
   out.answered += voiceMails.length;
   for (const m of voiceMails) if (receipt(d.store, m.id, d.address, 'seen')) out.seen += 1;
@@ -341,12 +373,20 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
 }
 
 /** The answered mail's bus item (idempotent by key) — fail-soft: the reply is the fact, the bus item is context. */
-function busPost(d: OwnInboxDeps, m: Message, replyId: number, v: OwnInboxVoice, out: OwnInboxReport): void {
+/** COS-BUS-UNDEFINED-CONFLICT: the posted reply's row id — null when the store consumed the reply (reply-loop · receipt · wake doors
+ *  return no row). A missing id never becomes «#undefined» / `msg:undefined` (the shared ref made every next decision «⚠ conflicts»). */
+export function postedReplyId(r: { readonly id?: unknown } | object): number | null {
+  const id = (r as { id?: unknown }).id;
+  return typeof id === 'number' && id > 0 ? id : null;
+}
+
+function busPost(d: OwnInboxDeps, m: Message, replyId: number | null, v: OwnInboxVoice, out: OwnInboxReport): void {
   const type = v.folded ? null : busItemFor(m);
   if (!type || !d.bus) return;
-  const head = type === 'decision' ? `${m.from} ${'결정 요청'} #${m.id} → ${d.address} ${'답'} #${replyId}` : `${m.from} ${'요청'} #${m.id} → ${d.address} ${'맡음'} · ${'답'} #${replyId}`;
+  const ans = replyId === null ? `${'답'} ${'접힘(우편 문이 소비)'}` : `${'답'} #${replyId}`;
+  const head = type === 'decision' ? `${m.from} ${'결정 요청'} #${m.id} → ${d.address} ${ans}` : `${m.from} ${'요청'} #${m.id} → ${d.address} ${'맡음'} · ${ans}`;
   try {
-    const id = d.bus({ type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
+    const id = d.bus({ type, from: d.address, body: `${head}: ${cut(flat(v.reply), 300)}`, refs: replyId === null ? [`msg:${m.id}`] : [`msg:${m.id}`, `msg:${replyId}`], key: `own-inbox:${d.address}:${m.id}`,
       ...(type === 'commitment' ? { owner: d.address, doneWhen: m.doneWhen! } : {}) }, d.l0);
     if (id) out.bus.push(`${type}:${id}`);
   } catch { /* fail-soft */ }
@@ -369,6 +409,10 @@ export interface InboxDispositionPolicy {
   readonly voiceFoldRefs: readonly string[];
   readonly voiceFoldMarkers: readonly string[];
   readonly crownRefs: readonly string[];
+  /** GUARDIAN-MAIL-NO-REPLY: senders whose request-shaped mail carries a reply duty (⊕ any needsAck request) — never folded silently. */
+  readonly replyDutySenders: readonly string[];
+  /** GUARDIAN-MAIL-NO-REPLY: «못 함» replies one disposition run may post (the rest wait for the next tick — they never eat the cap). */
+  readonly replyDutyUnablePerRun: number;
 }
 
 export type BacklogDispositionCategory =
@@ -381,7 +425,11 @@ export type BacklogDispositionCategory =
   | 'dispose-answered'
   | 'dispose-closed-hand'
   | 'fold-duplicate'
-  | 'fold-cap-overflow';
+  | 'fold-cap-overflow'
+  /** GUARDIAN-MAIL-NO-REPLY: a reply-duty request past the answer window — one «못 함 + 이유» reply, then seen. */
+  | 'reply-duty-unable'
+  /** GUARDIAN-MAIL-NO-REPLY: an agent's informational mail that only quotes 대표 (no crown field · ref · origin), past the window. */
+  | 'dispose-crown-quote';
 
 export interface DispositionGroupSummary {
   readonly shape: string;
@@ -413,12 +461,16 @@ export interface DispositionLedgerEntry {
     readonly capOverflow: number;
     readonly closedHands: number;
     readonly answered: number;
+    readonly replyDutyUnable?: number;
+    readonly crownQuote?: number;
   };
   readonly kept: {
     readonly total: number;
     readonly requests: number;
     readonly openHands: number;
     readonly crown: number;
+    /** GUARDIAN-MAIL-NO-REPLY: reply-duty requests inside the answer window — the door answers them this tick (never cap-folded). */
+    readonly replyDuty?: number;
   };
   readonly deleted: 0;
   readonly groups: readonly DispositionGroupSummary[];
@@ -427,6 +479,8 @@ export interface DispositionLedgerEntry {
 }
 
 export interface DisposeInboxDeps {
+  /** GUARDIAN-MAIL-NO-REPLY: the pass's per-mail «못 함» budget (absent = policy reply_duty_unable_per_run). */
+  readonly unableMax?: number;
   readonly address: string;
   readonly aliases?: readonly string[];
   readonly store: MsgStore;
@@ -453,6 +507,8 @@ export interface DisposeInboxReport {
   readonly deferred?: boolean;
   readonly ledgerWritten: boolean;
   readonly ledgerWriteError?: string;
+  /** GUARDIAN-MAIL-NO-REPLY: per-mail «못 함» replies this run posted — the fold step of the same pass spends only what is left. */
+  readonly unableReplies?: number;
 }
 
 const upSeat = (s: string): string => s.trim().toUpperCase();
@@ -491,7 +547,39 @@ export function readInboxDispositionPolicy(policyPath = defaultDispositionPolicy
     voiceFoldRefs: parseStringList(raw.voice_fold_refs, 'voice_fold_refs').map(low),
     voiceFoldMarkers: parseStringList(raw.voice_fold_markers, 'voice_fold_markers'),
     crownRefs: parseStringList(raw.crown_refs, 'crown_refs').map(low),
+    replyDutySenders: raw.reply_duty_senders === undefined ? DEFAULT_REPLY_DUTY_SENDERS : parseStringList(raw.reply_duty_senders, 'reply_duty_senders').map(upSeat),
+    replyDutyUnablePerRun: raw.reply_duty_unable_per_run === undefined ? DEFAULT_REPLY_DUTY_UNABLE_PER_RUN : parsePositiveInt(raw.reply_duty_unable_per_run, 'reply_duty_unable_per_run'),
   };
+}
+
+/** Fail-closed defaults — the SAME values as graphs/policies/inbox-backlog-disposition.yaml (an older pack without the keys). */
+const DEFAULT_REPLY_DUTY_SENDERS: readonly string[] = ['OP', 'DIRECTOR', 'CROWN'];
+const DEFAULT_REPLY_DUTY_UNABLE_PER_RUN = 20;
+
+/** GUARDIAN-MAIL-NO-REPLY: crown by a structured field only (crownDirective · delegated origin · human origin · crown ref) — the 대표
+ *  emoji in an agent's body is a quote, not an origin. Pure. */
+export function isCrownOriginInboxMail(
+  m: Pick<Message, 'crownDirective' | 'origin' | 'refs' | 'body'>,
+  crownRefs: readonly string[] = ['crown', 'crown-directive', 'delegated-by-crown'],
+): boolean {
+  return isCrownProtectedInboxMail({ ...m, body: '' }, crownRefs);
+}
+
+/** GUARDIAN-MAIL-NO-REPLY: a request-shaped mail (kind or intent in request_kinds) from a reply-duty sender (policy
+ *  reply_duty_senders) — the sender waits for ONE line back. needsAck alone is not enough: the store defaults it true for every
+ *  request/decision intent (SEAT-INBOX-PROTOCOL B1-A), so it would freeze every machine-sent ask out of the fold. Pure. */
+export function isReplyDutyRequest(m: Pick<Message, 'from' | 'kind' | 'intent'>, policy: Pick<InboxDispositionPolicy, 'requestKinds' | 'replyDutySenders'>): boolean {
+  const req = new Set(policy.requestKinds);
+  if (!req.has(low(m.kind)) && !req.has(low(m.intent))) return false;
+  return policy.replyDutySenders.includes(upSeat(m.from));
+}
+
+/** The one «못 함» line for a reply-duty request the answer door can no longer take (past its window). Pure. */
+export function replyDutyUnableLine(address: string, m: Pick<Message, 'id' | 'createdAt' | 'deadlineAt'>, nowMs: number): string {
+  const ageH = Math.max(0, Math.round((nowMs - Date.parse(m.createdAt)) / 3_600_000));
+  const hours = Math.round(OWN_INBOX_LOOKBACK_MS / 3_600_000);
+  const late = m.deadlineAt && Date.parse(m.deadlineAt) <= nowMs ? ` · 기한 ${m.deadlineAt.slice(0, 16)}Z 지남` : '';
+  return `[${upSeat(address)} · 못 함] #${m.id} 받음 · 행동 없음 — 이유: 답 창 ${hours}시간을 넘겨(${ageH}시간 전${late}) 이 틱에 판단·실행하지 못함 · 아직 필요하면 새로 보내 주세요(다음 틱에 답합니다) · 근거 msg:${m.id}`;
 }
 
 /** Crown / human-origin mail is never auto-disposed or folded. Pure. */
@@ -563,6 +651,30 @@ function tickInboxPage(store: MsgStore, address: string, cursor?: number, after 
     return { ids: [...latest.ids].reverse(), more: false };
   }
   return inboxIdPage(store, [address], limit, after ? 'newer' : 'older', cursor);
+}
+
+/** DSP-INBOX-DEAD-SINCE-1213 (12-19 live: DSP answer cursor 290,379 · OP requests #442039…#442494 never read · last fold 12-13): the
+ *  answer pager walked OLDER from its cursor one page a tick and returned to the head only after reaching the bottom of the box — with
+ *  a deep box (DSP · 11-12 broadcasts onward) the walk sat far below the 6 h answer window for days while every fresh request waited
+ *  above it, unseen. Now every tick reads the head page first; the cursor walk continues below the head only while it is still inside
+ *  the answer window (a cursor whose mail is past the window, unknown, or above the head is a finished walk — the head alone). The
+ *  returned page ends with the walk's last id, so the caller's cursor write keeps the walk going. Pure read · undefined = unbounded. */
+export function answerInboxPage(store: MsgStore, address: string, cursor: number | undefined, nowMs: number): InboxIdPage | undefined {
+  const head = tickInboxPage(store, address);
+  if (!head) return undefined;
+  const floor = head.ids.at(-1);
+  if (!head.more || cursor === undefined || floor === undefined) return head;
+  const from = Math.min(cursor, floor);
+  let inWindow = false;
+  try {
+    const at = Date.parse(store.getMessage(from)?.createdAt ?? '');
+    inWindow = Number.isFinite(at) && at >= nowMs - OWN_INBOX_LOOKBACK_MS;
+  } catch { inWindow = false; }
+  if (!inWindow || !tickHasTime()) return { ids: head.ids, more: false };
+  const walk = tickInboxPage(store, address, from);
+  if (!walk) return head;
+  const seen = new Set(head.ids);
+  return { ids: [...head.ids, ...walk.ids.filter(id => !seen.has(id))], more: walk.more };
 }
 
 export function readInboxCursor(path?: string): number | undefined {
@@ -694,6 +806,14 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
   const activeRequests: Message[] = [];
   let keptCrown = 0;
   let keptOpenHands = 0;
+  // GUARDIAN-MAIL-NO-REPLY (12-19): 80 old mails whose bodies only quoted 대표 were «crown», kept forever, and ate the whole cap
+  // (requestBudget = 50 − 80 = 0) — every fresh OP request was cap-folded (seen, no reply) the tick it arrived, before the answer
+  // door ran. Now: a reply-duty request inside the answer window is the door's (kept · never folded · outside the cap); past the
+  // window it gets ONE «못 함 + 이유» reply, then seen; a 대표-quote info past the window folds; crown never eats the request budget.
+  let keptReplyDuty = 0;
+  let unableBudget = Math.min(policy.replyDutyUnablePerRun, d.unableMax ?? policy.replyDutyUnablePerRun);
+  let unableReplies = 0;
+  const windowMs = OWN_INBOX_LOOKBACK_MS;
 
   let scanned = 0;
   const classify = () => {
@@ -703,8 +823,24 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       scanned += 1;
       if (!m) continue;
       const shape = inboxShapeKey(m);
-      if (isCrownProtectedInboxMail(m, policy.crownRefs)) {
+      const createdAtMs = Date.parse(m.createdAt);
+      const inWindow = !Number.isFinite(createdAtMs) || nowMs - createdAtMs < windowMs;
+      const replyDuty = row.answered !== 1 && !isHand(m) && isReplyDutyRequest(m, policy);
+      const crownOrigin = isCrownOriginInboxMail(m, policy.crownRefs);
+      if (crownOrigin || (isCrownProtectedInboxMail(m, policy.crownRefs) && (inWindow || (!replyDuty && !isInformationalInboxMail(m, policy))))) {
         keptCrown += 1;
+        continue;
+      }
+      if (replyDuty) {
+        if (inWindow) { keptReplyDuty += 1; continue; }
+        if (unableBudget <= 0) { keptReplyDuty += 1; continue; }
+        unableBudget -= 1;
+        toDispose.push({ mail: m, category: 'reply-duty-unable', shape, keptId: null });
+        continue;
+      }
+      if (isCrownProtectedInboxMail(m, policy.crownRefs)) {
+        // a 대표 quote (no crown field) in old informational mail — folded like info, its own category in the ledger
+        toDispose.push({ mail: m, category: 'dispose-crown-quote', shape, keptId: null });
         continue;
       }
       if (isHand(m)) {
@@ -748,7 +884,8 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
   }
 
   // Enforce unreadCap on remaining non-protected requests (newest unique requests kept first)
-  const requestBudget = Math.max(0, unreadCap - keptCrown - keptOpenHands);
+  // crown and reply-duty mail are never folded, so they never shrink the budget of the rest (GUARDIAN-MAIL-NO-REPLY)
+  const requestBudget = Math.max(0, unreadCap - keptOpenHands);
   const keptRequests = uniqueRequests.slice(0, requestBudget);
   const overflowRequests = uniqueRequests.slice(requestBudget);
   for (const ov of overflowRequests) {
@@ -763,6 +900,8 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
     capOverflow: 0,
     closedHands: 0,
     answered: 0,
+    replyDutyUnable: 0,
+    crownQuote: 0,
     total: 0,
   };
   const groupMap = new Map<string, { shape: string; sender: string; kind: string; keptId: number | null; foldedCount: number; category: BacklogDispositionCategory }>();
@@ -774,6 +913,14 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
       continue;
     }
     let applied = dryRun;
+    if (!dryRun && item.category === 'reply-duty-unable') {
+      // the reply first — a failed write leaves the mail unread (no seen) so the next tick retries; a reply already there = answered
+      try {
+        d.store.post({ from: primary, to: item.mail.from, kind: 'reply', replyTo: item.mail.id, refs: [`msg:${item.mail.id}`, `${reasonPrefix}:reply-duty-unable`],
+          body: replyDutyUnableLine(primary, item.mail, nowMs) }, { dedupe: false });
+        unableReplies += 1;
+      } catch { retryId = Math.max(retryId, item.mail.id); continue; }
+    }
     if (!dryRun) {
       const reason = `${reasonPrefix}:${item.category}`;
       try {
@@ -790,6 +937,8 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
     else if (item.category === 'fold-cap-overflow') counts.capOverflow += 1;
     else if (item.category === 'dispose-closed-hand') counts.closedHands += 1;
     else if (item.category === 'dispose-answered') counts.answered += 1;
+    else if (item.category === 'reply-duty-unable') counts.replyDutyUnable += 1;
+    else if (item.category === 'dispose-crown-quote') counts.crownQuote += 1;
 
     const gKey = `${item.category}::${item.shape}`;
     const prev = groupMap.get(gKey);
@@ -811,12 +960,14 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
     afterUnread,
     unreadCap,
     scanned,
-    disposed: counts,
+    // the two GUARDIAN-MAIL-NO-REPLY counts appear only when used (older ledger readers see the same shape)
+    disposed: (({ replyDutyUnable, crownQuote, ...base }) => ({ ...base, ...(replyDutyUnable ? { replyDutyUnable } : {}), ...(crownQuote ? { crownQuote } : {}) }))(counts),
     kept: {
-      total: keptRequests.length + keptOpenHands + keptCrown,
+      total: keptRequests.length + keptOpenHands + keptCrown + keptReplyDuty,
       requests: keptRequests.length,
       openHands: keptOpenHands,
       crown: keptCrown,
+      ...(keptReplyDuty ? { replyDuty: keptReplyDuty } : {}),
     },
     deleted: 0,
     groups,
@@ -841,7 +992,7 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
   const cursor = deferred ? Math.max(retryId ? retryId + 1 : 0,
     scanned < rawRows.length ? (rawRows[scanned - 1]?.id ?? (rawRows[0]?.id ?? 0) + 1) : d.tickPage?.ids.at(-1) ?? 0) : 0;
   if (d.tickPage && !dryRun) writeInboxCursor(d.cursorFile, cursor);
-  return { ok: true, entry, ledgerWritten, ...(d.tickPage ? { deferred, cursor } : {}), ...(ledgerWriteError ? { ledgerWriteError } : {}) };
+  return { ok: true, entry, ledgerWritten, unableReplies, ...(d.tickPage ? { deferred, cursor } : {}), ...(ledgerWriteError ? { ledgerWriteError } : {}) };
 }
 
 /** Reverse a `disposeInboxBacklog` run exactly: remove its loop-agent receipts and compat ack rows (0 messages deleted). */

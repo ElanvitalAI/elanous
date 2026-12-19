@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
 import { capOf } from '../kit/resource-facts/index.js';
 import { llmDifficultyRules, type DifficultyRules } from '../kit/resource-facts/llm-pack.js';
-import { liveSeatUse, seatUseOf, type SeatRolesPolicy } from '../kit/seat-area/index.js';
+import { isSeatCoordinator, liveSeatUse, seatUseOf, type SeatRolesPolicy } from '../kit/seat-area/index.js';
 
 export type DifficultyTier = 'hard' | 'medium' | 'easy';
 
@@ -278,6 +278,7 @@ export interface SeatModelDirective extends HandModel {
 export const seatModelPath = (root: string, seat: string) => join(root, 'seat-model', `${seat.toUpperCase().replace(/[^A-Z0-9._-]/gu, '_')}.json`);
 
 export function writeSeatModelDirective(root: string, d: SeatModelDirective): void {
+  if (isSeatCoordinator(d.seat)) return;
   const path = seatModelPath(root, d.seat);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(`${path}.tmp`, `${JSON.stringify(d)}\n`);
@@ -333,6 +334,22 @@ export function readSeatModelDirective(root: string, seat: string): SeatModelDir
   } catch { return null; }
 }
 
+// Both turn hooks see the same file. Report each ignored revision once per process, even across session changes.
+const ignoredAt = new Map<string, string>();
+export function applicableSeatModelDirective(root: string, seat: string): SeatModelDirective | null {
+  const d = readSeatModelDirective(root, seat);
+  if (!d || !isSeatCoordinator(seat)) return d;
+  const path = seatModelPath(root, seat);
+  if (ignoredAt.get(path) !== d.at) {
+    ignoredAt.set(path, d.at);
+    try {
+      (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('seat', 'coord-directive-ignored',
+        { seat, cell: d.cell, at: d.at, by: d.by });
+    } catch { /* observation never blocks a turn */ }
+  }
+  return null;
+}
+
 /** MODEL-PICK-USE-FROM-ROLE (Terra #40656 r2 ② FU): resolve `pickHandModel`'s `use` from the seat-role ledger fact
  *  (graphs/policies/seat-roles.yaml via kit/seat-area — never keyword grounding over seat names). */
 export function seatUseFor(seat: string, seatRoles?: SeatRolesPolicy): HandUse {
@@ -342,6 +359,7 @@ export function seatUseFor(seat: string, seatRoles?: SeatRolesPolicy): HandUse {
 /** Compute and describe the directive for a seat taking a cell. */
 /** null = no acceptable model (budget/use) — no directive is written; the hand keeps its model; logged as seat.model-directive-none. */
 export function directiveFor(input: { seat: string; cell: string; facts: DifficultyFacts; usedShare: (provider: string) => number | null; by: string; now: Date; pick?: PickHandOptions; seatRoles?: SeatRolesPolicy }): SeatModelDirective | null {
+  if (isSeatCoordinator(input.seat, input.seatRoles)) return null;
   const d = cellDifficulty(input.facts);
   const use = input.pick?.use ?? seatUseFor(input.seat, input.seatRoles);
   const m = pickHandModel(d.tier, input.usedShare, { seed: input.cell, ...input.pick, use });
@@ -379,6 +397,7 @@ export interface ClaimModelOptions {
  *  `provider/model` (absent = no acceptable model). Never throws (null = routing unavailable). */
 export function claimModelDirective(seat: string, cellId: string, cell: { readonly title: string; readonly body?: string; readonly doneCriterion?: string } | undefined, opts: ClaimModelOptions): ClaimModel | null {
   try {
+    if (isSeatCoordinator(seat, opts.seatRoles)) return null; // Not a budget failure.
     const now = opts.now ?? new Date();
     const key = `${opts.root}|${seat}|${cellId}`;
     const memo = claimModels.get(key);
@@ -417,7 +436,8 @@ export function directiveLine(d: Pick<SeatModelDirective, 'tier' | 'provider' | 
  */
 export function applySeatModelDirective(input: { root: string; seat: string; sessionId: string; lastAppliedAt: string | null;
   select: (sessionId: string, selection: { provider: string; model: string }) => void; clear?: (sessionId: string) => void }): SeatModelDirective | null {
-  const d = readSeatModelDirective(input.root, input.seat);
+  const d = applicableSeatModelDirective(input.root, input.seat);
+  if (!d && isSeatCoordinator(input.seat)) return null; // Never clear the seat's own selection.
   // noModelFallback removed the directive this session applied → back to the seat's own default model (clear the selection once)
   if (!d && input.lastAppliedAt && input.clear) { input.clear(input.sessionId); return null; }
   if (!d || (input.lastAppliedAt && Date.parse(d.at) <= Date.parse(input.lastAppliedAt))) return null;

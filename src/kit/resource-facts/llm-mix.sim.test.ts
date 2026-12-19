@@ -11,7 +11,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { burnOrder, effectiveMix, lintMix, mixedOrder, paceOf, parseMix, parseResetsIn, payerFactors, paceRows, type MixPolicy } from './llm-mix.js';
+import { loadClaudeHandsPolicy, planClaudeHands, claudeParticipation } from '../claude-hands/index.js';
+import { applyOverlay, parseOpsRegistry } from '../ops-values/index.js';
+import { usageCurveFactor, subscriptionPaceOf, paceRowsWithBudgets, paceUsageLines, mixShowLines, burnOrder, effectiveMix, lintMix, mixedOrder, paceOf, parseMix, parseResetsIn, payerFactors, paceRows, type MixPolicy } from './llm-mix.js';
 import { simulateWeek, type SimWindow } from './llm-mix-sim.js';
 import { pickHandModel, type HandPlan } from '../../seat/model-by-difficulty.js';
 import { loadDispatchPolicy, pickWorkerByMix } from '../dispatch/index.js';
@@ -145,10 +147,22 @@ describe('a 7-day week — three codex windows ⊕ grok ⊕ the GLM week ⊕ Cla
     const r = simulateWeek({ policy: shipped, base, windows, demand: demand(1.25), hours: 168 });
     for (const id of CODEX) expect(r.capHitBeforeEnd[id] ?? 168).toBeGreaterThanOrEqual(151);
   });
+  // The original burn-to-cap proof isolates the pace rules. The curve intentionally leaves more headroom.
+  const paceOnly = { ...shipped, usageCurve: { ...shipped.usageCurve!, enabled: false } };
+  test('the shipped curve preserves more subscription headroom than pace alone', () => {
+    const run = (policy: MixPolicy) => simulateWeek({ policy, base, windows, demand: demand(1), hours: 168 });
+    const curved = run(shipped);
+    const baseline = run(paceOnly);
+    for (const id of CODEX) {
+      expect(curved.capHitBeforeEnd[id]).toBeNull();
+      expect(curved.leftAtEnd[id]!).toBeGreaterThan(baseline.leftAtEnd[id]!);
+    }
+    expect(Math.abs(curved.servedUnits - curved.demandUnits) / curved.demandUnits).toBeLessThan(0.002);
+  });
   for (const k of [1, 1.1, 1.25]) {
-    test(`demand ×${k}: no codex window hits its cap before the reset · each ends ≤ 10 % short · grok / GLM burned before they reset`, () => {
+    test(`pace alone at demand ×${k}: no codex window hits its cap before the reset · each ends ≤ 10 % short · grok / GLM burned before they reset`, () => {
       // over-demand (×1.25) checks the pace mechanics alone — prepaid_last keeps OpenRouter's own share on the subscriptions (next test)
-      const r = simulateWeek({ policy: k > 1.2 ? classic : shipped, base, windows, demand: demand(k), hours: 168 });
+      const r = simulateWeek({ policy: k > 1.2 ? { ...paceOnly, pacing: classic.pacing } : paceOnly, base, windows, demand: demand(k), hours: 168 });
       for (const id of CODEX) { expect(r.capHitBeforeEnd[id]).toBeNull(); expect(r.leftAtEnd[id]!).toBeLessThanOrEqual(10); }
       expect(r.leftAtEnd['grok:default#0']!).toBeLessThanOrEqual(80 * 0.1);
       expect(r.leftAtEnd['zai:plan-week#0']!).toBeLessThanOrEqual(10);
@@ -158,7 +172,7 @@ describe('a 7-day week — three codex windows ⊕ grok ⊕ the GLM week ⊕ Cla
     });
   }
   test('the same week with every pace factor 1 (no pacing): codex runs out before day 7 and grok resets with a fifth unused', () => {
-    const flat: MixPolicy = { ...shipped, adjust: { at_cap: 0, hot: 1, warm: 1, cold: 1, even: 1, unknown: 1 } };
+    const flat: MixPolicy = { ...paceOnly, adjust: { at_cap: 0, hot: 1, warm: 1, cold: 1, even: 1, unknown: 1 } };
     const r = simulateWeek({ policy: flat, base, windows, demand: demand(1), hours: 168 });
     for (const id of CODEX) expect(r.capHitBeforeEnd[id]!).toBeLessThan(160);
     expect(r.leftAtEnd['grok:default#0']!).toBeGreaterThan(15);
@@ -222,11 +236,8 @@ describe('editing only mix.yaml moves the hand · DSP · loop voice allocation',
 });
 
 describe('dated rows · protect vs pace · terra scope (12-02 17:1x · 17:2x)', () => {
-  // The two zai rows of 12-02 (raise to 12-05 · halve to 12-09) expired and were removed 12-13 (resource-facts expiry ratchet) —
-  // the live dated row now is CLAUDE-PAYER-ZERO-UNTIL-RESET (claude-payer-zero-dated.test.ts). Expired rows never bend a factor.
-  test('dated rows: only the rows in force bend a payer · the claude row holds until 12-18 09:00 KST · zai is pace-only', () => {
-    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-13T15:00:00+09:00')).zai).toBe(1);
-    expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-13T15:00:00+09:00')).claude).toBe(0);
+  test('the shipped policy has retired the expired payer hold', () => {
+    expect(shipped.dated.some(d => d.untilMs <= Date.parse('2026-12-18T09:00:00+09:00'))).toBe(false);
     expect(payerFactors([], shipped, 'NORMAL', Date.parse('2026-12-18T09:00:00+09:00')).claude).toBe(1);
   });
   test('terra scope is a policy value: hands_when subscription lets the pool name terra · never refuses it · the no-subscription column always refuses it', () => {
@@ -284,5 +295,118 @@ describe('lint', () => {
     expect(out).toContain('mix.yaml payers.grok: grokk is not a payer (openai-codex · grok · zai · openrouter · claude · agy · mixed)');
     expect(out).toContain('mix.yaml mix.loop-voice-base.no-subscription.nope: not a member of loop-voice-base (luna-default · glm-plan · gemini-acp · glm-openrouter · luna-openrouter)');
     expect(out).toContain('mix.yaml phases.TURBO: not an eln phase (NORMAL · ACCEL · SURGE · MAINT · BUDGET-TIGHT · RECOVERY)');
+  });
+});
+
+describe('subscription participation curve', () => {
+  const raw = parse(shippedText);
+  const { claude, codex, grok, agy } = raw.hq_relay.backends;
+  const payer: string = claude.payer;
+  const row = (provider: string, usedPercent: number | null, policy = shipped, cap = 80, hours = 1) =>
+    paceRowsWithBudgets([{ provider, account: 'sample', usedPercent, resetsAt: T0 + hours * H, status: 'ok' }],
+      { [provider]: cap }, policy, T0)[0]!;
+
+  test('clamps endpoints, interpolates and leaves unknown or unlisted usage neutral', () => {
+    for (const { payer } of [claude, grok]) {
+      expect([55, 60, 65, 70, 72, 80, 85, null].map(used => usageCurveFactor(shipped, payer, used)))
+        .toEqual([1, 1, 0.6, 0.2, 0.16, 0, 0, 1]);
+    }
+    for (const { payer } of [codex, agy]) {
+      expect([70, 80, 85, 90, 92, 95, 96, null].map(used => usageCurveFactor(shipped, payer, used)))
+        .toEqual([1, 0.5, 0.3, 0.1, 0.06, 0, 0, 1]);
+    }
+    expect(usageCurveFactor(shipped, 'unlisted', 95)).toBe(1);
+  });
+
+  test('multiplies state, preserves cap, best account, unknown and prepaid behavior', () => {
+    const even = row(payer, 72);
+    expect(even).toMatchObject({ state: 'even', factor: 0.16 });
+    expect(even.why).toContain('curve ×0.16 @72%');
+    expect(paceUsageLines([even], []).join(' ')).toContain('curve ×0.16');
+    expect(mixShowLines(shipped, 'subscription', {}, null).join(' ')).toContain('70% ×0.2');
+    expect(row(payer, 72, shipped, 80, 84)).toMatchObject({ state: 'hot', factor: 0.08 });
+    expect(row(payer, 85)).toMatchObject({ state: 'at_cap', factor: 0 });
+    expect(row(payer, null).factor).toBe(1);
+    expect(row(grok.payer, 75).factor).toBe(0.1);
+    expect(row(grok.payer, 80)).toMatchObject({ state: 'at_cap', factor: 0 });
+    expect(row(codex.payer, 80)).toMatchObject({ state: 'at_cap', curveFactor: 0.5, factor: 0 });
+    expect(payerFactors([even, { ...row(payer, 65), id: payer + ':other' }], shipped, null)[payer]).toBe(0.6);
+    const id = payer + ':sample';
+    const daily = paceRowsWithBudgets([{ provider: payer, account: 'sample', usedPercent: 85, spentTodayUsd: 85, status: 'ok' }],
+      { [id]: null }, shipped, T0, T0, { [id]: { dailyCreditBudget: 100 } })[0]!;
+    expect(daily.id).toEndWith(':daily');
+    expect(daily.factor).toBe(shipped.adjust[daily.state]);
+    expect(daily.curveFactor).toBeUndefined();
+  });
+
+  test('hand capacity tapers and the shared review cutoff expires on reset', () => {
+    const hands = loadClaudeHandsPolicy();
+    const account = 'sample';
+    const policy = { ...hands, accounts: { [account]: { hands: true, review: true, resetHint: null } },
+      scale: { ...hands.scale, max: 10, start: 10 } };
+    const sample = (used: number) => ({ account, at: T0, status: 'allowed', overage: false,
+      windows: { seven_day: { used, resetsAt: T0 + H, status: 'allowed' } } });
+    const target = (used: number) => planClaudeHands({ policy, samples: [sample(used)], live: {}, now: T0 }).target;
+    expect(target(0.65)).toBe(6);
+    expect(target(0.795)).toBe(0);
+    expect(claudeParticipation(hands, sample(0.795), T0).stopped).toBe(true);
+    expect(claudeParticipation(hands, sample(0.795), T0 + H).stopped).toBe(false);
+  });
+
+  test('disabled and absent retain the step', () => {
+    for (const usage_curve of [undefined, { ...raw.usage_curve, enabled: false }]) {
+      const parsed = parseMix({ ...raw, usage_curve });
+      expect(parsed.errors).toEqual([]);
+      expect(row(payer, 72, parsed.policy!).factor).toBe(1);
+      expect(row(payer, 85, parsed.policy!).factor).toBe(0);
+    }
+  });
+
+  test('rejects bad points with file and path', () => {
+    for (const points of [{}, { bad: 1 }, { '-1': 1 }, { '101': 1 }, { '10': -1 }, { '10': 1.1 }, { '10': '1' }]) {
+      const result = parseMix({ ...raw, usage_curve: { [payer]: points } }, 'bad.yaml');
+      expect(result.errors.join(' ')).toContain('bad.yaml usage_curve.' + payer);
+    }
+  });
+
+  test('ops overlay replaces an existing map with new numeric keys and honors the exact boolean rule', () => {
+    const reg = parseOpsRegistry(parse(readFileSync(join(REPO, 'graphs/policies/ops-values.yaml'), 'utf8')));
+    const file = 'llm/mix.yaml';
+    const base = { rev: 1, by: 'GUARDIAN', why: 'test', until: null, setAt: new Date(T0).toISOString() };
+    const result = applyOverlay(reg, file, raw, [
+      { ...base, key: file + '#usage_curve.' + payer, value: { '63': 0.4 } },
+      { ...base, key: file + '#usage_curve.enabled', value: true },
+    ], T0);
+    expect(result.applied).toHaveLength(2);
+    expect(usageCurveFactor(parseMix(result.doc).policy!, payer, 72)).toBe(0.4);
+  });
+});
+
+describe('LLM-USAGE-PARTICIPATION-CURVE r1 — tail precision and expired windows', () => {
+  const policy = parseMix(parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/llm/mix.yaml'), 'utf8'))).policy!;
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const row = (usedPercent: number, endMs: number | null) => subscriptionPaceOf({ id: 'openai-codex:team', usedPercent, capPercent: 100, windowMs: 168 * 3_600_000, endMs, nowMs: now }, policy);
+  test('a small positive curve tail is not rounded to 0', () => {
+    expect(row(94.9, now + 3_600_000).curveFactor!).toBeGreaterThan(0);
+    expect(row(94.9, now + 3_600_000).factor).toBeGreaterThan(0);
+  });
+  test('a window whose reset has passed does not apply its old used %', () => {
+    expect(row(95, now - 1).curveFactor).toBe(1);
+    expect(row(95, now + 3_600_000).curveFactor).toBe(0);
+  });
+});
+
+describe('LLM-USAGE-PARTICIPATION-CURVE r2 — through paceRowsWithBudgets → payerFactors', () => {
+  const policy = parseMix(parse(readFileSync(join(import.meta.dir, '../../../graphs/policies/llm/mix.yaml'), 'utf8'))).policy!;
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const factorAt = (usedPercent: number, resetsAt: number) =>
+    payerFactors(paceRowsWithBudgets([{ provider: 'codex', account: 'team', usedPercent, resetsAt, status: 'ok' }], {}, policy, now), policy, 'NORMAL')['openai-codex']!;
+  test('a tiny positive tail stays positive at the consumer', () => {
+    expect(factorAt(94.99, now + 3_600_000)).toBeGreaterThan(0);
+    expect(factorAt(94.9999999, now + 3_600_000)).toBeGreaterThan(0);
+  });
+  test('before the reset the old used % applies · after the reset it does not', () => {
+    expect(factorAt(95, now + 3_600_000)).toBe(0);
+    expect(factorAt(95, now - 1)).toBeGreaterThan(0);
   });
 });

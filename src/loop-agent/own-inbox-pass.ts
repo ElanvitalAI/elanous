@@ -29,7 +29,10 @@ import type { SeatBusSpace } from '../op-context-bus/spaces.js';
 import {
   answerOwnInbox,
   disposeInboxBacklog,
+  isCrownOriginInboxMail,
   isCrownProtectedInboxMail,
+  isReplyDutyRequest,
+  replyDutyUnableLine,
   inboxIdPage,
   inboxPageFrom,
   type InboxIdPage,
@@ -42,6 +45,7 @@ import {
   type OwnInboxDeps,
   type OwnInboxReport,
   type OwnInboxVoice,
+  voiceThought,
 } from './own-inbox.js';
 import type { VoiceMessage } from './runtime.js';
 import { loopVoiceLine } from './voice-line.js';
@@ -124,6 +128,8 @@ export interface FoldDeps {
   /** The command that reverses a run (shown in the note · the bus status). */
   readonly undoCommand?: (run: string) => string;
   readonly max?: number;
+  /** GUARDIAN-MAIL-NO-REPLY (r1 must 1): per-mail «못 함» replies left in this pass (the disposition step spent the rest). */
+  readonly unableMax?: number;
 }
 
 /** What a tick would fold — pure read (`eln loop agent <id> inbox` shows it). */
@@ -178,13 +184,24 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
     } catch { return false; }
   };
   const bySender = new Map<string, number[]>();
+  // GUARDIAN-MAIL-NO-REPLY: a reply-duty request past the window gets its OWN «못 함 + 이유» reply (reply_to — the sender's 미회신
+  // watcher reads reply rows), never only the bundled note
+  const duty: Array<{ id: number; recipient: string; mail: Message }> = [];
+  let dutyPolicy: ReturnType<typeof readInboxDispositionPolicy> | null = null;
+  try { dutyPolicy = readInboxDispositionPolicy(); } catch { dutyPolicy = null; }
   const hr = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   for (const r of rows) {
     if (!tickHasTime()) { out.deferred = true; break; }
     const rawMsg = d.store.getMessage(r.id);
     if (!tickHasTime()) { out.deferred = true; break; }
     cursor = r.id;
-    if (rawMsg && isCrownProtectedInboxMail(rawMsg)) continue;
+    if (rawMsg && isCrownProtectedInboxMail(rawMsg)) {
+      // GUARDIAN-MAIL-NO-REPLY: a 대표 quote (no crown field) past the window folds like any mail — info = seen · a reply-duty ask =
+      // «못 함»; real crown and a non-duty question stay
+      const quoteOnly = !isCrownOriginInboxMail(rawMsg);
+      const dutyQ = r.question && !r.answered && !!dutyPolicy && isReplyDutyRequest(rawMsg, dutyPolicy);
+      if (!quoteOnly || (r.question && !r.answered && !dutyQ)) continue;
+    }
     if (r.hand) {
       // a ✋ is the ladder's until it is closed; a closed one (resolved · rejected · escalated · replied) is history — seen
       let closed = false;
@@ -195,13 +212,31 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
       continue;
     }
     if (r.answered) out.answered += 1;
-    else if (r.question) { out.questions += 1; bySender.set(r.sender, [...(bySender.get(r.sender) ?? []), r.id]); continue; }
+    else if (r.question) {
+      out.questions += 1;
+      if (rawMsg && dutyPolicy && isReplyDutyRequest(rawMsg, dutyPolicy)) {
+        // bounded like the disposition run (reply_duty_unable_per_run) — the rest stay unread for the next tick
+        if (duty.length < Math.min(dutyPolicy.replyDutyUnablePerRun, d.unableMax ?? dutyPolicy.replyDutyUnablePerRun)) duty.push({ id: r.id, recipient: r.recipient, mail: rawMsg });
+        continue;
+      }
+      bySender.set(r.sender, [...(bySender.get(r.sender) ?? []), r.id]);
+      continue;
+    }
     else out.info += 1;
     if (seen(r.id, r.recipient)) out.seen += 1;
   }
   if (!out.deferred && page?.more) {
     cursor = page.ids.at(-1) ?? cursor;
     out.deferred = true;
+  }
+  for (const x of duty) {
+    if (!tickHasTime()) { out.deferred = true; break; }
+    try {
+      const id = d.store.post({ from: up(d.address), to: x.mail.from, kind: 'reply', replyTo: x.id, refs: [`msg:${x.id}`, `own-inbox-fold:${run}`],
+        body: replyDutyUnableLine(d.address, x.mail, d.now.getTime()) }, { dedupe: false }).id;
+      if (typeof id === 'number') out.notes.push(id);
+    } catch { continue; /* the request stays unread — the next tick replies once */ }
+    if (seen(x.id, x.recipient)) out.seen += 1;
   }
   const undo = d.undoCommand?.(run) ?? '';
   for (const [sender, ids] of bySender) {
@@ -262,6 +297,119 @@ export function ownBusSpaces(space: string): SeatBusSpace[] {
 
 export type OwnBusRead = import('../op-context-bus/seat-turn.js').SeatSpacesDigest;
 
+// ── ELAN-CONTEXT-RECEPTOR (대표 12-19 07:0x «엘란으로 바뀐 뒤 맥락 전파 · 수신 가능한 구조인가») ────────────────────────────────
+// S: a tab's turn carried its bus digest every turn. A loop's pass read the same digest but let it ride ONLY the mail voice turns
+//    (answerOwnInbox context) — a tick with no thinking mail turn acked the digest unseen (12-19 06:4x probe: TRAIN-MANAGER's two
+//    mails took the «묶음» lane · HQ acked · no brain saw it), and a tick with mail echoed it into every reply (DSP: 5 senders).
+// C: no new door · the bus stays the context door (mail = asks with ack/deadline) · one bounded turn, only when something is
+//    addressed to the agent and no mail turn already carried it.
+// Q: how does context an OP/coordinator addresses to a loop reach its brain, and how does the sender know it landed?
+// A: `receiveContext` — addressed digest ⊕ no mail turn carried it → ONE voice turn on channel `bus` (immediate lane) asking
+//    «반영/해당 없음/막힘 + 다음 행동» → one bus `status` in the L0 space (key receptor:<addr>:<last id> · refs bus:<id>) → ack.
+//    INVARIANT: the status refs = the items a thinking voice received = what the cursor passes; each space acks only up to its first
+//    undelivered addressed item (out of time · past the 12-line turn bound · status unwritten · space unreadable → the next tick).
+//    A folded voice (off · shadow · no LLM) acks what it was handed with `via: folded` so a voiceless agent never loops.
+// 세 얼굴: 관측 = tick JSON `inbox.receptor` ⊕ the bus status line (OP space full view) / 판단 근거 = the addressed digest only
+//   (owner · seat:<SEAT> ref · decision/commitment/handoff) / 수복과 인계 = held cursor → next tick · folded → the status says so.
+
+/** The receptor's question (one line · the digest follows). */
+export const RECEPTOR_ASK = '[맥락 수용체] 버스에서 너에게 온 맥락이다(우편 아님 · 답장은 가지 않는다). 항목마다 한 줄: 반영함 / 해당 없음 / 막힘 — 이유와 네 다음 틱 행동. 실행이 필요하면 네 문(act)으로.';
+/** The bus types a seat's turn digests as «할 일» (seat-turn DIGESTED) — the ones a receptor answers. */
+const RECEPTOR_TYPES: ReadonlySet<string> = new Set(['handoff', 'commitment', 'decision']);
+/** Lines of the receptor turn's body (every item stays in the turn's refs and the status refs). */
+const RECEPTOR_BODY_LINES = 12; // not-policy: a display bound
+
+export interface ReceptorItem { readonly id: string; readonly type: string; readonly from: string; readonly body: string; readonly space: string }
+/** The receptor's read of the bus: the addressed items (others' writes) ⊕ per space every fresh id up to the digest's ackTo ⊕ the
+ *  spaces it could not re-read (their cursor holds). */
+export interface ReceptorRead { readonly items: readonly ReceptorItem[]; readonly fresh: ReadonlyMap<string, readonly string[]>; readonly failed: readonly string[] }
+
+/** Every addressed item this tick's digest would ack (per space: after the seat's cursor · up to the block's ackTo) that someone
+ *  else wrote — not only the 5 the digest text shows. Its own commitments echo back in the addressed view and are left out. A space
+ *  that cannot be re-read is `failed` (never «nothing addressed»). */
+export function addressedUnseen(stateRoot: string, address: string, bus: OwnBusRead): ReceptorRead {
+  const b = require('../op-context-bus/bus.js') as typeof import('../op-context-bus/bus.js');
+  const { addressedTo } = require('../op-context-bus/seat-turn.js') as typeof import('../op-context-bus/seat-turn.js');
+  const me = up(address);
+  const items: ReceptorItem[] = []; const fresh = new Map<string, string[]>(); const failed: string[] = [];
+  for (const blk of bus.blocks) {
+    if (!blk.ackTo) continue;
+    try {
+      const since = b.busSince(b.readBus(stateRoot, blk.space), b.ackCursor(b.readAcks(stateRoot, blk.space), me)).filter(i => i.id <= blk.ackTo!);
+      fresh.set(blk.space, since.map(i => i.id));
+      for (const i of since) {
+        if (!RECEPTOR_TYPES.has(i.type) || up(i.from) === me || !addressedTo(i, me) || items.some(o => o.id === i.id)) continue;
+        items.push({ id: i.id, type: i.type, from: i.from, body: i.body, space: blk.space });
+      }
+    } catch { failed.push(blk.space); }
+  }
+  return { items, fresh, failed };
+}
+
+export interface ReceptorReport {
+  /** none = nothing addressed · mail = a thinking mail turn carried every item · turn = the receptor's own turn (⊕ mail) · folded =
+   *  voiceless (off · shadow · no LLM · batched) · unconfirmed = the voice named no model · held = nothing received this tick. */
+  readonly via: 'none' | 'mail' | 'turn' | 'folded' | 'unconfirmed' | 'held';
+  readonly items: readonly string[];
+  /** INVARIANT: the items a thinking voice actually received this tick = the status refs = what the cursor may pass (folded /
+   *  unconfirmed: every item handed to the voiceless voice · held: none). */
+  readonly delivered: readonly string[];
+  readonly status?: string | null;
+  /** why something was not delivered (time · answer-only · voice-error · status-unwritten · over-turn-bound). */
+  readonly why?: string;
+}
+
+/** One receptor step. Never throws. The pass acks each space only up to the first addressed item NOT in `delivered`. */
+export async function receiveContext(d: Pick<OwnInboxPassDeps, 'address' | 'l0' | 'now' | 'voice' | 'bus' | 'answerOnly' | 'receptor'>, bus: OwnBusRead, all: readonly ReceptorItem[], inbox: OwnInboxReport): Promise<ReceptorReport> {
+  const ids = all.map(i => i.id);
+  if (!all.length || d.receptor === false) return { via: 'none', items: ids, delivered: ids };
+  // a thinking mail turn saw exactly the items its digest text shows (5 per space) — the rest still need a turn
+  const byMail = (inbox.contextRode ?? 0) > 0 ? all.filter(i => (bus.text ?? '').includes(i.id)) : [];
+  const rest = all.filter(i => !byMail.includes(i));
+  const hold = (why: string): ReceptorReport => ({ via: 'held', items: ids, delivered: [], why });
+  const writeStatus = (got: readonly ReceptorItem[], model: string, line: string): string | null => {
+    try {
+      return d.bus!({ type: 'status', from: d.address, key: `receptor:${d.address}:${got[got.length - 1]!.id}`, refs: got.map(i => `bus:${i.id}`),
+        body: `${d.address} 맥락 수용 ${got.length}건(${model}): ${oneLine(line, 300)}` }, d.l0);
+    } catch { return null; }
+  };
+  if (!d.bus) return hold('status-unwritten');
+  if (!rest.length) {
+    const status = writeStatus(byMail, 'mail', '우편 목소리 턴이 함께 읽음');
+    return status ? { via: 'mail', items: ids, delivered: byMail.map(i => i.id), status } : hold('status-unwritten');
+  }
+  if (d.answerOnly) return hold('answer-only');
+  if (inbox.deferred || !tickHasTime()) return hold('time');
+  const turn = rest.slice(0, RECEPTOR_BODY_LINES);   // the rest past the bound waits for the next tick (cursor stops before it)
+  let v: OwnInboxVoice;
+  try {
+    v = await tickRead(Infinity, () => d.voice({ id: `bus:${turn[turn.length - 1]!.id}`, from: 'BUS', channel: 'bus', thread: 'bus:receptor', at: d.now.toISOString(),
+      body: `${RECEPTOR_ASK}\n\n${turn.map(i => `- ${i.id} ${i.type} ${i.from}: ${oneLine(i.body, 240)}`).join('\n')}`, kind: 'handoff', refs: turn.map(i => `bus:${i.id}`) }));
+  } catch { return hold('voice-error'); }
+  const handed = [...byMail, ...turn].map(i => i.id);
+  const over = rest.length > turn.length ? { why: 'over-turn-bound' } : {};
+  if (v.folded || v.withheld || v.model === null) return { via: 'folded', items: ids, delivered: handed, ...over };
+  if (!voiceThought(v)) return { via: 'unconfirmed', items: ids, delivered: handed, ...over };
+  const got = [...byMail, ...turn];
+  const status = writeStatus(got, String(v.model), v.reply);
+  if (!status) return hold('status-unwritten');
+  return { via: 'turn', items: ids, delivered: handed, status, ...over };
+}
+
+/** Pure: how far each space's cursor may move — the digest's ackTo, cut before the first addressed item not delivered; a space
+ *  the receptor could not re-read does not move. */
+export function receptorAckTo(bus: OwnBusRead, read: ReceptorRead, delivered: readonly string[]): Array<{ space: string; ackTo: string | null }> {
+  const got = new Set(delivered);
+  return bus.blocks.map(blk => {
+    if (!blk.ackTo) return { space: blk.space, ackTo: null };
+    if (read.failed.includes(blk.space)) return { space: blk.space, ackTo: null };
+    const missing = read.items.filter(i => i.space === blk.space && !got.has(i.id)).map(i => i.id).sort()[0];
+    if (!missing) return { space: blk.space, ackTo: blk.ackTo };
+    const before = (read.fresh.get(blk.space) ?? []).filter(id => id < missing);
+    return { space: blk.space, ackTo: before.length ? before[before.length - 1]! : null };
+  });
+}
+
 // ── the pass ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface OwnInboxPassReport extends OwnInboxReport {
@@ -270,6 +418,7 @@ export interface OwnInboxPassReport extends OwnInboxReport {
   disposition?: DisposeInboxReport;
   busRead: number;
   busAcked: string[];
+  receptor?: ReceptorReport;
 }
 export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   readonly stateRoot: string;
@@ -290,6 +439,10 @@ export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   readonly foldMax?: number;
   readonly foldCursorFile?: string;
   readonly answerOnly?: boolean;
+  /** ELAN-CONTEXT-RECEPTOR switch — false = the digest rides mail turns only (the pre-receptor pass · sims prove the RED). */
+  readonly receptor?: boolean;
+  /** The receptor's bus re-read (default addressedUnseen) — the bus boundary, swappable in sims (an unreadable space). */
+  readonly receptorRead?: (stateRoot: string, address: string, bus: OwnBusRead) => ReceptorRead;
 }
 
 /** One pass of everything above, in order. Never throws (each step fail-soft). */
@@ -339,17 +492,23 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
   const inbox = await timed('inbox.answer', () => answerOwnInbox({ ...d, context: bus.text }));
   const hands = !d.answerOnly && d.ladder && tickHasTime() ? await timed('inbox.hands', () => answerOwnHands({ address: d.address, store: d.store, now: d.now, ladder: d.ladder!, voice: d.voice, phases: d.phases })) : { open: 0, resolved: [], escalated: [], failed: [] };
   const fold = d.noFold || d.answerOnly ? { run: '', scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 } : timed('inbox.fold', () => foldOwnBacklog({ max: d.foldMax, cursorFile: d.foldCursorFile, address: d.address, ...(d.aliases ? { aliases: d.aliases } : {}), store: d.store, now: d.now,
-    ...(d.undoFile ? { undoFile: d.undoFile } : {}), ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}) }));
+    ...(d.undoFile ? { undoFile: d.undoFile } : {}), ...(d.undoCommand ? { undoCommand: d.undoCommand } : {}),
+    // r1 must 1: ONE per-mail «못 함» budget per pass — the fold spends what the disposition left
+    ...(disposition?.unableReplies ? { unableMax: Math.max(0, (() => { try { return readInboxDispositionPolicy().replyDutyUnablePerRun; } catch { return 0; } })() - disposition.unableReplies) } : {}) }));
   if (tickHasTime() && fold.seen && d.bus) {
     try {
       d.bus({ type: 'status', from: d.address, key: `own-inbox-fold:${d.address}:${fold.run}`, refs: fold.notes.slice(0, 6).map(id => `msg:${id}`),
         body: `${d.address} 우편함 정리: 오래된 정보성 ${fold.info}통 · 이미 답한 ${fold.answered}통 · 닫힌 ✋ ${fold.handsClosed}통 접음 · 창 밖 질문 ${fold.questions}통(보낸 이에게 한 통씩 ${fold.notes.length}통)${d.undoCommand ? ` · 되돌리기 ${d.undoCommand(fold.run)}` : ''}` }, d.l0);
     } catch { /* context only */ }
   }
+  const read: ReceptorRead = d.receptor === false ? { items: [], fresh: new Map(), failed: [] } : (d.receptorRead ?? addressedUnseen)(d.stateRoot, d.address, bus);
+  const receptor = await timed('inbox.receptor', () => receiveContext(d, bus, read.items, inbox));
   let busAcked: string[] = [];
-  try { if (tickHasTime()) busAcked = st.ackSeatDigests(d.stateRoot, d.address, bus); } catch { busAcked = []; }
+  try {
+    if (tickHasTime()) busAcked = receptorAckTo(bus, read, receptor.delivered).filter(a => st.ackSeatDigest(d.stateRoot, d.address, a.ackTo, a.space)).map(a => a.space);
+  } catch { busAcked = []; }
   const busRead = bus.blocks.filter(b => b.ackTo).length;
-  return { ...inbox, hands, fold, ...(disposition ? { disposition } : {}), busRead, busAcked };
+  return { ...inbox, hands, fold, ...(disposition ? { disposition } : {}), busRead, busAcked, ...(receptor.via !== 'none' ? { receptor } : {}) };
 }
 
 /** The pending work a pass would do — cheap reads only (a pulse decides whether to build its voice). */
@@ -373,7 +532,7 @@ export function ownInboxAgent(id: string, fallback: { address: string; l0: strin
     const k = agents.findIndex(a => a.id === id);
     if (k < 0) return { address: fallback.address, aliases: [], l0: fallback.l0, space: fallback.l0 };
     let org = DEFAULT_ORG; try { org = loadOrgMap().org; } catch { org = DEFAULT_ORG; }
-    const m = own.loopMembership([agents[k]!], org)[0]!;
+    const m = own.loopMembership([agents[k]!], org, agents)[0]!;
     // a duty that names the agent itself (DEFAULT_ORG resource-supervision → GUARDIAN · release-supervision → RELEASE-ROCKET) is not
     // an L0 — the runtime's own supervisor (the caller's fallback) is
     const l0 = m.l0 && m.l0 !== m.address ? m.l0 : fallback.l0;
@@ -391,7 +550,7 @@ export function recipeVoiceMessage(m: VoiceMessage, dir?: string): VoiceMessage 
   } catch { return m; }
 }
 
-export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
+export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** DSP-INBOX-DEAD-SINCE-1213 sim switch — the pre-fix pager and no fold cursor (scenes prove the RED). */ legacyPager?: boolean; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
   try {
     if (!tickHasTime()) return null;
     const a = ownInboxAgent(id, o.fallback);
@@ -447,7 +606,9 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         max: o.max, foldMax: o.foldMax, phases: o.phases, answerOnly: o.answerOnly,
         ...(o.answerAfterId ? { answerAfterId: true, answerCursorFile: join(agentHome(o.stateRoot, id), 'inbox-answer-after.cursor') }
           : o.answerOnly ? {} : { answerCursorFile: join(agentHome(o.stateRoot, id), 'inbox-answer.cursor') }),
-        ...(o.foldMax === undefined ? {} : { foldCursorFile: join(agentHome(o.stateRoot, id), 'inbox-fold.cursor') }), ...(ladder && o.acts !== false ? { ladder } : {}), ...(o.acts === false ? { noFold: true } : {}),
+        // DSP-INBOX-DEAD-SINCE-1213: the fold always keeps its cursor — without it every bounded tick re-read the OLDEST page of the
+        // box (all acked) and folded nothing (DSP inbox-fold.jsonl last row 12-13 · 11-12 broadcasts unread)
+        ...(o.legacyPager ? { answerHeadFirst: false } : { foldCursorFile: join(agentHome(o.stateRoot, id), 'inbox-fold.cursor') }), ...(ladder && o.acts !== false ? { ladder } : {}), ...(o.acts === false ? { noFold: true } : {}),
         bus: (item, space) => { const r = busPost(o.stateRoot, item, { space }); return r.kind === 'posted' ? r.entry.id : r.id; },
         undoFile: join(agentHome(o.stateRoot, id), 'inbox-fold.jsonl'),
         disposeLedgerFile: join(agentHome(o.stateRoot, id), 'backlog-disposition.jsonl'),

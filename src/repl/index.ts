@@ -11,6 +11,7 @@ import { getPlanState } from '../code-edit/plan-tool.js';
 import { planWireFromState } from '../code-edit/plan-wire.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { guardSeatToolRoster } from './seat-tool-roster.js';
+import { COORDINATOR_DEFERRED_TOOLS } from '../session-runtime/tier-flip.js';
 // Sticky-session REPL — multi-turn CLI conversation in one process.
 //
 // `elanous repl` keeps the boot cost (LLM SDK init, session load, debug
@@ -73,7 +74,7 @@ import { dispatchReplMessageTool, isReplMessageTool } from './ops-msg-bridge.js'
 import { buildActiveDirectivesSystemMessages, buildSeatBootSystemMessages, buildSeatMemoryIndexSystemMessages, detectSeatTui, resolveSeatMemoryContext, resolveSessionMemoryStore, type SeatBootDeps } from '../seat/seat-boot-preamble.js';
 import { SEAT_HAND_PULL_LINE, SEAT_ZERO_WORK_CONTINUE } from '../seat/seat-turn-prose.js';
 import { seatRole, type SeatRole } from '../seat/seat-role.js';
-import { coordinatorReasoningConfig } from '../seat/coordinator-reasoning.js';
+import { seatTurnReasoningConfig } from '../seat/coordinator-reasoning.js';
 import { lookupSeatOwners, type SeatOwnerReaders } from '../core-turn/seat-owner-lookup.js';
 import type { WorkReference } from '../core-turn/seat-owner-check.js';
 import { listChecklist } from '../release-loop/checklist.js';
@@ -423,9 +424,7 @@ export async function resolveSeatMemoryAudience(
   }
 }
 
-// OP's coding tools remain searchable; only their full schemas leave the session prefix.
-// Grep/Glob/ListDir/Read stay immediate on every seat surface (SEAT_IMMEDIATE_SEARCH_TOOLS in tier-flip).
-const COORDINATOR_DEFERRED_TOOLS = new Set(['Edit', 'Write', 'AgentList', 'AgentOutput', 'AgentStop', 'memory_delete', 'memory_search', 'update_plan']);
+// OP's coding tools remain searchable; the coordinator-deferred set lives in tier-flip.
 const COORDINATOR_MAIL_PAGE_SIZE = 10;
 const COORDINATOR_PANE_LINES = 20;
 
@@ -1139,6 +1138,36 @@ export function createReplSystemPromptPin(
   };
 }
 
+/** DIRECTOR-BRAIN-PARITY — the decision seat of this session (null = not one) and its turn block. Fail-open. */
+function decisionParityForTurn(prompt: string, volatile: readonly string[]): { seat: string | null; block: string | null } {
+  try {
+    const seatContext = resolveSeatMemoryContext(getSessionCwd(), {});
+    if (!seatContext) return { seat: null, block: null };
+    const live = require('../kit/decision-parity/live.js') as typeof import('../kit/decision-parity/live.js');
+    const block = live.decisionParityBlockForSeatTurn(seatContext.seat, getSessionCwd(), [prompt, ...volatile].join('\n'));
+    return block ? { seat: seatContext.seat, block } : { seat: null, block: null };
+  } catch { return { seat: null, block: null }; }
+}
+
+/** DIRECTOR-BRAIN-PARITY — judge the reply's decisions; incomplete → one repair ask (appended); still incomplete → reject notice.
+ *  Returns the reply to deliver (unchanged when nothing was decided or every decision is complete). Never throws. */
+export async function enforceDecisionTemplate(seat: string, sessionId: string | null, reply: string, ask: (prompt: string) => Promise<string>): Promise<string> {
+  try {
+    const live = require('../kit/decision-parity/live.js') as typeof import('../kit/decision-parity/live.js');
+    const kit = require('../kit/decision-parity/index.js') as typeof import('../kit/decision-parity/index.js');
+    const first = live.judgeDecisionTurn(seat, sessionId, reply, 'first');
+    if (!first || first.verdict !== 'incomplete') return reply;
+    let again = '';
+    try { again = await ask(kit.decisionRepairPrompt(first)); } catch { again = ''; }
+    const second = live.judgeDecisionTurn(seat, sessionId, again, 'repair');
+    const merged = again ? `${reply}\n\n${again}` : reply;
+    // Every incomplete decision of the first answer needs its own complete, numbered block in the repair (1:1 by `### 결정 #n`;
+    // an unnumbered or repeated block answers nothing more — one fixed of two, or the same block twice = rejected).
+    const repairedAll = !!second && second.verdict === 'ok' && kit.unrepairedDecisions(first, second).length === 0;
+    return repairedAll ? merged : `${merged}\n\n${kit.decisionRejectNotice(second && second.verdict === 'incomplete' ? second : first)}`;
+  } catch { return reply; }
+}
+
 /** OP-PURPOSE-ANCHOR-CONVENE — the turn end judges the readjust contract the turn's 3-axis block demanded (actioned · no-action ·
  *  missed → kit/op-purpose ledger · eln fed kpi). Non-purpose seats and non-seats are a no-op; never throws into the loop. */
 function judgeOpPurposeAtTurnEnd(cwd: string, sessionId: string, reply: string | undefined): void {
@@ -1197,6 +1226,10 @@ export function buildTurnOwnerResult(seat: string, input: unknown, readers?: Sea
 }
 
 /** 이 REPL 이 앉은 자리의 성격(자리 원장 role). 자리가 아니거나 판정 실패면 undefined(종전 프롬프트). */
+function replSeatId(cwd: string): string | null {
+  try { return detectSeatTui(cwd, {})?.seat ?? null; } catch { return null; }
+}
+
 function replSeatRole(cwd: string, deps: SeatBootDeps | undefined): SeatRole | undefined {
   try {
     const detection = detectSeatTui(cwd, {
@@ -1472,7 +1505,7 @@ async function runOneTurn(
   const coordinator = nextTui && replSeatRole(getSessionCwd(), undefined) === 'coordinator';
   try {
     result = await runTurn({
-    userConfig: coordinatorReasoningConfig(cfg, coordinator),
+    userConfig: seatTurnReasoningConfig(cfg, nextTui ? replSeatId(getSessionCwd()) : null),
     disableSimpleQuestionFastRoute: coordinator,
     sessionId,
     // SEAT-HUMAN-GOAL-PIN ④: 부모(TUI) 소유 핀(payload) — child 저장소보다 우선, 교체/재기동 뒤 복구.
@@ -2028,7 +2061,11 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
           return { digest, ack: () => ackSeatDigests(stateRoot, seat, digest) };
         } catch { return null; }
       })();
-      const turnVolatileContext = [...turnVolatileBase, ...(inboxSnapshot ? [inboxSnapshot] : []), ...(busTurn?.digest.text ? [busTurn.digest.text] : [])];
+      const turnVolatileContextBase = [...turnVolatileBase, ...(inboxSnapshot ? [inboxSnapshot] : []), ...(busTurn?.digest.text ? [busTurn.digest.text] : [])];
+      // DIRECTOR-BRAIN-PARITY — a decision seat's turn carries the recalled director rules ⊕ the decision template as one
+      // volatile block (same bytes whatever the brain · the situation = this turn's words ⊕ its volatile context).
+      const decisionParity = decisionParityForTurn(turn.prompt, turnVolatileContextBase);
+      const turnVolatileContext = decisionParity.block ? [...turnVolatileContextBase, decisionParity.block] : turnVolatileContextBase;
       let result: Awaited<ReturnType<typeof runOneTurn>>;
       const turnAbort = new AbortController();
       const pushNowReady = new Set<string>();
@@ -2111,6 +2148,20 @@ export async function runRepl(opts: ReplOpts): Promise<number> {
           turnVolatileContext,
           (require('../seat-memory/seat-memory-layers.js') as typeof import('../seat-memory/seat-memory-layers.js')).parseTaskMemoryMode(turn.memory),
         );
+        // DIRECTOR-BRAIN-PARITY — a decision with an empty required field is asked once more; still empty → rejected (named).
+        if (decisionParity.seat) {
+          const repaired = await enforceDecisionTemplate(decisionParity.seat, sessionIdRef.current, result.reply, async (repairPrompt) => {
+            const again = await runOneTurn(sessionCfg, sessionIdRef.current, repairPrompt, [], tools, turnSystemPrompt, true, opts.nextTui === true, nextTuiDelivery,
+              undefined, undefined, undefined, undefined, undefined, undefined, streamTurn ? turnAbort.signal : undefined, undefined, undefined, undefined,
+              { kind: 'system', origin: 'decision-parity-repair' }, undefined, turn.workReferences, turnVolatileContext);
+            return again.reply;
+          });
+          if (repaired !== result.reply) {
+            const added = repaired.slice(result.reply.length);
+            if (streamTurn && added) process.stdout.write(`${JSON.stringify({ event: 'delta', turnId: turn.id, text: added, source: 'assistant-text' })}\n`);
+            result = { ...result, reply: repaired };
+          }
+        }
       } catch (error) {
         if (streamTurn) process.off('SIGTERM', onTerminate);
         if (terminateAfterTurn) {

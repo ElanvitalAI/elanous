@@ -5,7 +5,7 @@
 //        judge = `judgeActor` (pure, against now) · heal = nothing is deleted (retire=never); a lapsed actor turns
 //        zombie/off and an owner revives it with one `world-actor` line.
 import type { ResourceLedgerEvent } from './resource-ledger.js';
-import type { WorldActorFields, WorldLedgerEvent, WorldSweepEvent } from './world-ledger-events.js';
+import type { WorldActorEvent, WorldActorFields, WorldLedgerEvent, WorldSweepEvent } from './world-ledger-events.js';
 import type { DeclaredState, WorldActor, WorldAnomaly, WorldKind, WorldState } from './world-types.js';
 
 /** Kinds a host probe enumerates directly — absent from a successful probe means «not running there». */
@@ -65,6 +65,14 @@ export function applyActor(prev: Mutable | undefined, a: WorldActorFields, at: s
   return n;
 }
 
+/** Replace declarations at their first position. Sweeps own presence, scope and beats independently. */
+export function actorCheckpoint(a: Mutable, by: string): WorldActorEvent {
+  const { id, kind, registered, declaredState, meta } = a;
+  const actor: WorldActorFields = { id, kind, mode: 'owner', registered, declaredState, meta };
+  for (const key of FIELDS) if (a[key] !== null) Object.assign(actor, { [key]: a[key] });
+  return { event: 'world-actor', at: a.updatedAt, by: a.registeredBy ?? by, checkpointCreatedAt: a.createdAt, actor };
+}
+
 export interface SweepRecord { scope: string; at: string; ok: boolean; error: string | null; counts: Record<string, number> }
 
 export interface WorldView { actors: WorldActor[]; sweeps: SweepRecord[] }
@@ -82,7 +90,13 @@ export function foldWorldInto(fold: WorldFold, events: readonly (ResourceLedgerE
   const { m, lastOk, sweeps } = fold;
   for (const e of events) {
     if (!isWorld(e)) continue;
-    if (e.event === 'world-actor') { m.set(e.actor.id, applyActor(m.get(e.actor.id), e.actor, e.at, e.by)); continue; }
+    if (e.event === 'world-actor') {
+      const prev = m.get(e.actor.id);
+      const next = applyActor(prev, e.actor, e.at, e.by);
+      if (!prev && e.checkpointCreatedAt) next.createdAt = e.checkpointCreatedAt;
+      m.set(e.actor.id, next);
+      continue;
+    }
     if (e.event === 'world-control') continue; // audit only — an applied control also writes the declaredState it caused
     applySweep(m, lastOk, e);
     sweeps.set(e.scope, { scope: e.scope, at: e.at, ok: e.ok, error: e.error ?? null, counts: e.counts });

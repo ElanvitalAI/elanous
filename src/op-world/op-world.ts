@@ -40,6 +40,9 @@ export interface WorldFacts {
   situation?: string | null;
   /** RECIPE-BOOK — up to three recipe lines for the live signals (top blocker · anomalies · throughput verdict) · absent = not read. */
   recipes?: string[] | null;
+  /** DIR-WORLD-UNMEASURED — situation.json's own clock ⊕ the KPI targets it carries ⊕ the stale bound (op-world.yaml
+   *  top_blocker.snapshot_stale_min — the same bound the top-blocker line uses) · absent = not read. */
+  situationMeta?: { at: string | null; targets: { landedPerH: number; greenPerH: number } | null; staleMin: number } | null;
 }
 
 const UNKNOWN = 'unknown';
@@ -63,7 +66,23 @@ export function renderWorldBlock(f: WorldFacts, now: Date, tzOffsetMin: number =
   const t = (iso: string | null | undefined) => worldTime(iso, now, tzOffsetMin);
   const lines: string[] = [`## WORLD — computed from facts at ${t(now.toISOString())} (not hand-written · re-read sources before acting)`];
   // OP-TURN-STATE-FIRST — first: the ONE ranked blocker (AUTO = a door already handles it · OP = this turn's first action).
-  if (f.situation) lines.push(...f.situation.split('\n').map(l => `- 📊 ${l}`));
+  // DIR-WORLD-UNMEASURED — an unread or old situation is said out loud (a blank reads as «nothing wrong»; an old line reads as now).
+  if (f.situation === null) lines.push('- 📊 상황: 미측정 (situation.json 읽기 실패 — eln fed snapshot · 빈칸을 «0»·«이상 없음»으로 읽지 마라)');
+  else if (f.situation) {
+    const m = f.situationMeta;
+    const ageMin = m?.at ? (now.getTime() - Date.parse(m.at)) / 60_000 : NaN;
+    if (!m || !Number.isFinite(m.staleMin) || !Number.isFinite(ageMin)) {
+      // The age could not be judged (meta unread · policy unreadable · no clock) — say so; never present it as current.
+      lines.push('- ⚠ 상황 나이 미측정 — 낡음 판정 불가 · 아래 📊 줄이 지금 값이라고 가정하지 마라 · eln fed snapshot 으로 다시 읽어라');
+    } else if (ageMin > m.staleMin) {
+      lines.push(`- ⚠ 상황 낡음: ${Math.round(ageMin)}분 전 값(기준 ≤${m.staleMin}분) — 아래 📊 줄은 지금이 아니다 · eln fed snapshot 으로 다시 읽어라`);
+    }
+    lines.push(...f.situation.split('\n').map(l => `- 📊 ${l}`));
+  }
+  // DIR-WORLD-UNMEASURED — sources that were read and failed, in one line (absent = not read on this path).
+  const unmeasured = ([['waiting-on-missing', f.waitingMissing], ['open blocks', f.openBlocks], ['recipes', f.recipes], ['world card', f.lens]] as Array<[string, unknown]>)
+    .filter(([, v]) => v === null).map(([k]) => k);
+  if (unmeasured.length) lines.push(`- ⚠ 미측정 원천: ${unmeasured.join(' · ')} — 읽기 실패(빈칸 ≠ 없음 · eln fed snapshot · eln op world 로 재확인)`);
   if (f.top && f.top.length) lines.push(...f.top.map(l => `- ${l.trimStart()}`));
   else if (f.top === null) lines.push('- 🎯 Top blocker: unknown (no saved fed snapshot — eln fed snapshot)');
   // RECIPE-BOOK — the recipes for the signals now ride right under the top blocker (graphs/recipes · eln recipe show <id>).
@@ -96,7 +115,11 @@ export function renderWorldBlock(f: WorldFacts, now: Date, tzOffsetMin: number =
   else lines.push(`- Release graph: ${UNKNOWN}`);
   // Rate
   const rate = (v: number | null | undefined, target: number) => (v === null || v === undefined ? `${UNKNOWN}/${target}` : `${v}/${target}${v < target ? ' ↓' : ''}`);
-  lines.push(`- Last 1h: landed ${rate(f.rate?.landed1h, WORLD_TARGET.landedPerH)} · green ${rate(f.rate?.green1h, WORLD_TARGET.greenPerH)} (target ${WORLD_TARGET.landedPerH}/${WORLD_TARGET.greenPerH})`);
+  // DIR-WORLD-UNMEASURED — the target is the one the situation carries (throughput-targets · world ledger); the code constant is
+  // only a labelled fallback (12-19: the block printed «target 10/10» under a situation line saying 50/30).
+  const tg = f.situationMeta?.targets ?? null;
+  const target = tg ?? WORLD_TARGET;
+  lines.push(`- Last 1h: landed ${rate(f.rate?.landed1h, target.landedPerH)} · green ${rate(f.rate?.green1h, target.greenPerH)} (target ${target.landedPerH}/${target.greenPerH}${tg ? '' : ' · 정본 목표 미측정 — 코드 기본값'})`);
   lines.push(`- ✋ open: ${f.handsOpen ?? UNKNOWN}`);
   // Org
   if (f.org && f.org.lines.length) {
@@ -280,8 +303,16 @@ function readOpenBlocks(): string | null {
     const { snapshotDir } = req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js');
     const { openBlocksLine } = req<typeof import('../fed-state/block-clock.js')>('../fed-state/block-clock.js');
     const snap = JSON.parse(readFileSync(join(snapshotDir(), 'latest.json'), 'utf8')) as { openBlocks?: import('../fed-state/block-clock.js').OpenBlockCounts | null };
-    return snap.openBlocks && snap.openBlocks.total > 0 ? openBlocksLine(snap.openBlocks) : null;
+    // '' = read, a valid zero · null = unreadable or the field missing/null (DIR-WORLD-UNMEASURED: the two must not look alike).
+    return openBlocksFact(snap.openBlocks, openBlocksLine);
   } catch { return null; }
+}
+
+/** DIR-WORLD-UNMEASURED — the open-block fact: null = unmeasured (missing · null · total not a non-negative integer) ·
+ *  '' = a valid zero · else the line. Pure (r1 musts: missing/null/negative must never read as «none open»). */
+export function openBlocksFact<T extends { total?: unknown }>(ob: T | null | undefined, line: (o: T) => string): string | null {
+  if (!ob || typeof ob.total !== 'number' || !Number.isInteger(ob.total) || ob.total < 0) return null;
+  return ob.total === 0 ? '' : line(ob);
 }
 
 /** The waiting-on-missing-party anomalies of the last saved fed snapshot (null = unreadable). */
@@ -300,6 +331,21 @@ export function readSituation(dir?: string): string | null {
     const k = req<typeof import('../kit/liaison/index.js')>('../kit/liaison/index.js');
     const d = dir ?? req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js').snapshotDir();
     return k.situationBlock(d, undefined, { recipe: false }) || null;
+  } catch { return null; }
+}
+
+/** DIR-WORLD-UNMEASURED — situation.json's clock ⊕ targets ⊕ the stale bound (null = situation.json unreadable). */
+export function readSituationMeta(dir?: string, policyText?: string): NonNullable<WorldFacts['situationMeta']> | null {
+  try {
+    const d = dir ?? req<typeof import('../fed-observe/fed-observe-cli.js')>('../fed-observe/fed-observe-cli.js').snapshotDir();
+    const s = JSON.parse(readFileSync(join(d, 'situation.json'), 'utf8')) as { at?: unknown; targets?: { lands_per_hour?: unknown; greens_per_hour?: unknown } };
+    const { parseTopBlockerPolicy } = req<typeof import('../kit/top-blocker/index.js')>('../kit/top-blocker/index.js');
+    let text = policyText;
+    if (text === undefined) { try { text = readFileSync(req<typeof import('./world-lens.js')>('./world-lens.js').lensPolicyPath(), 'utf8'); } catch { text = ''; } }
+    const staleMin = parseTopBlockerPolicy(text).snapshotStaleMin;
+    const l = s.targets?.lands_per_hour; const g = s.targets?.greens_per_hour;
+    const targets = typeof l === 'number' && typeof g === 'number' ? { landedPerH: l, greenPerH: g } : null;
+    return { at: typeof s.at === 'string' ? s.at : null, targets, staleMin };
   } catch { return null; }
 }
 
@@ -350,7 +396,7 @@ export function collectWorldFacts(deps: WorldDeps = {}): WorldFacts {
     rate: landed1h === null && green1h === null ? null : { landed1h, green1h },
     handsOpen: readHandsOpen(now),
     ...(deps.instanceRoot === undefined && deps.hqRoot === undefined ? { waitingMissing: readWaitingMissing(), openBlocks: readOpenBlocks(), top: readTop(now), recipes: readRecipes(instanceRoot) } : {}),
-    ...(deps.situationDir !== undefined || (deps.instanceRoot === undefined && deps.hqRoot === undefined) ? { situation: readSituation(deps.situationDir) } : {}),
+    ...(deps.situationDir !== undefined || (deps.instanceRoot === undefined && deps.hqRoot === undefined) ? { situation: readSituation(deps.situationDir), situationMeta: readSituationMeta(deps.situationDir) } : {}),
     coach: readCoach(instanceRoot, deps.seat ?? 'OP', deps.advanceCursor ?? false, deps.coachCap ?? 5),
     ...(lens !== undefined ? { lens } : {}),
   };

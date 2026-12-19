@@ -38,7 +38,7 @@ import { worldSweepProofAt } from '../resource-ledger/world-sweep-proof.js';
 import { isNowInQuietWindow, isQuietWindowExempt, type ReleaseWindowQuietPolicy } from './release-window-quiet.js';
 import { applyRegistryPragmas } from './trigger-tick-guard.js';
 import { readIsolation, recordChild, recordInProcessDurations, recordIsolatedRun, type RowIsolatePolicy } from './trigger-row-isolate.js';
-import { admitLaneLaunch, capDeferredSinceLastStart, oldestCapDeferredWindows, ordinaryAged, recentForcedStarts, recordForcedStart, dropForcedStart, classifyReserve, recentLaunchStarts, recentReservedStarts, startRateGate, type StartRateGate, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
+import { admitLaneLaunch, capDeferredSinceLastStart, oldestCapDeferredWindows, ordinaryAged, recentForcedStarts, recordForcedStart, dropForcedStart, classifyReserve, recentLaunchStarts, recentReservedStarts, startRateGate, type StartRateGate, groupBudgetOf, ensureGroupStartTable, recentGroupStarts, recordGroupStart, dropGroupStart, triggerGroupOf, type StartRatePolicy, claimLaunch, ensureLaunchTable, finishLaunch, launchKeyOf, openLaunches, pinnedGraphPath, readLaunch, recordLaunchPid, runTimeoutSec,
   type LaunchedProcess, type LaunchRow, type RunTimeoutPolicy, type SlotHolder, type TriggerLane } from './trigger-launch.js';
 
 import { sha, triggerDeclSha, type ConditionDecl, type TriggerDecl } from './trigger-declaration.js';
@@ -147,6 +147,7 @@ export interface TriggerTickDeps {
   launcher?: TriggerLauncher;
   /** TRIGGER-LAUNCH-CAP: this tick's start-rate gate (set by tickTriggers from timeouts.startRate · absent = unbounded). */
   launchBudget?: StartRateGate;
+  launchGroups?: LaunchGroups;
   /** TRIGGER-ROW-ISOLATE: per-trigger process boundary for rows that keep holding the tick. Absent = every row in-process. */
   isolate?: RowIsolateDeps;
 }
@@ -236,6 +237,12 @@ export function openTriggerRegistry(stateRoot: string, packageRoot = PACKAGE_ROO
       if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_fires') WHERE name = 'cause'").get()) {
         db.exec('ALTER TABLE graph_trigger_fires ADD COLUMN cause TEXT');
       }
+    }).immediate();
+  }
+  if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_fires') WHERE name = 'event_input'").get()) {
+    db.transaction(() => {
+      if (!db.query("SELECT 1 FROM pragma_table_info('graph_trigger_fires') WHERE name = 'event_input'").get())
+        db.exec('ALTER TABLE graph_trigger_fires ADD COLUMN event_input TEXT');
     }).immediate();
   }
   // TRIGGER-TICK-LOCK-SPIRAL: window range reads (KPI · loop views · retention) never scan the whole fire history.
@@ -694,8 +701,8 @@ function bindDispatch(db: Database, row: TriggerRow, window: string, attempt: nu
 async function dispatch(db: Database, row: TriggerRow, window: string, attempt: number, deps: TriggerTickDeps, events: TickEvent[], retry = false, onMemoSkip?: () => void): Promise<void> {
   const now = deps.now();
   const at = now.toISOString();
-  const fire = db.query<{ reason: string | null; cause: string | null }, [string, string]>(
-    'SELECT reason, cause FROM graph_trigger_fires WHERE graph_id = ? AND window = ?').get(row.graphId, window);
+  const fire = db.query<{ reason: string | null; cause: string | null; event_input: string | null }, [string, string]>(
+    'SELECT reason, cause, event_input FROM graph_trigger_fires WHERE graph_id = ? AND window = ?').get(row.graphId, window);
   const reason = fire?.reason ?? null;
   const cause = fireCause(row, fire?.cause);
   const liveness = deps.launcher ? memoLivenessKey(row, deps, now, window) : null;
@@ -713,7 +720,7 @@ async function dispatch(db: Database, row: TriggerRow, window: string, attempt: 
     }
     return;
   }
-  const input: TriggerRunInput = { graphId: row.graphId, window, stage: row.stage, attempt,
+  const input: TriggerRunInput = { ...(fire?.event_input ? JSON.parse(fire.event_input) : {}), graphId: row.graphId, window, stage: row.stage, attempt,
     shadowDir: join(deps.vars.stateRoot, 'loops', 'shadow', row.graphId), vars: deps.vars, ...(reason ? { reason } : {}) };
   if (deps.launcher) {
     if (!retry) await memoAlarm(db, row, deps, events, cause);
@@ -845,6 +852,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
   const timeoutSec = runTimeoutSec(launcher.timeouts, row.graphId, row.goalDeadlineMin, lane);
   // a holder object, not a `let`: atCapacity sets it inside a closure (TS keeps a closure-assigned `let` narrowed to its initial null)
   const forcedRef: { v: { streak: number; refused: string; starvedAfter: number } | null } = { v: null };
+  const groupRef: { v: string | null } = { v: null };
   const atCapacity = (): boolean => {
     // TRIGGER-SUPERVISOR-RESERVED-SLOTS: a supervisor graph (run_concurrency.supervisor_reserve) admits into its own slots.
     // TWO-TIER-CLOCK-REFLEX-THINK: a reflex trigger admits in its own lane; a think trigger counts think holders only.
@@ -857,7 +865,12 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // GATE-DESK-DISPATCH-STARVED: a reflex run (bounded by reflex_lane.max ⊕ its run cap) skips the start gate when the pack says so —
     // in the ordinary share it sat behind every reserve start of the pass (gate-desk 0 passes 02:56Z→03:40Z 12-11).
     const startExempt = lane === 'reflex' && !!launcher.timeouts.reflex?.startRateExempt;
-    let capped = startExempt ? null : deps.launchBudget?.admit(reservedStart, capacity) ?? null;
+    // TRIGGER-GROUPS-OWNER-BUDGET: an ordinary start also stays inside its group's budget for the window — a group at its budget
+    // defers and the ordinary share stays open for the other groups (the global start gate below stays the safety cap).
+    const groupVerdict = startExempt || reservedStart ? null : deps.launchGroups?.admit(row) ?? null;
+    groupRef.v = groupVerdict?.group ?? null;
+    const groupRefused = groupVerdict?.refused ?? null;
+    let capped = startExempt ? null : groupRefused ?? deps.launchBudget?.admit(reservedStart, capacity) ?? null;
     // TRIGGER-ORDINARY-SHARE-STARVATION C3: an ordinary trigger refused `starved_after` windows in a row since its last start gets one
     // start over the share — while the shared ledger holds fewer than force_max forced starts in the start_rate window (re-read inside
     // the claim transaction · recorded with the claim). Only the start gate is passed over: the lane / hq_max check below still holds.
@@ -867,7 +880,8 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     // reflex-exempt starts count in it) takes its forced start at once — it adds the hosts whose absence keeps the HQ loaded, so
     // waiting starved_after whole windows only feeds the load (12-14 04:27–04:57Z: four spot windows coalesced while msb1 dropped
     // out · the spot door ran 05:14). The same force_max bound holds; supervisors keep their own share and are never forced.
-    if (capped && (!reservedStart || capacity) && aging && launcher.timeouts.startRate) {
+    // A group over its own budget is not starved by others — its members are not forced over the share (split the group instead).
+    if (capped && !groupRefused && (!reservedStart || capacity) && aging && launcher.timeouts.startRate) {
       const streak = capDeferredSinceLastStart(db, row.graphId);
       const starvedAfter = capacity ? 0 : aging.starvedAfter;
       if (streak >= starvedAfter && recentForcedStarts(db, deps.now().getTime(), launcher.timeouts.startRate.windowSec) < aging.forceMax) {
@@ -892,6 +906,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
       startedAt: at, timeoutSec, inputJson: JSON.stringify(input) }, liveness);
     if (ok) deps.launchBudget?.take();
     if (ok && forcedRef.v) recordForcedStart(db, runId, row.graphId, at);
+    if (ok && groupRef.v) recordGroupStart(db, runId, groupRef.v, at);
     return ok;
   }).immediate();
   if (claimed === null) return;
@@ -906,6 +921,7 @@ async function launch(db: Database, row: TriggerRow, window: string, attempt: nu
     const why = `launch failed: ${error instanceof Error ? error.message : String(error)}`;
     finishLaunch(db, runId, 'failed', deps.now().toISOString(), why);
     if (forcedRef.v) dropForcedStart(db, runId); // TRIGGER-ORDINARY-SHARE-STARVATION: a failed spawn is not a start — the next starved one may take it
+    if (groupRef.v) dropGroupStart(db, runId);
     await fail(db, row, window, attempt, why, deps, events);
     return;
   }
@@ -1237,7 +1253,7 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
   if (!deps.probes) throw new Error(`condition trigger ${row.graphId} needs condition probes`);
   // A broken memo is a fresh start (a streak re-counts), never a stuck trigger.
   const memo = (() => { try { const m = JSON.parse(state.pred_memo ?? '{}') as unknown; return m && typeof m === 'object' && !Array.isArray(m) ? m as Record<string, unknown> : {}; } catch { return {}; } })();
-  let result;
+  let result: Awaited<ReturnType<typeof evaluatePredicate>> | null;
   try {
     result = await evaluatePredicate(cond.predicate, deps.probes, { expand: s => expandTemplate(s, deps.vars, at, row.timeZone), sinceIso: state.last_fire_at ?? row.registeredAt, memo });
   } catch (error) {
@@ -1264,8 +1280,11 @@ async function conditionStep(db: Database, row: TriggerRow, cond: ConditionDecl,
       return;
     }
     if (!claimConditionFire(db, row.graphId, state, { key, at })) { events.push({ graphId: row.graphId, window, event: 'deduped', detail: 'another tick claimed this edge' }); return; }
-    const inserted = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason, cause)
-      VALUES (?, ?, ?, 'running', 1, ?, ?, ?)`).run(row.graphId, window, row.stage, at, reason, cause).changes === 1;
+    // Snapshot the matching event for retries. A clock edge must never reuse an old target.
+    const event = cause === 'predicate' ? result?.eventInput : undefined;
+    const eventInput = event && !state.fired_key?.split('&').includes(event.key) ? JSON.stringify(event.fields) : null;
+    const inserted = db.query(`INSERT OR IGNORE INTO graph_trigger_fires (graph_id, window, stage, status, attempt, updated_at, reason, cause, event_input)
+      VALUES (?, ?, ?, 'running', 1, ?, ?, ?, ?)`).run(row.graphId, window, row.stage, at, reason, cause, eventInput).changes === 1;
     const unclaim = () => db.query(`UPDATE graph_trigger_conditions SET fired_key = ?, last_fire_at = ?, max_wait_done = ?
       WHERE graph_id = ? AND fired_key = ? AND last_fire_at = ?`)
       .run(state.fired_key, state.last_fire_at, state.max_wait_done, row.graphId, key, at);
@@ -1372,6 +1391,27 @@ export function triggerCadenceMs(row: Pick<TriggerRow, 'cron' | 'timeZone' | 'co
   return null;
 }
 
+export interface LaunchGroups { admit(row: TriggerRow): { group: string; refused: string | null } }
+
+function launchGroups(db: Database, rows: readonly TriggerRow[], rate: StartRatePolicy, deps: TriggerTickDeps, lint: boolean): LaunchGroups {
+  // Seed before any reserve or exempt claim can be mistaken for a pre-upgrade start.
+  ensureGroupStartTable(db);
+  const g = rate.groups!;
+  if (lint) {
+    const live = new Map<string, number>();
+    for (const row of rows) if (row.stage !== 'retired') live.set(triggerGroupOf(row), (live.get(triggerGroupOf(row)) ?? 0) + 1);
+    for (const [id, n] of live) if (n > g.sizeWarn) debug.log('loops.trigger-registry', 'trigger-group-oversized', { group: id, members: n, sizeWarn: g.sizeWarn }, { level: 'warn' });
+  }
+  return {
+    admit: (row) => {
+      const id = triggerGroupOf(row);
+      const budget = groupBudgetOf(g, id);
+      const n = recentGroupStarts(db, deps.now().getTime(), rate.windowSec, id);
+      return { group: id, refused: n < budget ? null : `run_concurrency.start_rate.group_budget.${id}=${budget} reached (${n} started in the window)` };
+    },
+  };
+}
+
 function lastLaunchStarts(db: Database): Map<string, string> {
   ensureLaunchTable(db);
   const rows = db.query('SELECT graph_id, MAX(started_at) AS m FROM graph_trigger_launches GROUP BY graph_id').all() as Array<{ graph_id: string; m: string }>;
@@ -1476,7 +1516,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   // SUPERVISOR-RESERVE-RESHAPE: the reserve's candidates are classed from the registered declarations once per tick — a reflex-lane
   // trigger keeps its own lane, a batch (run cap > supervisor_reserve.batch_over_sec) runs in the ordinary share under its cap.
   // Classed over EVERY registered trigger (not the `--only` subset) so an isolated child counts the shares exactly like the full pass.
-  if (deps.launcher && (deps.launcher.timeouts.reserve || deps.launcher.timeouts.perGraphRange)) {
+  if (deps.launcher && (deps.launcher.timeouts.reserve || deps.launcher.timeouts.perGraphRange || deps.launcher.timeouts.startRate?.groups)) {
     deps.launcher = { ...deps.launcher, timeouts: classifyReserve(deps.launcher.timeouts, listTriggers(db).filter(row => row.stage !== 'retired'), deps.vars.stateRoot) };
     const out = deps.launcher.timeouts.reserve?.excluded;
     if (out && !options.only) debug.log('loops.trigger-registry', 'reserve-classed', { members: deps.launcher.timeouts.reserve!.graphs.length, inputs: deps.launcher.timeouts.reserve!.inputs?.length ?? 0, excluded: out });
@@ -1494,6 +1534,7 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
     const reservedSet = new Set([...(deps.launcher!.timeouts.reserve?.graphs ?? []), ...(startRate.capacityReserve ?? [])]);
     deps.launchBudget = startRateGate(startRate, load, () => recentLaunchStarts(db, deps.now().getTime(), startRate.windowSec),
       () => recentReservedStarts(db, deps.now().getTime(), startRate.windowSec, reservedSet));
+    if (startRate.groups) deps.launchGroups = launchGroups(db, listTriggers(db), startRate, deps, !options.only);
   }
   // TRIGGER-ROW-ISOLATE: a full pass hands isolated rows to their own `--only` child instead of running them here.
   const isolated = deps.isolate && !options.only ? await handOffIsolated(db, allowed, deps, events) : new Set<string>();
@@ -1713,9 +1754,13 @@ export async function tickTriggers(db: Database, tickDeps: TriggerTickDeps, opti
   if (deps.launchBudget) {
     const b = deps.launchBudget.summary();
     {
-      const detail = `started ${b.started} · window ${b.recent}/${b.max} · deferred ${b.deferred}${b.shedding ? ` · shed (load1 ${b.load1?.toFixed(1)} on ${b.ncpu} cores)` : ''}`;
+      const since = new Date(deps.now().getTime() - startRate!.windowSec * 1000).toISOString();
+      const holders = db.query(`SELECT graph_id, COUNT(*) AS n FROM graph_trigger_launches WHERE started_at > ?
+        GROUP BY graph_id ORDER BY n DESC, graph_id LIMIT 5`).all(since) as { graph_id: string; n: number }[];
+      const top = holders.map(h => `${h.graph_id}×${h.n}`).join(', ');
+      const detail = `started ${b.started} · window ${b.recent}/${b.max} · deferred ${b.deferred}${b.shedding ? ` · shed (load1 ${b.load1?.toFixed(1)} on ${b.ncpu} cores)` : ''} · top 5 starts: ${top || '—'}`;
       events.push({ graphId: options.only ?? 'launch-cap', event: 'launch-cap', detail });
-      debug.log('loops.trigger-registry', 'launch-cap', { ...b, only: options.only ?? null }, { level: b.shedding ? 'warn' : 'info' });
+      debug.log('loops.trigger-registry', 'launch-cap', { ...b, holders, only: options.only ?? null }, { level: b.shedding ? 'warn' : 'info' });
     }
   }
   if (rejected) throw rejected.reason;

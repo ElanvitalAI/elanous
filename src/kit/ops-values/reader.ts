@@ -59,7 +59,7 @@ export function snapshotState(stateRoot: string, ledgerRev: number): string {
 }
 
 // ── the resolved values (read-only ledger open) ──────────────────────────────────────────────────────────────────────────
-export interface Resolved { readonly rows: readonly OpsValueRow[]; readonly rev: number; readonly source: 'ledger' | 'none' }
+export interface Resolved { readonly rows: readonly OpsValueRow[]; readonly rev: number; readonly source: 'ledger' | 'none'; readonly unreadable?: true }
 let resolvedMemo: { sig: string; r: Resolved } | null = null;
 /** The door drops the memo after a write (the next read reopens the ledger even within one mtime tick). */
 export function invalidateOpsValues(): void { resolvedMemo = null; }
@@ -77,6 +77,7 @@ export function resolveOpsValues(stateRoot = elanousStateRoot()): Resolved {
     store = OpsValueStore.open(stateRoot, { readonly: true });
     if (store) { const rev = store.rev(); if (rev > 0) r = { rows: store.current(), rev, source: 'ledger' }; }
   } catch (e) {
+    r = { ...r, unreadable: true };
     try { logDiagnostic('ops-values', 'ledger-unreadable', { stateRoot, error: String(e).slice(0, 160) }, { level: 'warn' }); } catch { /* */ }
   } finally { store?.close(); }
   resolvedMemo = { sig: sigOf(), r };
@@ -108,14 +109,18 @@ function recordReader(stateRoot: string, file: string, rev: number, applied: num
  * THE reader hook: the parsed YAML document of `file` (path under graphs/policies, e.g. `burst-actuators.yaml` · `llm/hands.yaml`)
  * with every live ledger value of that file on top. No registry / no ledger = `doc` unchanged (the YAML default). Never throws.
  */
-export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date } = {}): unknown {
+export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date; requiredKey?: string } = {}): unknown {
   const { reg } = loadOpsRegistry(opts.registryPath);
+  // Strict readers must distinguish a missing overlay from an explicit YAML default.
+  if (opts.requiredKey && !reg?.keys.some(k => k.pattern === opts.requiredKey)) return undefined;
   if (!reg || !reg.keys.some(k => k.file === file)) return doc;
   const stateRoot = opts.stateRoot ?? elanousStateRoot();
   const r = resolveOpsValues(stateRoot);
+  if (opts.requiredKey && r.unreadable) return undefined;
   if (!r.rows.length) return doc;
   const out = applyOverlay(reg, file, doc, r.rows, (opts.now ?? new Date()).getTime());
   if (out.notes.length) { try { logDiagnostic('ops-values', 'overlay-skipped', { file, notes: out.notes.slice(0, 5) }, { level: 'warn' }); } catch { /* */ } }
   recordReader(stateRoot, file, r.rev, out.applied.length);
+  if (opts.requiredKey && out.notes.some(note => note.startsWith(opts.requiredKey!))) return undefined;
   return out.doc;
 }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SEAT-MODEL-CELL-TIER-OVERRIDE-COORD-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SEAT-MODEL-CELL-TIER-OVERRIDE-COORD-PROOF.ts }

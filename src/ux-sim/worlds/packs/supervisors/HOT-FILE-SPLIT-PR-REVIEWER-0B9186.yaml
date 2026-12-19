@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-PR-REVIEWER-0B9186
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-PR-REVIEWER-0B9186.ts

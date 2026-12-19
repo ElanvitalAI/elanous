@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-REPAIR-CAPSULE-SHAPE-C4-PROOF": {
+      "expect": "green",
+      "reason": "One larger retry precedes a classified empty result.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

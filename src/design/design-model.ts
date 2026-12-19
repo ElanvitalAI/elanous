@@ -136,7 +136,26 @@ export interface DesignComponent {
   readonly tokenRefs: readonly string[];
 }
 
+export interface ScreenDifference {
+  readonly dataEl: string;
+  readonly detail: string;
+}
+
+export interface FrameVerification {
+  readonly runId: string;
+  readonly recipeId: string;
+  readonly cards: readonly ScreenDifference[];
+  readonly outside: readonly string[];
+}
+
+function isVerification(value: unknown): value is FrameVerification {
+  return isObj(value) && isNonEmpty(value.runId) && isNonEmpty(value.recipeId)
+    && Array.isArray(value.cards) && value.cards.every(c => isObj(c) && isNonEmpty(c.dataEl) && isNonEmpty(c.detail))
+    && Array.isArray(value.outside) && value.outside.every(isNonEmpty);
+}
+
 export interface DesignFrame {
+  readonly verification?: FrameVerification;
   readonly id: string;
   readonly title: string;
   readonly stepId: string | null;
@@ -209,7 +228,7 @@ const isBounds = (v: unknown): v is DesignBounds =>
   isObj(v) && isFiniteNum(v.x) && isFiniteNum(v.y) && isFiniteNum(v.width) && isFiniteNum(v.height) && v.width > 0 && v.height > 0;
 const isStepKind = (v: unknown): v is DesignFlowStepKind => v === 'screen' || v === 'decision' || v === 'action';
 
-function visitLayerTree(layers: readonly DesignLayer[], visit: (layer: DesignLayer) => void): void {
+export function visitLayerTree(layers: readonly DesignLayer[], visit: (layer: DesignLayer) => void): void {
   for (const layer of layers) {
     visit(layer);
     if (layer.children?.length) visitLayerTree(layer.children, visit);
@@ -379,7 +398,9 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
         if (layer) layers.push(layer);
       }
 
+      if (f.verification !== undefined && !isVerification(f.verification)) errors.push(`board.frames[${i}]: invalid verification`);
       const parsed: DesignFrame = {
+        ...(isVerification(f.verification) ? { verification: f.verification } : {}),
         id: isNonEmpty(f.id) ? f.id : '',
         title: isNonEmpty(f.title) ? f.title : '',
         stepId: isNonEmpty(f.stepId) ? f.stepId : null,

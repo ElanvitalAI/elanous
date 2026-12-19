@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { eligibility, PURPOSE_ROLE, isRoutePurpose, resourceFacts } from '../resource-facts/index.js';
+import { applyStageSlotsOverrides, validateStageSlotsOverride, type StageSlotsOverride } from './knob.js';
 import { fastWindowOf, parseFastPolicy, readFastState, type FastPolicy, type FastWindow } from './fast.js';
 import { authorSlotsFrom, carriedSignalOf, queueAgeMinutes, implSlotsFrom, landSlotsFrom, parseStageSlotsPolicy, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsOrBound, stageSlotsTick, type ActiveTick, type LaneHost, type ReviewInput, type Stage, type StageDemand, type StageSilence, type StageSlotsPolicy, type StageSlotsSnapshot, type ThroughputGap } from './index.js';
 
@@ -371,10 +372,28 @@ export function recordAllocatorSignals(opts: { now?: Date; stateRoot?: string; b
 
 export interface StageSlotsMeasure { readonly snapshot: StageSlotsSnapshot; readonly dropped: ReadonlyArray<{ host: string; why: string }>; readonly open: readonly string[]; readonly policy: StageSlotsPolicy }
 
+/** Append-only runtime decisions. Callers are responsible for authenticating the OP/guardian actor. */
+export const stageSlotsOverridePath = (root = elanousStateRoot()): string => join(guardianDir(root), 'stage-slots-overrides.jsonl');
+export function recordStageSlotsOverride(row: StageSlotsOverride, opts: { stateRoot?: string; now?: Date } = {}): void {
+  const now = opts.now ?? new Date();
+  validateStageSlotsOverride(row, liveStageSlotsPolicy(), now);
+  const path = stageSlotsOverridePath(opts.stateRoot);
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(row)}\n`);
+}
+export function liveStageSlotsOverrides(policy: StageSlotsPolicy, stateRoot?: string, now = new Date()): StageSlotsPolicy {
+  const path = stageSlotsOverridePath(stateRoot);
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch { return policy; }
+  const rows: unknown[] = [];
+  for (const line of text.split('\n')) { try { rows.push(JSON.parse(line)); } catch { /* torn row */ } }
+  return applyStageSlotsOverrides(policy, rows, now);
+}
+
 /** Measure (read only): the land cap ⊕ the remote lane ⊕ the KPI from the live ledgers. */
 export function measureStageSlots(opts: { now?: number; stateRoot?: string; review?: ReviewInput | null; landActiveTick?: ActiveTick | null } = {}): StageSlotsMeasure {
   const now = opts.now ?? Date.now();
-  const policy = withGuardianHeadroom(liveStageSlotsPolicy());
+  const policy = liveStageSlotsOverrides(withGuardianHeadroom(liveStageSlotsPolicy()), opts.stateRoot, new Date(now));
   const land = policy.stages.land;
   const signalRows = readStageSignals(stageSignalsPath(opts.stateRoot));
   const throughput: Partial<Record<'lands_per_hour' | 'greens_per_hour', ThroughputGap>> = {};

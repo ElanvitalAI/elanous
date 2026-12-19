@@ -18,6 +18,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
 import { WAKEUP_MIN_DELAY_MS } from '../skills/tools/schedule-wakeup.js';
@@ -447,10 +448,16 @@ async function conditionMet(r: Resolved, waker: WakerRecord, now: Date): Promise
   const yes = (met: boolean, evidence: string) => ({ met, evidence });
   switch (c.kind) {
     case 'time': return yes(now.getTime() >= Date.parse(waker.fireAt ?? waker.deadlineAt), `time reached ${waker.fireAt ?? waker.deadlineAt}`);
-    case 'pr-merged': return yes(await r.probes.prMerged(c.pr), `PR #${c.pr} merged`);
+    case 'pr-merged': {
+      const merged = await r.probes.prMerged(c.pr);
+      return yes(merged, merged ? `PR #${c.pr} merged` : `no merge recorded for PR #${c.pr}`);
+    }
     case 'review': return yes(await r.probes.reviewArrived(c.pr, waker.armedAt), `review on PR #${c.pr} after ${waker.armedAt}`);
     case 'mail-reply': return yes(await r.probes.mailReplied(c.message), `reply to mail #${c.message}`);
-    case 'file': return yes(await r.probes.fileExists(c.path), `file exists ${c.path}`);
+    case 'file': {
+      const exists = await r.probes.fileExists(c.path);
+      return yes(exists, exists ? `file exists ${c.path}` : `file not found ${c.path} (host=${hostname()}, checkedAt=${now.toISOString()})`);
+    }
     case 'pregate-receipt': {
       const result = await needProbe(r.probes.pregateReceipt, c.kind).call(r.probes, c.pr, c.head, waker.armedAt, r.probes.hostReachable);
       if (result === null) return yes(false, '');

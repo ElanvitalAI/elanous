@@ -40,7 +40,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           ...opts,
           logger: { info: () => {}, warn: line => warnings.push(line) },
           registerRuntime: (runtime) => { runtimes.push(runtime.id); },
-          unregisterRuntime: () => {},
+          unregisterRuntime: () => undefined,
           setTimeoutFn: (cb, ms) => {
             if (ms === 25) { expireSlow = cb; return {}; }
             return setTimeout(cb, ms);

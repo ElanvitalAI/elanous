@@ -3,7 +3,7 @@ import { createReadStream, copyFileSync, lstatSync, mkdirSync, mkdtempSync, read
 import { isAbsolute, join } from 'node:path';
 import { stringify, parse } from 'yaml';
 import type { ReleaseManifest } from '../../src/cli/release-cli.js';
-import { macBuildEnv, resolveMacSigning, runWithInput, unlockMacKeychain, verifyMacHelper, withMacHelperNoticeLine, verifyMacRelease, withMacNoticeLine, type InputRunner, type MacHelperPolicy, type MacSignPolicy } from './desktop-mac-sign.js';
+import { assertDedicatedSigningKeychain, macBuildEnv, probeMacSigning, resolveMacSigning, runWithInput, unlockMacKeychain, verifyMacHelper, withMacHelperNoticeLine, verifyMacRelease, withMacNoticeLine, type InputRunner, type MacHelperPolicy, type MacSignPolicy } from './desktop-mac-sign.js';
 import { releaseLedgerRoot } from '../../src/instance/resolve.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type CommandRunner, type GraphContext } from './node-verdict.js';
 
@@ -99,7 +99,10 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
     desktopCommand(run, 'env', [...buildEnv, 'bun', 'install', '--no-save'], app, policy.install_timeout_ms);
     // MAC-SIGN-NOTARIZE-DESKTOP — Developer ID sign + notarize + staple (electron-builder hooks) or fail: no ad-hoc release build.
     const signing = resolveMacSigning(policy.mac_sign, run, deps.elnBin ?? 'eln', policy.command_timeout_ms);
+    // RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK: a release-only keychain (never the GUI-only login one) · unlocked each run · probed
+    assertDedicatedSigningKeychain(signing, policy.mac_sign);
     unlockMacKeychain(signing, deps.runInput ?? runWithInput, policy.command_timeout_ms);
+    probeMacSigning(signing, policy.mac_sign, run, tree, policy.command_timeout_ms);
     for (const target of ['mac', 'win']) {
       desktopCommand(run, 'env', [...buildEnv, '-u', 'CSC_LINK', '-u', 'CSC_NAME', '-u', 'WIN_CSC_LINK', '-u', 'ELANOUS_NOTARY_PROFILE',
         '-u', 'ELANOUS_NOTARY_KEYCHAIN', '-u', 'CSC_KEYCHAIN', 'CSC_IDENTITY_AUTO_DISCOVERY=false', `ELANOUS_RELEASE_VERSION=${manifest.version}`,

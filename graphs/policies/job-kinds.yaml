@@ -11,6 +11,7 @@ schema: 1
 kinds:
   pregate-light:               # GATE-DESK-PREGATE-LIGHT-KIND: light pregate on a remote isolated checkout (allows merged PR heads; writes PREGATE-GREEN/<pr>-<head12>-<host>/receipt.json)
     dedupe: [pr, head]         # same PR at the same head = the same job (a new head opens a new one)
+    roster_priority: true     # open MUST, then P0, then ranked cells. Earlier future cut and roster order break ties.
     lane: pregate              # guardian route purpose (kit/resource-facts ROUTE_PURPOSES · local first, HQ never)
     slots: 1
     express: { slots: 1, paths: [docs/, src/ux-sim/worlds/, src/ux-sim/sim-world/] }
@@ -33,6 +34,10 @@ kinds:
     # wants a new run — one of these params (regate · infra_retry). A re-ask with none states no reason: a same-head GREEN readable here
     # (focused raw beside it) answers it whatever its time, for every requester. A token re-ask still runs · the security re-gate always runs.
     reask_tokens: [regate, infra_retry]
+    # PREGATE-STALE-HEAD-AUTOCANCEL (OP 12-19 13:5x: 16 of 24 live pregate-light jobs were an old head of their PR · 5 running · room 0):
+    # a live job whose PR moved head or left the open set is cancelled by the desk (shared open-PR snapshot · unreadable = keep all ·
+    # params.merged=true landed-head runs are never touched).
+    cancel_stale_head: true
   pr-facts:
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
     lane: test-run
@@ -202,6 +207,7 @@ capacity:
   request_ttl_min: 10          # an unanswered request expires by itself (the guardian writes «expired»)
   lease_ttl_min: 120           # one granted lease (the lease graph drains it at its end · a scale-down hands it back earlier)
   slots_per_host: 2            # slots one leased host adds to the lane room
+  refusal_card_after: 3        # consecutive readiness refusals in one lane before the daily card
   refusal_incident:            # GUARDIAN-SCALE-CANDIDATES-LEDGER (12-09 21:39–23:0x: «빈 후보 호스트 없음» every 10 min · nobody escalated):
     count: 2                   # consecutive refused scale-ups for one purpose …
     window_min: 30             # … inside this window = one incident to GUARDIAN (owner · ladder deadline) — never silent

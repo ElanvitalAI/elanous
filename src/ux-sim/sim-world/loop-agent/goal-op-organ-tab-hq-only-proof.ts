@@ -104,11 +104,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       deepStrictEqual(await device.reconcile(peer, ctx), ['close unrecorded', 'close exited'], 'E1/U1: peer cleans only its own unrecorded tabs');
 
       // Use the same persistence operation as els loop open.
-      writeLoopViewTab(peer.root, { agent: target, ws: space });
+      writeLoopViewTab(peer.root, { agent: target, open: true });
       deepStrictEqual(await device.reconcile(peer, ctx), [`open ${target}`], 'E1: manual intent is honored on the peer');
       deepStrictEqual(await device.reconcile(peer, ctx), [], 'E1: recorded local tab is kept');
       const manualTabs = [...peer.panes.keys()].map(tab => `close ${tab}`);
-      writeLoopViewTab(peer.root, { agent: target, ws: null });
+      writeLoopViewTab(peer.root, { agent: target, open: false });
       deepStrictEqual(await device.reconcile(peer, ctx), manualTabs, 'E1: forgotten intent stops preserving the tab');
 
       const oldHqTabs = [...initial.panes.keys()].map(tab => `close ${tab}`);

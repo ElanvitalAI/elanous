@@ -281,6 +281,13 @@ function FrameCard({
       className={`flex aspect-[9/16] w-full flex-col gap-1.5 rounded-lg border bg-card p-3 text-left transition-colors ${selected ? 'border-primary ring-1 ring-primary' : 'hover:border-primary/50'}`}
     >
       <span className="truncate text-[11px] text-muted-foreground">{frame.title}</span>
+      {frame.verification?.cards.map(card => (
+        <span key={card.dataEl} data-difference={card.dataEl} title={card.detail}
+          className="rounded bg-amber-100 px-1 text-xs text-amber-950">{card.dataEl} · {card.detail}</span>
+      ))}
+      {frame.verification?.outside.map(id => (
+        <span key={id} className="rounded bg-muted px-1 text-xs">{id} · Outside contract</span>
+      ))}
       <WireframeThumb frame={frame} />
     </button>
   );

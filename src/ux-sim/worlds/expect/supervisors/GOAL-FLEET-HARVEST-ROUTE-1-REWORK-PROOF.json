@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-HARVEST-ROUTE-1-REWORK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 FLEET-HARVEST-ROUTE-1-REWORK",
+      "reason": "A stale release preserves its successor, landings match window picks, and a replacement head gets neither earlier handling nor a ready stamp."
+    }
+  }
+}

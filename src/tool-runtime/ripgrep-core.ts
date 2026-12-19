@@ -11,6 +11,48 @@
 // 순수 seam(spawn 주입 가능·테스트). rg 없으면 fail-soft(ok:false·missing-rg).
 
 import { spawn, spawnSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { parse } from 'yaml';
+import { debug } from '../debug/log.js';
+import { expandHome } from '../harness/protected-zones.js';
+
+let patterns: string[] | undefined;
+function forbiddenRoots(): string[] {
+  if (!patterns) {
+    const file = resolve(import.meta.dir, '../../graphs/policies/agent-tools.yaml');
+    const values: unknown = parse(readFileSync(file, 'utf8'))?.forbidden_search_roots;
+    if (!Array.isArray(values) || !values.length || !values.every(p =>
+      typeof p === 'string' && p.trim() === p && !p.includes('\0') &&
+      isAbsolute(expandHome(p)))) {
+      throw new Error('Invalid forbidden_search_roots in agent-tools policy');
+    }
+    patterns = [...new Set<string>(values)];
+  }
+  return patterns.map(p => expandHome(p));
+}
+
+function physicalPath(path: string): string {
+  try { return realpathSync.native(path); }
+  catch { return resolve(path); } // Missing roots retain rg's normal path diagnostics.
+}
+
+/** Also used by the streaming daemon and skill Grep, which spawn rg directly. */
+export function searchRootRefusal(roots: readonly string[], cwd = process.cwd()): string | undefined {
+  const forbidden = forbiddenRoots().map(physicalPath);
+  for (const input of roots) {
+    // Keep symlink/.. intact until the OS resolves it, just like rg.
+    const root = physicalPath(isAbsolute(input) ? input : cwd + sep + input);
+    for (const boundary of forbidden) {
+      const rel = relative(root, boundary);
+      if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) continue;
+      const message = 'search root too wide: narrow to a subdirectory (see seat-state/INDEX.md)';
+      debug.log('tools.search', 'search-root-refused', { root, boundary, message },
+        { level: 'warn', registeredSinks: true });
+      return message;
+    }
+  }
+}
 
 const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;   // 8 MB
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -49,6 +91,8 @@ export interface RgListFilesOpts extends RgSpawnOpts {
 function runRg(args: string[], opts: RgSpawnOpts): RgResult {
   const roots = opts.roots.filter(Boolean);
   if (!roots.length) return { paths: [], ok: true };
+  const refusal = searchRootRefusal(roots, opts.cwd);
+  if (refusal) return { paths: [], ok: false, errorKind: 'invalid', stderr: refusal };
   const maxBuffer = opts.maxBuffer ?? DEFAULT_MAX_BUFFER;
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
@@ -114,6 +158,8 @@ export function rgFilesWithMatchesAsync(pattern: string, opts: FilesWithMatchesO
   if (!pattern) return Promise.resolve({ paths: [], ok: true });
   const roots = opts.roots.filter(Boolean);
   if (!roots.length) return Promise.resolve({ paths: [], ok: true });
+  const refusal = searchRootRefusal(roots, opts.cwd);
+  if (refusal) return Promise.resolve<RgResult>({ paths: [], ok: false, errorKind: 'invalid', stderr: refusal });
   const argv = [...filesWithMatchesArgs(pattern, opts), ...roots];
   return new Promise((resolve) => {
     let child;
@@ -230,6 +276,8 @@ function defaultJsonSpawn(cwd?: string): (rgArgs: string[]) => Promise<{ code: n
 export async function rgJsonMatchesAsync(pattern: string, opts: RgJsonSearchOpts): Promise<RgJsonResult> {
   const roots = opts.roots.filter(Boolean);
   if (!pattern || !roots.length) return { matches: [], ok: true, code: 1, stderr: '' };
+  const refusal = searchRootRefusal(roots, opts.cwd);
+  if (refusal) return { matches: [], ok: false, code: 2, stderr: refusal };
   const argv = [...rgJsonArgs(opts), '--', pattern, ...roots];
   const runner = opts.spawn ?? defaultJsonSpawn(opts.cwd);
   const { code, stdout, stderr } = await runner(argv);

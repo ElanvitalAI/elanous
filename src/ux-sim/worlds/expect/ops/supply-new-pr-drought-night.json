@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SUPPLY-NEW-PR-DROUGHT-NIGHT": {
+      "expect": "green",
+      "reason": "DSP detects low distinct PR output despite claims and train retries, then clears on recovery.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

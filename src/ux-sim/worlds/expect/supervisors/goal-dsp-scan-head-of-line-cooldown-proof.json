@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-DSP-SCAN-HEAD-OF-LINE-COOLDOWN-PROOF":{"expect":"green","greenSince":"2026-12-18","reason":"Ten cooldowns must not starve a ready assignment."}}}

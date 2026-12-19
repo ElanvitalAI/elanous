@@ -271,7 +271,7 @@ levels:
   values: [live, L1, shadow, off]
 
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP») → 12-17 TC 소속 하위 조율자는 TC 스페이스(TC-SPACE-SUBCOORDS)
-space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): the land stage A of the ONE pipeline contract (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`)
 # — its KPI lands_per_hour stays on the land-graph supervision (liaison-map actors.TRAIN-MANAGER kpis) · the demand source = LAND-CAPACITY-AUTOSCALE.
 contract: { file: graphs/contracts/pipeline.yaml, stage: land }

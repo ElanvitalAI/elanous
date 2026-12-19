@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONBOARD-CATCHUP-DESIRED-CHURN": {
+      "expect": "green",
+      "greenSince": "ONBOARD-CATCHUP-DESIRED-CHURN",
+      "reason": "eln res onboard retries catchup (capped) when desired moves or rail-now fails on HQ while the remote installed, then finishes auth and smoke; a non-retryable reason or an exhausted cap stays one catchup incident."
+    }
+  }
+}

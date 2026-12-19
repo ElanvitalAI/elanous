@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SUPERVISE-VIA-WORKER-REGISTRY-7-PROOF
+    module: src/ux-sim/sim-world/supervisors/worker-registry.ts

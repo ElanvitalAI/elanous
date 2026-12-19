@@ -85,7 +85,8 @@ export function registerHostSubcommands(world: Command): void {
       ...(typeof o.goldenImage === 'string' ? { goldenImage: o.goldenImage } : {}),
       ...(capPairs(o).length ? { capacity: Object.fromEntries(capPairs(o)) } : {}),
     };
-    report(hr.writeHost(w), o.json as boolean | undefined);
+    // GUARDIAN-DIRECTOR-PRIORITY: the confirmed door — a DIRECTOR/OP claim is checked against this pane's els seat
+    report(await hr.writeHostConfirmed(w), o.json as boolean | undefined);
   };
   const common = (c: Command) => c.requiredOption('--reason <text>', 'why (audited)').option('--by <who>', 'writer (default ELANOUS_ACTOR, ELANOUS_TRACK, else OP)').option('--json');
 

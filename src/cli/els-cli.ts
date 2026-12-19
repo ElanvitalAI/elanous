@@ -1318,7 +1318,7 @@ export function registerElsCommands(program: Command): void {
       emit({ exitCode: 0, message: JSON.stringify(shown, null, 2) });
     });
   loopCmd.command('open <agent>').description('Open (or keep) the live view tab of a loop agent (id · mail address · old address) in its space (agent.yaml space: · else its L0 seat\'s) or --ws')
-    .option('--ws <space>', 'the els space (default: the agent\'s membership)')
+    .option('--ws <space>', 'the els space for this open only (default: the agent\'s membership) — the next rail moves it back to the derived space (RNR-LEDGER-SYNC-TC-SPACE)')
     .action(async (agent: string, opts: { ws?: string }) => {
       const lv = await import('../loop-agent/v3/loop-view.js');
       const { cardsRoot } = await import('../loop-agent/card.js');
@@ -1336,7 +1336,7 @@ export function registerElsCommands(program: Command): void {
         const id = ov.organViewTarget(organ); const title = ov.organTabTitle(organ);
         const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
         const plan = lv.planLoopViewTabs([{ agent: id, ws }], elsListing, new Map([[id, title]]), { currentBin });
-        lv.writeLoopViewTab(stateRoot, { agent: id, ws });
+        lv.writeLoopViewTab(stateRoot, { agent: id, open: true });
         for (const one of plan.close) {
           const closed = await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab: one.tab, confirmed: true }));
           if (closed.exitCode !== 0) process.stderr.write(`els loop open: close ${one.tab} refused — ${closed.message}\n`);
@@ -1362,7 +1362,7 @@ export function registerElsCommands(program: Command): void {
       const currentBin = join(root, 'bin', 'elanous.mjs');
       const elsListing = listing as import('../loop-agent/v3/loop-view.js').ElsListing & { panes?: Array<import('../loop-agent/v3/loop-view.js').ElsPaneLike & { pane?: string }> };
       const plan = lv.planLoopViewTabs([{ agent: target.decl.id, ws }], elsListing, new Map([[target.decl.id, target.decl.address]]), { currentBin });
-      lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, ws });
+      lv.writeLoopViewTab(stateRoot, { agent: target.decl.id, open: true });
       for (const one of plan.close) {
         const closed = await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab: one.tab, confirmed: true }));
         if (closed.exitCode !== 0) process.stderr.write(`els loop open: close ${one.tab} refused — ${closed.message}\n`);
@@ -1383,7 +1383,7 @@ export function registerElsCommands(program: Command): void {
       const { cardsRoot } = await import('../loop-agent/card.js');
       let id: string;
       try { id = lv.resolveLoopTarget(cardsRoot(), agent).decl.id; } catch (error) { emit({ exitCode: 2, message: `els loop close: ${error instanceof Error ? error.message : String(error)}` }); return; }
-      lv.writeLoopViewTab(effectiveInstanceRoot(), { agent: id, ws: null });
+      lv.writeLoopViewTab(effectiveInstanceRoot(), { agent: id, open: false });
       const listing = (await federationListing()) ?? { panes: [] };
       const tabs = [...new Set((listing.panes as Array<{ tab?: string; command?: string[]; state?: string }>).filter((p) => p.state !== 'exited' && lv.loopViewPaneAgent(p.command) === id && p.tab).map((p) => p.tab!))];
       for (const tab of tabs) await requestEls(elsSocketPath(), cliRequest({ op: 'close-tab', tab, confirmed: true }));

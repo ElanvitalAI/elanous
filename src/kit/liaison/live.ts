@@ -171,7 +171,13 @@ export function writeSituation(
       } catch { /* the desk has not reported */ }
       return out;
     })();
-    const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, ...deskKpi, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
+    // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) — the PR triage's last inventory (land-graph/pr-triage.json) · absent / stale → null each
+    let inventory: import('../pr-aging/inventory.js').PrInventoryMeasures = { openPrInventory: null, prAgeP90H: null, draftStale24h: null, redFailUntouched4h: null };
+    try {
+      const inv = require('../pr-aging/inventory.js') as typeof import('../pr-aging/inventory.js');
+      inventory = inv.readInventoryMeasures(join(stateRoot, 'land-graph', 'pr-triage.json'), Number.isFinite(nowMs) ? nowMs : Date.now());
+    } catch { /* unread → unmeasured */ }
+    const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });

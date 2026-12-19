@@ -3,8 +3,8 @@
 import type { Command } from 'commander';
 import { inferSeatFromCwdOrEnv } from '../../instance/work-root.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { answerAskFromReceipt, cancel, collect, submit, TERMINAL, type Job } from './index.js';
-import { liveDeskStore, liveDispatch, liveSameHeadGreen, loadJobKinds, runJobOnce } from './live.js';
+import { cancel, collect, TERMINAL, type Job } from './index.js';
+import { liveDeskStore, liveDispatch, liveSubmitAsk, loadJobKinds, runJobOnce } from './live.js';
 
 const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
 const params = (pairs: readonly string[]): Record<string, string> => Object.fromEntries(pairs.map((p) => {
@@ -29,12 +29,13 @@ export function registerJobCommands(program: Command): void {
       // PREGATE-REREQUEST-TOKEN-STALE-GREEN-FU: the ask time is now (a token ask runs over a GREEN written before it) · the answer is
       // written as this requester's done job (rc 0 · the receipt) — never a cancelled / failed job reported as answered.
       const nowMs = Date.now();
-      const known = answerAskFromReceipt(store, kinds, { kind: o.kind, by: o.by, params: input }, liveSameHeadGreen(), nowMs);
+      // PREGATE-STALE-HEAD-AUTOCANCEL: the door also cancels this PR's old-head jobs now (the desk pass does the rest)
+      const { answered: known, submitted } = liveSubmitAsk(store, kinds, effectiveInstanceRoot(), { kind: o.kind, by: o.by, params: input }, nowMs);
       if (known) {
         out(o.json, { ...known.job, answered: true, answeredBy: known.receipt, why: known.why, reused: true, requeued: false }, () => `answered ${line(known.job)} · ${known.why} · ${known.receipt}`);
         return;
       }
-      const r = submit(store, kinds, { kind: o.kind, by: o.by, params: input }, nowMs);
+      const r = submitted!;
       out(o.json, { ...r.job, reused: r.reused, requeued: r.requeued }, () => `${r.reused ? 'reused' : r.requeued ? 'requeued' : 'queued'} ${line(r.job)}`);
     });
   job.command('status [key]').description('One job, or every job (filter --by)').option('--by <address>').option('--json')
@@ -79,9 +80,11 @@ export function registerJobCommands(program: Command): void {
         deskCapacityLine(last, nowMs, progressNote),
         ...rows.map((r) => `${r.at.slice(0, 16)} ${r.type} ${r.type === 'request' ? `${r.kind} ${r.lane} ${r.slots}` : r.type === 'response' ? `${r.requestId} ${r.decision} ${r.grantedSlots} ${r.hosts.join(',') || '-'}` : r.type === 'cooldown' ? `${r.host} → ${r.until}` : ''} · ${r.why}`)].join('\n'));
     });
-  job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--json')
-    .action((key: string, o: { json?: boolean }) => {
-      const j = runJobOnce(effectiveInstanceRoot(), key);
+  job.command('run <key>').description('(desk-launched runner) run one running job once on its host and finish it').option('--attempt <number>', 'attempt assigned by dispatch').option('--json')
+    .action((key: string, o: { json?: boolean; attempt?: string }) => {
+      const attempt = o.attempt === undefined ? undefined : Number(o.attempt);
+      if (attempt !== undefined && (!Number.isSafeInteger(attempt) || attempt < 1)) throw new Error('Invalid job attempt');
+      const j = runJobOnce(effectiveInstanceRoot(), key, Date.now, { expectedAttempt: attempt });
       out(o.json, j, () => (j ? line(j) : `no job ${key}`));
       if (j && TERMINAL.has(j.status) && j.status !== 'done') process.exitCode = 1;
     });

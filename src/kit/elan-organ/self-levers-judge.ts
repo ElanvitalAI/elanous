@@ -76,6 +76,27 @@ const fullHead = (ledger: readonly LandedRow[], pr: number, prefix: string): str
 };
 const oldest = (a: EvidenceRow, b: EvidenceRow) => (Date.parse(a.since ?? '') || 0) - (Date.parse(b.since ?? '') || 0) || a.cell.localeCompare(b.cell);
 
+/** ROSTER-LANDED-NOT-DONE (12-19 11:5x measured: 0.4.20 roster 84 cells merged but yellow · the core-review lever «unresolved heads 76»):
+ *  the land TRAIN lands most PRs and writes no `landed` row in the land-graph ledger, so a train-landed head never resolved and its
+ *  cell never got the core review / scene job it waits on. The landed heads = the land-graph ledger ⊕ the butler's own PR facts
+ *  (pr-facts.json · `merged: true` · `landedHead` = the head GitHub merged — the same fact the butler signs on). Ledger rows first;
+ *  a facts row adds only a PR/head the ledger lacks. Malformed rows are skipped (fail closed: a head that is not 40 hex never
+ *  resolves). Pure. */
+export function landedHeads(ledger: readonly LandedRow[], prFacts: unknown): LandedRow[] {
+  const out: LandedRow[] = [...ledger];
+  const seen = new Set(ledger.map(r => `${r.pr}@${r.head}`));
+  if (!prFacts || typeof prFacts !== 'object') return out;
+  for (const row of Object.values(prFacts as Record<string, unknown>)) {
+    const f = (row as { facts?: { pr?: unknown; merged?: unknown; landedHead?: unknown } } | null)?.facts;
+    if (!f || f.merged !== true || typeof f.pr !== 'number' || !Number.isInteger(f.pr) || typeof f.landedHead !== 'string') continue;
+    if (!/^[0-9a-f]{40}$/u.test(f.landedHead)) continue;
+    const k = `${f.pr}@${f.landedHead}`;
+    if (seen.has(k)) continue;
+    seen.add(k); out.push({ pr: f.pr, head: f.landedHead, event: 'landed' });
+  }
+  return out;
+}
+
 /** The core re-review asks: one per landed head · pure. */
 export function coreReviewAsks(queue: readonly EvidenceRow[], ledger: readonly LandedRow[]): { asks: Array<{ pr: number; head: string; cells: string[] }>; unresolved: string[] } {
   const by = new Map<string, { pr: number; head: string; cells: string[]; since: number }>(); const unresolved: string[] = [];
@@ -197,7 +218,13 @@ export function liveJudgePorts(stateRoot: string): JudgeLeverPorts {
   const { BUTLER_SEAT, butlerHome } = require('../../judge-butler/memory.js') as typeof import('../../judge-butler/memory.js');
   return {
     queue: () => { try { const t = JSON.parse(readFileSync(join(butlerHome(stateRoot), 'last-tick.json'), 'utf8')) as { queue?: unknown }; return Array.isArray(t.queue) ? t.queue as EvidenceRow[] : null; } catch { return null; } },
-    landed: () => { try { return (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedger(stateRoot).filter(r => r.event === 'landed' && !r.synthetic); } catch { return []; } },
+    landed: () => {
+      let ledger: readonly LandedRow[] = [];
+      try { ledger = (require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js')).readLedger(stateRoot).filter(r => r.event === 'landed' && !r.synthetic); } catch { /* unreadable = none */ }
+      let facts: unknown = null;
+      try { facts = JSON.parse(readFileSync(join(butlerHome(stateRoot), 'pr-facts.json'), 'utf8')); } catch { /* unreadable = none */ }
+      return landedHeads(ledger, facts);
+    },
     requestCoreReview: ({ pr, head, cell }) => {
       try {
         const { liveReviewIo } = require('../stage-ledger/review-live.js') as typeof import('../stage-ledger/review-live.js');

@@ -60,10 +60,9 @@ naming:
   judge:
     prefix: JUD
 
-# Spaces (대표 11-30 10:1x · 내부 문서 `FEDERATION-ORG` 공간 원칙): OP = HQ (OP · sub-coordinators BRD · TC · (JUD) · OP's
-#   direct loop agents COS · DSP · MK · UX) · HND = the worker pool only · SUP = infra loop agents (guardian · DOC · train manager
-#   · judge butler · release manager · supervisor auditor). The old TC space empties (its hands went to HND) — closing an empty
-#   space is operations' job, not this file's.
+# Spaces: membership is NOT written here — a loop agent's space derives from graphs/policies/liaison-map.yaml `up:` (the space of
+#   the coordinator it climbs to · src/kit/supervisor-index/owners.ts upSpace · agent.yaml `space:` only for an exception such as an
+#   infra loop in SUP). RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»). HND = the worker pool only (below).
 # Where hands live (대표 12:2x): the shared pool's own space, not a coordinator's — every hand tab sits in this els workspace,
 # pulls from every coordinator's board from there and never moves. A workspace name, resolved to the els workspace's id
 # (the els journal is the id ledger); when it does not exist yet the first hand the burst door opens creates it. The pool's
@@ -94,6 +93,15 @@ seats:
   OP:
     kind: coordinator
     pool: false
+    bus_subscriptions:
+      topics: ['*']
+      types: ['*']
+  # SEAT-RENAME-DIRECTOR (CEO 12-19): the eln TUI seat that was «OP» — the CEO's window and the federation console (the OP Elan's
+  # face). Same rule as OP: a coordinator, never a pool hand, its tab in the OP (HQ) space, every bus topic.
+  DIRECTOR:
+    kind: coordinator
+    pool: false
+    home_workspace: OP
     bus_subscriptions:
       topics: ['*']
       types: ['*']
@@ -192,7 +200,7 @@ seats:
     kind: hand
     pool: false
     scope: OP
-  # BRD (대표 11-30 · 판·피처 서브 조율자 · eln tab in the OP space · was BOARD — the registry keeps BOARD as an alias): keeps OP's board — cell hygiene, ready supply (the throughput
+  # BRD (대표 11-30 · 판·피처 서브 조율자 · TC child since 12-18 · was BOARD — the registry keeps BOARD as an alias): keeps OP's board — cell hygiene, ready supply (the throughput
   # lever L-SUPPLY · op-world.yaml top_blocker ready-drought). Never a pool hand: the stewards must not push general cells at
   # it (same shape as ADMIN); its ✋ and reports go to OP. It reads the HQ context bus as a coordinator (org/org-map.ts DEFAULT_ORG).
   BRD:

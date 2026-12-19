@@ -84,7 +84,7 @@ export interface PrRebuildPolicy {
  * preflight («대상 경로 0») — 109 of 112 rebuild goals (12-12).
  */
 export function prRebuildSay(
-  pr: { number: number; head: string; files?: readonly string[] },
+  pr: { number: number; head: string; files?: readonly string[]; mustFix?: readonly string[] },
   policy: PrRebuildPolicy,
   onBase: (paths: readonly string[]) => readonly string[],
 ): string {
@@ -99,6 +99,7 @@ export function prRebuildSay(
   return [
     `대상 경로: ${existing.join(' · ')}`,
     ...(added.length ? [`신설: ${added.join(' · ')}`] : []),
+    ...((pr.mustFix ?? []).some(f => f.trim()) ? [`Original head open core must-fix findings (address each):\n${pr.mustFix!.filter(f => f.trim()).map(f => `- ${f}`).join('\n')}`] : []),
     ...(named < files.length ? [`(PR-own files ${named} of ${files.length} named · the rest are in the PR diff)`] : []),
     [
       `Rebuild the intent of PR #${pr.number} at head ${pr.head} on a new branch from ${policy.base}.`,
@@ -194,7 +195,7 @@ function prRebuildWorktree(repo: string, stateRoot: string, commit: string): str
  * (outcome `retryable`): then a fresh row is queued under the same key (the repair run owns the backoff and the cap).
  */
 export async function queuePrRebuild(
-  pr: { number: number; head: string; files?: readonly string[] },
+  pr: { number: number; head: string; files?: readonly string[]; mustFix?: readonly string[] },
   target: { repo: string; cwd: string },
   policy: PrRebuildPolicy,
   stateRoot: string,

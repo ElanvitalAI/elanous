@@ -102,6 +102,29 @@ export function unlockMacKeychain(signing: MacSigning, runInput: InputRunner, ti
   if (runInput('security', ['-i'], script, timeoutMs).status !== 0) throw new Error('Mac signing keychain unlock failed');
 }
 
+/** RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK (12-18: the HQ Developer ID identity was there, yet background codesign — SSH · agents ·
+ *  the release graph — failed errSecInternalComponent): the login keychain is GUI-only (its partition list prompts) — a release
+ *  build signs from a release-only keychain the node unlocks itself on every run (reboot-proof). Names only in the message. */
+export function assertDedicatedSigningKeychain(signing: MacSigning, policy: MacSignPolicy): void {
+  const base = signing.keychainPath.split('/').pop() ?? '';
+  if (/^login\.keychain(?:-db)?$/u.test(base)) {
+    throw new Error(`Mac signing keychain is the login keychain (GUI-only — background codesign fails errSecInternalComponent): set ${policy.keychain_secret} and ${policy.keychain_password_secret} to a release-only signing keychain`);
+  }
+}
+
+/** After the unlock: one real signature with the identity from the signing keychain on a scratch file — the exact key access
+ *  electron-builder needs (a locked keychain or a missing partition list fails here, seconds in, not inside the build). */
+export function probeMacSigning(signing: MacSigning, policy: MacSignPolicy, run: CommandRunner, scratchDir: string, timeoutMs: number): void {
+  mkdirSync(scratchDir, { recursive: true });
+  const probe = join(scratchDir, '.elanous-sign-probe');
+  writeFileSync(probe, 'elanous signing probe\n');
+  const r = run('codesign', ['--force', '--sign', signing.identity, '--keychain', signing.keychainPath, probe], undefined, timeoutMs);
+  if (r.status !== 0) {
+    const internal = /errSecInternalComponent/u.test(`${r.stdout}\n${r.stderr}`) ? ' (errSecInternalComponent)' : '';
+    throw new Error(`Mac signing probe failed${internal}: the identity is not usable from the signing keychain after unlock — check ${policy.keychain_secret} · ${policy.keychain_password_secret} (set-key-partition-list)`);
+  }
+}
+
 /** env assignments for the Mac electron-builder run: Developer ID identity (no auto discovery) and the notary hooks. */
 export function macBuildEnv(signing: MacSigning, policy: MacSignPolicy): string[] {
   return [

@@ -52,14 +52,16 @@ import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
 import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
-import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, type PullPolicy } from '../../kit/work-pull/index.js';
+import { comparePull, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import { predecessorsSatisfied } from '../../kit/work-pull/predecessors.js';
 import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/release-loop/repair-pr-landed.js';
-import type { SeatRolesPolicy } from '../../kit/seat-area/index.js';
+import { isSeatCoordinator, type SeatRolesPolicy } from '../../kit/seat-area/index.js';
 import type { AtomicWipGuard } from '../../release-loop/checklist.js';
 import type { ClaimOverlapDecision } from '../../kit/feature-overlap/claim-ops.js';
 import type { BoardCell } from '../../kit/work-pull/board-cell.js';
+import { liftRosterRank } from '../../kit/work-pull/roster-lift.js';
+import { isRepairLaneCell } from '../../kit/work-pull/claim-freeze.js';
 
 export type { BoardCell } from '../../kit/work-pull/board-cell.js';
 
@@ -130,6 +132,9 @@ export interface WorkNextDeps {
   readonly policy?: () => PullPolicy;
   /** OP's roster rank for this version (cell id → 0-based rank). Absent = none (roster cells by priority). */
   readonly rosterRank?: () => ReadonlyMap<string, number> | undefined;
+  /** ROSTER-SUPPLY-FOLLOW-RANK — lift a ranked cell's open predecessors to just before it (kit/work-pull/roster-lift). Absent = on ·
+   *  false = the pre-lift order (the proof scene's mutation). */
+  readonly rosterLift?: boolean;
   /** Writer compare-and-set on a coordinator-held cell (owner stays). Absent = the claim swaps the owner (pre-writer shape). */
   readonly setWriter?: (id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }) => { outcome: 'swapped' | 'lost' | 'missing'; wipConflict?: string };
   /** CELL-WRITER-LEASE-LEDGER — record the claim in the nexus lease (seat · worktree · head). A `held` result from another seat loses the claim. Absent = checklist writer only. */
@@ -164,15 +169,30 @@ export interface WorkNextDeps {
   readonly leaseHeldBy?: (cell: BoardCell, seat: string) => string | undefined;
   /** WIP1-RELEASE-MERGED-LAND-REPAIR: true when PR `#N` is already MERGED; skips merged LAND-REPAIR-N cells and releases WIP-1 held on merged-PR cells. */
   readonly prMerged?: (pr: number) => boolean;
+  /** LAND-REPAIR-CLOSED-PR-CLAIMABLE: true only when PR `#N` is positively known CLOSED without a merge (unknown → false). A
+   *  `LAND-REPAIR-N` cell whose PR is closed and that no other open PR names (see `successorPrOf`) is obsolete: never offered,
+   *  never a hand's WIP (12-19: 165 of 0.4.20's yellow LAND-REPAIR cells named closed PRs; hands claimed and sat on them). */
+  readonly prClosed?: (pr: number) => boolean;
+  /** LAND-REPAIR-CLOSED-PR-CLAIMABLE: an OPEN PR other than `#N` that names the cell id (a rebuild of the closed PR) — the cell
+   *  carries on through it · undefined = none. Absent/throws = none. */
+  readonly successorPrOf?: (cell: BoardCell, pr: number) => number | undefined;
+  /** LAND-REPAIR-CLOSED-PR-CLAIMABLE: settle an obsolete repair cell (its PR merged or closed, no successor) as done ·
+   *  best effort — a refused write leaves the cell skipped. */
+  readonly closeObsoleteRepair?: (cell: BoardCell, pr: number, state: 'merged' | 'closed') => boolean | void;
   /** Optional open PR numbers set (keeps multi-PR cells active while another cited PR is still open). */
   readonly openPrNumbers?: () => ReadonlySet<number>;
   /** FLEET-SKIP-CLAIMED-CELLS (src/kit/cell-busy) — why someone else is already building this cell: another seat's live claim
    *  (claim ledger · until), an open PR naming it, or a fleet conductor goal in flight · undefined/null = free. Absent/throws = free. */
   readonly busyOf?: (cell: BoardCell, seat: string) => string | null | undefined;
+  /** WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (work-pull.yaml new_claim_freeze ⊕ ledger) — on = no new cell: own WIP / own open PR continue
+   *  (above), the only claims are repair-lane cells (LAND-REPAIR-*) and cells whose open PR has no live writer. Absent/throws = off. */
+  readonly claimFreeze?: () => { readonly on: boolean; readonly repairLanes: readonly string[]; readonly adoptDraftPrs?: boolean; readonly line?: string } | undefined;
+  /** WORK-CLAIM-FREEZE — an open PR naming the cell that nobody is writing (author hold expired · no live writer) · undefined = none. */
+  readonly orphanPrOf?: (cell: BoardCell) => number | undefined;
 }
 
 export type WorkNextResult =
-  | { readonly code: 0; readonly cell: BoardCell; readonly from: string | null; readonly line: string; readonly lentTo?: string; readonly waiting?: readonly string[] }
+  | { readonly code: 0; readonly cell: BoardCell; readonly from: string | null; readonly line: string; readonly lentTo?: string; readonly waiting?: readonly string[]; readonly freeze?: string }
   | { readonly code: 3; readonly line: string; readonly breakdown?: string; readonly blocked?: 'host-disk' }
   | { readonly code: 4; readonly cell: BoardCell; readonly line: string };
 
@@ -282,6 +302,10 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       });
     } catch { /* the ledger never blocks a claim */ }
   };
+  if (opts.handPull && (isSeatCoordinator(seat, deps.seatRoles) || deps.isCoordinator?.(seat))) {
+    record({ outcome: 'coordinator-seat' });
+    return { code: 3, line: `${seat} · coordinators cannot pull hand cells` };
+  }
   const cells = deps.cells();
   const seatRestriction = checkRestriction(seat);
   if (seatRestriction?.ids.length) {
@@ -303,7 +327,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const sharedCapacity = sharedSeatWipCapacity(seat);
   const wipCapacity = sharedCapacity ?? 1;
   const wipLabel = `WIP ${wipCapacity}`;
-  const handPull = opts.handPull === true && !isCoordinator(seat);
+  const handPull = opts.handPull === true;
   const blockOf = (cell: BoardCell) => {
     if (cell.disposition === 'block') return 'blocked' as const;
     try { return deps.blockOf?.(cell); } catch { return undefined; }
@@ -324,11 +348,47 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   };
   const isPrMerged = (pr: number): boolean => { try { return deps.prMerged?.(pr) === true; } catch { return false; } };
   const isMergedPrCell = (c: BoardCell): boolean => !!deps.prMerged && cellMergedPrNumber(c, isPrMerged, openPrs()) !== null;
-  const isMergedRepair = (c: BoardCell): boolean => {
-    if (!deps.prMerged) return false;
+  const isPrClosed = (pr: number): boolean => { try { return deps.prClosed?.(pr) === true; } catch { return false; } };
+  // LAND-REPAIR-CLOSED-PR-CLAIMABLE — a LAND-REPAIR-N cell is off the pool when #N merged (whatever else is open · the pre-existing
+  // merged skip) or closed with no open PR naming the cell (a rebuild PR keeps it live). It is settled done only when no open
+  // successor PR names it (merged or closed), so a rebuild's evidence is never cut.
+  type Obsolete = { pr: number; state: 'merged' | 'closed'; successor?: number };
+  const obsoleteRepairMemo = new Map<string, Obsolete | null>();
+  const obsoleteRepairOf = (c: BoardCell): Obsolete | null => {
+    if (obsoleteRepairMemo.has(c.id)) return obsoleteRepairMemo.get(c.id)!;
+    let out: Obsolete | null = null;
     const pr = parseRepairPrNumber(c.id);
-    return pr !== null && isPrMerged(pr);
+    if (pr !== null && (deps.prMerged || deps.prClosed)) {
+      const state = isPrMerged(pr) ? 'merged' : isPrClosed(pr) ? 'closed' : null;
+      if (state) {
+        let successor: number | undefined;
+        try { successor = deps.successorPrOf?.(c, pr); } catch { successor = undefined; }
+        if (state === 'merged' || successor === undefined) out = { pr, state, ...(successor !== undefined ? { successor } : {}) };
+      }
+    }
+    obsoleteRepairMemo.set(c.id, out);
+    return out;
   };
+  const isMergedRepair = (c: BoardCell): boolean => obsoleteRepairOf(c) !== null;
+  // Settle (done + evidence) — true only when the write happened. A board cell nobody writes is settled by whichever pull meets
+  // it; a hand-held one only by its hand (obsoleteMine) so a live writer is never overwritten from outside.
+  const settledObsolete = new Map<string, boolean>();
+  const settleObsolete = (c: BoardCell): boolean => {
+    const o = obsoleteRepairOf(c);
+    if (!o || o.successor !== undefined) return false;
+    if (settledObsolete.has(c.id)) return settledObsolete.get(c.id)!;
+    let ok = false;
+    try { ok = deps.closeObsoleteRepair ? deps.closeObsoleteRepair(c, o.pr, o.state) !== false : false; } catch { ok = false; }
+    settledObsolete.set(c.id, ok);
+    return ok;
+  };
+  // r3 ① — the unwritten board repair cells are settled first, before any «continue your own cell» return, whether or not the
+  // pool would reach them (a wait · an open predecessor · the caller's own WIP).
+  for (const c of cells) {
+    if (c.status !== 'yellow' || parseRepairPrNumber(c.id) === null || writerOf(c) || c.writer?.seat) continue;
+    if (!unowned(c.owner) && !isCoordinator(ownerSeat(c.owner))) continue;
+    settleObsolete(c);
+  }
   // SEAT-WORK-PULL-SKIP-COORDINATOR:
   // 1) A coordinator-owned yellow cell with no self-writer (`owner === seat && !ownWriter(c)`) is the coordinator's board
   //    queue for hands — never the coordinator's own active WIP-1 (a coordinator claiming a cell for itself sets writer=self).
@@ -350,6 +410,15 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   };
   const waits = new Map(mine.map((c) => { const park = autoParkOf(c); return [c.id, deps.waitOf?.(c) ?? parkedOf(c) ?? park] as const; }));
   const mergedPrSet = new Set(mineAll.filter(isMergedPrCell).map((c) => c.id));
+  // LAND-REPAIR-CLOSED-PR-CLAIMABLE — the hand lets go of an obsolete repair cell (closed / merged PR, no successor) and the
+  // cell is settled done, so the next pull walks on instead of «continue your own cell» on a PR nobody can land.
+  // A merged one is released as before; a closed one only once it is settled (the settle re-reads CLOSED live) — a failed or
+  // skipped settle keeps the hand on it (r3: never a released WIP whose cell stays yellow on a PR that may be reopened).
+  const obsoleteMine = mineAll.map((c) => ({ c, o: obsoleteRepairOf(c) }))
+    .filter((x): x is { c: BoardCell; o: Obsolete } => x.o !== null)
+    .filter(({ c, o }) => { const settled = settleObsolete(c); return o.state === 'merged' || settled; });
+  for (const { c } of obsoleteMine) mergedPrSet.add(c.id);
+  if (obsoleteMine.length) record({ outcome: 'obsolete-repair-release', cells: obsoleteMine.map(({ c, o }) => `${c.id}:#${o.pr}:${o.state}`) });
   // One park row per own parked cell (the ledger reader dedupes by cell ⊕ pr ⊕ head · peek writes none).
   for (const [cell, p] of autoParks) record({ outcome: 'auto-park', cell, pr: p.pr, head12: p.head12, wait: p.wait, owner: p.owner, ...(p.readyAtMs ? { readyAt: new Date(p.readyAtMs).toISOString() } : {}) });
   if (mergedPrSet.size) record({ outcome: 'merged-pr-release', cells: [...mergedPrSet] });
@@ -473,14 +542,36 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   try { lanes = deps.lanes?.(); } catch { lanes = undefined; }
   let externalStatusById: ReadonlyMap<string, string> | undefined;
   try { externalStatusById = deps.crossVersionStatus?.(); } catch { externalStatusById = undefined; }
+  // ROSTER-SUPPLY-FOLLOW-RANK — a ranked cell's open predecessors take its place (right before it): the roster leads through its
+  // predecessor chain instead of skipping a ranked-but-blocked cell for rank 17+ (12-19: demo cells 6~14 · 0 claims in 1.5 h).
+  let rosterLiftedFor: ReadonlyMap<string, string> = new Map();
+  if (rank?.size && deps.rosterLift !== false) { const lifted = liftRosterRank(rank, cells, externalStatusById); rank = lifted.rank; rosterLiftedFor = lifted.liftedFor; }
   const areaMatchByCell = new Map<string, boolean>();
-  const candidates = poolCandidates(cells, { ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, allowOwnCoordinatorQueue: sharedCapacity !== undefined && isCoordinator(seat), ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
+  // WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (CEO 12-19 17:1x «오늘은 기존 PR 처리만») — frozen: the pool walk sees only PR repair work
+  // (repair-lane cells · cells whose open PR nobody writes) and every pool guard below still applies (readiness · waits · writers ·
+  // skills · judge/maker side · lanes · requires · seat areas · busy · leases · restrictions). Stimulus / roster order is skipped.
+  let freeze: ReturnType<NonNullable<WorkNextDeps['claimFreeze']>>;
+  try { freeze = deps.claimFreeze?.(); } catch { freeze = undefined; }
+  const frozen = freeze?.on === true;
+  const freezeKind = new Map<string, { kind: 'land-repair' | 'pr-adopt'; pr?: number }>();
+  const freezeCell = (c: BoardCell): boolean => {
+    if (isRepairLaneCell(c.id, { repairLanes: freeze!.repairLanes })) { freezeKind.set(c.id, { kind: 'land-repair' }); return true; }
+    let pr: number | undefined;
+    try { pr = deps.orphanPrOf?.(c); } catch { pr = undefined; }
+    if (pr === undefined) return false;
+    freezeKind.set(c.id, { kind: 'pr-adopt', pr });
+    return true;
+  };
+  const candidates = poolCandidates(cells, { ...(frozen ? { only: freezeCell } : {}), ...(lanes ? { lanes } : {}), ...(externalStatusById ? { externalStatusById } : {}), policy, allowOwnCoordinatorQueue: sharedCapacity !== undefined && isCoordinator(seat), ...(rank ? { rosterRank: rank } : {}), liveWriter: writerOf, prProtected: deps.prProtected, onHeld: (cell) => { if (writerOf(cell) !== seat) skippedWriter.push(cell.id); }, onCoordinatorHold: (cell) => { skippedHold.push(cell.id); }, isMergedRepair, onMergedRepair: (cell) => { skippedMergedRepair.push(cell.id); }, hintedToMe, seat, scope, nowMs, scopeOf: deps.scopeOf, isCoordinator, lastActiveMs: deps.lastActiveMs,
     isJudge: deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })), priorityOrder: safeOrder(deps), skills: deps.skillsOf?.(seat) ?? [], ...(deps.waitOf ? { waitOf: deps.waitOf } : {}) })
+    // Landed yellow is not fresh maker work; preserve judge pulls and existing WIP handling.
+    .filter(({ cell }) => (deps.isJudge ?? ((s: string) => isJudgeRole(s, { parentOf: deps.scopeOf })))(seat)
+      || (lanes?.cells[cell.id] !== 'judge' && lanes?.cells[cell.id] !== 'evidence'))
     .filter(({ cell }) => opts.targetCell === undefined || cell.id === opts.targetCell)
     .filter(({ cell }) => { const b = blockOf(cell); if (b !== 'blocked' && b !== 'reserved') return true; skippedBlocked.push(blockedLine(cell, b)); return false; })
     .filter(({ cell }) => {
       if (!handCaller) return true;
-      const lane = offPoolLane(cell.id, ownership);
+      const lane = frozen && freezeKind.get(cell.id)?.kind === 'land-repair' ? undefined : offPoolLane(cell.id, ownership);
       if (lane) { skippedLane.push(`${cell.id}: ${lane}`); return false; }
       // C2 adapter (r1 ③) — a marked cell (crown · 실기 · 보안4 → requires) needs the capability whoever owns it.
       if (!split) return true;
@@ -507,6 +598,8 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     .filter(({ cell }) => {
       let why: string | null | undefined;
       try { why = deps.busyOf?.(cell, seat); } catch { why = undefined; }
+      // frozen adoption: the ownerless open PR itself is what makes the cell «busy» — any other reason (a live claim · lease) holds
+      if (why && frozen && freezeKind.get(cell.id)?.kind === 'pr-adopt' && /^open PR /u.test(why)) return true;
       if (!why) return true;
       skippedBusy.push(`${cell.id}: ${why}`);
       return false;
@@ -547,7 +640,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const reoffered = candidates.filter(({ cell }) => blockOf(cell) === 'reoffer');
   // Reserve (native `reserve` ⊕ legacy «[예비 …]») only when no roster cell is claimable (the caller's own re-offered cell comes back whatever it is).
   const others = candidates.filter(({ cell }) => blockOf(cell) !== 'reoffer');
-  const roster = others.filter(({ cell }) => pullClass(cell, policy) === 'roster');
+  const roster = others.filter(({ cell }) => rosterClass(cell, policy, rank));
   const rawRest = roster.length ? roster : others;
   const reserveHeld = roster.length ? others.length - roster.length : 0;
   // WORK-STIMULUS-PULL — Bonabeau·Theraulaz response threshold filter & ranking (when policy.stimulus.enabled).
@@ -647,7 +740,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     const hint = pullHint(cell);
     return typeof hint === 'object' && hint.by?.trim().toUpperCase() === 'DSP' && hintedToMe(cell);
   });
-  const ordered = [...new Set([...assigned, ...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))])]
+  const freezeOrdered = frozen ? [...candidates].sort((a, b) => (freezeKind.get(a.cell.id)?.kind === 'land-repair' ? 0 : 1) - (freezeKind.get(b.cell.id)?.kind === 'land-repair' ? 0 : 1)
+    || priorityRankOf(a.cell.priority, policy) - priorityRankOf(b.cell.priority, policy) || Date.parse(a.cell.updatedAt) - Date.parse(b.cell.updatedAt) || a.cell.id.localeCompare(b.cell.id)) : [];
+  const ordered = (frozen ? freezeOrdered : [...new Set([...assigned, ...reoffered, ...[0, 1, 2].flatMap((r) => rest.filter(({ cell }) => hintRank(cell) === r))])])
     .filter(({ cell }) => !mineIds.has(cell.id) && !leaseHeld(cell) && !isMergedRepair(cell));
   const leaseSkip = skippedLease.length ? { leaseHeld: skippedLease.slice(0, 20), leaseHeldCount: skippedLease.length } : {};
   // Shared seats may have active writers on other walked boards even when each board is below capacity.
@@ -734,12 +829,23 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     if (lend) { try { deps.lend?.(lend); } catch { /* observation never blocks a claim */ } }
     const stim = stimulusEvalByCell.get(cell.id);
     const ov = overlapByCell.get(cell.id);
-    record({ outcome: 'claimed', cell: cell.id, from, tier, ...(assigned.some(c => c.cell.id === cell.id) ? { assignmentHint: 'DSP' } : {}), leaseUntil: new Date(nowMs + policy.writerLeaseMin * MIN).toISOString(), ...(asWriter ? { writer: seat, ...(priorWriter ? { replaced: priorWriter } : {}) } : {}),
-      class: pullClass(cell, policy), ...(rank?.has(cell.id) ? { rosterRank: rank.get(cell.id)! + 1 } : {}), ...(reserveHeld ? { reserveHeld } : {}),
+    const fz = freezeKind.get(cell.id);
+    record({ outcome: 'claimed', cell: cell.id, from, tier, ...(fz ? { freeze: fz.kind, ...(fz.pr ? { pr: fz.pr } : {}) } : {}), ...(assigned.some(c => c.cell.id === cell.id) ? { assignmentHint: 'DSP' } : {}), leaseUntil: new Date(nowMs + policy.writerLeaseMin * MIN).toISOString(), ...(asWriter ? { writer: seat, ...(priorWriter ? { replaced: priorWriter } : {}) } : {}),
+      class: pullClass(cell, policy), ...(rank?.has(cell.id) ? { rosterRank: rank.get(cell.id)! + 1 } : {}), ...(rosterLiftedFor.has(cell.id) ? { rosterLiftedFor: rosterLiftedFor.get(cell.id)! } : {}), ...(reserveHeld ? { reserveHeld } : {}),
       ...(stim ? { stimulus: { area: stim.area, score: Number(stim.score.stimulus.toFixed(4)), threshold: Number(stim.threshold.effective.toFixed(4)), responseRatio: Number(stim.responseRatio.toFixed(4)) } } : {}),
       ...(ov && (ov.decision === 'bundle' || ov.pullScoreFactor < 1) ? { overlap: { decision: ov.decision, ...(ov.match ? { peer: ov.match.peerId, weight: Number(ov.match.weight.toFixed(4)) } : {}), ...(ov.hotArea?.overLimit ? { hotArea: ov.hotArea.area, activeCount: ov.hotArea.activeCount, pullScoreFactor: ov.pullScoreFactor } : {}) } } : {}),
       ...(lend ? { event: 'pool.lend', lend } : {}), ...(waiting.length ? { waiting } : {}), ...skipped, ...leaseSkip });
-    return { code: 0, cell, from, line: cellLine(cell), ...(lend ? { lentTo: lend.to } : {}), ...(waiting.length ? { waiting } : {}) };
+    return { code: 0, cell, from, line: cellLine(cell), ...(lend ? { lentTo: lend.to } : {}), ...(waiting.length ? { waiting } : {}),
+      ...(fz ? { freeze: `동결 중 · PR 수리 일 — ${fz.kind === 'land-repair' ? 'land repair lane' : `adopt ownerless PR #${fz.pr}`} (new cells frozen · eln work freeze status)` } : {}) };
+  }
+  if (frozen) {
+    const seen = [...freezeKind.keys()];
+    const breakdown = `new_claim_freeze on${freeze!.line ? ` · ${freeze!.line}` : ''} · repair work seen ${seen.length}${seen.length ? ` (${seen.slice(0, 12).join(',')})` : ''} · claimable ${freezeOrdered.length}`
+      + (skippedArea.length ? ` · off-area ${skippedArea.slice(0, 8).join(',')}` : '') + (skippedRequires.length ? ` · requires ${skippedRequires.slice(0, 8).join(' ; ')}` : '')
+      + (skippedBusy.length ? ` · busy ${skippedBusy.slice(0, 8).join(' ; ')}` : '') + (skippedWriter.length ? ` · single-writer ${skippedWriter.slice(0, 8).join(',')}` : '')
+      + (skippedLease.length ? ` · lease-held ${skippedLease.slice(0, 8).join(',')}` : '') + (skippedBlocked.length ? ` · blocked ${skippedBlocked.slice(0, 8).join(' ; ')}` : '');
+    record({ outcome: 'freeze-empty', breakdown, ...(waiting.length ? { waiting } : {}), ...skipped, ...leaseSkip });
+    return { code: 3, line: `동결 중 · PR 수리 일 없음 — new cells are frozen (eln work freeze status); no LAND-REPAIR cell or ownerless PR to take (${deps.version})`, breakdown };
   }
   // Describe observed exclusions per cell, including independent missing specifications on
   // coordinator reservations (the selection pipeline short-circuits before needs-spec).
@@ -821,7 +927,9 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   allowOwnCoordinatorQueue?: boolean;
   /** WIP1-RELEASE-MERGED-LAND-REPAIR — true when `cell` is a `LAND-REPAIR-N` whose PR is already merged. */
   isMergedRepair?: (cell: BoardCell) => boolean;
-  onMergedRepair?: (cell: BoardCell) => void }): PoolCandidate[] {
+  onMergedRepair?: (cell: BoardCell) => void;
+  /** WORK-CLAIM-FREEZE — only these cells are offered (the board status map still reads every cell). Absent = all. */
+  only?: (cell: BoardCell) => boolean }): PoolCandidate[] {
   const policy = input.policy ?? legacy();
   const liveWriter = (c: BoardCell): string | undefined => { try { return input.liveWriter?.(c); } catch { return undefined; } };
   const judgeHand = input.isJudge(input.seat);
@@ -831,6 +939,7 @@ export function poolCandidates(cells: readonly BoardCell[], input: { seat: strin
   const space = (c: BoardCell): string | null => cellSpace(c, input.scopeOf, input.isCoordinator);
   const eligible = cells
     .filter((c) => c.status === 'yellow' && c.dispatchKind !== 'decision' && c.dispatchKind !== 'umbrella' && c.disposition !== 'block')
+    .filter((c) => !input.only || input.only(c))
     .filter((c) => predecessorsSatisfied(c, status, input.externalStatusById))
     .filter((c) => !input.waitOf?.(c))
     .filter((c) => {

@@ -137,7 +137,7 @@ fi
         ['rail', 'run', '--rail-dir', railDir, '--pin', sha1, '--rollback-on-fail', '--', 'zsh', join(REPO, 'scripts/ops/rail-now.sh')],
         { encoding: 'utf8', env: envBase },
       );
-      expect(r1.status).toBe(0);
+      expect(r1.status, r1.stderr).toBe(0);
       expect(r1.stdout).toContain(`local: installed=${sha1}`);
       expect(readFileSync(installedShaFile, 'utf8').trim()).toBe(sha1);
       expect(JSON.parse(readFileSync(join(railDir, 'DESIRED.json'), 'utf8')).sha).toBe(sha2);
@@ -157,7 +157,7 @@ fi
     }
   }, 20_000);
 
-  test('isolated scripts/ops/rail-catchup.py uses eln rail desired + eln rail run --use-desired --expected-sha cleanly', () => {
+  test('isolated scripts/ops/rail-catchup.py emits a labeled request pinned to the desired SHA and verifies the worker', () => {
     const root = makeTempDir('rail-catchup-iso-');
     try {
       const home = join(root, 'home');
@@ -201,7 +201,6 @@ await program.parseAsync(['node', 'eln', ...process.argv.slice(2)]);
 `,
       );
       const elnWrapper = join(binDir, 'eln');
-      writeExe(elnWrapper, `#!/bin/zsh\nexec bun ${JSON.stringify(cliShim)} "$@"\n`);
       const factsFake = join(binDir, 'facts-eln');
       writeExe(factsFake, '#!/bin/sh\n[ "$4" = workers ] && printf \'%s\\n\' \'["aws2"]\' && exit 0\nexit 1\n');
 
@@ -214,15 +213,16 @@ print "0.4.5 dev ($s)"
 `,
       );
 
-      const railFake = join(root, 'fake-rail-now.sh');
-      const seenEnvFile = join(root, 'seen-env.txt');
-      writeExe(
-        railFake,
-        `#!/bin/zsh
-print -r -- "USE=$RAIL_USE_DESIRED EXP=$RAIL_EXPECTED_SHA SHA=$RAIL_SHA LOCK=$ELANOUS_RAIL_LOCK_HELD HOSTS=$RAIL_HOSTS" > ${JSON.stringify(seenEnvFile)}
-print -r -- "$RAIL_SHA" > ${JSON.stringify(remoteShaFile)}
-`,
-      );
+      const seenArgs = join(root, 'emit-args');
+      writeExe(elnWrapper, `#!/bin/sh
+if [ "$1" = loop ]; then
+  printf '%s\\n' "$@" > ${JSON.stringify(seenArgs)}
+  echo ${sha1} > ${JSON.stringify(remoteShaFile)}
+  echo '{"ticked":["rail"]}'
+  exit 0
+fi
+exec bun ${JSON.stringify(cliShim)} "$@"
+`);
 
       const res = spawnSync(
         'python3',
@@ -238,7 +238,7 @@ print -r -- "$RAIL_SHA" > ${JSON.stringify(remoteShaFile)}
             RAIL_DIR: railDir,
             ELANOUS_BIN: elnWrapper,
             RAIL_SSH_BIN: sshFake,
-            RAIL_NOW_SCRIPT: railFake,
+            ELANOUS_ACTOR: '', ELANOUS_WHY: '',
             RAIL_PHASE_PY: join(resTools, 'phase.py'),
             RAIL_DESIRED_PY: join(resInfraTools, 'missing-rail-desired.py'),
             RAIL_CATCHUP_NO_NOTIFY: '1',
@@ -247,7 +247,10 @@ print -r -- "$RAIL_SHA" > ${JSON.stringify(remoteShaFile)}
         },
       );
       expect(res.status).toBe(0);
-      expect(readFileSync(seenEnvFile, 'utf8').trim()).toBe(`USE=1 EXP=${sha1} SHA=${sha1} LOCK=1 HOSTS=aws2`);
+      expect(readFileSync(seenArgs, 'utf8').trim().split('\n')).toEqual([
+        'loop', 'trigger', 'emit', 'rail.now', '--data', 'actor=RES-INFRA', 'caller=rail-catchup',
+        'why=rail-catchup: install desired SHA on aws2', 'hosts=aws2', `expected_sha=${sha1}`, '--json',
+      ]);
       const adm = JSON.parse(readFileSync(join(seatState, 'RES-INFRA/rail-admission/aws2.json'), 'utf8'));
       expect(adm).toMatchObject({ host: 'aws2', status: 'READY', desiredSha: sha1, installedSha: sha1 });
     } finally {

@@ -721,4 +721,40 @@ describe('#47545 repairPushNeed · repairPushMarkOf', () => {
     repairOwnClearMutation.earlyAdmit = true;
     try { expect(reviewAdmission(docs(true, after), policy)).toMatchObject({ admit: true, via: 'not-required' }); } finally { repairOwnClearMutation.earlyAdmit = false; }
   });
+
+  test('LAND-ADMIT-MODEL-FAIL-HELD: WARN with demotedCore is preserved and holds green head across scoped, route, and stage-ledger-gap lanes', () => {
+    const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+    const pr = 46768;
+    const text = 'Concurrent writes lose the saved record';
+    const r1Eval = { v: 1, head: H1, core: [], edges: [{ text, source: 'should', cls: 'core', rule: 'core#4.2', disposition: 'scene' }] };
+    const cases: Array<{ lane: string; file: string; extra?: Record<string, unknown> }> = [
+      { lane: 'scoped', file: `scoped-security-${pr}-${H1.slice(0, 12)}.json` },
+      { lane: 'route', file: `route-opus-${pr}-${H1.slice(0, 12)}.json` },
+      { lane: 'stage-ledger-gap', file: `pr-${pr}-${H1.slice(0, 12)}.json`, extra: { stageLedgerGap: 'ledger-missing' } },
+    ];
+    for (const c of cases) {
+      const root = mkdtempSync(join(tmpdir(), `demoted-core-${c.lane}-`));
+      try {
+        const dir = join(root, 'review-results');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, c.file), JSON.stringify({
+          pr, headCommit: H1, reviewed: true, model: 'acp:claude/opus', respondedModel: 'opus[1m]',
+          at: '2026-12-16T01:20:00Z', verdict: 'warn', modelVerdict: 'fail', r1Eval,
+          securityFindings: [], mustFix: [], shouldFix: [text], findings: [{ class: 'edge', text }], coreClear: true,
+          ...c.extra,
+        }));
+        const rows = createReviewIndex(root, () => true)(pr);
+        expect(rows.length).toBe(1);
+        expect(rows[0]!.demotedCore).toContain(text);
+        expect(rows[0]!.demotedCore).toContain(c.file);
+        const adm = reviewAdmission(base({
+          pr, head: H1, pregateSecurity: { status: 'OK', candidates: 0 }, files: ['docs/a.md'], reviews: rows,
+        }), policy);
+        expect(adm).toMatchObject({ admit: false, cls: 'review-fail' });
+        expect(!adm.admit && adm.why).toContain(text);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
 });

@@ -144,6 +144,30 @@ export function evaluateContract(spec: Pick<ElanContractSpec, 'organs'>, input: 
   return { records, breached, observationDefects, defects, counts, line };
 }
 
+// ── bodyless organs (ELAN-BODYLESS-ORGAN-RUNTIME · OP 12-19) ──────────────────────────────────────────────────────────
+
+/** The organ a breached KPI is routed to when every organ the contract names for it has no body here: the shared prescription
+ *  ladder (kit/elan-resident/ladder.ts · owner → GUARDIAN → OP). */
+export const ELAN_RX_LADDER_ORGAN = 'rx-ladder';
+/** The lint code of a contract organ with no body in this runtime (one card per organ · never a brain «idle organ»). */
+export const BODYLESS_LINT = 'contract-bodyless-organ';
+
+/** Pure: the contract organs this body cannot run (not an action · not a graph organ the runtime added to the actions). */
+export function bodylessOrgans(organs: Readonly<Record<string, readonly string[]>>, available: ReadonlySet<string>): string[] {
+  return [...new Set(Object.values(organs).flat())].filter(o => !available.has(o) && o !== ELAN_RX_LADDER_ORGAN).sort();
+}
+
+/** Pure: the contract organs with the bodyless ones taken out · a KPI left with none (it named only bodyless organs) is routed to
+ *  the ladder organ — a KPI that never named an organ keeps its `:unassigned` row (that is a contract gap, not a bodyless one). */
+export function routeBodyless(organs: Readonly<Record<string, readonly string[]>>, bodyless: ReadonlySet<string>): { organs: Record<string, string[]>; routed: string[] } {
+  const out: Record<string, string[]> = {}; const routed: string[] = [];
+  for (const [kpi, list] of Object.entries(organs)) {
+    const kept = list.filter(o => !bodyless.has(o));
+    if (list.length && !kept.length) { out[kpi] = [ELAN_RX_LADDER_ORGAN]; routed.push(kpi); } else out[kpi] = kept;
+  }
+  return { organs: out, routed };
+}
+
 // ── brain outcomes (coordinator 12-03 «picks logged with empty result») ───────────────────────────────────────────
 
 export type PickResult = 'done' | 'blocked' | 'no-effect' | 'not-run';

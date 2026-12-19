@@ -1,5 +1,4 @@
 schema: 1
 world: supervisors
 scenarios:
-  - id: GOAL-TRIGGER-DECL-DRIFT-PROOF
-    module: src/ux-sim/sim-world/supervisors/goal-trigger-decl-drift-proof.ts
+  - { id: GOAL-TRIGGER-DECL-DRIFT-PROOF, module: src/ux-sim/sim-world/supervisors/goal-trigger-decl-drift-proof.ts }

@@ -104,15 +104,17 @@ export interface OrderPinPorts {
   runtimePins(nowMs: number): readonly RuntimePin[];
   putPin(pin: RuntimePin, nowMs: number): void;
   /** the body's own agent.yaml limits */
-  limits(): { readonly ttlMin: number; readonly activeMax: number } | null;
+  limits(nowMs: number): { readonly ttlMin: number; readonly activeMax: number } | null;
 }
 
 export function landOrderPinLever(ports: OrderPinPorts, by = 'TRAIN-MANAGER'): SelfLever {
   return {
     snapshot: () => ({ runtimePins: ports.runtimePins(Date.now()) }),
+    // SELF-BREACH-SILENCE-AND-RETRY: the limits in force are this lever's inputs — a phase move (pins 4 → 6) lifts «refused this hour»
+    inputKey: (now) => { const lim = ports.limits(now.getTime()); return lim ? `pins ${lim.activeMax} · ttl ${lim.ttlMin}` : 'limits ?'; },
     pull: ({ now }) => {
       const nowMs = now.getTime();
-      const lim = ports.limits();
+      const lim = ports.limits(nowMs);
       if (!lim) return { ok: false, why: 'train-manager agent.yaml pin_ttl_min / pins_active_max unreadable' };
       const prs = ports.prs();
       if (!prs) return { ok: false, why: 'open PR snapshot unreadable — no lanes to order' };
@@ -169,7 +171,7 @@ export function liveOrderPinPorts(stateRoot: string): OrderPinPorts {
     },
     runtimePins: (nowMs) => lp.readRuntimePins(stateRoot, nowMs),
     putPin: (pin, nowMs) => { lp.putRuntimePin(stateRoot, pin, nowMs); },
-    limits: () => liveOrderPinLimits(stateRoot),
+    limits: nowMs => liveOrderPinLimits(stateRoot, nowMs),
   };
 }
 

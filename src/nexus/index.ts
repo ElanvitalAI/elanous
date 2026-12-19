@@ -307,7 +307,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { ensureAuthToken } from '../auth/acp-token.js';
 import type { SupervisorSpawnBackend } from './supervisor/spawn.js';
 import type { HealthProbeBackend } from './supervisor/health.js';
-import { gracefulExit, cleanExit } from './supervisor/graceful-exit.js';
+import { gracefulExit, cleanExit, clearRestartState } from './supervisor/graceful-exit.js';
 import { restoreFromPending } from './supervisor/restore-state.js';
 import { resolveHeadlessMode } from './headless-mode.js';
 import { checkSetupStatus, readNexusSetupMode, renderSetupStatus, setupBootMode, setupModeBootPlan, shouldCheckHeadlessSetup } from './setup-status.js';
@@ -413,6 +413,7 @@ export function continuationLoopId(goal: { source?: 'auto-mode' | 'file-queue'; 
 }
 
 export interface RunNexusOptions {
+  isolatedSigint?: ReturnType<typeof import('./sigint.js').nexusSigint>;
   /** --status: print runtime + lock state, exit. No daemon mode. */
   status?: boolean;
   /** --stop: send SIGTERM to the lock holder (if any), exit. */
@@ -1321,6 +1322,17 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   const effectiveWebtermSpawn = opts.webtermSpawn
     ?? (opts.detachForTesting ? undefined : createWebtermSpawn());
 
+  const interrupt = opts.isolatedSigint;
+  const interrupted = new Promise<void>(resolve => {
+    if (interrupt?.signal.aborted) resolve();
+    else interrupt?.signal.addEventListener('abort', () => resolve(), { once: true });
+  });
+  // Once HTTP is reachable, boot waits share the signal deadline. Keep
+  // late import completions from starting new workers after shutdown.
+  function bootWait<T>(work: Promise<T>): Promise<T> {
+    if (!interrupt) return work;
+    return Promise.race([work, interrupted.then(() => { throw interrupt.signal.reason; })]);
+  }
   const skipHttp = opts.skipHttpServer ?? !!opts.detachForTesting;
   let httpServer: NexusHttpServer | undefined;
   let workerRegistryStore: WorkerRegistryStore | undefined;
@@ -2012,7 +2024,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         });
         // Tie the db handle's lifetime to the poller: close it on stop so the
         // daemon's surface_events handle isn't left open past shutdown.
-        stopFrameMemoryPoller = () => { try { stopPoll(); } finally { try { memDb.close(); } catch { /* already closed */ } } };
+        stopFrameMemoryPoller = () => { try { stopPoll(); } finally { memDb.close(); } };
       } catch (startErr) {
         try { memDb.close(); } catch { /* already closed */ }  // don't leak the db if start throws
         throw startErr;
@@ -3711,11 +3723,11 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // NEXUS-PORT-POLICY — a production-universe nexus must sit on the table's port (graphs/policies/nexus-ports.yaml).
     // 11-16 the HQ nexus drifted to 31416 with no rule or guard; every remote hand then fell back to the ssh door.
     try {
-      const ports = await import('./universe-ports.js');
-      const registryMod = await import('../mss/logging/instance-registry.js');
+      const ports = await bootWait(import('./universe-ports.js'));
+      const registryMod = await bootWait(import('../mss/logging/instance-registry.js'));
       // The effective universe root (--config-dir · ELANOUS_STATE_DIR stamp · prod home) — the same resolver `where` uses.
-      const stateDir = (await import('../instance/resolve.js')).effectiveInstanceRoot();
-      const isTest = registryMod.isTestInstance({ name: (await import('../mss/logging/log-store.js')).resolveLogInstanceName(), stateDir });
+      const stateDir = (await bootWait(import('../instance/resolve.js'))).effectiveInstanceRoot();
+      const isTest = registryMod.isTestInstance({ name: (await bootWait(import('../mss/logging/log-store.js'))).resolveLogInstanceName(), stateDir });
       const verdict = ports.checkNexusPort({ stateDir, port: httpServer.port, isTest }, ports.loadNexusPortPolicy());
       debug.log('nexus.port-policy', verdict.kind, { port: httpServer.port, ...(verdict.kind === 'mismatch' ? { expected: verdict.expected, retired: verdict.retired, action: verdict.action } : {}) });
       if (verdict.kind === 'mismatch') {
@@ -3729,9 +3741,11 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       }
     } catch (error) {
       if (String(error).includes('nexus port policy:')) throw error;
-      // A broken install (table missing or invalid) is surfaced loudly but does not take the production door down.
-      console.warn(`  ⚠ NEXUS PORT POLICY unreadable — port not checked · ${String(error)}`);
-      debug.log('nexus.port-policy', 'policy-unreadable', { error: String(error) });
+      if (!interrupt?.signal.aborted) {
+        // A broken table is surfaced loudly but does not take the production door down.
+        console.warn(`  ⚠ NEXUS PORT POLICY unreadable — port not checked · ${String(error)}`);
+        debug.log('nexus.port-policy', 'policy-unreadable', { error: String(error) });
+      }
     }
     runtime.httpAuth = metaApiOpts && !metaApiOpts.noAuth ? 'on' : 'off';
     // The actual bound port (not the requested port or registry entry) is the member endpoint.
@@ -3825,7 +3839,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
 
   pushEvent(state, { kind: 'nexus.boot', detail: { phase: NEXUS_PHASE, ...(httpServer ? { httpUrl: httpServer.url } : {}) } });
 
-  if (supervisor) {
+  if (supervisor && !interrupt?.signal.aborted) {
     // PR μ — env auto-migration: scan ELANOUS_* env, persist into UserConfig
     // / secrets, surface deprecation. Runs AFTER all default tabs are
     // registered so tab-scope migrations (channel-bot tokens) find the
@@ -3849,10 +3863,12 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     const skipRestore = opts.skipRestoreFromPending ?? !!opts.detachForTesting;
     if (!skipRestore) {
       try {
-        await restoreFromPending({ state, registry, supervisor });
+        await bootWait(restoreFromPending({ state, registry, supervisor, ...(interrupt ? { signal: interrupt.signal } : {}) }));
       } catch { /* swallow — boot continues without restore */ }
     }
+  }
 
+  if (supervisor && !interrupt?.signal.aborted) {
     // C-2a (cleanup ROADMAP 2026-05-08): daemon auto-start block extracted
     // to `boot/register-daemon.ts`. Same external-lock check + supervisor
     // wiring, same ordering relative to restoreFromPending.
@@ -3907,6 +3923,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
           if (!autoStart) continue;
           const id = entry.id ?? '';
           if (!id || !registry.has(id)) continue;
+          if (interrupt?.signal.aborted) break;
           try { await sup.startTab(id); } catch { /* swallow */ }
         }
       })();
@@ -3916,33 +3933,41 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   let shareCoordinatorTimer: ReturnType<typeof setInterval> | undefined;
   let shareCoordinatorStopped = false;
   let shareCoordinatorPending: Promise<void> | undefined;
-  try {
-    const [{ startGuardianTrainWorkerRuntime, resolveTrainWorkerRuntime }, { RESOURCE_RECONCILE_INTERVAL_MS }, { getUserConfig }] = await Promise.all([
-      import('../loops/train/worker-lifecycle.js'),
-      import('../resource-ledger/guardian-reconcile.js'),
-      import('../user-config.js'),
-    ]);
-    const trainWorkerRuntime = resolveTrainWorkerRuntime(opts.trainWorkerLifecycle?.adapter,
-      opts.trainWorkerLifecycle?.policy ?? getUserConfig().guardian?.trainWorkerPolicy);
-    stopTrainWorkerLifecycle = startGuardianTrainWorkerRuntime({
-      ...trainWorkerRuntime,
-      intervalMs: RESOURCE_RECONCILE_INTERVAL_MS,
-    });
-  } catch (error) {
-    debug.log('nexus.guardian', 'train-worker-lifecycle-unavailable', {
-      reason: error instanceof Error ? error.message : String(error),
-    }, { level: 'warn' });
+  if (!interrupt?.signal.aborted) {
+    try {
+      const [{ startGuardianTrainWorkerRuntime, resolveTrainWorkerRuntime }, { RESOURCE_RECONCILE_INTERVAL_MS }, { getUserConfig }] = await bootWait(Promise.all([
+        import('../loops/train/worker-lifecycle.js'),
+        import('../resource-ledger/guardian-reconcile.js'),
+        import('../user-config.js'),
+      ]));
+      const trainWorkerRuntime = resolveTrainWorkerRuntime(opts.trainWorkerLifecycle?.adapter,
+        opts.trainWorkerLifecycle?.policy ?? getUserConfig().guardian?.trainWorkerPolicy);
+      stopTrainWorkerLifecycle = startGuardianTrainWorkerRuntime({
+        ...trainWorkerRuntime,
+        intervalMs: RESOURCE_RECONCILE_INTERVAL_MS,
+      });
+    } catch (error) {
+      debug.log('nexus.guardian', 'train-worker-lifecycle-unavailable', {
+        reason: error instanceof Error ? error.message : String(error),
+      }, { level: 'warn' });
+    }
   }
-  const wrappedRelease = async (): Promise<void> => {
+  const wrappedRelease = async (drained = false): Promise<void> => {
+    const failures: string[] = [];
+    function close(name: string, fn: () => void) {
+      try { fn(); } catch { failures.push(name); }
+    }
     shareCoordinatorStopped = true;
     if (shareCoordinatorTimer) { clearInterval(shareCoordinatorTimer); shareCoordinatorTimer = undefined; }
-    try { await stopTrainWorkerLifecycle?.(); } catch { /* shutdown continues if Guardian tick cleanup fails */ }
+    if (!drained) {
+      try { await stopTrainWorkerLifecycle?.(); } catch { /* best effort */ }
+    }
     pushEvent(state, { kind: 'nexus.shutdown' });
     pwaRegistration.unregister();
     try { unsubscribeWebtermTabLifecycle(); } catch { /* swallow */ }
     try { stopTaRepairEventCollector(); } catch { /* swallow */ }
     try { unsubscribeErrorSnapshots(); } catch { /* swallow */ }
-    if (supervisor) {
+    if (!drained && supervisor) {
       void supervisor.shutdown({ graceMs: 0 });
     }
     // PLAN-nexus-shell-followup U1+U2 — miniTerm.destroy() 제거 (class trim).
@@ -4031,7 +4056,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         console.warn(`[nexus] tox dispose failed: ${msg}`);
       }
     }
-    if (toxStore) { try { toxStore.close(); } catch { /* shutdown best effort */ } toxStore = undefined; }
+    if (toxStore) { close('tox', () => toxStore?.close()); toxStore = undefined; }
     // V2.2-3 (2026-05-12) — stop the workflow Discord trigger bot.
     if (workflowDiscordBot) {
       void workflowDiscordBot.stop().catch(() => { /* swallow */ });
@@ -4072,7 +4097,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     }
     // ⭐P2 (capture substrate) — stop the manifest→ACP terminalFrame poller.
     try { stopTuiFrameBroadcaster?.(); } catch { /* swallow */ }
-    try { stopFrameMemoryPoller?.(); } catch { /* swallow */ }
+    close('frames', () => stopFrameMemoryPoller?.());
     // W9d-FU U5 — graceful shutdown of the Patcher daemon (removes
     // the bridge sink + clears the interval). Idempotent on null handle.
     stopPatcherSubstrate(patcherSubstrateHandle);
@@ -4115,23 +4140,24 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     controlServer?.stop();
     msgSseResident?.stop();
     httpServer?.stop();
-    try { workerRegistryStore?.close(); } catch { /* best-effort shutdown */ }
+    close('workers', () => workerRegistryStore?.close());
     workerRegistryStore = undefined;
-    try { appGenerationRuntime?.jobs.close(); } catch { /* best-effort shutdown */ }
-    try { appLifecycleStore?.close(); } catch { /* best-effort shutdown */ }
+    close('jobs', () => appGenerationRuntime?.jobs.close());
+    close('lifecycle', () => appLifecycleStore?.close());
     generatedAppPublisher?.close(); generatedAppPublisher = undefined;
     void dynamicAppPublisher?.close(); dynamicAppPublisher = undefined;
-    try { deploymentOwnerMemberStore?.close(); } catch { /* best-effort shutdown */ }
+    close('deployment', () => deploymentOwnerMemberStore?.close());
     deploymentOwnerMemberStore = undefined;
     deploymentOwnerAppHost = undefined;
-    try { appSimulationStore?.close(); } catch { /* best-effort shutdown */ }
+    close('simulation', () => appSimulationStore?.close());
     appLifecycleStore = undefined;
     if (appStorageService) {
-      try { appStorageService.close(); } catch { /* best-effort shutdown */ }
+      close('storage', () => appStorageService?.close());
       appStorageService = undefined;
     }
     try { deleteNexusRuntime(); } catch { /* best-effort */ }
     release();
+    if (drained && failures.length) throw new Error('close failed: ' + failures.join(','));
   };
 
   let autoMountedSharePort: number | undefined;
@@ -4269,11 +4295,11 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   // `releaseWithShareUnmount` can walk it. Caller can pass
   // `autoMountShare:false` to skip (bg-launch child re-execs do).
   let shareMounted = false;
-  if (!managedTailnetAccess && opts.autoMountShare !== false && runtime.httpPort) {
+  if (!interrupt?.signal.aborted && !managedTailnetAccess && opts.autoMountShare !== false && runtime.httpPort) {
     const httpPort = runtime.httpPort;
     try {
       const mountShareIfEnabled = opts.mountShareIfEnabledFn
-        ?? (await import('../cli/share-auto-mount.js')).mountShareIfEnabled;
+        ?? (await bootWait(import('../cli/share-auto-mount.js'))).mountShareIfEnabled;
       const reconcileShare = (): Promise<void> => {
         if (shareCoordinatorStopped || shareCoordinatorPending) return shareCoordinatorPending ?? Promise.resolve();
         const pending = (async (): Promise<void> => {
@@ -4302,11 +4328,13 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         void pending.then(() => { if (shareCoordinatorPending === pending) shareCoordinatorPending = undefined; });
         return pending;
       };
-      await reconcileShare();
+      if (opts.isolatedSigint) {
+        await Promise.race([reconcileShare(), interrupted]);
+      } else await reconcileShare();
       shareCoordinatorTimer = setInterval(() => { void reconcileShare(); }, opts.shareCoordinatorIntervalMsForTesting ?? 60_000);
       shareCoordinatorTimer.unref?.();
     } catch (err) {
-      console.error(`  share        ERR  ${(err as Error).message}`);
+      if (!interrupt?.signal.aborted || err !== interrupt.signal.reason) console.error(`  share        ERR  ${(err as Error).message}`);
     }
   }
   if (shareMounted) {
@@ -4335,12 +4363,12 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // The watcher closes on daemon shutdown via the watchHandle ref
     // captured in the SIGINT/SIGTERM cleanup below.
     let pwaWatchHandle: { stop: () => void } | null = null;
-    if (opts.pwaWatch) {
+    if (opts.pwaWatch && !interrupt?.signal.aborted) {
       try {
-        const { resolvePwaCwd } = await import('../cli/pwa-build.js');
+        const { resolvePwaCwd } = await bootWait(import('../cli/pwa-build.js'));
         const pwaCwd = resolvePwaCwd(process.argv[1] ?? '');
         if (pwaCwd) {
-          const { startPwaWatch } = await import('../cli/pwa-watch.js');
+          const { startPwaWatch } = await bootWait(import('../cli/pwa-watch.js'));
           pwaWatchHandle = startPwaWatch({ pwaCwd });
         } else {
           console.log('  watch: apps/pwa not found — file watch disabled.');
@@ -4371,14 +4399,31 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       if (pwaWatchHandle) { try { pwaWatchHandle.stop(); } catch { /* */ } }
       resolveDone();
     };
-    process.once('SIGINT', onSigint);
+    if (!interrupt) process.once('SIGINT', onSigint);
     process.once('SIGTERM', onSigterm);
-    await (opts.headlessDoneForTesting ? Promise.race([done, opts.headlessDoneForTesting]) : done);
+    await Promise.race([done, interrupted, ...(opts.headlessDoneForTesting ? [opts.headlessDoneForTesting] : [])]);
     process.removeListener('SIGINT', onSigint);
     process.removeListener('SIGTERM', onSigterm);
 
     if (sigtermExit) await sigtermExit;
-    else await cleanExit({
+    else if (interrupt?.signal.aborted) {
+      shareCoordinatorStopped = true;
+      if (shareCoordinatorTimer) clearInterval(shareCoordinatorTimer);
+      await interrupt.cleanup({
+        clearState: () => clearRestartState(true),
+        drains: {
+          watcher: () => pwaWatchHandle?.stop(),
+          supervisor: () => supervisor?.shutdown({ graceMs: 0 }),
+          guardian: () => stopTrainWorkerLifecycle?.(),
+          share: async () => {
+            await shareCoordinatorPending;
+            await unmountAutoMountedShare();
+          },
+        },
+        closeStores: () => wrappedRelease(true),
+        releaseLease: () => leaseReleasePending,
+      });
+    } else await cleanExit({
       state,
       registry,
       ...(supervisor ? { supervisor } : {}),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GRAPH-APPROVE-NO-RESUME-PROOF": {
+      "expect": "green",
+      "reason": "Approval resumes the exited launcher’s run once and tick accepts multi-document overlays.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

@@ -54,6 +54,9 @@ observations:
   silent_down_red_min: 60           # a registry-down host older than this is RED in the tick report (no quiet down)
   alt_path_timeout_sec: 6           # the second ssh (LAN) path's ConnectTimeout
   failure_classes:                  # class → who repairs · what the Rx asks (read by classifyProbeFailure ⊕ hostHealthTick)
+    probe-command-failed:
+      owner: GUARDIAN
+      action: 'check the ledger OS tag and repair the remote lease probe command'
     tailnet-tcp-blocked:            # tailnet says online, tailnet TCP times out (LAN path ok = the machine is up)
       owner: GUARDIAN
       action: 'reach the host on its LAN path and re-apply its tailnet route (tailscale down → up · no reboot) · then two ok ticks lift the down'
@@ -135,6 +138,29 @@ host_doctor_tailnet_route:
   retry_interval_ms: 300000
   attempt_window_ms: 3600000
   reconnect:
-    darwin: 'tailscale down && tailscale up --accept-routes'
+    darwin: 'T=/Applications/Tailscale.app/Contents/MacOS/Tailscale; "$T" down; sleep 3; "$T" up'
     linux: 'tailscale down && tailscale up --accept-routes'
     wsl: 'tailscale down && tailscale up --accept-routes'
+
+  # A later failed alias probe permits one guarded second act over LAN.
+  darwin_route: |
+    [ "$(uname -s)" = Darwin ] || exit 1
+    T=$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)
+    ip=$("$T" ip -4) || exit 1
+    [ -n "$ip" ] || exit 1
+    dev=$(ifconfig | awk -v ip="$ip" '/^[^[:space:]]/ {d=$1; sub(/:$/, "", d)} $1=="inet" && $2==ip && d~/^utun[0-9]+$/ {print d}')
+    case "$dev" in utun[0-9]*) ;; *) exit 1 ;; esac
+    case "${dev#utun}" in *[!0-9]*) exit 1 ;; esac
+    current=$(route -n get 100.64.0.1 | awk '$1=="interface:" {print $2}')
+    [ -n "$current" ] && [ "$current" != "$dev" ] || exit 1
+    sudo -n route add -net 100.64.0.0/10 -interface "$dev"
+
+host_heal_act:
+  heal_classes: [tailnet-tcp-blocked]                                        # ① ⊕ ③ only when tailnet says online and its TCP is dead
+  route_away_classes: [tailnet-tcp-blocked, timeout, net-unreachable, ssh-refused]   # ② ④ ⑤ — a dark host the guardian can still route off
+  evidence_max_age_min: 30           # the newest classified ssh self-probe failure must be this fresh (else unmeasured → act 0)
+  episode_max_min: 1440              # a down nobody can date: ladder rows newer than this belong to the current episode
+  delegate_to: RES
+  delegate_due_min: 30               # RES has this long to bring the alias TCP back; the guardian verifies every tick meanwhile
+  verify_after_min: 2                # verify-pending: the reconnect is judged by the alias TCP self-probe of a tick this long after it (no sleep in the pulse)
+  cannot: 'reboot · power · tailnet login · OS update · process kill — the guardian never does these (a person or the owner device)'

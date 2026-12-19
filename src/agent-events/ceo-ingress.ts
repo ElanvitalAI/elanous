@@ -17,6 +17,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, unlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { DIRECTOR_SEAT } from '../seat/director-seat.js';
 import { sendFrameOverSocket, type FrameAnswer, type SendCeoFrame } from './transport.js';
 
 export const CEO_INGRESS_PROTOCOL_VERSION = 1 as const;
@@ -37,6 +38,9 @@ export const CEO_ESCALATE_AFTER_MS = 300_000; // ③ 5분 안 ✅ 없음 → RES
  */
 export const CEO_ANSWER_TIMEOUT_MS = 900_000;
 export const OP_SEAT = 'OP';
+// SEAT-RENAME-DIRECTOR (CEO 12-19): the OP seat's tab is DIRECTOR from the 13:00 cutover. Both seat sockets get the CEO frame —
+// only the live seat tab listens (the other socket refuses the connect), so a request is never lost across the rename.
+export const CEO_FACE_SEATS: readonly string[] = [DIRECTOR_SEAT, OP_SEAT];
 // KPI-OWNERS (OP 11-29): the 5-min takeover seat is CLAUDE-OP (그림자 선생님 — answers even when the OP tab is dead) · RES has no reader
 export const RES_SEAT = 'CLAUDE-OP';
 
@@ -180,6 +184,7 @@ interface CeoPending {
 
 export interface CeoIngressOpts {
   readonly ws: string;
+  /** One seat to push to (tests) · absent = every CEO_FACE_SEATS socket (the live one answers). */
   readonly opSeat?: string;
   readonly resSeat?: string;
   /** CEO identities (telegram/discord user or chat ids) allowed to speak as the CEO. Everything else is discarded. */
@@ -215,7 +220,7 @@ export function createCeoIngress(opts: CeoIngressOpts): CeoIngress {
   const clock = opts.clock ?? ceoRealClock;
   const redAfter = opts.redAfterMs ?? CEO_RED_AFTER_MS;
   const escalateAfter = opts.escalateAfterMs ?? CEO_ESCALATE_AFTER_MS;
-  const opSeat = opts.opSeat ?? OP_SEAT;
+  const opSeats: readonly string[] = opts.opSeat ? [opts.opSeat] : CEO_FACE_SEATS;
   const resSeat = opts.resSeat ?? RES_SEAT;
   const allowed = new Set(opts.allowedSenders);
   const pending = new Map<string, CeoPending>();
@@ -255,7 +260,7 @@ export function createCeoIngress(opts: CeoIngressOpts): CeoIngress {
       if (!parsed.ok) return { ok: false, reason: parsed.reason };
       const envelope = parsed.envelope;
       // ② from=OP 위장 0: internal seats can never be the CEO, and only the allow-list can.
-      if (envelope.sender === OP_SEAT || envelope.sender === RES_SEAT || !allowed.has(envelope.sender)) {
+      if (CEO_FACE_SEATS.includes(envelope.sender) || envelope.sender === RES_SEAT || !allowed.has(envelope.sender)) {
         return { ok: false, reason: 'sender not in ceo allow-list' };
       }
       const k = refKey(envelope.source, envelope.threadId, envelope.messageId);
@@ -263,7 +268,7 @@ export function createCeoIngress(opts: CeoIngressOpts): CeoIngress {
       const p: CeoPending = { receipt: 'pending', envelope, tookOver: false };
       pending.set(k, p);
       set(p, 'pending');
-      push(opSeat, { kind: 'ceo-message', ...envelope }); // ② front of the OP session's current turn input
+      for (const seat of opSeats) push(seat, { kind: 'ceo-message', ...envelope }); // ② front of the OP session's current turn input
       p.red = clock.after(redAfter, () => { p.red = undefined; if (p.receipt === 'pending') set(p, 'pending-red'); });
       p.escalate = clock.after(escalateAfter, () => escalateNow(p));
       return { ok: true, messageId: envelope.messageId };
@@ -271,7 +276,7 @@ export function createCeoIngress(opts: CeoIngressOpts): CeoIngress {
     retryPending: (source, threadId, messageId) => {
       const p = pending.get(refKey(source, threadId, messageId));
       if (!p || (p.receipt !== 'pending' && p.receipt !== 'pending-red')) return false;
-      push(opSeat, { kind: 'ceo-message', ...p.envelope });
+      for (const seat of opSeats) push(seat, { kind: 'ceo-message', ...p.envelope });
       return true;
     },
     ackSeen: (source, threadId, messageId) => {

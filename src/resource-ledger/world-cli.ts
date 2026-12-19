@@ -22,16 +22,9 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { worldSweepProofAt, type WorldSweepProof } from './world-sweep-proof.js';
 
 
-async function ledger(): Promise<{ path: string; events: import('./resource-ledger.js').ResourceLedgerEvent[] }> {
-  const r = await import('./resource-ledger.js');
-  const path = r.resourceLedgerPath();
-  return { path, events: r.readResourceLedger(path) };
-}
-
-async function viewNow(now = new Date()): Promise<WorldView & { events: import('./resource-ledger.js').ResourceLedgerEvent[] }> {
-  const { events } = await ledger();
-  const { foldWorld } = await import('./world-registry.js');
-  return { ...foldWorld(events, now), events };
+async function viewNow(now = new Date()): Promise<WorldView> {
+  const { currentWorld } = await import('../state/quick-db.js');
+  return currentWorld(now);
 }
 
 function age(iso: string | null, now: Date): string {
@@ -146,10 +139,13 @@ export function registerWorldCommands(program: Command): void {
 
   world.command('show <id>').description('One actor ⊕ its ledger lines').option('--json')
     .action(async (id: string, o: { json?: boolean }) => {
-      const w = await import('./world-registry.js'); const v = await viewNow();
-      const a = v.actors.find(x => x.id === id);
+      // Audit needs the trail and actor from the same ledger generation.
+      const w = await import('./world-registry.js');
+      const { readResourceLedger } = await import('./resource-ledger.js');
+      const events = readResourceLedger();
+      const a = w.foldWorld(events, new Date()).actors.find(x => x.id === id);
       if (!a) { console.error(`world show: no actor ${id}`); process.exitCode = 1; return; }
-      const trail = w.eventsFor(v.events, id).slice(-20);
+      const trail = w.eventsFor(events, id).slice(-20);
       if (o.json) { console.log(JSON.stringify({ actor: a, events: trail })); return; }
       console.log(JSON.stringify(a, null, 2));
       console.log(trail.map(e => e.event === 'world-actor' ? `${e.at} declare(${e.actor.mode}) by ${e.by}` : e.event === 'world-control' ? `${e.at} control ${e.action}${e.to ? `→${e.to}` : ''} ${e.result} by ${e.by} — ${e.reason}${e.undo ? ` (undo: ${e.undo})` : ''}` : `${e.at} sweep ${e.scope} by ${e.by}${e.appeared.includes(id) ? ' appeared' : ''}${e.gone.includes(id) ? ' gone' : ''}${id in e.beats ? ` beat ${e.beats[id]}` : ''}`).join('\n') || 'no lines');
@@ -184,13 +180,13 @@ export function registerWorldCommands(program: Command): void {
     });
 
   const write = async (mode: 'register' | 'update', id: string, o: FieldOpts) => {
-    const t = await import('./world-types.js'); const w = await import('./world-registry.js'); const r = await import('./resource-ledger.js');
+    const t = await import('./world-types.js'); const r = await import('./resource-ledger.js');
     let decl: ReturnType<typeof declFrom>;
     try { decl = declFrom(id, o); } catch (e) { console.error(`world ${mode}: ${(e as Error).message}`); process.exitCode = 2; return; }
     if (decl.kind !== undefined && !t.isWorldKind(decl.kind)) { console.error(`world ${mode}: unknown kind ${String(decl.kind)}`); process.exitCode = 2; return; }
     if (decl.declaredState !== undefined && !t.isDeclaredState(decl.declaredState)) { console.error(`world ${mode}: --state must be live · shadow · off`); process.exitCode = 2; return; }
-    const { path, events } = await ledger();
-    const prev = w.foldWorld(events, new Date()).actors.find(a => a.id === id);
+    const path = r.resourceLedgerPath();
+    const prev = (await viewNow()).actors.find(a => a.id === id);
     if (mode === 'update' && !prev) { console.error(`world update: no actor ${id} (register it first)`); process.exitCode = 1; return; }
     const kind = decl.kind ?? prev?.kind;
     if (!kind) { console.error('world register: --kind is required for a new actor'); process.exitCode = 2; return; }
@@ -200,7 +196,7 @@ export function registerWorldCommands(program: Command): void {
     }
     const actor: WorldActorFields = { ...decl, kind, ...(mode === 'register' ? { registered: true } : {}) };
     r.recordWorldEvents([{ event: 'world-actor', at: new Date().toISOString(), by, actor }], path);
-    const a = w.foldWorld(r.readResourceLedger(path), new Date()).actors.find(x => x.id === id)!;
+    const a = (await viewNow()).actors.find(x => x.id === id)!;
     console.log(o.json ? JSON.stringify(a) : `${mode === 'register' ? 'registered' : 'updated'} ${a.id} · ${a.state} — ${a.reason}`);
   };
   addFields(world.command('register <id>').description('An owner declares an actor (elanous tools call this when they create loops/launchd/cron)').option('--kind <k>', 'actor kind'))
@@ -211,11 +207,11 @@ export function registerWorldCommands(program: Command): void {
   world.command('control <id> <action>').description('pause · resume · demote an actor where a control path exists (loop trigger/agent · elanous launchd · cron) — audited, reversible, no deletes')
     .requiredOption('--reason <text>', 'why (audited)').option('--to <level>', 'demote level for loop agents: L1 · shadow · off').option('--by <who>', 'controller (default ELANOUS_TRACK, else OP)').option('--json')
     .action(async (id: string, action: string, o: { reason: string; to?: string; by?: string; json?: boolean }) => {
-      const c = await import('./world-control.js'); const e = await import('./world-ledger-events.js'); const w = await import('./world-registry.js');
+      const c = await import('./world-control.js'); const e = await import('./world-ledger-events.js');
       const r = await import('./resource-ledger.js'); const reg = await import('./world-register.js');
       if (!(e.WORLD_CONTROL_ACTIONS as readonly string[]).includes(action)) { console.error(`world control: action must be ${e.WORLD_CONTROL_ACTIONS.join(' · ')}`); process.exitCode = 2; return; }
-      const { path, events } = await ledger(); const now = new Date();
-      const actor = w.foldWorld(events, now).actors.find(a => a.id === id);
+      const path = r.resourceLedgerPath(); const now = new Date();
+      const actor = (await viewNow(now)).actors.find(a => a.id === id);
       const out = c.controlActor(actor, id, action as import('./world-ledger-events.js').WorldControlAction, { by: o.by ?? process.env.ELANOUS_TRACK ?? 'OP', reason: o.reason,
         ...(o.to ? { to: o.to } : {}), localHost: reg.localWorldHost(), uid: process.getuid?.() ?? 501, now });
       r.recordWorldEvents(out.lines, path);

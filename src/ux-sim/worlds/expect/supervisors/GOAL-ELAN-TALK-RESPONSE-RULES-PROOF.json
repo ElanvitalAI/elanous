@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-TALK-RESPONSE-RULES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12 ELAN-TALK-RESPONSE-RULES",
+      "reason": "Talk panel records an owned prescription, refuses and escalates outside the mandate, holds an irreversible request until confirmation, and serves a human question before the automatic turn"
+    }
+  }
+}

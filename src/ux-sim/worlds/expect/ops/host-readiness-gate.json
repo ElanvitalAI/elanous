@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOST-READINESS-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-19 HOST-READINESS-GATE",
+      "reason": "A new spot with bun but no node (the 12-18 night image) is no pregate · tsc · test-run · hand candidate; GUARDIAN's readiness probe (real script on a sandbox host) measures it not-ready, and only after the host is fixed does it measure ready — the real node loading node-pty in the work checkout — and enter every lane. node_modules in another checkout do not count; a returning (onboarding) host is held whatever its old row says; a ready verdict measured before the registry health changed is void until the next probe (OP 12-19). With the gate off the same node-less spot is placed and the real remote pregate entry (runOnRemote) runs the focused test whose child exits 127 «env: node: No such file or directory»."
+    },
+    "ops/HOST-READINESS-SWEEP-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-19 HOST-READINESS-GATE r5",
+      "reason": "57 hosts, 40 s per probe, policy concurrency 8, cut at the sweep recipe timeout (300 s): the real sweepReadiness has already written the verdict row of every host whose probe ended before the cut (7 waves × 8 = 56 rows) while the rest are still pending — rows are written per host, not after the whole pool."
+    }
+  }
+}

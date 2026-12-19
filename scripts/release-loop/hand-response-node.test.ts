@@ -199,7 +199,8 @@ test('rail and Nexus actions are explicit-host, approval-gated, and use the pres
   const rail = planHandResponseAction('rla-rail-now', context('rla-rail-now', approved('rla-rail-now', { hosts: ['aws1', 'gcp2'] })), {
     ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools',
   });
-  expect(rail).toMatchObject({ command: 'zsh', args: ['/hq/op-tools/rail-now.sh'], env: { RAIL_HOSTS: 'aws1 gcp2' }, approved: true });
+  expect(rail).toMatchObject({ command: 'eln', args: ['loop', 'trigger', 'emit', 'rail.now', '--data',
+    'actor=REL', 'caller=hand-response-node', 'why=hand-response-node: approved release recovery', 'hosts=aws1 gcp2', '--json'], approved: true });
   const nexus = planHandResponseAction('rla-nexus-restart', context('rla-nexus-restart', approved('rla-nexus-restart')),
     process.env, 'darwin', 501);
   expect(nexus).toMatchObject({ command: 'launchctl', args: ['kickstart', '-k', 'gui/501/com.elanous.nexus'] });

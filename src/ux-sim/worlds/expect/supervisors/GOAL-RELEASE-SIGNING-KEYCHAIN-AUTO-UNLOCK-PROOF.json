@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK-PROOF": {
+      "expect": "green",
+      "greenSince": "RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK",
+      "reason": "The release desktop build signs from a release-only keychain it unlocks (stdin) with a codesign partition list on every run, so a reboot needs no manual step; a login-keychain secret is refused before unlock and build; an unusable key is refused at a probe signature before the build."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424215": {
+      "expect": "green",
+      "greenSince": "0.4.20 TC-MAIL-424215",
+      "reason": "TC receives the original SSH load order once with a send-time deadline and Nexus recovery checks."
+    }
+  }
+}

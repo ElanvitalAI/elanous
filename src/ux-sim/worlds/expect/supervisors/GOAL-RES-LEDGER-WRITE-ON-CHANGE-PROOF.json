@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RES-LEDGER-WRITE-ON-CHANGE-PROOF": {
+      "expect": "green",
+      "reason": "An unchanged observed probe and a repeated lease or self-probe append a resource-ledger row only when the fact changes or the actor keepalive elapses. Sixty minutes of identical pulses stay within one row per keepalive.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

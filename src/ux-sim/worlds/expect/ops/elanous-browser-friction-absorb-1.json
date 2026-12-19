@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ELANOUS-BROWSER-FRICTION-ABSORB-1": {
+      "expect": "green",
+      "reason": "Worker and contract failures combine in the partner report and only recurring capabilities receive concrete draft criteria.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

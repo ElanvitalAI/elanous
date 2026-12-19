@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48098-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-48098-PROOF",
+      "reason": "PR #48098 landing proof: runs TC-SUBKPI-MISJUDGE-DSP — a measured flow line is the coordinator tick's kpiOk, so TC's sub watch files no misjudge on DSP."
+    }
+  }
+}

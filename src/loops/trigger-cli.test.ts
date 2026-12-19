@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { simCli } from '../ux-sim/in-process-cli.js';
 import { loopCronLogPath } from './loop-log.js';
+import { simCli } from '../ux-sim/in-process-cli.js';
 import { Command } from 'commander';
 import { registerTriggerCommands, tickDeps, triggerTickCommand, TRIGGER_DECLARATION_DRIFT_LOG } from './trigger-cli.js';
 import { openMsgStore } from '../msg/msg-store.js';
@@ -173,6 +173,41 @@ test('register without --update: a changed declaration is skipped and named · n
   expect(crons()).toEqual([['new-one', '*/5 * * * *'], ['old-one', '*/10 * * * *']]);
   expect(await run(['--update', '--json'])).toEqual([]);
   expect(crons()).toEqual([['new-one', '*/5 * * * *'], ['old-one', '*/20 * * * *']]);
+});
+
+test('bulk register --update preserves retired OP triggers through unchanged and changed declarations', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { listTriggers, setTriggerStage } = await import('./trigger-registry.js');
+  const root = join(dir, 'pkg');
+  const stateRoot = join(dir, 'state');
+  const triggers = join(root, 'graphs', 'triggers');
+  mkdirSync(triggers, { recursive: true });
+  mkdirSync(join(root, 'graphs', 'loop-agents', 'sim-owner'), { recursive: true });
+  writeFileSync(join(root, 'graphs', 'loop-agents', 'sim-owner', 'agent.yaml'), 'id: sim-owner\n');
+  const yaml = (id: string, cron: string) => [
+    `graph_id: ${id}`, "supervisors: [{ ref: 'loop:sim-owner@1', role: primary, scope: run }]",
+    'loop:', '  owner: OP', `  trigger: { cron: '${cron}' }`,
+    '  goal: { kind: file-mtime, path: goal.done }', '',
+  ].join('\n');
+  const ids = ['op-pulse', 'op-hourly-retro', 'control'];
+  const write = (cron: string) => ids.forEach(id => writeFileSync(join(triggers, `${id}.yaml`), yaml(id, cron)));
+  const run = async () => {
+    const p = new Command().exitOverride();
+    registerTriggerCommands(p.command('loop'), { root, stateRoot, reconcileTabs: async () => {} });
+    await p.parseAsync(['loop', 'trigger', 'register', '--update', '--json'], { from: 'user' });
+  };
+  const rows = () => { const db = openTriggerRegistry(stateRoot); try { return listTriggers(db); } finally { db.close(); } };
+  write('*/5 * * * *');
+  await run();
+  const db = openTriggerRegistry(stateRoot);
+  try { for (const id of ids.slice(0, 2)) expect(setTriggerStage(db, id, 'retired')).toBe(true); } finally { db.close(); }
+  await run();
+  expect(rows().map(r => [r.graphId, r.stage]).sort()).toEqual([['control', 'live'], ['op-hourly-retro', 'retired'], ['op-pulse', 'retired']]);
+  write('*/10 * * * *');
+  await run();
+  expect(rows().map(r => [r.graphId, r.stage, r.cron]).sort()).toEqual([
+    ['control', 'live', '*/10 * * * *'], ['op-hourly-retro', 'retired', '*/10 * * * *'], ['op-pulse', 'retired', '*/10 * * * *'],
+  ]);
 });
 
 test('rail registration refreshes a trigger declared outside graphs/triggers', async () => {

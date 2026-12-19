@@ -6,6 +6,8 @@ export type SeatEntry = {
   alias?: string;
   /** 자리 성격 — `coordinator` = 조율 자리(OP). 없으면 손 자리(`seat/seat-role.ts`). */
   role?: string;
+  /** 자리별 기본 추론 강도(`llm.reasoningLevel` 와 같은 값). 명시 설정이 없을 때만 턴-로컬 기본값. */
+  reasoningLevel?: string;
 };
 
 export type SeatAddress = { seats: string[]; body: string };

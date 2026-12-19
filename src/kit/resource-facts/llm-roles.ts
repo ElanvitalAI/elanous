@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { loadLlmPack } from './llm-pack-reader.js';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -313,7 +314,6 @@ export function modelForIn(p: RolesPackRaw, subject: RoleSubject, phase: Subscri
  *  phase omitted = the live phase. null = no pack / no tier. */
 export function modelFor(actor: string, phase?: SubscriptionPhase): ModelFor | null {
   try {
-    const { loadLlmPack } = require('./llm-pack.js') as typeof import('./llm-pack.js');
     const raw = loadLlmPack().raw;
     if (!raw?.roles) return null;
     const ph = phase ?? currentSubscriptionPhase(raw).phase;
@@ -497,7 +497,7 @@ export function lintRoles(p: RolesPackRaw, input: RolesLintInput = {}): string[]
     const d = derivedReview(p, phase);
     for (const k of [...Object.keys(d?.mix ?? {}), ...(d?.fallback ?? [])]) if (!reviewers.has(k)) at(`tiers (review).${phase}`, `${k} is not a reviewer (${[...reviewers].join(' · ')})`);
   }
-  // Apex permits fallbacks; the legacy top tier remains strictly pinned to sol in both phases.
+  // Apex permits fallbacks; the legacy top tier remains strictly pinned to sol in both phases (tiers.top · ledger key #48112).
   const opSub = modelForIn(p, { address: 'OP', kind: 'seat' }, 'subscription', o);
   if (opSub?.tier !== 'brain-apex') {
     for (const phase of PHASES) {
@@ -506,8 +506,10 @@ export function lintRoles(p: RolesPackRaw, input: RolesLintInput = {}): string[]
       if (!all.length || all.some(x => x.provider !== 'openai-codex' || !/\bsol\b/i.test(x.model.replace(/[-.]/g, ' ')))) at(`roles (OP).${phase}`, `eln OP is fixed to codex sol (CEO 12-01 18:1x) — got ${all.map(x => `${x.alias}=${x.model}`).join(' · ') || 'nothing'}`);
     }
   } else {
+    // BRAIN-APEX-DROP-SOL (대표 12-19 07:3x «sol 토큰 사용량이 너무 커서 terra 로»): the apex grade's engine is a policy value
+    // (uses.yaml loop-voice.grades.apex) — the lint keeps only the shape: it opens on a codex subscription route.
     const op = opSub?.order[0];
-    if (!op || !['codex', 'openai-codex'].includes(op.provider) || !/\bsol\b/i.test(op.model.replace(/[-.]/g, ' '))) at('roles (OP).subscription', `eln OP must start with codex sol — got ${op ? `${op.alias}=${op.model}` : 'nothing'}`);
+    if (!op || !['codex', 'openai-codex'].includes(op.provider)) at('roles (OP).subscription', `eln OP must start with a codex subscription route (the apex grade) — got ${op ? `${op.alias}=${op.model}` : 'nothing'}`);
   }
   // the author (CEO 12-01 18:3x «저작은 codex 가 있으면 sol 로, 없으면 acp claude opus 로 · acp 채널»): subscription column first =
   // codex sol · no-subscription column = Claude opus over the ACP channel only

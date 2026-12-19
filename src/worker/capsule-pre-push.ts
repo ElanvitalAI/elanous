@@ -1,0 +1,65 @@
+// HAND-PR-CHANGED-TSC-RED. The same installer runs in the remote launch shell and the local fleet driver.
+// Keep state outside the checkout so add -A cannot ship it. Nested harness worktrees share the capsule's guard.
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { workerFleetPolicyPath } from './fleet-policy.js';
+
+const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+
+export const ratchetGuides = {
+  'GRAPH-ADOPTION-REFS': 'Call the replacement graph and remove stale references from graph-adoption.yaml.',
+  'POLICY-CONSTANTS': 'Move values to graphs/policies YAML and clamp on read.',
+};
+
+export function capsulePushSetup(): string {
+  const policy = parse(readFileSync(workerFleetPolicyPath(), 'utf8')).drivers['child-harness'];
+  const ceiling = policy.pre_push_tsc.ceiling;
+  if (!Number.isSafeInteger(ceiling) || ceiling < 1) throw new Error('Invalid capsule push ceiling');
+  const limit = (n: number) => {
+    if (!Number.isSafeInteger(n)) throw new Error('Invalid capsule push policy');
+    return Math.max(1, Math.min(n, ceiling));
+  };
+  const settings = { ratchetGuides, errors: limit(policy.pre_push_tsc.errors), repairs: limit(policy.continue.max_continues) };
+  const source = readFileSync(join(import.meta.dir, 'pre-push-hook.ts'), 'utf8');
+  return [
+    'meta=$(git rev-parse --absolute-git-dir) || exit 1',
+    'dir="$meta/capsule-hooks"',
+    'mkdir -p "$dir" || exit 1',
+    'old=$(git rev-parse --path-format=absolute --git-path hooks) || exit 1',
+    'if [ "$old" != "$dir" ]; then',
+    '  for f in "$old"/*; do',
+    '    [ -f "$f" ] && [ -x "$f" ] || continue',
+    '    name=$(basename "$f")',
+    '    case "$name" in pre-push) name=previous ;; check.ts|settings.json|feedback|events.jsonl|previous) continue ;; esac',
+    '    ln -sf "$f" "$dir/$name" || exit 1',
+    '  done',
+    'fi',
+    `printf '%s' ${quote(source)} > "$dir/check.ts" || exit 1`,
+    `printf '%s' ${quote(JSON.stringify(settings))} > "$dir/settings.json" || exit 1`,
+    `printf '%s\\n' '#!/bin/sh' 'exec bun "$(dirname "$0")/check.ts" "$@"' > "$dir/pre-push" || exit 1`,
+    'chmod +x "$dir/pre-push" || exit 1',
+    'git config extensions.worktreeConfig true || exit 1',
+    'git config --worktree core.hooksPath "$dir" || exit 1',
+  ].join('\n');
+}
+
+export function installCapsulePush(cwd: string, state?: string): string | undefined {
+  if (!existsSync(join(cwd, '.git'))) return;
+  const dir = execFileSync('sh', ['-c', capsulePushSetup() + '\nprintf %s "$dir"'], { cwd, encoding: 'utf8' });
+  if (state) writeFileSync(join(dir, 'ledger-path'), join(state, 'pre-push-tsc.jsonl'));
+  return dir;
+}
+
+export function pushFeedback(dir?: string): { message: string; retry: boolean; checkout: string } | null {
+  if (!dir || !existsSync(join(dir, 'feedback'))) return null;
+  return JSON.parse(readFileSync(join(dir, 'feedback'), 'utf8'));
+}
+
+// A preemptible capsule hands HQ a ref instead of pushing. Measure that ref here, before advertising it.
+export function checkShipHead(cwd: string, dir: string | undefined, head: string): void {
+  if (dir) execFileSync('bun', [join(dir, 'check.ts'), '--ship'], {
+    cwd, input: `HEAD ${head} refs/heads/ship -\n`, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}

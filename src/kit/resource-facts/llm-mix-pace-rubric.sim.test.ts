@@ -24,7 +24,9 @@ const shippedText = readFileSync(join(REPO, 'graphs/policies/llm/mix.yaml'), 'ut
 const shipped = (() => {
   const r = parseMix(parse(shippedText));
   expect(r.errors).toEqual([]);
-  return r.policy!;
+  // This file proves the OpenRouter daily pace rubric; the subscription usage curve (LLM-USAGE-PARTICIPATION-CURVE) has its own
+  // proof in llm-mix.sim.test.ts — turn it off here so the 70 % subscription fixtures keep measuring the pace rubric alone.
+  return { ...r.policy!, usageCurve: { ...r.policy!.usageCurve!, enabled: false } };
 })();
 
 const NOON_UTC = Date.UTC(2026, 11, 9, 12, 0, 0); // 12h into UTC day = 50% day elapsed

@@ -1,6 +1,8 @@
 // PR 리뷰어 substrate 단위테스트 — substrate 직접 검증(mission-critique 은 re-export smoke).
 import { describe, it, expect, spyOn } from 'bun:test';
 import { debug } from '../debug/log.js';
+import * as promptModule from './pr-review-prompt.js';
+import * as resultModule from './pr-review-result.js';
 import { capIntent } from './review-intent.js';
 import {
   worseReviewVerdict, reviewPullRequest, parseReviewResult, buildReviewPrompt, renderReview,
@@ -1936,4 +1938,11 @@ it('splits oversized resolution evidence without silently dropping its middle', 
   expect(prompts.length).toBeGreaterThan(1);
   expect(prompts.join('').match(/\+middle/g)?.length).toBe(20000);
   expect(prompts.join('')).toContain('END_RESOLUTION');
+});
+
+it('keeps the public reviewer wired to the prompt and result modules', () => {
+  expect(buildReviewPrompt).toBe(promptModule.buildReviewPrompt);
+  expect(planReviewChunks).toBe(promptModule.planReviewChunks);
+  expect(parseReviewResult).toBe(resultModule.parseReviewResult);
+  expect(foldReviewResults).toBe(resultModule.foldReviewResults);
 });

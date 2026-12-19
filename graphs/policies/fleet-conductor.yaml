@@ -78,6 +78,18 @@ board:
     - [ALLOC, guardian]
     - [SEAT, ops]
   default_world: ops
+  # ROSTER-SUPPLY-FOLLOW-RANK (CEO 12-19 15:4x «로스터 우선순위 시 자동 공급·자동 구현이 안 되는 것도 오류»): OP's roster
+  # (`eln work roster`) leads the pick before priority · a ranked cell's open predecessors are lifted to just before it · a cell
+  # whose predecessor is still open is not goaled (12-18 03:24 the demo cells were goaled before their predecessors and carded) ·
+  # the top `blocked_top` ranked cells no path takes → one `roster-blocked` row (events.jsonl ⊕ candidates.json · BRD) · a top
+  # `revive_top` ranked cell carded/failed without a PR goes back to the board `revive_max` times after `revive_after_h`.
+  roster:
+    follow: true
+    predecessor_gate: true
+    blocked_top: 30
+    revive_top: 30
+    revive_after_h: 6
+    revive_max: 1
 
 # ── route (decision) ────────────────────────────────────────────────────────────────────────────────────────────────
 # First rule that matches wins · no match = goal. `id` = regex on the cell id · `text` = regex on title ⊕ done-criterion.
@@ -270,8 +282,16 @@ foreign_pr:
 # ── autopsy (failed envelopes) ──────────────────────────────────────────────────────────────────────────────────────
 # class by summary regex (first match) → action: retry (place the same goal again ≤ placement.retry_max) · organ (an organ
 # evidence row for the named cell, goal dropped) · human (a card) · next (drop, take the next goal). No match = unclassified → human.
+implement_retry: { multiplier: 2, max_multiplier: 4 }
+
 autopsy:
   classes:
+    - { class: tool-budget-no-change, match: 'implement-abort=tool-budget-no-change\b', action: human }
+    - { class: commit-unmerged, match: 'implement-abort=commit-unmerged\b', action: human }
+    - { class: fake-llm, match: 'implement-abort=fake-llm\b', action: human }
+    - { class: brain-call-failed, match: 'implement-abort=brain-call-failed\b', action: human }
+    - { class: wallclock, match: 'implement-abort=wallclock\b', action: human }
+    - { class: other, match: 'implement-abort=other\b', action: human }
     - { class: tool-budget, match: '(?i)tool budget|tool calls? (ran|run) out|tool-cap', action: retry, organ: CHILD-HARNESS-TOOLCAP-AS-INTERIM }
     - { class: isolation-refusal, match: '(?i)HQ heavy|isolation|refus(ed|al).*(typecheck|tsc)', action: organ, organ: CHILD-HARNESS-PREGATE-FROM-HOST }
     - { class: slots-refused, match: '(?i)no slots|slots?=0|host room', action: retry }

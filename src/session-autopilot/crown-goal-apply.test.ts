@@ -22,6 +22,7 @@ function harness() {
   const pilot = createAutopilot({ file, now: () => T0, coordinator: true, log: (e, d) => { logs.push([e, d]); }, notify: (line) => { notes.push(line); },
     raiseDecision: () => 'D-x', postProgress: () => {} });
   pilot.refresh();
+  pilot.set({ on: true }, 'slash'); // SEAT-AUTOPILOT-DEFAULT-OFF — these scenes test an autopilot a person switched on
   return { pilot, logs, notes, events: (name: string) => logs.filter(([e]) => e === name).map(([, d]) => d) };
 }
 
@@ -88,13 +89,13 @@ test('goalApplyFromMail reads the structured field only (no goal field = none, w
   expect(goalApplyFromMail({ msgId: 10, sender: 'TC', goal: '착지 10/시간', crownDirective: '812' }, T0))
     .toEqual({ kind: 'apply', goal: '착지 10/시간', crown: true, source: 'crown:812', id: 'goal:10', by: 'TC' });
   expect(goalApplyFromMail({ msgId: 11, sender: 'TC', goal: '착지 10/시간' }, T0))
-    .toEqual({ kind: 'refused', reason: 'sender-not-allowed', detail: 'TC is not OP / CLAUDE-OP and no federation ladder places it above the seat', sender: 'TC', goal: '착지 10/시간' });
+    .toEqual({ kind: 'refused', reason: 'sender-not-allowed', detail: 'TC is not DIRECTOR / OP / CLAUDE-OP and no federation ladder places it above the seat', sender: 'TC', goal: '착지 10/시간' });
 });
 
 test('goalSetEnvelope: structured goal field + info intent; a non-setter is refused', () => {
   expect(goalSetEnvelope({ from: 'op', seat: 'op', goal: '착지 10/시간' })).toEqual({
     from: 'OP', to: 'OP', intent: 'info', kind: 'goal', goal: '착지 10/시간', body: 'Autopilot goal set by OP: 착지 10/시간' });
-  expect(() => goalSetEnvelope({ from: 'TC', seat: 'OP', goal: 'x' })).toThrow('TC is not OP / CLAUDE-OP and no federation ladder places it above OP — only OP / CLAUDE-OP (any seat), a space coordinator (its own hands) or --crown-directive <id> may set a seat goal');
+  expect(() => goalSetEnvelope({ from: 'TC', seat: 'OP', goal: 'x' })).toThrow('TC is not DIRECTOR / OP / CLAUDE-OP and no federation ladder places it above OP — only DIRECTOR / OP / CLAUDE-OP (any seat), a space coordinator (its own hands) or --crown-directive <id> may set a seat goal');
   expect(() => goalSetEnvelope({ from: 'OP', seat: 'OP', goal: '  ' })).toThrow('goal must be nonempty');
 });
 
@@ -138,7 +139,7 @@ test('a goal field from a non-setter is refused and logged; the goal stays', () 
   expect(h.pilot.state().goal).toBeUndefined();
   expect(h.events('goal-apply-refused')).toEqual([{ reason: 'sender-not-allowed', sender: 'TC', msgId: 170, goal: '내 골로 바꿔' }]);
   expect(h.events('goal-applied')).toEqual([{ source: 'mail:TC', by: 'TC', msgId: 170, goal: '내 골로 바꿔', applied: false, reason: 'sender-not-allowed',
-    detail: 'TC is not OP / CLAUDE-OP and no federation ladder places it above the seat' }]);
+    detail: 'TC is not DIRECTOR / OP / CLAUDE-OP and no federation ladder places it above the seat' }]);
 });
 
 test('a crown mail with a goal field: crown source, and the old crown path does not also pin it', () => {

@@ -209,6 +209,7 @@ export interface CoreTurnContext {
   /** Override for the tool-loop turn cap (`streamLLMWithTools`
    *  `maxTurns`). Omit for the default chat budget. */
   maxToolTurns?: number;
+  toolTurnMultiplier?: LLMOpts['toolTurnMultiplier'];
   /** Conditional tool-loop budget extension — forwarded verbatim to
    *  `streamLLMWithTools` (`LLMOpts.budgetGrant`). Lets a surface keep
    *  the tight default cap while granting extra rounds only while

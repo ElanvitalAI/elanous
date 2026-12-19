@@ -94,6 +94,7 @@ import { guardHotspotStart, hotspotApprovalCommentId, type HotspotApproval, type
 import { recordHotspotStartForecast, type HotspotStartForecastRow } from './hotspot-start-forecast.js';
 import { registerRestackPlanCommand } from './pr-land-restack.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export { branchLineageSlug, findSiblingPrs };
 
@@ -143,7 +144,7 @@ export function authorizePrLandDirectMerge(
 ): PrLandDirectAuthorization {
   if (opts.hold) return { allowed: true };
   const seat = env.ELANOUS_TRACK?.trim();
-  if (seat === 'OP') return { allowed: true, auditActor: 'OP' };
+  if (isOpFaceSeat(seat)) return { allowed: true, auditActor: 'OP' };
   if (env.ELANOUS_TRAIN_RUNNER?.trim() === '1') return { allowed: true, auditActor: 'train-runner' };
   return seat ? { allowed: false, seat } : { allowed: true };
 }

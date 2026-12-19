@@ -1,0 +1,73 @@
+# REVIEW-ROUNDS-6COURSE (0.4.20 P0 · owner OP · CEO 12-13 «1라운드 6꼴 트리아지» · 12-14 «1라운드에서 평가하고 한 번만» ·
+# 12-19 17:1x «리뷰 원칙 문서 + 로직화»). Reader: src/kit/review-rounds/index.ts (one reader · pure) · live facts: src/kit/review-rounds/live.ts.
+# Design: 내부 문서 `REVIEW-ROUNDS`.
+#
+# S: the r1 evaluation (review-r1-eval.yaml) fixes the r1 cores once and later rounds only check them — but nothing decides WHAT the PR
+#    does after its first FAIL (re-gate · merge main · repair · split · close · build a predecessor first), and nothing asks for a
+#    direction when the rounds go on. 12-13 and 12-14 the CEO named the six courses; the directive sweep found them in no code.
+# C: a PR ping-ponged past r3 with no decision (12-14: five PRs at r6–r8); a PR whose predecessor cell was still yellow was «repaired»
+#    round after round although it could not be implemented yet.
+# Q: which course does an r1 FAIL take, and who decides the direction by round 3?
+# A: on the PR's first FAIL the door picks ONE course from the facts below (first rule in `order` that holds) and records it once per PR
+#    (ledger row `review-triage-course`). From round `direction_by` a round with no recorded direction is marked `direction-required`
+#    (ledger row ⊕ one mail to the PR's writer seat). Course `prerequisite` also writes a BRD proposal row and puts the hold label on the PR.
+# 세 얼굴: 관측 = review row field `reviewRounds` ⊕ ledger rows (`ledger` below) ⊕ the hand's printed block /
+#          판단 근거 = this file ⊕ the r1 evaluation (review-r1-eval.yaml) ⊕ PR merge state ⊕ board cell / predecessor status /
+#          수복과 인계 = each course's prescription row (actor · door · due · verify) · direction → `eln self review-direction`.
+version: 1
+enabled: true
+
+# Same reviewed head only. A new commit gets its own desk key.
+pregate_hold:
+  always: [FAIL]
+  with_open_must: [WARN]
+
+# The six courses (CEO 12-13 numbering ① … ⑥).
+courses: [re-pregate, smart-merge, fleet-repair, core-edge-split, close, prerequisite]
+
+# Evaluation order — the first course whose rule holds is the PR's course.
+#   close           every cell the PR names is green/done, or the PR is closed/merged (nothing left to repair)
+#   prerequisite    a predecessor of a named cell is not green/done (the PR cannot be finished yet)
+#   smart-merge     the PR conflicts with main / is behind it (merge state)
+#   re-pregate      every r1 core reads as an environment / flaky finding (env_markers)
+#   core-edge-split no r1 core (edges only) or the r1 evaluation suggests a split (review-finding-triage.yaml split)
+#   fleet-repair    r1 cores remain (a real core defect)
+order: [close, prerequisite, smart-merge, re-pregate, core-edge-split, fleet-repair]
+
+facts:
+  green_statuses: [green, done]
+  # gh pr view --json mergeable,mergeStateStatus,state
+  conflict_mergeable: [CONFLICTING]
+  behind_merge_states: [DIRTY, BEHIND]
+  closed_states: [CLOSED, MERGED]
+  # Case-insensitive regular expressions on the r1 core claim — an environment / flaky failure, not a defect of the change.
+  env_markers: ['flaky', '불안정', '간헐', '환경 (문제|의존|탓)', 'infra(structure)? (error|failure)', 'runner (died|lost|timeout)', '러너 (끊|사망|시간 초과)',
+    'network (error|timeout)', '네트워크 (오류|끊)', 'rate limit', 'ENOSPC', 'disk full', '디스크 (가득|부족)']
+
+rounds:
+  # A round at or past this number needs a recorded direction (continue / another course). The round cap itself is
+  # review-r1-eval.yaml round_cap (not repeated here).
+  direction_by: 3
+
+# Direction choices for `eln self review-direction <pr> <choice> --reason <text>` — continue (up to the round cap) or a course.
+direction_choices: [continue, re-pregate, smart-merge, fleet-repair, core-edge-split, close, prerequisite]
+
+notify:
+  # The PR's writer seat (kit/writer-seat) gets the direction-required mail · no seat resolved → this address.
+  fallback_to: TC
+  from: review-rounds
+
+prerequisite:
+  # The hold label (must be one of land-review-hold.yaml held.labels — the train never lands a held PR).
+  hold_label: 'hold:review'
+  proposal_actor: BRD
+
+prescriptions:
+  re-pregate:      { actor: AUTHOR,        door: 'eln job submit --kind pregate-light --param pr=<pr> --param head=<head> — same head, environment only', due_min: 30,  verify: 'pregate GREEN on the same head · the next review reads it' }
+  smart-merge:     { actor: TRAIN-MANAGER, door: 'land smart merge (merge main into the PR branch) → delta review of the merge head', due_min: 30,  verify: 'mergeable on the new head · delta review closes the r1 cores' }
+  fleet-repair:    { actor: AUTHOR,        door: 'repair the r1 cores on this PR (LAND-REPAIR / fleet batch when the author is gone)', due_min: 60,  verify: 'next round: every r1 core closed (r1Gate.open = 0)' }
+  core-edge-split: { actor: AUTHOR,        door: 'core only in this PR · edges → proof scenes (review-core-edge.yaml) or rejected · rest → new cells (BRD)', due_min: 60, verify: 'r1 cores 0 → delegation waiver · edge scenes GREEN after landing' }
+  close:           { actor: TRAIN-MANAGER, door: 'gh pr close <pr> with the reason (cell done / duplicate / abandoned)', due_min: 30, verify: 'PR closed with a reason line' }
+  prerequisite:    { actor: BRD,           door: 'eln release checklist add <prereq> … then this cell --predecessors <prereq> · PR held (hold label) until the predecessor is green', due_min: 60, verify: 'predecessor cell green → hold label removed → delta review' }
+
+ledger: review-triage/rounds.jsonl

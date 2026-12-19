@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-SIM-BIND-TRAIN-MANAGER": {
+      "expect": "green",
+      "reason": "The real train-manager tick measures two recent conflicts and stays idle on ledger read failure.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

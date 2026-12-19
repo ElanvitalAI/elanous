@@ -12,221 +12,21 @@
  * Live admission requires mode=live and a matching version. A published run can finish under its recorded successor.
  */
 import type { Command } from 'commander';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
-import { releaseGraphConfigPath } from '../release-loop/release-graph-knob.js';
-import { defaultConditionProbes } from '../loops/trigger-conditions.js';
-import { readSchedule } from '../release-loop/feature-store.js';
-import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
-import { announceBoardFlip, flipBoardAfterPublish } from '../release-loop/current-board.js';
-import { nextReleaseAfter } from '../release-loop/release-next.js';
-import { rolloverAtCutBoard } from '../release-loop/cut-rollover.js';
 import { deriveCadenceClock, deriveClockFromPublishAt, loadReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import {
-  desktopReleaseWarning, compareTable, configuredMode, createRun, criticalPath, cutWorktree, defaultDetect, defaultHandCut, defaultStart, hasWouldRunSteps, listRuns, loadRun, createRehearsal, markDone, enterQuickSurgery, noGoWith, partitionReleaseRuns, readLedger, skipStep, pidAlive, rehearsalKey, rehearsalReceiptPath,
-  releaseHome, releaseRunnableSince, resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type PlanPaths, type ReleaseClock, type RunState,
+  desktopReleaseWarning, compareTable, configuredMode, createRun, criticalPath, loadRun, createRehearsal,
+  markDone, enterQuickSurgery, noGoWith, skipStep, rehearsalKey, rehearsalReceiptPath, releaseHome,
+  resumeFrom, runDir, stepsFor, tickRelease, type ExecDeps, type PlanOptions, type ReleaseClock,
 } from '../release-loop/release-graph-exec.js';
-import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
-import { liveReleaseSlots, readStageSignals, recordStageSignal, stageSignalsPath } from '../kit/stage-slots/live.js';
-import { readStage } from '../kit/stage-ledger/index.js';
+import { defaultExecDeps, fail, out, readConfig, seatState, virtualClock, type ReleaseGraphCliDeps } from './release-graph-cli-runtime.js';
+import { registerGraphTick } from './release-graph-cli-tick.js';
 
-function readConfig(): Record<string, unknown> | null {
-  const path = releaseGraphConfigPath();
-  try { return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> : null; } catch { return null; }
-}
-
-/** RELEASE-GRAPH-TAIL-STEPS-FIX: the tail hosts come from config (`release.graph.{pregateHost,pagesHost,railHosts}`), never flags. */
-const GRAPH_STRING_KEYS = ['cli', 'cwd', 'pregateHost', 'pagesHost', 'railHosts'] as const;
-export type ReleaseGraphConfig = Partial<Record<(typeof GRAPH_STRING_KEYS)[number], string>>;
-
-/** Pure reader of `release.graph` (blank or non-string values are ignored = the step default). */
-export function readGraphConfig(config: Record<string, unknown> | null): ReleaseGraphConfig {
-  const g = (config as { release?: { graph?: Record<string, unknown> } } | null)?.release?.graph;
-  const out: ReleaseGraphConfig = {};
-  for (const key of GRAPH_STRING_KEYS) {
-    const value = g?.[key];
-    if (typeof value === 'string' && value.trim()) out[key] = value.trim();
-  }
-  return out;
-}
-
-function graphConfig(): ReleaseGraphConfig { return readGraphConfig(readConfig()); }
-
-function seatState(): string { return process.env.ELANOUS_SEAT_STATE ?? join(homedir(), 'elanous-hq', 'seat-state'); }
-
-/** Partition active run entries into live (checked against `state.version`, so `<v>-rehearsal` inherits its release version's live mode) vs shadow. */
-export function splitLiveReleaseRuns(
-  entries: ReadonlyArray<{ version: string; state: RunState }>,
-  modeOf: (version: string, state: RunState) => 'live' | 'shadow',
-): { liveEntries: Array<{ version: string; state: RunState }>; shadowVersions: string[] } {
-  const liveEntries: Array<{ version: string; state: RunState }> = [];
-  const shadowVersions: string[] = [];
-  for (const entry of entries) {
-    if (modeOf(entry.state.version, entry.state) === 'live') liveEntries.push(entry);
-    else shadowVersions.push(entry.version);
-  }
-  return { liveEntries, shadowVersions };
-}
-
-/** STAGE-SLOTS-BY-PRESSURE (`release` stage): emit one `release` signal row per real tick pass (fail-open). */
-export function recordReleaseStageSignal(
-  stateRoot: string,
-  runs: ReadonlyArray<{ version: string; state: RunState }>,
-  waiting: number,
-  capOverride: number | null,
-  nowMs: number,
-  waitMinutes?: readonly number[],
-): boolean {
-  try {
-    const sigPath = stageSignalsPath(stateRoot);
-    const sinceMs = stageSignals(readStageSignals(sigPath), 'release').at(-1)?.at ?? nowMs - 5 * 60_000;
-    let done = 0;
-    let rehearsalRed = 0;
-    let rollback = 0;
-    for (const { version, state } of runs) {
-      const ledgerRows = readLedger(stateRoot, version);
-      const hasHardStop = ledgerRows.some((e) => e.kind === 'hard-stop');
-      for (const ev of ledgerRows) {
-        const atMs = Date.parse(ev.at);
-        if (!Number.isFinite(atMs) || atMs <= sinceMs || atMs > nowMs) continue;
-        if (ev.kind === 'finished' && ev.hardStop === null && state.kind !== 'rehearsal') done++;
-        else if (ev.kind === 'rehearsal-receipt') {
-          if (ev.ok === true) done++;
-          else if (ev.ok === false && !hasHardStop) rehearsalRed++;
-        } else if (ev.kind === 'hard-stop') {
-          if (state.kind === 'rehearsal') rehearsalRed++;
-          else rollback++;
-        }
-      }
-    }
-    try {
-      for (const r of readStage(stateRoot, 'rail')) {
-        const atMs = Date.parse(r.at);
-        if (r.phase === 'result' && (r.path === 'rollback' || r.meta?.kind === 'rollback') && r.outcome !== 'refused' && Number.isFinite(atMs) && atMs > sinceMs && atMs <= nowMs) rollback++;
-      }
-    } catch { /* no rail ledger */ }
-    const refused: Record<string, number> = {};
-    if (rehearsalRed > 0) refused['rehearsal-red'] = rehearsalRed;
-    if (rollback > 0) refused.rollback = rollback;
-    const cap = capOverride ?? 1;
-    return recordStageSignal(releaseSignalOf({ waiting, cap, done, refused, waitMinutes }, new Date(nowMs)), { path: sigPath });
-  } catch { return false; }
-}
-
-export interface ReleaseGraphCliDeps {
-  exec?: (stateRoot: string) => Partial<ExecDeps>; stateRoot?: string;
-  graphConfig?: () => { mode?: unknown; version?: unknown } | undefined;
-  schedule?: (version: string) => ReturnType<typeof readSchedule>;
-  heartbeat?: (event: { name: string; saw: number; everyMin: number; last?: string; err?: string }) => void;
-}
-
-/** One scheduler step. All side effects are supplied by the caller for isolated tests. */
-export async function scheduleGraphTick(input: {
-  stateRoot: string; version?: string; d: ExecDeps;
-  schedule: (version: string) => ReturnType<typeof readSchedule>;
-}): Promise<string> {
-  const { stateRoot, version, d } = input;
-  if (!version || d.mode(version) !== 'live') return 'none';
-  const hasRun = !!loadRun(stateRoot, version);
-  // An existing run does not depend on the schedule store remaining available.
-  let schedule: ReturnType<typeof readSchedule> = null;
-  if (!hasRun) {
-    try { schedule = input.schedule(version); }
-    catch (error) {
-      d.post('OP', 'alert', `🔴 release graph ${version}: no run; cannot read schedule: ${error instanceof Error ? error.message : String(error)}`);
-      return 'red';
-    }
-  }
-  const outcome = await dispatchScheduledGraph({
-    mode: 'live', version, now: d.now(), hasRun,
-    schedule, claimPath: join(stateRoot, 'release-graph', 'schedule-claims.sqlite'),
-    red: async (v, reason) => { d.post('OP', 'alert', `🔴 release graph ${v}: ${reason}`); },
-    // RELEASE-CUT-TRIGGER-OWNER: this tick is the release manager's countdown executor (graphs/release-rocket · supervised by
-    // loop:release-rocket) — a run it opens at the cut time is the release manager's, recorded as such.
-    create: async (v, clock) => { createRun(stateRoot, { version: v, quick: true, clock, profile: 'quick-surgery', by: 'release-rocket' }, d.now()); },
-  });
-  if (outcome === 'already-claimed' && !loadRun(stateRoot, version)) {
-    d.post('OP', 'alert', `🔴 release graph ${version}: creation claim exists without a run; reconcile before retry`);
-    return 'red';
-  }
-  return outcome;
-}
-
-export function defaultExecDeps(stateRoot: string, over: Partial<ExecDeps> = {}): ExecDeps {
-  const cfg = graphConfig();
-  const repo = cfg.cwd ?? join(homedir(), 'elanous-hq', 'repo.git');
-  const planOptions: PlanOptions & PlanPaths = { seatState: seatState(), repo, instanceRoot: effectiveInstanceRoot(), ...(cfg.cli ? { cli: cfg.cli } : {}),
-    ...(cfg.pregateHost ? { pregateHost: cfg.pregateHost } : {}), ...(cfg.pagesHost ? { pagesHost: cfg.pagesHost } : {}), ...(cfg.railHosts ? { railHosts: cfg.railHosts } : {}) };
-  return {
-    now: () => new Date(),
-    stateRoot,
-    mode: (v, state) => configuredMode(v, readConfig(), state),
-    graphConfigPath: releaseGraphConfigPath(),
-    probes: defaultConditionProbes(),
-    detect: defaultDetect({ seatState: seatState(), repo }),
-    start: defaultStart(repo),
-    alive: pidAlive,
-    // RELEASE-STEP-HEAL: the network probe a network-class retry waits on — the same remote the cut/publish steps talk to.
-    networkUp: () => spawnSync('git', ['-C', repo, 'ls-remote', '--exit-code', '-q', 'origin', 'HEAD'], { timeout: 20_000, stdio: 'ignore' }).status === 0,
-    post: (to, kind, body) => {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { openMsgStore } = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
-      const store = openMsgStore();
-      try { return `msg#${store.post({ from: 'release-graph', to, kind, body } as Parameters<typeof store.post>[0]).id}`; } finally { store.close(); }
-    },
-    planOptions,
-    // CURRENT-RELEASE-ONE-SOURCE: the one current-board record (release ledger root) + one bus/fact announcement per flip.
-    // RELEASE-CUT-TRIGGER-OWNER ④a: the next board is the next SCHEDULED version (0.3.40 → 0.4.1), not +1 (the 11-30 cut
-    // copied 3 cells to a 0.3.41 board nobody reads); +1 only when no later row is scheduled. RELEASE-LINE-SINGLE-SOURCE: the
-    // same `nextReleaseAfter` the dev bump uses (policy transition → schedule → +1) — one answer for flip · rollover · bump.
-    rolloverAtCut: (version) => [...rolloverAtCutBoard({ from: version, to: nextReleaseAfter(version).version, by: 'release-graph' }).moved],
-    // RELEASE-CUT-TRIGGER-OWNER ③: a hand cut already in place (cut.sha ⊕ its worktree) is adopted, never cut twice. The
-    // worktree is the one the cut step would create — from the plan paths actually in use (an override's repo wins).
-    handCut: (v, st) => defaultHandCut({ worktree: (x) => cutWorktree(x, over.planOptions ?? planOptions) })(v, st),
-    flipBoard: (published, input) => {
-      const r = flipBoardAfterPublish({ published, to: nextReleaseAfter(published).version, by: input.by, cause: input.cause, now: input.now });
-      const announced = r.kind === 'flipped' ? announceBoardFlip(r.record, { stateRoot }) : undefined;
-      return { kind: r.kind, current: r.record.current, previous: r.record.previous, ...(r.kind === 'refused' ? { reason: r.reason } : {}), ...(announced ? { announced } : {}) };
-    },
-    // RELEASE-ROSTER-NEXT-AUTO: the next board's cell ids — a pre-written rank id that moved off it is reported at the flip.
-    boardCells: (version) => {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
-      return listChecklist(version).items.map((item) => item.id);
-    },
-    // RELEASE-PRESIGNED-AUTO: the same kit gate critpath uses, fed from this run's own cut (cut.json) and the critpath
-    // dry-run ledger the `prepare` step wrote (binding ⊕ dryRunPass). No prepare yet → no binding → not a GO.
-    preAuthGo: async (version, profile, opts) => {
-      const home = releaseHome(version);
-      const read = <T>(path: string): T | null => { try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch { return null; } };
-      const cut = read<{ sha?: string }>(join(home, 'cut.json'))?.sha?.trim().toLowerCase();
-      const crit = read<{ binding?: { version: string; cutSha: string; notesSha256: string }; dryRunPass?: { cutSha: string; notesSha256: string; at: string } }>(join(home, 'critpath.json'));
-      const run = loadRun(stateRoot, version);
-      if (!crit?.binding || !run) return { ok: false, reason: 'no critpath dry-run binding yet' };
-      // Terra r1: bind to what publish ships — the prepared folder's own source commit (release.json) — and to this run's
-      // version and notes bytes; the cut file is the run's cut. Any mismatch fails the cut-head condition (closed).
-      const prepared = read<{ version?: string; sourceCommit?: string }>(join(run.prepDir, 'release.json'));
-      if (crit.binding.version !== version || prepared?.version !== version) return { ok: false, reason: `critpath binding/prepare is for ${crit.binding.version}/${prepared?.version ?? 'none'}, not ${version}` };
-      const { createHash } = await import('node:crypto');
-      let notesSha = '';
-      try { notesSha = createHash('sha256').update(readFileSync(run.notesFile)).digest('hex'); } catch { notesSha = ''; }
-      if (notesSha !== crit.binding.notesSha256) return { ok: false, reason: `notes changed since the dry run (${notesSha.slice(0, 12) || 'unreadable'} ≠ ${crit.binding.notesSha256.slice(0, 12)})` };
-      const { defaultPreAuthDeps } = await import('./release-critpath-cli.js');
-      const { preAuthUseLine } = await import('../kit/release-preauth/index.js');
-      const preparedCommit = prepared?.sourceCommit?.trim().toLowerCase() ?? '';
-      if (preparedCommit !== crit.binding.cutSha) return { ok: false, reason: `prepared ${preparedCommit.slice(0, 12) || 'none'} ≠ dry-run cut ${crit.binding.cutSha.slice(0, 12)}` };
-      const r = await (await defaultPreAuthDeps()).gate({ binding: crit.binding, preparedCommit, branchHead: cut ?? new Error('cut.json missing'),
-        notesFile: run.notesFile, ...(crit.dryRunPass ? { dryRunPass: crit.dryRunPass } : {}), modes: profile === 'normal' ? ['auto'] : ['auto', 'surgery'] },
-        { record: opts.record, by: `release-graph:${version}:go` });
-      return r.ok ? { ok: true, id: r.use.preAuthId, mode: r.use.mode, line: preAuthUseLine(r.use) } : { ok: false, reason: r.reasons.join('; ') };
-    },
-    ...over,
-  };
-}
+export { defaultExecDeps, readGraphConfig, type ReleaseGraphConfig, type ReleaseGraphCliDeps } from './release-graph-cli-runtime.js';
+export { recordReleaseStageSignal, scheduleGraphTick, splitLiveReleaseRuns } from './release-graph-cli-tick.js';
 
 /**
  * The rehearsal = an instance run of the release graph's rehearsal subgraph. Every attempt is its own instance:
@@ -240,27 +40,6 @@ export function archiveRehearsal(stateRoot: string, version: string): string | n
   while (existsSync(`${dir}#${n}`)) n++;
   renameSync(dir, `${dir}#${n}`);
   return `${dir}#${n}`;
-}
-
-/** `--at` replays the countdown on a virtual clock — shadow only, so a replay can never execute a release step. */
-function virtualClock(d: ExecDeps, version: string, at?: string): ExecDeps {
-  if (!at) return d;
-  if (Number.isNaN(Date.parse(at))) throw new Error(`--at must be an ISO time: ${at}`);
-  if (d.mode(version.replace(/-rehearsal$/, ''), loadRun(d.stateRoot, version) ?? undefined) === 'live') throw new Error('--at is shadow-only; this version is configured live');
-  const fixed = new Date(at);
-  return { ...d, mode: () => 'shadow', now: () => fixed, probes: { ...d.probes, now: () => fixed } };
-}
-
-function out(value: unknown, json?: boolean, human?: () => void): void {
-  if (json) process.stdout.write(`${JSON.stringify(value)}\n`);
-  else if (human) human();
-  else console.log(JSON.stringify(value, null, 2));
-}
-
-function fail(e: unknown, json?: boolean): void {
-  const message = e instanceof Error ? e.message : String(e);
-  if (json) process.stdout.write(`${JSON.stringify({ outcome: 'error', ok: false, error: message })}\n`); else console.error(`⛔ release graph: ${message}`);
-  process.exitCode = 1;
 }
 
 function printTable(version: string, stateRoot: string, opts?: PlanOptions): void {
@@ -451,62 +230,5 @@ export function registerReleaseGraphCommands(release: Command, deps: ReleaseGrap
       } catch (e) { fail(e); }
     });
 
-  graph.command('tick').description('모든 런 한 틱(트리거 그래프 graphs/release-rocket/release-rocket.yaml 이 2분마다 부른다)')
-    .option('--at <iso>', '가상 시각(그림자 전용)').option('--json')
-    .action(async (o: { at?: string; json?: boolean }) => {
-      try {
-        const stateRoot = root();
-        const d = exec(stateRoot);
-        const config = deps.graphConfig ? deps.graphConfig() : (readConfig() as { release?: { graph?: { mode?: unknown; version?: unknown } } } | null)?.release?.graph;
-        // Virtual-clock replays never create live runs or post live alerts.
-        let scheduleOutcome = 'none';
-        if (!o.at && config?.mode === 'live') {
-          if (typeof config.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(config.version)) {
-            d.post('OP', 'alert', `🔴 release graph: invalid configured live version ${String(config.version)}`);
-            scheduleOutcome = 'red';
-          } else scheduleOutcome = await scheduleGraphTick({ stateRoot, version: config.version, d, schedule: deps.schedule ?? (v => readSchedule(v)) });
-        }
-        const nowMs = d.now().getTime();
-        const activeEntries: Array<{ version: string; state: RunState }> = [];
-        for (const v of listRuns(stateRoot)) {
-          const s = loadRun(stateRoot, v);
-          const vd = virtualClock(d, v, o.at);
-          // A finished run keeps ticking until publish + 4h so REL's later hand steps still land in the comparison table.
-          if (!s) continue;
-          const promotesShadow = vd.mode(s.version, s) === 'live' && hasWouldRunSteps(s);
-          if (s.done && !promotesShadow && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000) continue;
-          activeEntries.push({ version: v, state: s });
-        }
-        const liveMode = !o.at && config?.mode === 'live';
-        const { liveEntries, shadowVersions } = liveMode
-          ? splitLiveReleaseRuns(activeEntries, (v, state) => d.mode(v, state))
-          : { liveEntries: [], shadowVersions: [] as string[] };
-        const releaseSlots = !o.at ? liveReleaseSlots({ now: nowMs, stateRoot }) : null;
-        const part = liveMode
-          ? partitionReleaseRuns(liveEntries, releaseSlots?.cap ?? null, nowMs, d.planOptions)
-          : { alwaysTick: [], admitted: activeEntries.map((e) => e.version), waiting: [] as string[] };
-        const toTick = [...shadowVersions, ...part.alwaysTick, ...part.admitted];
-        const results = [];
-        for (const v of toTick) {
-          results.push(await tickRelease(v, virtualClock(d, v, o.at)));
-        }
-        if (!o.at) {
-          const signalNowMs = Math.max(nowMs, d.now().getTime());
-          const signalEntries = liveMode ? liveEntries : activeEntries;
-          const refreshed = signalEntries.map(({ version }) => ({ version, state: loadRun(stateRoot, version) })).filter((x): x is { version: string; state: RunState } => !!x.state);
-          const waiting = new Set(part.waiting);
-          const waitMinutes = liveEntries.filter(({ version }) => waiting.has(version)).flatMap(({ state }) => {
-            const since = releaseRunnableSince(state, nowMs, d.planOptions);
-            return since === null || since > nowMs ? [] : [(nowMs - since) / 60_000];
-          });
-          recordReleaseStageSignal(stateRoot, refreshed, part.waiting.length, releaseSlots?.cap ?? null, signalNowMs, waitMinutes);
-        }
-        mkdirSync(join(stateRoot, 'release-graph'), { recursive: true });
-        // Goal file for the trigger registry (file-mtime): proves the tick ran this window.
-        writeFileSync(join(stateRoot, 'release-graph', 'last-tick.json'), `${JSON.stringify({ at: d.now().toISOString(), runs: results.map(r => ({ version: r.version, mode: r.mode, events: r.events.length, done: r.done, hardStop: r.hardStop })) })}\n`);
-        const beat = deps.heartbeat ?? (await import('../kit/heartbeat/index.js')).beatSafe;
-        beat({ name: 'release-graph-tick', saw: results.length, everyMin: 5, last: d.now().toISOString() });
-        out({ outcome: scheduleOutcome === 'red' ? 'red' : 'ok', ok: scheduleOutcome !== 'red', scheduleOutcome, runs: results.map(r => ({ version: r.version, mode: r.mode, events: r.events.map(e => `${e.kind}${e.step ? `:${e.step}` : ''}`), done: r.done, hardStop: r.hardStop })) }, o.json);
-      } catch (e) { (deps.heartbeat ?? (await import('../kit/heartbeat/index.js')).beatSafe)({ name: 'release-graph-tick', saw: 0, everyMin: 5, err: e instanceof Error ? e.message : String(e) }); fail(e, o.json); }
-    });
+  registerGraphTick(graph, deps, root, exec);
 }

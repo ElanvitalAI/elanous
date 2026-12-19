@@ -8,9 +8,9 @@
 // (createChildHarnessFleetDriver · capsuleCheckouts · repairPushBack · endAfterRepair · cleanup) and the REAL si-pipeline graph:
 //   C2 / U1  the walk «review → main-sync → worktree-completed» ends on the graph's done terminal (no failed walk).
 //   C1 / U1  five PRs (the batch's 45814 · 45857 · 45910 · 45934 · 45959): the child leaves the repair uncommitted in its own
-//            self-impl checkout → the capsule commits it there and pushes it to the PR branch (plain push · parent = the PR head) →
+//            self-impl checkout → the capsule commits it there and pushes it to the PR branch (plain push · mark → repair → PR head) →
 //            done · CHILD_RESULT pr=<n> · 0 «no commit reached».
-//   C3       a failed run (gate-failed) is never pushed · its work becomes a commit on its local branch · «stranded <branch> <sha>».
+//   C3       an aborted run is never pushed · its work becomes a commit on its local branch · «stranded <branch> <sha>».
 //   E1       the PR head moved while the capsule ran → no force: the remote keeps the owner's commit · «head-moved … · stranded».
 //   E2       the PR merged while the capsule ran → nothing pushed.
 //   E3       a goal without a pr field runs today's runtime (`--open-pr` · base = the default branch) and pushes no PR branch.
@@ -30,7 +30,8 @@ import { driveSiPipeline } from '../../../self-implement/stages/si-engine.js';
 import type { SimWorldScenario } from '../types.js';
 
 const REPLAY = [45814, 45857, 45910, 45934, 45959] as const;
-type Mode = 'repair' | 'failed' | 'moved' | 'merged' | 'commit-fails' | 'foreign-move' | 'foreign-fetched';
+type FinishedChild = (checkout: string, base: string) => Promise<{ stage: string; ok: boolean }>;
+type Mode = FinishedChild | 'repair' | 'failed' | 'moved' | 'merged' | 'commit-fails' | 'foreign-move' | 'foreign-fetched';
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@example.invalid', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@example.invalid' } }).trim();
 
@@ -56,6 +57,8 @@ export async function walkWorktreeOnly(root: string): Promise<{ status: string; 
 }
 
 export interface RepairWorld {
+  readonly states: Map<number, string>;
+  readonly starts: number;
   readonly heads: Map<number, string>;
   spawn(pr: number | null, mode: Mode): Promise<{ state: string; reason: string; last: string; argv: readonly string[] }>;
   remoteHead(pr: number): string;
@@ -73,6 +76,10 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'ignore' });
   writeFileSync(join(repo, 'base.txt'), 'base\n');
+  // HAND-PR-CHANGED-TSC-RED (#48306): a capsule push runs the repo's changed-TypeScript gate in a pre-push hook. The fixture repo
+  // carries a passing stand-in for that gate so the repair push is judged like the real repo's (a repo without it refuses TS pushes).
+  mkdirSync(join(repo, 'scripts'), { recursive: true });
+  writeFileSync(join(repo, 'scripts', 'ci-typecheck-changed.ts'), 'process.exit(0);\n');
   git(repo, 'add', '-A'); git(repo, 'commit', '-q', '-m', 'base'); git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
   const heads = new Map<number, string>();
   for (const n of prs) {
@@ -85,6 +92,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
   execFileSync('git', ['clone', '-q', remote, owner], { stdio: 'ignore' });
   const remoteHead = (n: number) => git(repo, 'ls-remote', 'origin', `refs/heads/OP/sim-pr-${n}`).split(/\s+/)[0] ?? '';
   const states = new Map<number, string>();
+  let starts = 0;
   let mode: Mode = 'repair'; let argvSeen: readonly string[] = [];
   const host: ChildHarnessHost = {
     git: realChildHarnessHost.git,
@@ -93,6 +101,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
     openDraftPr: () => { throw new Error('a repair never opens a PR'); },
     prHead: (n) => (heads.has(n) ? { branch: `OP/sim-pr-${n}`, head: remoteHead(n), state: states.get(n) ?? 'OPEN', crossRepository: false } : null),
     start(argv, cwd) {
+      starts++;
       argvSeen = argv;
       const b = argv.indexOf('--base'); const base = b >= 0 ? argv[b + 1]! : '';
       const pr = Number(/sim-pr-(\d+)/.exec(base)?.[1] ?? 0);
@@ -112,6 +121,13 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
           // left uncommitted (one new file staged · one PR file modified) — exactly what minim5 kept for 45910 and 45857
           const at = `${cwd}.worktrees/self-impl-this-capsule-repairs-open-pr-${pr}`;
           git(cwd, 'worktree', 'add', '-q', '-b', `self-impl/this-capsule-repairs-open-pr-${pr}-sim`, at, heads.get(pr)!);
+          if (typeof mode === 'function') {
+            void mode(at, heads.get(pr)!).then(result => {
+              child.stdout.emit('data', Buffer.from(JSON.stringify(result) + '\n'));
+              child.emit('close', result.ok ? 0 : 1);
+            }).catch(error => child.emit('error', error));
+            return;
+          }
           writeFileSync(join(at, `GOAL-REPAIR-${pr}-CORE-PROOF.ts`), `export const proof${pr} = true;\n`);
           writeFileSync(join(at, `pr-${pr}.ts`), `export const pr${pr} = 2; // core fix\n`);
           git(at, 'add', `GOAL-REPAIR-${pr}-CORE-PROOF.ts`);
@@ -122,7 +138,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
             writeFileSync(join(at, `pr-${pr}.ts`), `export const pr${pr} = 3; // the rest of the fix\n`);
             writeFileSync(join(git(at, 'rev-parse', '--absolute-git-dir'), 'index.lock'), '');
           }
-          if (mode === 'failed') { stage = 'gate-failed'; ok = false; }
+          if (mode === 'failed') { stage = 'aborted'; ok = false; }
           if (mode === 'moved') {
             git(owner, 'fetch', '-q', 'origin'); git(owner, 'checkout', '-q', '-B', `OP/sim-pr-${pr}`, `origin/OP/sim-pr-${pr}`);
             writeFileSync(join(owner, 'owner.txt'), 'the owner pushed meanwhile\n');
@@ -139,7 +155,7 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
   const d = createChildHarnessFleetDriver(host, { afterDone: null });
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
   return {
-    heads,
+    heads, states, get starts() { return starts; },
     async spawn(pr, m) {
       mode = m;
       const s = await d.spawn({ goal: pr ? `LAND-REPAIR-${pr} — fix the r1 core findings` : 'SIM-PLAIN-GOAL — a goal without a pr field', owner: 'sim',
@@ -166,8 +182,11 @@ export async function repairScene(root: string) {
   for (const n of REPLAY) {
     const e = await w.spawn(n, 'repair');
     const h = w.remoteHead(n);
+    // The auto-repair push adds an empty marker above the actual repair.
+    const repair = w.parentOf(h);
+    const marker = git(join(root, 'git', 'repo'), 'show', '-s', '--format=%B', h);
     replay[n] = { state: e.state, result: e.last.startsWith(`CHILD_RESULT LAND-REPAIR-${n} pr=${n} head=${h.slice(0, 12)} `), noCommitReached: e.reason.includes('no commit reached'),
-      parentIsPrHead: w.parentOf(h) === w.heads.get(n), proofOnBranch: w.has(h, `GOAL-REPAIR-${n}-CORE-PROOF.ts`), fixOnBranch: w.has(h, `pr-${n}.ts`) };
+      marked: marker.includes(`Repair-Of: ${w.heads.get(n)}`), parentIsPrHead: w.parentOf(repair) === w.heads.get(n), proofOnBranch: w.has(h, `GOAL-REPAIR-${n}-CORE-PROOF.ts`), fixOnBranch: w.has(h, `pr-${n}.ts`) };
   }
   const f = await w.spawn(46701, 'failed');
   const fBranch = w.branchHead('self-impl/this-capsule-repairs-open-pr-46701-sim');
@@ -193,7 +212,7 @@ export async function repairScene(root: string) {
   const before = all.map(n => w.remoteHead(n));
   const p = await w.spawn(null, 'repair');
   const plain = { openPr: p.argv.includes('--open-pr'), repairBase: p.argv.some(a => a.startsWith('OP/sim-pr-')), prBranchesUnchanged: JSON.stringify(all.map(n => w.remoteHead(n))) === JSON.stringify(before) };
-  const ok = { state: 'done', result: true, noCommitReached: false, parentIsPrHead: true, proofOnBranch: true, fixOnBranch: true };
+  const ok = { state: 'done', result: true, noCommitReached: false, marked: true, parentIsPrHead: true, proofOnBranch: true, fixOnBranch: true };
   return {
     observed: { walk: { status: walk.status, tail: walk.path.slice(-2), stage: walk.stage, lastStepOk: walk.lastStepOk }, replay, failed, moved, merged, commitFails, foreignMove, foreignFetched, plain },
     expected: {

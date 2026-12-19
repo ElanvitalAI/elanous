@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MISSION-HARVEST-DONE-MISCLASSIFIED-AUTH-FU": {
+      "expect": "green",
+      "reason": "Only failed missions trigger provider holds and relaunches for zero-item tries.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

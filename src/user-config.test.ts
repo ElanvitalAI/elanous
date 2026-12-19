@@ -1,3 +1,4 @@
+import { syncTestConfig } from './cli/config-test-sync.js';
 import { afterAll, afterEach, beforeAll, beforeEach, setDefaultTimeout, describe, expect, test } from 'bun:test';
 import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1335,4 +1336,16 @@ describe('retired config keys (설정 졸업 0-a)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('test config copies disable Nexus remote exposure when the source has no share decision', () => {
+  const source = { global: { theme: 'dark' } };
+  writeConfig(source);
+  const destination = mkdtempSync(join(root, 'test-copy-'));
+  const { testConfigPath } = syncTestConfig(destination, root);
+  expect(JSON.parse(readFileSync(testConfigPath, 'utf8')).global).toEqual({
+    ...source.global,
+    nexus: { pwa: { shareTailnet: 'disabled' } },
+  });
+  expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(source);
 });

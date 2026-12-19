@@ -1,0 +1,15 @@
+# GUARDIAN-PAID-VM-CARD-GATE — when the guardian may raise «[수호자 → OP · 유료 VM 판단]» (reader src/kit/paid-vm-card-gate/index.ts).
+#
+# S: 12-19 the same paid-VM card reached OP dozens of times (OP answered «증설 안 함» three times · COS bundled nine) while idle hands > 0.
+# C: idle hands with ready cells is an assignment problem (DSP), not capacity — a VM card then only adds noise.
+# Q: when is a paid-VM card worth OP's attention?
+# A: idle hands > idle_hands_max → one DSP «배정 문제» signal per assign_signal_every_min, no VM card · a VM card only when idle hands ≤
+#    idle_hands_max AND ready > ready_min AND that held ≥ sustain_min (first-seen time in the guardian state) · at most per_day_max per KST day.
+# Values are ledger-adjustable (graphs/policies/ops-values.yaml · `eln ops-value set`) — this file is the default and the range rule's anchor.
+version: 1
+paid_vm_card:
+  idle_hands_max: 0            # Source: OPS-RULES «유료 VM 증설 판단» (OP 12-19) — 유휴 손 > 0 = 배정(DSP) 문제 · VM 카드 금지
+  ready_min: 200               # Source: OPS-RULES «유료 VM 증설 판단» (OP 12-19) — 준비 칸 > 기준(200)
+  sustain_min: 30              # Source: OPS-RULES «유료 VM 증설 판단» (OP 12-19) — 30분 지속
+  per_day_max: 1               # Source: OP 12-19 — 같은 날 OP 결정 뒤 같은 꼴 반복 금지 (최소 = 하루 1장)
+  assign_signal_every_min: 60  # Source: OP 12-19 — DSP 배정 신호는 시간당 1회

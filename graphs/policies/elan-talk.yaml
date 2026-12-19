@@ -1,0 +1,11 @@
+# Talk input maps to declared mail doors. Unmapped instructions go to the Elan's supervisor.
+instruction: '(?:^(?:지시\s|(?:please\s+)?(?:run|deploy|delete|release|restart|publish|remove|stop|start|assign|check|show|set|increase|requeue|update|create|send|change|rotate)\b)|(?:해\s*줘|하세요|하라|해라|시켜|늘려|줄여|켜|꺼|올려|내려|반납해|삭제해|배포해|발행해|재시작해|재배치해|정리해)[.!]?$)'
+aliases:
+  # r2 must-1: a request for the status in any phrasing (알려줘 · 말해줘 · 보여줘 · 확인해줘 · bare) reaches the read-only status door —
+  # never the voice as a question
+  - { match: '^자원\s*현황(?:을|은|좀)?(?:\s*좀)?\s*(?:확인해\s*줘|확인하세요|확인하라|보여\s*줘|알려\s*줘|알려\s*주세요|말해\s*줘|공유해\s*줘)?[.!?]?$', ref: 'res:status' }
+  - { match: '^호스트 ([a-zA-Z0-9._-]+)(?:를)? 반납해(?:\s*줘)?[.!]?$', ref: 'res:release:$1' }
+# The only mapped doors allowed to queue without a second Enter. All other doors require confirmation.
+reversible: ['resource.status', 'resource.mesh-status']
+# Rx verify grammar (kit/elan-ledger): the door receipt for this talk mail · {door} and {mail} are filled per row.
+verify: 'probe:door-ran:{door}#mail{mail}'

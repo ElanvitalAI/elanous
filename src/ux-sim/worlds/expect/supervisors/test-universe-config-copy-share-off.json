@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TEST-UNIVERSE-CONFIG-COPY-SHARE-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "A test config copy disables sharing and its daemon cannot serve, including through the forced mount path. An opted-in operational daemon still serves."
+    }
+  }
+}

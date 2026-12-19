@@ -191,3 +191,28 @@ if (import.meta.main) {
   }
   process.exit();
 }
+
+// A recovery owns only this host's measurement. Never replace the fleet pass or run its kill phase.
+export function remeasureHost(root: string, host: string, ledgerPath?: string, snapshot = live.liveSnapshot): string {
+  const policy = live.loadOverrunPolicy();
+  const home = live.overrunHome(root);
+  mkdirSync(home, { recursive: true });
+  const release = acquireLockSync(join(home, '.lock'), { breakDeadHolder: true });
+  try {
+    const { hosts, error } = live.liveReaperHosts(policy, Date.now(), ledgerPath);
+    if (error) throw new Error(error);
+    const target = hosts.find(h => h.host === host);
+    if (!target) return 'outside reaper selector';
+    const snap = snapshot(target, root);
+    const path = live.unmeasuredPath(root);
+    const marks = live.readExpiring(path);
+    if (snap.reachable) delete marks[host];
+    else {
+      const now = Date.now();
+      marks[host] = { since: marks[host]?.since ?? new Date(now).toISOString(),
+        until: new Date(now + policy.unmeasuredTtlMin * 60_000).toISOString(), why: snap.why };
+    }
+    live.writeJsonAtomic(path, marks);
+    return snap.reachable ? 'measured' : snap.why;
+  } finally { release(); }
+}

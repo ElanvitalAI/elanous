@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOST-PROBE-WINDOWS-PATH": {
+      "expect": "green",
+      "reason": "Tagged Windows leases recover while command failures stay outside the transport streak.",
+      "greenSince": "HOST-PROBE-WINDOWS-PATH"
+    }
+  }
+}

@@ -1,8 +1,12 @@
+import { appendHarvestRow, harvestPaths, parseHarvestRoutePolicy } from '../fleet-harvest-route/index.js';
+import { runDoor } from '../fleet-harvest-route/door.js';
+import { harvestProof } from '../../ux-sim/sim-world/supervisors/GOAL-FLEET-HARVEST-ROUTE-1-REWORK-PROOF.js';
+import { harvestKpiLine } from '../../fed-state/harvest-kpi.js';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodePass, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { classifyEnvelope, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
 import { measureGoalTimeout } from './execution-yield.js';
@@ -497,4 +501,52 @@ test('PREGATE_PR_NOT_OPEN state=MERGED closes as done, never requeues (#42746)',
     expect(events.filter(e => !e.ok).map(e => e.reason)).toEqual([]);
     expect(out).toEqual({ ok: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+const harvestPolicy = parseHarvestRoutePolicy(Bun.YAML.parse(
+  readFileSync(join(import.meta.dir, '../../../graphs/policies/fleet-harvest-route.yaml'), 'utf8'),
+));
+
+test('harvest route counts only landings of picks in the same window', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harvest-window-'));
+  try {
+    const paths = harvestPaths(dir, harvestPolicy);
+    const now = Date.now();
+    const rows = ['ready', 'landed', 'ready'].map((event, i) => ({
+      event, pr: i === 2 ? 2 : 1, harvester: 'fleet', at: new Date(i ? now : now - 3_600_001),
+    }));
+    for (const row of rows) appendHarvestRow(paths, row);
+    expect(harvestKpiLine(dir, now, 1)).toContain('fleet picked=1 landing=0%');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('harvest route does not credit an old ready to a newer envelope', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harvest-loss-'));
+  try {
+    const paths = harvestPaths(dir, harvestPolicy);
+    const now = Date.now();
+    const at = new Date(now - harvestPolicy.fleetTtlMin * 60_000);
+    const rows = ['ready', 'envelope'].map((event, head) => ({ event, head: String(head), pr: 1, harvester: 'fleet', at }));
+    for (const row of rows) appendHarvestRow(paths, row);
+    expect(harvestKpiLine(dir, now, 1)).toContain('loss=1');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('harvest route protects successor ownership and head attribution', async () => {
+  expect(await harvestProof(tmpdir())).toEqual({ preserved: true, rate: 0, lost: 1, unstamped: true });
+});
+
+test('harvest route shell lease excludes fleet and duplicate landings count once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harvest-door-'));
+  try {
+    const args = ['--state', dir, '--pr', '1', '--head', 'a'.repeat(40)];
+    const shell = [...args, '--by', 'shell'];
+    const now = Date.now();
+    expect(runDoor(['claim', ...shell], now).out).toMatchObject({ granted: true });
+    expect(runDoor(['claim', ...args, '--by', 'fleet'], now).out).toMatchObject({ granted: false, owner: 'shell' });
+    for (const event of ['ready', 'landed', 'landed']) {
+      expect(runDoor(['row', ...shell, '--event', event], now).code).toBe(0);
+    }
+    expect(runDoor(['kpi', '--state', dir], now).out).toMatchObject({ shell: { picked: 1, landed: 1, landRate: 1 } });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

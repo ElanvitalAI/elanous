@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-LOOP-PROACTIVE-GREEN-REQUEST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 REVIEW-LOOP-PROACTIVE-GREEN-REQUEST",
+      "reason": "Without train asks, one available slot serves the roster GREEN first. Draft, stale, duplicate and pace-blocked heads add no requests to stage capacity."
+    }
+  }
+}

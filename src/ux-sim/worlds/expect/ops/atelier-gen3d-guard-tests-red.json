@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ATELIER-GEN3D-GUARD-TESTS-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Granted seats reach the Meshy download guards; missing grants are filtered."
+    }
+  }
+}

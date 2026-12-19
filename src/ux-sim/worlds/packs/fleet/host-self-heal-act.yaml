@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HOST-SELF-HEAL-ACT
+    module: src/ux-sim/sim-world/fleet/host-self-heal-act.ts
+  - id: HOST-SELF-HEAL-ACT-EDGES
+    module: src/ux-sim/sim-world/fleet/host-self-heal-act.ts

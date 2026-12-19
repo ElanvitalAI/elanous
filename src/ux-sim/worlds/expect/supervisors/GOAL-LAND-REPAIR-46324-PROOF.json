@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46324-PROOF": {
+      "expect": "green",
+      "reason": "The land tick refuses the rules failure and waits for a green receipt on the repaired head before admitting it.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

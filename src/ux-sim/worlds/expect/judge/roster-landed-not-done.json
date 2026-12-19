@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ROSTER-LANDED-NOT-DONE": {
+      "expect": "green",
+      "greenSince": "ROSTER-LANDED-NOT-DONE",
+      "reason": "A PR the land train landed (no land-graph landed row) resolves its landed head from the butler's PR facts, so the core review lever asks REVIEW-LOOP for it; unmerged or malformed facts never resolve."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LOOP-STALL-COMPACTION-NOOP, module: src/ux-sim/sim-world/supervisors/LOOP-STALL-COMPACTION-NOOP.ts }

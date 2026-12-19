@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { appendRx, appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow, sweepRxFile, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { loadActorContractPolicy } from '../../worker/actor-register.js';
 import { healthReasonOf } from '../../resource-ledger/host-registry.js';
 import {
   HOST_OBSERVATION_SIGNALS, type HostObservationSignal, type WorldHostCognitionEvent, type WorldHostObservationEvent, type WorldLedgerEvent,
@@ -62,7 +63,7 @@ export interface HostObservationPolicy {
 }
 
 /** GUARDIAN-HOST-HEAL: why a self-probe failed (the repair differs per class). */
-export const PROBE_FAILURE_CLASSES = ['tailnet-tcp-blocked', 'tailnet-offline', 'timeout', 'ssh-refused', 'auth', 'net-unreachable', 'unknown'] as const;
+export const PROBE_FAILURE_CLASSES = ['tailnet-tcp-blocked', 'tailnet-offline', 'timeout', 'ssh-refused', 'auth', 'net-unreachable', 'probe-command-failed', 'unknown'] as const;
 export type ProbeFailureClass = typeof PROBE_FAILURE_CLASSES[number];
 
 /** Pure: one failed ssh probe → its class. Tailnet offline wins (nothing else can be judged) · then the ssh words · a timeout with
@@ -163,8 +164,12 @@ export interface HostHealthJudgement {
 }
 
 /** Pure: is this observation a transport failure under the policy? */
-export function isTransportFail(o: Pick<WorldHostObservationEvent, 'signal' | 'ok' | 'rc'>, p: HostObservationPolicy): boolean {
+export function isTransportFail(o: Pick<WorldHostObservationEvent, 'signal' | 'ok' | 'rc' | 'detail'>, p: HostObservationPolicy): boolean {
   if (o.ok || !p.transportSignals.includes(o.signal)) return false;
+  if (o.signal === 'probe') {
+    const failure = failureClassOf(o);
+    if (failure === 'probe-command-failed' || failure === 'unknown') return false;
+  }
   return o.rc === undefined || o.rc === null || p.transportRc.includes(o.rc);
 }
 
@@ -301,19 +306,73 @@ export function hostObservation(o: { host: string; signal: HostObservationSignal
  *  other a probe observation carrying the ssh rc. HOST-PROBE-RC-NOT-TRANSPORT (12-17 elangram): a Windows host answers ssh but the
  *  POSIX script fails rc 1 — without the rc that counted as a transport failure and reset ssh ⊕ tailnet recovery forever; with it,
  *  policy transport_rc (128 · 255) decides — rc 1 / 0 is «answered, probe not runnable», not «unreachable». */
-export function leaseProbeObservations(probes: readonly { host: string; reachable: boolean; rc?: number | null; why?: string }[], at: string): WorldHostObservationEvent[] {
-  return probes.map(p => p.why === 'tailnet offline'
-    ? hostObservation({ host: p.host, signal: 'tailnet', ok: false, source: 'guardian:lease-probe', by: 'GUARDIAN', at, detail: p.why })
-    : hostObservation({ host: p.host, signal: 'probe', ok: p.reachable, source: 'guardian:lease-probe', by: 'GUARDIAN', at, ...(p.rc !== undefined ? { rc: p.rc } : {}), ...(p.why ? { detail: p.why } : {}) }));
+export function leaseProbeObservations(probes: readonly Pick<import('../../guardian-agent/hosts.js').HostProbe, 'host' | 'reachable' | 'rc' | 'why' | 'commandFailure' | 'rawOutput'>[], at: string): WorldHostObservationEvent[] {
+  return probes.map(p => {
+    const base = { host: p.host, source: 'guardian:lease-probe', by: 'GUARDIAN', at };
+    if (p.why === 'tailnet offline') return hostObservation({ ...base, signal: 'tailnet', ok: false, detail: p.why });
+    const detail = p.commandFailure
+      ? `class=${p.commandFailure} ${p.rawOutput ? 'base64=' + p.rawOutput.toString('base64') : p.why}`
+      : p.why;
+    return hostObservation({ ...base, signal: 'probe', ok: p.reachable, ...(p.rc !== undefined ? { rc: p.rc } : {}), ...(detail ? { detail } : {}) });
+  });
 }
 
-/** Append observations to the lease ledger (validated · one lock). Never throws — an observer is never broken by its report. */
+function guardianProbe(row: WorldHostObservationEvent): boolean {
+  return row.source === 'guardian:lease-probe' || row.source === 'guardian:self-probe';
+}
+
+/** Same observation ignoring the timestamp — a lease probe or self-probe that repeats ok/fail/rc/detail is not a new fact. */
+function sameHostObservation(a: WorldHostObservationEvent, b: WorldHostObservationEvent): boolean {
+  return a.host === b.host && a.signal === b.signal && a.ok === b.ok && a.source === b.source
+    && (a.rc ?? null) === (b.rc ?? null) && (a.detail ?? '') === (b.detail ?? '');
+}
+
+/** RES-LEDGER-WRITE-ON-CHANGE: keep a row when it differs from that host+signal's newest ledger row, or when the newest
+ *  row is older than the actor keepalive (graphs/policies/actor-contract.yaml heartbeat_refresh_min). A same-pulse
+ *  duplicate (lease probe and self-probe carrying the same fact) is one row. */
+function observationWrites(rows: readonly WorldHostObservationEvent[], prior: readonly { event: string }[], keepaliveMs: number): WorldHostObservationEvent[] {
+  const last = new Map<string, WorldHostObservationEvent>();
+  for (const e of prior) {
+    if (e.event !== 'world-host-observation') continue;
+    const o = e as WorldHostObservationEvent;
+    // Ledger order is the order written. A later row of the same host+signal replaces it even when its timestamp is older
+    // (a batch can record several minutes of one signal at once — the tail is what the next pulse repeats).
+    last.set(`${o.host}|${o.signal}`, o);
+  }
+  const out: WorldHostObservationEvent[] = [];
+  for (const row of rows) {
+    // Independent transport attempts count toward the failure streak, even with identical results.
+    if (!guardianProbe(row)) {
+      out.push(row);
+      continue;
+    }
+    const key = `${row.host}|${row.signal}`;
+    const prev = last.get(key);
+    const age = prev ? Date.parse(row.at) - Date.parse(prev.at) : Number.POSITIVE_INFINITY;
+    if (prev && sameHostObservation(prev, row) && Number.isFinite(age) && age >= 0 && age < keepaliveMs) continue;
+    out.push(row);
+    last.set(key, row);
+  }
+  return out;
+}
+
+let observationKeepaliveMs: number | undefined;
+
+/** Append observations to the lease ledger (validated · one lock). Never throws — an observer is never broken by its report.
+ *  Unchanged lease/self-probe facts inside the keepalive window are not appended (RES-LEDGER-WRITE-ON-CHANGE). */
 export function recordHostObservations(rows: readonly WorldHostObservationEvent[], path?: string): boolean {
   if (!rows.length) return true;
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
-    r.recordWorldEvents(rows as unknown as readonly WorldLedgerEvent[], path ?? r.resourceLedgerPath());
+    const ledger = path ?? r.resourceLedgerPath();
+    if (!rows.some(guardianProbe)) {
+      r.recordWorldEvents(rows as unknown as readonly WorldLedgerEvent[], ledger);
+      return true;
+    }
+    const keepalive = observationKeepaliveMs ??= loadActorContractPolicy().refreshMs;
+    r.recordWorldEventsWith(ledger, prior =>
+      observationWrites(rows, prior, keepalive) as unknown as readonly WorldLedgerEvent[]);
     return true;
   } catch { return false; }
 }
@@ -348,7 +407,8 @@ export function selfProbe(host: string, p: HostObservationPolicy, now = new Date
       ip = (deps.lanIp ?? (require('../resource-facts/availability.js') as typeof import('../resource-facts/availability.js')).liveTailnetDirectLanIp)(host);
     } catch { ip = null; }
     if (ip) {
-      const a = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${p.altPathTimeoutSec}`, '-o', `HostName=${ip}`, host, 'exit 0'], { encoding: 'utf8', timeout: (p.altPathTimeoutSec + 2) * 1000 });
+      const a = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', `ConnectTimeout=${p.altPathTimeoutSec}`, '-o', `HostName=${ip}`, '-o', `HostKeyAlias=${host}`, '-o', 'StrictHostKeyChecking=yes', host, 'exit 0'], { encoding: 'utf8', timeout: (p.altPathTimeoutSec + 2) * 1000 });
+      // HOST-SELF-HEAL-ACT (OP 12-18): the LAN IP's host key is checked under the alias (known_hosts reuse) — a new key is never accepted
       alt = a.status === 0 ? `lan-ok(${ip})` : `lan-fail(${ip})`;
     }
   }
@@ -380,6 +440,8 @@ export interface HostDownAging {
   readonly downMin: number | null;
   readonly class: ProbeFailureClass | null;
   readonly alt: string | null;
+  /** HOST-SELF-HEAL-ACT: when that classified failure was observed (the repair ladder reads only a fresh one) */
+  readonly classAt?: string | null;
   readonly owner: string | null;
   readonly action: string | null;
   readonly red: boolean;
@@ -395,6 +457,7 @@ export interface HostHealthTickReport {
   /** GUARDIAN-HOST-HEAL: every registry-down host with its class ⊕ repair owner (red = down too long — a down is never quiet) */
   readonly downAging?: readonly HostDownAging[];
   /** HOST-RECOVERED-TRIGGER (live tick only): hosts whose recovery emitted a `host.recovered` event · and the ones debounced */
+  readonly recoverySteps?: readonly string[];
   readonly recoveredEvents?: readonly string[];
   readonly recoveredSkipped?: ReadonlyArray<{ host: string; why: string }>;
 }
@@ -446,6 +509,7 @@ export function hostHealthTick(d: HostHealthTickDeps): HostHealthTickReport {
 export function hostDownAging(rows: readonly HostHealthRow[], events: readonly { event: string }[], applied: readonly HostHealthTransition[], p: HostObservationPolicy, now: Date): HostDownAging[] {
   const after = new Map(rows.map(r => [r.host, r.health]));
   for (const t of applied) after.set(t.host, t.to);
+  const sshOk = new Map<string, number>();
   const downAt = new Map<string, number>(); const lastAt = new Map<string, number>(); const cls = new Map<string, { c: ProbeFailureClass; alt: string | null; t: number }>();
   for (const e of events) {
     if (e.event === 'world-host-cognition') {
@@ -456,7 +520,9 @@ export function hostDownAging(rows: readonly HostHealthRow[], events: readonly {
       if (c.changeKey.startsWith(`host-health:${c.host}:${p.downHealth}:`)) downAt.set(c.host, t); else downAt.delete(c.host);
     } else if (e.event === 'world-host-observation') {
       const o = e as WorldHostObservationEvent; const t = Date.parse(o.at);
-      if (o.ok || o.signal !== 'ssh' || !Number.isFinite(t)) continue;
+      // now measures down duration. A recovery recorded after the tick started still supersedes older failures.
+      if (o.ok && o.signal === 'ssh' && Number.isFinite(t)) sshOk.set(o.host, Math.max(t, sshOk.get(o.host) ?? 0));
+      if (o.ok || (o.signal !== 'ssh' && o.signal !== 'probe') || !Number.isFinite(t)) continue;
       const c = failureClassOf(o);
       if (c && t > (cls.get(o.host)?.t ?? 0)) cls.set(o.host, { c, alt: /alt=(\S+)/u.exec(o.detail ?? '')?.[1] ?? null, t });
     }
@@ -465,9 +531,10 @@ export function hostDownAging(rows: readonly HostHealthRow[], events: readonly {
   return rows.filter(r => after.get(r.host) === p.downHealth).map(r => {
     const since = downAt.get(r.host) ?? null;
     const downMin = since === null ? null : Math.round((now.getTime() - since) / 60_000);
-    const k = cls.get(r.host) ?? null;
+    const failure = cls.get(r.host);
+    const k = failure && failure.t > (sshOk.get(r.host) ?? 0) ? failure : null;
     const fc = k ? p.failureClasses[k.c] : null;
-    return { host: r.host, downSince: since === null ? null : new Date(since).toISOString(), downMin, class: k?.c ?? null, alt: k?.alt && k.alt !== 'none' ? k.alt : null,
+    return { host: r.host, downSince: since === null ? null : new Date(since).toISOString(), downMin, class: k?.c ?? null, alt: k?.alt && k.alt !== 'none' ? k.alt : null, classAt: k ? new Date(k.t).toISOString() : null,
       owner: fc?.owner ?? null, action: fc?.action ?? null, red: downMin === null || downMin >= p.silentDownRedMin };
   }).sort((a, b) => (b.downMin ?? Infinity) - (a.downMin ?? Infinity) || a.host.localeCompare(b.host));
 }
@@ -490,6 +557,7 @@ export { healthReasonOf };
 /** The live tick: candidates = active registry hosts (resource facts) · health/reason from the world ledger · write = writeHost. */
 export function liveHostHealthTick(now = new Date(), opts: {
   ledgerPath?: string; policyPath?: string; stateRoot?: string;
+  recoveryPorts?: import('../host-readiness/recovery.js').RecoveryPorts;
   /** the network boundary (tailnet ⊕ ssh) — sims replace it; live = selfProbe */
   probe?: (host: string) => WorldHostObservationEvent[];
 } = {}): HostHealthTickReport {
@@ -516,7 +584,7 @@ export function liveHostHealthTick(now = new Date(), opts: {
   } catch { rxFile = null; /* the cognition rows still carry the transition */ }
   let seen: readonly { event: string }[] = [];
   const rowOf = (host: string) => { const actors = wr.foldWorld(rl.readResourceLedger(path), new Date()).actors; return hr.hostRowOf(actors, host); };
-  const report = hostHealthTick({
+  let report = hostHealthTick({
     now, policy,
     rows: () => {
       const events = rl.readResourceLedger(path);
@@ -540,6 +608,14 @@ export function liveHostHealthTick(now = new Date(), opts: {
     },
     ...(rxFile && rxPolicy ? { rx: { policy: rxPolicy, append: (rows: readonly RxRow[]) => appendRx(rxFile, rows), appendOnce: (rows: readonly RxRow[]) => { appendRxOnce(rxFile, rows); } } } : {}),
   });
+  const returned = report.applied.filter(t => t.from === policy.downHealth && t.to === policy.readyHealth).map(t => t.host);
+  if (returned.length) {
+    try {
+      const { recoverWorkers } = require('../host-readiness/recovery.js') as typeof import('../host-readiness/recovery.js');
+      const root = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
+      report = { ...report, recoverySteps: recoverWorkers(root, returned, now, opts.ledgerPath, opts.recoveryPorts) };
+    } catch (e) { report = { ...report, recoverySteps: [String(e)] }; }
+  }
   // HOST-RECOVERED-TRIGGER: every applied down → ready → one `host.recovered` trigger event (debounced) · graphs/triggers/
   // host-liveness-recovered.yaml starts what waited for the host. Runs every tick: a pending event whose append failed is retried
   // (#46998 r1 m3 · the transition itself never comes again). A failed emit never breaks the health tick.

@@ -11,10 +11,8 @@
 //      newest bytes came from the owner's attach stream within SPEAKER_KEY_FRESH_MS (core.ts personKeyAt · machine lanes reset
 //      it), or (b) the view runs in the person's own terminal outside els (stdin ⊕ stdout a TTY · no pane env · the server's
 //      owner-token file is ours — human-terminal-auth.ts). Anything else is refused with one repair line.
-//    · sayToLoopAgent — the existing doors: one mail (from CROWN · kind request · intent request · origin human) to the agent's
-//      address ⊕ the raw words as one `ceo-request` on the OP bus (source els-loop-tab · refs msg:<id> loop:<ADDR>) ⊕ the agent's
-//      wake.signal touched (agent-trigger.ts withTabWake adds it to the agent's wake) → the next registry tick runs the agent,
-//      its own-inbox pass answers with reply_to → the reply lands in the thread this view draws.
+//    · sayToLoopAgent — questions use own-inbox and the OP bus. Instructions match a declared door and write an Rx before
+//      the inbox can run it. A held or refused instruction gets a linked reply. Only runnable mail touches wake.signal.
 //    · threadRows — the conversation drawn in the tab: speaker requests (CROWN · OP · CLAUDE-OP) to the agent and its replies.
 //
 // 세 얼굴: 관측 = the mail row ⊕ its receipts (`eln msg receipts <id>`) ⊕ the bus item (`eln bus search`) ⊕ the tab's «대화» section /
@@ -24,12 +22,16 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MsgStore } from '../../msg/msg-store.js';
+import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow } from '../../kit/elan-ledger/index.js';
+import { agentDoors } from '../../kit/mail-act-door/index.js';
+import { elanTalkRule, ELAN_TALK_HELD, ELAN_TALK_RX, ELAN_TALK_SURFACE } from '../../policy/rules.js';
+import { ownInboxAgent } from '../own-inbox-pass.js';
 import { agentHome } from '../memory.js';
 
 /** The mail sender for the person typing in a loop tab (대표). */
 export const TAB_SPEAKER = 'CROWN';
 /** Seats whose requests to an agent (and its replies to them) are the tab's conversation. */
-export const THREAD_SPEAKERS: readonly string[] = [TAB_SPEAKER, 'OP', 'CLAUDE-OP'];
+export const THREAD_SPEAKERS: readonly string[] = [TAB_SPEAKER, 'OP', 'DIRECTOR', 'CLAUDE-OP'];
 /** The surface name on the bus and the mail ref. */
 export const TAB_SURFACE = 'els-loop-tab';
 /** A person's Enter reaches the view a few ms after the server wrote it; older than this it is not «the key just pressed». */
@@ -101,13 +103,15 @@ export function sayToLoopAgent(d: SayDeps): SayResult {
   if (!text) return { ok: false, line: '✕ 빈 줄은 보내지 않는다' };
   if (text.length > TAB_LINE_MAX) return { ok: false, line: `✕ ${TAB_LINE_MAX}자가 넘는다 — 긴 글은 파일로 쓰고 우편에 경로를 적는다` };
   let msgId: number;
+  let question: boolean;
   try {
-    msgId = d.store.post({ from: d.speaker, to: d.address, body: text, kind: 'request', intent: 'request', refs: [`surface:${TAB_SURFACE}`],
-      origin: { kind: 'human', seat: d.speaker } }, { dedupe: false }).id;
+    const routed = routeTalk(d, text);
+    if ('ok' in routed) return routed;
+    ({ msgId, question } = routed);
   } catch (e) { return { ok: false, line: `✕ 우편을 쓰지 못했다(${e instanceof Error ? e.message : String(e)}) · eln msg post --to ${d.address} 로 다시` }; }
   const notes: string[] = [];
   let busId: string | null = null;
-  if (d.bus) {
+  if (d.bus && question) {
     try { busId = d.bus({ type: 'ceo-request', from: 'CEO', body: text, source: TAB_SURFACE, refs: [`msg:${msgId}`, `loop:${d.address}`] }); }
     catch { notes.push('버스 기록 실패(우편은 갔다)'); }
   }
@@ -119,6 +123,61 @@ export function sayToLoopAgent(d: SayDeps): SayResult {
     woke = true;
   } catch { notes.push('깨움 신호 실패(자기 주기에 답한다)'); }
   return { ok: true, msgId, busId, woke, line: `→ #${msgId} ${d.address} 에 보냄${woke ? ' · 지금 깨움 신호' : ''}${notes.length ? ` · ${notes.join(' · ')}` : ''}` };
+}
+
+// Mail links the instruction to its prescription, refusal, or confirmation prompt.
+function routeTalk(d: SayDeps, text: string): { msgId: number; question: boolean } | SayResult {
+  const confirmation = /^확인\s+(\d+)$/u.exec(text);
+  const confirmId = Number(confirmation?.[1]);
+  const original = Number.isSafeInteger(confirmId) ? d.store.getMessage(confirmId) : null;
+  if (confirmation && (!original || original.from !== d.speaker || original.to !== d.address ||
+      original.origin?.kind !== 'human' || !original.refs?.includes('talk:confirm'))) {
+    return { ok: false, line: '✕ 이 대화에서 확인을 기다리는 지시 번호를 입력하세요' };
+  }
+
+  const body = original?.body ?? text;
+  const rule = elanTalkRule(body, agentDoors(d.agentId).filter(door => door.owner === d.address));
+  if (original && (rule.kind !== 'prescribe' || !original.refs?.includes(`talk:confirm:${rule.ref}`))) return { ok: false, line: '✕ 위임장이 변경되어 이 지시를 확인할 수 없습니다' };
+  const waiting = rule.kind === 'prescribe' && rule.confirm && !original;
+  const refused = rule.kind === 'refuse';
+  const parent = refused || rule.kind === 'prescribe'
+    ? ownInboxAgent(d.agentId, { address: d.address, l0: loadElanLedgerPolicy().rx.successionTail[0]! }).l0
+    : null;
+  const refs = [ELAN_TALK_SURFACE];
+  if (refused || waiting) refs.push(ELAN_TALK_HELD);
+  if (waiting) refs.push('talk:confirm', `talk:confirm:${rule.ref}`);
+  const executable = rule.kind === 'prescribe' && !waiting;
+  const ledger = executable ? loadElanLedgerPolicy() : null;
+  // Persist the Rx before publishing the runnable request to the inbox reader.
+  return d.store.db.transaction(() => {
+    const row = { from: d.speaker, to: d.address, body, kind: 'request' as const, intent: 'request' as const,
+      refs: executable ? [...refs, rule.ref, ELAN_TALK_RX] : refs, origin: { kind: 'human' as const, seat: d.speaker } };
+    const msg = original
+      ? d.store.appendWithProvenance(row, `talk:confirmed:${original.id}`)
+      : d.store.post(row, { dedupe: false });
+    if (!msg.id || msg.to !== d.address) throw new Error('대화 우편이 엘란 수신함에 보관되지 않았습니다');
+    if (executable && ledger) {
+      const id = `talk-${msg.id}`;
+      const path = rxPath(d.stateRoot, 'default', { elan: d.agentId }, ledger);
+      // The person who typed the instruction prescribes; the Elan is its actor (self_owned_rx). The row lives in the Elan's ledger.
+      const rx = rxRow({ id, elan: d.speaker, kpi: rule.door, symptom: msg.body, actor: d.address, door: rule.door,
+        due: new Date(d.now.getTime() + rule.dueMin * 60_000).toISOString(), verify: rule.verify.replace('{door}', rule.door).replace('{mail}', String(msg.id)),
+        succession: parent ? [parent] : [] }, d.now, ledger);
+      const written = appendRxOnce(path, [rx]);
+      if (original && !written.length) return { ok: true, msgId: msg.id, busId: null, woke: false, line: '이미 확인한 지시입니다' } as const;
+    }
+    if (refused || waiting) {
+      const line = refused
+        ? `위임장에 이 지시를 수행할 문이 없어 거절했습니다 · ${parent}에 상향했습니다`
+        : `실행 전 확인이 필요합니다 · 확인 ${msg.id} 입력`;
+      if (refused && parent) d.store.post({ from: d.address, to: parent, kind: 'decision', intent: 'decision',
+        body: `위임장 밖 지시 #${msg.id} · 위임 범위 검토 요청 · ${body}`, refs: [`msg:${msg.id}`, 'importance:decision'] }, { dedupe: false });
+      d.store.post({ from: d.address, to: d.speaker, kind: 'reply', replyTo: msg.id, body: line }, { dedupe: false });
+      d.store.ackMessage(d.address, msg.id);
+      return { ok: true, msgId: msg.id, busId: null, woke: false, line } as const;
+    }
+    return { msgId: msg.id, question: rule.kind === 'question' };
+  }).immediate();
 }
 
 // ── the thread drawn in the tab ─────────────────────────────────────────────────────────────────────────────────────

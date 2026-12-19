@@ -163,6 +163,10 @@ describe('PWA staged repository inputs', () => {
     writeFileSync(join(repo, 'graphs/policies/pane-fixture.yaml'), 'version: 1\n');
     writeFileSync(join(repo, 'graphs/policies/pane-fixture.ts'), 'export const version = 1;\n');
     writeFileSync(join(repo, 'graphs/hands/hand.schema.json'), '{"type":"object"}\n');
+    // src/platform/win-node-install.ts imports the desktop doctor-remedy catalog (0.4.20 prepare stop · #47903).
+    mkdirSync(join(repo, 'src/platform'), { recursive: true });
+    writeFileSync(join(repo, 'src/platform/win-node-install.ts'), "export { findPartSync } from '../../apps/desktop/src/doctor-remedy.js';\n");
+    writeFileSync(join(repo, 'apps/desktop/src/doctor-remedy.ts'), 'export const findPartSync = () => null;\n');
     const pageImport = '../../../../../graphs/policies/pane-fixture.yaml';
     const pageDir = 'src/components/terminal';
 
@@ -187,6 +191,9 @@ describe('PWA staged repository inputs', () => {
           expect(lstatSync(join(stagedRepo, path)).isDirectory()).toBe(true);
         }
         expect(existsSync(join(stagedRepo, 'catalog/models/openrouter'))).toBe(true);
+        const remedy = ts.resolveModuleName('../../apps/desktop/src/doctor-remedy.js',
+          join(stagedRepo, 'src/platform/win-node-install.ts'), { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
+        expect(remedy?.resolvedFileName).toBe(join(stagedRepo, 'apps/desktop/src/doctor-remedy.ts'));
         const resolved = ts.resolveModuleName('../../../plugins/upstage-solar-decide/plugin.js',
           join(stagedRepo, consumer), { moduleResolution: ts.ModuleResolutionKind.Bundler }, ts.sys).resolvedModule;
         expect(resolved?.resolvedFileName).toBe(join(stagedRepo, 'plugins/upstage-solar-decide/plugin.ts'));

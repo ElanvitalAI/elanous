@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SELF-BREACH-SILENCE-AND-RETRY-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SELF-BREACH-SILENCE-AND-RETRY-PROOF.ts }

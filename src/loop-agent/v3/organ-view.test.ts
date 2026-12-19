@@ -29,6 +29,9 @@ function world(): { repo: string; state: string } {
   dirs.push(repo, state);
   mkdirSync(join(repo, 'graphs', 'loop-agents', '_organs', 'op'), { recursive: true });
   copyFileSync(join(REPO, 'graphs', 'loop-agents', '_organs', 'op', 'organ.yaml'), join(repo, 'graphs', 'loop-agents', '_organs', 'op', 'organ.yaml'));
+  // ORGAN-MEMBERS-FROM-LIAISON: the OP members are generated from liaison-map up: OP — the fixture tree carries the real map
+  mkdirSync(join(repo, 'graphs', 'policies'), { recursive: true });
+  copyFileSync(join(REPO, 'graphs', 'policies', 'liaison-map.yaml'), join(repo, 'graphs', 'policies', 'liaison-map.yaml'));
   for (const a of ['steward-mail', 'bottleneck-doctor', 'fed-auditor', 'run-doctor']) { mkdirSync(join(repo, 'graphs', 'loop-agents', a), { recursive: true }); writeFileSync(join(repo, 'graphs', 'loop-agents', a, 'agent.yaml'), 'id: x\n'); }
   mkdirSync(join(repo, 'graphs', 'triggers'), { recursive: true });
   writeFileSync(join(repo, 'graphs', 'triggers', 'op-landing-auditor.yaml'), 'id: op-landing-auditor\n');
@@ -71,24 +74,26 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     expect(organViewTarget(op)).toBe('op-organ');
     expect(organTabTitle(op)).toBe('OP');
     expect(op.autoOpen).toBe(true);
-    expect(op.talkPeers).toEqual(['OP', 'CLAUDE-OP', 'CROWN']);
+    expect(op.talkPeers).toEqual(['OP', 'DIRECTOR', 'CLAUDE-OP', 'CROWN']);
   });
 
-  test('snapshot: members (two not landed yet · run-doctor never ticked) · KPI chips · the doctor episode as «지금 가장 중요한 것»', () => {
+  test('snapshot: members (two not landed yet · run-doctor ⊕ the doctor are TC members since RNR-LEDGER-SYNC-TC-SPACE — the doctor is a read feed, not a member) · KPI chips · the doctor episode as «지금 가장 중요한 것»', () => {
     const { repo, state } = world();
     const s = collectOrganView({ repo, stateRoot: state, now: NOW, decl: op, unread: () => 2, timeZone: 'Asia/Seoul', git: () => ({ branch: 'master', dirty: true }) });
     expect(s.state).toBe('alive');
-    expect(s.members.map(m => `${m.label}:${m.state}`)).toEqual(['COS:alive', 'Doctor:alive', 'Org:alive', 'run-doctor:never', '착지감사:alive', 'CEO틱:unlanded', '감독:unlanded']);
+    expect(s.members.map(m => `${m.label}:${m.state}`)).toEqual(['COS:alive', 'Org:alive', '착지감사:alive', 'CEO틱:unlanded', '감독:unlanded']);
     const head = organHeader(s, 150);
     expect(head).toEqual([
-      '● OP * master · COO · 멤버 4/5 살아 있음 (+2 착지 전) [● 살아 있음]',
+      '● OP * master · COO · 멤버 3/3 살아 있음 (+2 착지 전) [● 살아 있음]',
       '  캡틴 COS · 공간 OP · 대화 = COS 접수 (crown 우편은 Director) · 정의 graphs/loop-agents/_organs/op/organ.yaml',
       '  KPI [✕ 착지/h 11 (목표 ≥50)] [✕ 초록/h 9 (목표 ≥10)] [✕ 미답 2 (목표 =0)] [✕ 열린 막힘 1 (목표 =0)]',
       '  ✕ 가장 앞 빨강 = review · review_tick_health 74 · 주인 REVIEW-LOOP · 처방 Recover the review tick and clear backoff · 기한 12:28 · 실패 1 · 확인 re…',
-      '  멤버 ● COS 3분 · ● Doctor 4분 · ● Org 1분 · ○ run-doctor 틱 없음 · ● 착지감사 12분 · [아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER]',
-      '       [아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
+      '  멤버 ● COS 3분 · ● Org 1분 · ● 착지감사 12분 · [아직 착지 전 · CEO틱 OP-ELAN-THINK-LAYER] · [아직 착지 전 · 감독 OP-ELAN-INSPECTOR]',
     ]);
-    expect(colorizeLoopView(head[5]!)).toContain('\x1b[2m[아직 착지 전 · 감독 OP-ELAN-INSPECTOR]\x1b[22m');
+    // r1 must 1: the doctor's feed is READ (KPI chips · «지금 가장 중요한 것» above) but it is not an OP member (no chip · not counted)
+    expect(op.feeds.find(f => f.id === 'doctor')?.read).toBe(true);
+    expect(s.members.some(m => m.ref === 'resident:bottleneck-doctor' || m.id === 'doctor')).toBe(false);
+    expect(colorizeLoopView(head[4]!)).toContain('\x1b[2m[아직 착지 전 · 감독 OP-ELAN-INSPECTOR]\x1b[22m');
   });
 
   test('the members\' rows merge into one folded timeline (repeated doctor «ongoing» and COS intake fold · the audit\'s failed repair is red)', () => {
@@ -102,7 +107,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     expect(body).toContain('  ✉ 12:09 COS 접수 · direct → ORG-SENSOR · [사건 bounce:TC · P1] 받음 확인 실패 ×3 (12:05부터)');
     expect(body).toContain('  ✕ 12:08 착지감사 · 거절 61/60분 · 1위 build-red 24 → TRAIN-MANAGER · 수리 2 (실패 1)');
     expect(body).toContain('  ◆ 12:16 Doctor · ongoing · review_tick_health 74 · 착지 11/h 초록 9/h ×3 (12:04부터)');
-    expect(body.at(-1)).toBe('기관 OP · 멤버 4/7 · 캡틴 COS 마지막 틱 3분 전 · 사실 5 │ ↑↓/jk g/G · ctrl+o 펼치기 · q 나가기 · r 새로 읽기');
+    expect(body.at(-1)).toBe('기관 OP · 멤버 3/5 · 캡틴 COS 마지막 틱 3분 전 · 사실 5 │ ↑↓/jk g/G · ctrl+o 펼치기 · q 나가기 · r 새로 읽기');
   });
 
   test('els: organs[] row kind=organ · the organ tab (known by its command) heads its space group above the master tab', () => {
@@ -110,7 +115,7 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     const rows = organElsRows({ repo, stateRoot: state, now: NOW, decls: [op], listing: { workspaces: [{ id: 'w1', name: 'OP' }],
       panes: [{ command: ['bun', 'bin/elanous.mjs', 'loop', 'view', 'op-organ'], address: 'els:w1/t9/p9' }] } });
     expect(rows).toEqual([{ kind: 'organ', organ: 'op', target: 'op-organ', title: 'OP', workspace: 'OP', workspaceId: 'w1', state: 'alive',
-      members: { alive: 4, total: 7, unlanded: 2 }, viewTab: 'els:w1/t9/p9' }]);
+      members: { alive: 3, total: 5, unlanded: 2 }, viewTab: 'els:w1/t9/p9' }]);
     expect(isOrganTabRow({ title: 'OP', command: ['bun', 'bin/elanous.mjs', 'loop', 'view', 'op-organ'] })).toBe(true);
     expect(isOrganTabRow({ title: 'OP' })).toBe(false);          // the master OP tab is not the organ tab
     expect(isOrganTabRow({ title: '★ OP 엘란(기관) ' })).toBe(true); // the old title until the reconciler renames it
@@ -135,11 +140,11 @@ describe('OP-ELAN-VIEW — the OP organ in the elan tab layout', () => {
     expect(spoken).toEqual([]);                                   // never mailed
     expect(sess.talk()!.note).toBe('✓ /status 로컬 계산 (우편 아님)');
     expect(sess.talk()!.local!.map(a => a.cmd)).toEqual(['/status']);
-    expect(sess.talk()!.local![0]!.body.split('\n')[0]).toBe('OP 살아 있음 · 멤버 4/7 살아 있음 · 캡틴 COS 마지막 틱 3분 전');
+    expect(sess.talk()!.local![0]!.body.split('\n')[0]).toBe('OP 살아 있음 · 멤버 3/5 살아 있음 · 캡틴 COS 마지막 틱 3분 전');
     for (const k of ['/why-stuck', '\r']) sess.key(k);
     expect(sess.talk()!.local![1]!.body.split('\n')).toEqual([
       '가장 앞 빨강 = review · review_tick_health 74 · 주인 REVIEW-LOOP · 처방 Recover the review tick and clear backoff · 기한 12:28 · 실패 1 · 확인 review_tick_health==0',
-      '근거 멤버 run-doctor 틱 없음', '할 일: REVIEW-LOOP · 12:28']);
+      '할 일: REVIEW-LOOP · 12:28']);
     const frame = sess.frame(160, 40).join('\n');
     expect(frame).toContain('나 · 12:20 · /why-stuck · 로컬 계산 (우편 아님)');
     for (const k of ['착지 왜 느려?', '\r']) sess.key(k);

@@ -1,3 +1,4 @@
+import '../platform/windows-child-hide-install.js';
 /** Narrow Next TUI child entry: the parent already resolved its state root. */
 import { setElanousConfigDir } from '../elanous-config-dir.js';
 

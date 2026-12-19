@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-LOAD-ACT-BODY": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "A host over the act line for sustain_min is drained once, its two certain orphans (PPID 1 · our work shapes · no live registration) are reaped by exact PID, the file-event daemon · els holder · leased runner · TUI get one OP card, the drain is released on recovery, and the repair switch off reaps nothing."
+    }
+  }
+}

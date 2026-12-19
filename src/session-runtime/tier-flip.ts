@@ -154,6 +154,17 @@ function isImplicitlyDeferredByName(name: string): boolean {
  *  the Agent capsule toolkit, so no seat turn ever saw it (5497ec9 re-measure). */
 export const SEAT_IMMEDIATE_SEARCH_TOOLS: ReadonlySet<string> = new Set(['Grep', 'Glob', 'ListDir', 'Read', 'DocsSearch']);
 
+/** DIRECTOR-AGENT-COLLECT-IMMEDIATE (12-19 · D축 live drill) — a seat whose `Agent` tool is immediate must also see the
+ *  tools that supervise and collect what it launched. Deferred, the director launched a repair subagent, the agent finished
+ *  in 37s, and the director told the operator «still running» two minutes later: AgentOutput had 0 calls in 3h of seat turns
+ *  because its schema sat behind ToolSearch. Launch, supervise and collect are one door. */
+export const SEAT_IMMEDIATE_AGENT_SUPERVISION_TOOLS: ReadonlySet<string> = new Set(['AgentOutput', 'AgentList', 'AgentStop']);
+
+/** Tools a coordinator seat (OP · DIRECTOR) keeps searchable but out of the session prefix. The two immediate sets above
+ *  win over this mark even if a name is added here again. */
+// Plan nudges require update_plan directly in the provider tool list, including on ACP.
+export const COORDINATOR_DEFERRED_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'memory_delete', 'memory_search']);
+
 function isDynamicallyDeferred(spec: LLMToolSpec): boolean {
   const policy = spec as LLMToolSpec & { alwaysLoad?: boolean; shouldDefer?: boolean };
   return policy.alwaysLoad === false && policy.shouldDefer === true;
@@ -198,7 +209,8 @@ function splitDeferredToolSpecsInternal(
       seen.add(name);
       continue;
     }
-    if (spec.coordinatorDefer && entry?.toolSearchable !== false && !SEAT_IMMEDIATE_SEARCH_TOOLS.has(spec.name)) {
+    if (spec.coordinatorDefer && entry?.toolSearchable !== false && !SEAT_IMMEDIATE_SEARCH_TOOLS.has(spec.name)
+      && !SEAT_IMMEDIATE_AGENT_SUPERVISION_TOOLS.has(spec.name)) {
       const name = entry?.displayName ?? spec.name;
       if (!seen.has(name)) deferred.push({ name, summary: entry?.promptSummary ?? synthesiseFallbackSummary(spec) });
       seen.add(name);

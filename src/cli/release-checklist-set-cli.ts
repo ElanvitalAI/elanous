@@ -16,6 +16,7 @@ import { parseElsLs } from '../els/els-self-context.js';
 import { CliUserError } from './cli-user-error.js';
 import { callerSeat } from '../kit/mail-route/sender.js';
 import { CONTRACT_OPTION_HELP, PROOF_COMMAND_OPTION_HELP, PROOF_UNIVERSE_OPTION_HELP, REASON_OPTION_HELP, prepareChecklistAmend, reportChecklistAmend } from './release-checklist-amend.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 function ceoMinutes(value: string): number {
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new CliUserError('대표 손 분량은 0 이상의 정수 분이어야 한다');
@@ -37,7 +38,7 @@ export interface ChecklistGreenSignerVerdict {
 export function authorizeChecklistGreenSigner(input: { status: string | undefined; seat: string | undefined }): ChecklistGreenSignerVerdict {
   if (input.status !== 'green') return { allowed: true, seat: null, refuse: null };
   const seat = (input.seat ?? '').trim();
-  if (seat === 'OP' || seat.startsWith('JUD') || seat.startsWith('REVIEW')) {
+  if (isOpFaceSeat(seat) || seat.startsWith('JUD') || seat.startsWith('REVIEW')) {
     return { allowed: true, seat, refuse: null };
   }
   if (seat === '') {

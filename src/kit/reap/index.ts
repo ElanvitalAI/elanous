@@ -177,7 +177,8 @@ const defaultKillTimeoutMs = 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 const maxPsBufferBytes = 32 * 1024 * 1024; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 const lockStaleMs = 2 * 60_000; // 출처: 내부 문서 `RFC-ONE-RUNTIME`
 
-function runShell(host: string, script: string, timeoutMs = defaultRunTimeoutMs): { ok: boolean; out: string } {
+/** The one local-or-ssh shell door of the reaper (BatchMode · bounded) — GUARDIAN-LOAD-ACT-BODY reads its process table here too. */
+export function runShell(host: string, script: string, timeoutMs = defaultRunTimeoutMs): { ok: boolean; out: string } {
   const local = host === shortHost();
   const r = local
     ? spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: maxPsBufferBytes })

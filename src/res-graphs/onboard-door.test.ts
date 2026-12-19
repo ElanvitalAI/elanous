@@ -14,6 +14,7 @@ import { writeHost } from '../resource-ledger/host-registry.js';
 import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
 import { loadDoor, matchDoor, fillStep, unitsOf, parseDoor } from '../kit/mail-act-door/index.js';
 import { agentRightsFor, checkArgv } from '../kit/agent-rights/profile.js';
+import { liveWriteRows } from '../kit/host-readiness/live.js';
 
 const REPO = resolve(import.meta.dir, '../..');
 
@@ -66,6 +67,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       writeFileSync(policy, JSON.stringify({ hosts: { 'spot-test': { paid: true, paidApproved: true, health: 'healthy' } } }));
       process.env.RESOURCE_FACTS_LEDGER = ledger; process.env.RESOURCE_FACTS_POLICY = policy; resetResourceFactsCache();
       expect(writeHost({ op: 'add', host: 'spot-test', kind: 'vm', by: 'GUARDIAN', reason: 'fixture', health: 'ready', addTags: ['role:test-shard'] }, { ledgerPath: ledger, now }).result).toBe('applied');
+      liveWriteRows([{ host: 'spot-test', row: { verdict: 'ready', at: new Date(now.getTime() + 1000).toISOString(), failed: [] } }], ledger, now); // HOST-READINESS-GATE: probe passed after the health write
       expect(hostsFor('tsc', { capacity: null })).toContain('spot-test');
       const result = onboardHost(root, 'spot-test', { requester: 'guardian-spot', reason: 'source test' }, {
         now: () => now, registryLedgerPath: ledger, actuate: fakeAct({}),

@@ -132,7 +132,7 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
     const key = revKey(desired);
     if (handled.get(sessionId) === key) return { kind: 'unchanged' };
     // A seat directive written after this desired row (a DSP claim for a hand) is the newer choice — newest wins.
-    const directive = (require('../seat/model-by-difficulty.js') as typeof import('../seat/model-by-difficulty.js')).readSeatModelDirective(instanceRootOf(deps), seat);
+    const directive = (require('../seat/model-by-difficulty.js') as typeof import('../seat/model-by-difficulty.js')).applicableSeatModelDirective(instanceRootOf(deps), seat);
     if (directive && Date.parse(directive.at) > Date.parse(desired.updatedAt)) {
       handled.set(sessionId, key);
       debug.log('seat', 'seat.model-desired-skipped', { seat, sessionId, revision: desired.revision, why: 'newer seat directive', directiveAt: directive.at });

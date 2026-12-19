@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-ELN-MODEL-ARGV-4-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Child exit and fleet restart preserve terminal registry rows and selected models."
+    }
+  }
+}

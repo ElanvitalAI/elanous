@@ -43,6 +43,12 @@ hq-standby-drill:
 hq-golden-bake:
   command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/hq-golden-bake.sh" --apply --boot-test --refresh-warm'
   timeout_ms: 4200000 # builder boot 2 min + install/nexus build ≤ 15 min + image ≤ 20 min + boot test 5 min + margin
+# DR-GOLDEN-DAILY-IMAGE-ONLY (OP 12-19): the daily trigger bakes the image and promotes it only after the boot-test canary —
+# no warm-disk refresh. Replacing the warm hq-cloud disk needs the tailnet join (orphan nodes still hold the hq-cloud name);
+# that step returns as DR-WARM-DISK-REFRESH after GUARDIAN-TAILNET-ORPHAN-CLEAN. hq-golden-bake (above) keeps the full form for it.
+hq-golden-bake-image:
+  command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/hq-golden-bake.sh" --apply --boot-test'
+  timeout_ms: 4200000 # same bake and boot test as hq-golden-bake, minus the warm refresh
 # DR-CREDENTIAL-VAULT ⊕ POST-LAND-CORE-45959: 30-min DR credential bundle sync (graphs/triggers/cred-vault-sync.yaml).
 cred-vault-sync:
   command: 'bash "$ELANOUS_GRAPH_DIR/../../scripts/dr/cred-watch.sh"'
@@ -538,6 +544,16 @@ host-registry-reconcile-verify:
 host-registry-reconcile-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-reconcile.ts" autopsy'
   timeout_ms: 30000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
+# HOST-READINESS-GATE (graphs/triggers/host-readiness.yaml · graphs/loop-agents/guardian/nodes/host-readiness.ts · src/kit/host-readiness).
+host-readiness-sweep:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" sweep'
+  timeout_ms: 300000 # probes only (≤ 40 s each · 8 at once · a 40-host fleet = 5 waves ≈ 200 s) ⊕ one ledger lock ⊕ the report.
+host-readiness-verify:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" verify'
+  timeout_ms: 30000 # one file read.
+host-readiness-autopsy:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-readiness.ts" autopsy'
+  timeout_ms: 30000 # one report read ⊕ one autopsy row ⊕ GUARDIAN memory read/write.
 # HOST-CHANGE-RECORD (graphs/triggers/host-change-react.yaml · graphs/loop-agents/guardian/nodes/host-change.ts).
 host-change-react:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-change.ts" react'
@@ -563,6 +579,9 @@ land-repair-organ-verify:
 land-repair-organ-autopsy:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/elan-organ/organ-run-nodes.ts" autopsy land-repair'
   timeout_ms: 30000 # one file read ⊕ one row append.
+op-core-waiver-audit-digest:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" land graph op-core-waiver-audit --post-cos --json >/dev/null && echo "{\"outcome\":\"ok\"}" || echo "{\"outcome\":\"fail\"}"'
+  timeout_ms: 60000 # one ledger read ⊕ ≤ 1 msg post ⊕ one marker write.
 op-landing-audit-run:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/landing-audit/live.ts"'
   timeout_ms: 900000 # ≤ top_n × acts_per_class_max (15) eln door calls × act_timeout_ms 60 s (graphs/policies/op-landing-audit.yaml)

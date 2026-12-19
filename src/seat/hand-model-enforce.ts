@@ -12,6 +12,7 @@
 //   exempt  — OP 좌석(terra = OP 전용 · hands.yaml TERRA-OP-ONLY)은 자동 전환 금지.
 // 운영 readback: «정책 밖 모델 탭 n(…)»(0 = green) — 가디언 KPI out_of_policy_model_tabs at_most 0.
 
+import { isSeatCoordinator } from '../kit/seat-area/index.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -114,7 +115,7 @@ export interface HandModelEnforceReceipt {
 
 export type HandModelVerdict =
   | { readonly kind: 'ok'; readonly seat: string; readonly model: string; readonly expected: string }
-  | { readonly kind: 'exempt'; readonly seat: string; readonly model: string; readonly why: 'op-seat' | 'agy-subscription' }
+  | { readonly kind: 'exempt'; readonly seat: string; readonly model: string; readonly why: 'op-seat' | 'coordinator' | 'agy-subscription' }
   | {
       readonly kind: 'switch';
       readonly seat: string;
@@ -170,7 +171,7 @@ export function sameHandModel(observed: string, pick: { readonly provider?: stri
   return o === bare || o === withProvider || o.endsWith(`/${bare}`);
 }
 
-export const isHandSeat = (seat: string): boolean => /^HAND[-_]/i.test(String(seat ?? '').trim());
+export const isHandSeat = (seat: string): boolean => /^HAND[-_]/i.test(String(seat ?? '').trim()) && !isSeatCoordinator(seat);
 const isClaudeRuntime = (runtime: string | undefined): boolean => /^claude/i.test(String(runtime ?? ''));
 const isAgyRuntime = (runtime: string | undefined): boolean => /^agy$/i.test(String(runtime ?? '').trim());
 const isElnRuntime = (runtime: string | undefined): boolean => String(runtime ?? 'eln').trim().toLowerCase() === 'eln';
@@ -283,6 +284,11 @@ export function enforceHandModelPolicy(rows: readonly HandModelTabRow[], env: Ha
     if (seat === opSeat) {
       verdicts.push({ kind: 'exempt', seat, model: row.model, why: 'op-seat' });
       lines.push(`${seat} ${row.model || '(?)'} — exempt(OP 좌석 — terra = OP 전용, 자동 전환 금지)`);
+      continue;
+    }
+    if (isSeatCoordinator(seat)) {
+      verdicts.push({ kind: 'exempt', seat, model: row.model, why: 'coordinator' });
+      lines.push(`${seat} — coordinator keeps its seat model`);
       continue;
     }
     if (isAgyRuntime(row.runtime) && !String(row.model ?? '').trim()) {

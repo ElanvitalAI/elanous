@@ -17,6 +17,7 @@ import { parse as parseYaml } from 'yaml';
 import { resolveVerb, shippedVerbCatalog, type VerbCatalog } from '../../graph-runner/verb-catalog.js';
 import { parseAggregateSpec, type AggregateSpec } from './aggregate-package.js';
 import { installedOrganPacks, packOrgansDir, packTemplatesDir, type InstalledOrganPack } from './organ-packs.js';
+import { defaultSnapshotDir, repoLiaisonSource, type LiaisonSource, type LiaisonSourceKind } from './liaison-members.js';
 
 export const ORGAN_API = 'elanous/elan-organ@1';
 export type OrganLevel = 'shadow' | 'live' | 'off';
@@ -51,6 +52,10 @@ export interface OrganMember {
   readonly label?: string;
   readonly color?: string;
   readonly duty: string;
+  /** ORGAN-MEMBERS-FROM-LIAISON: generated from liaison-map `up:` (members_from) — the membership is the liaison row, not this file. */
+  readonly fromLiaison?: true;
+  /** ORGAN-MEMBERS-FROM-LIAISON: a helper used as a door (`borrow:` · MK/UX borrow DSP · RUN-DOCTOR) — not a member of this organ. */
+  readonly borrowed?: true;
 }
 
 export interface OrganKpiSpec { readonly name: string; readonly dir: 'at_most' | 'at_least'; readonly target: number }
@@ -65,7 +70,11 @@ export interface OrganSpec {
   /** A contested hand goes to the lower number first. */
   readonly priority: number;
   readonly members: readonly OrganMember[];
-  readonly form: { readonly source: string; readonly unitsAtLeast: number; readonly windowMin: number; readonly repairProgressMin?: number; readonly agedFailMin?: number };
+  readonly form: { readonly source: string; readonly unitsAtLeast: number; readonly windowMin: number; readonly repairProgressMin?: number; readonly agedFailMin?: number;
+    /** TC-ELAN-ACT-ZERO: the front-red row's due (min) · absent = the wait target (or window) as before */
+    readonly rxDueMin?: number;
+    /** TC-ELAN-ACT-ZERO: the addresses a missed front-red row climbs through before the policy tail (OP · DIRECTOR) · absent = the organ's own address */
+    readonly rxLadder?: readonly string[] };
   readonly dissolve: { readonly whenAllDone: boolean; readonly onBudgetExhausted: boolean; readonly idleMin: number };
   readonly budget: { readonly elanRunsMax: number; readonly wallMin: number };
   /** A resident member whose last tick is older than this is down. */
@@ -93,6 +102,9 @@ export interface OrganSpec {
    *  the consistency checks (closed vocabulary · kit/elan-organ/aggregate.ts) with the exit each failure takes, `resolve` = what the
    *  captain does on a conflict (serialize = re-run the conflicting parts one after another) at most `maxRounds` times. */
   readonly aggregate?: OrganAggregateSpec;
+  /** ORGAN-MEMBERS-FROM-LIAISON: `members_from.liaison` — the owner · the generated agents · slot roles no child fills (dropped from
+   *  captain.order / subscribers) · where the children came from (liaison · last good snapshot · none). */
+  readonly liaison?: { readonly owner: string; readonly generated: readonly string[]; readonly unfilled: readonly string[]; readonly source: LiaisonSourceKind };
 }
 export interface OrganAggregateSpec {
   readonly call: string;
@@ -141,7 +153,7 @@ export const handRoleOf = (s: OrganSpec): OrganMember | undefined => s.members.f
 export const memberRef = (m: OrganMember): string => (m.kind === 'resident' ? `resident:${m.agent}` : m.kind === 'task' ? `task:${m.template}` : `hand:${m.role}`);
 
 /** Parse one organ.yaml. Pure (text in) — errors name the field. */
-export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: string[] } {
+export function parseOrganSpec(text: string, liaison?: LiaisonSource): { spec: OrganSpec | null; errors: string[] } {
   const errors: string[] = [];
   let doc: Record<string, unknown>;
   try { doc = (parseYaml(text) ?? {}) as Record<string, unknown>; } catch (e) { return { spec: null, errors: [`yaml: ${(e as Error).message.split('\n')[0]}`] }; }
@@ -184,6 +196,34 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
     }
     else members.push({ ...base, perSlot: num(m.per_slot, `${at}.per_slot`) });
   }
+  // ORGAN-MEMBERS-FROM-LIAISON: `borrow:` — helpers used as doors (resident · borrowed) · `members_from:` — the generated members
+  for (const [i, raw] of (Array.isArray(doc.borrow) ? doc.borrow : doc.borrow === undefined ? [] : (errors.push('borrow: list'), [])).entries()) {
+    const m = obj(raw, `borrow[${i}]`);
+    members.push({ role: str(m.role, `borrow[${i}].role`), kind: 'resident', agent: str(m.agent, `borrow[${i}].agent`), duty: str(m.duty, `borrow[${i}].duty`), borrowed: true,
+      ...(typeof m.label === 'string' && m.label.trim() ? { label: m.label.trim() } : {}) });
+  }
+  let liaisonInfo: OrganSpec['liaison'];
+  if (doc.members_from !== undefined) {
+    const mf = obj(doc.members_from, 'members_from');
+    const owner = str(mf.liaison, 'members_from.liaison').toUpperCase();
+    const slots = new Map<string, { role: string; label?: string; duty?: string }>();
+    for (const [role, raw] of Object.entries(mf.slots === undefined ? {} : obj(mf.slots, 'members_from.slots'))) {
+      const sl = typeof raw === 'string' ? { agent: raw } : obj(raw, `members_from.slots.${role}`);
+      const agent = str(sl.agent, `members_from.slots.${role}.agent`);
+      if (slots.has(agent)) errors.push(`members_from.slots: ${agent} fills two slots`);
+      slots.set(agent, { role, ...(typeof sl.label === 'string' ? { label: sl.label } : {}), ...(typeof sl.duty === 'string' ? { duty: sl.duty } : {}) });
+    }
+    const src = (liaison ?? repoLiaisonSource(REPO, defaultSnapshotDir())).childrenOf(owner);
+    const generated: string[] = [];
+    for (const c of src.children) {
+      if (members.some(m => m.agent === c.agent && !m.borrowed)) continue; // the convener (or an explicit member) is already there
+      const slot = slots.get(c.agent);
+      members.push({ role: slot?.role ?? c.agent, kind: 'resident', agent: c.agent, duty: slot?.duty ?? c.duty, label: slot?.label ?? c.address, fromLiaison: true });
+      generated.push(c.agent);
+    }
+    const unfilled = [...slots.entries()].filter(([agent]) => !generated.includes(agent)).map(([, v]) => v.role);
+    liaisonInfo = { owner, generated, unfilled, source: src.source };
+  }
   if (!members.some(m => m.role === 'convener' && m.kind === 'resident')) errors.push('members: one resident member with role convener');
   // one task member per department lane (ELAN-ORGAN-LIVE-STARTELAN · a unit's `role` picks its member · no role = the first)
   if (members.filter(m => m.kind === 'task').length < 1) errors.push('members: at least one task member (the Elan template the work splits over)');
@@ -213,7 +253,9 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
     organs[k] = v as string[];
   }
   const cap = obj(doc.captain, 'captain');
-  const order = Array.isArray(cap.order) ? cap.order.filter((x): x is string => typeof x === 'string') : [];
+  // an unfilled liaison slot (its agent climbs elsewhere now) drops out of the captain order and the subscribers — never an error
+  const filled = (r: string): boolean => !liaisonInfo?.unfilled.includes(r);
+  const order = Array.isArray(cap.order) ? cap.order.filter((x): x is string => typeof x === 'string').filter(filled) : [];
   if (!order.length) errors.push('captain.order: list of member roles');
   for (const r of order) if (!members.some(m => m.role === r)) errors.push(`captain.order: no member role ${r}`);
   if (order.some(r => members.find(m => m.role === r)?.kind === 'hand')) errors.push('captain.order: a hand is not an Elan (no captain)');
@@ -228,7 +270,7 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
   if (!verbs.length) errors.push('verbs: required list (the TA verbs the task Elans run)');
   const sig = obj(doc.signals, 'signals');
   const topics = Array.isArray(sig.topics) ? sig.topics.filter((x): x is string => typeof x === 'string') : [];
-  const subscribers = Array.isArray(sig.subscribers) ? sig.subscribers.filter((x): x is string => typeof x === 'string') : [];
+  const subscribers = Array.isArray(sig.subscribers) ? sig.subscribers.filter((x): x is string => typeof x === 'string').filter(filled) : [];
   if (!topics.length) errors.push('signals.topics: required list');
   for (const r of subscribers) if (!members.some(m => m.role === r)) errors.push(`signals.subscribers: no member role ${r}`);
   const supRaw = doc.supervisor === undefined ? {} : obj(doc.supervisor, 'supervisor');
@@ -242,6 +284,8 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
     form: { source: str(form.source, 'form.source'), unitsAtLeast: num(form.units_at_least, 'form.units_at_least'), windowMin: num(form.window_min, 'form.window_min'),
       ...(form.repair_progress_min === undefined ? {} : { repairProgressMin: num(form.repair_progress_min, 'form.repair_progress_min') }),
       ...(form.aged_fail_min === undefined ? {} : { agedFailMin: num(form.aged_fail_min, 'form.aged_fail_min') }),
+      ...(form.rx_due_min === undefined ? {} : { rxDueMin: num(form.rx_due_min, 'form.rx_due_min') }),
+      ...(form.rx_ladder === undefined ? {} : { rxLadder: list(form.rx_ladder, 'form.rx_ladder').map(a => a.toUpperCase()) }),
     },
     dissolve: { whenAllDone: bool(dis.when_all_done, 'dissolve.when_all_done'), onBudgetExhausted: bool(dis.on_budget_exhausted, 'dissolve.on_budget_exhausted'), idleMin: num(dis.idle_min, 'dissolve.idle_min') },
     budget: { elanRunsMax: num(bud.elan_runs_max, 'budget.elan_runs_max'), wallMin: num(bud.wall_min, 'budget.wall_min') },
@@ -249,6 +293,7 @@ export function parseOrganSpec(text: string): { spec: OrganSpec | null; errors: 
     contract: { kpis, organs },
     captain: { order }, verbs, signals: { topics, subscribers }, supervisor,
     ...(doc.aggregate === undefined ? {} : { aggregate: parseAggregate(obj(doc.aggregate, 'aggregate'), num, errors) }),
+    ...(liaisonInfo ? { liaison: liaisonInfo } : {}),
   };
   // aggregate@1 over artifact envelopes (ELAN-ORGAN-AGGREGATE-CHECK · aggregate-package.ts) — its own key; `aggregate:` above is the
   // dev-mission captain's file/unit checks (#42334 · aggregate.ts)
@@ -319,12 +364,12 @@ export function resolveMembers(spec: OrganSpec, repo = REPO, packTemplates: read
 
 /** All declared organs (one dir per organ · organ.yaml). A refused file is returned with its errors, never dropped. */
 export function loadOrgans(repo = REPO, catalog: VerbCatalog | null = shippedVerbCatalog().catalog,
-  packs: readonly InstalledOrganPack[] = installedOrganPacks()): LoadedOrgan[] {
+  packs: readonly InstalledOrganPack[] = installedOrganPacks(), liaison: LiaisonSource = repoLiaisonSource(repo, defaultSnapshotDir())): LoadedOrgan[] {
   const repoTemplates = join(repo, 'graphs', 'loop-agents', '_templates');
   const one = (root: string, name: string, source: string, packTemplates: readonly string[]): LoadedOrgan[] => {
     const file = join(root, name, 'organ.yaml');
     if (!existsSync(file)) return [];
-    const { spec, errors } = parseOrganSpec(readFileSync(file, 'utf8'));
+    const { spec, errors } = parseOrganSpec(readFileSync(file, 'utf8'), liaison);
     const errs = spec && spec.id !== name ? [`id ${spec.id} ≠ directory ${name}`] : errors;
     const ok = spec && !errs.length ? withVerbCalls(spec, catalog) : null;
     return [{ dir: join(root, name), name, spec: ok, errors: errs, members: ok ? resolveMembers(ok, repo, packTemplates) : [], verbs: ok ? resolveVerbs(ok) : [],

@@ -18,10 +18,10 @@ export interface FakeMacSigning {
   readonly unlocks: string[];
 }
 
-export function fakeMacSigning(policy: MacSignPolicy, options: { missing?: string; gatekeeperSource?: string; unlockStatus?: number } = {}): FakeMacSigning {
+export function fakeMacSigning(policy: MacSignPolicy, options: { missing?: string; gatekeeperSource?: string; unlockStatus?: number; keychainPath?: string } = {}): FakeMacSigning {
   const values: Record<string, string> = {
     [policy.identity_secret]: `${policy.identity_prefix} Scene Signer (SCENE00001)`,
-    [policy.keychain_secret]: '/scene/keychains/signing.keychain-db',
+    [policy.keychain_secret]: options.keychainPath ?? '/scene/keychains/signing.keychain-db',
     [policy.notary_profile_secret]: 'scene-notary',
     [policy.keychain_password_secret]: FAKE_KEYCHAIN_PASSWORD,
   };

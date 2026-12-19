@@ -2929,7 +2929,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       .catch(e => { try { row({ pr: job.pr, head: job.head, event: 'refused', cls: 'land-error', why: `land job threw: ${String(e).slice(0, 200)}` }); } catch { /* the resume path still resolves it next tick */ } })));
     const landedAt = wallClock();
     // Source: LAND-TICK-FINISHER-BUDGET (300s) minus the live ghRun timeout (60s).
-    // Reserve the last call's runtime once across the whole phase, including both signal hooks.
+    // Reserve the last call's runtime once across the whole phase, except for reporting already completed lands.
     const canStart = () => wallClock() - landedAt < 240_000;
     const finSteps = {
       retargetMs: 0, retargetCalls: 0, earlyIntegrateMs: 0, earlyIntegrateCalls: 0,
@@ -3003,7 +3003,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // and a row written only at the very end read as «no signal» to the allocator, which pinned the cap.
     const signalStart = wallClock();
     finSteps.retargetMs = signalStart - landedAt;
-    if (!d.dry && !d.synthetic && d.stageSignal && canStart()) { finSteps.signalCalls++; try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
+    if (!d.dry && !d.synthetic && d.stageSignal && (out.landed.length > 0 || canStart())) { finSteps.signalCalls++; try { d.stageSignal(out, rows.slice(firstNewRow), now); } catch { /* fail-open: the allocator keeps its last cap */ } }
     const earlyStart = wallClock();
     finSteps.signalMs = earlyStart - signalStart;
     const signalCut = rows.length;

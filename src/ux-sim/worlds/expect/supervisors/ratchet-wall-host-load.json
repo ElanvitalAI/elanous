@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RATCHET-WALL-HOST-LOAD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Two train requests overlap on one worker. The second skips a RAM-short host and a locked host, then the released host accepts a new policy wall."
+    }
+  }
+}

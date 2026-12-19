@@ -6,7 +6,7 @@
 //   - 2,900,000 + 200,000 = 3,100,000 (>100%) -> denied (exec=0) + OP/CEO decision card
 //   - catalog host lookup (from DEFAULT_HOSTS) + fail-closed on unknown VM or missing policy
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendVmSpendRow } from '../budget-meter/vm-monthly-cap.js';
@@ -30,6 +30,15 @@ function makeRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), 'vm-budget-guard-'));
   temps.push(dir);
   return dir;
+}
+
+/** the scenarios below are written against the 3,000,000 KRW month — a copy of the shipped policy with only that number pinned (the
+ *  shipped cap moves by CEO · 12-19 10:2x → 4,200,000 · asserted by name in budget-meter/vm-monthly-cap.test.ts) */
+function pinned3m(root: string): string {
+  const shipped = readFileSync(join(import.meta.dir, '../../../graphs/policies/vm-budget.yaml'), 'utf8');
+  const out = join(root, 'vm-budget-3m.yaml');
+  writeFileSync(out, shipped.replace(/^monthly_cap_krw: \d+/mu, 'monthly_cap_krw: 3000000'));
+  return out;
 }
 
 function makeLivePortsWithStubExec(stateRoot: string, opts: { budgetPolicyPath?: string } = {}) {
@@ -84,7 +93,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
     });
 
     // 1. 200만 + 5만 (25,000/h * 2h) = 205만 <= 300만 (68.3%) -> allowed, 0 cards
-    const p1 = makeLivePortsWithStubExec(root);
+    const p1 = makeLivePortsWithStubExec(root, { budgetPolicyPath: pinned3m(root) });
     const r1 = await runProfileCommand(
       eff,
       { cmd: 'run', argv: ['eln', 'vm', 'start', SYNTHETIC_VM, '--hourly-krw', '25000', '--hours', '2'] },
@@ -101,7 +110,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
       vm: 'dec-vm-2',
       costKrw: 350_000,
     });
-    const p2 = makeLivePortsWithStubExec(root);
+    const p2 = makeLivePortsWithStubExec(root, { budgetPolicyPath: pinned3m(root) });
     const r2 = await runProfileCommand(
       eff,
       { cmd: 'run', argv: ['eln', 'vm', 'start', SYNTHETIC_VM, '--hourly-krw', '50000', '--hours', '3'] },
@@ -122,7 +131,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
       vm: 'dec-vm-3',
       costKrw: 550_000,
     });
-    const p3 = makeLivePortsWithStubExec(root);
+    const p3 = makeLivePortsWithStubExec(root, { budgetPolicyPath: pinned3m(root) });
     const r3 = await runProfileCommand(
       eff,
       { cmd: 'run', argv: ['eln', 'vm', 'start', SYNTHETIC_VM, '--hourly-krw', '50000', '--hours', '4'] },
@@ -176,7 +185,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
 
     const runVoice = async (argv: string[]) => {
       const cards: Array<{ to: string; kind: string; body: string }> = [];
-      const { ports, execs } = makeLivePortsWithStubExec(root);
+      const { ports, execs } = makeLivePortsWithStubExec(root, { budgetPolicyPath: pinned3m(root) });
       const cmds = {
         reap: () => '',
         route: () => '',

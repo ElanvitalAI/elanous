@@ -32,6 +32,8 @@ export interface CutRolloverReceipt {
   readonly to: string;
   readonly cutEventId: string;
   readonly moved: readonly string[];
+  readonly merged: readonly string[];
+  /** Compatibility alias for merged. */
   readonly skippedAlreadyInTarget: readonly string[];
   readonly remainingEligibleInSource: number;
   readonly preserved: readonly PreservedCellSummary[];
@@ -108,7 +110,7 @@ export function tryRolloverAtCutBoard(input: {
   if (!eligibleIds.length) {
     return {
       ok: true, from: input.from, to: input.to, cutEventId,
-      moved: [], skippedAlreadyInTarget: [], remainingEligibleInSource: 0, preserved: [], at,
+      moved: [], merged: [], skippedAlreadyInTarget: [], remainingEligibleInSource: 0, preserved: [], at,
     };
   }
 
@@ -120,6 +122,7 @@ export function tryRolloverAtCutBoard(input: {
       to: res.to,
       cutEventId,
       moved: res.moved,
+      merged: res.skippedAlreadyInTarget,
       skippedAlreadyInTarget: res.skippedAlreadyInTarget,
       remainingEligibleInSource: res.remainingEligibleInSource,
       preserved: res.preserved,

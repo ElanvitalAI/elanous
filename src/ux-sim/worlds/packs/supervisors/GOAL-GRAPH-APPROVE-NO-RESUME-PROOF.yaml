@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GRAPH-APPROVE-NO-RESUME-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-GRAPH-APPROVE-NO-RESUME-PROOF.ts

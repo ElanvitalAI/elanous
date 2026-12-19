@@ -57,11 +57,10 @@ describe('brain supply receipt', () => {
   });
 
   test('no brain reaches a tool → refused with every attempt (the launch does not start)', async () => {
-    const r = await issueBrainReceipt(req({ brain: 'nope' }), contract(), port({}).port);
+    const r = await issueBrainReceipt(req(), contract(), port({}).port);
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.attempts.map((a) => [a.model, a.reason])).toEqual([
-      ['nope', 'unknown brain (not an LLM catalog route or an ACP ref)'],
       ['agy:opus-x', 'not signed in'], ['agy:gem-x', 'not signed in'], ['codex-x', 'not signed in'],
     ]);
     expect(r.refused).toContain('no brain supplied for code');
@@ -94,5 +93,17 @@ describe('brain supply receipt', () => {
     const codex = resolveBrain('terra')!;
     expect([codex.provider, codex.billing]).toEqual(['openai-codex', 'subscription']);
     expect(resolveBrain('no-such-route')).toBeNull();
+  });
+
+  test('FLEET-REPAIR-NO-COMMIT: a catalog model id rides its first subscription route (--brain gpt-6.1-terra = terra)', () => {
+    expect(resolveBrain('gpt-6.1-terra')).toEqual(resolveBrain('terra'));
+  });
+
+  test('FLEET-REPAIR-NO-COMMIT: an unknown requested brain is refused, the ladder never stands in for it', async () => {
+    const p = port({ 'agy:opus-x': { ok: true, toolCalls: 1 } });
+    const r = await issueBrainReceipt(req({ brain: 'no-such-brain' }), contract(), p.port);
+    expect(r.ok).toBe(false);
+    expect(p.pinged).toEqual([]);
+    expect(r.ok ? '' : r.refused).toContain('no-such-brain');
   });
 });

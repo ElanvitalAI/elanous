@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424293": {
+      "expect": "green",
+      "greenSince": "0.4.20 TC-MAIL-424293",
+      "reason": "A denied stale HQ query follows a refreshed lease once. Persistent denials remain visible to TC."
+    }
+  }
+}

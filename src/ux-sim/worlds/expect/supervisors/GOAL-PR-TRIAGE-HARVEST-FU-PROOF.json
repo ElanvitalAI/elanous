@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PR-TRIAGE-HARVEST-FU-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 PR-TRIAGE-HARVEST-FU",
+      "reason": "Body and review holds prevent close proposals. An up-to-date conflict refresh cannot ready a draft missing GREEN or proof."
+    }
+  }
+}

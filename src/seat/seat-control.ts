@@ -1,13 +1,14 @@
+import { isOpFaceSeat } from './director-seat.js';
 /** Caller must derive sender and host from the transport, never from request payload. Same-uid seat identity is a policy boundary. */
 export function authorizeSeatControl(input: { sender: string; target: string; sameHost: boolean }): boolean {
   return input.sameHost && input.sender.length > 0 && input.target.length > 0
-    && (input.sender === 'OP' || input.sender === 'RES-INFRA' || input.sender === input.target);
+    && (isOpFaceSeat(input.sender) || input.sender === 'RES-INFRA' || input.sender === input.target);
 }
 
-/** Provider changes are operational control: only GUARDIAN, OP, or CLAUDE-OP may target a live seat (TC #261636). */
+/** Provider changes are operational control: only GUARDIAN, OP (DIRECTOR · OP), or CLAUDE-OP may target a live seat (TC #261636). */
 export function authorizeSeatProviderControl(input: { sender: string; target: string; sameHost: boolean }): boolean {
   return input.sameHost && input.target.length > 0
-    && (input.sender === 'GUARDIAN' || input.sender === 'OP' || input.sender === 'CLAUDE-OP');
+    && (input.sender === 'GUARDIAN' || isOpFaceSeat(input.sender) || input.sender === 'CLAUDE-OP');
 }
 
 export type SeatControlMode = 'quit' | 'migrate' | 'force';

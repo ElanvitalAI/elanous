@@ -132,6 +132,9 @@ export function unansweredRows(asks: readonly OverdueAsk[], policy: Prescription
 /** The live query: asks from `watch_senders` with a reply duty whose DEADLINE passed inside the lookback (a long deadline is kept
  *  however old the ask — the window is on the deadline, never on created_at), with no reply from
  *  the recipient to the sender. Accepted, rejected, and done receipts do not substitute for a linked reply.
+ *  COORD-INBOX-REPLY (12-19 live: 12h of OP asks · strict-recipient replies 0 · 251 replies carried `forwarded-from:OP`): the COS
+ *  door (msg-store throughCosDoor) reroutes a reply addressed to the door seat into the steward's box with `forwarded-from:<seat>` —
+ *  that linked reply IS the answer to the sender, so it counts (every «미회신» row for TC · TRAIN-MANAGER · DSP … was this).
  *  `exclude` = ids already noted (state). Read-only. */
 export function overdueAsks(db: { query(sql: string): { all(...a: unknown[]): unknown[]; get(...a: unknown[]): unknown } }, policy: PrescriptionMailPolicy, now: Date, exclude: ReadonlySet<number> = new Set()): OverdueAsk[] {
   const senders = policy.overdue.watchSenders;
@@ -139,7 +142,8 @@ export function overdueAsks(db: { query(sql: string): { all(...a: unknown[]): un
   const rows = db.query(`SELECT m.id AS id, m.sender AS sender, m.recipient AS recipient, m.deadline_at AS deadline_at, m.created_at AS created_at, m.body AS body
     FROM msg_messages m WHERE m.sender IN (${senders.map(() => '?').join(',')}) AND (m.needs_ack = 1 OR m.kind = 'request' OR m.intent = 'request') AND m.deadline_at IS NOT NULL
       AND m.deadline_at < ? AND m.deadline_at >= ? AND m.recipient <> m.sender
-      AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient AND r.recipient = m.sender)
+      AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient
+        AND (r.recipient = m.sender OR instr(COALESCE(r.refs_json, ''), '"forwarded-from:' || m.sender || '"') > 0))
     ORDER BY m.id ASC LIMIT ?`)
     .all(...senders, now.toISOString(), new Date(now.getTime() - policy.overdue.lookbackH * 3_600_000).toISOString(), policy.overdue.rowsPerTickMax + exclude.size) as Array<{ id: number; sender: string; recipient: string; deadline_at: string; created_at: string; body: string }>;
   return rows.filter(r => !exclude.has(r.id)).map(r => ({ id: r.id, from: r.sender, to: r.recipient, deadlineAt: r.deadline_at, createdAt: r.created_at, body: r.body }));

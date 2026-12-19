@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-CHAT-CARD-THREE-DOORS": {
+      "expect": "green",
+      "reason": "One run links three drafts and two signals. Duplicate and blocked selections add no rows.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

@@ -3,7 +3,9 @@
 // pure `pickHost` (least load/ncpu, local before paid). Lease availability: a host whose active host slot leases reached
 // its RES capacity row is treated as reserved. A host marked unhealthy / reserved / declared off / paid-not-approved in the
 // registry or the policy file disappears from every caller without a code change.
+import { registryBlock, healthBlock } from './placement-health.js';
 import { bootPushBlocks } from './boot-quarantine.js';
+import { liveReadinessGate, readinessBlocks } from '../host-readiness/index.js';
 export {
   bootPushBlocks,
   repoMissingQuarantine,
@@ -62,9 +64,8 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   const no = (why: string): Eligibility => ({ host: f.host, ok: false, why, fact: f });
   // Unknown classes are worker-only until explicitly declared HQ-essential.
   if (f.hq && !liveHqLoadPolicy()?.essential.includes(purpose)) return no('HQ is reserved for essential workloads');
-  if (f.state && f.state !== 'active') return no(`registry state ${f.state}`);
-  if (f.registryHealth === 'unmeasured' || (!f.registryHealth && f.health === 'unknown')) return no('registry health unmeasured');
-  if (purpose === 'tsc' && f.registryHealth && f.registryHealth !== 'ready') return no(`registry health ${f.registryHealth}`);
+  const registryBlockReason = registryBlock(f, purpose);
+  if (registryBlockReason) return no(registryBlockReason);
   // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: GUARDIAN's per-purpose knob in the host's registry row (eligible.<purpose>) decides
   // admission over the role/tag — 0 = never, 1 = admitted without the role · health · state · HQ · paid approval still apply.
   const pinned = eligibleOverride(f, purpose);
@@ -74,9 +75,11 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   if (pinned) { /* admitted by the ledger knob */ }
   else if (tag) { if (!f.tags!.includes(tag)) return no(`no tag ${tag}`); }
   else if (!f.roles.includes(role)) return no(`no role ${role}`);
-  if (f.health === 'unhealthy') return no(`unhealthy${f.note ? ` (${f.note})` : ''}`);
-  if (f.health === 'reserved') return no(`reserved${f.note ? ` (${f.note})` : ''}`);
+  const healthBlockReason = healthBlock(f);
+  if (healthBlockReason) return no(healthBlockReason);
   if (BOOT_GATED.has(purpose)) { const boot = bootPushBlocks(f); if (boot) return no(boot); }
+  // HOST-READINESS-GATE: a host enters a placement lane only after GUARDIAN's readiness probe passed (graphs/policies/host-readiness.yaml)
+  { const gate = liveReadinessGate(); const why = readinessBlocks(f, purpose, gate.policy, gate.done); if (why) return no(why); }
   // A paid VM is routed only once OP/RES approved it in the registry or policy — no caller flag bypasses that.
   if (f.paid && !f.paidApproved) return no('paid VM not approved');
   return { host: f.host, ok: true, why: `${pinned ? `ledger ${eligibleKnob(purpose)}=1` : `role ${role}`} · ${f.health} · ${f.source}`, fact: f };

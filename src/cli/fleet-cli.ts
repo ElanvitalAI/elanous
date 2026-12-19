@@ -220,12 +220,13 @@ export function registerFleetCommands(program: Command): void {
       const onHq = hqIdentity === 'hq';
       const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
         && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
-      // REPAIR-PLACEMENT-NEEDS-PR-READ: a batch that repairs open PRs goes only to hosts that can read and push them
+      // REPAIR-PLACEMENT-NEEDS-PR-READ: prefer direct PR access. Only HQ can supply a bundle to a spot.
       const remoteMod = await import('../worker/fleet-batch-remote.js');
       const prAccess = remoteMod.batchNeedsPrAccess(goals);
       const prefer = remoteMod.batchPreferHost(goals);
       const avoid = remoteMod.batchAvoidHosts(goals);
-      const readRoom = () => remoteMod.batchRemoteRoom(host.hostname, policy, { admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}), ...(avoid.length ? { avoid } : {}) });
+      const facts = measureRemote ? (await import('../kit/resource-facts/index.js')).resourceFacts({ fresh: true }) : undefined;
+      const readRoom = () => remoteMod.batchRemoteRoom(host.hostname, policy, { facts, repairViaHq: onHq, admit: identity.remote, prAccess, ...(prefer ? { prefer } : {}), ...(avoid.length ? { avoid } : {}) });
       const remoteRoom = measureRemote ? readRoom() : undefined;
       const byHost = remoteRoom || placedWorker ? {}
         : await batchCensus(identity, async () => (await (await import('../worker/census.js')).liveWorkerCensus()).kpi.byHost);
@@ -310,7 +311,7 @@ export function registerFleetCommands(program: Command): void {
             try {
               const origin = execFileSync('git', ['config', '--get', 'remote.origin.url'], { cwd: repo, encoding: 'utf8' }).trim();
               remote = (await import('../worker/fleet-batch-run-record.js')).withRemoteBatchRunRecord(
-                (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000, {}, { runId: contract.run }),
+                (await import('../worker/fleet-batch-remote.js')).liveBatchRemote(origin, policy.goalTimeoutMin * 60_000, {}, { runId: contract.run, repo, facts }),
                 { runId: contract.run, originHost: hostname().split('.')[0]!, onRecord: (r) => { remoteRuns.push(r); } });
             } catch { /* no verifiable repository or transport policy */ }
           }

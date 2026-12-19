@@ -5,7 +5,6 @@ import { debug } from '../debug/log.js';
 import { installHarnessCliCommand } from './harness-cli-command.js';
 import { renderLogJsonLine, limitReachedJsonMeta } from '../cli/logs-cli.js';
 import { createFakeKubectl } from '../ux-sim/fake-kubectl.js';
-import { createFakeSsh } from '../ux-sim/fake-ssh.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -204,62 +203,25 @@ describe('read-only backpressure signals', () => {
     ].join('\n') }));
     expect(signals.dockerBuilds.local).toBe(2);
   });
-  test('remote Pod-pool kubectl uses each sshHost and keeps healthy measurements when siblings fail', () => {
-    const good = createFakeKubectl({ context: 'pool-gcp1', node: 'node-gcp1' });
-    const dnsFail = createFakeKubectl({ context: 'pool-msb1', node: 'node-msb1',
-      failGetPods: 'Unable to connect: dial tcp: lookup api.msb1: no such host' });
-    const sshDevice = createFakeSsh({ hosts: {
-      gcp1: { activeSessions: 0, maxStartups: 4 }, ["host-a"]: { activeSessions: 0, maxStartups: 4 },
-    } });
-    const devices = { gcp1: good, ["host-a"]: dnsFail };
-    const ssh: NonNullable<BackpressureReadDeps['ssh']> = (host, script, timeout, input) => {
-      const fakeHost = host === 'gcp1' ? host : 'host-a';
-      const transport = sshDevice.ssh(fakeHost, script, timeout);
-      if (transport.rc !== 0) return { status: transport.rc, stdout: '', stderr: transport.output };
-      if (!script.startsWith('kubectl ')) return { status: 0, stdout: `{"_meta":"opened-stores"}\n__ELANOUS_BACKPRESSURE_PS__\nPID COMMAND\n`, stderr: '' };
-      const args = script.match(/'([^']*)'/gu)?.map(arg => arg.slice(1, -1)) ?? [];
-      const result = devices[fakeHost as keyof typeof devices].kubectl(args, input);
-      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-    };
-    const priorPool = process.env.ELANOUS_POD_POOL;
-    process.env.ELANOUS_POD_POOL = 'pool-msb1@msb1:2,pool-gcp1@gcp1:3';
-    let signals: BackpressureSignals;
-    try { signals = readBackpressureSignals(observed({ podRecommended: undefined, parentHost: () => null, ssh })); }
-    finally {
-      if (priorPool === undefined) delete process.env.ELANOUS_POD_POOL;
-      else process.env.ELANOUS_POD_POOL = priorPool;
-    }
-    expect(signals.podRecommended).toBeGreaterThan(0);
-    expect(signals.remoteReasons).toEqual(expect.arrayContaining([
-      'pod-pool:msb1:pod-list-unavailable', 'pod-pool:msb1:dns-unavailable',
-    ]));
-    expect(signals.unmeasured).toContain('podRecommended.remote');
-    expect(sshDevice.calls.map(call => call.host)).toContain('gcp1');
-    expect(sshDevice.calls.map(call => call.host)).toContain('host-a');
-    expect(sshDevice.calls.some(call => call.host === 'gcp1' && call.script.includes('logs --event admit-by-usage'))).toBe(true);
-    expect(good.calls.some(call => call.includes('get') && call.includes('nodes'))).toBe(true);
-    expect(dnsFail.calls.some(call => call.includes('get') && call.includes('pods'))).toBe(true);
-  });
-
-  test('an unavailable Pod-pool ssh host gets its own reason while a measured sibling stays usable', () => {
-    const good = createFakeKubectl({ context: 'pool-gcp1', node: 'node-gcp1' });
-    const sshDevice = createFakeSsh({ hosts: { gcp1: { activeSessions: 0, maxStartups: 4 } } });
-    const ssh: NonNullable<BackpressureReadDeps['ssh']> = (host, script, timeout, input) => {
-      const fakeHost = host === 'gcp1' ? host : 'host-a';
-      const transport = sshDevice.ssh(fakeHost, script, timeout);
-      if (transport.rc !== 0) return { status: transport.rc, stdout: '', stderr: transport.output };
-      if (!script.startsWith('kubectl ')) return { status: 0, stdout: `{"_meta":"opened-stores"}\n__ELANOUS_BACKPRESSURE_PS__\nPID COMMAND\n`, stderr: '' };
-      const args = script.match(/'([^']*)'/gu)?.map(arg => arg.slice(1, -1)) ?? [];
-      const result = good.kubectl(args, input);
-      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  test('pool launch context is measured locally, not on the SSH host', () => {
+    const local = createFakeKubectl({ context: 'pool-msb1', node: 'node-msb1' });
+    const ssh: NonNullable<BackpressureReadDeps['ssh']> = (_host, script) => {
+      if (script.startsWith('kubectl ')) return { status: 1, stdout: '', stderr: 'context not found' };
+      return { status: 0, stdout: '{"_meta":"opened-stores"}\n__ELANOUS_BACKPRESSURE_PS__\nPID COMMAND\n', stderr: '' };
     };
     const signals = readBackpressureSignals(observed({ podRecommended: undefined,
-      podPool: () => 'pool-msb1@msb1:2,pool-gcp1@gcp1:3', ssh }));
+      podPool: () => 'pool-msb1@msb1:2', ssh, kubectl: local.kubectl }));
     expect(signals.podRecommended).toBeGreaterThan(0);
-    expect(signals.remoteReasons).toContain('pod-pool:msb1:measurement-unavailable');
+    expect(signals.remoteReasons ?? []).not.toContain('pod-pool:msb1:pod-list-unavailable');
+    expect(local.calls.some(call => call.includes('pool-msb1'))).toBe(true);
+  });
+
+  test('unreachable launch context remains unknown, not zero', () => {
+    const local = createFakeKubectl({ context: 'pool-msb1', node: 'node-msb1', unreachable: true });
+    const signals = readBackpressureSignals(observed({ podRecommended: undefined,
+      podPool: () => 'pool-msb1@msb1:2', kubectl: local.kubectl }));
+    expect(signals.podRecommended).toBe('unknown');
     expect(signals.unmeasured).toContain('podRecommended.remote');
-    expect(sshDevice.calls.some(call => call.host === 'host-a')).toBe(true);
-    expect(sshDevice.calls.some(call => call.host === 'gcp1')).toBe(true);
   });
 
   test('remote logs and ps ride one ssh with timeout; errors and saturated logs remain unknown', () => {

@@ -25,7 +25,7 @@ export interface StageCapacityPolicy {
   readonly owner: string;
   readonly writer: string;
   readonly rates: { readonly windowH: number; readonly minSamples: number; readonly claimablePerWorkingHand: number; readonly claimableCapPerLiveHand: number } & Readonly<Record<RateId, RateRule>>;
-  readonly sources: { readonly deskTailBytes: number; readonly reviewTailBytes: number; readonly trainTailBytes: number; readonly pregateKind: string;
+  readonly sources: { readonly factsTailBytes: number; readonly deskTailBytes: number; readonly reviewTailBytes: number; readonly trainTailBytes: number; readonly pregateKind: string;
     readonly notAuthorRequesters: readonly string[]; readonly passVerdicts: readonly string[]; readonly maxSnapshotAgeMin: number };
   readonly stages: readonly StageRule[];
   readonly onlyWhenLandBelowTarget: boolean;
@@ -75,6 +75,7 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
   }
   const s = (d.sources ?? {}) as Record<string, any>;
   const sources = {
+    factsTailBytes: num(s.facts_tail_bytes, 'sources.facts_tail_bytes', errors, true),
     deskTailBytes: num(s.desk_tail_bytes, 'sources.desk_tail_bytes', errors, true), reviewTailBytes: num(s.review_tail_bytes, 'sources.review_tail_bytes', errors, true),
     trainTailBytes: num(s.train_tail_bytes, 'sources.train_tail_bytes', errors, true), pregateKind: str(s.pregate_kind, 'sources.pregate_kind', errors),
     notAuthorRequesters: Array.isArray(s.not_author_requesters) ? s.not_author_requesters.map(String) : [],
@@ -108,7 +109,7 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
       const violateAt = k.violate_at === undefined ? undefined : num(k.violate_at, `organs.${address}[${i}].violate_at`, errors, true);
       const limit = k.limit === undefined ? undefined : num(k.limit, `organs.${address}[${i}].limit`, errors);
       const stage = k.stage === undefined ? undefined : STAGE_IDS.includes(k.stage as StageId) ? k.stage as StageId : (errors.push(`organs.${address}[${i}].stage: a stage id`), undefined);
-      if (!fromStage && violateAt === undefined && limit === undefined && kpi !== 'working_hand_ratio') errors.push(`organs.${address}[${i}]: from_stage or violate_at`);
+      if (!fromStage && violateAt === undefined && limit === undefined && kpi !== 'working_hand_ratio' && kpi !== 'hand_prs_per_hour') errors.push(`organs.${address}[${i}]: from_stage or violate_at`);
       organs[address]!.push({ kpi, dir, ...(fromStage ? { fromStage } : {}), ...(stage ? { stage } : {}), ...(limit !== undefined ? { limit } : {}), ...(violateAt !== undefined ? { violateAt } : {}) });
     }
   }
@@ -139,6 +140,7 @@ export interface StageReadings {
   readonly handsLive: number | null;
   readonly idleWithWork: number | null;
   readonly idleWithWorkSeats?: readonly string[];
+  readonly handOutput?: { prsPerHour: number; claimsPerHour: number; windowPrs: number | null } | null;
   readonly newBranchesPerHour?: number | null;
   readonly submitsPerHour: number | null;
   readonly pregateGreensPerHour: number | null;
@@ -347,6 +349,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
       else if (k.kpi === 'dead_reviewers') { value = life ? life.dead.length : null; target = (k.violateAt ?? 1) - 1; }
       else if (k.kpi === 'review_requests_missing') { value = r.reviewMissing ?? null; target = k.limit ?? (k.violateAt ?? 1) - 1; }
       else if (k.kpi === 'review_oldest_queued_min') { value = r.reviewOldestMin ?? null; target = k.limit ?? null; }
+      else if (k.kpi === 'hand_prs_per_hour') { value = r.handOutput?.prsPerHour ?? null; target = targets.land; }
       else if (k.kpi === 'working_hand_ratio') {
         value = r.handsWorking !== null && r.handsLive ? round1000(r.handsWorking / r.handsLive) : null;
         target = r.handsLive ? round1000(Math.min(1, targets.hands / r.handsLive)) : null;
@@ -380,6 +383,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
     schema: 'stage-capacity-desired@1', at: new Date(nowMs).toISOString(), owner: p.owner, writer: p.writer, landTarget, rates, stages, verdict, organs, requests,
     reviewers: life,
     aux: {
+      hand_claims_per_hour: r.handOutput?.claimsPerHour ?? null, hand_prs_window: r.handOutput?.windowPrs ?? null,
       hands_live: r.handsLive, idle_with_work: r.idleWithWork, idle_with_work_seats: [...(r.idleWithWorkSeats ?? [])],
       new_branches_per_hour: r.newBranchesPerHour ?? null, pregate_reds_per_hour: r.pregateRedsPerHour, pregate_waiting: r.pregateWaiting,
       pregate_room: r.pregateRoom, review_requests_per_hour: r.reviewRequestsPerHour, train_queue: r.trainQueue ?? null,
@@ -405,7 +409,9 @@ export function organFlow(t: StageTable, actor: string, kpi: string): { kpi: str
 /** One text line (doctor report · council minutes). */
 export function tableLine(t: StageTable): string {
   const cell = (s: StageRow) => `${s.id} ${s.value === null ? '?' : round1(s.value)}/${s.target}${s.red ? '🔴' : s.starved ? '⚪' : s.red === false ? '' : '❔'}[${s.queue ?? '?'}]`;
-  return `${t.stages.map(cell).join(' → ')} · ${t.verdict.line}`;
+  const output = t.organs.find(k => k.kpi === 'hand_prs_per_hour');
+  const supply = output ? ` · DSP handoffs/h ${output.value ?? '?'}/${output.target} · claims/h ${t.aux.hand_claims_per_hour ?? '?'} · live hands ${t.aux.hands_live ?? '?'}` : '';
+  return `${t.stages.map(cell).join(' → ')} · ${t.verdict.line}${supply}`;
 }
 
 /** Council minutes: one row per red stage ⊕ per breached organ KPI ⊕ per capacity request — cause · action · owner · due. */

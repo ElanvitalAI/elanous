@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-LAND-WIN-REAL-MACHINE-76E95B": {
+      "expect": "green",
+      "greenSince": "HOT-FILE-SPLIT-LAND-WIN-REAL-MACHINE-76E95B",
+      "reason": "Runner and scenario changes reload independently and invalid section ownership is rejected."
+    }
+  }
+}

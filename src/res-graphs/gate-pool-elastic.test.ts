@@ -20,7 +20,7 @@ describe('GATE-POOL-ELASTIC · policy, local-first -> cloud scaling, budget cap,
   test('graphs/policies/gate-pool-elastic.yaml parses cleanly and rejects invalid values', () => {
     const policy = loadGatePoolElasticPolicy();
     expect(policy.owner).toBe('GUARDIAN');
-    expect(policy.monthlyBudget.capKrw).toBe(3_000_000);
+    expect(policy.monthlyBudget.capKrw).toBe(4_200_000);   // CEO 12-19 10:2x
     expect(policy.tiers.local.kinds).toEqual(['local', 'lan']);
     expect(policy.tiers.cloud.providers).toEqual(['aws', 'gcp']);
     expect(() => parseGatePoolElasticPolicy('schema: 1\n')).toThrow('gate-pool-elastic policy');

@@ -233,9 +233,9 @@ export function readActs(stateRoot: string, keep = 400): { acts: ActRow[]; judge
   return { acts, judged: new Set(outcomes.map(o => `${o.action}:${o.target}:${o.actAt}`)), outcomes };
 }
 /** Judge the acts that are due (healed · no-effect · failed) against this pulse's table. */
-export function judgeActs(stateRoot: string, stillOffered: (a: string, t: string) => boolean, nowMs: number, afterMin: number): OutcomeRow[] {
+export function judgeActs(stateRoot: string, stillOffered: (a: string, t: string) => boolean, nowMs: number, afterMin: number, defer?: (a: string, t: string) => boolean): OutcomeRow[] {
   const { acts, judged } = readActs(stateRoot);
-  const due = dueOutcomes(acts, judged, stillOffered, nowMs, afterMin);
+  const due = dueOutcomes(acts, judged, stillOffered, nowMs, afterMin, defer);
   for (const o of due) appendAct(stateRoot, { ...o, kind: 'outcome' });
   return due;
 }

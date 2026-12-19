@@ -81,6 +81,7 @@ export interface TriggerDecl {
    * hq_max ⊕ the supervisor reserve). Only `reflex` is written so every other declaration keeps its sha.
    */
   lane?: 'reflex';
+  group?: string;
   /**
    * OPS-SCRIPTS-TO-GRAPHS: the graph's `ops:` header (src/kit/ops-work) — the ops work ledger row: owner (a liaison-map actor) ·
    * purpose · the old scripts it replaces · expiry · the optional ARG supervisor. Written only when the graph has the header, so
@@ -202,6 +203,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
   }
   if (loop.scope !== undefined && loop.scope !== 'hq' && loop.scope !== 'host') throw new Error(`trigger ${doc.graph_id}: loop.scope must be hq | host`);
   if (loop.lane !== undefined && loop.lane !== 'reflex' && loop.lane !== 'think') throw new Error(`trigger ${doc.graph_id}: loop.lane must be reflex | think`);
+  if (loop.group !== undefined && (typeof loop.group !== 'string' || !SAFE_ID.test(loop.group))) throw new Error(`trigger ${doc.graph_id}: loop.group must be a safe id`);
   const rawLiveness = trigger.memo_liveness;
   let memoLiveness: TriggerDecl['memoLiveness'];
   if (rawLiveness !== undefined) {
@@ -233,6 +235,7 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
     ...(absorbs?.length ? { absorbs } : {}),
     ...(loop.scope === 'host' ? { scope: 'host' as const } : {}),
     ...(loop.lane === 'reflex' ? { lane: 'reflex' as const } : {}),
+    ...(typeof loop.group === 'string' ? { group: loop.group } : {}),
     ...opsOf(doc),
   };
 }

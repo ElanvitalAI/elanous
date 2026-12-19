@@ -101,3 +101,28 @@ test('the consumption gate: claude at 80 % → payer factor 0 → claude-hand / 
   expect(under.factor).toBeGreaterThan(0);
   expect(under.mix['claude-hand']!).toBeGreaterThan(0);
 });
+
+// LLM-USAGE-PARTICIPATION-CURVE (CEO 12-19 22:5x): the live path (usage snapshot → livePacing) applies the curve before the reset
+// and drops the old used % after it (judged unknown → factor 1 × phase · never the stale 0).
+test('livePacing: codex 95 % → curve 0 before the reset · the same snapshot after the reset is not applied · claude 72 % → 0.16 tail', () => {
+  const now = AFTER_RESET;
+  const root = mkdtempSync(join(tmpdir(), 'llm-mix-curve-live-'));
+  const previousRoot = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = root;
+  try {
+    const write = (accounts: object[]) => { writeLlmUsageSnapshot(llmUsageCachePath(root), { ts: now, accounts } as never); resetLivePacing(); };
+    write([{ provider: 'codex', account: 'team', usedPercent: 95, resetsAt: now + 3_600_000, status: 'ok' }]);
+    expect(livePacing(now)?.factors['openai-codex']).toBe(0);
+    write([{ provider: 'codex', account: 'team', usedPercent: 95, resetsAt: now - 1, status: 'ok' }]);
+    expect(livePacing(now)?.factors['openai-codex']).toBeGreaterThan(0);
+    write([{ provider: 'claude', account: 'third', usedPercent: 72, resetsAt: now + 3 * 24 * 3_600_000, status: 'ok' }]);
+    const claude = livePacing(now)?.rows.find(r => r.id === 'claude:third');
+    expect(claude?.curveFactor).toBeCloseTo(0.16, 6);
+    expect(livePacing(now)!.factors.claude).toBeGreaterThan(0);
+  } finally {
+    if (previousRoot === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = previousRoot;
+    resetLivePacing();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

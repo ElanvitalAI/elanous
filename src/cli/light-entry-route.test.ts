@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import type { SpawnSyncReturns } from 'node:child_process';
+import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -106,14 +108,14 @@ if [ "$1" = --version ]; then echo "0.2.37"; exit 0; fi
 exit 0
 `);
     chmodSync(fakeEln, 0o755);
-    const env = { ...entrypointEnv, ELANOUS_STATE_DIR: root, ELANOUS_SUPPRESS_XDG_WARNING: '1', PATH: `${binDir}:${process.env.PATH ?? ''}` };
+    const env = { ...entrypointEnv, ELANOUS_STATE_DIR: root, ELANOUS_ELN_BIN_DIR: binDir, ELANOUS_SUPPRESS_XDG_WARNING: '1', PATH: `${binDir}:${process.env.PATH ?? ''}` };
     const run = (args: string[]) => spawnSync('bun', ['bin/elanous.mjs', `--config-dir=${root}`, 'release', 'checklist', ...args], {
       cwd: process.cwd(), encoding: 'utf8', timeout: 20000, env,
     });
     expect(selectLightCliRoute(['release', 'checklist', 'evidence', 'EVIDENCE-PROBE', '--version', '0.2.37', '--json'])).toBeUndefined();
-    const add = run(['add', 'EVIDENCE-PROBE', 'evidence reader probe', '--version', '0.2.37', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts']);
+    const add = run(['add', 'EVIDENCE-PROBE', 'evidence reader probe', '--kind', 'ops', '--version', '0.2.37', '--proof-universe', 'test', '--proof-command', 'bun test src/fixture.test.ts']);
     expect(add.status, `${add.stdout}\n${add.stderr}`).toBe(0);
-    expect(run(['set', 'EVIDENCE-PROBE', '--evidence', '#123 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--version', '0.2.37']).status).toBe(0);
+    expect(run(['set', 'EVIDENCE-PROBE', '--evidence', 'PR #123 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa merged', '--version', '0.2.37']).status).toBe(0);
     const result = run(['evidence', 'EVIDENCE-PROBE', '--version', '0.2.37', '--json']);
     expect(result.status).toBe(0);
     expect(result.stderr).not.toContain('run is not a function');
@@ -138,6 +140,37 @@ exit 0
     expect(fast.stdout).toBe(legacy.stdout);
     expect(fast.stdout).toContain('--name <name>');
     expect(fast.stdout).toContain('command and arguments to run after --');
+  }, 45000);
+
+  test('release checklist set writes a contract through the default fast route', () => {
+    const root = mkdtempSync(join(tmpdir(), 'light-release-contract-'));
+    tempDirs.push(root);
+    const version = '9.9.9';
+    const id = 'CONTRACT-PROBE';
+    const command = 'bun test src/cli/light-entry-route.test.ts';
+    const proof = { kind: 'test', ref: 'src/cli/light-entry-route.test.ts', status: 'exists', command };
+    const contract = {
+      contract: 'goal-contract@1',
+      goal: id,
+      core: [{ id: 'C1', claim: 'Write the contract', security4: 'none', proof }],
+      sim: { device: 'supervisors', status: 'exists' },
+      edges: [{ id: 'E1', case: 'Repeat the write', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'Write an isolated cell', proof: { ...proof, kind: 'synthetic', ref: command } }],
+    };
+    const file = join(root, 'contract.yaml');
+    writeFileSync(file, JSON.stringify(contract));
+    const env = { ...entrypointEnv };
+    delete env.ELANOUS_FAST_ROUTER;
+    delete env.ELANOUS_FAST_ROOT;
+    const run = (args: string[]) => spawnElanousSync([`--test=${root}`, 'release', 'checklist', ...args],
+      { stateDir: root, encoding: 'utf8', timeout: 20000, env }) as SpawnSyncReturns<string>;
+    const add = run(['add', id, 'Contract probe', '--kind', 'ops', '--version', version, '--proof-universe', 'test', '--proof-command', command]);
+    expect(add.status, add.stderr).toBe(0);
+
+    const update = run(['set', id, '--version', version, '--contract', file, '--json']);
+    expect(update.status, update.stderr).toBe(0);
+    expect(JSON.parse(update.stdout).items.find((item: { id: string }) => item.id === id)?.contract)
+      .toMatchObject(contract);
   }, 45000);
 
   test('release checklist list keeps the full entry output in an isolated house', () => {

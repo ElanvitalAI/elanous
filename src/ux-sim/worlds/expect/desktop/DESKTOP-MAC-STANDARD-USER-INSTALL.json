@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-MAC-STANDARD-USER-INSTALL": { "expect": "green", "reason": "DMG guides per-user installation and first-run paths follow the relocated bundle and account.", "greenSince": "2026-12-15" }
+  }
+}

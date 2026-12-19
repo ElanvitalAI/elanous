@@ -1,7 +1,8 @@
 import { winPolicy, winStore } from './win-real-machine.js';
-import { coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
+import { openCore, coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
 import { isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
 import { landGateWaiverFile } from '../kit/review-loop/land-gate-waiver.js';
+import { dispositionSummary, judgeOpCoreWaiver, opCoreWaiverFile, readOpCoreWaiver, recordOpCoreWaiver, type OpCoreScopePolicy, type OpCoreWaiverRow } from './op-core-waiver.js';
 // LAND-TRAIN-HOLD-REVIEW-REQUIRED (0.4.6 P0 · 12-05 incident) — the one review admission gate of the land graph and the land
 // train. Policy = graphs/policies/land-review-hold.yaml (this file holds no numbers or names of its own).
 //
@@ -59,6 +60,9 @@ export interface ReviewHoldPolicy {
   /** Waiver `via` values that stand for their exact head only — never carried to another head of the same PR-own diff
    *  (a Telegram YES signs exactly the head on the card). */
   readonly headExactVia: readonly string[];
+  /** OP-WAIVER-CORE-SCOPE (CEO 12-19 standing grant): an OP stamp with a disposition ⊕ evidence on every must admits a FAIL head
+   *  (core or security · post-land cover = FU cell ⊕ audit) · null / absent = off (src/land-graph/op-core-waiver.ts). */
+  readonly opCoreScope?: OpCoreScopePolicy | null;
   /** REVIEW-WAIVER-FRESH-HEAD (대표 12-13 15:5x «head 가 바뀌었다고 다 무효» · 11-28 «자기 diff 가 같으면 유효»): true = a `headExactVia`
    *  waiver (a Telegram YES) also stands for a head of the SAME PR-own diff identity (a main-merge-only head) — any own-diff change
    *  still needs a new signature · absent / false = exactly the signed head (the old rule). */
@@ -190,6 +194,13 @@ export function parseReviewHoldPolicy(text: string, opts: { delegationsText?: st
     delegations: opts.delegationsText ? parseDelegationWindows(opts.delegationsText) : [],
     headExactVia: waiver.head_exact_via === undefined ? [] : strs(waiver, 'head_exact_via', 'waiver.'),
     headExactSameDiff: waiver.head_exact_same_diff === undefined ? false : bool(waiver, 'head_exact_same_diff', 'waiver.'),
+    opCoreScope: (() => {
+      const o = waiver.op_core_scope;
+      if (o === undefined || o === null) return null;
+      if (!isObj(o) || typeof o.approved_by_marker !== 'string' || !o.approved_by_marker.trim() || typeof o.audit_ledger !== 'string' || !/^land-graph\/[\w.-]+\.jsonl$/.test(o.audit_ledger))
+        throw new Error('land-review-hold policy: waiver.op_core_scope must be {approved_by_marker, audit_ledger: land-graph/<name>.jsonl}');
+      return { approvedByMarker: o.approved_by_marker.trim(), auditLedger: o.audit_ledger };
+    })(),
     heldLabels: strs(held, 'labels', 'held.'),
     heldTitleMarkers: strs(held, 'title_markers', 'held.').map(s => s.toLowerCase()),
     absenceDelegation: (() => {
@@ -296,7 +307,20 @@ export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD
 }
 
 /** One completed review of one head. */
+// The split stores a core-class should as an edge. Later rounds copy r1Eval, so only
+// its own head can inherit that finding. A model FAIL with genuine edges stays advisory.
+function demotedCore(row: Record<string, unknown>, head: string, file: string): string | undefined {
+  if (String(row.modelVerdict).toLowerCase() !== 'fail' || String(row.verdict).toLowerCase() !== 'warn') return;
+  const r1 = row.r1Eval;
+  const edge = isObj(r1) && (!r1.head || r1.head === head) && Array.isArray(r1.edges)
+    ? r1.edges.find(e => isObj(e) && e.cls === 'core' && e.source === 'should' && typeof e.text === 'string')
+    : undefined;
+  const text = openCore(readReviewProof(row))[0]?.text ?? edge?.text;
+  return text ? `model fail · demoted core in ${file}: ${text}` : undefined;
+}
+
 export interface ReviewRecord { readonly head: string; readonly verdict: string; readonly reviewer: string; readonly at: string;
+  readonly demotedCore?: string;
   /** REVIEW-FAIL-SECURITY-ONLY: the review's security-4 finding count · absent = unknown (a FAIL then still blocks). */
   readonly security?: number;
   /** The review's must-fix count (the FU the non-security FAIL leaves behind · shown in the admission line). */
@@ -408,6 +432,8 @@ export interface ReviewHoldFacts {
   /** LAND-GATE-WAIVER-NOT-REVIEW-WAIVER E1: the landing door's gate stamp on this head (review-results/opwaiver-<PR>-<head12>.json) —
    *  its file name · null / absent = none. Asked only for a refusal on an open must (it is named there · it never admits). */
   readonly gateWaiver?: () => string | null;
+  /** OP-WAIVER-CORE-SCOPE: the parsed OP core stamp of this head (review-results/opwaiver-core-<PR>-<head12>.json) · null = none / unreadable. */
+  readonly opCoreWaiver?: () => unknown;
   /** LAND-SMART-RECEIPT-PATCHID: does a receipt of `kind` measured on `oldHead` stand for the current head? (kit/receipt-identity:
    *  same PR-own diff identity ⊕ the policy's carry switch · unreadable = not the same). */
   carries(kind: ReceiptKind, oldHead: string): IdentityMatch;
@@ -420,10 +446,14 @@ export interface ReviewHoldFacts {
 export interface CarriedReceipt { readonly kind: ReceiptKind; readonly fromHead: string; readonly patchId: string; readonly via: string }
 
 export type ReviewAdmission =
-  | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true }
+  | { readonly admit: true; readonly why: string; readonly via: 'not-required' | 'waiver' | 'clear' | 'carried'; readonly carried?: CarriedReceipt; readonly nonBlockingFailure?: true;
+      /** OP-WAIVER-CORE-SCOPE: the OP stamp that admitted this FAIL head (→ audit ledger ⊕ security FU). */
+      readonly opCoreWaiver?: OpCoreWaiverRow }
   | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt;
       /** LAND-SINGLE-RESPECTS-HOLDS: review-required because an earlier head's FAIL left core open and this head has no verdict yet. */
       readonly openCore?: true;
+      /** OP-WAIVER-CORE-SCOPE: why the OP stamp on this head did not cover its FAIL. */
+      readonly opCoreRefused?: string;
       /** Keep the review request visible while preventing either train lane from boarding. */
       readonly boardingHold?: 'win-real-machine-missing' | 'win-real-machine-fail' };
 
@@ -605,11 +635,14 @@ function unknownReadings(fails: readonly ReviewRecord[], pairMin: number | null)
  *  refusal names both — the gate waiver released only the preflight it names, never the review. */
 export function reviewAdmission(f: ReviewHoldFacts, policy: ReviewHoldPolicy): ReviewAdmission {
   const a = reviewAdmissionOf(f, policy);
-  if (a.admit || openReviewMust(a) === null || !f.gateWaiver) return a;
+  if (a.admit || openReviewMust(a) === null) return a;
+  // OP-WAIVER-CORE-SCOPE: a refused OP core stamp names why (survives the 300 cut like the gate note)
+  const opNote = a.opCoreRefused ? ` · op core waiver refused: ${a.opCoreRefused}` : '';
   let gate: string | null = null;
-  try { gate = f.gateWaiver(); } catch { gate = null; } // an unreadable stamp names nothing — the refusal stands as it is
+  if (f.gateWaiver) try { gate = f.gateWaiver(); } catch { gate = null; } // an unreadable stamp names nothing — the refusal stands as it is
   // the stamp's note always survives (the refusal itself is cut at 300 as before)
-  return gate ? { ...a, why: `${a.why.slice(0, 300)} · gate waiver ${gate} (bundled preflight only · not a review waiver)` } : a;
+  if (!gate && !opNote) return a;
+  return { ...a, why: `${a.why.slice(0, 300)}${gate ? ` · gate waiver ${gate} (bundled preflight only · not a review waiver)` : ''}${opNote}` };
 }
 
 /** Pure admission decision (order: held → waiver → FAIL → not required → clear → wait). LAND-SMART-RECEIPT-PATCHID: «this head»
@@ -675,7 +708,7 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
     || (!!r.proof && !policy.proofBlocksClearVerdict && policy.clearVerdicts.includes(verdict(r)) && (r.security === 0 || f.postLand === true));
   // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (#46381 r1 core): an unknown finding count beats a settled / clear proof — a coreClear proof with an
   // empty or edge-only list on a FAIL whose findings never parsed (or whose must is missing) is not a cleared review.
-  const isFail = (r: ReviewRecord) => r.proof ? unknown(r) || (r.settled !== true && !proofClear(r) && !nonSecurityFail(r)) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r);
+  const isFail = (r: ReviewRecord) => !!r.demotedCore || (r.proof ? unknown(r) || (r.settled !== true && !proofClear(r) && !nonSecurityFail(r)) : policy.failVerdicts.includes(verdict(r)) && !nonSecurityFail(r));
   const mine = f.reviews.filter(r => r.head === f.head || ident(isFail(r) ? 'review-fail' : 'review-clear', r.head).same);
   // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: with a re-read allowed (unknown_count_reread ≥ 1), an unknown-count FAIL answered by a LATER reading
   // of a known count on the same PR-own diff is superseded by it (that reading is the re-read · an unreadable time never supersedes).
@@ -713,13 +746,32 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
   // policy says so (waiver.head_exact_same_diff) — never across an own-diff change.
   const waiver = waivers.find(w => w.head === f.head) ?? [...waivers].reverse().find(w => (!policy.headExactVia.includes(w.via ?? '') || policy.headExactSameDiff === true) && ident('waiver', w.head).same);
   if (waiver) return { admit: true, via: 'waiver', why: `${need ?? 'review'} · waived by ${waiver.by} on ${on(waiver.head)}: ${waiver.reason}`.slice(0, 240), ...(carriedOf('waiver', waiver.head) ? { carried: carriedOf('waiver', waiver.head)! } : {}) };
+  // OP-WAIVER-CORE-SCOPE (CEO 12-19 15:4x · 16:0x «사후로만 커버 · 슈퍼 웨이버»): an OP stamp on this exact head that disposes every must
+  // (evidence / FU cell) admits the FAIL head, core or security alike — the cover is post-land (FU cell ⊕ daily audit) · op-core-waiver.ts.
+  let opCoreRefused: string | undefined;
+  if (fails.length && policy.opCoreScope && f.opCoreWaiver) {
+    let stamp: unknown = null;
+    try { stamp = f.opCoreWaiver(); } catch { stamp = null; }
+    if (stamp) {
+      const coreCount = (r: ReviewRecord): number | null => r.proof?.findings && r.proof.invalidFindings !== true
+        ? r.proof.findings.filter(x => x.class === 'core' && x.fixed !== true).length || (typeof r.must === 'number' ? r.must : r.proof.findings.length)
+        : typeof r.must === 'number' ? r.must : null;
+      const j = judgeOpCoreWaiver(stamp, { pr: f.pr, head: f.head, policy: policy.opCoreScope,
+        fails: fails.map(r => ({ security: r.security, count: coreCount(r), unknown: unknown(r), at: r.at, head: r.head,
+          musts: r.proof?.findings && r.proof.invalidFindings !== true ? r.proof.findings.filter(x => x.class === 'core' && x.fixed !== true).map(x => x.text) : undefined })) });
+      if (j.ok) return { admit: true, via: 'waiver', opCoreWaiver: j.row,
+        why: `${need ?? 'review'} · OP core waiver on this head (${dispositionSummary(j.row.dispositions)}${j.row.security ? ' · security → post-land FU' : ''}) · ${j.row.approvedBy}`.slice(0, 240) };
+      opCoreRefused = j.why;
+    }
+  }
   const latest = mine.at(-1);
   if (fails.length && (policy.failBlocksHead || (latest && isFail(latest)))) {
-    const f0 = fails.at(-1)!; // the newest FAIL of this identity, whichever head it was measured on
+    const f0 = fails.find(r => r.demotedCore) ?? fails.at(-1)!;
     const c = carriedOf('review-fail', f0.head);
     // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED (OP 12-14 20시대 ② «같은 head 재판독 1회(사람 허용 없이 자동) → 그래도 모르면 위임 판정 목록»): when
     // every blocking FAIL is an unknown-count one, readings ≤ unknown_count_reread → review-required (the review loop reads the head
     // again) · more → review-fail (the delegation tick judges it). A counted blocking FAIL beside them is the review-fail below.
+    if (f0.demotedCore) return { admit: false, cls: 'review-fail', why: f0.demotedCore.slice(0, 240), ...(c ? { carried: c } : {}) };
     if (fails.every(unknown)) {
       const reads = unknownReadings(fails, policy.legacyPairMin);
       const why = reads <= reread
@@ -734,7 +786,7 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
     const open = coreOpen(raiser);
     const named = open.length ? ` · open core ${open.length}: «${open[0]!.replace(/\s+/g, ' ').slice(0, 56)}» (${raiser.reviewer} ${raiser.at.slice(0, 16)}${raiser.scope ? ` · ${raiser.scope}` : ''})`
       : raiser.must ? ` · must ${raiser.must} (${raiser.reviewer} ${raiser.at.slice(0, 16)})` : '';
-    return { admit: false, cls: 'review-fail', why: `review ${raiser.verdict} by ${raiser.reviewer} on ${on(raiser.head)} — blocks until a new PR-own diff clears (or a CROWN/OP waiver)${named}${need ? ` · ${need}` : ''}`.slice(0, 300), ...(c ? { carried: c } : {}) };
+    return { admit: false, cls: 'review-fail', why: `review ${raiser.verdict} by ${raiser.reviewer} on ${on(raiser.head)} — blocks until a new PR-own diff clears (or a CROWN/OP waiver)${named}${need ? ` · ${need}` : ''}`.slice(0, 300), ...(c ? { carried: c } : {}), ...(opCoreRefused ? { opCoreRefused } : {}) };
   }
   // LAND-SINGLE-RESPECTS-HOLDS (OP 12-15 23:1x · #46701 22:25 KST): a head that claims to fix an open core finding enters only after a
   // delta verdict — when this head (and every head of its PR-own diff) has no stored verdict yet while the PR's newest verdict on
@@ -745,7 +797,7 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
     const others = f.reviews.filter(r => Number.isFinite(atMs(r))).sort((a, b) => atMs(a) - atMs(b));
     const last = others.at(-1);
     // open core = a classified core finding not fixed · an unclassified / unreadable FAIL is unconfirmed → it needs the delta verdict too
-    const openCore = (r: ReviewRecord) => !r.proof || r.proof.invalidFindings === true || unknown(r) || !!r.proof.findings?.some(x => x.class === 'core' && x.fixed !== true);
+    const openCore = (r: ReviewRecord) => !!r.demotedCore || !r.proof || r.proof.invalidFindings === true || unknown(r) || !!r.proof.findings?.some(x => x.class === 'core' && x.fixed !== true);
     if (last && isFail(last) && openCore(last)) {
       return { admit: false, cls: 'review-required', openCore: true, why: `core fix awaiting delta verdict — review ${last.verdict} by ${last.reviewer} on ${last.head.slice(0, 12)} left core open · this head has no verdict yet (the absence delegation does not admit it)`.slice(0, 240) };
     }
@@ -870,11 +922,11 @@ export function createReviewIndex(configRoot: string, accept: Accept,
       const list = byPr.get(pr) ?? [];
       let replaced: ReviewRecord | undefined;
       if (proof.findings) {
-        const previous = list.findIndex(r => r.head === head && r.proof);
+        const previous = list.findIndex(r => r.head === head && r.proof && !r.demotedCore);
         if (previous >= 0) replaced = list.splice(previous, 1)[0];
       }
       const postLandProof = postLandProofOf(proof, m.securityFindings);
-      const rec = markUnknown({ head, verdict, reviewer: String(m.reviewer ?? m.model ?? '?'), at,
+      const rec = markUnknown({ head, verdict, demotedCore: demotedCore(m, head, 'stage-ledger/review.jsonl'), reviewer: String(m.reviewer ?? m.model ?? '?'), at,
         ...(Array.isArray(m.securityFindings) ? { security: sec } : {}), ...(!proof.findings || Array.isArray(m.must) ? { must } : {}), ...(proof.findings ? { proof } : {}),
         ...(postLandProof ? { postLandProof } : {}) } as ReviewRecord, findingsUnreadable(m), fv);
       // REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: a classified review replaces the older one of its head — an unknown-count reading replacing an
@@ -913,6 +965,7 @@ export function createReviewIndex(configRoot: string, accept: Accept,
   type CachedLegacyFile = {
     readonly key: string;
     readonly parsed: {
+      readonly demotedCore?: string;
       readonly headCommit: string;
       readonly verdict: string;
       readonly reviewer: string;
@@ -954,6 +1007,7 @@ export function createReviewIndex(configRoot: string, accept: Accept,
                     parsed: {
                       headCommit: j.headCommit,
                       verdict: j.verdict,
+                      demotedCore: demotedCore(j, j.headCommit, name),
                       reviewer: String(j.model ?? '?'),
                       respondedModel: j.respondedModel,
                       model: j.model,
@@ -984,21 +1038,21 @@ export function createReviewIndex(configRoot: string, accept: Accept,
           // (the router's copy · scope `route-<route>`) is read the same way — its FAIL is one more FAIL of its head (a same-head re-review
           // never lowers it · a new head's delta clear moves past it) · a route clear is never a clear record.
           if (parsed.scope !== undefined) {
-            if (!fv.includes(parsed.verdict.toLowerCase())) continue;
-            rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer,
+            if (!parsed.demotedCore && !fv.includes(parsed.verdict.toLowerCase())) continue;
+            rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer, ...(parsed.demotedCore ? { demotedCore: parsed.demotedCore } : {}),
               at: parsed.at, scope: parsed.scope, ...(parsed.ownSecurity !== undefined ? { security: parsed.ownSecurity } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}),
               ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) } as ReviewRecord, parsed.findingsUnreadable, fv));
             continue;
           }
           // Keep legacy verdicts even when a ledger row exists for the head: they may be different reviews. (A scoped record beside the
           // head is never the head's classified review — the listing order must not let it hide the head's own file.)
-          if (rows.some(r => r.head === parsed.headCommit && r.proof && r.scope === undefined)) continue;
+          if (!parsed.demotedCore && rows.some(r => r.head === parsed.headCommit && r.proof && r.scope === undefined)) continue;
           // A standalone legacy file retains the writer's empty-list convention. With ledger evidence
           // for this head, an omitted count needs an unambiguous pair before it can clear a FAIL.
           const security = parsed.securityFindingsUndefined && parsed.ownSecurity === 0 && ledgerRows.some(r => r.head === parsed.headCommit)
             ? ledgerPairOf(ledgerRows, parsed.headCommit, parsed.verdict, parsed.at, pairMin(), parsed.reviewer, parsed.must)?.security
             : parsed.ownSecurity;
-          rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, verdict: parsed.verdict, reviewer: parsed.reviewer, at: parsed.at,
+          rows.unshift(markUnknown({ ...(parsed.proof.findings ? { proof: parsed.proof } : {}), head: parsed.headCommit, demotedCore: parsed.demotedCore, verdict: parsed.verdict, reviewer: parsed.reviewer, at: parsed.at,
             ...(security !== undefined ? { security } : {}), ...(parsed.must !== undefined ? { must: parsed.must } : {}),
             ...(parsed.postLandProof ? { postLandProof: parsed.postLandProof } : {}) } as ReviewRecord, parsed.findingsUnreadable, fv));
         } catch { continue; }
@@ -1239,7 +1293,7 @@ export function reviewHoldFingerprint(f: Pick<ReviewHoldFacts, 'title' | 'labels
   // GATE-CODE-REVIEW-IN-ABSENCE (#47474 r1): a cached decision flips when the gate-code need of the PR's files does.
   const gate = f.files ? [gateCodeNeed(f.files, policy) !== null, failHistoryCoreHit(f.files, policy) !== null] : [];
   return `rh:${JSON.stringify([heldMark(f, policy), ...absence, ...gate,
-    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null,
+    f.reviews.map(r => [r.head, r.verdict, r.at, r.security ?? null, r.settled ?? null, ...(r.demotedCore ? [r.demotedCore] : []),
       ...(r.proof ? [proofAdvisory(r, policy)] : []), ...(r.unknownCount ? [`unknown:${r.unknownReads ?? 1}`] : [])]),
     f.waivers.map(w => [w.head, w.by, w.via, w.at])])}`;
 }
@@ -1351,6 +1405,7 @@ export function createLiveReviewHold(o: {
         postLand,
         reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         gateWaiver: () => { const n = landGateWaiverFile(pr.number, pr.head); return existsSync(join(o.configRoot, 'review-results', n)) ? n : null; },
+        opCoreWaiver: () => readOpCoreWaiver(o.configRoot, pr.number, pr.head),
         carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
         ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
         ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
@@ -1364,12 +1419,21 @@ export function createLiveReviewHold(o: {
         }
       }
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
+      // OP-WAIVER-CORE-SCOPE: the post-land cover — one audit row (COS daily list) ⊕ a post-land security FU row for a security waiver
+      // #48239 r1: no admission without its cover — a failed write refuses this tick (the next tick writes and admits)
+      if (a.admit && a.opCoreWaiver && policy.opCoreScope) {
+        try { recordOpCoreWaiver(o.stateRoot, policy.opCoreScope, a.opCoreWaiver, o.nowIso ? new Date(o.nowIso()) : new Date()); }
+        catch (e) { return { admit: false, cls: 'review-fail', opCoreRefused: `post-land cover write failed: ${String(e).slice(0, 80)}`, why: `OP core waiver on this head — post-land cover (audit / security FU) write failed, retried next tick: ${String(e).slice(0, 80)}`.slice(0, 300) }; }
+      }
       return a;
     },
     fp(pr) {
       const policy = pol();
       const win = pr.files && pr.head ? windowsGate().decide({ check, number: pr.number, files: pr.files, head: pr.head }) : 'not-windows';
-      return (win === 'not-windows' ? '' : win + '/') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+      // OP-WAIVER-CORE-SCOPE (#48239 r1): a cached decision flips when this head's OP stamp or the op_core_scope policy changes
+      const scopeKey = policy.opCoreScope ? `${policy.opCoreScope.approvedByMarker}|${policy.opCoreScope.auditLedger}` : 'off';
+      const op = (() => { if (!pr.head) return ''; try { const raw = readFileSync(join(o.configRoot, 'review-results', opCoreWaiverFile(pr.number, pr.head))); return `op:${createHash('sha256').update(raw).digest('hex').slice(0, 16)}:${scopeKey}/`; } catch { return policy.opCoreScope ? '' : 'op:off/'; } })();
+      return op + (win === 'not-windows' ? '' : win + '/') + reviewHoldFingerprint({ title: pr.title, labels: pr.labels ?? [], reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
         ...(pr.files ? { files: pr.files } : {}), ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}) }, policy);
     },
   };

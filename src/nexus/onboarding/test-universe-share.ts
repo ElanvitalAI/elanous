@@ -1,11 +1,11 @@
 // TEST-UNIVERSE-NO-TAILNET-SHARE (0.4.12 P1 · security4 authz) — a test or sim universe never publishes its daemon on the
-// tailnet unless the caller asks for it on that very command (`--https`).
+// tailnet, including when the caller requests `--https`.
 //
 // S: the tailnet share is a switch in config (`global.nexus.pwa.shareTailnet=enabled`) that the daemon re-mounts on every
 //    boot (share-auto-mount.ts · pwa-start.ts). C: a test-universe daemon started on a copy of the operational config
 //    (a temporary or copied --config-dir) inherited `enabled` and served itself on the tailnet — a capture run exposed it.
 // Q: how is that impossible by default, without touching the operational switch? A: the switch is read through the universe:
-//    in a test/sim universe it reads `disabled` (the explicit `--https` flag still forces one run) — even if a first-boot
+//    in a test/sim universe it reads `disabled` — even if a first-boot
 //    answer wrote `enabled` — and `config sync-test` writes `disabled` into the test copy. The operational universe reads its switch as is.
 import type { InstanceResolution } from '../../instance/resolve.js';
 

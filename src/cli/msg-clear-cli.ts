@@ -16,7 +16,7 @@ export interface MsgClearCliDeps {
   ladder?: () => Pick<FederationLadder, 'parentOf'>;
 }
 
-const ALWAYS_ALLOWED = ['OP', 'CLAUDE-OP'];
+const ALWAYS_ALLOWED = ['OP', 'DIRECTOR', 'CLAUDE-OP'];
 
 export function mayClear(by: string, to: string, ladder: Pick<FederationLadder, 'parentOf'> | null): boolean {
   const b = canonicalMessageAddress(by);

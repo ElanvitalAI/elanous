@@ -16,6 +16,8 @@ device:
   evidence: "src/judge-butler/body.ts"
 manual:
   - "focused 실패가 main 에서도 같은지 확인 → 같으면 preexisting 으로 서명 · main 수리는 따로 칸"
+  - "열차의 main 래칫 RED는 해당 SHA의 MAIN-RED-RATCHET-<SHA> 수리 PR만 단독 탑승한다. PR이 없으면 지휘자 P0 수리 요청을 확인한다."
+  - "이미 열린 수리는 PR 제목에 해당 칸 ID를 넣거나 main 상태의 fixPr에 연결한다. 수리 실패 시 지휘자 원장의 해당 칸을 재개한다."
 owner: "JUDGE-BUTLER (판정 집사)"
 lesson: "main 의 빨강은 main 의 몫 — 칸 판정은 자기 diff 로만"
 source:

@@ -78,7 +78,7 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
     for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(30 * 60_000);
   });
 
-  test('(d) S7 apex-judge order sol → terra → grok → Claude ACP · codex window full → Grok first · every step blocked → rung 1 only ⊕ one OP card', async () => {
+  test('(d) S7 apex-judge order = the shipped grade row · codex window full → Grok first · every step blocked → rung 1 only ⊕ one OP card', async () => {
     const uses = parse(readFileSync(join(REPO, 'graphs/policies/llm/uses.yaml'), 'utf8')) as { uses: Record<string, unknown> };
     const policy = parseLoopVoice(uses.uses['loop-voice']);
     // Resolve the grade from the shipped, parsed guardian manifest, not a synthetic card.
@@ -90,14 +90,14 @@ describe('guardian neuron (kit/fire) — sim scenes', () => {
       undefined, policy, DEFAULT_LLM.routes,
     );
     expect(grade).toBe('apex-judge');
-    // CLAUDE-OFF-PAID-CREDITS (f3f94f5a0188) moved Claude ACP behind Grok in apex-judge.
-    expect(chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'grok', 'claude-acp']);
-    const full = { levels: { default: 'L3' }, at: at(0).toISOString() };
+    // BRAIN-APEX-DROP-SOL (대표 12-19): the chain is the shipped grade row (uses.yaml loop-voice.grades.apex-judge) — no route literals.
+    expect(chain.map(c => c.id)).toEqual((policy.grades['apex-judge'] ?? []).map(s => s.replace(/^route:/, '').split('@')[0]!));
+    const full = { levels: { default: 'L3', team: 'L3', third: 'L3' }, at: at(0).toISOString() };
     const levels = ['L0', 'L1', 'L2', 'L3', 'L4'];
     const firstOk = chain.find(c => voiceStepSelect(c, policy.condition, full, at(1).getTime(), levels).ok);
     expect(firstOk?.id).toBe('grok');
-    const open = { levels: { default: 'L1' }, at: at(0).toISOString() };
-    expect(chain.find(c => voiceStepSelect(c, policy.condition, open, at(1).getTime(), levels).ok)?.id).toBe('sol-default');
+    const open = { levels: { default: 'L1', team: 'L1', third: 'L1' }, at: at(0).toISOString() };
+    expect(chain.find(c => voiceStepSelect(c, policy.condition, open, at(1).getTime(), levels).ok)?.id).toBe(chain[0]!.id);
 
     const spec = neuron(); const h = harness(spec, { hosts: { 'host-a': 3.0, 'host-b': 0.1 }, routeOk: true });
     for (let m = 0; m <= 4; m++) h.tick(at(m));

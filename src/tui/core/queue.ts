@@ -81,6 +81,7 @@ interface MutableItem {
   mailKind?: string;
   replyTo?: number;
   passive?: boolean;
+  coordinatorWake?: boolean;
   /** SEAT-QUEUE-PRIORITY-LANES — a mail-steward digest row: ripens on this window only (see {@link windowedDigest}). */
   digestWindowMs?: number;
   digest?: string; mail?: NextTuiQueueMailSpan;
@@ -379,6 +380,15 @@ export function createNextTuiQueue(options: { log?: NextTuiQueueLog; turnLifeLog
   return {
     // Preserve the public count of individual pending records; items exposes physical slots.
     get count(): number { return logical().length; },
+    // Only the newly arrived records bypass the digest window. Keep their identity and receipt lifecycle.
+    wakeCoordinatorMail(ids: ReadonlySet<number>): void {
+      for (const item of logical()) {
+        if (item.source !== 'seat-mail' || item.msgId === undefined || !ids.has(item.msgId)) continue;
+        delete item.passive;
+        delete item.digestWindowMs;
+        item.coordinatorWake = true;
+      }
+    },
     /** PASSIVE-HOLD-WHILE-BUSY — a seat TUI reports idle/busy; idle makes every waiting passive row actionable. */
     setSeatIdle(idle: boolean): void { seatIdle = idle; },
     /** Result-only notices are visible and open an automatic turn only after {@link PASSIVE_RESULT_IDLE_WAKE_MS}. */

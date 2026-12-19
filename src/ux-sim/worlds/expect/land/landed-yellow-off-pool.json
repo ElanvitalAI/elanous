@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LANDED-YELLOW-OFF-POOL": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Merged roster cells stay in evidence or judge lanes, including duplicate citations. Only fresh work reaches the maker."
+    }
+  }
+}

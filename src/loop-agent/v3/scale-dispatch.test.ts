@@ -13,6 +13,7 @@ import { runTick, type ButlerPorts } from '../../judge-butler/body.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 import { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
 import type { ScaleL0Card } from '../../kit/loop-scale-out/index.js';
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const agent = (id: string) => lintAgentDir(join(REPO, 'graphs', 'loop-agents', id), { triggersDir: join(REPO, 'graphs', 'triggers') }).compiled!;
@@ -175,8 +176,9 @@ test('Judge Butler dispatches aged judgment work through its runtime graph', asy
     }
     expect(calls).toEqual([0, 1]);
     expect(visited).toEqual([
-      ['tick', 'yellow-green-judge', 'scale-ready', 'risk-respond'],
-      ['tick', 'yellow-green-judge', 'scale-ready', 'scale', 'risk-respond'],
+      // review-loop-recovery: the organ pass #46040 put between the judge and the readiness gate
+      ['tick', 'yellow-green-judge', 'review-loop-recovery', 'scale-ready', 'risk-respond'],
+      ['tick', 'yellow-green-judge', 'review-loop-recovery', 'scale-ready', 'scale', 'risk-respond'],
     ]);
     writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ queue: [] }));
     writeFileSync(join(home, 'last-scale.json'), JSON.stringify({ capsules: 1, queued: 0 }));
@@ -272,3 +274,35 @@ describe('SCALE-HEAD-GATE (open-PR snapshot · 0 GitHub calls)', () => {
     expect(gateOpenPrHeads(items, null).kept.length).toBe(5);
   });
 });
+
+test('scale dispatch delegates planning, work sources, capsule doors, and health to separate modules', async () => {
+  const dispatch = await Bun.file(new URL('./scale-dispatch.ts', import.meta.url)).text();
+  expect(dispatch.includes("from './scale-dispatch-core.js'"), "core module is wired").toBe(true);
+  expect(dispatch.includes("from './scale-dispatch-work.js'"), "work module is wired").toBe(true);
+  expect(dispatch.includes("from './scale-dispatch-capsules.js'"), "capsules module is wired").toBe(true);
+  expect(dispatch.includes("from './scale-dispatch-health.js'"), "health module is wired").toBe(true);
+});
+
+test('supervisors scenes preserve dispatch behavior and verify landing admission', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'scale-dispatch-sim-'));
+  try {
+    for (const seed of [1, 2, 3]) {
+      const result = await runSimWorlds({
+        worldId: 'supervisors', seed, engine: 'legacy',
+        only: 'HOT-FILE-SPLIT-SCALE-DISPATCH-3147D3',
+        stateRoot: root, runId: `scale-dispatch-${seed}`, expectBaseFile: null, isolate: 'inline',
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result.scenarios));
+      expect(result.scenarios.map(row => row.verdict)).toEqual(['pass']);
+    }
+    const result = await runSimWorlds({
+      worldId: 'supervisors', seed: 1, engine: 'legacy',
+      only: 'GOAL-LAND-REPAIR-46324-PROOF',
+      stateRoot: root, runId: 'scale-dispatch-land-repair', expectBaseFile: null, isolate: 'inline',
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result.scenarios));
+    expect(result.scenarios.map(row => row.verdict)).toEqual(['pass']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);

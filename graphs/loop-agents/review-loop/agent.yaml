@@ -36,7 +36,7 @@ rights: { profile: coordinator }
 supervisor:
   duty: escalation-parent           # JUD-KINGDOM-LOOP-TAKEOVER (대표 12-01 «JUD 탭 0»): L0 = OP (waiver cards · incidents) — was «veto» → the JUD tab
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the review loop's row and view tab live in TC (12-17 TC-SPACE-SUBCOORDS · was SUP).
-space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): this agent is a stage A of the ONE pipeline contract — A · hand-off ledgers · SLA · KPI · capacity
 # knob · exception ladder live there (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`) · eln federation lint checks both sides.
 contract: { file: graphs/contracts/pipeline.yaml, stage: review }

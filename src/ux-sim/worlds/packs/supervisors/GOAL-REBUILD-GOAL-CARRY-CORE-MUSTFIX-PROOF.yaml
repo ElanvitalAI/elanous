@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-REBUILD-GOAL-CARRY-CORE-MUSTFIX-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-REBUILD-GOAL-CARRY-CORE-MUSTFIX-PROOF.ts }

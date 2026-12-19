@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELN-OP-TUI-RESTART-NEW-BUILD": { "expect": "green", "reason": "The OP face (DIRECTOR) moves to a new installed build in place at an idle boundary with draft, notices and durable files kept.", "greenSince": "ELN-OP-TUI-RESTART-NEW-BUILD" }
+  }
+}

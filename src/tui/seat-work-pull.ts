@@ -182,7 +182,7 @@ export function createSeatWorkPull(deps: SeatWorkPullDeps): () => { claimed: str
     { store: deps.wipStore ?? fileWipKnockStore(), now: (deps.now ?? Date.now)() }));
   const waitingOn = deps.waitingOn ?? ((seat: string) => liveSeatWaitingOn(seat, (deps.now ?? Date.now)()));
   return () => {
-    if (deps.busy()) return null;
+    if (deps.busy() || liveIsCoordinatorSeat(deps.seat)) return null;
     // SUBAGENT-WIP-INVISIBLE — a seat waiting on its own live subagents is working: no claim, no turn (an unreadable
     // registry = not waiting · the pull goes on as before).
     let waiting: WaitingOnChildren | null = null;
@@ -219,7 +219,7 @@ export interface SeatWorkPullMountDeps {
   readonly log?: (event: string, data?: Record<string, unknown>) => void;
   /** HAND-TAB-ONE-CONTRACT ⓓ — is this a judge seat on the seat contract? Absent = seat-roles.yaml (kind judge). */
   readonly isJudgeSeat?: (seat: string) => boolean;
-  /** SEAT-WORK-PULL-SKIP-COORDINATOR — is this a non-pool coordinator seat (`kind: coordinator`, `pool: false`)? Absent = seat-roles.yaml. */
+  /** SEAT-WORK-PULL-SKIP-COORDINATOR — is this a coordinator seat (`kind: coordinator`)? Absent = seat-roles.yaml. */
   readonly isCoordinatorSeat?: (seat: string) => boolean;
   /** Optional injected seat-roles loader (defaults to `liveSeatRoles`). */
   readonly loadSeatRoles?: () => {
@@ -248,7 +248,7 @@ export function liveIsJudgeSeat(seat: string): boolean {
   } catch { return false; }
 }
 
-/** SEAT-WORK-PULL-SKIP-COORDINATOR — is this a non-pool coordinator seat on seat-roles.yaml (`kind: coordinator` && `pool: false`, e.g. OP · TC)? Legacy/unreadable fallback emits onReadError and returns false. */
+/** SEAT-WORK-PULL-SKIP-COORDINATOR — is this a coordinator seat on seat-roles.yaml (`kind: coordinator`, e.g. OP · TC)? Legacy/unreadable fallback emits onReadError and returns false. */
 export function liveIsCoordinatorSeat(
   seat: string,
   deps?: {
@@ -267,8 +267,7 @@ export function liveIsCoordinatorSeat(
       deps?.onReadError?.(roles.error ?? 'seat-roles legacy fallback');
       return false;
     }
-    const { rule } = sa.seatRuleOf(seat, roles.policy);
-    return rule.kind === 'coordinator' && rule.pool === false;
+    return sa.isSeatCoordinator(seat, roles.policy);
   } catch (error) {
     deps?.onReadError?.(error);
     return false;
@@ -286,7 +285,7 @@ export function mountSeatWorkPull(deps: SeatWorkPullMountDeps): (() => void) | n
   // the maker ≠ judge rule left every knock empty (11-28/29: JUD-3/B/C · REVIEW-1 ≈ 900–1,000 empty pulls a day each — ~40%
   // of all pull noise). `eln work next` by hand still answers a judge with judge-space cells.
   if ((deps.isJudgeSeat ?? liveIsJudgeSeat)(deps.seat)) { deps.log?.('work-pull.skipped', { seat: deps.seat, reason: 'judge-seat' }); return null; }
-  // SEAT-WORK-PULL-SKIP-COORDINATOR — a non-pool coordinator seat (`kind: coordinator`, `pool: false`, e.g. TC · OP) routes
+  // SEAT-WORK-PULL-SKIP-COORDINATOR — a coordinator seat (`kind: coordinator`, e.g. TC · OP) routes
   // work rather than pulling hand cells; mounting periodic knocks on its TUI misfired wip-continue turns on its board cells.
   const isCoord = deps.isCoordinatorSeat ?? ((s: string) => liveIsCoordinatorSeat(s, {
     ...(deps.loadSeatRoles ? { loadSeatRoles: deps.loadSeatRoles } : {}),

@@ -28,7 +28,7 @@ test('GUARDIAN-WORLD-ROWS-DISASTERS pack passes', async () => {
 test('the live policy parses · every door is declared · forbidden words are refused', () => {
   const { policy, errors } = parseWorldRowsPolicy(readFileSync(join(import.meta.dir, '../../../../graphs/policies/guardian-world-rows.yaml'), 'utf8'), { hq: '/hq' });
   expect(errors).toEqual([]);
-  expect(Object.keys(policy!.doors).sort()).toEqual(['account-lease', 'body-sweep', 'host-quarantine', 'registry-reconcile', 'spot-launch', 'spot-onboard', 'spot-retire', 'worktree-reclaim']);
+  expect(Object.keys(policy!.doors).sort()).toEqual(['account-lease', 'body-sweep', 'disk-reclaim', 'host-quarantine', 'registry-reconcile', 'spot-launch', 'spot-onboard', 'spot-retire', 'worktree-reclaim']);
   expect(policy!.pipeline.ticks.map(t => t.graph)).toContain('train-manager-agent');
   for (const e of [...policy!.pipeline.expect, ...policy!.pipeline.ticks]) expect(e.hypotheses.length).toBeGreaterThanOrEqual(3);
   expect(doorArgv({ argv: ['eln', 'world', 'host', 'set', '{target}'], timeoutSec: 1, detach: false }, { target: 'vm-1' }, policy!.forbidArgv)).toEqual({ argv: ['eln', 'world', 'host', 'set', 'vm-1'] });

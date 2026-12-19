@@ -1,0 +1,30 @@
+# MEMBER-SIGNUP-DIGEST-1213 — 회원가입 요약을 하루 두 번 텔레그램 한 통으로 (대표 12-13 16:1x «초대 베이스가 아닌, 누구나 가입하면 앱
+# 주소를 열 수 있게 · 단, 회원가입 내역을 텔레그램으로 하루 2번(그 사이 가입된 내역) 알림»).
+# S: 초대 코드 게이트(MEMBER-APP-ADDRESS-NO-INVITE-1213 #45995)가 사라지면 누구나 가입해 앱 주소를 연다.
+# C: 가입이 열린 뒤 누가 언제 어디서 들어왔는지 대표 가 볼 창이 없다 — 회원 원장은 tailnet 밖(GCP elanous-members · IAP)에만 있다.
+# Q: 개인정보를 늘리지 않고, 스크립트 cron 없이, 하루 두 번 «그 사이 가입»만 어떻게 알리나?
+# A: 넥서스 트리거(graphs/triggers/member-signup-digest.yaml · cron = 아래 schedule.cron · 한 정본) → HQ 가
+#    scripts/members/signup-digest-collect.ts 를 IAP ssh stdin 으로 회원 호스트 `bun run -` 에 흘려 원장을 읽고(이메일은 호스트 안에서
+#    도메인만 남김) → 직전 보고 이후(cursor) 가입 행 → 메인 운영 봇 op-report 한 통 · 0건이면 «새 가입 0» 한 줄.
+# 세 얼굴: 관측 = 트리거 goal stamp ⊕ cursor.json(마지막 until) · 판단 = 아래 값 · 수복과 인계 = 수집 실패면 cursor 를 옮기지 않아
+#          다음 창이 그 구간을 다시 덮는다(빠짐 0) · 실패 줄은 트리거 실패 카드(주인 OP).
+# No shadow mode — 첫 창부터 실제 한 통.
+version: 1
+schedule:
+  # 09:00 · 21:00 KST. 트리거 YAML 의 loop.trigger.cron 과 같아야 한다(scripts/members/signup-digest.test.ts 가 고정).
+  cron: '0 9,21 * * *'
+  time_zone: Asia/Seoul
+  # cursor 가 없을 때(첫 실행) 거슬러 볼 시간.
+  first_window_hours: 12
+notify:
+  kind: op-report          # 메인 운영 봇(src/domains/telegram-kind-route.ts op-report → system)
+  max_rows: 40             # 한 통에 싣는 최대 행 · 넘으면 «외 N명» 한 줄
+privacy:
+  email: domain-only       # 이메일 원문은 회원 호스트를 떠나지 않는다(수집기에서 도메인만)
+source:
+  mode: iap                # iap = HQ → gcloud IAP ssh → 회원 호스트 · local = --db 로 준 파일(시험·시뮬)
+  instance: elanous-members
+  project: pearlplaygroud
+  zone: asia-northeast3-a
+  db_path: ~/.elanous/nexus/members/members.sqlite   # home-relative on the member host (IAP login = the HQ account) · the collector resolves ~/
+  timeout_sec: 90

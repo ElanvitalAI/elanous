@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/ELAN-BODYLESS-ORGAN-RUNTIME": {
+      "expect": "green",
+      "reason": "Seven resident cases cover receipt filtering, escalation, recovery and missing policy fallback.",
+      "greenSince": "ELAN-BODYLESS-ORGAN-RUNTIME"
+    }
+  }
+}

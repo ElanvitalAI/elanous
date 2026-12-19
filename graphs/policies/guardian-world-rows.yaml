@@ -61,6 +61,13 @@ doors:
     undo: "git worktree add <경로> <가지> — 가지와 커밋은 남는다 (병합된 깨끗한 트리만 돌려준다)"
     steps:
       - { argv: [eln, loop, guardian, worktree-reclaim, --apply, --json], timeout_sec: 600 }
+  # GUARDIAN-SITUATION-BOARD-HEAL (대표 12-19 «minim5 disk pressure 정리→복귀 반사 없음»): the board ladder's disk door — start the
+  # host's hand worktree pass now (pressure mode prunes the regenerable caches · tracked/untracked patches are salvaged first). The
+  # hold lifts by the pass's own rule (macrophage-hygiene.yaml hand_wt_age.hold.release_free_mb_at_least) — the door never reopens a lane.
+  disk-reclaim:
+    undo: "정리만(되돌릴 것 없음) · 지운 손 트리의 패치는 _salvage 에 남는다"
+    steps:
+      - { argv: [ssh, '{target}', 'bash -lc "eln hand workspace gc --worktrees --last --detach --json"'], timeout_sec: 60 }
   body-sweep:
     undo: "읽기만(발견 sweep) — 되돌릴 것 없음"
     steps:

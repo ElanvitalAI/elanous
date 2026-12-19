@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DESKTOP-BLACK-CONSOLE-FLASH
+    module: src/ux-sim/sim-world/desktop/WIN-DESKTOP-BLACK-CONSOLE-FLASH.ts

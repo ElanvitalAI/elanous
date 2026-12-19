@@ -1,0 +1,129 @@
+# GUARDIAN-SITUATION-BOARD-HEAL (대표 12-19 08:5x «전체 상황 조망을 수호자가 못 보고 있다 · 리터럴로 박혀 있는 상황도 모르고 · 상황별로
+# 수리해서 레인에 넣을 줄도 모른다») — the guardian's situation board: one block on the brain turn ⊕ the repair ladder it runs.
+#
+# S: 12-19 06:07–07:27 stage-slot caps stayed frozen through a release window with demand 0 («no effect» ×2) and nobody lifted them;
+#    minim5 sat closed «reserved (disk pressure free 18109MB < 20480MB)» with no clean → return reflex; spot 12190658 entered the lanes
+#    with no node / push rc128 / ssh drop / bundle-copy failure; six GCP spots failed source_tree_fresh and those failed launches counted
+#    toward the runaway limit (9 > 8); the budget pace · the runaway limit · the disk line · node 25 are YAML/code literals — the guardian's
+#    own facts never said «why blocked · since when · by which rule»; OP mail #436027 · #436055 went unanswered.
+# C: the brain table had world rows (desk · hosts · accounts · clamps) but no lane-closed reason, no freeze, no runaway count, no mail,
+#    no rule source — and the judge prompt keeps only the first 12 fact lines, so the KPI lines pushed the rest out.
+# Q: what does the guardian see first, and what does it do when a reason outlives act_after_min?
+# A: one board (src/kit/res-organs/situation-board.ts) derived from the ledgers that already exist (host registry health · world actor
+#    meta.diskHold / meta.readiness · stage-slots lane open/closed · knob ledger freezes · spot fleet · brain door status · mail) — no new
+#    ledger. Each resource row = lifecycle state (RESOURCE-ADMISSION-LIFECYCLE) · age · reason · the rule that blocks it (source:key = value ·
+#    in the world ledger or not). A reason class below maps to a ladder: door → remeasure → back to the lane / hand over. Past act_after_min
+#    the pulse runs the door once (a «[ladder]» row in world-actions.jsonl); still blocked after remeasure_min → one line to OP.
+#
+# 세 얼굴: 관측 = the board block (first fact of the brain turn) ⊕ world-actions.jsonl «[ladder]» rows / 판단 근거 = classes below (first match) /
+#   수복과 인계 = the class door (guardian-world-rows.yaml doors) · no door or ladder spent = one OP line per target per hour.
+schema: 1
+act_after_min: 15              # a blocked row older than this → the ladder runs (one door try per target)
+remeasure_min: 20              # after the door ran, the row is measured again this much later — still blocked = ladder spent → OP
+mail_unanswered_after_min: 30  # a request mail to GUARDIAN unanswered this long is a board row (and an OP line)
+mail_window_h: 24              # only requests newer than this are read (older unanswered mail is the inbox backlog's, not the board's)
+spot_recent_h: 6               # failed / retired spot rows newer than this are shown (older ones are counted only)
+lines_max: 14                  # the board block stays readable (the rest is counted «외 n»)
+# Lifecycle (seat-state/OP/RESOURCE-ADMISSION-LIFECYCLE.md) — every row carries one of these states. canary has a place and no reader yet
+# (EDGE cell RESOURCE-ADMISSION-LIFECYCLE · meta.readiness.canary) → «미측정».
+states: [requested, provisioning, probing, ready-checked, canary, live, draining, quarantined, retired]
+# Reason classes — first match on the reason line. rule = where the blocking number lives (the board reads its value from that file);
+# ledger: false = the value is a YAML/code literal with no world-ledger key (listed as a cell candidate, never changed here).
+# door = a guardian world door (guardian-world-rows.yaml) · null = the guardian has no door (parent decision / another owner) → OP line.
+# expected: true = a closed lane by design (not a fault · shown, never laddered).
+classes:
+  - id: hq-reserved
+    match: 'HQ is reserved'
+    expected: true
+    rule: { source: graphs/policies/hq-load.yaml, key: load.essential, ledger: false }
+  - id: slot-count
+    match: 'not needed for the slot count|host-slot leases full'
+    expected: true
+  - id: disk-pressure
+    match: 'disk pressure'
+    state: quarantined
+    rule: { source: graphs/policies/macrophage-hygiene.yaml, key: hand_wt_age.hold.free_mb_below, ledger: false }
+    door: disk-reclaim
+    remeasure: 'next macrophage pass — the hold lifts at hand_wt_age.hold.release_free_mb_at_least'
+    back: 'hold released → lane open (live)'
+  - id: boot-failure
+    match: 'push-failed|push failed|rc=?128|source_tree_fresh|bundle|node_modules|\bnode\b|onboard'
+    state: quarantined
+    rule: { source: graphs/policies/guardian-spot-workers.yaml, key: onboard.checklist, ledger: false }
+    door: host-quarantine
+    remeasure: 'readiness re-check (host-readiness · #48157) → probing'
+    back: 'ready-checked → canary → live'
+  - id: knob-freeze
+    match: '손잡이 동결'
+    state: draining
+    rule: { source: graphs/policies/elan-ledger.yaml, key: knob.freeze_after_no_effect, ledger: false }
+    door: null
+    escalate: 'eln elan knob unfreeze GUARDIAN {target} --by OP --why "수요>0 재판정"'
+    remeasure: 'queue > 0 now → the parent decides (freeze_ttl_min lifts it otherwise)'
+    back: 'cap steps again'
+  - id: runaway
+    match: 'runaway'
+    state: requested
+    rule: { source: graphs/policies/guardian-spot-workers/fleet.yaml, key: scale_up.step_max, ledger: false }
+    door: null
+    escalate: 'failed launches must not count (#48157 scaleUpInspection) · budget pace = guardian-spot-workers.yaml budget.monthly_krw'
+    remeasure: 'next spot graph tick'
+    back: 'launches resume'
+  - id: unreachable
+    match: 'unhealthy|unanswered|tailnet|unreachable|\bssh\b'
+    state: quarantined
+    rule: { source: graphs/policies/guardian-world-rows.yaml, key: thresholds.host_seen_stale_min, ledger: false }
+    door: host-revive
+    remeasure: 'next probe'
+    back: 'probe answers → live'
+  - id: load
+    match: 'host load|over the headroom'
+    state: live
+    expected: true
+    rule: { source: graphs/loop-agents/guardian/agent.yaml, key: policies.scale_headroom, ledger: false }
+  - id: registry
+    match: 'registry health'
+    state: quarantined
+    rule: null
+    door: null
+    escalate: 'eln world host set <host> --health ready --by GUARDIAN (after the readiness check)'
+    remeasure: 'readiness verdict'
+    back: 'health ready → lane open'
+  - id: llm-held
+    match: 'held|signed out|cap '
+    state: quarantined
+    rule: { source: graphs/policies/brain-door.yaml, key: failures.hold_min, ledger: false }
+    door: null
+    escalate: 'eln brain status (the door rotates · relogin card if signed out)'
+    remeasure: 'next brain status'
+    back: 'can think'
+  - id: mail-unanswered
+    match: 'unanswered mail'
+    state: live
+    rule: { source: graphs/policies/guardian-situation-board.yaml, key: mail_unanswered_after_min, ledger: false }
+    door: null
+    escalate: 'answer through the guardian inbox pass (one line ⊕ 근거)'
+    remeasure: 'next inbox pass'
+    back: 'answered'
+# DR readiness (대표 09:0x «수호자 = 평시 준비 태세 책임 · 감지·전환은 통합 관제(중재자 dream ⊕ 대표 직통)») — the guardian cannot fail over
+# itself (it goes down with the HQ); it keeps the standby ready. One line on the board ⊕ one blocked row per item out of its bound.
+# tsv = a ledger under the seat-state root (newest matching row) · remote = the source lives off this host (dream · GCS · tailnet) and
+# is measured independently. Bounds: seat-state/OP/dr-1213/DR-READINESS-1219.md (liveness limits) — YAML literals,
+# no world-ledger key (listed as cells). ladder = the repair the item names (not a guardian world door → one OP line).
+# LATEST is refreshed on tail checks. Use the chain's RPO rather than copying its limit.
+remote_timeout_ms: 4000
+backup_rpo_key: tail_min
+broken_days: 3
+liveness_history_rows: 24
+max_name_claims: 1
+dr:
+  - { id: golden-image, label: 골든 이미지, tsv: OP/dr-1213/golden-ledger.tsv, time: ts_kst, ok: { col: boot_test, prefix: ok }, version: eln_version, max_age_min: 1560,
+      ladder: '골든 재굽기 — hq-golden-daily revive ⊕ scripts/dr/hq-golden-bake.sh --apply --boot-test (OP 확인 · tailnet 이름 먼저)' }
+  - { id: cred-bundle, label: 금고 cred 번들, tsv: OP/dr-1213/cred-ledger.tsv, time: ts_kst, where: { col: class, eq: cred }, ok: { col: rc, prefix: '0' }, max_age_min: 60,
+      ladder: 'scripts/dr/cred-snapshot.sh 재실행' }
+  - { id: config-bundle, label: 금고 config 번들, tsv: OP/dr-1213/cred-ledger.tsv, time: ts_kst, where: { col: class, eq: config }, ok: { col: rc, prefix: '0' }, max_age_min: 1560,
+      ladder: 'scripts/dr/cred-snapshot.sh config 재실행' }
+  - { id: backup-rpo, label: Backup RPO, remote: LATEST.json, ladder: 'Check hq-backup-chain status and restore the backup schedule' }
+  - { id: tailnet-name, label: Standby name, remote: tailscale, ladder: 'Review competing standby nodes in the tailnet console' }
+  - { id: liveness, label: Arbiter liveness, remote: ledger, max_age_min: 1800, ladder: 'Run hq-failover liveness on the arbiter and inspect failed rings' }
+  - { id: canary, label: 마지막 카나리, remote: 'world actor meta.readiness.canary (EDGE RESOURCE-ADMISSION-LIFECYCLE)' }

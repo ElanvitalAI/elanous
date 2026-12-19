@@ -8,6 +8,11 @@ import { appendLine, rows, rxRow, type RxRow } from './rx.js';
 import { holds, parsePredicate, type KpiRead } from './verify.js';
 
 // ── knob rows ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+export interface StageReading {
+  readonly demand: number;
+  readonly hostRoom: number | null;
+  readonly capRoom: number | null;
+}
 export type KnobStatus = 'applied' | 'kept' | 'reverted' | 'frozen';
 export interface KnobRow {
   readonly kind: 'knob'; readonly id: string; readonly elan: string; readonly knob: string;
@@ -21,6 +26,7 @@ export interface KnobRow {
   readonly status: KnobStatus; readonly at: string; readonly clamped?: boolean; readonly why?: string;
   /** KNOB-FREEZE-HOST-LOSS: the hosts the change was measured on (a stage lane's open hosts) — a freeze whose hosts left is host loss */
   readonly hosts?: readonly string[];
+  readonly reading?: StageReading;
 }
 export type KnobInput = Omit<KnobRow, 'kind' | 'status' | 'at' | 'clamped' | 'id' | 'expected'> & { readonly id?: string };
 /** Build one applied knob row · the new value is clamped (the one write door clamps) · refused while the knob is frozen. */
@@ -62,7 +68,7 @@ export function knobUnfreeze(ledger: readonly KnobRow[], i: { elan: string; knob
   return { ...frozen, id: `${i.elan}:${i.knob}:parent-decision:${at}`, to: frozen.from, status: 'kept', at,
     reason: `${p.knob.freezeDoor} · by ${by}`, why: `parent decision (${by}): unfreeze — ${why}` };
 }
-const latestKnobs = (list: readonly KnobRow[]): KnobRow[] => { const m = new Map<string, KnobRow>(); for (const r of list) m.set(r.id, r); return [...m.values()]; };
+export const latestKnobs = (list: readonly KnobRow[]): KnobRow[] => { const m = new Map<string, KnobRow>(); for (const r of list) m.set(r.id, r); return [...m.values()]; };
 export const readKnobs = (path: string): KnobRow[] => rows(path).filter((r): r is KnobRow => isObj(r) && r.kind === 'knob') as KnobRow[];
 export const appendKnob = (path: string, list: readonly KnobRow[]): void => {
   if (!list.length) return;
@@ -79,15 +85,39 @@ export interface KnobSweep {
   readonly escalations: RxRow[];
 }
 /** Pure: every applied row past verify_at closes kept / reverted · `freezeAfterNoEffect` reverted in a row → frozen ⊕ parent Rx. */
-export function sweepKnobs(ledger: readonly KnobRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy, parentOf: (elan: string) => string): KnobSweep {
+export function sweepKnobs(ledger: readonly KnobRow[], now: Date, read: KpiRead, p: ElanLedgerPolicy, parentOf: (elan: string) => string,
+  verifyStage?: (row: KnobRow) => StageReading | null): KnobSweep {
   const at = now.toISOString(); const out: KnobRow[] = []; const reverts: { elan: string; knob: string; to: number }[] = []; const escalations: RxRow[] = [];
   const latest = latestKnobs(ledger);
-  for (const r of latest) {
+  // Legacy stage ledgers can contain several outstanding raises. Only the last
+  // cap was in force for the sample. Close predecessors at supersession time,
+  // even if the new raise is still cooling down or its reading is unavailable.
+  if (verifyStage) {
+    const pending = new Map<string, KnobRow>();
+    for (const row of latest) {
+      if (row.status !== 'applied') continue;
+      const key = `${row.elan}\u0000${row.knob}`;
+      const previous = pending.get(key);
+      if (previous) out.push({ ...previous, status: 'kept', at: row.at, why: `superseded by ${row.id} before verification` });
+      pending.set(key, row);
+    }
+  }
+  for (const r of latestKnobs([...latest, ...out])) {
     if (r.status !== 'applied' || now.getTime() < Date.parse(r.verify_at)) continue;
+    const reading = verifyStage?.(r);
+    if (reading === null) continue; // unavailable: leave applied for retry and preserve the reverted tail
+    const measured = reading ? { ...r, reading } : r;
+    if (reading) {
+      const why = !(reading.demand > 0) || (p.knob.stageMinValidDemand !== undefined && reading.demand < p.knob.stageMinValidDemand)
+        ? 'unmeasured-no-demand'
+        : reading.hostRoom !== null && reading.capRoom !== null && reading.hostRoom > reading.capRoom ? 'cap-bound' : null;
+      // A kept closure also breaks the reverted tail, including on a TTL re-test.
+      if (why) { out.push({ ...measured, status: 'kept', at, why }); continue; }
+    }
     const pred = parsePredicate(r.revert_if)!;
-    const noEffect = holds(pred, read);
-    if (noEffect === false) { out.push({ ...r, status: 'kept', at, why: `revert_if false at verify_at: ${r.revert_if}` }); continue; }
-    out.push({ ...r, status: 'reverted', at, why: noEffect === null ? `${pred.kpi} unmeasured at verify_at (unknown is no effect)` : `no effect: ${r.revert_if}` });
+    const noEffect = holds(pred, kpi => reading && kpi.endsWith('.queue') ? reading.demand : read(kpi));
+    if (noEffect === false) { out.push({ ...measured, status: 'kept', at, why: `revert_if false at verify_at: ${r.revert_if}` }); continue; }
+    out.push({ ...measured, status: 'reverted', at, why: noEffect === null ? `${pred.kpi} unmeasured at verify_at (unknown is no effect)` : `no effect: ${r.revert_if}` });
     reverts.push({ elan: r.elan, knob: r.knob, to: r.from });
   }
   const all = latestKnobs([...ledger, ...out]);

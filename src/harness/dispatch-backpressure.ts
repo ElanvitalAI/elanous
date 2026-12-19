@@ -136,6 +136,8 @@ export interface BackpressureReadDeps {
   queue?: () => unknown;
   podRecommended?: () => number | null;
   podPool?: () => string | null;
+  /** Launch-side kubeconfig, also used by pod admission. */
+  kubectl?: PoolKubectl;
   logs?: (query: LogQuery) => readonly AdmissionRow[];
   ps?: () => string;
   currentVersion?: () => string;
@@ -161,21 +163,15 @@ function readPodPoolMembers(deps: BackpressureReadDeps): PodPoolMember[] {
   return context ? parsePodPool(context) : [];
 }
 
-/** Same lease/admission path as the pool, with each remote member measured on its sshHost. */
+/** Measure with the launch-side kubeconfig; sshHost is not a kubeconfig context. */
 function readPodRecommendation(deps: BackpressureReadDeps, remoteReasons: string[], unmeasured: string[],
   members: readonly PodPoolMember[]): number | null {
   if (!members.length) return null;
   const config = getUserConfig();
-  const ssh = deps.ssh ?? backpressureSshRunner;
   const measured: PodLeaseMember[] = [];
   let remoteFailure = false;
   for (const member of members) {
-    const kubectl: PoolKubectl = member.sshHost
-      ? (args, input) => {
-          const result = ssh(member.sshHost!, 'kubectl ' + args.map(quoteRemoteKubectlArg).join(' '), 20_000, input);
-          return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-        }
-      : leaseKubectl;
+    const kubectl = deps.kubectl ?? leaseKubectl;
     const row = measurePoolLease([member], { kubectl, measureUsage: true, skipDnsProbe: true }).members[0]!;
     const complete = row.running !== null && row.pending !== null && row.unleasedRunning !== null
       && row.allocatableMemoryBytes !== null && row.memoryLimitBytes !== null

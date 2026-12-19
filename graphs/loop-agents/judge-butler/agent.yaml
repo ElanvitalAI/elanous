@@ -34,7 +34,7 @@ supervisor:
   duty: escalation-parent           # FEDERATION-YAML-1201 (대표 12-01 «JUD 탭 0»): L0 = OP — was «veto» → the JUD tab (closed 12-01)
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «JUD 스페이스 정리»): 판정국 탭 0 — the butler's loop row and view tab live in TC (12-17 TC-SPACE-SUBCOORDS · was SUP · the guardian's
 # form) instead of the L0 seat's JUD space.
-space: TC   # 대표 12-17 08:0x «TC 스페이스 안에 서브 조율자들 모두 배치» (TC 소속 · ORG-OP-VS-TC)
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x): this agent is a stage A of the ONE pipeline contract — A · hand-off ledgers · SLA · KPI · capacity
 # knob · exception ladder live there (graphs/contracts/pipeline.yaml · 내부 문서 `PIPELINE-RNR`) · eln federation lint checks both sides.
 contract: { file: graphs/contracts/pipeline.yaml, stage: judge }
@@ -275,6 +275,7 @@ body:
 actions:                            # for one HOLD-narrowing proposal (security-4 · L0 escalations · ✋ answers are never planned)
   - { id: mail, channel: mail, target: receiver, serves: [frozen_hands], cost: $policies.cost_mail, default: true }
   - { id: escalate-l0, channel: mail, target: l0, serves: [frozen_hands], cost: $policies.cost_escalate_l0 }
+  - { id: hold-owner-mail, channel: mail, target: l0, serves: [frozen_hands], cost: $policies.cost_escalate_l0 }
   - { id: fold-digest, channel: none, target: none, serves: [], cost: $policies.cost_fold_digest }
   # JUDGE-BUTLER-RIGHTS (대표 12-01 10:3x «빠르게 판정 집사에 행동권»): the voice's declared rights — the table (args · ports · deny list =
   # L0 card) is graphs/policies/judge-standards.yaml#rights (rnr 판정 rights) · run by src/kit/agent-rights through four shared ports.

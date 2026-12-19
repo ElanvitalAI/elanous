@@ -105,8 +105,10 @@ uses:
       # terra grade terra → claude-acp → agy-acp → grok · luna grade luna → luna-openrouter (gemini-acp = the agy hydrogen route).
       # CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x «Claude OP 제외 모두 agy · codex»): claude-acp moved behind agy (gemini-acp) and grok in every
       # grade (was right after terra). Revert = the Claude weekly reset (12-18) AND 대표 approval (git history).
-      apex:       [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:gemini-acp, route:grok, route:claude-acp]
-      apex-judge: [{ route: sol-default, pay: subscription_only }, { route: terra-default, pay: subscription_only }, route:grok, route:claude-acp]
+      # BRAIN-APEX-DROP-SOL (대표 12-19 07:3x «sol 토큰 사용량이 너무 커서 테라로»): sol out of the apex chains · the three codex
+      # accounts' terra first (one codex account spread) · judgment quality is carried by structure (DIRECTOR-BRAIN-PARITY), not sol.
+      apex:       [{ route: terra-default, pay: subscription_only }, { route: terra-team, pay: subscription_only }, { route: terra-third, pay: subscription_only }, route:gemini-acp, route:grok, route:claude-acp]
+      apex-judge: [{ route: terra-default, pay: subscription_only }, { route: terra-team, pay: subscription_only }, { route: terra-third, pay: subscription_only }, route:grok, route:claude-acp]
       brain-high: [{ route: terra-default, pay: subscription_only }, route:gemini-acp, route:grok, route:claude-acp]
       brain-base: [{ route: luna-default, pay: subscription_only }, route:luna-openrouter]   # FU: Claude haiku · zai glm-flash have no LLM route id yet (roles.yaml alias glm-flash = hands only)
       # DSP-VOICE-REFUSAL-LOOP (0.4.5 P0 · 대표 12-03 «핵심 3 = apex · 나머지 terra»): brain-high without grok — the DSP voice on grade super

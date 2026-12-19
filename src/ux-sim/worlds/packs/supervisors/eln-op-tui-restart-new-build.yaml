@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELN-OP-TUI-RESTART-NEW-BUILD
+    module: src/ux-sim/sim-world/supervisors/eln-op-tui-restart-new-build.ts

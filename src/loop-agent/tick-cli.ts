@@ -9,7 +9,24 @@ import type { AgentCard } from './card.js';
 import type { LivePorts } from './live.js';
 import { agentHome, fileAgentMemory } from './memory.js';
 import type { BodyEnv } from './registry.js';
-import type { AgentBody, TickNodeRunner } from './runtime.js';
+import type { AgentBody, AgentPorts, TickNodeRunner, VoiceMessage } from './runtime.js';
+import type { OwnInboxVoice } from './own-inbox.js';
+import type { MsgStore } from '../msg/msg-store.js';
+
+type CompiledAgent = NonNullable<ReturnType<typeof import('./v3/agent-yaml.js')['lintAgentDir']>['compiled']>;
+
+/** ELAN-TALK-RESPONSE-RULES: a talk turn answers in words only — the voice's action commands are dropped (an instruction runs
+ *  through its declared door as a talk:rx mail, never through a voice action). */
+export function talkOnlyPorts<P extends Pick<AgentPorts, 'llm'>>(ports: P, m: VoiceMessage): P {
+  const llm = ports.llm;
+  const { ELAN_TALK_SURFACE } = require('../policy/rules.js') as typeof import('../policy/rules.js');
+  if (!llm || !m.refs?.includes(ELAN_TALK_SURFACE)) return ports;
+  const { parseVoice } = require('./runtime.js') as typeof import('./runtime.js');
+  return { ...ports, llm: { complete: async (...args: Parameters<typeof llm.complete>) => {
+    const result = await llm.complete(...args);
+    return { ...result, text: JSON.stringify({ reply: parseVoice(result.text).reply }) };
+  } } };
+}
 
 /** The listed v3 row of an agent.yaml-only agent (null = a v2 card, no agent.yaml, or a refused one). */
 export async function listedOf(id: string, stateRoot: string): Promise<import('./v3/listed.js').ListedAgent | null> {
@@ -59,6 +76,10 @@ export interface CoordinatorTickPorts {
   mail(key: string, m: { from: string; to: string; body: string; refs: string[] }): void;
   print(v: unknown, json: boolean | undefined, text: string): void;
   setExitCode(code: number): void;
+  /** ELAN-TALK-RESPONSE-RULES: the mail store the talk-first turn reads (null = unavailable → the tick runs as before) */
+  talkStore(): MsgStore | null;
+  /** ELAN-TALK-RESPONSE-RULES: one talk turn's voice for a listed (agent.yaml-only) agent (null = no voice route) */
+  listedVoice(compiled: CompiledAgent): ((m: VoiceMessage) => Promise<OwnInboxVoice>) | null;
   /** ELAN-GAP-JUDGE-BUTLER r3: a listed body's outside — the resident organ pass ports (brain · build · contract) and its incident post, and the walk clock (live: each runner's own) */
   elanDeps?(id: string, stateRoot: string, existence: string, address: string): Promise<import('../kit/elan-resident/index.js').ElanOrganDeps>;
   elanPost?(key: string, m: { from: string; to: string; body: string; refs: string[] }): void;
@@ -99,6 +120,17 @@ export function liveCoordinatorTickPorts(): CoordinatorTickPorts {
           return 'error' as const;
         }
       },
+      // ORPHAN-FAIL-PR-ADOPTION: review-FAILed PRs whose author body ended → their repair cell back into supply (kit/orphan-pr · fail-open)
+      'dsp.orphan-adopt': async () => {
+        try {
+          const { liveOrphanAdopt } = await import('../kit/orphan-pr/live.js');
+          console.error(await liveOrphanAdopt(stateRoot));
+          return 'ok' as const;
+        } catch (e) {
+          console.error('orphan adopt:', e);
+          return 'error' as const;
+        }
+      },
       'loop-scale-out.dispatch': async (agentId: string) => { const { liveScaleDispatch } = await import('./v3/scale-dispatch.js'); await liveScaleDispatch(agentId, stateRoot); return 'ok' as const; },
       // RISK-REPORT-RESPONDERS (0.4.4 P1 · OP #282775): a 10-minute auto-answer to COS's risk-phase report request —
       // fail-open (never blocks the tick) via kit/risk-phase live.ts liveRiskReportRespond.
@@ -125,6 +157,19 @@ export function liveCoordinatorTickPorts(): CoordinatorTickPorts {
     },
     print: (v, json, text) => console.log(json ? JSON.stringify(v) : text),
     setExitCode: (code) => { process.exitCode = code; },
+    talkStore: () => { try { return (require('./live.js') as typeof import('./live.js')).openLiveStore(); } catch { return null; } },
+    listedVoice: (compiled) => {
+      try {
+        const { agentVoiceLlm, loopVoicePolicy } = require('./role-llm.js') as typeof import('./role-llm.js');
+        const { parseVoice } = require('./runtime.js') as typeof import('./runtime.js');
+        const llm = agentVoiceLlm({ id: compiled.id, voice: { role: compiled.card?.voiceRole ?? 'coordinator', model: compiled.voice.model ?? null } },
+          { site: 'loop-agent:talk-first', maxTokens: 900 }, undefined, loopVoicePolicy()).llm;
+        if (!llm) return null;
+        const system = [compiled.soul.purpose, compiled.soul.voice, compiled.goal ? `목표: ${compiled.goal}` : '',
+          '사람의 말에 짧게 답한다 · 실행은 선언된 문으로만 한다 · {"reply": "<답>"} JSON 한 줄'].filter(Boolean).join('\n');
+        return async m => ({ reply: parseVoice((await llm.complete(system, m.body)).text).reply, refs: [], folded: false });
+      } catch { return null; }
+    },
   };
 }
 
@@ -154,6 +199,22 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
   // door (v3 compiled · v3 uncompiled · v2 card) prints the same summary (r1 should-3)
   let rxSummary: ReturnType<typeof import('../kit/elan-organ/rx-levers-live.js').subRxAtDoor> = {};
   let rxLine = '';
+  // ELAN-TALK-RESPONSE-RULES: a person's talk mail (surface:els-loop-tab · origin human) waiting at the head of the agent's own inbox
+  // takes this tick's slot — one inbox turn answers it and the automatic body is deferred to the next tick. Every door (v3 listed ·
+  // v2 card) runs it before its body. Best-effort: a store / voice / inbox failure falls through to the normal tick.
+  const talkFirst = async (address: string, answer: () => Promise<number>): Promise<boolean> => {
+    if (p.replacedTab(id)) return false; // the replaced seat tab reads this address while it is live
+    const store = p.talkStore();
+    if (!store) return false;
+    try { return await (await import('./own-inbox.js')).runElanTalkFirst(store, address, now, answer); }
+    catch { return false; }
+    finally { store.close(); }
+  };
+  const talkServed = () => {
+    const r = { at: new Date().toISOString(), talk: 'served' as const, automatic: 'deferred' as const };
+    print(r, o.json, `${id} 사람 대화 먼저 응답 · 자동 틱 유예`);
+    return r;
+  };
   const tick = await tickLock.runLockedTick(home, async () => {
   try { const rl = await import('../kit/elan-organ/rx-levers-live.js'); rxSummary = rl.subRxAtDoor(stateRoot, id, home); rxLine = rl.rxDoorLine(rxSummary); } catch { /* fail-open */ }
   if (!card) {
@@ -170,6 +231,10 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
       const linted = lintAgentDir(join(cardsRoot(), id), { triggersDir: join(cardsRoot(), '..', 'triggers') }).compiled;
       const compiled = linted && p.listedCompiled ? p.listedCompiled(linted) : linted;
       if (!compiled) { const r = await run({ stateRoot, agentId: id }); print(r.summary && typeof r.summary === 'object' ? { ...r.summary as object, ...rxSummary } : r.summary, o.json, [r.text, rxLine].filter(Boolean).join('\n')); return { at: new Date().toISOString() }; }
+      const listedL0 = (await import('./v3/agent-yaml.js')).supervisorSeat(compiled.supervisor, 'OP', {}, compiled.address);
+      const talkVoice = p.listedVoice(compiled);
+      if (talkVoice && await talkFirst(compiled.address, async () => (await p.inboxPass(id, { stateRoot, now, max: 1, answerOnly: true,
+        fallback: { address: compiled.address, l0: listedL0 }, l0: listedL0, voice: talkVoice }))?.answered ?? 0)) return talkServed();
       const clock = p.listedClock?.() ?? {};
       const startedMs = clock.nowMs ?? Date.now();
       const listedWall = budget('tick_wall_budget_sec', compiled.policies, { startedMs: now.getTime(), ...(clock.now ? { clock: () => clock.now!().getTime() } : {}) });
@@ -210,6 +275,21 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
   const wall = budget('tick_wall_budget_sec', c.policies ?? {}, { startedMs: now.getTime() });
   const finishMs = (c.policies?.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
   const mail = wall.slice(Infinity, finishMs);
+  const served = await talkFirst(c.address, async () => {
+    const ports = await p.agentPorts(c, stateRoot);
+    try {
+      const { supervisorDef } = await import('./v3/supervisor.js');
+      const { cardsRoot: cr } = await import('./card.js');
+      const def = supervisorDef(c, cr());
+      if (def.refused) return 0;
+      const body = await p.loadBody(id, { stateRoot, card: c });
+      const { voiceAgent, levelOf } = await import('./runtime.js');
+      return (await p.inboxPass(id, { stateRoot, now, max: 1, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor,
+        acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
+        voice: (m) => voiceAgent({ card: def.card, body, ports: talkOnlyPorts(ports, m), now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) }))?.answered ?? 0;
+    } finally { ports.close(); }
+  });
+  if (served) return talkServed();
   const run = async () => {
     // ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow verdict (target in force) enters the tick's own KPI judgement — supervisorTick's
     // breach ladder reads it before it decides open · ongoing (L0 card) · recovered, so a missed flow KPI is never «recovered».
@@ -236,7 +316,7 @@ export async function runCoordinatorTickCli(args: { readonly id: string; readonl
       else try {
         const { voiceAgent, levelOf } = await import('./runtime.js');
         const inbox = await withTickBudget(mail, () => p.inboxPass(id, { stateRoot, now, fallback: { address: c.address, l0: c.supervisor }, l0: c.supervisor, acts: !['off', 'shadow'].includes(levelOf(c, mem).level),
-          voice: (m) => voiceAgent({ card: def.card, body, ports, now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) }));
+          voice: (m) => voiceAgent({ card: def.card, body, ports: talkOnlyPorts(ports, m), now, ...(def.policies ? { policies: def.policies } : {}), ...(def.soul ? { soul: def.soul } : {}) }, m) }));
         if (inbox && (inbox.read || inbox.hands.open || inbox.fold.scanned || inbox.busRead)) Object.assign(r, { mailed: inbox.answered, inbox });
       } catch { /* mail is best-effort; the tick already counted */ }
       if (wall.hasTime()) await withTickBudget(wall, async () => p.flushSpeakers(tickTimeoutMs(5_000))); // KPI breach / recovery lines reach loop:<id> ⊕ ws:supervisors before exit

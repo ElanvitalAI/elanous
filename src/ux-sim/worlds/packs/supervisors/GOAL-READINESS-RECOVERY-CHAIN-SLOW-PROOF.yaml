@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-READINESS-RECOVERY-CHAIN-SLOW-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-READINESS-RECOVERY-CHAIN-SLOW-PROOF.ts }

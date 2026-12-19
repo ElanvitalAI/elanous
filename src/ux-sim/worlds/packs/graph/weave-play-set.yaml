@@ -1,0 +1,28 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-PLAY-SET
+    module: src/ux-sim/sim-world/graph/weave-play-set.ts
+weavePlay:
+  yaml: |
+    apiVersion: elanous.dev/graph/v2
+    graph: { id: dsp-supply-refill, version: 1.0.0, layer: flow, purpose: Refill the DSP ready queue from pinned supply }
+    loop: { root: workflow, stage: live, trigger: { events: [dsp.supply.low] } }
+    entry: supply-watermark
+    nodes:
+      - { id: supply-watermark, type: extract, requires: extract.item@1, with: { queue: "$input.queue" } }
+      - { id: supply-refill, type: notify, requires: notify.channel@1, with: { channel: dsp, text: "$supply-watermark.result.pin" } }
+    edges:
+      - { from: supply-watermark, on: outcome, map: { ok: supply-refill, fail: failed } }
+      - { from: supply-refill, on: outcome, map: { ok: done, fail: failed } }
+    terminal: [done, failed]
+  assumptions:
+    apiVersion: elanous.dev/simkit-assumptions/v1
+    graph: dsp-supply-refill
+    default: low-stock
+    sets:
+      - name: low-stock
+        trigger: { queue: ready }
+        llm: stub
+        stubs:
+          supply-watermark: { result: { pin: READY-1 } }

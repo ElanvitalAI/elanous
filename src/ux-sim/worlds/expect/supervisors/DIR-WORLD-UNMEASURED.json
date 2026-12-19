@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DIR-WORLD-UNMEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-19 DIR-WORLD-UNMEASURED",
+      "reason": "The DIRECTOR WORLD block names an unread situation as 미측정, warns on a stale situation, uses the situation KPI targets and lists failed sources in one line."
+    }
+  }
+}

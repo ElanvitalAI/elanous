@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-MAC-STANDARD-USER-INSTALL
+    module: src/ux-sim/sim-world/desktop/DESKTOP-MAC-STANDARD-USER-INSTALL.ts

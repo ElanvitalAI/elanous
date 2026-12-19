@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LANDED-YELLOW-OFF-POOL-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-LANDED-YELLOW-OFF-POOL-PROOF.ts }

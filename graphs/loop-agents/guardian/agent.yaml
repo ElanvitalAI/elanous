@@ -293,7 +293,7 @@ elan:
   contract:
     organs:
       unnormalized_cases: []
-      host_load_per_cpu: []
+      host_load_per_cpu: [host-load-relief]   # GUARDIAN-LOAD-ACT-BODY — drain ⊕ certain-orphan reap ⊕ OP card ⊕ release (kit/host-load-relief) · a pulse it does not act = its decline (reliefWhy)
       orphans_over_2h: []
       host_baseline_drift: [host-converge]   # ELAN-GAP-GUARDIAN · STATE-CONVERGE — the baseline sub's rows are the organ's sensors (a re-run converges · retry_min gates)
       supply_lag_min: []
@@ -442,6 +442,7 @@ supervises:
   - { graph: knowhow-harvest, kpis: [] }
   - { graph: host-registry-reconcile, kpis: [subs_kpi_breached] }    # 임대관(lease) · HOSTS-FROM-REGISTRY-TAGS — 원장 ↔ 클라우드 실측 드리프트(안전 자가수복 · 나머지 제안 · 실패 시 대표)
   - { graph: host-change-react, kpis: [subs_kpi_breached] }          # 임대관(lease) · HOST-CHANGE-RECORD — 머신 변경 기록 → 수호자 인지 행 ⊕ 원장 health/retire ⊕ 미터 행(대표 12-06)
+  - { graph: host-readiness, kpis: [subs_kpi_breached] }             # 임대관(lease) · HOST-READINESS-GATE — 신병 준비 점검(node·bun·체크아웃·node_modules·디스크·시계) → 자동 수리 → 격리 · 배치 관문(대표 12-19)
   - { graph: gh-budget-forecast, kpis: [subs_kpi_breached] }         # 연료(fuel) · GitHub API 예산 예측 고갈 (TRIGGER-PREDICATES-V2)
   - { graph: mirror-fresh-mismatch, kpis: [subs_kpi_breached] }      # 연료(fuel) · 미러 신선도
   # ── PRED-AB-CONSUMERS-RETIRE (0.4.2 P1) — remaining absent·mismatch consumers migrated off cron/launchd ──
@@ -532,6 +533,7 @@ actions:   # the sub rights as plan choices · fallback = what the plan runs onc
   - { id: scale-proposal, channel: mail, target: l0, serves: [host_load_per_cpu], cost: $policies.cost_act }
   - { id: paid-vm-card, channel: mail, target: l0, serves: [host_load_per_cpu], cost: $policies.cost_act }
   - { id: reap, channel: self, target: self, serves: [orphans_over_2h], cost: $policies.cost_act }
+  - { id: host-load-relief, channel: self, target: self, serves: [host_load_per_cpu], cost: $policies.cost_act }   # GUARDIAN-LOAD-ACT-BODY: sustained overload → drain ⊕ certain-orphan reap (exact PID) ⊕ OP card ⊕ release (graphs/policies/host-load-relief.yaml)
   - { id: hand-wt-age, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act }   # HAND-WORKTREE-AGE-HYGIENE: per-host hand tree age pass ⊕ disk hold/release (macrophage-hygiene.yaml hand_wt_age)
   - { id: refresh-fuel, channel: self, target: self, serves: [unnormalized_cases], cost: $policies.cost_act, fallback: fuel-card }
   - { id: fuel-card, channel: mail, target: l0, serves: [unnormalized_cases], cost: $policies.cost_act }
@@ -955,7 +957,7 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
     name: 대식세포
     duty: 위생 · 고아 회수 · 잔재 · 정비 창의 무거운 정리
     absorbs: [machine-sanitize, harness-gc, orphan-test-universes, leftover-launchd-cron]
-    actions: [reap, hand-wt-age]
+    actions: [reap, hand-wt-age, host-load-relief]
     policies: [orphans_over_2h_max, hand_disk_case_sla_min]
     kpi: { text: "고아 2h 초과 0 · 잔재 0 · 디스크 보류 호스트 0", name: orphans_over_2h, at_most: $policies.orphans_over_2h_max }
     every_min: $policies.macrophage_every_min
@@ -969,7 +971,10 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
       # hand-wt-age = HAND-WORKTREE-AGE-HYGIENE (대표 12-05 08:09): every host's last hand tree pass (graphs/policies/macrophage-hygiene.yaml
       #   hand_wt_age — age · pressure caches · hold) harvested ⊕ the next started there detached ⊕ meta.diskGc / meta.diskHold written
       #   into its world row (a held host is reserved — out of hand placement and pregate — until the pass releases it)
-      run: [reap, hand-wt-age]
+      # host-load-relief = GUARDIAN-LOAD-ACT-BODY (CEO 12-19 13:3x): a host over host-load-relief.yaml over_load_per_cpu for sustain_min →
+      #   drain its lanes ⊕ reap certain orphans (PPID 1 · our work shapes · no live registration · exact PID) ⊕ one OP card for what only a
+      #   person may stop (system daemons · apps · els holders · TUI) ⊕ release under recover_load_per_cpu → one host-load-host row per host
+      run: [reap, hand-wt-age, host-load-relief]
       checks:
         orphans:
           rows: reap-host
@@ -983,8 +988,14 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
           why: "{?status=held:디스크 보류 — {facts.why}}{?status!=held:{status} · 여유 {facts.freeMbNow|or:?}MB}{?facts.removed: · 지운 손 트리 {facts.removed}}{?facts.salvaged: (패치 보관 {facts.salvaged})}"
           complete: false
           acted: { action: hand-wt-age, when: { status: [held, pressure, released] }, ok_if: { status_not: [held] }, line: "{status} · 여유 {facts.freeMbNow|or:?}MB · 지움 {facts.removed}" }
+        host-load:
+          rows: host-load-host
+          normal_if: { status_not: [sustained] }
+          why: "load/ncpu {facts.ratio|or:?} · {facts.why}"
+          complete: false
+          acted: { action: host-load-relief, when: { status: [sustained] }, ok_if: { facts: { acted: true } }, line: "{facts.why}" }
       line:
-        value: "고아 회수 {run.reap.n}{?run.reap.n: ({run.reap.byHost})} · 남은 2h+ 고아 {run.reap.left} · 손 트리 지움 {run.hand-wt-age.removed|or:?} · 디스크 보류 {run.hand-wt-age.heldN|or:?}{?run.hand-wt-age.held: ({run.hand-wt-age.held})}"
+        value: "고아 회수 {run.reap.n}{?run.reap.n: ({run.reap.byHost})} · 남은 2h+ 고아 {run.reap.left} · 손 트리 지움 {run.hand-wt-age.removed|or:?} · 디스크 보류 {run.hand-wt-age.heldN|or:?}{?run.hand-wt-age.held: ({run.hand-wt-age.held})} · 과부하 지속 {run.host-load-relief.sustained|or:?}{?run.host-load-relief.byHost: ({run.host-load-relief.byHost})} · 부하 고아 회수 {run.host-load-relief.reaped|or:?}"
         ok: [{ zero: [run.reap.left] }]
     detectors:
       - id: orphans
@@ -995,6 +1006,10 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
         normal: "no host held for disk — every hand host keeps hand_wt_age.hold free after its hand tree pass"
         normalize: [hand-wt-age]
         escalate: { to: l0, sla_min: $policies.hand_disk_case_sla_min }
+      - id: host-load
+        normal: "no host over host-load-relief.yaml over_load_per_cpu for sustain_min — a saturated host is drained, its certain orphans reaped, the rest carded"
+        normalize: [host-load-relief]
+        escalate: { to: l0, sla_min: $policies.overload_case_sla_min }
   - id: patrol
     organ: patrol   # GUARDIAN-LOAD-REBALANCE: handover — the KPI and its actions belong to RUN-DOCTOR (liaison-map GUARDIAN.handover) · runs here until RUN-DOCTOR reads it
     handover_to: RUN-DOCTOR

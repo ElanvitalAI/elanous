@@ -37,6 +37,7 @@ replacement:
   allow_conflicts_with: true
   authorized_senders:
     - OP
+    - DIRECTOR   # the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
     - CLAUDE-OP
     - TC
     - REL

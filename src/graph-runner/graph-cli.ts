@@ -3,6 +3,7 @@ import type { Command } from 'commander';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { psProcessStartMs } from '../process/ps-start.js';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { lintGraphShape, loadGraphShapePolicy } from '../graph-wizard/graph-shape.js';
 import { lintFailureReasonsYaml, loadFailureReasonPolicy } from '../graph-wizard/failure-reason-lint.js';
@@ -26,7 +27,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { KNOWN_ISSUE_ROUTE } from './release-known-issue-waiver.js';
 import { resolveGraphCliVerifiedOwner } from './graph-cli-owner.js';
 import { ApprovalPresentationUnavailableError, withCliAppBuildApprovalProvider } from './app-build/cli-publish-approval-provider.js';
-import { genericResumeApprovalRefusal, savedAppBuildApprovalResumeInput, savedAppBuildApprovalStartInput } from './app-build/cli-publish-approval-resume.js';
+import { genericResumeApprovalRefusal, interruptedApprovalVisit, savedAppBuildApprovalResumeInput, savedAppBuildApprovalStartInput } from './app-build/cli-publish-approval-resume.js';
 import { graphTick, type GraphTickOptions, type GraphTickResult } from './graph-tick.js';
 import {
   getActiveGraphVersion,
@@ -74,6 +75,8 @@ export function registerGraphCommands(program: Command, runsDeps: {
   runBash?: NonNullable<GraphRunOptions['deps']>['runBash'];
   callLLM?: NonNullable<GraphRunOptions['deps']>['callLLM'];
   capabilityProviders?: NonNullable<GraphRunOptions['deps']>['capabilityProviders'];
+  ownerDeps?: Parameters<typeof resolveGraphCliVerifiedOwner>[2];
+  approvalTerminal?: Pick<Parameters<typeof withCliAppBuildApprovalProvider>[1], 'presentUrl' | 'transport'>;
   wizard?: import('../graph-wizard/generate.js').GraphWizardDeps;
 } = {}): void {
   const graph = program.command('graph').description('Run a declared command graph or inspect its latest run');
@@ -516,7 +519,12 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--input <json>', 'JSON object passed to the graph run')
     .option('--budget-usd <amount>', 'Run-level USD budget: stop (paused, resumable) before the next node once measured node costUsd reaches it')
     .option('--launch-key <key>', 'Idempotent launch: the same key returns the same run instead of starting another')
-    .action(async (file: string, opts: { dryRun?: boolean; json?: boolean; resume?: string; correction?: string; from?: string; fromVisit?: string; input?: string; useCurrentGraph?: boolean; budgetUsd?: string; launchKey?: string }) => {
+    .action((file, opts) => runFile(file, opts));
+
+  async function runFile(file: string, opts: {
+    dryRun?: boolean; json?: boolean; resume?: string; correction?: string; from?: string; fromVisit?: string;
+    input?: string; useCurrentGraph?: boolean; budgetUsd?: string; launchKey?: string;
+  }, interruptedVisit?: string) {
       try {
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
         if (opts.resume && opts.dryRun) throw new Error('--resume cannot be combined with --dry-run');
@@ -539,9 +547,10 @@ export function registerGraphCommands(program: Command, runsDeps: {
         if (appBuildResume && (opts.input !== undefined || opts.useCurrentGraph))
           throw new Error('app-build resume uses only the saved input and graph snapshot');
         const saved = appBuildResume ? readGraphRun('app-build', opts.resume!, runsDeps.root ?? effectiveInstanceRoot()) : undefined;
+        if (interruptedVisit && (!saved || interruptedApprovalVisit(saved, opts.from) !== interruptedVisit)) throw new Error('interrupted approval changed');
         const savedInput = saved?.input && typeof saved.input === 'object' && !Array.isArray(saved.input)
           ? saved.input as Record<string, unknown> : undefined;
-        const verifiedOwnerId = opts.dryRun ? undefined : await resolveGraphCliVerifiedOwner(file, savedInput ?? input);
+        const verifiedOwnerId = opts.dryRun ? undefined : await resolveGraphCliVerifiedOwner(file, savedInput ?? input, runsDeps.ownerDeps);
         if (appBuildResume && !verifiedOwnerId) {
           // APP-BUILD-SESSION-REFRESH: name an expired/short session instead of the generic owner refusal.
           const [{ inspectTuiMemberSessionFile, tuiMemberSessionPath }, budget, { getElanousConfigDir }] = await Promise.all([
@@ -558,11 +567,13 @@ export function registerGraphCommands(program: Command, runsDeps: {
           throw new Error('app-build resume requires the fresh saved member and app slot');
         const pendingResume = saved && opts.from === 'publish-approval'
           ? savedAppBuildApprovalResumeInput(saved, file) : undefined;
+        if (interruptedVisit && (!pendingResume?.pendingExpiresAt || pendingResume.executionId !== interruptedVisit))
+          throw new Error('interrupted approval changed');
         const approvedStart = saved && !opts.from && !opts.fromVisit && saved.status === 'awaiting-approval'
           && saved.pending?.decision === 'approved'
           ? savedAppBuildApprovalStartInput(saved, file) : undefined;
         const formalApproval = pendingResume ?? approvedStart;
-        if (formalApproval && (!process.stdin.isTTY || !process.stderr.isTTY))
+        if (formalApproval && !runsDeps.approvalTerminal && (!process.stdin.isTTY || !process.stderr.isTTY))
           throw new Error('formal app-build approval requires an authenticated local terminal');
         // The graph keeps its parent signal after approval; only the approval provider owns its four-minute window.
         const approvalSignal = formalApproval ? new AbortController().signal : undefined;
@@ -573,12 +584,13 @@ export function registerGraphCommands(program: Command, runsDeps: {
           ? withCliAppBuildApprovalProvider(capabilityProviders, { ownerId: verifiedOwnerId!,
             runId: saved!.runId, appSlug: (pendingResume?.input ?? approvedStart)!.appSlug as string,
             signal: approvalSignal, ...(pendingResume?.pendingExpiresAt ? { resumePendingExpiresAt: pendingResume.pendingExpiresAt } : {}),
-            presentUrl: (url, expiresAt) => new Promise<void>((done, fail) => {
+            transport: runsDeps.approvalTerminal?.transport,
+            presentUrl: runsDeps.approvalTerminal?.presentUrl ?? ((url, expiresAt) => new Promise<void>((done, fail) => {
               process.stderr.write(`Owner approval: ${url}\nExpires: ${expiresAt}\n`, error => {
                 if (error) fail(new ApprovalPresentationUnavailableError('owner terminal write failed'));
                 else done();
               });
-            }) }) : capabilityProviders;
+            })) }) : capabilityProviders;
         const budgetUsd = opts.budgetUsd === undefined ? undefined : Number(opts.budgetUsd);
         emitGraphLoopEvent(opts.resume ? 'reentered' : 'loop-started', {
           file,
@@ -604,7 +616,8 @@ export function registerGraphCommands(program: Command, runsDeps: {
         else console.error(`graph run: ${error instanceof Error ? error.message : String(error)}`);
         process.exitCode = 1;
       }
-    });
+  }
+
   graph.command('variant <template>')
     .description('Validate and run a graph variant, preserving the resulting graph beside its run ledger')
     .requiredOption('--plan <json>', 'JSON variant plan (maxVisits, routes, or growth)')
@@ -893,16 +906,21 @@ export function registerGraphCommands(program: Command, runsDeps: {
           const { graphTick } = await import('./graph-tick.js');
           const result = await graphTick(releaseGraph, { resumeRunId: runId, deps: { root: runsDeps.root, runBash: runsDeps.runBash } });
           console.log(`${state.graphId} ${state.runId}: ${state.pending?.decision}${state.pending?.choice === undefined ? '' : ` (${state.pending.choice})`} · ${result.action} ${result.status ?? ''}`.trim());
-          if (opts.reject) {
-            console.error(`${state.graphId} ${state.runId}: approval rejected${opts.by ? ` by ${opts.by}` : ''}`);
-            process.exitCode = 1;
-          }
         } else {
           console.log(`${state.graphId} ${state.runId}: ${state.pending?.decision}${state.pending?.choice === undefined ? '' : ` (${state.pending.choice})`}`);
-          if (opts.reject) {
-            console.error(`${state.graphId} ${state.runId}: approval rejected${opts.by ? ` by ${opts.by}` : ''}`);
-            process.exitCode = 1;
+          // A live launcher owns continuation. For an exited launcher use the same
+          // snapshot, owner checks and providers as an explicit run --resume.
+          // In-process callers can identify themselves even when ps is unavailable.
+          const startMs = runsDeps.processStartMs ?? ((pid: number) =>
+            psProcessStartMs(pid) ?? (pid === process.pid ? performance.timeOrigin : null));
+          if (decision === 'approved' && graphRunAlive(state, startMs) === false) {
+            if (!state.graphPath) throw new Error('approval recorded but the original graph path is missing');
+            await runFile(state.graphPath, { resume: state.runId });
           }
+        }
+        if (opts.reject) {
+          console.error(`${state.graphId} ${state.runId}: approval rejected${opts.by ? ` by ${opts.by}` : ''}`);
+          process.exitCode = 1;
         }
       } catch (error) {
         console.error(`graph approve: ${error instanceof Error ? error.message : String(error)}`);
@@ -1059,9 +1077,13 @@ export function registerGraphCommands(program: Command, runsDeps: {
           throw new Error('--file cannot change the graph path of a snapshot run (이 런은 시작 때 그래프 사본이 있다 — --file 대신 --use-current-graph)');
         }
         const from = opts.fromVisit ? undefined : opts.from ?? (saved.status === 'failed' ? [...saved.nodes].reverse().find((node) => !node.ok)?.nodeId : undefined);
-        // The generic resume binds no owner window: only restarts beginning AT the owner-approval
-        // node are refused up front. Earlier pre-approval failures (e.g. materialize) still execute
-        // via generic resume; if they later reach approval, runtime refuses with UNTRUSTED_RESUME.
+        // A cancelled TUI presentation can only poll its original pending approval. Re-enter the
+        // authenticated CLI path, including its fresh member/slot, terminal and snapshot checks.
+        const interrupted = interruptedApprovalVisit(saved, from);
+        if (interrupted && saved.graphPath && !opts.useCurrentGraph
+          && (runsDeps.approvalTerminal || (process.stdin.isTTY && process.stderr.isTTY)))
+          return runFile(saved.graphPath, { resume: saved.runId, from, json: opts.json }, interrupted);
+        // Other generic restarts have no owner window.
         const trustedOnly = genericResumeApprovalRefusal(saved, opts.fromVisit
           ? saved.nodes.find(node => node.executionId === opts.fromVisit)?.nodeId : from);
         if (trustedOnly) throw new Error(trustedOnly);

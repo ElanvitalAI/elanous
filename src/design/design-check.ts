@@ -19,6 +19,9 @@
 //    baking one of them in here is precisely the `process.cwd()` coupling that
 //    `#11793` had to undo.
 
+import { visitLayerTree, type DesignFrame } from './design-model.js';
+import type { RenderedLayoutContract } from '../desktop-overview/rendered-layout-contract.js';
+
 import { parseDesignDocument } from './design-doc.js';
 
 export interface DesignCheckDeps {
@@ -98,4 +101,27 @@ export function resolveDesignCheck(
 export function designCheckExitCode(outcome: DesignCheckOutcome): 0 | 1 {
   if (!outcome.ok) return 1;
   return outcome.unavailableRulebooks.length ? 1 : 0;
+}
+
+/** Bind the mockup's layer ids to the stable data-el names used by a replay. */
+export function frameConditions(frame: DesignFrame, contract: RenderedLayoutContract & { kind: 'layout-contract@1' }) {
+  if (contract.kind !== 'layout-contract@1') throw new Error('Unsupported layout contract');
+  const layers = new Map<string, string>();
+  const outside: string[] = [];
+  visitLayerTree(frame.layers, layer => {
+    if (layer.dataEl) layers.set(layer.id, layer.dataEl);
+    else outside.push(layer.id);
+  });
+  const target = (id: string) => {
+    const name = layers.get(id);
+    if (!name && !outside.includes(id)) throw new Error(`Unknown layout layer ${id}`);
+    return name ? [name] : [];
+  };
+  const visible = contract.visible.flatMap(target);
+  const hidden = contract.hidden.flatMap(target);
+  const minWidth = Object.fromEntries(Object.entries(contract.minWidth).flatMap(([id, width]) => {
+    if (!Number.isFinite(width) || width < 0) throw new Error('Invalid layout width');
+    return target(id).map(name => [name, width] as const);
+  }));
+  return { visible, hidden, minWidth, outside };
 }

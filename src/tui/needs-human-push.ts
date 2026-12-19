@@ -11,6 +11,7 @@
 import type { BlockReason, HandCause } from '../agent-events/protocol.js';
 import type { MessageEnvelope } from '../msg/msg-store.js';
 import { classifyHandBlock, handAskCell, handAskRef, handNeedsClassifier, resolveHandRoot, waitedOnRefs, routeHandBlock, type HandClassification, type HandRootClassifier } from '../kit/mail-route/hand-route.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const ESCALATE_AFTER_MS = 5 * 60_000;
 
@@ -153,7 +154,7 @@ export function createNeedsHumanPush(deps: NeedsHumanDeps): NeedsHumanPush {
       if (active !== block) return;
       if (handled(seat)) return;
       const from = block.rung;
-      if (from === 'OP' || seat === 'OP') {
+      if (isOpFaceSeat(from) || isOpFaceSeat(seat)) {
         // The last mail rung went unanswered: a direction call (HUMAN_DECISION) reaches the CEO as a decision card.
         if (block.reason === 'HUMAN_DECISION' && from !== 'CEO') toCeo(seat);
         return;
@@ -186,7 +187,7 @@ export function createNeedsHumanPush(deps: NeedsHumanDeps): NeedsHumanPush {
       active = { blockId: newId(), reason, detail, ...(cause ? { cause } : {}), mailIds: new Set(), rung: '', lastMailId: null, timer: null, fingerprint, count: 1, firstAt: t, lastAt: t };
       open.set(fingerprint, active);
       const coordinator = deps.coordinatorOf();
-      const defaultFirst = coordinator && coordinator !== seat ? coordinator : seat === 'OP' ? 'CEO' : 'OP';
+      const defaultFirst = coordinator && coordinator !== seat ? coordinator : isOpFaceSeat(seat) ? 'CEO' : 'OP';
       if (defaultFirst === 'CEO') { toCeo(seat); return; }
       // KIT mail-route hand-route — the first rung is the owner of the block's root when OP/TC would only forward it
       // (WIP handover → TC ⊕ the WIP takeover rule · JUD verdict → JUDGE-BUTLER · env/host/lease → GUARDIAN). Structured

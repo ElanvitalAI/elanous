@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-IDLE-PROBE-8S-TIMEOUT-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-IDLE-PROBE-8S-TIMEOUT-PROOF.ts

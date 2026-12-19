@@ -96,7 +96,8 @@ describe('KNOB-FREEZE-TTL on stage-slots', () => {
 //   STAYS     the freeze's hosts are still in the lane (closed only as not needed / room used up) → frozen as before
 //   CEILING   a frozen stage whose cap fell below the freeze's last working value climbs back to it — never above it
 describe('KNOB-FREEZE-HOST-LOSS on stage-slots', () => {
-  const laneOf = (open: string[], closed: Array<[string, string]> = []) => ({ open: open.map(host => ({ host, room: 4 })), room: 4 * open.length, roomAll: 4 * open.length, closed: closed.map(([host, why]) => ({ host, why })), dropped: [] });
+  // Keep the two-host setup host-bound at verification so the fixture can still create a real freeze.
+  const laneOf = (open: string[], closed: Array<[string, string]> = []) => ({ open: open.map(host => ({ host, room: 1 })), room: open.length, roomAll: open.length, closed: closed.map(([host, why]) => ({ host, why })), dropped: [] });
   const snapL = (prev: number, c: number, queueDepth: number, lane: ReturnType<typeof laneOf>): StageSlotsSnapshot => ({
     at: T0.toISOString(), line: 'test', stages: { test: { wired: true, prev, cap: c, delta: c - prev, why: `대기 ${queueDepth} ÷ 슬롯 ${prev}`, queueDepth, lastGoodCap: c, lane } } as never,
   });
@@ -185,4 +186,97 @@ describe('KNOB-FREEZE-HOST-LOSS parent decision door', () => {
 test('foreign finisher applied row is not swept by stage slots', () => {
   const foreign: KnobRow = { kind: 'knob', id: 'foreign', elan: 'GUARDIAN', knob: 'land.finisher.concurrency', from: 3, to: 6, clamp: [1, 6], reason: 'test', status: 'applied', at: T0.toISOString(), verify_at: at(1).toISOString(), revert_if: 'finisher_batch_done_per_h <= 6' };
   expect(gate(snap(1, 1, 6), [foreign], 60).rows).toEqual([]);
+});
+
+describe('runtime policy overrides', () => {
+  test('valid guardian override changes floor and expires back to policy', () => {
+    const { applyStageSlotsOverrides } = require('./knob.js');
+    const row = { actor: 'GUARDIAN', stage: 'test', floor: 7, reason: 'supply refill', at: at(0).toISOString(), expiresAt: at(10).toISOString() };
+    expect(applyStageSlotsOverrides(P, [row], at(1)).stages.test.floor).toBe(7);
+    expect(applyStageSlotsOverrides(P, [row], at(10)).stages.test.floor).toBe(P.stages.test!.floor);
+  });
+});
+
+test('runtime overrides reject missing reasons and invalid values', () => {
+  const { validateStageSlotsOverride } = require('./knob.js');
+  const row = { actor: 'GUARDIAN', stage: 'test', floor: 7, reason: 'refill', at: at(0).toISOString(), expiresAt: at(10).toISOString() };
+  expect(() => validateStageSlotsOverride({ ...row, reason: '  ' }, P, at(1))).toThrow();
+  expect(() => validateStageSlotsOverride({ ...row, ghMinShareLeft: 2 }, P, at(1))).toThrow();
+  expect(() => validateStageSlotsOverride({ ...row, actor: 'OTHER' }, P, at(1))).toThrow();
+  expect(() => validateStageSlotsOverride(row, P, at(10))).toThrow();
+});
+
+for (const missing of ['stage', 'queueDepth']) {
+  test('pending verification preserves the reverted tail when missing ' + missing, () => {
+    const ledger = gate(snap(1, 3, 6), [], 0).rows;
+    ledger.push(...gate(snap(3, 5, 6), ledger, 10).rows);
+    const snapshot = missing === 'stage' ? { ...snap(5, 5, 6), stages: {} as StageSlotsSnapshot['stages'] } : snap(5, 5, undefined);
+    const actions: string[] = [];
+    const g = gateStageSlots({ snapshot, policy: P, ledger, elan: 'GUARDIAN', parent: 'OP', now: at(20), elanPolicy: EP, actions });
+    expect(g.rows).toEqual([]);
+    expect(actions).toContain('knob test verification unavailable: missing ' + missing);
+    expect(gate(snap(5, 5, 6), ledger, 30).rows.map(r => r.status)).toEqual(['reverted', 'frozen']);
+  });
+}
+
+test('two unavailable ticks cannot stack raises for one recovery reading', () => {
+  const ledger: KnobRow[] = [];
+  let prev = 1;
+  const tick = (min: number, available: boolean) => {
+    const snapshot = snap(prev, prev + 2, 6);
+    Object.assign(snapshot.stages.test!, { doneInWindow: 0 });
+    const g = gateStageSlots({ snapshot, policy: P, ledger, elan: 'GUARDIAN', parent: 'OP', now: at(min), elanPolicy: EP,
+      verifyStage: () => available ? { demand: 6, hostRoom: 1, capRoom: prev } : null });
+    ledger.push(...g.rows);
+    prev = cap(g.snapshot);
+    return g;
+  };
+  tick(0, true);
+  const outages = [tick(10, false), tick(20, false)];
+  const recovery = tick(30, true);
+  expect(recovery.rows.map(r => r.status)).toEqual(['reverted', 'applied']);
+  expect(recovery.escalations).toEqual([]);
+  for (const g of outages) {
+    expect(g.rows).toEqual([]);
+    expect(g.snapshot.stages.test).toMatchObject({ cap: 3, delta: 0, lastGoodCap: 3 });
+  }
+  expect(cap(recovery.snapshot)).toBe(5);
+  expect(tick(40, true).rows.map(r => r.status)).toEqual(['reverted', 'frozen']);
+});
+
+test('legacy overlapping raises consume only one recovery reading', () => {
+  const first = gate(snap(1, 3, 6), [], 0).rows[0]!;
+  const second = gate(snap(3, 5, 6), [], 10).rows[0]!;
+  const ledger = [first, second];
+  let reads = 0;
+  const recovered = gateStageSlots({ snapshot: snap(5, 5, 6), policy: P, ledger, elan: 'GUARDIAN', parent: 'OP', now: at(30), elanPolicy: EP,
+    verifyStage: () => { reads++; return { demand: 6, hostRoom: 1, capRoom: 5 }; } });
+  expect(reads).toBe(1);
+  expect(recovered.rows.map(r => [r.id, r.status])).toEqual([[first.id, 'kept'], [second.id, 'reverted']]);
+  expect(recovered.rows[0]!.why).toContain(second.id);
+  expect(recovered.rows[0]!.reading).toBeUndefined();
+  expect(recovered.escalations).toEqual([]);
+  expect(gate(snap(5, 5, 6), [...ledger, ...recovered.rows], 40).rows).toEqual([]);
+});
+
+test('two legacy outage raises wait for the newest cooldown before judging recovered demand', () => {
+  const ledger: KnobRow[] = [];
+  for (const [min, prev] of [[0, 1], [10, 3]] as const) {
+    const snapshot = snap(prev, prev + 2, 6);
+    Object.assign(snapshot.stages.test!, { doneInWindow: 0 });
+    // Replay each historical writer without the pending guard seeing the other raise.
+    ledger.push(...gateStageSlots({ snapshot, policy: P, ledger: [], elan: 'GUARDIAN', parent: 'OP', now: at(min), elanPolicy: EP,
+      verifyStage: () => null }).rows);
+  }
+  expect(ledger.map(r => r.status)).toEqual(['applied', 'applied']);
+  const early = gate(snap(5, 7, 6), ledger, 10);
+  expect(early.rows.map(r => r.status)).toEqual(['kept']);
+  expect(cap(early.snapshot)).toBe(5);
+  ledger.push(...early.rows);
+  const snapshot = snap(5, 7, 6);
+  Object.assign(snapshot.stages.test!, { doneInWindow: 0 });
+  const recovered = gate(snapshot, ledger, 30);
+  expect(recovered.rows.map(r => r.status)).toEqual(['reverted', 'applied']);
+  expect(recovered.rows[0]!.id).toBe(ledger[1]!.id);
+  expect(recovered.escalations).toEqual([]);
 });

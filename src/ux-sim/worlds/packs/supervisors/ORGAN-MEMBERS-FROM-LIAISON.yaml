@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ORGAN-MEMBERS-FROM-LIAISON, module: src/ux-sim/sim-world/supervisors/ORGAN-MEMBERS-FROM-LIAISON.ts }

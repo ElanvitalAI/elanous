@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-SPOT-CANDIDATE-ZERO-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "A held spot raises one daily readiness card. Catch-up installs the probe packages in both checkouts without changing tracked files and opens pregate room."
+    }
+  }
+}

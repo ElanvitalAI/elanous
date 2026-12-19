@@ -8724,6 +8724,7 @@ export async function streamLLMWithTools(
       : memberChat
         ? defaultFamilyToolPolicy().memberChat.maxTurns
         : familyDefaultMaxTurns);
+  if (opts.toolTurnMultiplier) maxTurns *= opts.toolTurnMultiplier;
   const budgetGrant = opts.budgetGrant;
   // ⭐ Hydration-capable tool list (F2 gap④ · 2026-07-26). The provider tool
   // array used to be `opts.tools`, FIXED for the whole loop. That made

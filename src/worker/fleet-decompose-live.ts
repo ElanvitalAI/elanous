@@ -13,13 +13,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
 import { loadCellDoorPolicy, planSplitProofs } from '../kit/cell-door/index.js';
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, normalize } from 'node:path';
 import type { DecomposeCard, FleetDecomposePorts } from './fleet-decompose-graph.js';
 import {
-  childResultPr, countPastFailures, expandHomePath, outcomeState, parseOutcomeRows, subcellContractFor, subcellGoalText,
-  type DecomposeGoal, type FleetDecomposePolicy, type GoalOutcomeRow, type SubCell,
+  countPastFailures, subcellContractFor, subcellGoalText,
+  type DecomposeGoal, type FleetDecomposePolicy, type SubCell,
 } from './fleet-decompose.js';
+import { readOutcomeRows, recordInfraRetry } from './fleet-decompose-ledger.js';
+
+export { appendOutcomeRows, readOutcomeRows } from './fleet-decompose-ledger.js';
+export { waitHostClaim } from './fleet-decompose-host-claim.js';
 
 const graphs = new Map<string, import('../kit/tsc-radius/graph.js').ImportGraph>();
 
@@ -58,39 +62,6 @@ export async function repoImportGraph(repo: string, prefixes: readonly string[])
   return g;
 }
 
-export function readOutcomeRows(policy: Pick<FleetDecomposePolicy, 'outcomesLedger'>): GoalOutcomeRow[] {
-  const path = expandHomePath(policy.outcomesLedger);
-  try { return existsSync(path) ? parseOutcomeRows(readFileSync(path, 'utf8')) : []; } catch { return []; }
-}
-
-/** One row per finished batch envelope that names a cell (`eln fleet batch` calls this after every run). */
-export function appendOutcomeRows(policy: Pick<FleetDecomposePolicy, 'outcomesLedger'>, rows: readonly { cell: string; state: string; summary: string; parent?: string }[], now = new Date()): void {
-  if (rows.length === 0) return;
-  const path = expandHomePath(policy.outcomesLedger);
-  try {
-    mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, rows.map((r) => JSON.stringify({ cell: r.cell, state: outcomeState(r.state, r.summary, r.cell), pr: childResultPr(r.summary, r.cell),
-      summary: r.summary.split('\n').filter((l) => l.trim()).at(-1)?.slice(0, 400) ?? '', at: now.toISOString(), ...(r.parent ? { parent: r.parent } : {}) })).join('\n') + '\n');
-  } catch { /* the ledger is observation — a write failure never fails the batch */ }
-}
-
-/** HOST-CLAIM-DOOR: ask the guardian's host door until granted, the deadline, or the stop signal. */
-export async function waitHostClaim(untilMs: number, signal: AbortSignal | undefined, everyMs: number,
-  claim: (kind: string) => ReturnType<typeof import('../kit/resource-facts/host-claims.js').claimHostSlot> = (k) => (require('../kit/resource-facts/host-claims.js') as typeof import('../kit/resource-facts/host-claims.js')).claimHostSlot(k),
-  now: () => number = Date.now, sleep: (ms: number) => Promise<void> = (ms) => new Promise<void>((res) => setTimeout(res, ms))): Promise<ReturnType<typeof import('../kit/resource-facts/host-claims.js').claimHostSlot>> {
-  let last = 'no host slot asked yet';
-  for (;;) {
-    if (signal?.aborted) return { granted: false, why: 'batch stopped while waiting for a host slot' };
-    if (now() > untilMs) return { granted: false, why: `host slot wait over — ${last}` };
-    const c = claim('decompose-sub');
-    // a claim granted after the stop or past the deadline is given back at once — such a batch never starts a sub-cell
-    if (c.granted && (signal?.aborted || now() > untilMs)) { c.release(); return { granted: false, why: signal?.aborted ? 'batch stopped while waiting for a host slot' : 'host slot granted past the wait — given back' }; }
-    if (c.granted) return c;
-    last = c.why;
-    await sleep(everyMs);
-  }
-}
-
 export interface LiveDecomposeOptions {
   readonly policy: FleetDecomposePolicy;
   readonly repo: string;
@@ -101,18 +72,39 @@ export interface LiveDecomposeOptions {
   readonly ledger?: (args: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
   /** Read the conductor on the same HQ that owns the board. */
   readonly conductorRow?: (id: string) => Promise<Pick<GoalRow, 'route' | 'status' | 'pr' | 'why' | 'summary'> | undefined>;
+  /** TC-MAIL-403039: the fence · HQ-in-world-facts · process boundaries behind the default ledger route (simulations inject them). */
+  readonly ledgerPorts?: Partial<DecomposeLedgerPorts>;
 }
 
-async function ledgerHolder(): Promise<string | null> {
-  const { hqFenceDecision } = await import('../hq/hq.js');
-  const d = hqFenceDecision('ledger-cli');
-  return !d.run && d.reason !== 'no-lease' && d.holder ? d.holder : null;
+/** TC-MAIL-403039 (#43663): the ledger route's inputs. */
+export interface DecomposeLedgerPorts {
+  readonly fence: () => ReturnType<typeof import('../hq/hq.js').hqFenceDecision>;
+  readonly hqHosts: () => readonly string[];
+  readonly run: (argv: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
+}
+
+/** Where a board write goes: here (this host may write · or no lease exists) · the lease holder · or — a fenced worker whose lease view
+ *  names no holder (lease record unreachable) — the one HQ the world facts name (TC-MAIL-403039: it ran locally and was refused, exit 4).
+ *  The receiving CLI still applies its own fence. More or fewer than one HQ in the facts → refused with the count, never guessed. */
+function ledgerTarget(p: Pick<DecomposeLedgerPorts, 'fence' | 'hqHosts'>): { local: true } | { host: string } | { error: string } {
+  let d: ReturnType<DecomposeLedgerPorts['fence']> | undefined;
+  try { d = p.fence(); } catch { /* the local fence could not name an authority */ }
+  if (d?.run || d?.reason === 'no-lease') return { local: true };
+  if (d?.holder) return { host: d.holder };
+  const hq = p.hqHosts();
+  return hq.length === 1 ? { host: hq[0]! } : { error: `Cannot route ledger write to HQ: expected one HQ in world facts, found ${hq.length}` };
 }
 
 export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<FleetDecomposePorts> {
   const { policy, repo } = o;
   const g = await repoImportGraph(repo, policy.size.rootPrefixes);
   const { reverseLayers } = await import('../kit/tsc-radius/graph.js');
+  const ports: DecomposeLedgerPorts = {
+    fence: o.ledgerPorts?.fence ?? (() => (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqFenceDecision('ledger-cli')),
+    hqHosts: o.ledgerPorts?.hqHosts ?? (() => (require('../kit/resource-facts/route.js') as typeof import('../kit/resource-facts/route.js')).hqHosts()),
+    run: o.ledgerPorts?.run ?? ((argv, stdin) => run(argv, repo, 0, o.signal, stdin)),
+  };
+  const ledgerHolder = async (): Promise<string | null> => { const t = ledgerTarget(ports); return 'host' in t ? t.host : null; };
   const conductorRow: NonNullable<LiveDecomposeOptions['conductorRow']> = o.conductorRow ?? (async id => {
     const holder = await ledgerHolder();
     const path = 'loop-agents/fleet-conductor/ledger.json';
@@ -131,27 +123,16 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
   // board · decision writes belong to the HQ (a worker host's ledger CLI is fenced, exit 4): when this host may not write, the same
   // command runs on the lease holder over ssh with its installed eln (12-04 live: 6/6 «원장 쓰기는 지금 본부로 보내라» on gcp4).
   const ledger = o.ledger ?? (async (args: readonly string[], stdin?: string): Promise<{ ok: boolean; out: string }> => {
-    const holder = await ledgerHolder();
-    if (!holder) return run([...o.eln, ...args], repo, 0, o.signal, stdin);
+    const t = ledgerTarget(ports);
+    if ('error' in t) return { ok: false, out: t.error };
+    if ('local' in t) return ports.run([...o.eln, ...args], stdin);
     const q = (a: string): string => `'${a.replaceAll("'", `'\\''`)}'`;
-    return run(['ssh', '-o', 'BatchMode=yes', holder, ['eln', ...args].map(q).join(' ')], repo, 0, o.signal, stdin);
+    return ports.run(['ssh', '-o', 'BatchMode=yes', t.host, ['eln', ...args].map(q).join(' ')], stdin);
   });
   const ls = await run(['git', 'ls-files', '--', ...policy.scout.roots], repo);
   const scoutFiles = ls.ok ? ls.out.split('\n').filter((f) => f.trim()) : [];
   return {
-    onInfraRetry: (sub, cause) => {
-      const path = expandHomePath(policy.outcomesLedger);
-      const now = Date.now();
-      try {
-        mkdirSync(dirname(path), { recursive: true });
-        const rows = existsSync(path) ? readFileSync(path, 'utf8').split('\n') : [];
-        const count = rows.reduce((n, line) => {
-          try { const row = JSON.parse(line); return n + (row.event === 'infra-retry' && Date.parse(row.at) > now - 60 * 60 * 1000 ? 1 : 0); } catch { return n; }
-        }, 1); // 출처: current retry is included in the rolling hour
-        appendFileSync(path, JSON.stringify({ event: 'infra-retry', cell: sub, at: new Date(now).toISOString(), cause, retriesPerHour: count,
-          cap: policy.fanOut.infraRetryHourlyCap, tripped: count >= policy.fanOut.infraRetryHourlyCap }) + '\n');
-      } catch (e) { process.stderr.write(`infra retry inspector failed: ${String(e)}\n`); }
-    },
+    onInfraRetry: (sub, cause) => recordInfraRetry(policy, sub, cause),
     policy,
     fileExists: (p) => existsSync(join(repo, p)),
     pathState: (p) => { try { return statSync(join(repo, p)).isDirectory() ? 'dir' : 'file'; } catch { return 'missing'; } },

@@ -56,6 +56,12 @@ export interface HostFact {
   readonly bootPush?: 'ok' | 'missing' | 'unprobed';
   /** Consecutive `repository does not exist` push failures observed for this host. */
   readonly repoMissingStreak?: number;
+  /** HOST-READINESS-GATE: GUARDIAN's last readiness verdict for the host (world registry meta.readiness · kit/host-readiness) ·
+   *  absent = never measured. Placement lanes admit only `ready` (route.ts eligibility · graphs/policies/host-readiness.yaml gate). */
+  readonly readiness?: import('../host-readiness/index.js').ReadinessRow;
+  /** HOST-READINESS-GATE (OP 12-19): when GUARDIAN's registry last changed this host's health (meta.registryHealthAt) · absent = unknown. */
+  readonly registryHealthAt?: string;
+  readonly registryHealthRevision?: number;
 }
 
 export interface LlmAccountFact {

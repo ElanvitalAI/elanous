@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SEAT-GOAL-CONTINUE-SWITCH": {
+      "expect": "green",
+      "reason": "A seat can opt out independently, an empty override inherits the default, and the environment can still disable continuation.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

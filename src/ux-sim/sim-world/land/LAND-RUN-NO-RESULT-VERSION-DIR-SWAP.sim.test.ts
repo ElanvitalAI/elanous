@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { liveDeskStore, loadJobKinds, runJobOnce } from '../../../kit/gate-desk/live.js';
+import { submit } from '../../../kit/gate-desk/index.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { runVersionDirSwap, simWorldScenarios } from './LAND-RUN-NO-RESULT-VERSION-DIR-SWAP.js';
 
@@ -28,3 +30,18 @@ test('mutation: an installer that rewrites the installed folder in place turns t
     expect(r.ok).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 240_000);
+
+test('an intact install with a crashing finisher is not replayed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'finisher-intact-'));
+  try {
+    const bin = join(root, 'versions/A/node_modules/elanous/bin/elanous.mjs');
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, 'process.exit(1);');
+    const store = liveDeskStore(root);
+    const { job } = submit(store, loadJobKinds(), { kind: 'land-finisher', by: 'sim', params: { batch: 'intact' } }, Date.now());
+    store.write({ ...job, status: 'running', host: 'sim' });
+    expect(runJobOnce(root, job.key, Date.now, { landBin: bin })).toMatchObject({
+      status: 'failed', attempt: 1, result: { why: 'No finisher receipt (exit 1)' },
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

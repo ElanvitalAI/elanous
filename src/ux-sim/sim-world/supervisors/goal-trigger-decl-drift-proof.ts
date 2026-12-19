@@ -6,7 +6,7 @@ import { registerTriggerCommands, TRIGGER_DECLARATION_DRIFT_LOG } from '../../..
 import { listTriggers, openTriggerRegistry, readTriggerDecl, triggerDeclSha } from '../../../loops/trigger-registry.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
-async function run({ universeRoot }: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+async function run({ universeRoot, recorder }: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = join(universeRoot, 'package');
   const stateRoot = join(universeRoot, 'state');
   const nested = join(root, 'graphs', 'release');
@@ -16,7 +16,7 @@ async function run({ universeRoot }: SimWorldScenarioContext): Promise<SimWorldS
   mkdirSync(agents, { recursive: true });
   writeFileSync(join(agents, 'agent.yaml'), 'id: sim-owner\n');
 
-  const rocket = join('graphs', 'release', 'rocket.yaml');
+  const ownedTrigger = { id: 'rocket', file: join('graphs', 'release', 'rocket.yaml') };
   const unownedTrigger = { id: 'refused', file: join('graphs', 'release', 'refused.yaml') };
   const declare = (file: string, id: string, lane: string, owned = true) => writeFileSync(join(root, file), [
     `graph_id: ${id}`,
@@ -41,13 +41,13 @@ async function run({ universeRoot }: SimWorldScenarioContext): Promise<SimWorldS
   try {
     console.log = (...args: unknown[]) => { output.push(args.join(' ')); };
     console.error = (...args: unknown[]) => { errors.push(args.join(' ')); };
-    declare(rocket, 'rocket', 'think');
+    declare(ownedTrigger.file, ownedTrigger.id, 'think');
     declare(unownedTrigger.file, unownedTrigger.id, 'think');
-    if (await invoke('register', rocket, unownedTrigger.file) !== 0) return { ok: false, diff: errors.join('\n') };
+    if (await invoke('register', '--update') !== 0) return { ok: false, diff: errors.join('\n') };
     const before = registered().find(row => row.graphId === unownedTrigger.id);
 
     // Synthetic install: the new package has one valid change and one refusal. Run the rail's real CLI step.
-    declare(rocket, 'rocket', 'reflex');
+    declare(ownedTrigger.file, ownedTrigger.id, 'reflex');
     declare(unownedTrigger.file, unownedTrigger.id, 'reflex', false);
     const updateRc = await invoke('register', '--update');
     const auditPath = loopCronLogPath(TRIGGER_DECLARATION_DRIFT_LOG, stateRoot);
@@ -57,9 +57,12 @@ async function run({ universeRoot }: SimWorldScenarioContext): Promise<SimWorldS
     output.length = 0;
     await invoke('list');
     const laneColumn = output[0]?.split('\t').indexOf('lane') ?? -1;
-    const listedLane = output.find(line => line.startsWith('rocket\t'))?.split('\t')[laneColumn];
+    const listedLane = output.find(line => line.startsWith(ownedTrigger.id + '\t'))?.split('\t')[laneColumn];
     const [drift] = audit;
-    if (listedLane === 'reflex' && updateRc === 1 && before && audit.length === 1 &&
+    recorder.event('goal-trigger-decl-drift-proof', { listedLane, updateRc, audit, errors });
+    if (listedLane === 'reflex' && after.find(row => row.graphId === ownedTrigger.id)?.lane === 'reflex' &&
+        updateRc === 1 && errors.some(line => line.includes('refused') && line.includes(unownedTrigger.file)) &&
+        before && audit.length === 1 &&
         after.find(row => row.graphId === unownedTrigger.id)?.declSha === before.declSha &&
         drift.graphId === unownedTrigger.id && drift.registrySha === before.declSha &&
         drift.declaredSha === triggerDeclSha(readTriggerDecl(unownedTrigger.file, root)) &&

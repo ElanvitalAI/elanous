@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-425266": {
+      "expect": "green",
+      "greenSince": "0.4.20 TC-MAIL-425266",
+      "reason": "A missing receipt expires without positive evidence. A later file satisfies a fresh check."
+    }
+  }
+}

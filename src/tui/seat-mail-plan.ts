@@ -95,6 +95,11 @@ export type SeatMailPlanWireOptions = Readonly<{
    */
   recordReceipts?: (inputs: readonly ReceiptInput[]) => void;
   /**
+   * SEAT-MAIL-WAKE-CROWN-COS-ONLY — false = this mail does not wake the seat: the plan does not take it (no plan item · no
+   * turn); the notice watcher holds it for the next turn's summary. Absent = the plan takes every granted mail.
+   */
+  wakeFilter?: (seat: string, message: Message) => boolean;
+  /**
    * The seat's one mail owner (CAPSULE-C3 · always on since CAPSULE-FLAGS-REMOVE-DEFAULT R4). The TUI passes ONE
    * adapter to the plan and to the notice watcher (entry.ts); absent = a private one. absorb plans only mail granted to the plan — mail the
    * watcher already carries is not planned a second time (D9) — and an answered item settles its mail.
@@ -256,10 +261,14 @@ export function wireSeatMailToPlan(queue: SeatPlanQueuePort, options: SeatMailPl
   };
 
   const absorb = (): SeatPlanStatus => {
-    const listed = ledger.list(seat, absorbedUpTo);
-    if (listed.length === 0) return status();
+    const read = ledger.list(seat, absorbedUpTo);
+    if (read.length === 0) return status();
     const before = snapshot();
-    absorbedUpTo = listed.reduce((max, message) => Math.max(max, message.id), absorbedUpTo);
+    absorbedUpTo = read.reduce((max, message) => Math.max(max, message.id), absorbedUpTo);
+    const listed = options.wakeFilter
+      ? read.filter((message) => { try { return options.wakeFilter!(seat, message); } catch { return true; } })
+      : read;
+    if (listed.length === 0) { persist(); return status(); }
     const granted = new Set(mailAdapter.claim('plan', listed.map(message => message.id)).granted);
     const messages = listed.filter(message => granted.has(message.id));
     if (messages.length === 0) { persist(); return status(); }

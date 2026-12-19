@@ -19,6 +19,7 @@ import { hqSeatPath } from '../../hq/seats.js';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { historyStamp, type HistoryEntry, type HistoryKind, type HistoryTone } from './loop-history.js';
+import { readOrganMembers } from './organ-members.js';
 
 // ── policy (graphs/policies/organ-view.yaml) ─────────────────────────────────────────────────────────────────────────
 
@@ -27,6 +28,9 @@ const FEED_KINDS: readonly FeedKind[] = ['cos-intake', 'doctor-observations', 'l
 export interface OrganFeed {
   readonly id: string; readonly label: string; readonly agent: string | null; readonly trigger: string | null; readonly kind: FeedKind;
   readonly log: string | null; readonly state: string | null; readonly freshMin: number; readonly landedBy: string; readonly cell: string | null;
+  /** RNR-LEDGER-SYNC-TC-SPACE: a read-only feed of ANOTHER organ's member (`read: true` · the OP view reads the TC stage gauge) —
+   *  its rows feed the timeline · KPI chips · «지금 가장 중요한 것», but it is not a member: no chip, not in the alive count. */
+  readonly read?: boolean;
 }
 export interface OrganKpi {
   readonly name: string; readonly label: string; readonly feed: string | null; readonly metric: string | null; readonly targetMetric: string | null;
@@ -61,7 +65,7 @@ export function parseOrganViewPolicy(text: string): OrganViewDecl[] {
       const landedBy = str(f.landed_by);
       if (!landedBy) throw new Error(`organ-view policy: organs.${id}.feeds[${k}].landed_by missing`);
       return { id: str(f.id) ?? `feed${k}`, label: str(f.label) ?? str(f.id) ?? `feed${k}`, agent: str(f.agent), trigger: str(f.trigger), kind,
-        log: str(f.log), state: str(f.state), freshMin: fresh, landedBy, cell: str(f.cell) };
+        log: str(f.log), state: str(f.state), freshMin: fresh, landedBy, cell: str(f.cell), read: f.read === true };
     });
     const kpis = (Array.isArray(o.kpis) ? o.kpis : []).map((k: Record<string, unknown>): OrganKpi => {
       const source = (str(k.source) ?? 'feed') as OrganKpi['source'];
@@ -121,17 +125,8 @@ export const gitLabel = (name: string, g: GitMark | null): string => (g ? `${nam
 
 // ── organ.yaml members ───────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface OrganMemberDecl { readonly role: string; readonly agent: string; readonly label: string }
-/** The resident members of graphs/loop-agents/_organs/<id>/organ.yaml (task members are not ticking things) ⊕ members_fresh_min. */
-export function readOrganMembers(repo: string, id: string): { members: OrganMemberDecl[]; freshMin: number | null; path: string } {
-  const path = join(repo, 'graphs', 'loop-agents', '_organs', id, 'organ.yaml');
-  const j = parse(readFileSync(path, 'utf8')) as { members?: Array<Record<string, unknown>>; members_fresh_min?: unknown; policies?: Record<string, unknown> } | null;
-  const members = (j?.members ?? []).filter(m => m.kind === 'resident' && str(m.agent))
-    .map(m => ({ role: str(m.role) ?? 'member', agent: str(m.agent)!, label: str(m.label) ?? str(m.agent)! }));
-  const ref = j?.members_fresh_min;
-  const fresh = typeof ref === 'string' && ref.startsWith('$policies.') ? num(j?.policies?.[ref.slice('$policies.'.length)]) : num(ref);
-  return { members, freshMin: fresh, path };
-}
+// ORGAN-MEMBERS-FROM-LIAISON: the member reader lives in organ-members.ts (one small file) — re-exported for existing importers.
+export { readOrganMembers, type OrganMemberDecl } from './organ-members.js';
 
 // ── ledgers ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -268,7 +263,8 @@ const CLOSED = new Set(['closed', 'verified', 'resolved', 'done']);
 /** One snapshot of one organ (read-only: no tick · no ack · no write). */
 export function collectOrganView(i: CollectOrganInput): OrganViewSnapshot {
   const d = i.decl;
-  const organ = readOrganMembers(i.repo, d.id);
+  // the liaison snapshot lives in THIS view's state root (a copied tree in a sim never touches the operator's)
+  const organ = readOrganMembers(i.repo, d.id, i.stateRoot);
   const residentFresh = organ.freshMin ?? 30; // not-policy: the organ.yaml members_fresh_min is the number; 30 only when it names none
   const feeds = d.feeds.map(f => {
     const landed = existsSync(join(i.repo, f.landedBy));
@@ -279,7 +275,7 @@ export function collectOrganView(i: CollectOrganInput): OrganViewSnapshot {
   const seenAgents = new Set<string>();
   // the organ.yaml order first (captain at the head), each joined with its feed when one names the same agent
   for (const m of organ.members) {
-    const f = feeds.find(x => x.feed.agent === m.agent);
+    const f = feeds.find(x => x.feed.agent === m.agent && !x.feed.read);
     seenAgents.add(m.agent);
     const tick = readJson(join(i.stateRoot, 'loop-agents', m.agent, 'last-tick.json'));
     const st = readJson(join(i.stateRoot, 'loop-agents', m.agent, 'state.json'));
@@ -292,7 +288,7 @@ export function collectOrganView(i: CollectOrganInput): OrganViewSnapshot {
     members.push({ id: f?.feed.id ?? m.agent, label: f?.feed.label ?? m.label, ref: `resident:${m.agent}`, state: memberState(landed, age, fresh), lastAt, ageMin: age, freshMin: fresh, cell: f?.feed.cell ?? null });
   }
   for (const f of feeds) {
-    if (f.feed.agent && seenAgents.has(f.feed.agent)) continue;
+    if (f.feed.read || (f.feed.agent && seenAgents.has(f.feed.agent))) continue;
     const lastAt = f.rows.length ? rowAt(f.rows[f.rows.length - 1]!) : null;
     const age = ageOf(lastAt, i.now);
     members.push({ id: f.feed.id, label: f.feed.label, ref: f.feed.trigger ? `trigger:${f.feed.trigger}` : `resident:${f.feed.agent ?? f.feed.id}`,

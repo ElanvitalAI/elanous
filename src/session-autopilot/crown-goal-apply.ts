@@ -21,10 +21,28 @@
 //   인지 = goalApplyFromMail(): structured field + sender/crown check only (the body is never read)
 //   수복과 인계 = a re-delivered goal mail never re-opens (closed ids) · a refused setter is logged, never silently dropped
 
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { MessageEnvelope } from '../msg/msg-store.js';
 
+/** User-controlled persistent setting beside the session's autopilot state file.
+ * Put {"autoApply":false} in crown-goal-config.json to disable crown goal creation;
+ * true (or an absent file) enables it. An unreadable or malformed existing file fails closed.
+ * Changes are read on each mail observation, so no restart is needed.
+ */
+export function crownGoalAutoApplyEnabled(stateFile: string): boolean {
+  const file = join(dirname(stateFile), 'crown-goal-config.json');
+  try {
+    const config: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    return typeof config === 'object' && config !== null && (config as { autoApply?: unknown }).autoApply === true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
 /** Seats allowed to set ANY seat's autopilot goal (a crown-directive id also qualifies any sender; a coordinator may set its own hands'). */
-export const GOAL_SETTER_SEATS: readonly string[] = ['OP', 'CLAUDE-OP'];
+// SEAT-RENAME-DIRECTOR (CEO 12-19): DIRECTOR = the OP seat's name from the 13:00 cutover (src/seat/director-seat.ts).
+export const GOAL_SETTER_SEATS: readonly string[] = ['DIRECTOR', 'OP', 'CLAUDE-OP'];
 
 /** The federation ladder slice the policy reads (hand-raise-ladder FederationLadder satisfies it). */
 export interface GoalLadder { readonly hq?: string; parentOf(seat: string): string }

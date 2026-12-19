@@ -98,6 +98,19 @@ describe('mail watcher ④ — authenticated reply → ✅', () => {
     expect(logged.filter((l) => l.event === 'no-chat-ref').map((l) => l.data.mailId)).toEqual([504]); // 504 lacks the chat ref: one line, nothing acted
   });
 
+  test('SEAT-RENAME-DIRECTOR — the DIRECTOR seat answers the CEO row (OP no longer the only answering seat)', async () => {
+    const answers: string[] = [];
+    const asked: string[] = [];
+    const channel = { markAnswered: async (_key: unknown, body: string) => { answers.push(body); return true; } } as unknown as CeoChannel;
+    const out = await scanCeoMail({ channel, cursor: 501,
+      mail: mail({ firstReplyAfter: (messageId, seat, afterId) => { asked.push(seat); return messageId === 502 && seat === 'DIRECTOR' && afterId < 701
+        ? { id: 701, sender: 'DIRECTOR', body: 'DIRECTOR 답', refsJson: null } : null; } }),
+      verifyReply: () => ({ source: 'telegram', threadId: '100', messageId: 'm2', ingressId: 'b'.repeat(64), sessionId: 'd', turnRunId: 't' }) });
+    expect(out.acted).toBe(1);
+    expect(answers).toEqual(['DIRECTOR 답']);
+    expect([...new Set(asked)].sort()).toEqual(['DIRECTOR', 'OP']);
+  });
+
   test('a mail row nobody acked or answered leaves both signals alone (the SLA timers stay armed)', async () => {
     const seen: string[] = [];
     const answers: unknown[] = [];

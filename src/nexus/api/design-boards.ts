@@ -9,6 +9,8 @@
 //                                 → create from CreateDesignBoardInput (id/projectId optional) · 201 { ok, board }
 //   POST /v1/design/boards/<id>   → { systemId } apply a bundled design system's tokens · 200 { ok, board }
 //                                → { action: 'simulate-personas' } replay the flow and save blockers · 200 { ok, board, outcomes }
+//                                → { action: 'verify-screen', recipe, runId } replay in the desktop browser and keep the
+//                                  frame's screen differences (COEVO-DESIGN-MOCK-SCREEN-VERIFY) · 200 { ok, board, verification }
 //                                → { action: 'export-frame', frameId } the saved frame as PNG·SVG·HTML into the project's
 //                                  git-ignored outputs folder (DESIGN-EXPORT-PNG-HTML) · 200 { ok, files: project-relative[] }
 //   PUT  /v1/design/boards/<id>   → save a whole DesignBoard (validateDesignBoard must pass) · 400 { reason, errors }
@@ -48,6 +50,8 @@ import { importWebcloneBoard, WEBCLONE_IMPORT_ACTION } from '../../design/design
 import { simulateDesignPersonas } from '../../persona/presets.js';
 import { getProject } from '../../project/project-store.js';
 import { debug } from '../../debug/log.js';
+import { webOrigin } from '../../browser-shared/browser-playtest.js';
+import { bridgeLayoutDriver, parseMockScreenRecipe, verifyMockScreen, type ScreenBridgeCall } from '../../rtcu/mock-screen-verify.js';
 import { designCheckLiveDeps, resolveDesignRepository, type DesignRepository } from './design-check.js';
 import { handleDesignApply } from './design-apply.js';
 import { jsonResponse } from './json-response.js';
@@ -81,6 +85,8 @@ export interface DesignBoardsRouteDeps {
   components: (projectRoot: string) => readonly ProjectComponentRow[];
   now: () => string;
   newId: () => string;
+  /** COEVO-DESIGN-MOCK-SCREEN-VERIFY — the desktop in-app browser the screen replay drives (default: the desktop bridge). */
+  screen: ScreenBridgeCall;
 }
 
 const liveDeps: DesignBoardsRouteDeps = {
@@ -95,6 +101,7 @@ const liveDeps: DesignBoardsRouteDeps = {
   components: (projectRoot) => projectComponentRows(projectRoot),
   now: () => new Date().toISOString(),
   newId: () => `board-${randomUUID().slice(0, 8)}`,
+  screen: async (tool, args) => (await import('../../tool-runtime/desktop-browser-runtimes.js')).callDesktopBrowser(tool, args),
 };
 
 function toRow(s: DesignBoardSummary): DesignBoardListRow {
@@ -208,6 +215,7 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
   if (!parsed.ok || !isObj(parsed.body)) return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
   const { action, systemId } = parsed.body;
   if (action === 'export-frame') return exportFrame(parsed.body.frameId, id, deps);
+  if (action === 'verify-screen') return verifyScreen(parsed.body, id, deps);
   if (action !== 'simulate-personas' && typeof systemId !== 'string') return jsonResponse({ ok: false, reason: 'invalid-system' }, 400);
   const p = project(deps);
   if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
@@ -228,6 +236,32 @@ async function runBoardAction(req: Request, id: string, deps: DesignBoardsRouteD
     return jsonResponse({ ok: true, board: withRevision(result.board) }, 200);
   } catch (error) {
     return jsonResponse({ ok: false, reason: action === 'simulate-personas' ? 'simulation-failed' : 'apply-failed', errors: [errorText(error)] }, 400);
+  }
+}
+
+/** COEVO-DESIGN-MOCK-SCREEN-VERIFY: the board's «screen check» — replay the recipe in the desktop browser, measure the
+ *  rendered page against the frame's layout contract and keep the differences on the frame (its badges) for this run. */
+async function verifyScreen(body: Record<string, unknown>, id: string, deps: DesignBoardsRouteDeps): Promise<Response> {
+  const recipe = parseMockScreenRecipe(body.recipe, id);
+  const runId = body.runId;
+  if (!recipe || typeof runId !== 'string' || !SAFE_BOARD_ID.test(runId)) return jsonResponse({ ok: false, reason: 'invalid-recipe' }, 400);
+  const p = project(deps);
+  if (p.reason) return jsonResponse({ ok: false, reason: p.reason }, 409);
+  const store = deps.store(p.repoRoot!);
+  try {
+    const result = await verifyMockScreen(recipe, runId, store, {
+      mode: 'canvas-api', driver: bridgeLayoutDriver(deps.screen),
+      scope: { origins: [webOrigin(recipe.url)], maxSteps: recipe.steps.length },
+    });
+    const verification = 'verification' in result ? result.verification : undefined;
+    if (!verification) {
+      debug.log('design.boards', 'screen-verify-refused', { boardId: id, runId, result });
+      return jsonResponse({ ok: false, reason: 'screen-refused', result }, 409);
+    }
+    debug.log('design.boards', 'screen-verified', { boardId: id, runId, cards: verification.cards.length });
+    return jsonResponse({ ok: true, board: withRevision(store.loadBoard(id)!), verification }, 200);
+  } catch (error) {
+    return jsonResponse({ ok: false, reason: 'screen-verify-failed', errors: [errorText(error)] }, 400);
   }
 }
 

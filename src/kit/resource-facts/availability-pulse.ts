@@ -6,7 +6,14 @@ import { hqNetworkStatePath, liveAvailabilityPolicy, liveTailnetSelfFailure, typ
 import { hostsFor } from './route.js';
 import { resourceFacts } from './facts.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
-import { writeHostFacts, type HostProbe } from '../../guardian-agent/hosts.js';
+import { pulseProbeHosts } from './sweep-hosts.js';
+import type { HostFact } from './types.js';
+import { probeHost, writeHostFacts, type HostProbe, type ProbeDeps } from '../../guardian-agent/hosts.js';
+
+export function probeLeaseHosts(facts: readonly HostFact[], deps: ProbeDeps = {}): HostProbe[] {
+  const windows = new Set(facts.filter(f => f.tags?.some(t => t === 'os:windows' || t === 'platform:windows')).map(f => f.host));
+  return pulseProbeHosts(facts).map(host => probeHost(host, { ...deps, windows: windows.has(host) }));
+}
 
 interface Ports {
   checkHq(url: string): string | null;
@@ -22,6 +29,8 @@ interface Ports {
 export function runHostAvailabilityPulse(
   probes: readonly HostProbe[], now: Date, stateRoot: string, ports: Ports, ledgerPath?: string,
 ): number {
+  // An answered but unmeasurable command neither starts the host outage clock nor votes for an HQ outage.
+  probes = probes.filter(p => !p.commandFailure);
   const policy = liveAvailabilityPolicy().network;
   if (!policy) return writeHostFacts(probes, now, ledgerPath);
   const path = hqNetworkStatePath(stateRoot);

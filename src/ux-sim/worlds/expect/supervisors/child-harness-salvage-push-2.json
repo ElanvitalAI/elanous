@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-SALVAGE-PUSH-2-PROOF": {
+      "expect": "green",
+      "reason": "Push and draft outcomes survive child exit and driver restart independently.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

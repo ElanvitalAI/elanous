@@ -18960,3 +18960,9 @@ describe('INTER-ROUND-VERDICT-DRIVES-STOP scene', () => {
     expect(String(result.detail)).toContain(`round verdict ${String(taken?.verdict)}`);
   }, 60_000);
 });
+
+test('orchestrator retains gate, scope, and observation behavior for unmeasured inputs', () => {
+  expect(decideGateFailureDisposition(undefined)).toBe('rework');
+  expect(detectDeclaredScopeDiff({ changedFiles: [] })).toMatchObject({ status: 'unknown', outsideCount: null });
+  expect(orchestratorModule.classifyObservationMeasurement('')).toBe('no-observation');
+});

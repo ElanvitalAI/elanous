@@ -83,7 +83,13 @@ export interface SalvagePushOps {
   openDraftPr(input: { readonly head: string; readonly base: string; readonly title: string; readonly body: string }): string;
 }
 
+// CHILD-HARNESS-SALVAGE-PUSH-2 — a remote ref survives a failed or interrupted draft request.
+export type SalvageReceipt =
+  | { stage: 'push'; branch: string; pushed: boolean }
+  | { stage: 'draft'; branch: string; prUrl: string | null };
+
 export interface SalvagePushResult {
+  /** Git accepted the ref. Only a separate prUrl confirms a draft. */
   readonly pushed: boolean;
   readonly branch: string | null;
   readonly prUrl: string | null;
@@ -110,8 +116,11 @@ export function salvagePush(input: {
   readonly end: ChildHarnessContinueResult;
   readonly policy: SalvagePushPolicy;
   readonly ops: SalvagePushOps;
+  readonly record?: (receipt: SalvageReceipt) => void;
 }): SalvagePushResult {
   const { ops, policy } = input;
+  const branch = `${policy.branchPrefix}${input.id}`;
+  let pushed = false;
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
     if (ops.git(['status', '--porcelain']).trim()) {
@@ -121,8 +130,9 @@ export function salvagePush(input: {
     }
     const ahead = ops.git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim();
     if (!ahead || ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage' };
-    const branch = `${policy.branchPrefix}${input.id}`;
     ops.git(['push', '-q', policy.remote, `HEAD:refs/heads/${branch}`]);
+    pushed = true;
+    input.record?.({ stage: 'push', branch, pushed });
     // SALVAGE-NO-REMOTE-HEAD (12-12): a fleet clone without refs/remotes/<remote>/HEAD made symbolic-ref exit 1 AFTER the push —
     // 11 of 15 salvage failures on the ledger (msb1 5/5 on fc-202612111908-51355): the branch sat on origin with no PR. The base
     // falls back to main, as an unreadable head already did.
@@ -133,16 +143,24 @@ export function salvagePush(input: {
       head: branch, base, title: `${policy.titlePrefix} ${firstLine}`,
       body: salvageDraftBody(input.id, firstLine, input.end.state, branch),
     });
+    if (!prUrl.trim()) throw new Error('Missing draft PR URL');
+    input.record?.({ stage: 'draft', branch, prUrl });
     return { pushed: true, branch, prUrl, line: `salvaged to ${prUrl} (draft · ${branch})` };
   } catch (error) {
-    return { pushed: false, branch: null, prUrl: null, line: `salvage push failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
+    const detail = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200);
+    if (pushed) {
+      input.record?.({ stage: 'draft', branch, prUrl: null });
+      return { pushed, branch, prUrl: null, line: `salvage pushed to ${policy.remote}/${branch} · draft PR failed: ${detail}` };
+    }
+    input.record?.({ stage: 'push', branch, pushed });
+    return { pushed, branch: null, prUrl: null, line: `salvage push failed: ${detail}` };
   }
 }
 
 /** One path with DONE-NEEDS-ARTIFACT: a done-without-artifact that was salvaged becomes done with that PR · any other end keeps
  *  its state and names the PR to continue on · a failed / empty salvage only adds its line. */
 export function endAfterSalvage(end: ChildHarnessContinueResult, s: SalvagePushResult): ChildHarnessContinueResult {
-  if (!s.pushed) return s.line === 'nothing to salvage' ? end : { ...end, reason: `${end.reason} · ${s.line}` };
+  if (!s.pushed || !s.prUrl) return s.line === 'nothing to salvage' ? end : { ...end, reason: `${end.reason} · ${s.line}` };
   if (end.reason.startsWith('done without artifact')) {
     return { ...end, state: 'done', reason: `${s.line} (was: ${end.reason})`, reply: `${end.reply}\n${s.prUrl}` };
   }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-SCALE-DISPATCH-3147D3": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "Two dispatch wakes during one budget refusal preserve the queue, acquire no leases, and emit one card."
+    }
+  }
+}

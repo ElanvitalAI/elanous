@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RELEASE-ROLLOVER-DUP-ID-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RELEASE-ROLLOVER-DUP-ID-PROOF.ts }

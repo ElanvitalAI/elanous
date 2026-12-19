@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-INDEX-415C43": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Hand spawn retains model resolution, launch arguments, federation edits and runtime refusal through the public entry point."
+    }
+  }
+}

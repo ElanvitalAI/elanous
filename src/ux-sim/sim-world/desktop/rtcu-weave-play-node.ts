@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { playDir, playWeave, type PlayWeaveOutcome } from '../../../graph-v2/play/play.js';
-import { parseScreenRecordings, PLAN_PREVIEW_LABEL, SCREEN_ACTION_CONTRACT } from '../../../graph-v2/play/screen-recording.js';
+import { parseScreenRecordings, SCREEN_ACTION_CONTRACT } from '../../../graph-v2/play/screen-recording.js';
 import type { PlayOutput } from '../../../nexus/api/weave-play-wire.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -31,7 +31,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const [first, second] = nodes;
     if (!first || !second) return simWorldFailure(`screen-action nodes: ${nodes.length}`, 'fixture weave needs two screen-action nodes');
     const root = join(ctx.universeRoot, `rtcu-weave-${ctx.engine}-${ctx.seed}`);
-    const recordingFor = (app: string) => recordings.find(r => r.targetApp === app)!;
     const unused = recordings.find(r => !nodes.some(n => n.with.target_app === r.targetApp))!;
     const play = (extra: Partial<Parameters<typeof playWeave>[0]> = {}): Promise<PlayWeaveOutcome> =>
       playWeave({ yaml, root, screenRecordings: recordings, by: 'sim-scene', ...extra });
@@ -52,12 +51,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     ctx.recorder.event('weave.play.result-widget', widget);
     ctx.recorder.event('rtcu.weave.input-injection', { count: whole.detail.screenInputs });
-    const expectLines = nodes.map(n => recordingFor(n.with.target_app).lines.join('\n'));
-    const expectThumbs = nodes.map(n => `data:image/jpeg;base64,${recordingFor(n.with.target_app).frames[0]}`);
+    const expectLines = ['click 120 48 # Display\nclick 300 210 # Resolution', 'key cmd+s # Save'];
+    const expectThumb = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+    const expectThumbs = [expectThumb, expectThumb];
     const u1 = whole.play.status === 'done' && whole.play.costUsd === 0 && whole.play.llmCalls.live === 0 && whole.detail.screenInputs === 0
       && JSON.stringify(widget.lines) === JSON.stringify(expectLines)
       && JSON.stringify(outputs.filter(o => o.kind === 'design').map(o => o.body)) === JSON.stringify(expectThumbs)
-      && outputs.every(o => o.title.includes(PLAN_PREVIEW_LABEL))
+      && outputs.length === 4 && outputs.every(o => o.title.includes('계획 미리보기'))
       && widget.ledgerModes.every(m => m === 'dry-run') && widget.ledgerModes.length === nodes.length
       && JSON.stringify(ledgerRows.map(r => r.evidence?.lines?.join('\n'))) === JSON.stringify(expectLines)
       && widget.answers.every(a => a === 'replay') && widget.answers.length === nodes.length;
@@ -72,6 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tampered = await play({ screenRecordings: recordings.map(r => r.targetApp === first.with.target_app ? { ...r, inputsInjected: unused.lines.length } : r) });
     const edges = {
       pending: pending.ok ? [pending.play.status, ...pending.play.outputs.filter(screen).map(badge)] : pending.error,
+      pendingNodes: pending.ok ? pending.play.outputs.filter(screen).map(o => o.node) : [],
       partial: partial.ok ? [...new Set(partial.play.outputs.filter(screen).map(o => o.node))] : partial.error,
       swapped: swapped.ok ? swapped.play.outputs.find(o => o.node === first.id && o.kind === 'terminal')?.body : swapped.error,
       liveRefused: !live.ok,
@@ -79,8 +80,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     ctx.recorder.event('weave.play.edges', edges);
     if (JSON.stringify(edges.pending) !== JSON.stringify(['needs-human', 'pending'])
-      || JSON.stringify(edges.partial) !== JSON.stringify([second.id])
-      || edges.swapped !== unused.lines.join('\n') || !edges.liveRefused
+      || JSON.stringify(edges.pendingNodes) !== JSON.stringify(['open-settings'])
+      || JSON.stringify(edges.partial) !== JSON.stringify(['note-save'])
+      || edges.swapped !== 'click 40 20 # Address bar' || !edges.liveRefused
       || JSON.stringify(edges.tampered) !== JSON.stringify(['failed', 'refused']))
       return simWorldFailure(JSON.stringify(edges), 'edge contract broken');
     return { ok: true };

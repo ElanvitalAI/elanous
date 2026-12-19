@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { isReady, loadReady, loadLeases, markReady, receipt, registerBurstHost, type Lease, type ReadyRow } from './burst.js';
 import { sanitizeSourceTree, type CloudVmCheckResult } from '../kit/remote-hand/cloud-vm-ready.js';
 import { writeHost } from '../resource-ledger/host-registry.js';
-import { STEP_TIMEOUT_MS } from './res-nodes.js';
+import { catchupRetries, catchupRetryReason, STEP_TIMEOUT_MS } from './res-nodes.js';
 
 export type OnboardStep = 'detect' | 'sanitize' | 'catchup' | 'auth' | 'smoke' | 'register';
 
@@ -215,7 +215,15 @@ function* onboardSteps(root: string, host: string, input: { requester: string; r
   if (spot && !smokePr) return incident('smoke', 1, 'spot onboarding requires a real-work smoke target');
   for (const name of ['catchup', 'auth', 'smoke'] as const) {
     if (name === 'smoke' && !smokePr) { steps.push({ step: 'smoke', rc: 0, tail: 'no ELANOUS_RES_SMOKE_PR — smoke not run (test universe)' }); continue; }
-    const r = yield [name, h, leaseId];
+    let r = yield [name, h, leaseId];
+    // ONBOARD-CATCHUP-DESIRED-CHURN: «desired changed before|during rail» · «rail exit N» (HQ-local) → a fresh catchup (capped) —
+    // the next attempt reads the newest desired and the remote's own version first (READY «already current» when it is there)
+    for (let retry = 1, cap = name === 'catchup' ? catchupRetries() : 0; r.status !== 0 && retry <= cap; retry++) {
+      const why = catchupRetryReason(r.stdout);
+      if (!why) break;
+      receipt(root, { kind: 'onboard-catchup-retry', host: h, runId, attempt: retry + 1, why }, now);
+      r = yield [name, h, leaseId];
+    }
     if (r.status !== 0) return incident(name, r.status ?? 1, r.stderr.trim() || tailOf(r.stdout) || `${name} failed`, tailOf(r.stdout));
     if (spot && name === 'smoke') {
       let task: unknown;

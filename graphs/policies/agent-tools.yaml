@@ -1,0 +1,5 @@
+# Refuse these directories and their ancestors. Descendants remain searchable.
+forbidden_search_roots:
+  - "~"
+  - "{hq}"
+  - "{hq}/repo.git"

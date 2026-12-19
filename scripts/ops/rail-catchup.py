@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """ISOLATED COPY (OP #271128 · RAIL-PIN-DESIRED-SHA): hardened successor candidate for seat-state/RES/tools/rail-catchup.py.
 
-Resolves DESIRED.json (or host-scoped rail-desired.py override), validates 40-hex SHA, executes rail-now through
-`eln rail run --use-desired --expected-sha <sha>` (holding .rail-now.lock), and verifies installed SHA == expected.
+Requests a host-scoped rail through the trigger registry and verifies the installed SHA before admission.
 Does NOT overwrite live RES/tools/rail-catchup.py without explicit OP/RES/JUD cutover approval.
 """
 import argparse
@@ -20,7 +19,6 @@ home = pathlib.Path.home()
 root = pathlib.Path(os.environ.get('ELANOUS_SEAT_STATE', str(home / 'elanous-hq/seat-state')))
 own = root / 'RES-INFRA'
 op_rail_dir = pathlib.Path(os.environ.get('RAIL_DIR', str(root / 'OP/rail')))
-rail = pathlib.Path(os.environ.get('RAIL_NOW_SCRIPT', str(root / 'OP/tools/rail-now.sh')))
 phase = pathlib.Path(os.environ.get('RAIL_PHASE_PY', str(root / 'RES/tools/phase.py')))
 desired_py = pathlib.Path(os.environ.get('RAIL_DESIRED_PY', str(own / 'tools/rail-desired.py')))
 eln_bin = os.environ.get('ELANOUS_BIN', str(home / '.local/share/elanous/bin/eln'))
@@ -113,19 +111,6 @@ def version():
     return m.group(0) if m else None
 
 
-def host_result(stdout):
-    for line in reversed(stdout.splitlines()):
-        if not line.startswith('rail-result '):
-            continue
-        try:
-            row = json.loads(line.removeprefix('rail-result '))
-        except ValueError:
-            continue
-        if isinstance(row, dict) and row.get('host') == host and type(row.get('rc')) is int:
-            return row
-    return None
-
-
 def wanted():
     if desired_py.is_file():
         r = run([sys.executable, str(desired_py), 'get', host], 15)
@@ -198,50 +183,22 @@ try:
     fcntl.flock(lock, fcntl.LOCK_EX)
     if wanted() != sha:
         raise RuntimeError('desired changed before rail')
-    env = os.environ.copy()
-    env.update(
-        RAIL_HOSTS=host,
-        RAIL_USE_DESIRED='1',
-        RAIL_EXPECTED_SHA=sha,
-        RAIL_MIGRATE='0',
-        SKIP_PIN='1',
-        ELANOUS_ACTOR=env.get('ELANOUS_ACTOR', 'RES-INFRA'),
-        ELANOUS_WHY=env.get('ELANOUS_WHY', f'rail-catchup:{host}'),
-    )
-    r = run(
-        [
-            eln_bin,
-            'rail',
-            'run',
-            '--rail-dir',
-            str(op_rail_dir),
-            '--use-desired',
-            '--expected-sha',
-            sha,
-            '--hosts',
-            host,
-            '--',
-            'zsh',
-            str(rail),
-        ],
-        1500,
-        env=env,
-    )
-    installed = version()
-    if installed != sha:
-        row = host_result(r.stdout)
-        if row is not None:
-            reason = (f"installed SHA mismatch: installedSha={row.get('installedSha') or 'unavailable'} "
-                      f"rc={row['rc']} logTail={row.get('logTail', '')}")
-            event('BLOCKED', reason, sha, installed)
-            notify(reason)
-            sys.exit(1)
-        raise RuntimeError(f'installed SHA mismatch: installedSha={installed or "unavailable"} '
-                           f'rail rc={r.returncode}; host result unavailable')
+    actor = os.environ.get('ELANOUS_ACTOR', '').strip() or 'RES-INFRA'
+    why = os.environ.get('ELANOUS_WHY', '').strip() or f'install desired SHA on {host}'
+    r = run([eln_bin, 'loop', 'trigger', 'emit', 'rail.now', '--data',
+             f'actor={actor}', 'caller=rail-catchup', f'why=rail-catchup: {why}',
+             f'hosts={host}', f'expected_sha={sha}', '--json'], 1500)
     if r.returncode:
-        row = host_result(r.stdout)
-        if row is None or row['rc'] != 0:
-            raise RuntimeError(f'rail exit {r.returncode}')
+        raise RuntimeError(f'rail emit failed: {r.stderr.strip()}')
+    if 'rail' not in json.loads(r.stdout).get('ticked', []):
+        raise RuntimeError('rail trigger not registered')
+    # Emit returns before the graph child finishes. Only the remote version admits a worker.
+    end = time.monotonic() + max(0, a.ssh_wait)
+    while version() != sha:
+        if time.monotonic() >= end:
+            raise RuntimeError('installed SHA mismatch after rail request')
+        time.sleep(min(10, max(0.05, end - time.monotonic())))
+    installed = sha
     if wanted() != sha:
         raise RuntimeError('desired changed during rail')
     event('READY', 'verified', sha, installed)

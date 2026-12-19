@@ -11,6 +11,7 @@ import { widgetLaunch } from './widget-registry.js';
 import { audit, createControl, type ControlAction, type ControlTarget, type IdResolver, type StructPayload } from './control.js';
 import type { ElsRequest } from './protocol.js';
 import { CHANNEL_ACTIONS, CHANNEL_WAIT_MAX_MS, type ChannelRequest } from './channel-log.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const ELS_CONTROL_TOOL_NAME = 'ElsControl';
 export const ELS_CONTROL_ACTIONS = ['ls', 'status', 'read', 'new', 'widget', 'overlay', 'element', 'do', 'send', 'stop', 'close', 'rename', 'move', 'focus', 'channel'] as const;
@@ -255,8 +256,8 @@ export async function runElsControl(args: unknown, deps: ElsControlDeps): Promis
   // ELS-OP-CLOSE-TAB (대표 11-24 «보안 기본 완화»): the OP coordinator closing a seat's tab is routine — no person is asked
   // and the whole tab closes (server `close-tab`: one `els.close` audit line with caller · label · pane count). The OP's
   // own tab is the exception: refused here, and again at the server, unless a person confirms it through `deps.ask`.
-  const isOpTab = action === 'close' && !!resolved && resolved.listing.panes.some((pane) => pane.tab === resolved.tabId && pane.seat === 'OP');
-  const coordinatorClose = action === 'close' && deps.seat?.name === 'OP' && !!resolved && !isOpTab;
+  const isOpTab = action === 'close' && !!resolved && resolved.listing.panes.some((pane) => pane.tab === resolved.tabId && isOpFaceSeat(pane.seat));
+  const coordinatorClose = action === 'close' && isOpFaceSeat(deps.seat?.name) && !!resolved && !isOpTab;
   // ELS-CLOSE-CONFIRM-TOOL: a model-supplied `confirm: true` never bypasses the door on its own — only an explicit
   // human approval from `deps.ask` sets `confirm = true`. An explicit `confirm: false` fails closed without prompting.
   const confirmArg = typeof a.confirm === 'boolean' ? a.confirm : undefined;
@@ -421,7 +422,7 @@ export async function ensureOpRuntimeRegistered(deps: OpRuntimeRegistrationDeps 
   // ELS-OP-AUTOREG-TRACK (11-26 05:2x «verified tool seat required»): the server-minted OP pane carries ELANOUS_ELS_WS=OP
   // but not ELANOUS_TRACK, so the seat name falls back to the pane's workspace. The server still verifies the OP role.
   const seatName = elsControlSeat(env)?.name ?? ((env.ELANOUS_ELS_WS ?? '').trim() || undefined);
-  if (seatName !== 'OP' || !(env.ELANOUS_ELS_PANE_TOKEN ?? '').trim() || !elsControlSocketPath(env)) return false;
+  if (!isOpFaceSeat(seatName) || !(env.ELANOUS_ELS_PANE_TOKEN ?? '').trim() || !elsControlSocketPath(env)) return false;
   opRuntimeRegistration ??= (async () => {
     const runtime = (deps.runtime ?? (() => {
       const { runtimeProcessIdentity } = require('./seat-runtime.js') as typeof import('./seat-runtime.js');

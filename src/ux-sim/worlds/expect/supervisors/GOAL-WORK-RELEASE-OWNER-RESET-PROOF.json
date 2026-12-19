@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-WORK-RELEASE-OWNER-RESET-PROOF":{"expect":"green","greenSince":"2026-12-18","reason":"Release clears the hand owner and preserves a competing owner."}}}

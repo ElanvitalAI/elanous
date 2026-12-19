@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 PREGATE-HOLD-IGNORES-OP-WAIVER",
+      "reason": "Only a complete OP waiver for the exact FAIL head releases pregate. Disabling the judge restores the refusal."
+    }
+  }
+}

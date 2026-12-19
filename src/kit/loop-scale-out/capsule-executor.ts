@@ -1,3 +1,4 @@
+import { missingScene } from '../jud-loop-e4/scene-missing.js';
 // CAPSULE-EXECUTOR (0.4.4 P0) — remote execution body for leased scale-out capsules.
 //
 // S: JUDGE-/REVIEW-SCALE-OUT-WIRE plans, leases, persists, and raises L0 budget cards,
@@ -73,7 +74,8 @@ export interface CapsuleDoorOutcome {
    * at this head · infra = the host or a slot refused (no attempt spent) · permanent = the PR is no longer open (parked at once).
    * Absent on a failure = an ordinary failure (attempt counted).
    */
-  readonly outcomeClass?: 'judged' | 'infra' | 'permanent';
+  readonly scenePath?: string;
+  readonly outcomeClass?: 'judged' | 'infra' | 'permanent' | 'scene-missing';
 }
 
 export interface CapsuleDoorRunnerContext {
@@ -388,7 +390,10 @@ export async function executeLeasedCapsule(opts: ExecuteCapsuleOpts): Promise<Ca
   };
 
   let receipt: CapsuleReceipt;
-  if (!doorOutcome.ok && doorOutcome.outcomeClass === 'judged') {
+  if (!doorOutcome.ok && doorOutcome.outcomeClass === 'scene-missing') {
+    const commit = opts.executor.commitLease(opts.lease, finishedAtMs, lease => opts.executor.holdScene(lease, doorOutcome.scenePath));
+    receipt = { ...baseReceipt, committed: commit.ok, signed: false, commitReason: commit.ok ? 'scene-missing' : commit.reason };
+  } else if (!doorOutcome.ok && doorOutcome.outcomeClass === 'judged') {
     // CAPSULE-OUTCOME-CLASS: a judged «no» is this head's result — the shard commits (never re-run at this head), nothing is signed
     const commitRes = opts.executor.commitLease(opts.lease, finishedAtMs);
     receipt = { ...baseReceipt, committed: commitRes.ok, signed: false, commitReason: commitRes.ok ? 'judged' : commitRes.reason };
@@ -474,7 +479,7 @@ export async function executeLeasedCapsules(opts: ExecuteBatchOpts): Promise<Cap
   for (const r of receipts) {
     renewals += r.renewals;
     if (r.signed) signed += 1;
-    else if (r.commitReason === 'judged') continue; // a result, not a failure (CAPSULE-OUTCOME-CLASS)
+    else if (r.commitReason === 'judged' || r.commitReason === 'scene-missing') continue; // a result, not a failure (CAPSULE-OUTCOME-CLASS)
     else if (r.doorOutcome.ok && !r.committed) fenced += 1;
     else failed += 1;
   }
@@ -594,6 +599,12 @@ export function createLiveCapsuleDoorRunner(opts: { readonly timeoutMs?: number;
             reviewValid = review?.reviewed === true && String(review.pr) === String(lease.item.pr) && review.headCommit === lease.item.head;
           }
           const ok = exitCode === 0 && reviewValid;
+          // Read the child diagnostic before the two-line summary discards Bun's filter.
+          if (!ok && lease.item.pr === undefined && (lease.item.kind === 'e4-run' || lease.item.kind === 'judge-candidate')) {
+            const missing = missingScene(tail);
+            if (missing) return finish({ ok, exitCode, summary: missing.path ?? 'Missing proof scene',
+              verdict: 'scene-missing', outcomeClass: 'scene-missing', ...(missing.path ? { scenePath: missing.path } : {}) });
+          }
           const outcomeClass = ok ? undefined : classifyDoorFailure({ kind: lease.item.kind, door: invocation.door, exitCode, stdout, tail, review,
             ...(lease.item.pr !== undefined ? { pr: lease.item.pr } : {}), head: lease.item.head }, opts.fleetPolicy ?? null);
           finish({

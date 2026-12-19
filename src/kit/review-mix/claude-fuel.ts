@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { accountHome, fuelSampleFromEvent, reviewAccounts, type ClaudeHandsPolicy, type FuelSample } from '../claude-hands/index.js';
+import { claudeParticipation, accountHome, fuelSampleFromEvent, reviewAccounts, type ClaudeHandsPolicy, type FuelSample } from '../claude-hands/index.js';
 import type { ClaudeAccountState, ReviewMixPolicy } from './index.js';
 
 export const claudeFuelPath = (stateRoot: string): string => join(stateRoot, 'review-mix', 'claude-fuel.json');
@@ -161,7 +161,7 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
       if (fresh && verified) { sample = { ...fresh, identity }; cache[account] = sample; dirty = true; }
       // REVIEW-ROUTE-HONORS-MIX ②: the brain door's quota hold on THIS account stays until a success on it — no Claude review runs
       // while held, so none comes (12-14 → 12-18 self-perpetuating). A fresh sample of this account with room is that success.
-      if (fresh && verified && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
+      if (fresh && verified && !claudeParticipation(hands, fresh, now).stopped && fuelReleasesHold(fresh, account, hands.fuel.stopAt, now, hands.fuel.fiveHourHold)) {
         const door = deps.door === undefined ? liveFuelDoor() : deps.door;
         const held = door?.holdNow('claude', account);
         // only a QUOTA hold is room-shaped — a sign-in / unusable / auth hold is not cleared by a fuel sample (#47115 r1 m1)
@@ -175,7 +175,9 @@ export function liveClaudeAccounts(deps: ClaudeSignalDeps, policy: ReviewMixPoli
         }
       }
     }
-    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : loggedIn && !key ? 'account identity unavailable — unmeasured' : undefined, resetHint: hands.accounts[account]?.resetHint ?? null };
+    const { factor, stopped } = claudeParticipation(hands, sample, now);
+    const curveHold = stopped ? `seven_day curve ×${Number(factor.toFixed(3))} — skipped` : undefined;
+    return { account, home, loggedIn, sample: duplicateOf ? null : sample, unavailableReason: duplicateOf ? `same account as ${duplicateOf}` : loggedIn && !key ? 'account identity unavailable — unmeasured' : curveHold, resetHint: hands.accounts[account]?.resetHint ?? null };
   });
   if (dirty) writeFuel(path, cache);
   return out;

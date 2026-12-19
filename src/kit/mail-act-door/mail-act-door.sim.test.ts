@@ -55,14 +55,14 @@ const pass = (store: MsgStore, ports: DoorPorts, voice?: (id: number) => void) =
   voice: async (m) => { voice?.(Number(m.id)); return { reply: '부하 0.7', refs: [], folded: false }; }, door: doorFor(ports) as never });
 
 describe('GUARDIAN-CAPACITY-DOOR · the declaration', () => {
-  test('the resource door parses · the guardian declares it · the budget is 3,000,000 KRW', () => {
+  test('the resource door parses · the guardian declares it · the budget is 4,200,000 KRW (CEO 12-19 10:2x)', () => {
     const d = doors[0]!;
     expect(d.owner).toBe('GUARDIAN');
     expect(d.slaMin).toBe(5);
     expect(d.intents.map(i => i.id)).toEqual(['mesh-status', 'status', 'gate', 'need', 'release', 'onboard']);
     expect(d.intents.map(i => [i.id, i.maxUnits, i.ttlH])).toEqual([['mesh-status', null, null], ['status', null, null], ['gate', 4, 4], ['need', 1, 4], ['release', null, null], ['onboard', null, null]]);
     expect(agentDoors('guardian', REPO).map(x => x.id)).toEqual(['resource', 'guardian-levers']); // GUARDIAN-ACT-BODY: the lever door rides after it
-    expect(readResBudget()).toEqual({ monthlyCapKrw: 3000000, usdKrw: 1400 });
+    expect(readResBudget()).toEqual({ monthlyCapKrw: 4200000, usdKrw: 1400 });
   });
 
   test('a refused door: no intents · a prefix ref with no arg · a money intent with no max_units', () => {

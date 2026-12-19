@@ -1,0 +1,24 @@
+schema: elan-sim-scene@1
+id: JUDGE-BUTLER-UNOWNED-HOLD
+agent: judge-butler
+start: '2026-12-12T00:00:00Z'
+brain: stub
+ticks:
+  - context:
+      judge-view: &view
+        holds:
+          - id: HOLD-SIM
+            owner: ''
+            cells: [SIM-HELD]
+            reason: Review pending
+            unlock: manual
+            createdAt: '2026-12-11T23:00:00Z'
+            createdBy: SIM-H
+            expiresAt: '2026-12-12T01:00:00Z'
+            state: active
+            narrowed: 0
+  - context: { judge-view: *view }
+expect:
+  - { tick: 1, kind: mail, row: hold-unowned-mail, to: OP, count: 1 }
+  - { kind: mail, count: 1 }
+  - { kind: acted, none: true }

@@ -6,8 +6,9 @@
  * (*.test.ts · fixtures/) or simulated-world scenario data (src/ux-sim/sim-world · worlds). Comment lines are history, not routing,
  * and pass. A consumer names a tag instead: `hostsByTag('role:<topic>')` (src/kit/resource-facts) · `eln world host ls --tag …`.
  *
- * Host vocabulary = the resource-facts host pattern ∪ every host in the registry seed ∪ guardian spot names — so a host added to
- * the seed is guarded from then on with no edit here.
+ * Host vocabulary = every host name the registry knows (the seed ∪ the live world ledger when readable) ∪ name SHAPES (cloud
+ * numbering · spot names · tailnet FQDNs) — no machine name is written in this file (HOST-NAME-LITERALS-TO-LEDGER · 대표 12-18 20:1x),
+ * so a host registered in the ledger is guarded from then on with no edit here.
  *
  *   bun scripts/ratchets/host-literals-new.ts                 # diff = merge-base(RATCHET_BASE_REF | ELANOUS_GATE_BASE_SHA | origin/main, HEAD) .. worktree
  *   bun scripts/ratchets/host-literals-new.ts --base <ref>
@@ -20,12 +21,28 @@ import { isCommentLine, SIM_WORLD_DIRS } from './resource-facts-literals.js';
 
 export const ROOT = join(import.meta.dir, '..', '..');
 export const SEED_FILES: ReadonlySet<string> = new Set(['src/kit/resource-facts/defaults.ts', 'graphs/policies/host-registry.yaml', 'graphs/policies/host-device-protect.yaml']);
-export const SCOPES = ['src/', 'graphs/'] as const;
+export const SCOPES = ['src/', 'graphs/', 'scripts/'] as const;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-export function hostPattern(seed: readonly string[] = DEFAULT_HOSTS.map(h => h.host)): RegExp {
-  const names = [...new Set(seed)].map(esc).join('|');
-  return new RegExp(`\\b(?:msb1|minim5|minih|mbp|mba|mshq|gcp\\d+|aws\\d+|spot-(?:aws|gcp)-\\d{8}-[a-z0-9]{4}${names ? `|${names}` : ''})\\b`, 'u');
+/** Name SHAPES (not names): cloud hosts minted by number · spot hosts minted per day · any tailnet machine FQDN. A machine name is
+ *  never listed here (HOST-NAME-LITERALS-TO-LEDGER · 대표 12-18 20:1x) — names come from the registry below. */
+export const HOST_SHAPES: readonly string[] = [String.raw`gcp\d+`, String.raw`aws\d+`, String.raw`spot-(?:aws|gcp)-\d{8}-[a-z0-9]{4}`, String.raw`[a-z0-9-]+\.tail[0-9a-f]+\.ts\.net`];
+/** A registered name shorter than this is not judged as a literal (too likely to collide with an ordinary token). */
+const MIN_NAME = 3; // not-policy: a lexical floor for the matcher, not an operating value
+/** Every host name the registry knows: the seed (src/kit/resource-facts/defaults.ts) ∪ the live world ledger rows when this host can
+ *  read them (resource facts · HQ and the land preflight) — the vocabulary grows with the ledger, never with an edit here. */
+export function registeredHostNames(): string[] {
+  const out = new Set(DEFAULT_HOSTS.map(h => h.host));
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rf = require('../../src/kit/resource-facts/facts.js') as typeof import('../../src/kit/resource-facts/facts.js');
+    for (const h of rf.resourceFacts({ fresh: true }).hosts) out.add(h.host);
+  } catch { /* no ledger here: the seed answers */ }
+  return [...out].map(n => n.slice(n.lastIndexOf('@') + 1).toLowerCase()).filter(n => n.length >= MIN_NAME && /^[a-z0-9][a-z0-9-]*$/u.test(n));
+}
+export function hostPattern(names: readonly string[] = registeredHostNames()): RegExp {
+  const alts = [...HOST_SHAPES, ...[...new Set(names)].map(esc)].join('|');
+  return new RegExp(`\\b(?:${alts})\\b`, 'u');
 }
 
 export function exempt(rel: string): boolean {

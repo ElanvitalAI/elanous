@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-DESIGN-MOCK-SCREEN-VERIFY": {
+      "expect": "green",
+      "greenSince": "2026-12-18 COEVO-DESIGN-MOCK-SCREEN-VERIFY",
+      "reason": "The same scoped recipe writes two frame differences then clears both at each display scale."
+    }
+  }
+}

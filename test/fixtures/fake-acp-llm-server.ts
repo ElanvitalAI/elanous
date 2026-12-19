@@ -20,7 +20,7 @@
 // such a session leaves `slow-open-prompted` in FAKE_ACP_LLM_STATE (ACP-ABORT-HONOR: an abort while the session opens).
 // PR 2 scenes (ACP-LLM-PR2): MARK:mcp (the agent calls the session's MCP tools: get_weather, then get_time),
 // MARK:attach (echo the prompt block kinds), MARK:late-cancel (late chunk after cancel), MARK:steer (wait for `_session/steering`), MARK:goal (echo the session goal).
-import { existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { sessions, persist, restore, type FakeSession, type McpEntry } from './fake-acp-llm-sessions';
 import { mcpRequest, stdioClients } from './fake-acp-llm-mcp-transport';
 import { join } from 'node:path';
@@ -37,14 +37,17 @@ const fail = (id: unknown, code: number, message: string): void => out({ jsonrpc
 let sessionSeq = 0;
 let mcpDrops = Number(process.env.FAKE_ACP_LLM_MCP_DROP ?? 0);
 /** claude flavor: connect to the session's MCP servers while the session opens (Claude Code 2.1.333). False = started without them. */
-async function attachMcp(entries: McpEntry[]): Promise<boolean> {
-  if (!CLAUDE || !entries.length) return true;
+/** Resolves the tool names read at open (claude reads them once and never again: listChanged is false), [] when not read. */
+async function attachMcp(entries: McpEntry[]): Promise<string[] | false> {
+  if (!CLAUDE || !entries.length) return [];
   if (mcpDrops > 0) { mcpDrops--; return false; }
+  const names: string[] = [];
   for (const entry of entries) {
     await mcpRequest(entry, 'initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fake', version: '1' } });
-    await mcpRequest(entry, 'tools/list', {});
+    const listed = await mcpRequest(entry, 'tools/list', {}) as { result?: { tools?: Array<{ name: string }> } };
+    names.push(...(listed.result?.tools ?? []).map((t) => t.name));
   }
-  return true;
+  return names;
 }
 
 async function mcpTool(sid: string, s: FakeSession, name: string, args: Record<string, unknown>): Promise<string> {
@@ -187,6 +190,29 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
       return fail(id, -32603, (err as Error).message);
     }
   }
+  // DIR-ACP-HYDRATE-REOPEN (claude flavor): the model needs update_plan, which is deferred. It uses the tool list its session
+  // read at open: present → call it; absent → ToolSearch, then (list still the one read at open) «No such tool».
+  if (body.includes('MARK:hydrate')) {
+    try {
+      if (s.listedTools?.includes('update_plan')) {
+        const r = await mcpTool(sid, s, 'update_plan', { plan: [{ step: 'record', status: 'completed' }] });
+        text(sid, `plan:${r}`);
+        return end(id);
+      }
+      if (!body.includes('select:UpdatePlan')) {
+        await mcpTool(sid, s, 'ToolSearch', { query: 'select:UpdatePlan' });
+        if (s.listedTools?.includes('update_plan')) {
+          const r = await mcpTool(sid, s, 'update_plan', { plan: [{ step: 'record', status: 'completed' }] });
+          text(sid, `plan:${r}`);
+          return end(id);
+        }
+      }
+      text(sid, 'NO TOOL update_plan');
+      return end(id);
+    } catch (err) {
+      return fail(id, -32603, (err as Error).message);
+    }
+  }
   if (text0.includes('MARK:mcp')) {
     try {
       const weather = await mcpTool(sid, s, 'get_weather', { city: 'Seoul' });
@@ -199,6 +225,7 @@ async function prompt(id: unknown, params: { sessionId: string; prompt: Array<Re
     }
   }
   if (body.includes('MARK:stream')) {
+    if (process.env.FAKE_ACP_LLM_ONESHOT) setTimeout(() => process.exit(0), 100);
     for (const piece of ['one ', 'two ', 'three']) text(sid, piece);
     return end(id);
   }
@@ -257,6 +284,7 @@ process.stdin.on('data', (chunk: Buffer) => {
     buffer = buffer.slice(index + 1);
     index = buffer.indexOf('\n');
     if (!line) continue;
+    if (process.env.FAKE_ACP_LLM_CALL_LOG) appendFileSync(process.env.FAKE_ACP_LLM_CALL_LOG, line + '\n');
     const m = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown>; result?: unknown };
     if (m.method === undefined && typeof m.id === 'string' && waiting.has(m.id)) {
       const resolve = waiting.get(m.id)!;
@@ -307,7 +335,7 @@ process.stdin.on('data', (chunk: Buffer) => {
         const id = m.id;
         if (JSON.stringify(m.params?._meta ?? null).includes('MARK:hang-open')) { mark('open-started'); break; }
         void attachMcp(mcp).then((attached) => {
-        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp, history: [], how: 'new', ...(attached ? {} : { noMcp: true }) });
+        sessions.set(sessionId, { meta: m.params?._meta ?? null, model: 'gemini-4-neon-high', prompts: 0, mcp, history: [], how: 'new', ...(attached ? { listedTools: attached } : { noMcp: true }) });
         answer(id, {
           sessionId,
           models: {
@@ -348,7 +376,7 @@ process.stdin.on('data', (chunk: Buffer) => {
         if (live?.forkedFrom) s.forkedFrom = live.forkedFrom;
         sessions.set(sid, s);
         const id = m.id;
-        void attachMcp(s.mcp).then((attached) => { if (!attached) s.noMcp = true; answer(id, {}); });
+        void attachMcp(s.mcp).then((attached) => { if (!attached) s.noMcp = true; else s.listedTools = attached; answer(id, {}); });
         break;
       }
       case 'session/fork': {

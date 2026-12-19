@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "agent/GOAL-DIRECTOR-AGENT-COLLECT-IMMEDIATE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "On a coordinator seat the tools that supervise and collect a launched subagent (AgentOutput, AgentList, AgentStop) are immediate wherever Agent is; Edit and Write stay deferred."
+    }
+  }
+}

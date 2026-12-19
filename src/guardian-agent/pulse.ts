@@ -11,7 +11,7 @@ import { hostRowOf } from '../resource-ledger/host-registry.js';
 import { effectiveTags, tryHostTagSchema } from '../kit/resource-facts/host-tags.js';
 import type { ButlerMemory } from '../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SEAT, GUARDIAN_SUPERVISOR, planGuardian, runGuardian, type GuardianPorts, type GuardianView } from './body.js';
-import { pickHost, probeHost, type HostProbe } from './hosts.js';
+import { pickHost, type HostProbe } from './hosts.js';
 import { dueSubAgents, memorySpawnLedger, runSubAgents, worldEvents, type KpiRow, type SpawnLedger, type SubAgentId, type SubAgentRunner, type SubAgentResult } from './subagents.js';
 import { pulseBudget } from '../kit/guardian-pulse/pulse-budget.js';
 import { launchSub, readLeases, subTick } from '../kit/loop-sub/sub-harvest.js';
@@ -68,9 +68,16 @@ export interface PulseDeps {
   hostFacts?(probes: readonly HostProbe[], card: (key: string, body: string) => number | null): number;
   /** HOST-HEALTH-ONE-WRITER-GUARDIAN: this pulse's probes become `world-host-observation` rows and the guardian's one writer of
    *  registry health runs (kit/host-liveness/observations · liveHostHealthTick) · absent = not run (sims). Returns transitions applied. */
-  hostHealth?(probes: readonly HostProbe[]): number;
+  hostHealth?(probes: readonly HostProbe[],
+    /** HOST-SELF-HEAL-ACT: the acting pulse's post (the repair ladder's RES hand-off ⊕ OP card) · null = off / shadow → no repair act */
+    post?: ((key: string, to: string, body: string) => number | null) | null): number;
+  /** GUARDIAN-LOAD-ACT-BODY: the host-load relief organ over this pulse's probes (kit/host-load-relief · drain ⊕ certain-orphan reap ⊕
+   *  OP card ⊕ release) — `card` = the OP mail port · absent = not run (sims that do not drive it). */
+  hostLoadRelief?(probes: readonly HostProbe[], card: (key: string, body: string) => number | string | null, lanes?: import('../kit/host-load-relief/live.js').ReliefLanes): import('../kit/host-load-relief/index.js').ReliefResult | null;
   /** GUARDIAN-OP-ANSWER-NOT-APPLIED: answer the host registry proposal queue (oldest first · policy consume_per_tick) — reply mail via post. */
   hostProposals?(post: (key: string, to: string, body: string) => number | null): number;
+  /** GUARDIAN-DIRECTOR-PRIORITY: priority proposals unanswered past priority_alarm_min → one alarm each (any level · returns the count). */
+  hostProposalsOverdue?(post: (key: string, to: string, body: string) => number | null): number;
   maintWindow?(probes: readonly HostProbe[]): void;
   /** HAND-WORKTREE-AGE-HYGIENE (macrophage `hand-wt-age` step): every host's last hand tree pass ⊕ the next one started there ⊕ the
    *  disk hold written into its world row (hosts.ts handDiskSweep) · absent / null = no rows (unknown). */
@@ -182,7 +189,7 @@ export interface PulseDeps {
   /** GUARDIAN-SUPER-ELAN: run one world door action on its target (the policy's door steps) · clamp-clear runs in process. */
   worldAct?(action: string, target: string, why: string): ActResult;
   /** GUARDIAN-SUPER-ELAN: the act / outcome ledger (world-actions.jsonl) — absent = acts are not measured. */
-  worldLedger?(): { append(row: import('../kit/res-organs/world-rows.js').ActRow): void; judge(stillOffered: (a: string, t: string) => boolean, afterMin: number): import('../kit/res-organs/world-rows.js').OutcomeRow[];
+  worldLedger?(): { append(row: import('../kit/res-organs/world-rows.js').ActRow): void; judge(stillOffered: (a: string, t: string) => boolean, afterMin: number, defer?: (a: string, t: string) => boolean): import('../kit/res-organs/world-rows.js').OutcomeRow[];
     /** WORLD-REFLEX-DEMOTE: the judged outcomes on file (newest window) — the reflex ladder counts strikes on them */
     outcomes?(): import('../kit/res-organs/world-rows.js').OutcomeRow[];
     /** WORLD-REFLEX-DEMOTE: the act rows on file (newest window) — a ladder step already taken inside outcome_after_min is not repeated */
@@ -192,6 +199,11 @@ export interface PulseDeps {
   worldReflexes?(): ReadonlySet<string>;
   /** GUARDIAN-SUPER-ELAN: what an input cut was cut from (the stage reading's age and queue) — recorded beside the clamp. */
   clampInput?(stage: string, at: string): void;
+  /** GUARDIAN-SITUATION-BOARD-HEAL: the board's reading (kit/res-organs/situation-board-live · derived from the existing ledgers) over this
+   *  pulse's world host rows · absent = no board (sims without one) · error = one «못 읽음» line. */
+  situation?(hosts: readonly import('../kit/res-organs/world-rows.js').HostView[] | null): { input: import('../kit/res-organs/situation-board.js').BoardInput; policy: import('../kit/res-organs/situation-board.js').BoardPolicy } | { error: string };
+  /** GUARDIAN-SITUATION-BOARD-HEAL: keep the board's first-sight memory for the next pulse (a view cache · not a ledger). */
+  situationSeen?(seen: Readonly<Record<string, string>>, at: string): void;
 }
 
 export interface PulseReport {
@@ -215,7 +227,9 @@ export interface PulseReport {
    *  breach count · the facet (demand the subs do not count ⊕ the body's own choices) · this pulse's OK acts · the picks it ran. */
   readonly elan?: { readonly value: number | null; readonly unobservable?: string; readonly facts: readonly string[]; readonly facet: GuardianElanFacet; readonly acted: Readonly<Record<string, string>>; readonly ranPicks: readonly string[];
     /** GUARDIAN-SUPER-ELAN: the world rows this pulse (bad rows · choices · incidents · clamps undone · outcomes judged) */
-    readonly world?: { readonly rows: readonly string[]; readonly choices: readonly string[]; readonly incidents: readonly string[]; readonly undone: readonly string[]; readonly outcomes: readonly string[] } };
+    readonly world?: { readonly rows: readonly string[]; readonly choices: readonly string[]; readonly incidents: readonly string[]; readonly undone: readonly string[]; readonly outcomes: readonly string[] };
+    /** GUARDIAN-SITUATION-BOARD-HEAL: the board block · the rows past act_after_min · the ladder steps this pulse · the literal rules */
+    readonly situation?: { readonly lines: readonly string[]; readonly due: readonly string[]; readonly ladder: readonly string[]; readonly literals: readonly string[]; readonly error?: string } };
   /** GUARDIAN-V4 child: the one sub's result (onlySub) */
   readonly subResult?: SubAgentResult;
   /** GUARDIAN-V4 detached: subs whose retries ran out this pulse (one incident line each to the L0) */
@@ -277,13 +291,15 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // 연료관: an account the llm-accounts decision already took off the subscription route is normalized (phase-set), not a miss
   const routes = (() => { try { return d.fuelRoutes?.() ?? null; } catch { return null; } })();
   let creds: CredentialIn[] = (() => { try { return d.credentials(); } catch { return []; } })();
+  // GUARDIAN-DIRECTOR-PRIORITY: the proposal queue (a confirmed DIRECTOR/OP proposal at its head) is answered before this pulse's
+  // own probes ⊕ health tick — a ssh sweep never delays the console's request. off / shadow = no registry write and no reply.
+  if (level !== 'off' && level !== 'shadow') { try { d.hostProposals?.((k, to, b) => d.post(k, to, b)); } catch { /* the cognition rows are the answer · the next pulse retries */ } }
+  try { d.hostProposalsOverdue?.((k, to, b) => d.post(k, to, b)); } catch { /* the next pulse alarms */ }
   const probes = d.probes();
   // LAND-LANE-ROOM-BY-CAPACITY (12-01 18:17): the probes reached last-pulse.json only — the world registry never got a load, so
   // every land lane host was «unmeasured → 1 slot» (cap 4 with 169 ready). Write them each pulse (changed rows only · never throws).
   try { d.hostFacts?.(probes, (key, body) => d.post(key, l0, body)); } catch { /* the pulse still aggregates */ }
-  try { d.hostHealth?.(probes); } catch { /* the pulse still aggregates */ }
-  // off / shadow = no registry write and no reply (the queue waits for the guardian's next acting pulse)
-  if (level !== 'off' && level !== 'shadow') { try { d.hostProposals?.((k, to, b) => d.post(k, to, b)); } catch { /* the cognition rows are the answer · the next pulse retries */ } }
+  try { d.hostHealth?.(probes, level !== 'off' && level !== 'shadow' ? (k, to, b) => d.post(k, to, b) : null); } catch { /* the pulse still aggregates */ }
   let world: WorldEntry[] = [...hostEntries(probes, at), ...supervisorEntries(d.supervisors(), d.now), ...annotateRoutes(accountEntries(d.fuelSnapshot(), nowMs, resetWakeMs()), routes), ...credentialEntries(creds, nowMs)];
   const changes = diffWorld(prev?.world ?? [], world, at);
   if (changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
@@ -411,6 +427,8 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const scan = (): ExposureIn[] => (exposures ??= d.scanSecrets());
   let reapRows: Row[] | null = null;
   let handDiskRows: Row[] | null = null;
+  let reliefRows: Row[] | null = null;
+  let reliefWhy: string | null = null;
   // REMOTE-CRED-MIRROR-FRESH sensors: the owner's own codex homes (names · exp · last_refresh) vs each remote tab host's disk
   const ownerAccounts = (): OwnerAccount[] => creds.flatMap(c => { const a = ownerAccountName(c.provider); return a ? [{ account: a, expiresAt: c.expiresAt, lastRefresh: c.lastRefresh, connected: c.connected }] : []; });
   const remotePolicy = () => ({ minLeftH: gp('remote_cred_min_left_h'), lagMin: gp('remote_cred_lag_min'), leaseRenewBeforeH: gp('remote_lease_renew_before_h') });
@@ -521,6 +539,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     if (kind === 'exposure') return scan().map(x => ({ kind, id: `${x.store}:${x.rowId}`, owner: null, status: 'exposed', facts: { ...x, prefixLen: x.prefix.length } }));
     if (kind === 'reap-host') return reapRows;
     if (kind === 'hand-disk-host') return handDiskRows;
+    if (kind === 'host-load-host') return reliefRows;
     if (kind === 'remote-credential') return remoteRows();
     if (kind === 'owner-account') {
       if (!d.accountTag) return null;
@@ -817,6 +836,30 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
         return { kind: 'reap-host', id: host, owner: null, status: left ? 'orphans' : 'ok', facts: { cands, killed, skipped, left } };
       });
       return { facts: { n, byHost: Object.entries(r.reaped).map(([k, v]) => `${k} ${v}`).join(' '), left: r.kpi.orphansOver2h - n }, log: n ? [`reaped ${n}`] : [] };
+    },
+    // GUARDIAN-LOAD-ACT-BODY — a host over the act line for sustain_min: drain → certain-orphan reap (exact PID) → OP card for the
+    // rest → release on recovery (kit/host-load-relief · graphs/policies/host-load-relief.yaml) · one host-load-host row per probed host
+    'host-load-relief': () => {
+      if (!d.hostLoadRelief) return null;
+      let r: import('../kit/host-load-relief/index.js').ReliefResult | null;
+      // the stage allocator's view (lane hosts · cap · floor) — a drained host that is its whole lane cuts the stage to its floor
+      const lanes = { hosts: (s: string) => d.stageHosts?.(s) ?? null, cap: (s: string) => d.stageCap?.(s) ?? null, floor: (s: string) => d.stageFloor?.(s) ?? null };
+      try { r = d.hostLoadRelief(probes, (key, body) => d.post(key, 'OP', body), lanes); }
+      catch (e) { reliefWhy = `host-load-relief threw ${String(e instanceof Error ? e.message : e).slice(0, 160)}`; reliefRows = null; return { facts: { error: reliefWhy, sustained: 0, reaped: 0, drained: 0 }, log: [reliefWhy] }; }
+      if (!r) return null;
+      reliefRows = r.hosts.map(h => ({ kind: 'host-load-host', id: h.host, owner: null, status: h.status, facts: { ratio: h.ratio, drained: h.drained, reaped: h.reaped.length, human: h.human, acted: h.acted, why: h.why } }));
+      for (const h of r.hosts) {
+        if (!h.acted) continue;
+        actedNow[`host-load-relief:${h.host}`] = at;
+        smart?.record({ action: 'host-load-relief', target: h.host, kind: 'host', ok: true, line: h.why.slice(0, 200) });
+      }
+      const sustained = r.hosts.filter(h => h.status === 'sustained');
+      reliefWhy = sustained.length ? sustained.map(h => `${h.host} ${h.why}`).join(' · ').slice(0, 300)
+        : `act line not crossed long enough — ${r.hosts.filter(h => h.status === 'over').map(h => `${h.host} ${h.ratio}`).join(' ') || 'no host over'}${r.enabled ? '' : ' · repair off'}`;
+      return { facts: {
+        sustained: sustained.length, drained: r.hosts.filter(h => h.drained).length, reaped: r.hosts.reduce((a, h) => a + h.reaped.length, 0),
+        human: r.hosts.reduce((a, h) => a + h.human, 0), byHost: sustained.map(h => `${h.host} ${h.ratio}`).join(' '), enabled: r.enabled,
+      }, log: r.hosts.filter(h => h.acted).map(h => `host-load-relief ${h.host} ${h.why}`.slice(0, 200)) };
     },
     // HAND-WORKTREE-AGE-HYGIENE — harvest every host's last hand tree pass, start the next, hold / release its world row
     'hand-wt-age': () => {
@@ -1150,6 +1193,8 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     for (const k of Object.keys(g.acted)) actedNow[k] = at;
     if (Object.keys(contract?.graphOrgans ?? {}).length) { mkdirSync(dirname(seenPath), { recursive: true }); writeFileSync(seenPath, JSON.stringify(g.seen)); }
     for (const [organ, why] of Object.entries(g.declined)) declined[organ] ??= why;
+    // GUARDIAN-LOAD-ACT-BODY: the relief organ that did not act this pulse says why (a decline · never silence)
+    if (!Object.keys(actedNow).some(x => x.startsWith('host-load-relief:'))) declined['host-load-relief'] ??= reliefWhy ?? 'host-load-relief did not run this pulse (macrophage not due)';
   } catch (e) { declined['contract-organs'] = `organ pass threw ${String(e).slice(0, 120)}`; }
   // ④ final load-switch decision: the body writes the route the 임대관 proposed (RES policy = thresholds; money = OP)
   const route = (awayRoute ?? proposedRoute) as ReturnType<typeof pickHost> | null;
@@ -1194,6 +1239,11 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   // GUARDIAN-SUPER-ELAN-OBSERVE-COGNIZE-HEAL: the required world rows (desk · spot graph · hosts · accounts · clamps) join the facet —
   // their bad rows are brain choices (the policy's doors) · an unreadable / stale family is a contradiction (never a silent 0) · a clamp
   // that made its stage's queue grow while the lane was not overloaded is undone now (no brain turn) · every act is judged later.
+  // GUARDIAN-SITUATION-BOARD-HEAL: the board's laddered targets (`door:target`) stay «still offered» while blocked — a ladder act is
+  // judged healed only when its row left the board (never because it is not a world-table choice).
+  let boardHeld = new Set<string>();
+  // … and while the board is blind (a resource family or the board itself unread) its recent ladder targets stay unjudged
+  let boardDefer = new Set<string>();
   const worldFacet = (): (ReturnType<typeof import('../kit/res-organs/world-rows.js').worldRows> & { undone: string[]; outcomes: string[] }) | null => {
     if (!d.world) return null;
     const wr = require('../kit/res-organs/world-rows.js') as typeof import('../kit/res-organs/world-rows.js');
@@ -1214,7 +1264,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     const struck = wr.reflexStrikes(priorOutcomes);
     const heldKey = (a: string, t: string): boolean => (struck.get(`${a}:${t}`) ?? 0) >= got.policy.learn.demoteAfter;
     try {
-      const judged = d.worldLedger?.().judge((a, t) => heldKey(a, t) || res.choices.some(c => c.action === a && c.target === t), got.policy.outcomeAfterMin) ?? [];
+      const judged = d.worldLedger?.().judge((a, t) => heldKey(a, t) || boardHeld.has(`${a}:${t}`) || res.choices.some(c => c.action === a && c.target === t), got.policy.outcomeAfterMin, (a, t) => boardDefer.has(`${a}:${t}`)) ?? [];
       outcomes = judged.map(o => `${o.action} ${o.target} ${o.outcome}`);
       learnedNow = d.worldLearn?.(judged, got.policy.learn.promoteAfter) ?? [];
     } catch { outcomes = []; }
@@ -1247,6 +1297,51 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     if (reflex.demoted.length) lines.push(`세계 표 · 반사 강등(최근 ${got.policy.learn.demoteAfter}회 모두 실패) ${reflex.demoted.join('·')}`);
     return { ...res, choices: reflex.brain, incidents: [...res.incidents, ...stepIncidents], lines, undone, outcomes };
   };
+  // GUARDIAN-SITUATION-BOARD-HEAL (대표 12-19 08:5x «전체 상황 조망을 못 본다 · 리터럴을 모른다 · 상황별로 수리해 레인에 넣을 줄 모른다»):
+  // the board (kit/res-organs/situation-board) over this pulse's world host rows — every resource's lifecycle state · age · reason ·
+  // the rule (source:key = value) that blocks it — is the FIRST fact of the brain turn (the judge keeps 12 fact lines). A blocked row
+  // past act_after_min runs its class ladder: the door once («[ladder]» act row) → remeasure → still blocked / no door = one OP line.
+  type SituationPass = { board: import('../kit/res-organs/situation-board.js').Board; policy: import('../kit/res-organs/situation-board.js').BoardPolicy; error: null }
+    | { board: null; policy: null; error: string };
+  const situationPass = (): SituationPass | null => {
+    if (!d.situation) return null;
+    const sbm = require('../kit/res-organs/situation-board.js') as typeof import('../kit/res-organs/situation-board.js');
+    const wr = require('../kit/res-organs/world-rows.js') as typeof import('../kit/res-organs/world-rows.js');
+    const got = worldRead();
+    const hosts = got && 'input' in got ? wr.readingOf(got.input.hosts) as import('../kit/res-organs/world-rows.js').HostView[] | null : null;
+    let r: ReturnType<NonNullable<PulseDeps['situation']>>;
+    try { r = d.situation(hosts); } catch (e) { r = { error: String(e).slice(0, 160) }; }
+    const acts = (): import('../kit/res-organs/world-rows.js').ActRow[] => { try { return d.worldLedger?.().acts?.() ?? []; } catch { return []; } };
+    // unread is unread (CHECKLIST 6 · 11): the board itself unreadable = the first fact says so · no ladder · last ladder targets unjudged
+    if ('error' in r) { boardDefer = sbm.deferredLadderKeys(acts()); return { board: null, policy: null, error: r.error }; }
+    const board = sbm.situationBoard(r.input, r.policy);
+    try { d.situationSeen?.(board.seen, at); } catch { /* the memory is a cache */ }
+    boardHeld = new Set(board.due.flatMap(x => { const c = r.policy.classes.find(k => k.id === x.cls); return c?.door ? [`${c.door}:${x.target}`] : []; }));
+    if (board.blind) boardDefer = sbm.deferredLadderKeys(acts());
+    return { board, policy: r.policy, error: null };
+  };
+  const runLadder = (sb: SituationPass): string[] => {
+    if (sb.error !== null) return [];
+    const sbm = require('../kit/res-organs/situation-board.js') as typeof import('../kit/res-organs/situation-board.js');
+    const acts = (() => { try { return d.worldLedger?.().acts?.() ?? []; } catch { return []; } })();
+    const out: string[] = []; const up: string[] = [];
+    for (const r of sb.board.due) {
+      const step = sbm.ladderStep(r, sb.policy, acts, nowMs);
+      if (step.kind === 'wait') { out.push(`${step.door} ${step.target} 재측정 대기 ${step.leftMin}분`); continue; }
+      if (step.kind === 'escalate') { up.push(step.line); continue; }
+      const res = d.worldAct?.(step.door, step.target, step.why) ?? { ok: false, line: 'no port' };
+      try { d.worldLedger?.().append({ at, action: step.door, target: step.target, ok: res.ok, line: `${sbm.LADDER_MARK} ${r.cls} ${res.line}`.slice(0, 200), via: 'auto' }); } catch { /* observation */ }
+      if (res.ok) actedNow[`${step.door}:${step.target}`] = at;
+      out.push(`${step.door} ${step.target} ${res.ok ? 'ok' : `no ${res.line.slice(0, 60)}`}`);
+    }
+    // everything the guardian cannot repair itself = ONE line to its L0 per hour (the mail-flood rule · the hour key dedupes)
+    if (up.length) {
+      const id = d.post(sbm.boardDigestKey(nowMs), GUARDIAN_SUPERVISOR, sbm.boardDigest(up));
+      out.push(`OP 한 통 ${up.length}건${id ? ` #${id}` : ' (이번 시간 이미 보냄)'}`);
+    }
+    out.push(...sbm.returnedLines(sb.board, acts, nowMs, sb.policy.remeasureMin * 3));
+    return out;
+  };
   // GUARDIAN-FULL-ELAN: the facet the resident organs read after the pulse (self-check: subs green while the world says otherwise)
   const elan = (() => {
     try {
@@ -1261,12 +1356,14 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       const nOwnDrift = driftCount();
       if (nOwnDrift !== null) own.host_baseline_drift = nOwnDrift;
       const kpis = contractKpiReadings(def.kpis.filter(k => !CONTRACT_SELF_KPIS.has(k.name)), agentHome, nowMs, gp('elan_kpi_max_age_min'), own);
+      const sb = situationPass();
       const w = worldFacet();
+      const ladder = sb ? runLadder(sb) : [];
       const facet: GuardianElanFacet = w
         ? { ...base, demand: base.demand + w.demand, demandLine: `${base.demandLine} · 세계 ${w.demand}`, choices: [...base.choices, ...w.choices], organChoices, kpis, declined, pickResults, ...(w.incidents.length ? { contradiction: `world-rows: ${w.incidents.join(' · ')}` } : {}) }
         : { ...base, organChoices, kpis, declined, pickResults };
       const known = kpi.filter(k => k.ok !== null);
-      return { value: known.length ? known.filter(k => k.ok === false).length : null, ...(!known.length ? { unobservable: 'No sub-agent KPIs are observable' } : {}), facts: [...(w?.lines ?? []), ...kpi.map(k => `${k.agent} ${k.ok === false ? '✗' : k.ok ? '✓' : '?'} ${k.value}`.slice(0, 160))], facet, acted: actedNow, ranPicks, ...(w ? { world: { rows: w.rows.filter(r => r.status !== 'ok').map(r => `${r.kind} ${r.id} ${r.status}`), choices: w.choices.map(c => `${c.action} ${c.target}`), incidents: w.incidents, undone: w.undone, outcomes: w.outcomes } } : {}) };
+      return { value: known.length ? known.filter(k => k.ok === false).length : null, ...(!known.length ? { unobservable: 'No sub-agent KPIs are observable' } : {}), facts: [...(sb ? [[...(sb.error !== null ? (require('../kit/res-organs/situation-board.js') as typeof import('../kit/res-organs/situation-board.js')).unreadableBoardLines(sb.error) : sb.board.lines), ...ladder.map(l => `- 사다리: ${l}`)].join('\n')] : []), ...(w?.lines ?? []), ...kpi.map(k => `${k.agent} ${k.ok === false ? '✗' : k.ok ? '✓' : '?'} ${k.value}`.slice(0, 160))], facet, acted: actedNow, ranPicks, ...(sb ? { situation: sb.error !== null ? { lines: [], due: [], ladder, literals: [], error: sb.error } : { lines: sb.board.lines, due: sb.board.due.map(r => `${r.axis} ${r.target} ${r.cls} ${r.ageMin}분`), ladder, literals: sb.board.literals } } : {}), ...(w ? { world: { rows: w.rows.filter(r => r.status !== 'ok').map(r => `${r.kind} ${r.id} ${r.status}`), choices: w.choices.map(c => `${c.action} ${c.target}`), incidents: w.incidents, undone: w.undone, outcomes: w.outcomes } } : {}) };
     } catch { return undefined; }
   })();
   return { ...report(ran.map(r => `${r.agent}(${r.why})`), reaped, route?.host ?? null), cases, ...(deferred.length ? { deferred } : {}), elapsedMs, subMs, budget, jobs, ...(subIncidents.length ? { subIncidents } : {}), ...(smartReport ? { smart: smartReport } : {}), ...(envHands ? { envHands } : {}), ...(elan ? { elan } : {}), def: def.source };
@@ -1306,6 +1403,9 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
   const { fileMemory } = require('../judge-butler/memory.js') as typeof import('../judge-butler/memory.js');
   const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
   let store: import('../msg/msg-store.js').MsgStore | null = null;
+  // Worker mail can arrive after the pulse has released its store.
+  let closed = false;
+  const closeStore = () => { store?.close(); store = null; };
   const msg = () => { if (!store) { const m = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js'); store = m.openMsgStore(m.defaultMsgStorePath()); } return store; };
   // GUARDIAN-KPI-ACT — ONE guardian → OP bus status door (the 30-min digest door) · LLM-WINDOW-RESET-EVENT rides it too
   const liveBusStatus = (key: string, body: string): number | string | null => {
@@ -1337,26 +1437,59 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
       // VM-ROLES 12-02: approved, unreserved paid VMs are probed too (their load reaches the world rows → real lane room).
       // CLOUD-HQ-FORMAL: the probe set is the facts' capacity hosts — no office host list (facts unreadable → the code defaults).
       const rf = require('../kit/resource-facts/index.js') as typeof import('../kit/resource-facts/index.js');
-      return (probed = rf.pulseProbeHosts(rf.resourceFacts().hosts).map(h => probeHost(h)));
+      const { probeLeaseHosts } = require('../kit/resource-facts/availability-pulse.js') as typeof import('../kit/resource-facts/availability-pulse.js');
+      return (probed = probeLeaseHosts(rf.resourceFacts().hosts));
+    },
+    hostLoadRelief: (probes, card, lanes) => {
+      const live = require('../kit/host-load-relief/live.js') as typeof import('../kit/host-load-relief/live.js');
+      // the RES root unreadable → the organ does not run this pulse (the pulse step records the error · the next pulse retries) — never
+      // a drain that silently skips the RES hold while new leases keep landing on the host
+      const resRootDir = (() => { try { const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js'); const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return resRoot(seatStateRoot()); } catch (e) { throw new Error(`RES root unreadable — ${String(e instanceof Error ? e.message : e).slice(0, 120)}`); } })();
+      const me = (require('node:os') as typeof import('node:os')).hostname().split('.')[0]!.toLowerCase();
+      return live.runHostLoadReliefLive({ stateRoot, resRoot: resRootDir, hosts: probes, nowMs: now.getTime(), localHost: me, self: new Map([[me, new Set([process.pid, process.ppid])]]), post: card, ...(lanes ? { lanes } : {}) });
     },
     maintWindow: (probes) => (require('../kit/maint-window/live.js') as typeof import('../kit/maint-window/live.js')).tickMaintWindowLive(stateRoot, now, probes),
     hostFacts: (probes, card) => (require('../kit/resource-facts/availability-pulse.js') as typeof import('../kit/resource-facts/availability-pulse.js')).liveHostAvailabilityPulse(probes, now, stateRoot, card),
     // HOST-HEALTH-ONE-WRITER-GUARDIAN: the lease probes are observations too (no second ssh) · then the one writer judges every
     // observer's rows (desk push · sweep · self-probe) and writes registry health through writeHost(GUARDIAN) with an Rx row.
-    hostHealth: (probes) => {
+    hostHealth: (probes, post) => {
       const ob = require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js');
       // HOST-PROBE-RC-NOT-TRANSPORT: rows (with the ssh rc) from the one builder the proof scene drives
       ob.recordHostObservations(ob.leaseProbeObservations(probes, now.toISOString()));
       const r = ob.liveHostHealthTick(now);
-      try { debug.log('guardian.host-health', 'tick', { probed: r.probed.join(','), applied: r.applied.map(t => `${t.host}→${t.to}`).join(','), failed: r.failed.map(t => `${t.host}→${t.to}`).join(','), held: r.held.length, commonFailure: r.commonFailure,
+      try { debug.log('guardian.host-health', 'tick', { recovery: r.recoverySteps, probed: r.probed.join(','), applied: r.applied.map(t => `${t.host}→${t.to}`).join(','), failed: r.failed.map(t => `${t.host}→${t.to}`).join(','), held: r.held.length, commonFailure: r.commonFailure,
         downRed: (r.downAging ?? []).filter(a => a.red).map(a => `${a.host}:${a.downMin ?? '?'}m:${a.class ?? '-'}`).join(',') }, { level: (r.downAging ?? []).some(a => a.red) ? 'warn' : 'info' }); } catch { /* observe only */ }
+      // HOST-SELF-HEAL-ACT (대표 12-18 01:4x · 02:0x): the guardian repairs the down hosts itself — reup over the LAN path → RES with a due
+      // → past the due the guardian acts (reup · route-away) → OP card naming what it cannot do · acting level only · never throws
+      if (post && (r.downAging ?? []).length) {
+        try {
+          const ha = require('../kit/host-liveness/host-heal-act.js') as typeof import('../kit/host-liveness/host-heal-act.js');
+          void ha.liveHostHealAct({ now, downAging: r.downAging ?? [], post, probes, stateRoot }).then(heal => {
+            const acted = heal.filter(h => h.step);
+            if (acted.length) debug.log('guardian.host-heal', 'tick', { acted: acted.map(h => `${h.host}:${h.step}:${h.ok ? 'ok' : 'failed'}`).join(','), held: heal.filter(h => !h.step).map(h => `${h.host}:${h.why.slice(0, 60)}`).join(' | ') }, { level: acted.some(h => !h.ok) ? 'warn' : 'info' });
+          }).catch(e => debug.log('guardian.host-heal', 'failed', { error: String(e).slice(0, 200) }, { level: 'warn' }));
+        } catch (e) { try { debug.log('guardian.host-heal', 'failed', { error: String(e).slice(0, 200) }, { level: 'warn' }); } catch { /* observe only */ } }
+      }
       return r.applied.length;
     },
     hostProposals: (post) => {
       const hp = require('../resource-ledger/host-proposals.js') as typeof import('../resource-ledger/host-proposals.js');
-      const r = hp.liveConsumeProposals(now, { reply: (key, to, body) => { post(key, to, body); } });
+      const r = hp.liveConsumeProposals(now, { reply: (key, to, body) => post(key, to, body) });   // null = not delivered → retried
       try { if (r?.answered.length) debug.log('guardian.host-proposals', 'answered', { pending: r.pending, answered: r.answered.map(a => `${a.proposal.host}:${a.proposal.op}:${a.verdict}`).join(',') }); } catch { /* observe only */ }
       return r?.answered.filter(a => a.verdict === 'applied').length ?? 0;
+    },
+    hostProposalsOverdue: (post) => {
+      const hp = require('../resource-ledger/host-proposals.js') as typeof import('../resource-ledger/host-proposals.js');
+      const rl = require('../resource-ledger/resource-ledger.js') as typeof import('../resource-ledger/resource-ledger.js');
+      const policy = hp.tryProposalPolicy();
+      if (!policy) return 0;
+      const late = hp.overduePriority(rl.readResourceLedger(rl.resourceLedgerPath()), policy, now);
+      for (const x of late) {
+        const key = hp.proposalKey(x); const line = `${x.host} ${x.op} ${JSON.stringify(x.change)} (${x.at}) — 수호자 미처리 또는 회신 실패 ${policy.priorityAlarmMin}분 초과`;
+        post(`${key}:overdue:${x.by}`, x.by, `[수호자 · 우선 제안 지연 경보] ${line} · 수호자 레벨이 shadow/off 이거나 처리 패스가 실패 중 — eln world host proposals 로 확인`);
+        post(`${key}:overdue:sup`, GUARDIAN_SUPERVISOR, `[수호자 · 우선 제안 지연 경보] ${x.by} 제안 ${line}`);
+      }
+      return late.length;
     },
     // GUARDIAN-ORPHAN-SWEEP: the t-killer's remote hosts = the macrophage's reachable sweep set minus this host
     orphanSweepHosts: () => {
@@ -1429,6 +1562,7 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     post: (key, to, body) => {
       try { const { appendOnce } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js'); const w = appendOnce(msg(), key, () => ({ from: GUARDIAN_SEAT, to, body, kind: 'request', intent: 'decision', refs: [key] })); return w.fresh ? w.mail.id : 0; }
       catch { return null; }
+      finally { if (closed) closeStore(); }
     },
     heavy: () => { const { guardianLive } = require('./live.js') as typeof import('./live.js'); return guardianLive(now, probed ?? undefined); },
     beat: (saw) => { try { (require('../kit/heartbeat/index.js') as typeof import('../kit/heartbeat/index.js')).beatSafe({ name: 'guardian-pulse', saw, everyMin: 2, last: new Date().toISOString() }); } catch { /* fail-open */ } },
@@ -1554,15 +1688,23 @@ export function livePulseDeps(now: Date = new Date()): PulseDeps & { close(): vo
     },
     worldLedger: () => {
       const wl = require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js');
-      return { append: (row) => wl.appendAct(stateRoot, row), judge: (still, afterMin) => wl.judgeActs(stateRoot, still, now.getTime(), afterMin), outcomes: () => wl.readActs(stateRoot, 4000).outcomes, acts: () => wl.readActs(stateRoot, 4000).acts };
+      return { append: (row) => wl.appendAct(stateRoot, row), judge: (still, afterMin, defer) => wl.judgeActs(stateRoot, still, now.getTime(), afterMin, defer), outcomes: () => wl.readActs(stateRoot, 4000).outcomes, acts: () => wl.readActs(stateRoot, 4000).acts };
     },
     worldLearn: (outcomes, promoteAfter) => (require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js')).learnFromOutcomes(stateRoot, outcomes, promoteAfter, now),
     worldReflexes: () => (require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js')).learnedReflexes(stateRoot),
+    situation: (hosts) => {
+      const sl = require('../kit/res-organs/situation-board-live.js') as typeof import('../kit/res-organs/situation-board-live.js');
+      let policy: import('../kit/res-organs/situation-board.js').BoardPolicy;
+      try { policy = sl.loadBoardPolicy(); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }
+      const resRootDir = (() => { try { const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js'); const { seatStateRoot } = require('../loop-agent/bodies/run-lifecycle-shared.js') as typeof import('../loop-agent/bodies/run-lifecycle-shared.js'); return resRoot(seatStateRoot()); } catch { return null; } })();
+      return { input: sl.liveBoardInput({ stateRoot, resRoot: resRootDir, nowMs: now.getTime(), hosts, policy }), policy };
+    },
+    situationSeen: (seen, at) => (require('../kit/res-organs/situation-board-live.js') as typeof import('../kit/res-organs/situation-board-live.js')).writeBoardSeen(stateRoot, seen, at),
     clampInput: (stage, at) => {
       const wl = require('../kit/res-organs/world-rows-live.js') as typeof import('../kit/res-organs/world-rows-live.js');
       const r = wl.stageReading(stateRoot, stage, now.getTime());
       wl.recordClampWatch(stateRoot, { stage, at, inputAgeMin: r.ageMin, queueAt: r.queue });
     },
-    close: () => { (store as { close(): void } | null)?.close(); },
+    close: () => { closed = true; closeStore(); },
   };
 }

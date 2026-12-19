@@ -781,7 +781,7 @@ async function channelCaller(core: ElsCore, stateRoot: string, toolDoor: boolean
   const seat = paneSeat ?? peer?.seat;
   const pane = callerPane ?? peer?.pane;
   if (!toolDoor && paneSeat === undefined) return { role: 'operator', human: true };
-  if (seat === 'OP') return { role: 'op', seat, ...(pane ? { pane } : {}) };
+  if (isOpFaceSeat(seat)) return { role: 'op', seat, ...(pane ? { pane } : {}) };
   const journal = loadJournal(elsJournalPath(stateRoot));
   const id = pane ? core.paneExists(pane) : undefined;
   const wsId = id ? journal.tabs.find(t => t.id === journal.panes.find(p => p.id === id)?.tabId)?.workspaceId : undefined;
@@ -799,7 +799,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
   // ELS-OP-CLOSE-TAB (대표 11-24): closing a seat's tab is the same kind of global OP action — the guard has already
   // judged it (server-auth: coordinator closes a non-OP tab · the OP tab itself needs a person).
   const opCoordinator = (request.op === 'coordinator' || request.op === 'hq-coordinator' || request.op === 'close-tab')
-    && (paneSeat === 'OP' || isActingSeat(dirname(elsSocketPath(stateRoot)), paneSeat));
+    && (isOpFaceSeat(paneSeat) || isActingSeat(dirname(elsSocketPath(stateRoot)), paneSeat));
   const tabRenameAuthority = request.op === 'rename' && request.kind === 'tab' && (() => {
     const journal = loadJournal(elsJournalPath(stateRoot));
     const tab = journal.tabs.find(t => t.id === request.id);
@@ -807,7 +807,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
     const seat = paneSeat ?? actorSeat;
     // ELS-TOOL-SHELL-PROOF: the tab's owning seat (every pane of the tab spawned for this seat) renames its
     // own workspace's tab from its tool shell too — the same principal the close-tab ownership check accepts.
-    return !!seat && (seat === 'OP' || (!!ws && ws.coordinatorSeat === seat) || (!!tab && tabOwnedBySeat(journal, tab.id, seat)));
+    return !!seat && (isOpFaceSeat(seat) || (!!ws && ws.coordinatorSeat === seat) || (!!tab && tabOwnedBySeat(journal, tab.id, seat)));
   })();
   if ((paneSeat !== undefined && !opCoordinator && !tabRenameAuthority && !['ping', 'ls', 'new'].includes(request.op)) ||
       (toolDoor && !['ping', 'ls', 'new', 'do', 'input-line', 'interrupt'].includes(request.op))) {
@@ -879,7 +879,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const ws = overlaysOf.get(core)?.workspaceOfRequest(request);
       const callerWs = callerPane ? journal.tabs.find(t => t.id === journal.panes.find(p => p.id === core.paneExists(callerPane))?.tabId)?.workspaceId : undefined;
       const wsId = ws ? journal.workspaces.find(w => w.id === ws || w.name === ws)?.id : undefined;
-      allowed = request.action === 'list' || seat?.seat === 'OP' || (!!wsId && (wsId === callerWs || ownWorkspace(wsId)))
+      allowed = request.action === 'list' || isOpFaceSeat(seat?.seat) || (!!wsId && (wsId === callerWs || ownWorkspace(wsId)))
         || hostPaneMayAct(journal.panes, core.paneExists(callerPane ?? '') ?? '', overlaysOf.get(core)?.stack(), request);   // ELS-ELEMENT-HOST
     } else if (request.op === 'channel') {
       // ELS-CHANNEL §3-3: the hub judges the channel scope with the caller identity built below (never request fields).
@@ -888,17 +888,17 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       // ELN-INPUT-API: a pane reaches its own input line, a side shell its own eln tab's; OP every tab.
       const own = callerPane ? core.paneExists(callerPane) : undefined;
       const target = elnInputTarget(core, request, callerPane);
-      allowed = seat?.seat === 'OP' || (!!target && (target === own || pairOfPane(core, own) === target));
+      allowed = isOpFaceSeat(seat?.seat) || (!!target && (target === own || pairOfPane(core, own) === target));
     } else if (request.op === 'side-shell') {
       // ELS-SIDE-SHELL-PTY-LOOP: the person's side shell is driven by an eln tab (its pane runs eln right now) or the OP seat;
       // any other pane (codex · claude · a hand's shell) may not type into it.
       const own = callerPane ? core.paneExists(callerPane) : (seat as { pane?: string } | undefined)?.pane;
-      allowed = seat?.seat === 'OP' || (!!own && sideShellCallerRunsEln(core, own));
+      allowed = isOpFaceSeat(seat?.seat) || (!!own && sideShellCallerRunsEln(core, own));
     } else if (request.op === 'capsule') {
-      allowed = seat?.seat === 'OP' || request.action === 'list' || (typeof request.pane === 'string' && ownPane(request.pane));
+      allowed = isOpFaceSeat(seat?.seat) || request.action === 'list' || (typeof request.pane === 'string' && ownPane(request.pane));
     } else if (request.op === 'cli-worker') {
       // The seat that opened the CLI worker (its registry owner) drives it; OP drives every one.
-      allowed = seat?.seat === 'OP' || (!!seat && seat.seat !== 'unknown' && typeof request.pane === 'string' && cliWorkersOf.get(core)?.owner(request.pane) === seat.seat);
+      allowed = isOpFaceSeat(seat?.seat) || (!!seat && seat.seat !== 'unknown' && typeof request.pane === 'string' && cliWorkersOf.get(core)?.owner(request.pane) === seat.seat);
     } else if (request.op === 'close-workspace') allowed = ownWorkspace(request.ws);
     else if (request.op === 'close-tab') allowed = ownTab(request.tab);
     // COORD-RIGHTS (11-27): reads (every coordinator, every pane) and interrupt (in scope) go through the same grant.
@@ -915,7 +915,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       const reported = core.reportBuild(request.pane, request.sha, request.version, request.stamp);
       // ELS-BATON-AUTO-ON-RESTART: a TUI booting in the OP seat pane reports its build — that is the new OP registering.
       if (reported.exitCode === 0 && pid !== undefined && callerPane === request.pane
-        && loadJournal(elsJournalPath(stateRoot)).panes.find(p => p.id === request.pane)?.ownerSeat === 'OP')
+        && isOpFaceSeat(loadJournal(elsJournalPath(stateRoot)).panes.find(p => p.id === request.pane)?.ownerSeat))
         noteOpRegistration(dirname(elsSocketPath(stateRoot)), stateRoot, pid, `new OP pane ${request.pane} registered (pid ${pid})`);
       return reported;
     }
@@ -1026,7 +1026,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
       // "unknown". Refuse rather than silently assigning a possibly conflicting identity.
       // ELS-OP-AUTOREG-TRACK: a pane opened before its seat was known holds a hand credential with seat 'unknown'. When the
       // verified peer behind that same pane is the registered OP runtime, the pane is the OP pane: spawn as OP.
-      if (peer?.seat === 'OP' && parent?.kind === 'hand' && parent.seat === 'unknown' && (!callerPane || !peer.pane || peer.pane === callerPane)) parent = { kind: 'op' };
+      if (peer && isOpFaceSeat(peer.seat) && parent?.kind === 'hand' && parent.seat === 'unknown' && (!callerPane || !peer.pane || peer.pane === callerPane)) parent = { kind: 'op' };
       if (peer && parent?.kind === 'hand' && parent.seat === 'unknown') {
         return { exitCode: 1, message: 'els new: pane credential has unknown seat; resolve seat before creating a pane' };
       }
@@ -1037,7 +1037,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
         if (scoped && !scoped.allow) return { exitCode: 1, message: scoped.reason };
       }
       // An OP-owned worker remains owned by OP without inheriting an OP pane credential.
-      const spawnParent = toolDoor && ownerSeat === 'OP' ? undefined : parent;
+      const spawnParent = toolDoor && isOpFaceSeat(ownerSeat) ? undefined : parent;
       // Check and spawn synchronously in the single owner, after all asynchronous authorization.
       // Parallel seat-open clients cannot both observe an empty list and create duplicates.
       if (request.uniqueSeat !== undefined) {
@@ -1222,7 +1222,7 @@ async function dispatch(core: ElsCore, request: ElsRequest, parent: SpawnParent 
               const toolGrant = !toolDoor || authorize(rules, { id: 'eln:tool', kind: 'eln' }, currentTarget, 'do') || ownWorker
                 || (!!fresh && !!coordinatorGrantForSeat(core, stateRoot, fresh.seat, fresh.pane, { op: 'input-line', pane: currentTarget.pane, text: '', from: '' } as ElsRequest));
               return !!fresh && sameSeatGeneration(seat, fresh) && (!toolDoor || owner === seat.seat || hqFresh)
-                && (fresh.seat === 'OP' || fresh.seat === 'RES-INFRA' || isActingSeat(elsDir, fresh.seat) || hqFresh)
+                && (isOpFaceSeat(fresh.seat) || fresh.seat === 'RES-INFRA' || isActingSeat(elsDir, fresh.seat) || hqFresh)
                 && toolGrant && !inputExplicitlyDenied(rules, input.principal, currentTarget)
                 && (!hqProse || await agentForeground(core, currentTarget.pane));
             } catch { return false; }
@@ -1881,7 +1881,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     const descendant = runtimeRegistry?.isDescendant(pid, uid, runtimeBaseline) === true;
     // CLAUDE-OP-PROXY-IDENTITY — on the tool door, the verified CEO-proxy session is a verified OP tool seat
     // (kernel ancestry to the granted Claude Code process · audited · noticed); a self-declared label never is.
-    if (!key && toolDoor && lookupPid === pid && !descendant && (!external || external.seat === 'unknown' || external.seat === 'OP')) {
+    if (!key && toolDoor && lookupPid === pid && !descendant && (!external || external.seat === 'unknown' || isOpFaceSeat(external.seat))) {
       const proxied = proxyPeerAuthority({ pid, expectStart: runtimeBaseline?.start, op: 'els-act' });
       if (proxied) return { seat: 'OP', pane: `proxy:${proxied.grantId.slice(0, 12)}`, runtimeLive: proxied.live };
     }
@@ -1889,12 +1889,12 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     // recognised Claude Code session in seats/OP, or explicit CLAUDE-OP control-allow principal for same-uid non-hand caller)
     // is the OP seat (claude-op-master.ts) — even when externalLookup already saw OP/CLAUDE-OP, never for a registered
     // runtime's descendant, never over another seat's verified pane, never under a non-OP/non-CLAUDE-OP pane.
-    if (!key && !toolDoor && lookupPid === pid && !descendant && (!external || external.seat === 'unknown' || external.seat === 'OP' || external.seat === 'CLAUDE-OP')) {
+    if (!key && !toolDoor && lookupPid === pid && !descendant && (!external || external.seat === 'unknown' || isOpFaceSeat(external.seat) || external.seat === 'CLAUDE-OP')) {
       const master = await masterSeat();
       if (master) return master;
     }
-    if (!key) return (toolDoor || descendant) && !injectedSeatLookup && external?.seat === 'OP' ? undefined : external;
-    if (external && external.seat !== 'OP') return undefined;
+    if (!key) return (toolDoor || descendant) && !injectedSeatLookup && isOpFaceSeat(external?.seat) ? undefined : external;
+    if (external && !isOpFaceSeat(external.seat)) return undefined;
     return { seat: 'OP', pane: key, runtimeLive: () => runtimeRegistry?.isLiveGeneration(key) === true };
   };
   /**
@@ -1930,10 +1930,10 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
       // only from its seat folder: `claude` in seats/OP) comes back as a seatless «hand». A credential of a pane the server lists
       // as an OP/CLAUDE-OP seat is not «another seat's pane» — only a non-OP pane's credential still blocks the promotion (MF1 #41260).
       const claimedSeat = claimedHandPane !== undefined ? listedPaneSeat(core, claimedHandPane) : null;
-      if (claimedHandPane !== undefined && claimedSeat !== 'OP' && claimedSeat !== 'CLAUDE-OP') return undefined;
+      if (claimedHandPane !== undefined && !isOpFaceSeat(claimedSeat) && claimedSeat !== 'CLAUDE-OP') return undefined;
       const where = await ancestorPaneSeat(core);
       const anc = (where.ancestorPaneSeat ?? '').toUpperCase();
-      if (where.underPane && anc !== 'OP' && anc !== 'CLAUDE-OP') return undefined;
+      if (where.underPane && !isOpFaceSeat(anc) && anc !== 'CLAUDE-OP') return undefined;
       const verified = masterPeer(pid, runtimeBaseline?.start)
         ?? (localOperatorAllowed(uid, process.getuid?.()) ? claudeOpControlAllowProof(loadAllowList(sendAuditDir)) : undefined);
       return claudeOpMasterSeat({ verified, ...where });
@@ -1981,7 +1981,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
     if (!actorBindings || uid === undefined || lookupPid === undefined || lookupPid !== pid || !lookupBaseline
       || (role.kind !== 'op' && role.kind !== 'hand') || !paneRoleValid()) return undefined;
     const captured = actorBindings.capture(lookupPid, lookupBaseline);
-    if (!captured || captured.pane !== role.pane || captured.seat !== 'OP' || !actorBindings.isCurrent(captured)) return undefined;
+    if (!captured || captured.pane !== role.pane || !isOpFaceSeat(captured.seat) || !actorBindings.isCurrent(captured)) return undefined;
     return { role: { kind: 'peer', pid: lookupPid, pane: captured.pane, seat: captured.seat, uid },
       current: () => actorBindings.isCurrent(captured) };
   }
@@ -2328,7 +2328,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         const operatorFallbackAllowed = async (): Promise<boolean> => {
           if (!sameUid || !core) return false;
           const where = await ancestorPaneSeat(core);
-          return !where.underPane || where.ancestorPaneSeat === 'OP';
+          return !where.underPane || isOpFaceSeat(where.ancestorPaneSeat);
         };
         if (unknownToken) {
           if (await operatorFallbackAllowed()) {
@@ -2445,7 +2445,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         // TRUST-RELAX (대표 12-01 11:0x): take / return give the authority back to OP — any same-uid local caller may do them
         // (eln OP's own runtime and Claude OP inside an els pane included). Handing the baton out (`hand`) keeps the strict door.
         const operator = strictOperator || ((request.action === 'take' || request.action === 'return')
-          && localOperatorAllowed(uid, process.getuid?.()) && !(peer && peer.seat !== 'OP' && request.action === 'take'));
+          && localOperatorAllowed(uid, process.getuid?.()) && !(peer && !isOpFaceSeat(peer.seat) && request.action === 'take'));
         const master = await masterMemo;
         if (!paneRoleValid()) return { exitCode: 1, message: 'els baton: stale pane' };
         const issued = verifiedActor(pid, baseline);
@@ -2458,7 +2458,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         const identity = resolveBatonIdentity({ automatic, credential, peer, master });
         if (identity.kind === 'ambiguous') return { exitCode: 1, message: 'els baton: ambiguous identity' };
         const { seat } = identity;
-        const actor: BatonActor = seat === 'OP' ? { kind: 'op' } : seat ? { kind: 'seat', seat } : operator ? { kind: 'operator' } : { kind: 'other' };
+        const actor: BatonActor = isOpFaceSeat(seat) ? { kind: 'op' } : seat ? { kind: 'seat', seat } : operator ? { kind: 'operator' } : { kind: 'other' };
         if (operator) auditOperator(sendAuditDir, { op: `baton-${request.action}`, uid, pid, result: 'allowed' });
         if (automatic) {
           // The restart runtime (update-all run by OP / RES-INFRA, or the local operator) drives the automatic baton.
@@ -2569,7 +2569,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
         // so its count stays literal for the doors that do need it (op-input-socket: lookups === 2).
         if ((role.kind === 'outsider' || (role.kind === 'owner' && request.op !== 'seat-set' && request.op !== 'popup-terminal')) && pid !== undefined && request.op !== 'new') {
           const peer = await firstSeat();
-          if (peer && uid !== undefined && (peer.seat === 'OP' || peer.seat === 'RES-INFRA' || isActingSeat(dirname(elsSocketPath(stateRoot)), peer.seat))) {
+          if (peer && uid !== undefined && (isOpFaceSeat(peer.seat) || peer.seat === 'RES-INFRA' || isActingSeat(dirname(elsSocketPath(stateRoot)), peer.seat))) {
             // OWNER-STAYS-OWNER (대표 12-06 16:03): since the CLAUDE-OP control-allow rule (15:3x) every same-uid caller proves
             // «OP seat» — the person's owner terminal was lifted to a peer and lost the owner lane: Shift+Enter, wheel/drag
             // reports and ⌘V paste markers were refused as machine control bytes. The lifted role keeps the owner standing.
@@ -2657,6 +2657,7 @@ export function serveConnection(ready: Promise<ElsCore | undefined>, socket: Soc
  *  registry-owned registryPty of the old contract is gone — a server stop now releases the panes instead of killing them. */
 import { AUTH_OWNER_TOKEN_ENV, AUTH_PANE_TOKEN_ENV, authorizeRequest, carryServerOwner, closeAuditActor, coordinatorAuthority, coordinatorGrant, coordinatorTabScope, type CoordinatorGrant, type FederationJournal, denialAuditLine, hqObserver, hqReadObserver, hqTypingRequest, isMutating, isServerOwnerRole, PaneRegistry, resolveTabCloseScope, rulesLoader, spawnParentOf, type ServerRole, type SpawnParent } from './server-auth.js';
 import { archiveExitedPane } from './exited-archive.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 // The map is populated only after this server owns both sockets; snapshots never confer authority.
 const batonLeases = new Map<string, BatonLease>();
@@ -2746,8 +2747,8 @@ function batonTick(elsDir: string, stateRoot: string, lease: BatonLease, watch?:
 function batonOnPaneRelease(elsDir: string, journalPath: string, pane: string): void {
   try {
     const panes = loadJournal(journalPath).panes;
-    if (panes.find(p => p.id === pane)?.ownerSeat !== 'OP') return;
-    if (panes.some(p => p.id !== pane && p.ownerSeat === 'OP' && p.state !== 'exited')) return;
+    if (!isOpFaceSeat(panes.find(p => p.id === pane)?.ownerSeat)) return;
+    if (panes.some(p => p.id !== pane && isOpFaceSeat(p.ownerSeat) && p.state !== 'exited')) return;
     batonAutoHand(elsDir, `OP pane ${pane} exited`, []);
   } catch { /* a release hook never breaks exit recording */ }
 }
@@ -3070,7 +3071,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       // Load seat boot only for that spawn; CLI help must not pull in its classic dashboard dependency.
       const opTab = parent?.kind === 'op' &&
         (require('../seat/seat-boot-preamble.js') as typeof import('../seat/seat-boot-preamble.js'))
-          .detectSeatTui(cwd, process.env.HOME ? { home: process.env.HOME } : {})?.seat === 'OP';
+          .detectSeatTui(cwd, process.env.HOME ? { home: process.env.HOME } : {})?.seat;
       const pane = env.ELANOUS_ELS_PANE;
       const visibilityDir = pane && loopViewAgentOf(command) ? loopViews.register(pane) : undefined;
       const spawnEnv = paneRegistry.registerSpawn({ ...env, ELANOUS_ELS_SOCKET: socketPath, ELANOUS_STATE_DIR: stateRoot,
@@ -3078,7 +3079,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
         ...(visibilityDir ? { [LOOP_VIEW_VISIBILITY_DIR]: visibilityDir } : {}),
         ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(stateRoot,
           { ...process.env, ...env, NODE_ENV: process.env.NODE_ENV ?? 'production' }),
-        ...(opTab ? ceoWiring?.envFor('OP') : {}) }, cwd, parent);
+        ...(opTab && isOpFaceSeat(opTab) ? ceoWiring?.envFor(opTab) : {}) }, cwd, parent);
       // 보안 HOLD 수리(OP #129232): 이 판의 입양 비밀을 스폰 시 뽑아 원장(메모리)에 두고, 홀더 스폰
       // env(신뢰 경로 — PANE_TOKEN 과 같은 길)로만 내려 보낸다. 주입된 options.spawn 테스트 경로에는
       // 실리지 않는다(pane 자식 env 로 비밀이 샐 수 있는 길). 스폰 실패 시 비밀도 회수한다.
@@ -3119,7 +3120,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       const workspace = adoptedWorkspaceName(journalPath, pane.tabId);
       void Promise.resolve(adopted.credential?.(generationNonce))
         .then((token) => { if (token) paneRegistry.registerAdopted(
-          { token, pane: pane.id, workspace, role: pane.ownerSeat === 'OP' ? 'op' : 'hand', seat: pane.ownerSeat },
+          { token, pane: pane.id, workspace, role: isOpFaceSeat(pane.ownerSeat) ? 'op' : 'hand', seat: pane.ownerSeat },
           () => adopted.processBinding); })
         .catch(() => { /* 홀더가 답하지 못하면 입양만 유지되고 재등록은 없다 */ });
       // Holder may have produced output while the server was down: mark discontinuity so pre-restart
@@ -3300,7 +3301,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
         if (!target || !ws) return { allow: false, reason: 'els: tab rename denied — target not found or name is ambiguous' };
         // ELS-TOOL-SHELL-PROOF: OP, the workspace coordinator, or the tab's owning seat (verified pane role)
         // renames a tab — the same ownership the close-tab scope check accepts.
-        if (seat !== 'OP' && (!seat || (ws.coordinatorSeat !== seat && !tabOwnedBySeat(loadJournal(journalPath), target.id, seat))))
+        if (!isOpFaceSeat(seat) && (!seat || (ws.coordinatorSeat !== seat && !tabOwnedBySeat(loadJournal(journalPath), target.id, seat))))
           return { allow: false, reason: 'els: tab rename denied — only OP or the workspace coordinator may rename tabs' };
         return { allow: true, verifiedRequest: { ...request, id: target.id } };
       }

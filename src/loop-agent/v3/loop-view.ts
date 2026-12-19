@@ -178,7 +178,7 @@ export function resolveLoopTarget(cardsRoot: string, target: string, org: OrgMap
   const agents = readAgents(resolve(cardsRoot, '..', '..'));
   const decl = findAgent(agents, target);
   if (!decl) throw new Error(`no loop agent «${target}» (id · address · old address) — known: ${agents.map(a => a.address === a.id.toUpperCase() ? a.id : `${a.address}(${a.id})`).join(', ') || 'none'}`);
-  return { decl, member: loopMembership([decl], org)[0]! };
+  return { decl, member: loopMembership([decl], org, agents)[0]! };
 }
 
 /** One snapshot of one loop agent (read-only: no tick · no ack · no write). */
@@ -320,28 +320,40 @@ function lintWake(path: string): Pick<CompiledAgent, 'wake'> | null {
   return { wake: { registeredAs: null, predicate: null, cron, cooldownMin: 0, maxWaitMin, onMaxWait: 'fire', failure: null } };
 }
 
-// ── view tabs (recorded by `els loop open` · reopened by the loop-tabs reconciler after a restart) ───────────────────────
+// ── view tabs (`els loop open` keeps the intent · the loop-tabs reconciler reopens it after a restart) ────────────────────────
 
+/** One view tab to keep: the agent (or organ target) ⊕ the space it goes to — the space is DERIVED at plan time, never stored. */
 export interface LoopViewTabDecl { readonly agent: string; readonly ws: string }
 export const loopViewTabsPath = (stateRoot: string): string => join(stateRoot, 'els', 'loop-view-tabs.json');
 
-export function readLoopViewTabs(stateRoot: string): LoopViewTabDecl[] {
+/**
+ * RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 07:5x «TC 서브 조율자들이 TC 스페이스 아래에 있어야 하는데 리셋됐다» · 08:3x «중복된 원장은 제거 ·
+ * 신호가 엇갈리게 만드는 것을 빼라»): this file used to store `{agent, ws}` — a third membership ledger. Its 12-09 rows (dsp · brd ·
+ * bottleneck-doctor = OP · train-manager · run-doctor · gate-desk = SUP) were reopened at every rail and els start while liaison-map
+ * and agent.yaml said TC. It is now an authority-free cache of WHICH views are open: the agents only. A `ws` an older install wrote
+ * is read past and dropped on the next write. Where a view goes = `placeLoopViewTabs` (the membership derived from liaison-map up).
+ */
+export function readLoopViewTabs(stateRoot: string): string[] {
   const j = readJson(loopViewTabsPath(stateRoot));
   const rows = Array.isArray(j?.tabs) ? j!.tabs as unknown[] : [];
-  return rows.flatMap(r => (r && typeof r === 'object' && typeof (r as { agent?: unknown }).agent === 'string' && typeof (r as { ws?: unknown }).ws === 'string'
-    ? [{ agent: (r as { agent: string }).agent, ws: (r as { ws: string }).ws }] : []));
+  return [...new Set(rows.flatMap(r => (r && typeof r === 'object' && typeof (r as { agent?: unknown }).agent === 'string' ? [(r as { agent: string }).agent] : [])))];
 }
 
-/** Record (open) or forget (close) one view tab — one per agent (a second open moves it). Atomic write. */
-export function writeLoopViewTab(stateRoot: string, change: { agent: string; ws?: string | null }): LoopViewTabDecl[] {
-  const next = readLoopViewTabs(stateRoot).filter(t => t.agent !== change.agent);
-  if (change.ws) next.push({ agent: change.agent, ws: change.ws });
+/** Keep (open) or forget (close) one view — one row per agent, no space. Atomic write. */
+export function writeLoopViewTab(stateRoot: string, change: { agent: string; open: boolean }): string[] {
+  const next = readLoopViewTabs(stateRoot).filter(a => a !== change.agent);
+  if (change.open) next.push(change.agent);
   const p = loopViewTabsPath(stateRoot);
   mkdirSync(dirname(p), { recursive: true });
   const tmp = `${p}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ version: 1, tabs: next }, null, 1)}\n`);
+  writeFileSync(tmp, `${JSON.stringify({ version: 2, tabs: next.map(agent => ({ agent })) }, null, 1)}\n`);
   renameSync(tmp, p);
   return next;
+}
+
+/** The kept views placed in their derived spaces (`spaceOf` = membership · organ-view space) · an agent with no space is skipped. */
+export function placeLoopViewTabs(agents: readonly string[], spaceOf: (agent: string) => string | null | undefined): LoopViewTabDecl[] {
+  return agents.flatMap(agent => { const ws = spaceOf(agent); return ws ? [{ agent, ws }] : []; });
 }
 
 /** The `…/bin/elanous.mjs` a loop view pane runs · undefined = the command names no install (a bare `eln loop view`). */

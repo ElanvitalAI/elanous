@@ -584,6 +584,23 @@ export function registerResCommands(program: Command): void {
         budgetUsd: opts.budget === undefined ? null : Number(opts.budget) }, new Date());
       console.log(`lease ${l.id} adopted · ${l.host} active until ${l.endsAt} · rail permit issued by the graph`);
     });
+  // ONDEMAND-KEEP-LEASE-DOOR: a fixed on-demand host kept on purpose — keep lease (vm-roster: keep · expiry = cloud-vm stop, never a
+  // delete) ⊕ world meta.justification read by the guardian's daily on-demand review.
+  lease.command('keep <host>').description('keep a fixed on-demand host: a keep: lease until --until (expiry → vm-roster stops the VM · never deleted) ⊕ the world justification the daily on-demand review reads')
+    .requiredOption('--until <iso>').requiredOption('--reason <text>')
+    .requiredOption('--work-kind <kind>', 'what work needs it always on').requiredOption('--spot-unfit <measured>', 'the measured reason spot does not fit')
+    .requiredOption('--review-date <YYYY-MM-DD>', 'review due (KST) — keep until then, drain proposal after')
+    .option('--requester <seat>', 'who asked', process.env.ELANOUS_TRACK ?? 'OP').option('--root <dir>').option('--json')
+    .action(async (host: string, opts: { until: string; reason: string; workKind: string; spotUnfit: string; reviewDate: string; requester: string; root?: string; json?: boolean }) => {
+      const { keepLease } = await import('../res-graphs/keep-lease.js');
+      const { resourceLedgerPath } = await import('../resource-ledger/resource-ledger.js');
+      try {
+        const r = keepLease(await leaseRoot(opts), resourceLedgerPath(), { host, until: opts.until, reason: opts.reason, requester: opts.requester,
+          workKind: opts.workKind, spotUnfitReason: opts.spotUnfit, reviewDate: opts.reviewDate }, new Date());
+        console.log(opts.json ? JSON.stringify({ lease: r.lease.id, host, endsAt: r.lease.endsAt, extended: r.extended, actor: r.actorId, justification: r.justification })
+          : `lease ${r.lease.id} ${r.extended ? 'extended' : 'kept'} · ${host} until ${r.lease.endsAt} (expiry → vm-roster stop · not deleted) · justification on ${r.actorId} (review ${r.justification.reviewDate})`);
+      } catch (e) { console.error(String((e as Error).message)); process.exitCode = 2; }
+    });
   lease.command('stop <hostOrId>').description('requester done → the graph drains and stops on its next tick').option('--root <dir>')
     .option('--no-apply', 'service: mark only (the next tick tears down)')
     .action(async (hostOrId: string, opts: { root?: string; apply?: boolean }) => {

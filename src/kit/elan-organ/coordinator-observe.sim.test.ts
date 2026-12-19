@@ -495,8 +495,9 @@ test('STALE-CLOSE: the front red lands → its row closes done · the landed cel
   const rows = readRx(prescriptionsPath(root, 'tc'));
   const closed = rows.filter(r => r.id === `tc:TC-LANDS@0.4.10@${ago(3355)}`).at(-1)!;
   expect([closed.status, (closed.why ?? '').includes('landed (#47711)')]).toEqual(['done', true]);
-  // the off-window and unknown cells' rows stay open (their own verify / ladder)
-  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.startsWith('tc:TC-OFF@') || r.id.startsWith('tc:TC-GONE@')).map(r => r.status)).toEqual(['open', 'open']);
+  // the off-window and unknown cells' rows are not closed by this rule — they stay owed on their own ladder (TC-ELAN-ACT-ZERO: these
+  // pre-ladder [TC, OP] rows are read on the declared ladder · 5000 min old → handed to GUARDIAN, never «done»)
+  expect(readRx(prescriptionsPath(root, 'tc')).filter(r => r.id.startsWith('tc:TC-OFF@') || r.id.startsWith('tc:TC-GONE@')).map(r => [r.status, r.actor])).toEqual([['handoff', 'GUARDIAN'], ['handoff', 'GUARDIAN']]);
   // the next tick does not close it twice and keeps the new red's row open
   const third = await observeCoordinatorOrgan({ stateRoot: root, agentId: 'tc-super-agent', now: new Date(later.getTime() + 60_000), organs: shipped() });
   expect(third.staleClosed).toBeUndefined();

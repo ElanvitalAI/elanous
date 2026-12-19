@@ -127,9 +127,9 @@ describe('sim: cell ends → return ritual → another coordinator pulls the han
 
     expect(report.errors).toEqual([]);
     expect(report.status).toBe('done');
-    // ① claim back to the coordinator
+    // ① claim released to unowned
     expect(report.claim).toEqual({ writer: 'swapped', owner: 'swapped' });
-    expect(board.get('CELL-A')).toEqual({ cell: 'CELL-A', status: 'yellow', owner: 'CO-A', writer: null });
+    expect(board.get('CELL-A')).toEqual({ cell: 'CELL-A', status: 'yellow', owner: null, writer: null });
     // ⑥ only the cell's mail moved, and it was acked on the hand
     expect(outbox).toEqual([{ to: 'CO-A', body: 'CELL-A: review note on the parser' }, { to: 'CO-A', body: 'see refs' }]);
     expect(acked).toEqual([11, 13]);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-ELAN-ACT-ZERO": {
+      "expect": "green",
+      "greenSince": "2026-12-19 TC-ELAN-ACT-ZERO",
+      "reason": "A count breach on the TC organ gets a front-red row due in one owner window (form.rx_due_min), and a miss climbs DSP → GUARDIAN → OP with one request line per rung — the organ node acts again instead of 184 min of acted 0 on a 1440-min row."
+    }
+  }
+}

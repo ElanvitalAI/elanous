@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-FLEET-DECOMPOSE-LIVE-37EBFE": {
+      "expect": "green",
+      "reason": "Live ports persist outcomes, count retries and release a late host claim.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

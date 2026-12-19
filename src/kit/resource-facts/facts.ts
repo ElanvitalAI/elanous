@@ -6,6 +6,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
 import { activeReservations, liveReservations, type HostReservation } from './availability.js';
 import { llmPackView } from './llm-pack.js';
+import { readinessRowOf } from '../host-readiness/index.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
 import { effectiveTags, registryHealthOf, tryHostTagSchema, REGISTRY_STATES, type RegistryState } from './host-tags.js';
 import { HOST_HEALTH, HOST_ROLES, type Caps, type FactSource, type HostFact, type HostHealth, type HostRole, type LlmAccountFact, type LlmRouteFact, type LlmRouting, type LlmUseFact, type PolicyFile, type ResourceFacts, type ReviewPolicy } from './types.js';
@@ -199,6 +200,10 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(typeof m.preemptible === 'boolean' ? { preemptible: m.preemptible } : {}),
       ...(m.bootPush === 'ok' || m.bootPush === 'missing' || m.bootPush === 'unprobed' ? { bootPush: m.bootPush } : {}),
       ...(num(m.repoMissingStreak) !== null ? { repoMissingStreak: num(m.repoMissingStreak)! } : {}),
+      ...(readinessRowOf(m.readiness) ? { readiness: readinessRowOf(m.readiness)! } : {}),
+      // HOST-READINESS-GATE: when the registry health last changed (host-registry.ts) — a readiness row older than it is void
+      ...(rowActor.get(name) === a && typeof m.registryHealthAt === 'string' ? { registryHealthAt: m.registryHealthAt } : {}),
+      ...(rowActor.get(name) === a && typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
       health, note, source: 'ledger',
     });
     sources.add('ledger');

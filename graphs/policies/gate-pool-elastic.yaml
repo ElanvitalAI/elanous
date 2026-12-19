@@ -27,7 +27,7 @@ tiers:
     prefer_ready_pool: true
 
 monthly_budget:
-  cap_krw: 3000000
+  cap_krw: 4200000  # CEO 12-19 10:2x «세 상한도 ₩420만으로» (3,000,000 → 4,200,000 · ratios follow) · money keys = YAML-canonical until OPS-VALUES-MONEY-KEYS
   krw_per_usd: 1400
   warn_ratio: 0.8
   block_ratio: 1.0

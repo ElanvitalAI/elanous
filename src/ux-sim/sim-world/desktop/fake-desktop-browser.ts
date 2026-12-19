@@ -1,6 +1,7 @@
 // Fake Electron devices for the desktop built-in browser sim scenes (ELANOUS-BROWSER-POPOUT · -CHROME · -INTEGRATE): views that
 // really move between containers, a BaseWindow that really closes, a cookie jar per partition, zoom, find-in-page over the
 // page's text, downloads, key input and a native menu that records its rows. The REAL BrowserPane runs on top.
+import type { PaneSession } from '../../../../apps/desktop/src/browser-pane-types.js';
 import { BrowserPane, type BrowserPaneElectron, type BrowserPaneHost, type BrowserPaneWindow, type MenuItem } from '../../../../apps/desktop/src/browser-pane.js';
 
 export type Listener = (...args: any[]) => void;
@@ -148,13 +149,16 @@ export interface Rig {
   clipboard: string[];
   shown: string[];
   menus: MenuItem[][];
+  logs?: string[];
   session: FakeSession;
 }
 
-/** The browser partition's session: permission handlers ignored, `download(name)` plays one will-download → done. */
+/** The browser partition's session: records permission handlers, `download(name)` plays one will-download → done. */
 export class FakeSession extends Emitter {
-  setPermissionRequestHandler() {}
-  setPermissionCheckHandler() {}
+  requestPermission?: (...args: [...Parameters<Parameters<PaneSession['setPermissionRequestHandler']>[0]>, unknown]) => void;
+  checkPermission?: (...args: [...Parameters<Parameters<PaneSession['setPermissionCheckHandler']>[0]>, string, unknown]) => boolean;
+  setPermissionRequestHandler(handler: NonNullable<FakeSession['requestPermission']>) { this.requestPermission = handler; }
+  setPermissionCheckHandler(handler: NonNullable<FakeSession['checkPermission']>) { this.checkPermission = handler; }
   /** Simulate a download; returns where the app saved it. Writes the file so the next one with the same name clashes. */
   /** Start a download without finishing it (two can run at once); `finish` writes the file and completes it. */
   startDownload(name: string): { path: string; finish(write: (path: string) => void): void } {
@@ -181,13 +185,14 @@ export function rig(home: string, opts: {
   baseWindow?: boolean;
   displays?: Rect[];
   showMessageBox?: NonNullable<BrowserPaneElectron['dialog']>['showMessageBox'];
-} = {}): Rig {
+} = {}): Rig & { logs: string[] } {
   const views: FakeView[] = [];
   const windows: FakeBaseWindow[] = [];
   const clipboard: string[] = [];
   const shown: string[] = [];
   const menus: MenuItem[][] = [];
   const session = new FakeSession();
+  const logs: string[] = [];
   let mainRoot = new FakeContainer('main-app');
   const displays = (opts.displays ?? [{ x: 0, y: 25, width: 1440, height: 875 }]).map((workArea) => ({ workArea }));
   const electron = {
@@ -208,7 +213,7 @@ export function rig(home: string, opts: {
     getContentSize: () => [1400, 900], on() {}, isDestroyed: () => false,
   } as unknown as BrowserPaneWindow;
   const vault = { has: async () => ({ username: false, password: false }), read: async () => ({}) };
-  const pane = new BrowserPane(win, electron, () => {}, home, undefined, vault);
+  const pane = new BrowserPane(win, electron, (line) => { logs.push(line); }, home, undefined, vault);
   const hostCalls: boolean[] = [];
   // The right panel: gives the browser a rect while it is open in the panel, re-lays on every change.
   let panelOpen = false;
@@ -217,7 +222,7 @@ export function rig(home: string, opts: {
     browserChanged: (open) => { hostCalls.push(open); panelOpen = open; pane.layout(); },
   };
   pane.attachHost(host);
-  return { pane, views, windows, get mainRoot() { return mainRoot; }, hostCalls, clipboard, shown, menus, session } as Rig;
+  return { pane, views, windows, get mainRoot() { return mainRoot; }, hostCalls, clipboard, shown, menus, session, logs };
 }
 
 export const toolbarOf = (r: Rig) => r.views[0]!;

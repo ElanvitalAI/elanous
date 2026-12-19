@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SEAT-GOAL-CONTINUE-SWITCH
+    module: src/ux-sim/sim-world/ops/seat-goal-continue-switch.ts

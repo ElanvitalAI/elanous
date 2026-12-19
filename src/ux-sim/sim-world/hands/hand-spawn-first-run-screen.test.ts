@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test';
 import { runFirstRun } from './hand-spawn-first-run-screen.js';
 import type { ScreenJudgePorts, ScreenVerdict } from '../../../kit/hand-spawn/screen-judge.js';
+import { fileVerdictCache, screenHash } from '../../../kit/hand-spawn/screen-judge.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('agy accepts terms before sending the first prompt', async () => {
   const { result, actions } = await runFirstRun(['Terms of Service\nAccept terms to continue', '›']);
@@ -226,4 +230,27 @@ test('a paid confirmation after a banner is refused (menu or plain)', async () =
     expect(actions).toEqual(['Enter']);
     expect(result.outcome).toBe('refused');
   }
+});
+
+// SECURITY-FU-47898 (post-land security · remote-exec): a cache row reaches send-keys only inside the policy — the same check
+// as a fresh LLM answer. A tampered / stale row (key outside allowed_keys · keys as a string) is ignored, never sent.
+test('a cached verdict with a key outside the allowed set is never sent', async () => {
+  const screen = 'Some notice\nhit a key';
+  for (const keys of [['Escape'], ['C-c'], 'rm -rf ~', ['Enter', 42]] as unknown[]) {
+    const llm = fakeLlm(() => null);
+    llm.store.set(screenHash(screen), { state: 'consent', keys, why: 'tampered' });
+    const { result, actions } = await runFirstRun([screen], 'agy', [screen, 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'], llm.ports);
+    expect(actions).toEqual([]);
+    expect(result.steps.some(s => s.includes('(cache)'))).toBe(false);
+    expect(result.outcome).not.toBe('spawned');
+  }
+});
+
+test('the file cache reads keys only as a string list', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'screen-verdicts-')), 'v.json');
+  writeFileSync(path, JSON.stringify({ a: { state: 'consent', keys: 'Enter', why: 'x' }, b: { state: 'consent', keys: ['Enter', 7], why: 'y' }, c: { state: 'banner' } }));
+  const cache = fileVerdictCache(path);
+  expect(cache.get('a')).toBeNull();
+  expect(cache.get('b')).toEqual({ state: 'consent', keys: ['Enter'], why: 'y' });
+  expect(cache.get('c')).toEqual({ state: 'banner', keys: [], why: '' });
 });

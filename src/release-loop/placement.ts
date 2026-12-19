@@ -45,7 +45,7 @@ export interface PlacementDeps {
 /** 0.9.0 is the backlog bucket: cells are pulled out of it, never placed into it. */
 export const BACKLOG_VERSIONS: readonly string[] = ['0.9.0'];
 
-function versionOrder(a: string, b: string): number {
+export function versionOrder(a: string, b: string): number {
   const left = a.split('.').map(Number), right = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i]! - right[i]!;
   return 0;

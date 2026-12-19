@@ -31,7 +31,8 @@ type Emit = (event: string, ...args: unknown[]) => void;
 
 /** Scenes whose red is today's known gap (expect red · redReason baseline-red). Anything else red = regression. */
 export const BASELINE_RED = new Set<string>([
-  'DRC-AU-NET-MITM-CERT', 'DRC-AU-NET-SLOW-HANG', 'DRC-AU-GUIDANCE-ONE-LINE',
+  // AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT: DRC-AU-NET-MITM-CERT (tls-intercepted) and DRC-AU-NET-SLOW-HANG (policy check bound) are green.
+  'DRC-AU-GUIDANCE-ONE-LINE',
   'DRC-REMEDY-MANIFEST', 'DRC-REMEDY-MIRRORS', 'DRC-REMEDY-PREFLIGHT', 'DRC-REMEDY-OFFLINE-KIT',
 ]);
 
@@ -58,6 +59,8 @@ interface RigOptions {
   readonly now?: () => Date;
   /** true = the environment is ready at start (first check runs at once, ticks check); default = the scene drives checkNow. */
   readonly ready?: boolean;
+  /** The check bound (desktop-update-feed.yaml client_check_timeout_ms), time-compressed for the scene · absent = the policy value. */
+  readonly checkTimeoutMs?: number;
 }
 function rig(o: RigOptions): Rig {
   const listeners = new Map<string, Array<(...a: unknown[]) => void>>();
@@ -82,6 +85,7 @@ function rig(o: RigOptions): Rig {
     clearIntervalImpl: () => {},
     ...(o.ready ? {} : { firstCheckAfter: new Promise(() => {}) }), // default: the scene drives checkNow itself
     now: o.now ?? (() => T0),
+    ...(o.checkTimeoutMs !== undefined ? { checkTimeoutMs: o.checkTimeoutMs } : {}),
     onCheckStatus: (s) => statuses.push(s),
   } as Parameters<typeof startDesktopAutoUpdater>[0]);
   return { dir: o.dir, handle, calls, statuses, tick: () => tickFn() };
@@ -144,14 +148,16 @@ const auScenes: Record<string, () => Promise<Checks>> = {
         && (last(a) as { kind: string }).kind !== 'error',
     };
   }),
-  // Slow line: the feed never answers. A check must end (timeout → network) — not hang the updater forever.
+  // Slow line: the feed never answers. A check must end at its policy bound (kind timeout) — not hang the updater forever.
+  // The bound is client_check_timeout_ms, compressed to 50 ms here so the 200 ms race measures it.
   'DRC-AU-NET-SLOW-HANG': () => withDir(async (dir) => {
-    const r = rig({ dir, onCheck: () => new Promise(() => {}) });
+    const r = rig({ dir, onCheck: () => new Promise(() => {}), checkTimeoutMs: 50 });
     const first = await race(r.handle.checkNow(), 200);
     r.tick(); // the 4h interval fires while the first check still hangs
     return {
       'check ends within its budget': first !== 'pending',
       'a status is reported': last(r) !== null,
+      'reported as timeout': failedAs(r, 'timeout'),
       'install 0': r.calls.install === 0,
     };
   }),

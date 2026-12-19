@@ -237,6 +237,75 @@ export interface StartRatePolicy {
   aging?: OrdinaryAging;
   /** First attempts that can use the reserve or spare start capacity without taking supervisor open-run slots. */
   capacityReserve?: readonly string[];
+  groups?: GroupBudget;
+}
+
+export interface GroupBudget {
+  defaultBudget: number;
+  perGroup: Record<string, number>;
+  range: [number, number];
+  sizeWarn: number;
+}
+
+export function triggerGroupOf(row: { group?: string; owner: string }): string {
+  return (row.group ?? row.owner).trim().toUpperCase();
+}
+
+export function groupBudgetOf(g: GroupBudget, group: string): number {
+  return g.perGroup[group] ?? g.defaultBudget;
+}
+
+const ANY_GROUP = '*';
+
+export function ensureGroupStartTable(db: Database): void {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_trigger_group_starts'").get()) return;
+  ensureLaunchTable(db);
+  // Seed unknown pre-upgrade launches against every group once, atomically.
+  // reflex starts included, so the window open at the switch can only be over-counted (the stricter side, one window at most).
+  const seed = (): void => {
+    if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_trigger_group_starts'").get()) return;
+    db.run(`CREATE TABLE graph_trigger_group_starts (run_id TEXT PRIMARY KEY, grp TEXT NOT NULL, started_at TEXT NOT NULL)`);
+    db.query(`INSERT OR IGNORE INTO graph_trigger_group_starts (run_id, grp, started_at)
+        SELECT run_id, ?, started_at FROM graph_trigger_launches`)
+      .run(ANY_GROUP);
+  };
+  if (db.inTransaction) seed(); else db.transaction(seed).immediate();
+}
+
+export function recentGroupStarts(db: Database, nowMs: number, windowSec: number, group: string): number {
+  ensureGroupStartTable(db);
+  return (db.query('SELECT COUNT(*) AS n FROM graph_trigger_group_starts WHERE grp IN (?, ?) AND started_at > ?').get(group, ANY_GROUP, new Date(nowMs - windowSec * 1000).toISOString()) as { n: number }).n;
+}
+
+export function recordGroupStart(db: Database, runId: string, group: string, at: string): void {
+  ensureGroupStartTable(db);
+  db.query('INSERT OR IGNORE INTO graph_trigger_group_starts (run_id, grp, started_at) VALUES (?, ?, ?)').run(runId, group, at);
+  db.query('DELETE FROM graph_trigger_group_starts WHERE started_at < ?').run(new Date(Date.parse(at) - 86_400_000).toISOString());
+}
+
+export function dropGroupStart(db: Database, runId: string): void {
+  ensureGroupStartTable(db);
+  db.query('DELETE FROM graph_trigger_group_starts WHERE run_id = ?').run(runId);
+}
+
+export interface TriggerGroupRow { group: string; owners: string[]; count: number; running: number; waiting: number; failed: number; budget: number | null; oversized: boolean }
+
+export function triggerGroupSummary(rows: readonly { graphId: string; group?: string; owner: string; stage: string; lastStatus: string | null }[], groups?: GroupBudget): TriggerGroupRow[] {
+  const by = new Map<string, TriggerGroupRow>();
+  for (const r of rows) {
+    if (r.stage === 'retired') continue;
+    const g = triggerGroupOf(r);
+    const row = by.get(g) ?? { group: g, owners: [], count: 0, running: 0, waiting: 0, failed: 0, budget: groups ? groupBudgetOf(groups, g) : null, oversized: false };
+    if (!row.owners.includes(r.owner)) row.owners.push(r.owner);
+    row.count++;
+    if (r.lastStatus === 'running') row.running++;
+    else if (r.lastStatus === 'retry-wait') row.waiting++;
+    else if (r.lastStatus === 'exception') row.failed++;
+    by.set(g, row);
+  }
+  const out = [...by.values()];
+  for (const row of out) { row.owners.sort(); row.oversized = !!groups && row.count > groups.sizeWarn; }
+  return out.sort((a, b) => b.count - a.count || a.group.localeCompare(b.group));
 }
 
 /**
@@ -294,7 +363,8 @@ export function startRateGate(policy: StartRatePolicy, load: { load1: number | n
         const r = recentReserved();
         const own = supervisor ? r : n - Math.min(r, carve);
         const cap = supervisor ? carve : max - carve;
-        if (own < cap) return null;
+        // Legacy partitions allow the reserve after an aging override. Grouped starts must also fit the total.
+        if (own < cap && (!policy.groups || n < max)) return null;
         deferred++;
         const what = supervisor ? `supervisor_max=${carve} (reserve share)` : `max=${max} − supervisor_max ${carve}`;
         return `run_concurrency.start_rate.${what} reached (${own} started in the window · ${n} in all${shedding ? ` · shed: load1 ${load.load1!.toFixed(1)} on ${ncpu} cores > ${policy.shed!.load1PerCore}/core` : ''})`;
@@ -404,13 +474,35 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
     fail('capacity_reserve', 'a list of graph ids');
   }
   const capacityReserve = Array.isArray(graphs) ? { capacityReserve: graphs as string[] } : {};
-  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging, ...capacityReserve };
+  const g = parseGroupBudget(r.group_budget, max - (supervisorMax ?? 0));
+  const groups = g ? { groups: g } : {};
+  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging, ...capacityReserve, ...groups };
   if (!r.shed || typeof r.shed !== 'object' || Array.isArray(r.shed)) fail('shed', 'a map');
   const sh = r.shed as Record<string, unknown>;
   const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
   const shedPerMin = int(sh.max, 'shed.max');
   if (shedPerMin > max) fail('shed.max', `≤ start_rate.max (${max})`);
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging, ...capacityReserve };
+  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin }, ...withAging, ...capacityReserve, ...groups };
+}
+
+function parseGroupBudget(raw: unknown, ordinaryShare: number): GroupBudget | undefined {
+  if (raw === undefined) return undefined;
+  const fail = (key: string, what: string): never => { throw new Error(`trigger-registry policy: run_concurrency.start_rate.group_budget${key ? `.${key}` : ''} must be ${what}`); };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('', 'a map');
+  const r = raw as Record<string, unknown>;
+  const int = (v: unknown, key: string): number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
+  const range = r.range;
+  if (!Array.isArray(range) || range.length !== 2 || !range.every(n => Number.isSafeInteger(n) && n > 0) || range[0] > range[1]) fail('range', 'an ordered pair of positive integers');
+  const [lo, hi] = range as [number, number];
+  const inRange = (v: number, key: string): number => v >= lo && v <= hi ? v : fail(key, `inside range [${lo}, ${hi}]`);
+  const defaultBudget = inRange(int(r.default, 'default'), 'default');
+  // a group budget at or over the ordinary share is no group axis at all — one group could still take the whole share
+  if (hi >= ordinaryShare) fail('range', `< the ordinary share (start_rate.max − supervisor_max = ${ordinaryShare})`);
+  const per = r.per_group ?? {};
+  if (!per || typeof per !== 'object' || Array.isArray(per)) fail('per_group', 'a map of group → budget');
+  const perGroup: Record<string, number> = {};
+  for (const [k, v] of Object.entries(per as Record<string, unknown>)) perGroup[k.trim().toUpperCase()] = inRange(int(v, `per_group.${k}`), `per_group.${k}`);
+  return { defaultBudget, perGroup, range: [lo, hi], sizeWarn: int(r.size_warn, 'size_warn') };
 }
 
 function parseOrdinaryAging(raw: unknown): OrdinaryAging | undefined {
@@ -605,8 +697,18 @@ function tickKnobs(policy: RunTimeoutPolicy, stateRoot: string): RunTimeoutPolic
   const landing = r?.landingCritical;
   const reserve = r && { ...r, slots: resolveKnob('trigger.supervisor_reserve.slots', r.slots, r.slotsRange),
     ...(landing ? { landingCritical: { ...landing, slots: resolveKnob('trigger.landing_critical_slots', landing.slots, landing.slotsRange) } } : {}) };
+  const g = policy.startRate?.groups;
+  let startRate = policy.startRate;
+  if (g) {
+    const perGroup: Record<string, number> = { ...g.perGroup };
+    for (const [knob] of values) {
+      const m = /^trigger\.group_budget\.(.+)$/.exec(knob);
+      if (m && m[1] !== 'default') { const id = m[1]!.trim().toUpperCase(); perGroup[id] = resolveKnob(knob, perGroup[id] ?? g.defaultBudget, g.range); }
+    }
+    startRate = { ...policy.startRate!, groups: { ...g, defaultBudget: resolveKnob('trigger.group_budget.default', g.defaultBudget, g.range), perGroup } };
+  }
   for (const notice of notices) debug.log('loops.trigger-registry', notice.event, notice, { level: 'warn' });
-  return { ...policy, perGraph, ...(reserve ? { reserve } : {}), ...(notices.length ? { knobNotices: notices } : {}) };
+  return { ...policy, perGraph, ...(reserve ? { reserve } : {}), ...(startRate ? { startRate } : {}), ...(notices.length ? { knobNotices: notices } : {}) };
 }
 
 function parseReserve(raw: unknown): SupervisorReserve | undefined {
@@ -737,7 +839,7 @@ export interface ReserveDecl { graphId: string; lane?: 'reflex'; goalDeadlineMin
  * registered declaration stays (an id not registered yet simply never matches). `excluded` names why, for the roll-up.
  */
 export function classifyReserve(policy: RunTimeoutPolicy, decls: readonly ReserveDecl[], stateRoot?: string): RunTimeoutPolicy {
-  if (stateRoot !== undefined && (policy.perGraphRange || policy.reserve?.slotsRange || policy.reserve?.landingCritical)) {
+  if (stateRoot !== undefined && (policy.perGraphRange || policy.reserve?.slotsRange || policy.reserve?.landingCritical || policy.startRate?.groups)) {
     policy = tickKnobs(policy, stateRoot);
   }
   const r = policy.reserve;

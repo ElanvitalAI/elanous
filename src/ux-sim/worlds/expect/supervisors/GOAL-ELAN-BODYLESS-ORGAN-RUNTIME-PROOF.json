@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-BODYLESS-ORGAN-RUNTIME-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 ELAN-BODYLESS-ORGAN-RUNTIME",
+      "reason": "The shared resident runtime turns an organless breach (DSP stage conductor_feature_queue) into one owned ladder row DSP → GUARDIAN → OP and a blind KPI into an observation-defect row (FED-AUDITOR) that climbs and closes — without the ladder port the old :unassigned row comes back."
+    }
+  }
+}

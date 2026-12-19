@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELEASE-ROLLOVER-DUP-ID-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17 RELEASE-ROLLOVER-DUP-ID",
+      "reason": "Four moves and one merge leave no retry work. Done stays done and unresolved cells keep the higher priority."
+    }
+  }
+}

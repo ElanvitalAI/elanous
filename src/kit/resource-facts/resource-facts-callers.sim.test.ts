@@ -1,7 +1,7 @@
 // RESOURCE-FACTS sim (2/3) — the MIGRATED call sites, unchanged code, read the registry: one guardian ledger line marking a
 // host unhealthy (or an owner declaring it off) removes it from every one of them; the next line brings it back.
 // Callers: land-graph retry rotation (red-receipt · land-graph-cli retryHosts incl. a configured list) · throughput
-// controller pregate hosts · RES policy pre-approved test hosts · seat hand-pool default · ops dashboard probe list ·
+// controller pregate hosts · RES policy pre-approved test hosts · ops dashboard probe list ·
 // placement shadow candidates · steward/guardian read hostsFor directly (covered by the kit sim).
 // Seeds: ① msb1 unhealthy → gone everywhere → healthy → back · ② minim5 declared off → gone everywhere ·
 // ③ a new host registered with roles joins every caller without code change.
@@ -59,17 +59,20 @@ const CALLERS: Record<string, () => readonly string[]> = {
   'throughput pregateHosts': () => pregateHosts(),
   'res-policy default preApprovedTestHosts': () => DEFAULT_RES_POLICY.preApprovedTestHosts,
   'res-policy resolved preApprovedTestHosts': () => resolveResPolicy(undefined).preApprovedTestHosts,
-  'seat hand pool (code default)': () => preapprovedPool(join(dir, 'no-seat-state')).hosts,
   'ops dashboard probe list': () => dashboardHosts(),
   'placement shadow candidates': () => placement(['msb1', 'minim5', 'mbp', 'mshq', 'studio9']),
 };
 const seen = (host: string) => Object.fromEntries(Object.entries(CALLERS).map(([k, f]) => [k, f().includes(host)]));
 const none = (o: Record<string, boolean>) => Object.entries(o).filter(([, v]) => v).map(([k]) => k);
 
+// L5 approval is independent of dispatch. A new worker still needs explicit RES approval.
+const checkSeatPool = () => expect(preapprovedPool(join(dir, 'no-seat-state')).hosts).toEqual(['minim5', 'msb1', 'minih']);
+
 test('seed ① msb1 unhealthy in the registry → every migrated caller drops it; healthy again → every caller has it', () => {
   expect(none(seen('msb1')).sort()).toEqual(Object.keys(CALLERS).sort());
   write('msb1', { meta: { health: 'unhealthy', healthNote: 'load 135/32' } });
   expect(none(seen('msb1'))).toEqual([]);
+  checkSeatPool();
   write('msb1', { meta: { health: 'healthy', diskFreeMb: liveHostSpreadPolicy().minDiskFreeMb } });
   expect(none(seen('msb1')).sort()).toEqual(Object.keys(CALLERS).sort());
 });
@@ -78,6 +81,7 @@ test('seed ② minim5 declared off by its owner → every migrated caller drops 
   expect(none(seen('minim5')).length).toBe(Object.keys(CALLERS).length);
   write('minim5', { declaredState: 'off' });
   expect(none(seen('minim5'))).toEqual([]);
+  checkSeatPool();
 });
 
 test('seed ③ a new host registered with roles joins the registry-driven callers without a code change; HQ never does', () => {
@@ -86,6 +90,7 @@ test('seed ③ a new host registered with roles joins the registry-driven caller
   // a caller-configured list (land.graph.retryHosts) is the caller's choice and stays as configured.
   expect(joined.sort()).toEqual(Object.keys(CALLERS).filter(k => k !== 'land-graph-cli retryHosts (configured list)').sort());
   expect(none(seen('mshq'))).toEqual([]);
+  checkSeatPool();
 });
 
 test('seed ④ every tsc host out in the registry → the retry rotation names no host (never the blocked one it avoids)', () => {

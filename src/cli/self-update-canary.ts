@@ -1,4 +1,5 @@
 export type EdgeRailDecision = 'hold' | 'canary-install' | 'promote-all' | 'rollback' | 'wait-quiet';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 export interface EdgeRailPlan { decision: EdgeRailDecision; reason: string }
 export interface EdgeRailInput {
   now: Date;
@@ -25,7 +26,7 @@ export function planEdgeRail(input: EdgeRailInput): EdgeRailPlan {
     || !Number.isSafeInteger(minSamples) || minSamples < 1) return { decision: 'hold', reason: 'invalid or unknown rollout input' };
   const same = mainCommit.startsWith(installed) || installed.startsWith(mainCommit);
   if (canary && Date.parse(canary.startedAt) > input.now.getTime()) return { decision: 'hold', reason: 'canary started in the future' };
-  if (canary && (canary.seat !== 'OP' || !Number.isSafeInteger(canary.okRuns) || canary.okRuns < 0
+  if (canary && (!isOpFaceSeat(canary.seat) || !Number.isSafeInteger(canary.okRuns) || canary.okRuns < 0
     || !Number.isFinite(Date.parse(canary.startedAt)))) return { decision: 'hold', reason: 'invalid canary state' };
   if (failureRate) {
     if (![failureRate.before, failureRate.after, failureRate.samples].every(Number.isFinite)
@@ -38,8 +39,8 @@ export function planEdgeRail(input: EdgeRailInput): EdgeRailPlan {
   }
   if (canary && canary.okRuns < okRuns) return { decision: 'hold', reason: `OP canary ${canary.okRuns}/${okRuns} successful runs` };
   if (same) return { decision: 'hold', reason: 'installed commit already matches main' };
-  if (input.promoted && canary && seat !== 'OP') return { decision: 'hold', reason: 'fleet promotion already completed' };
-  if (!canary && seat !== 'OP') return { decision: 'hold', reason: 'OP canary has not installed' };
+  if (input.promoted && canary && !isOpFaceSeat(seat)) return { decision: 'hold', reason: 'fleet promotion already completed' };
+  if (!canary && !isOpFaceSeat(seat)) return { decision: 'hold', reason: 'OP canary has not installed' };
   if (!quietWindow) return { decision: 'wait-quiet', reason: 'resident restart requires quiet window' };
   if (!canary) return { decision: 'canary-install', reason: 'install OP canary first' };
   return { decision: 'promote-all', reason: `OP canary passed ${canary.okRuns}/${okRuns} successful runs` };

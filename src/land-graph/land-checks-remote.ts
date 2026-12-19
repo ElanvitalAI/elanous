@@ -32,7 +32,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { memReserveGb: number; memReserveGateSpotGb?: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
+  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; memGb: { tsc: number; isolation: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -200,10 +200,14 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   if (gateSpotReserve !== undefined && gateSpotReserve > positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb')) throw new Error('invalid slots.mem_reserve_gate_spot_gb');
   const waitSec = optional(sr.wait_sec, 'slots.wait_sec'); const pollSec = optional(sr.poll_sec, 'slots.poll_sec');
   const probeCacheSec = optional(sr.probe_cache_sec, 'slots.probe_cache_sec');
+  const limit = optional(sr.ratchet_per_host, 'slots.ratchet_per_host');
+  const install = optional(sr.ratchet_install_sec, 'slots.ratchet_install_sec');
   const remote = doc.land_remote as Record<string, unknown> | undefined;
   const sourceDirs = remote?.source_dirs;
   if (!Array.isArray(sourceDirs) || !sourceDirs.length || sourceDirs.some(d => typeof d !== 'string' || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(d) || d.split('/').some((part: string) => part === '.' || part === '..'))) throw new Error('invalid land_remote.source_dirs');
   return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
+    ...(limit === undefined ? {} : { ratchetPerHost: Math.min(1, Math.ceil(limit)) }),
+    ...(install === undefined ? {} : { ratchetInstallSec: Math.max(1, Math.min(Math.floor(install), timeoutSec.isolation)) }),
     memGb: { tsc: positive(m.tsc, 'slots.mem_gb.tsc'), isolation: positive(m.isolation, 'slots.mem_gb.isolation') },
     ...(waitSec !== undefined ? { waitSec } : {}), ...(pollSec !== undefined ? { pollSec } : {}), ...(probeCacheSec !== undefined ? { probeCacheSec } : {}) } };
 }
@@ -224,6 +228,40 @@ export function parseCheckOutput(kind: LandCheckKind, stdout: string): { status:
 export function scriptPath(kind: LandCheckKind): string {
   return resolve(import.meta.dir, `../../scripts/land/${kind}-remote.sh`);
 }
+
+// Keep the synchronous RemoteIo contract, but wait for the remote bash to start before
+// streaming the ratchet worker. The same local monotonic deadline bounds SSH and sets
+// the worker's final argument. Remote SECONDS also charges delivery of the script.
+const ratchetSsh = String.raw`
+import signal, subprocess, sys, time
+
+def expire(*_):
+    raise TimeoutError
+
+worker = sys.stdin.buffer.read()
+deadline = time.monotonic() + int(sys.argv[1]) / 1000
+with subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as ssh:
+    signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
+        ssh.stdin.write(b'SECONDS=0; echo RATCHET_READY\n')
+        ssh.stdin.flush()
+        for line in ssh.stdout:
+            if line == b'RATCHET_READY\n':
+                remaining = max(0, int(deadline - time.monotonic()))
+                ssh.stdin.write(b'set -- "$@" %d\n' % remaining + worker)
+                ssh.stdin.close()
+                break
+        for line in ssh.stdout:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+        sys.exit(ssh.wait())
+    except TimeoutError:
+        ssh.kill()
+        sys.exit(124)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+`;
 
 export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-checks'): RemoteIo {
   const connect = `ConnectTimeout=${policy.sshConnectTimeoutSec}`;
@@ -259,9 +297,12 @@ export function liveRemoteIo(policy: LandChecksPolicy, bundleNamespace = 'land-c
       try {
         // OpenSSH joins command arguments into a remote shell command; quote each value at that boundary.
         const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-        const command = ['env', quote(`ELN_LAND_SRC_DIRS=${args[4] ?? ''}`), 'bash', '-s', '--', ...args.slice(0, 4).map(quote)].join(' ');
-        const result = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, command],
-          { input: readFileSync(stdinFile), encoding: 'utf8', timeout: timeoutMs });
+        const command = ['env', quote(`ELN_LAND_SRC_DIRS=${args[4] ?? ''}`), 'bash', '-s', '--', ...args.slice(0, 4).map(quote), ...args.slice(5).map(quote)].join(' ');
+        const sshArgs = ['-o', 'BatchMode=yes', '-o', connect, '-o', 'ServerAliveInterval=30', host, command];
+        const input = readFileSync(stdinFile);
+        const result = bundleNamespace === 'op-ratchet-preflight'
+          ? spawnSync('python3', ['-c', ratchetSsh, String(timeoutMs), 'ssh', ...sshArgs], { input, encoding: 'utf8' })
+          : spawnSync('ssh', sshArgs, { input, encoding: 'utf8', timeout: timeoutMs });
         return { status: (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? 124 : result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
       } catch (error) { return { status: null, stdout: '', stderr: String(error) }; }
     },
@@ -382,40 +423,79 @@ export function defaultHostsFor(_kind: LandCheckKind, log: (line: string) => voi
 
 /** The ratchet worker already accepts a bundle over SSH and reports its own verdict and test diagnostics. */
 function runRatchetPreflight(pr: string, head: string, main: string, repo: string, worker: string, requested?: string[]): number {
-  const refuse = (reason: string): number => {
-    console.log(`RATCHET_PREFLIGHT result=unmeasured reason=${reason}`);
-    return 2;
-  };
   const world = readWorldActors();
   if (!world.actors) return refuse(`resource-facts-read-failed (${world.warning})`);
   const schema = loadHostTagSchema();
   const facts = resolveFacts({ actors: world.actors, ledger: null, policy: null, tagSchema: schema, hqHost: declaredHqHost(), reservations: liveReservations() });
   const allowed = ratchetGateHosts(facts.hosts, schema);
   if (!allowed.length) return refuse('no-gate-hosts');
-  const hosts = ratchetGateHosts(facts.hosts, schema, requested);
+  const hosts = ratchetGateHosts(facts.hosts, schema, requested ?? defaultHostsFor('tsc'));
   if (!hosts.length) return refuse('requested-hosts-not-allowed');
   const policy = loadLandChecksPolicy();
-  const io = liveRemoteIo(policy, 'op-ratchet-preflight');
+  return dispatchRatchet({ pr, head, main, repo, worker, hosts }, liveRemoteIo(policy, 'op-ratchet-preflight'), policy);
+}
+
+function refuse(reason: string): number {
+  console.log(`RATCHET_PREFLIGHT result=unmeasured reason=${reason}`);
+  return 2;
+}
+
+export function ratchetWallSec(root: string, budget: number): number {
+  const doc = parseYaml(readFileSync(join(root, 'graphs/policies/pregate-light.yaml'), 'utf8'));
+  const wall = doc?.ratchet?.timeout_sec;
+  if (!Number.isSafeInteger(wall) || wall < 1) throw new Error('invalid ratchet.timeout_sec');
+  return Math.min(wall, budget);
+}
+
+/** Train supplies capacity order. Recheck live RAM immediately before copying, then
+ * acquire the exclusive lock on the worker (concurrent dispatchers can see identical probes). */
+export function dispatchRatchet(input: { pr: string; head: string; main: string; repo: string; worker: string; hosts: string[] },
+  io: RemoteIo, policy: LandChecksPolicy, policyRoot = resolve(import.meta.dir, '../..')): number {
+  const { pr, head, main, repo, worker, hosts } = input;
+  const slots = policy.slots;
+  if (!slots?.ratchetPerHost || !slots.ratchetInstallSec || !io.probe) return refuse('missing-ratchet-slots');
+  const wall = ratchetWallSec(policyRoot, policy.timeoutSec.isolation);
   const bundle = io.createBundle(repo, pr, head, main);
   if (!bundle) return refuse('bundle-create-failed');
+  const deadline = io.now() + (slots.waitSec ?? 0) * 1000;
   try {
-    for (const host of hosts) {
-      const remote = `/tmp/op-ratchet-preflight-${pr}-${head.slice(0, 12)}-${process.pid}.bundle`;
-      if (io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000) !== true) {
-        console.error(`RATCHET_HOST host=${host} result=unmeasured reason=bundle-copy-failed`);
-        continue;
+    let pending = hosts;
+    while (pending.length) {
+      const busy: string[] = [];
+      for (const host of pending) {
+        const probe = io.probe(host, policy.sshConnectTimeoutSec * 3000);
+        if (probe.status !== 0) continue;
+        const v = slotVerdict('tsc', probe.stdout, hostSlots(slots, io.knobs?.(host)), io.hostKind?.(host));
+        if (!v.ok) {
+          console.error(`RATCHET_SKIP host=${host} reason=${v.why}`);
+          if (v.cap !== null) busy.push(host);
+          continue;
+        }
+        const remote = `/tmp/op-ratchet-preflight-${pr}-${head.slice(0, 12)}-${process.pid}.bundle`;
+        if (io.copy(host, bundle, remote, policy.copyTimeoutSec * 1000) !== true) continue;
+        const start = io.now();
+        const timeoutMs = policy.timeoutSec.isolation * 1000;
+        const args = [pr, head, main, remote, '', String(wall), String(slots.ratchetPerHost), String(slots.ratchetInstallSec),
+          String(Math.floor(timeoutMs / 1000))];
+        console.error(`RATCHET_START host=${host} at=${start}`);
+        const result = io.ssh(host, args, worker, timeoutMs);
+        const line = result.stdout.split(/\r?\n/u).filter(l => l.startsWith('RATCHET_PREFLIGHT ')).at(-1);
+        if (line === 'RATCHET_PREFLIGHT result=unmeasured reason=ratchet-slot-busy') {
+          console.error(`RATCHET_BUSY host=${host}`);
+          busy.push(host);
+          continue;
+        }
+        if (result.stderr) console.error(result.stderr.trimEnd());
+        console.log(result.stdout.trimEnd());
+        const word = line?.match(/\bresult=(\S+)/u)?.[1];
+        const measured = (result.status === 0 && word === 'passed') || (result.status === 1 && word === 'failed');
+        console.error(`RATCHET_HOST host=${host} sec=${Math.round((io.now() - start) / 1000)} result=${measured ? word : 'unmeasured'} rc=${result.status ?? 2}`);
+        if (measured) return result.status!;
       }
-      // Share the remote heavy-check wall budget. The graph or train also bounds the entire dispatch.
-      const result = io.ssh(host, [pr, head, main, remote], worker, policy.timeoutSec.isolation * 1000);
-      const line = result.stdout.split(/\r?\n/u).filter(l => l.startsWith('RATCHET_PREFLIGHT ')).at(-1); // ES2022 lib: no findLast
-      const word = line?.match(/\bresult=(\S+)/u)?.[1];
-      if (result.stderr) console.error(result.stderr.trimEnd());
-      console.log(result.stdout.trimEnd());
-      if ((result.status === 0 && word === 'passed') || (result.status === 1 && word === 'failed')) {
-        console.error(`RATCHET_HOST host=${host} result=${word}`);
-        return result.status;
-      }
-      console.error(`RATCHET_HOST host=${host} result=unmeasured reason=worker-exit-${result.status}`);
+      const delay = Math.min(deadline - io.now(), (slots.pollSec ?? 0) * 1000);
+      if (!busy.length || !io.sleep || delay <= 0) break;
+      io.sleep(delay);
+      pending = busy;
     }
     return refuse('all-gate-hosts-unmeasured');
   } finally { io.removeLocal(bundle); }

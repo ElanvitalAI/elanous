@@ -18,14 +18,14 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { childFailureLine } from '../../graph-runner/failure-reason.js';
+import { childFailureLine, childFailureWhy } from '../../graph-runner/failure-reason.js';
 import { loadOpsWorkPolicy, readOpsHeader, type OpsHeader, type OpsWorkPolicy } from './index.js';
 
 export type StepOutcome = 'ok' | 'fail' | 'partial' | 'denied';
 export interface StepResult { readonly outcome: StepOutcome; readonly rc: number | null; readonly [k: string]: unknown }
 
 /** What one shell run returned — the port the tests replace (fake world) and live spawns. */
-export interface ShellResult { readonly rc: number | null; readonly stdout: string; readonly stderr: string; readonly timedOut: boolean }
+export interface ShellResult { readonly rc: number | null; readonly stdout: string; readonly stderr: string; readonly timedOut: boolean; readonly signal?: string | null }
 export type ShellPort = (body: string, o: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<ShellResult>;
 
 export interface StepContext {
@@ -436,7 +436,10 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   // stderr tail rides along; before, stderr reached only the ops ledger and 59 rail incidents read «install(fail rc=78)».
   // LAND-TICK-FAIL-REASON-VISIBLE: the line comes from the shared graph-runner helper (secrets masked · a JSON summary on stdout
   // is not a reason) — the same words the tick recipe wrapper uses.
-  const why = outcome === 'ok' ? '' : childFailureLine(res);
+  // FED-OBSERVE-TRIGGER-FAIL: a child that said nothing (a signal death with empty output — fed snapshot TERMed by its own hard
+  // deadline) still gets a why: «killed by SIGTERM» / «timed out · …» / «exit N» (childFailureWhy never returns '') — before,
+  // the run read «snapshot: outcome fail (no reason given)».
+  const why = outcome === 'ok' ? '' : childFailureLine(res) || childFailureWhy({ rc: res.rc, signal: res.signal ?? null, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr, max: 300 });
   return { ...r, stdoutTail: tail(res.stdout, 2000), ...(why ? { why, stderrTail: tail(res.stderr, max) } : {}) };
 }
 
@@ -449,7 +452,7 @@ export const liveShell: ShellPort = (body, o) => new Promise(resolve => {
   child.stdout?.on('data', (c: Buffer) => out.push(c));
   child.stderr?.on('data', (c: Buffer) => err.push(c));
   child.on('error', e => { clearTimeout(timer); resolve({ rc: null, stdout: '', stderr: String(e), timedOut }); });
-  child.on('close', code => { clearTimeout(timer); resolve({ rc: code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), timedOut }); });
+  child.on('close', (code, signal) => { clearTimeout(timer); resolve({ rc: code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), timedOut, signal: signal ?? null }); });
 });
 
 /** The graph context the runner writes for a cmd node (ELANOUS_GRAPH_CONTEXT) → step context ⊕ the graph document. */

@@ -36,7 +36,8 @@ export async function runTriageShards(o: {
     if (hold) return keep(hold);
     if (p.landRefusals.some(c => c === 'security-finding' || c === 'review-fail' || c === 'review-required') ||
         p.labels.some(l => /security|sec-?4/i.test(l)) || p.redSteps.some(s => /security/i.test(s))) return keep('Security or review hold');
-    if (row.cls === 'incident') return back(row.why, row.incident!);
+    // PR-TRIAGE-DRAFT-HARVEST: the row's readyHold rides along (the smart-merge «up-to-date → ready» step reads it).
+    if (row.cls === 'incident') return result('hand-back', 'incident', row.why, { incident: row.incident!, ...(row.readyHold ? { readyHold: row.readyHold } : {}) });
     if (f.green) return p.base === policy.readyBase ? result('queue', 'ready', 'Same-head GREEN') : keep(row.why);
     if (f.stackParent || p.base !== policy.readyBase || f.landRepairOpen) return keep('Stack or active repair');
     if (security4Hits(p.files ?? []).length) return keep('Security-4 path requires review');

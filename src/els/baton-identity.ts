@@ -1,3 +1,5 @@
+import { isOpFaceSeat } from '../seat/director-seat.js';
+
 interface SeatIdentity {
   readonly seat: string;
   readonly pane: string;
@@ -22,7 +24,7 @@ export function resolveBatonIdentity({ automatic, credential, peer, master }: Ba
     const restoredOp = credential.seat === 'unknown' && credential.pane === peer.pane;
     // The master lookup already checks the claimed pane's seat and the caller's ancestry.
     const masterOp = peer === master && (credential.seat === 'unknown' || credential.seat === 'CLAUDE-OP');
-    if (automatic && peer.seat === 'OP' && (restoredOp || masterOp)) return { kind: 'resolved', seat: 'OP' };
+    if (automatic && isOpFaceSeat(peer.seat) && (restoredOp || masterOp)) return { kind: 'resolved', seat: 'OP' };
     return { kind: 'ambiguous' };
   }
   return { kind: 'resolved', seat: credential?.seat ?? peer?.seat };

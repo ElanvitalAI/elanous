@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { gitAt, SMART_MERGE_IDENTITY } from '../git-fs/smart-run.js';
 import { addedLines, AUTOFIX_TRAILER, editsFor, failBlocks, planAutofix, type LandAutofixPolicy } from '../land-graph/autofix.js';
+import { ratchetGuides } from './capsule-pre-push.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 
 export interface RulesGatePolicy {
@@ -106,7 +107,9 @@ function measure(ops: RulesGateOps, base: string): { red: Red[] } | { unmeasured
 const redNames = (red: readonly Red[]): string => red.map((r) => {
   if (r.step !== 'rules-and-ratchets' || !r.text) return r.step;
   const names = [...new Set(failBlocks(r.text).map((f) => f.name))];
-  return names.length ? `${r.step} (${names.slice(0, 3).join(' · ').slice(0, 200)})` : r.step;
+  const label = names.length ? `${r.step} (${names.slice(0, 3).join(' · ').slice(0, 200)})` : r.step;
+  const guides = Object.entries(ratchetGuides).filter(([name]) => r.text!.toUpperCase().includes(name));
+  return [label, ...guides.map(([name, guide]) => name + ': ' + guide)].join(' · ');
 }).join(' · ');
 
 /** Run the rules step at the PR head in this checkout, autofix the mechanical reds, push a green fix to `branch`. */

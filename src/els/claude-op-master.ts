@@ -11,6 +11,7 @@
 //          수복 = a refused caller keeps the existing doors and their recovery lines.
 
 import type { AllowRule } from './control.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const CLAUDE_OP_MASTER_PANE_PREFIX = 'claude-op:';
 
@@ -48,6 +49,6 @@ export function claudeOpMasterSeat(input: {
 }): MasterPeerSeat | undefined {
   if (!input.verified) return undefined;
   const ancestor = (input.ancestorPaneSeat ?? '').toUpperCase();
-  if (input.underPane && ancestor !== 'OP' && ancestor !== 'CLAUDE-OP') return undefined;
+  if (input.underPane && !isOpFaceSeat(ancestor) && ancestor !== 'CLAUDE-OP') return undefined;
   return { seat: 'OP', pane: `${CLAUDE_OP_MASTER_PANE_PREFIX}${input.verified.grantId.slice(0, 12)}`, runtimeLive: input.verified.live };
 }

@@ -1,8 +1,8 @@
 // ── 셀프 타이머·감시 시험 — 가짜 시계·가짜 gh·가짜 우편 (ELN-SELF-TIMER-WATCH · I3) ──
 // 발화·만료(시끄럽게)·중복 합침·원장 묶임 필수·지평·백오프·틱·탐침 오류. 벽시계 단언 0 · 숫자는 모듈 상수로(NUMGUARD).
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommitmentLedger } from '../commitment/ledger.js';
 import {
@@ -177,6 +177,18 @@ describe('발화', () => {
 });
 
 describe('만료는 시끄럽게', () => {
+  test.each([
+    ['pr-merged:41990', 'pr:41990', 'no merge recorded for PR #41990'],
+    ['file:/missing/receipt', 'file:/missing/receipt', `file not found /missing/receipt (host=${hostname()}, checkedAt=${new Date(BASE + 60_000).toISOString()})`],
+  ])('expiry reports the single negative probe for %s', async (condition, call, facts) => {
+    const h = harness();
+    const { waker } = armWaker({ seat: 'TC', commitmentId: h.entry.id, condition, withinMs: 60_000 }, h.deps);
+    h.advance(60_000);
+    expect((await evaluateWaker('TC', waker.id, h.deps)).outcome).toBe('expired');
+    expect(h.calls).toEqual([call]);
+    expect(h.notices.map(n => n.body.match(/NOT MET · facts: (.*)/)?.[1])).toEqual([facts]);
+  });
+
   test('지평 안에 안 차면 expired notice · 루프는 지평에서 끝난다', async () => {
     const h = harness();
     const { waker } = armWaker({ seat: 'TC', commitmentId: h.entry.id, condition: 'review:38050', withinMs: parseDuration('30m') }, h.deps);
@@ -383,6 +395,8 @@ describe('WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2: pregate-receipt freshne
       const exactLane = writeReceipt(greenDir, 43004, 'dddddddddddd', 'sim-host-up', armedAtMs);
 
       nowMs = armedAtMs + 2 * MIN_MS;
+      // The default host readiness probe reads the system clock for heartbeat freshness.
+      setSystemTime(new Date(nowMs));
 
       const stalePred = await measurePredicate('pregate-receipt:43001', { seat: 'TC', sinceIso: staleWaker.armedAt }, deps);
       expect(stalePred).toEqual({ kind: 'not-met', reason: 'stale-receipt', evidence: expect.stringContaining('stale-receipt') });
@@ -420,6 +434,7 @@ describe('WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2: pregate-receipt freshne
       expect(ledger.get('TC', staleEntry.id)!.status).toBe('open');
       expect(ledger.get('TC', unreachEntry.id)!.status).toBe('open');
     } finally {
+      setSystemTime();
       resetResourceLedgerCache();
       if (prevGreenEnv === undefined) delete process.env.ELANOUS_PREGATE_GREEN_DIR;
       else process.env.ELANOUS_PREGATE_GREEN_DIR = prevGreenEnv;

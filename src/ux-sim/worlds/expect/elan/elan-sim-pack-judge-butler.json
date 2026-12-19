@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-PACK-JUDGE-BUTLER": {
+      "expect": "green",
+      "reason": "Judge Butler ticks its shipped definition against three synthetic scenes with independently pinned sign, evidence request and owner mail, plus two failing edges.",
+      "greenSince": "2026-12-13"
+    }
+  }
+}

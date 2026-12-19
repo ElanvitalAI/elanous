@@ -5,6 +5,15 @@ import { applyLlmModeFlagFromArgv } from './llm-mode-flag.js';
 import { applyTestFlagFromArgv } from './test-flag.js';
 import { applyTestStateDirFlagFromArgv } from './test-state-dir-flag.js';
 
+// The brain receipt carries the subscription route in the model ref. Use the
+// router's installation probe without loading backend policy on ordinary CLI boots.
+function hasCapsuleAcpBrain(): boolean {
+  const { parseAcpModelRef, acpBackendInstalled, ACP_LLM_BACKENDS } =
+    require('../llm/acp-llm/backends.js') as typeof import('../llm/acp-llm/backends.js');
+  const ref = parseAcpModelRef(process.env.ELANOUS_LLM_MODEL);
+  return ref !== null && acpBackendInstalled(ACP_LLM_BACKENDS[ref.backend]);
+}
+
 /** Consume the CLI universe flags and pin the inherited LLM mode before command dispatch. */
 export function applyCliUniverseFlags(): void {
   const testStateRoot = applyTestStateDirFlagFromArgv();
@@ -29,7 +38,8 @@ export function applyCliUniverseFlags(): void {
     && (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1'
       || (process.env.ELANOUS_LLM_MODE === 'real'
         && Boolean((require('../oauth/codex-owner-mirror.js') as typeof import('../oauth/codex-owner-mirror.js'))
-          .derivedCodexOwnerStorePath())));
+          .derivedCodexOwnerStorePath()))
+      || hasCapsuleAcpBrain());
   applyLlmModeFlagFromArgv(testStateRoot !== undefined || testRoot !== undefined
     || (instance.kind === 'test' && !liveCapsule));
 }
