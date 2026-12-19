@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { isSeatCoordinator } from '../kit/seat-area/index.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { emitTurnLife } from '../debug/turn-life.js';
 import type { NextTuiSelfHealthSnapshot } from '../tui/chat/self-health-status.js';
@@ -29,6 +31,8 @@ import {
   SCHEDULE_WAKEUP_TOOL_NAME,
   buildScheduleWakeupHostTool,
   createDashboardWakeupScheduler,
+  createFileWakeupPersistence,
+  createSessionWakeupBinder,
   createWakeupScheduler,
   type WakeupPersistence,
   type WakeupScheduler,
@@ -191,7 +195,14 @@ export function createReplWakeupTool(
 /** How long a parked turn waits for the input loop to take it before it is withdrawn. */
 export const SEAT_CAP_START_WAIT_MS = 2_000;
 
+export function coordinatorWakeSeat(seat: string | null | undefined): string | undefined {
+  const name = seat?.trim().toUpperCase();
+  return name && /^[A-Z][A-Z0-9_-]*$/u.test(name) && isSeatCoordinator(name) ? name : undefined;
+}
+
 export interface NextTuiWakeupDeps {
+  seat?: string;
+  seatStateRoot?: string;
   /** next 의 `busy`(채팅 턴·압축·provider·harness 명령 중). */
   isTurnRunning: () => boolean;
   /** ELN-SEAT-TURN-PACING — rest between automatic turns (entry passes `turnPacingFromEnv()`; absent = unpaced). */
@@ -240,6 +251,7 @@ export interface NextTuiWakeupDeps {
 
 export interface NextTuiWakeup {
   readonly gate: InternalTurnGate;
+  bindSession(session: string | null | undefined): void;
   readonly scheduler: WakeupScheduler;
   /** The retro scheduler when one was requested for this seat (state is readable for supervision). */
   readonly retro: SeatRetroScheduler | null;
@@ -286,7 +298,11 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
   });
   gate.port.attach(deps.requestYield);
   let heldWakeSeq = 0;
-  const schedulerGate = deps.holdScheduledWake ? {
+  // The owning TUI alone restores the seat file. A new chat must never rebind it to an empty session.
+  const owner = !env.ELANOUS_HARNESS_ROLE?.trim() && coordinatorWakeSeat(deps.seat);
+  const seatStore = owner && deps.seatStateRoot
+    ? createFileWakeupPersistence(join(deps.seatStateRoot, owner, 'wakeups.json')) : undefined;
+  const schedulerGate = deps.holdScheduledWake && !seatStore ? {
     startTurnIfIdle: (text: string, opts: Parameters<typeof gate.startTurnIfIdle>[1]): ReturnType<typeof gate.startTurnIfIdle> => {
       if (opts.origin === 'scheduled' && deps.holdScheduledWake!(text, opts.reason ?? '')) {
         deps.log?.('tui.wakeup', 'held-for-pulse', { reason: opts.reason ?? '' });
@@ -305,7 +321,9 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
     ...(deps.log ? { log: deps.log } : {}),
     ...(deps.publishEvent ? { publishEvent: deps.publishEvent } : {}),
     ...(deps.deliverQueued ? { deliverQueued: deps.deliverQueued } : {}),
-    ...(deps.persist && !env.ELANOUS_HARNESS_ROLE?.trim() ? { persist: deps.persist } : {}),
+    turnLifeLog,
+    ...(seatStore ? { persist: seatStore, restoreDropAfterMs: Infinity }
+      : deps.persist && !env.ELANOUS_HARNESS_ROLE?.trim() ? { persist: deps.persist } : {}),
   });
   const tool = env.ELANOUS_HARNESS_ROLE?.trim() ? null : buildScheduleWakeupHostTool(scheduler);
   const seatCapWaiters = new Map<string, (started: boolean) => void>();
@@ -357,6 +375,7 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
       intervalMs: deps.mailWakeOptions?.intervalMs ?? (acceleratedTestClock ? 1_000 : undefined) }) : null;
   return {
     gate,
+    bindSession: seatStore ? () => {} : createSessionWakeupBinder(scheduler, deps.seat, env),
     scheduler,
     retro,
     pollPulse: () => pulse?.poll() ?? false,

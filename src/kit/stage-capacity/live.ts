@@ -6,6 +6,8 @@
 // Output: <stateRoot>/stage-capacity/desired.jsonl (one row per tick) ⊕ latest.json (the row ⊕ the `met` map the Rx verify probes read).
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fedStatePath, type Fact } from '../../fed-state/ledger.js';
+import { handWorkEvents } from '../../fed-state/work-event.js';
 import { parse } from 'yaml';
 import { foldStageTable, metMap, parseStageCapacityPolicy, type StageCapacityPolicy, type StageReadings, type StageTable } from './index.js';
 
@@ -46,7 +48,7 @@ export function tailSince(path: string, bytes: number, sinceMs: number): { rows:
   const lines = text.split('\n'); if (start > 0) lines.shift();
   const rows: Record<string, unknown>[] = [];
   for (const l of lines) { if (!l.trim()) continue; try { const v = JSON.parse(l) as unknown; if (v && typeof v === 'object') rows.push(v as Record<string, unknown>); } catch { /* a torn line */ } }
-  const first = rows.length ? Date.parse(String(rows[0]!.at ?? '')) : NaN;
+  const first = rows.length ? Date.parse(String(rows[0]!.at ?? rows[0]!.ts ?? '')) : NaN;
   return { rows, covers: start === 0 || (Number.isFinite(first) && first <= sinceMs) };
 }
 const atOf = (r: Record<string, unknown>) => Date.parse(String(r.at ?? ''));
@@ -151,6 +153,34 @@ export function trainReadings(stateRoot: string, nowMs: number, p: StageCapacity
     asks: t.covers ? asks : null };
 }
 
+// Handoffs are recorded per seat × cell × PR. Count the first observation of each PR
+// across the retained history, so a second seat handing off an old PR cannot refresh it.
+function handOutput(root: string, now: number, p: StageCapacityPolicy): StageReadings['handOutput'] {
+  const since = now - p.rates.windowH * HOUR;
+  const tail = tailSince(fedStatePath(root), p.sources.factsTailBytes, since);
+  if (!tail) return null;
+  const facts = tail.rows.filter((r): r is Fact & Record<string, unknown> =>
+    r.type === 'work' && typeof r.ts === 'string' && typeof r.seat === 'string' && typeof r.cell === 'string');
+  const opened = new Map<string, number>();
+  const claims = new Set<string>();
+  let recent = false;
+  for (const e of handWorkEvents(facts)) {
+    const at = Date.parse(e.ts);
+    if (!Number.isFinite(at) || at > now) continue;
+    if (at >= now - HOUR) {
+      recent = true;
+      if (e.event === 'claimed') claims.add(JSON.stringify([e.seat, e.cell]));
+    }
+    if (e.event === 'pr-opened' && typeof e.ref === 'string' && /^[1-9]\d*$/u.test(e.ref)) {
+      opened.set(e.ref, Math.min(at, opened.get(e.ref) ?? at));
+    }
+  }
+  if (!recent || (!tail.covers && !tail.rows.some(r => Date.parse(String(r.ts)) <= now - HOUR))) return null;
+  const times = [...opened.values()];
+  return { claimsPerHour: claims.size, prsPerHour: times.filter(t => t >= now - HOUR).length,
+    windowPrs: tail.covers ? times.filter(t => t >= since).length : null };
+}
+
 export function handReadings(stateRoot: string, nowMs: number, p: StageCapacityPolicy) {
   const dir = join(stateRoot, 'fed-state', 'snapshots');
   const fresh = (at: unknown) => typeof at === 'string' && nowMs - Date.parse(at) <= p.sources.maxSnapshotAgeMin * MIN && Date.parse(at) <= nowMs + MIN;
@@ -198,6 +228,7 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
   const desk = deskReadings(stateRoot, nowMs, p); const rv = reviewReadings(stateRoot, nowMs, p); const tr = trainReadings(stateRoot, nowMs, p);
   const hands = handReadings(stateRoot, nowMs, p);
   return {
+    handOutput: handOutput(stateRoot, nowMs, p),
     claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive,
     idleWithWork: base.idleWithWork, ...(base.idleWithWorkSeats ? { idleWithWorkSeats: base.idleWithWorkSeats } : {}),
     submitsPerHour: desk.submitsPerHour, pregateGreensPerHour: desk.greensPerHour, pregateRedsPerHour: desk.redsPerHour,
@@ -213,17 +244,17 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
   };
 }
 
-export function writeTable(stateRoot: string, t: StageTable): void {
+export function writeTable(stateRoot: string, t: StageTable, readings?: StageReadings): void {
   const home = stageCapacityHome(stateRoot);
   mkdirSync(home, { recursive: true });
   appendFileSync(join(home, 'desired.jsonl'), `${JSON.stringify(t)}\n`);
   const tmp = join(home, `latest.json.${process.pid}.tmp`);
-  writeFileSync(tmp, JSON.stringify({ ...t, met: metMap(t) }, null, 1));
+  writeFileSync(tmp, JSON.stringify({ ...t, met: metMap(t), readings }, null, 1));
   renameSync(tmp, join(home, 'latest.json'));
 }
 
 /** The latest table if not older than maxAgeMin (null = none / stale / unreadable). */
-export function readLatestTable(stateRoot: string, nowMs: number, maxAgeMin: number): StageTable | null {
+export function readLatestTable(stateRoot: string, nowMs: number, maxAgeMin: number): (StageTable & { readings?: StageReadings }) | null {
   try {
     const t = JSON.parse(readFileSync(join(stageCapacityHome(stateRoot), 'latest.json'), 'utf8')) as StageTable;
     const at = Date.parse(t.at);
@@ -233,8 +264,10 @@ export function readLatestTable(stateRoot: string, nowMs: number, maxAgeMin: num
 
 /** One tick: readings → fold → write. Returns the table. */
 export function stageCapacityTick(stateRoot: string, nowMs: number, landTarget: number, base: DoctorBase, policy = loadStageCapacity()): StageTable {
-  const table = foldStageTable(gatherReadings(stateRoot, nowMs, policy, base), landTarget, policy, nowMs);
-  writeTable(stateRoot, table);
+  const readings = gatherReadings(stateRoot, nowMs, policy, base);
+  const table = foldStageTable(readings, landTarget, policy, nowMs);
+  // Keep the inputs only in latest.json, not in every historical desired row.
+  writeTable(stateRoot, table, readings);
   return table;
 }
 
@@ -243,5 +276,19 @@ export function stageFlowRead(stateRoot: string, actor: string, kpi: string, now
   const t = readLatestTable(stateRoot, now.getTime(), maxAgeMin); // not-policy: a table older than six doctor ticks is not a reading
   if (!t) return null;
   const { organFlow } = require('./index.js') as typeof import('./index.js');
+  // OP can change the target between doctor ticks. Queue thresholds and suppression
+  // depend on that target too. Rejudge the same sample without refreshing its age.
+  if (t.readings && kpi === 'train_throughput' && process.env.ELANOUS_PHASE_OFF !== '1') {
+    const { liveActive } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
+    let landsPerHour: number;
+    try {
+      const { active, rows } = liveActive(stateRoot, now.getTime(), { write: false });
+      if (!rows.length) return organFlow(t, actor, kpi);
+      landsPerHour = active.targets.landsPerHour;
+    } catch { return organFlow(t, actor, kpi); }
+    if (landsPerHour !== t.landTarget) {
+      return organFlow(foldStageTable(t.readings, landsPerHour, loadStageCapacity(), Date.parse(t.at)), actor, kpi);
+    }
+  }
   return organFlow(t, actor, kpi);
 }

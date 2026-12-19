@@ -146,3 +146,28 @@ test('STAGE-SLOTS-BY-PRESSURE (release stage): partitionReleaseRuns enforces cap
   expect(sigs2).toHaveLength(2);
   expect(sigs2[1]).toEqual({ at: t0.getTime() + 300_000, stage: 'release', waiting: 0, cap: relCap, done: 0, refused: { 'rehearsal-red': 1, rollback: 1 } });
 }, 20_000); // 3.5 s on a warm laptop, > 5 s on the remote pregate hosts (live world-ledger host routing) — not a hang
+
+test('release graph commands depend on tick and runtime without back edges', async () => {
+  const parser = new Bun.Transpiler({ loader: 'ts' });
+  const imports = async (name: string) => {
+    const source = await Bun.file(new URL(`./${name}.ts`, import.meta.url)).text();
+    return [...new Set(parser.scanImports(source).map(i => i.path)
+      .filter(path => path.startsWith('./release-graph-cli')))].sort();
+  };
+  expect(await imports('release-graph-cli')).toEqual(['./release-graph-cli-runtime.js', './release-graph-cli-tick.js']);
+  expect(await imports('release-graph-cli-tick')).toEqual(['./release-graph-cli-runtime.js']);
+  expect(await imports('release-graph-cli-runtime')).toEqual([]);
+});
+
+test('tick --json reports a missing live schedule without a run', async () => {
+  const program = new Command().exitOverride();
+  registerReleaseGraphCommands(program.command('release'), {
+    stateRoot: root,
+    graphConfig: () => ({ mode: 'live', version: '0.3.38' }),
+    schedule: () => null,
+    heartbeat: () => {},
+    exec: () => ({ mode: () => 'live', post: () => 'synthetic' }),
+  });
+  await program.parseAsync(['release', 'graph', 'tick', '--json'], { from: 'user' });
+  expect(lines.map(line => JSON.parse(line))).toEqual([{ outcome: 'red', ok: false, scheduleOutcome: 'red', runs: [] }]);
+});

@@ -21,8 +21,8 @@ import {
   ceoFrameAuth,
   ENV_CEO_INGRESS_AUTH,
   ENV_CEO_INGRESS_SOCKET,
-  OP_SEAT,
   RES_SEAT,
+  CEO_FACE_SEATS,
   createCeoIngress,
   socketCeoSink,
   type CeoIngress,
@@ -48,7 +48,8 @@ export const ENV_CEO_ALLOW_CHAT = 'ELANOUS_CEO_ALLOW_CHAT';
 export const ENV_CEO_ALLOW_SENDER = 'ELANOUS_CEO_ALLOW_SENDER';
 
 /** ② the destinations els provisions a ceo ingress for (each its own socket + per-tab secret). */
-export const CEO_INGRESS_DESTINATIONS: readonly string[] = [OP_SEAT, RES_SEAT];
+// SEAT-RENAME-DIRECTOR: DIRECTOR (the OP seat after the 13:00 cutover) gets its own socket and secret beside OP.
+export const CEO_INGRESS_DESTINATIONS: readonly string[] = [...CEO_FACE_SEATS, RES_SEAT];
 
 const csv = (value: string | undefined): string[] =>
   (value ?? '').split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
@@ -272,8 +273,11 @@ export function startCeoChannelWiring(opts: CeoChannelWiringOpts): CeoChannelWir
           return sent;
         },
         }, verifyReply: (parent, key, reply) => {
-          const proof = verifyCeoReplyProof(reply.refsJson, { source: key.source, threadId: key.chatId,
-            messageId: key.messageId }, parent.id, reply.body, destinations.get(OP_SEAT)!.authSecret);
+          // SEAT-RENAME-DIRECTOR: the reply is signed with the answering seat tab's own secret (DIRECTOR or OP)
+          const proof = CEO_FACE_SEATS.map((seat) => destinations.get(seat))
+            .map((d) => (d ? verifyCeoReplyProof(reply.refsJson, { source: key.source, threadId: key.chatId,
+              messageId: key.messageId }, parent.id, reply.body, d.authSecret) : null))
+            .find((p) => !!p) ?? null;
           if (!proof) return null;
           return channel.hasAcceptedIngress(key, proof.ingressId, proof) ? proof : 'pending';
         }, log });

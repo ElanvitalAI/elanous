@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREGATE-SCENE-ONLY-NO-FOCUSED": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "A body-only scene PR runs its pack and propagates a failing scene through the focused receipt."
+    }
+  }
+}

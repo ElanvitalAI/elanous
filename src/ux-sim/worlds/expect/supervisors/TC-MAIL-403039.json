@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-403039": {
+      "expect": "green",
+      "greenSince": "0.4.17 TC-MAIL-403039",
+      "reason": "LAND-GRAPH mail reaches TC and split registration forwards both contracts to HQ."
+    }
+  }
+}

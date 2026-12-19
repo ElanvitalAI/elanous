@@ -24,7 +24,7 @@ export const STEWARD_SUPERVISOR = 'TC';
 export const STEWARD_LEVELS = ['live', 'shadow', 'off'] as const;
 export type StewardLevel = typeof STEWARD_LEVELS[number];
 /** Seats that may change the level — the CLI binds `--by` to the verified caller first (src/land-steward/cli.ts verifyLevelCaller). */
-export const STEWARD_DEMOTERS = new Set(['TC', 'OP', 'CLAUDE-OP']);
+export const STEWARD_DEMOTERS = new Set(['TC', 'OP', 'DIRECTOR', 'CLAUDE-OP']);
 const STEWARD_CEO_SEAT = 'CEO';
 
 /** The cards the land-graph.tick kind runs with (src/loop-agent/v3/land-graph-kind.ts): the linted agent.yaml or `refused`. */

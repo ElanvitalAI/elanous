@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, runGuardian, type GuardianView } from '../../../guardian-agent/body.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
+import { PAID_VM_CARD_FALLBACK, SINCE_KEY } from '../../../kit/paid-vm-card-gate/index.js';
 import { evaluateGuardianPermission } from '../../../kit/guardian-stable/index.js';
 import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
 import type { SimWorldScenario } from '../types.js';
@@ -40,9 +41,11 @@ export function replayPaidVmDemand(root: string, now: Date, standing: 'valid' | 
     registerTrigger(db, readTriggerDecl(join(repo, 'graphs', 'triggers', `${spotGraph}.yaml`), repo), { now, packageRoot: repo });
     const memory = fileMemory(root, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
     memory.setLevel('live', GUARDIAN_SUPERVISOR, 'scene fixture', now);
+    // GUARDIAN-PAID-VM-CARD-GATE: the paid path needs idle 0 ∧ ready > ready_min held ≥ sustain_min — the fixture starts already held
+    const state = memory.readState(); state.sent[SINCE_KEY] = new Date(now.getTime() - (PAID_VM_CARD_FALLBACK.sustainMin + 5) * 60_000).toISOString(); memory.writeState(state);
     const view: GuardianView = {
-      now, ready: { total: 30, p0: 0 }, probes: [], procs: new Map(), registry: new Map(),
-      hands: ['hand-a', 'hand-b'].map(seat => ({ seat, host: null, state: 'idle', idleMs: 0 })),
+      now, ready: { total: 245, p0: 0 }, probes: [], procs: new Map(), registry: new Map(), paidVmGate: PAID_VM_CARD_FALLBACK,
+      hands: ['hand-a', 'hand-b'].map(seat => ({ seat, host: null, state: 'working', idleMs: 0 })),
     };
     const mail: string[] = [];
     const tick = () => runGuardian(view, {
@@ -69,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = (['', '-EDGES', '-
   title: {
     '': 'A valid OP refusal redirects repeat paid VM demand to the spot ladder',
     '-EDGES': 'Expired, absent and unreadable decisions preserve hourly OP requests; backdated decisions preserve the current refusal',
-    '-EVENT': 'A pulse with 30 ready cells, two idle hands and no local headroom requests spot',
+    '-EVENT': 'A pulse with 245 ready cells held 35 min, no idle hand and no local headroom requests spot',
   }[suffix],
   async run(ctx) {
     const now = new Date(Date.UTC(2026, 11, 14, 2, 30, ctx.seed % 60));

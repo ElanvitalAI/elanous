@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-47776-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The #47776 Authenticode judge accepts only a valid, timestamped, exact-publisher module line with a consistent summary; every other status, signer, forged summary or extra line is refused."
+    }
+  }
+}

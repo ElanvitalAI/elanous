@@ -21,6 +21,7 @@
 //    공개는 되돌릴 수 없다(그 판은 영구히 공개 라이선스).
 // ⛔ 공개본은 «원본 매니페스트»(`release/public-export.yaml`)대로만 만든다 — 매매 실행 코드는 그 매니페스트가 이미 뺀다(🅢 #20529).
 import { parseInstalledVersionLine } from '../version/installed-version-line.js';
+import { verifyFailureCauses } from '../kit/release-desktop-gate/index.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -92,6 +93,7 @@ import {
 } from '../self-implement/desktop-sign-notarize.js';
 import { appendRunLedgerEntry } from '../self-implement/run-ledger.js';
 import { desktopSignNotarizeRunStep } from '../self-implement/runtime-overlay-run-steps.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const GATE_SHARD_JSON_PAGE_MAX_BYTES = 60_000;
 
@@ -697,7 +699,9 @@ export function checkReleaseNotesPage(
 }
 
 export async function verifyRelease(
-  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; requireNpmPublished?: boolean; log?: (l: string) => void },
+  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; requireNpmPublished?: boolean; log?: (l: string) => void;
+    /** The installed version as soon as it is read — kept by the caller even if a later probe throws. */
+    onInstalledVersion?: (version: string | null) => void },
   run: Runner = defaultRunner,
 ): Promise<{ ok: boolean; error?: string; versionLine: string; installerUrl: string; steps?: { install: number | null; selfUpdate: number | null; uninstall: number | null; daemonStop: number | null }; state?: { memory: boolean; logs: LogRoundTrip }; notesPage?: NotesPage; notesDetail?: string; daemonStopped?: boolean; nexusFirstRun?: NexusFirstRunReceipt }> {
   const log = opts.log ?? ((l: string) => console.log(l));
@@ -727,6 +731,7 @@ export async function verifyRelease(
     const versionProbe = run(binary, ['--version'], home, { env });
     const versionLine = versionProbe.stdout.trim();
     const installed = parseInstalledVersionLine(versionLine);
+    opts.onInstalledVersion?.(installed?.version ?? null);
     const nexusFirstRun = installedNexusFirstRun(binary, home, env, run, log, opts.version);
     const state = stateRoundTrip(binary, home, env, run, startedAtMs);
     const updateEnv = verifySelfUpdateEnv(env, opts.version);
@@ -1162,8 +1167,8 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const item = found[0]!;
       if (!item.owner) throw new CliUserError(`담당 없는 칸: ${id}`);
       const who = process.env.ELANOUS_TRACK;
-      if (who && who !== 'OP' && !ownerMatches(item.owner, parseOwner(who).seat)) throw new CliUserError('남의 칸 당기기 거부 — COO 에 요청');
-      if (!opts.dryRun && who !== 'OP') throw new CliUserError('판 배치는 COO 에 요청 — 자리는 이유와 함께 release checklist move 로 다음 판에만 이월');
+      if (who && !isOpFaceSeat(who) && !ownerMatches(item.owner, parseOwner(who).seat)) throw new CliUserError('남의 칸 당기기 거부 — COO 에 요청');
+      if (!opts.dryRun && !isOpFaceSeat(who)) throw new CliUserError('판 배치는 COO 에 요청 — 자리는 이유와 함께 release checklist move 로 다음 판에만 이월');
       if (!opts.dryRun && !mayWriteLedger('release place', false, scheduleLedgerRoot())) return;
       const priority = opts.priority ?? item.priority;
       if (!priority) throw new CliUserError(`우선순위가 없는 칸: ${id} — --priority P0|P1|P2 를 지정하라`);
@@ -1743,9 +1748,28 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--docs-result <path>', 'release graph docs 단계 결과 JSON 경로')
     .option('--json', '결과 한 줄 JSON(stdout) · 사람 줄은 stderr')
     .action(async (o: { version?: string; publicRepo: string; docsResult?: string; json?: boolean }) => {
-      await jsonAction(o.json, (log) => verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, log,
-        requireNpmPublished: o.version !== undefined && !isReleaseGraphNode('verify'),
-      }), (r) => r.ok);
+      // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL — in the release graph, leave the failure causes in the step receipt so the
+      // desktop tail can tell a verify flake (advisory) from a broken public CLI release (blocks the installers).
+      const receipt = process.env.ELANOUS_RELEASE_STEP_RECEIPT; // = RELEASE_STEP_RECEIPT_ENV (release-graph-exec · set per step)
+      const writeReceipt = (value: { ok: boolean; causes: string[] }) => {
+        if (!receipt) return;
+        try { writeFileSync(receipt, `${JSON.stringify(value)}\n`); } catch { /* the verify verdict stays the exit code */ }
+      };
+      let installedVersion: string | null = null;
+      await jsonAction(o.json, async (log) => {
+        try {
+          const r = await verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, log,
+            requireNpmPublished: o.version !== undefined && !isReleaseGraphNode('verify'),
+            onInstalledVersion: (v) => { installedVersion = v; },
+          });
+          writeReceipt({ ok: r.ok, causes: verifyFailureCauses({ ...r, expectedVersion: o.version, installedVersion }) });
+          return r;
+        } catch (error) {
+          // A probe that throws after the version was read keeps an observed identity mismatch (cli-version).
+          writeReceipt({ ok: false, causes: ['verify-error', ...verifyFailureCauses({ ok: true, expectedVersion: o.version, installedVersion })] });
+          throw error;
+        }
+      }, (r) => r.ok);
     });
   release.command('notes')
     .description('두 ref 사이 착지로 변경 기록 초안(공개 전에 다듬는다)')

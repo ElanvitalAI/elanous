@@ -39,15 +39,21 @@ const known = new Set(['OP', 'COS', 'DSP', 'GUARDIAN', 'TRAIN-MANAGER', 'GATE-DE
 test('accepted receipt without a reply remains an overdue coordinator request', () => {
   const db = new Database(':memory:');
   try {
-    db.exec(`CREATE TABLE msg_messages (id INTEGER, sender TEXT, recipient TEXT, deadline_at TEXT, created_at TEXT, body TEXT, needs_ack INTEGER, reply_to INTEGER, kind TEXT, intent TEXT);
+    db.exec(`CREATE TABLE msg_messages (id INTEGER, sender TEXT, recipient TEXT, deadline_at TEXT, created_at TEXT, body TEXT, needs_ack INTEGER, reply_to INTEGER, kind TEXT, intent TEXT, refs_json TEXT);
       CREATE TABLE msg_receipts (message_id INTEGER, state TEXT);
-      INSERT INTO msg_messages VALUES (1, 'OP', 'GUARDIAN', '2026-12-11T02:00:00.000Z', '2026-12-11T01:00:00.000Z', 'request', 0, NULL, 'request', 'request');
+      INSERT INTO msg_messages VALUES (1, 'OP', 'GUARDIAN', '2026-12-11T02:00:00.000Z', '2026-12-11T01:00:00.000Z', 'request', 0, NULL, 'request', 'request', NULL);
       INSERT INTO msg_receipts VALUES (1, 'accepted');`);
     expect(overdueAsks(db, policy, now).map(a => a.to)).toEqual(['GUARDIAN']);
     expect(overdueAsks(db, policy, now, new Set([1]))).toEqual([]);
-    db.exec(`INSERT INTO msg_messages VALUES (2, 'OTHER', 'OP', NULL, '2026-12-11T02:30:00.000Z', 'not the owner', 0, 1, 'reply', 'info')`);
+    db.exec(`INSERT INTO msg_messages VALUES (2, 'OTHER', 'OP', NULL, '2026-12-11T02:30:00.000Z', 'not the owner', 0, 1, 'reply', 'info', NULL)`);
     expect(overdueAsks(db, policy, now).map(a => a.to)).toEqual(['GUARDIAN']);
-    db.exec(`INSERT INTO msg_messages VALUES (3, 'GUARDIAN', 'OP', NULL, '2026-12-11T02:40:00.000Z', 'cannot do: busy', 0, 1, 'reply', 'info')`);
+    // COORD-INBOX-REPLY: the COS door reroutes the owner's answer to COS with forwarded-from:OP — that linked answer counts
+    db.exec(`INSERT INTO msg_messages VALUES (3, 'GUARDIAN', 'COS', NULL, '2026-12-11T02:40:00.000Z', 'cannot do: busy', 0, 1, 'reply', 'info', '["forwarded-from:OP","door-tier:routine"]')`);
+    expect(overdueAsks(db, policy, now)).toEqual([]);
+    db.exec(`DELETE FROM msg_messages WHERE id = 3`);
+    db.exec(`INSERT INTO msg_messages VALUES (4, 'GUARDIAN', 'COS', NULL, '2026-12-11T02:40:00.000Z', 'not forwarded from the asker', 0, 1, 'reply', 'info', '["forwarded-from:TC"]')`);
+    expect(overdueAsks(db, policy, now).map(a => a.to)).toEqual(['GUARDIAN']);
+    db.exec(`INSERT INTO msg_messages VALUES (5, 'GUARDIAN', 'OP', NULL, '2026-12-11T02:40:00.000Z', 'cannot do: busy', 0, 1, 'reply', 'info', NULL)`);
     expect(overdueAsks(db, policy, now)).toEqual([]);
   } finally { db.close(); }
 });

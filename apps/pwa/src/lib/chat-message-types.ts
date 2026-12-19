@@ -43,6 +43,8 @@ export type ChatBlock =
   /** CANVAS-CHAT-TO-CANVAS — a Weave draft the chat drew (`author_weave`) · WeaveDraftCard (small canvas · five checks · open in Weave). */
   | { kind: 'weave_draft'; draft: import('../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard }
   | { kind: 'weave_draft_error'; reason: string }
+  /** COEVO-CHAT-CARD-THREE-DOORS — a computer-use result card (rtcu.output-card@1) · OutputCardView (three doors · correction). */
+  | { kind: 'output_card'; card: import('./output-card').OutputCard }
   | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
   /** DESKTOP-CHAT-RICH-WIDGETS round 2 — values a tool read off a page (its structured `values`) · crop + chips + source.
    *  The browser's own steps are left to the in-chat browser card, which uses the same pieces. */

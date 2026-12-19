@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-PREGATE-HOLD-IGNORES-OP-WAIVER-PROOF.ts

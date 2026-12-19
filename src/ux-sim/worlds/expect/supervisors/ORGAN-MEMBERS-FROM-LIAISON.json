@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGAN-MEMBERS-FROM-LIAISON": {
+      "expect": "green",
+      "greenSince": "2026-12-19 ORGAN-MEMBERS-FROM-LIAISON",
+      "reason": "OP and TC organ members are generated from liaison-map up (organ.yaml keeps role slots, the convener, task members and borrow: only). Shipped: TC = its 8 liaison children with slots filled · OP = its liaison children · MK/UX borrow dsp and run-doctor. One line (DSP up TC → OP) moves dsp out of TC (supply slot unfilled, out of the captain order) into OP, and the OP organ view shows and counts it. An unreadable liaison-map (actors {}) keeps the last good snapshot; with no snapshot the source is none with a reason. A loader reading the hand list keeps dsp in TC (RED)."
+    }
+  }
+}

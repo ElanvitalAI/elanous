@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-IMAGE-NO-NODE-PROOF": {
+      "expect": "green",
+      "reason": "AWS launch verifies the ARM64 Node archive before joining. An empty Node probe blocks pregate.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

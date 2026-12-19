@@ -231,7 +231,7 @@ export function ladderCoordinatorsOf(owner: string): readonly string[] {
 const factOf = (o: HoldWriteOpts) => (o.fact === null ? undefined : o.fact ?? defaultFact);
 
 /** Seats that may change a HOLD they do not own (the L0 judge, HQ, the CEO copy). The judge-butler is NOT one — it only proposes and expires. */
-export const HOLD_L0 = new Set(['JUD', 'OP', 'CLAUDE-OP', 'CEO']);
+export const HOLD_L0 = new Set(['JUD', 'OP', 'DIRECTOR', 'CLAUDE-OP', 'CEO']);
 /** Loop agents that only propose and expire — never add, narrow or lift (checked BEFORE ownership: owning a HOLD grants nothing).
  *  JUD-LOOP-STANDARDS: the one exception is a HOLD it added under a named policy row (`policy`) — that one it may lift itself. */
 export const HOLD_PROPOSE_ONLY = new Set(['JUDGE-BUTLER']);

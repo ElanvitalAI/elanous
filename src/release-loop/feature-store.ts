@@ -12,7 +12,7 @@ import type { readHqLease } from '../hq/hq.js';
 // read (`release checklist status` · `work next` · `work who`) loads this store, but only the fenced write path reads the
 // lease — require it there, so a board read never pays for the HQ move machinery.
 const hqLease = () => require('../hq/hq.js') as typeof import('../hq/hq.js');
-import { devVersion, withoutDispatchSkipLine, type Checklist, type ChecklistHistory, type ChecklistItem } from './checklist.js';
+import { devVersion, mergeRolloverEvidence, withoutDispatchSkipLine, type Checklist, type ChecklistHistory, type ChecklistItem } from './checklist.js';
 
 export function validateVersion(version: string): void {
   if (!/^(?:\d+\.\d+\.\d+(?:-(?:rc|alpha|beta)\.\d+)?|archive-[a-z0-9][a-z0-9._-]*)$/.test(version)) throw new CliUserError(`체크리스트 판이 아니다: ${version}`);
@@ -571,23 +571,8 @@ export function rolloverMoveYellow(from: string, to: string, by: string, reason 
       if (!eligible.length) {
         return { from, to, moved: [], skippedAlreadyInTarget: [], remainingEligibleInSource: 0, preserved: [] };
       }
-      const marker = `[rollover:${from}]`;
-      const toMove: ChecklistItem[] = [];
+      const toMove = eligible.filter(item => !targetById.has(item.id));
       const skippedAlreadyInTarget: string[] = [];
-      for (const item of eligible) {
-        const existing = targetById.get(item.id);
-        if (!existing) {
-          toMove.push(item);
-          continue;
-        }
-        const sameCell = existing.source?.startsWith(`${marker}\n`)
-          || (existing.title === item.title && (!item.evidence || !existing.evidence || existing.evidence === item.evidence));
-        if (sameCell) {
-          skippedAlreadyInTarget.push(item.id);
-          continue;
-        }
-        throw new CliUserError(`이월 충돌: ${item.id} · ${to}`);
-      }
       const at = new Date().toISOString();
       const updateAssignment = db.query('UPDATE assignments SET version = ?, updated_at = ?, updated_by = ? WHERE feature_id = ? AND version = ?');
       const updateEvidence = db.query('UPDATE evidence SET version = ? WHERE feature_id = ? AND version = ?');
@@ -603,7 +588,26 @@ export function rolloverMoveYellow(from: string, to: string, by: string, reason 
         record(db, to, { at: writer?.at ?? at, by: writer?.by ?? by, id: item.id, field: 'writer', from: null, to: writer?.to ?? null, released, dev, reason: `carry writer from ${from}` });
         preserved.push({ id: item.id, evidence: item.evidence ?? null, writer: item.writer?.seat ?? null });
       }
-      for (const id of skippedAlreadyInTarget) {
+      for (const source of eligible) {
+        const { id } = source;
+        const target = targetById.get(id);
+        if (!target) continue;
+        const { extra, merged } = mergeRolloverEvidence(target, source);
+        // Preserve the target's appended evidence and the original authors of carried refs.
+        const rows = db.query('SELECT ref, at, by FROM evidence WHERE feature_id = ? AND version = ?')
+          .all(id, from) as Array<{ ref: string; at: string; by: string }>;
+        const provenance = new Map(rows.map(row => [row.ref, row]));
+        for (const line of extra) {
+          const author = provenance.get(line);
+          db.query('INSERT INTO evidence (feature_id, version, ref, at, by) VALUES (?, ?, ?, ?, ?)')
+            .run(id, to, line, author?.at ?? source.updatedAt, author?.by ?? source.updatedBy);
+        }
+        db.query('DELETE FROM evidence WHERE feature_id = ? AND version = ?').run(id, from);
+        db.query('UPDATE assignments SET refs = ?, priority = ?, updated_at = ?, updated_by = ? WHERE feature_id = ? AND version = ?')
+          .run(JSON.stringify(merged.refs) ?? null, merged.priority ?? null, at, by, id, to);
+        record(db, to, { at, by, id, field: 'rollover.merge', released, dev, reason,
+          from: { version: from, evidence: source.evidence, refs: source.refs, priority: source.priority }, to: merged });
+        skippedAlreadyInTarget.push(id);
         deleteDuplicateSource.run(id, from);
         record(db, from, { at, by, id, field: 'remove', from: { id, version: from }, to: null, released, dev, reason: `${reason}:dedup-already-in-${to}` });
       }

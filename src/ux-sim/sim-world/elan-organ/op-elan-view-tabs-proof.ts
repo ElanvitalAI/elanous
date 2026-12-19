@@ -8,6 +8,7 @@ import { mock } from 'bun:test';
 import { Command } from 'commander';
 import { collectOrganView, loadOrganViewPolicy, organElsRows, organViewTarget } from '../../../loop-agent/v3/organ-view.js';
 import { isOrganTabRow } from '../../../els/loop-agents.js';
+import { createFederation } from '../../../els/federation.js';
 import { coordinatorFirst, type SpaceTabRow } from '../../../els/space-tabs-view.js';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -41,28 +42,34 @@ export async function probeOpElanViewTabs(): Promise<void> {
     assert.ok(snapshot.kpis.some(k => k.line.includes('?') && k.ok === null), 'missing ledgers stay unknown');
     assert.ok(snapshot.members.some(m => m.state === 'unlanded'), 'missing trigger stays unlanded');
 
+    // Deliberately list master first: sorting must move the literal legacy organ title above it.
     const listing = { workspaces: [{ id: 'w-op', name: 'OP' }], panes: [
-      { workspace: 'OP', tab: 't-organ', address: 'fake:w-op/t-organ/p-organ', title: legacyTitle, command: viewCommand, state: 'idle' },
       { workspace: 'OP', tab: 't-master', address: 'fake:w-op/t-master/p-master', title: 'OP', state: 'idle' },
+      { workspace: 'OP', tab: 't-organ', address: 'fake:w-op/t-organ/p-organ', title: legacyTitle, command: viewCommand, state: 'idle' },
     ] };
     const rows = organElsRows({ repo, stateRoot: state, now, decls: [op], listing });
     assert.equal(rows[0]?.viewTab, 'fake:w-op/t-organ/p-organ');
     assert.equal(rows[0]?.kind, 'organ');
     assert.equal(rows[0]?.target, organViewTarget(op));
     assert.equal(rows[0]?.workspace, 'OP');
-    assert.ok(isOrganTabRow(listing.panes[0]));
+    assert.ok(isOrganTabRow(listing.panes[1]));
     assert.ok(isOrganTabRow({ title: legacyTitle }), `literal ${legacyTitle} must be recognized as an old organ tab`);
-    assert.ok(!isOrganTabRow(listing.panes[1]), 'master OP must not be mistaken for organ OP');
+    assert.ok(!isOrganTabRow(listing.panes[0]), 'master OP must not be mistaken for organ OP');
     const tabs = listing.panes.map(p => ({ row: { pane: p.address, title: p.title, workspace: 'OP', wsId: 'w-op', state: 'idle', command: p.command } as SpaceTabRow }));
-    assert.equal(coordinatorFirst(tabs, 'OP')[0]?.row.pane, listing.panes[0]?.address);
+    assert.deepEqual(coordinatorFirst(tabs, 'OP').map(t => t.row.pane), [listing.panes[1]?.address, listing.panes[0]?.address]);
 
     // Import the actual CLI *after* substituting only the federation's device boundary.
     // The command handlers, their row merge and the organ tab's kept-pane branch remain real.
     const fedModule = await import('../../../els/federation-client.js');
     let lists = 0;
+    const localListing = { ...listing, panes: listing.panes.map(p => ({ ...p, address: p.address.replace(/^fake:/, '') })) };
+    const fed = createFederation({ localHost: 'fake', registry: { hosts: [], rejected: [] },
+      askLocal: async () => { lists++; return { exitCode: 0, message: JSON.stringify(localListing) }; },
+      // no remote host in the registry — a remote read here would be a proof bug, so it fails loudly
+      fetchJson: async (host) => { throw new Error(`unexpected remote read of ${host.name}`); } });
     mock.module('../../../els/federation-client.js', () => ({ ...fedModule,
-      federation: () => ({ list: async () => { lists++; return { exitCode: 0, message: JSON.stringify(listing) }; } }),
-      federationListing: async () => { lists++; return listing; },
+      federation: () => fed,
+      federationListing: async () => JSON.parse((await fed.list()).message),
       loopRowsForListing: async (deviceListing: typeof listing) => ({ loops: [], organs: organElsRows({ repo, stateRoot: state, now, decls: [op], listing: deviceListing }) }),
     }));
     const { registerElsCommands } = await import('../../../cli/els-cli.js');
@@ -84,11 +91,21 @@ export async function probeOpElanViewTabs(): Promise<void> {
         process.exit = originalProcessExit;
       }
     };
-    const listed = JSON.parse(await run(['side', 'ls'])) as { organs?: typeof rows };
-    assert.equal(listed.organs?.[0]?.viewTab, rows[0]?.viewTab, 'els ls must merge the federated organ row');
-    const opened = await run(['side', 'loop', 'open', 'OP']);
-    assert.match(opened, /already open in OP/, 'els loop open OP must keep the existing organ tab');
-    assert.ok(lists >= 2, 'both command paths must consult the fake federation');
+    for (const fixture of ['missing', 'unreadable'] as const) {
+      if (fixture === 'unreadable') {
+        // A directory causes a read error even under root.
+        mkdirSync(join(state, 'loop-agents/bottleneck-doctor/state.json'), { recursive: true });
+      }
+      const current = collectOrganView({ repo, stateRoot: state, now, decl: op, git: () => null });
+      assert.ok(current.kpis.some(k => k.line.startsWith('열린 막힘 ?') && k.ok === null), `${fixture}: ledger stays unknown`);
+      assert.deepEqual(coordinatorFirst(tabs, 'OP').map(t => t.row.pane), [listing.panes[1]?.address, listing.panes[0]?.address], `${fixture}: organ above master`);
+      const listed = JSON.parse(await run(['side', 'ls'])) as { organs?: typeof rows };
+      assert.equal(listed.organs?.[0]?.viewTab, rows[0]?.viewTab, `${fixture}: els ls must merge the organ row`);
+      assert.equal(listed.organs?.[0]?.kind, 'organ', `${fixture}: els ls must expose kind=organ`);
+      const opened = await run(['side', 'loop', 'open', 'OP']);
+      assert.match(opened, /already open in OP/, `${fixture}: keep existing organ tab`);
+    }
+    assert.ok(lists >= 4, 'both command paths must consult the fake federation for each fixture');
   } finally {
     process.stdout.write = originalWrite;
     process.exit = originalProcessExit;

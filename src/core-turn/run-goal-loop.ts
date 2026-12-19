@@ -469,6 +469,7 @@ export type GoalLoopStopReason =
   | 'waiting';                // ELN-WAIT-NOT-POLL — 외부 이벤트 대기 선언으로 종결(완료 아님 · 이벤트가 다음 턴을 엶)
 
 export interface GoalLoopResult {
+  toolBudgetExhausted?: true;
   finalText: string;
   iterations: number;
   stopReason: GoalLoopStopReason;
@@ -735,6 +736,9 @@ export async function runGoalLoop(
   ): GoalLoopResult => {
     if (terminalPublished) return result;
     terminalPublished = true;
+    if (!result.goalComplete && lastResult.toolBudgetExhausted && !ctx.signal.aborted
+      && (result.stopReason === 'max_iterations' || result.stopReason === 'no_progress' || result.stopReason === 'max_turns'))
+      result = { ...result, toolBudgetExhausted: true };
     try { debug.log('seat', 'turn-outcome', { sessionId: ctx.sessionId, askedHuman, holdWithoutAttempt, stopReason: result.stopReason }, { level: 'info' }); } catch { /* observation must not block completion */ }
     // TUI-H1-GOALLOOP-EMPTY-TAIL — 완료 판정 한 줄: 목표가 닫혔나(goal-complete) · 사람에게 보일 답이 있나
     //   (answer-present) · 둘 다 아니다(none — 빈 답이거나 «[NO FINAL SYNTHESIS]» 경고가 최종 답).

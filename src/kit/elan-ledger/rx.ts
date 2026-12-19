@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { liveOwnerLiveness } from './owner-liveness.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
+import { debug } from '../../debug/log.js';
 import { isObj, MIN_MS, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy } from './policy.js';
 import { holds, parsePredicate, parseProbe, verifyIsMachine, type KpiRead, type ProbeRead } from './verify.js';
 
@@ -75,7 +76,10 @@ export function rows(path: string): unknown[] {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return []; throw e; }
   const out: unknown[] = [];
-  for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { /* torn line */ } }
+  let torn = 0;
+  for (const line of text.split('\n')) { if (!line.trim()) continue; try { out.push(JSON.parse(line)); } catch { torn += 1; } }
+  // a torn line (a partial append) is skipped — one observation line per read, never a silent count
+  if (torn) debug.log('elan-ledger.rx', 'torn-lines-skipped', { path, torn });
   return out;
 }
 /** Latest row per id (append-only ledger) · `raw` = that row as written (a writer's own legacy fields). */
@@ -88,7 +92,14 @@ function latestRx(path: string): Map<string, { row: RxRow; raw: Record<string, u
 const resolvedFieldsOf = (raw: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(['resolved_body', 'resolved_via', 'resolved_why'].filter(k => raw[k] !== undefined).map(k => [k, raw[k]]));
 export const readRx = (path: string): RxRow[] => [...latestRx(path).values()].map(x => x.row);
-export const appendLine = (path: string, row: unknown): void => { mkdirSync(dirname(path), { recursive: true }); appendFileSync(path, `${JSON.stringify(row)}\n`); };
+/** The ledger's file-append edge (the one port every Rx line goes through · scenes inject a partial write here). */
+export const rxFilePort = { append: (path: string, text: string): void => { appendFileSync(path, text); } };
+/** The newline a torn tail (a partial append) is missing — '' when the file ends clean or does not exist. */
+export function tornTailLead(path: string): string {
+  try { const t = readFileSync(path, 'utf8'); return t.length && !t.endsWith('\n') ? '\n' : ''; } catch { return ''; }
+}
+/** Every append starts on its own line: a torn tail left by a partial append is closed first (never glued to the next row). */
+export const appendLine = (path: string, row: unknown): void => { mkdirSync(dirname(path), { recursive: true }); rxFilePort.append(path, `${tornTailLead(path)}${JSON.stringify(row)}\n`); };
 /** Append rows under the ledger lock. `extra` keeps a writer's own legacy fields on the same line (its readers keep working). */
 export function appendRx(path: string, list: readonly RxRow[], extra: (r: RxRow) => Record<string, unknown> = () => ({})): void {
   if (!list.length) return;
@@ -130,13 +141,15 @@ export function sweepRx(list: readonly RxRow[], now: Date, read: KpiRead, p: Ela
   return out;
 }
 /** Live sweep of one ledger file (read · sweep · append the steps) · each step row keeps its writer's own fields (readers keep working). */
-export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead): RxStep[] {
+/** `view` (TC-ELAN-ACT-ZERO): how the sweep READS a stored row (a writer's read-time policy · e.g. a pre-ladder row read on the declared
+ *  ladder) — the stored line is never rewritten; only the sweep's own transition line (hand-off · verified …) is appended, as for any row. */
+export function sweepRxFile(path: string, now: Date, read: KpiRead, p: ElanLedgerPolicy, probe?: ProbeRead, view?: (r: RxRow) => RxRow): RxStep[] {
   // #47630 r1b must 3: read ⊕ sweep ⊕ append under ONE ledger lock — a «carded» close (cardRx) and a due hand-off never interleave
   // (neither writes over a transition the other made after its read)
   mkdirSync(dirname(path), { recursive: true });
   return withFileLockSync(`${path}.lock`, () => {
     const latest = latestRx(path);
-    const steps = sweepRx([...latest.values()].map(x => x.row), now, read, p, probe);
+    const steps = sweepRx([...latest.values()].map(x => (view ? view(x.row) : x.row)), now, read, p, probe);
     // OWNER-BODY-RESOLVE r1c: a hand-off names its new body (resolvedTo · the succession) — never the previous actor's raw value
     const ob = require('../owner-body/index.js') as typeof import('../owner-body/index.js');
     const addr = (a: string) => a.trim().replace(/^role:/iu, '').split('/')[0]!.toUpperCase();

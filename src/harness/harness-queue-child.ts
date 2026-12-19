@@ -1,3 +1,4 @@
+import '../platform/windows-child-hide-install.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { renameSync, writeFileSync } from 'node:fs';

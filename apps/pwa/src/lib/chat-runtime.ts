@@ -32,6 +32,7 @@ import { creativeWidgetId } from '../../../../src/creative/widget-contract';
 import { appCardFromToolOutput } from '../../../../src/maturity/desktop-apps';
 import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, isAuthorWeaveTool } from './rich-widgets';
 import { mcpResultHtmls } from './html-artifact';
+import { outputCardFromToolOutput } from './output-card';
 import { foundValuesFromOutput } from './found-values';
 import { mcpResultWorkbooks } from './workbook';
 import { browserFactsFromOutput, browserVerb, type BrowserFacts } from './browser-activity';
@@ -109,8 +110,11 @@ export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean 
   }
   const app = appCardFromToolOutput(rawOutput);
   if (app && !blocks.some((block) => block.kind === 'app_card' && block.app.id === app.id)) blocks.push({ kind: 'app_card', app });
+  // COEVO-CHAT-CARD-THREE-DOORS — a computer-use result card → the chat card with its three doors (once per run).
+  const output = outputCardFromToolOutput(rawOutput);
+  if (output && !blocks.some((block) => block.kind === 'output_card' && block.card.ref.run === output.ref.run)) blocks.push({ kind: 'output_card', card: output });
   const text = cardTextFromToolOutput(rawOutput);
-  if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return jobId !== undefined || app !== undefined;
+  if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return jobId !== undefined || app !== undefined || output !== null;
   blocks.push({ kind: 'text', text });
   return true;
 }

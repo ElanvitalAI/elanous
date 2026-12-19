@@ -23,7 +23,7 @@ import {
 } from '../../feedback/envelope.js';
 
 import { resolveSafe } from './path-guard.js';
-import { parseRgJsonMatchLine } from '../../tool-runtime/ripgrep-core.js';
+import { parseRgJsonMatchLine, searchRootRefusal } from '../../tool-runtime/ripgrep-core.js';
 import { ToolSafetyError, type DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
 
@@ -100,6 +100,8 @@ export async function dispatchGrep(
     throw new ToolSafetyError('path-traversal', 'pattern is required');
   }
   const root = args.path ? resolveSafe(args.path, ctx.cwd) : ctx.cwd;
+  const refusal = searchRootRefusal([root]);
+  if (refusal) throw new ToolSafetyError('too-large', refusal);
   // 제1원칙 관측 — 무엇을·어디서 검색했나(external=cwd 밖 트리).
   try {
     debug.log('agent.source', 'grep', {

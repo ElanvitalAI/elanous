@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/WAKER-FACT-CONTRADICTION": {
+      "expect": "green",
+      "reason": "Expired PR and file notices use the single negative observation. A merged PR still fires.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

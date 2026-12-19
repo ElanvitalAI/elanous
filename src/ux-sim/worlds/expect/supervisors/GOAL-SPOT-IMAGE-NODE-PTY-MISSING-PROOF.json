@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-IMAGE-NODE-PTY-MISSING-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 SPOT-IMAGE-NODE-PTY-MISSING",
+      "reason": "The shipped host-readiness probe loads node-pty and bufferutil one by one in the picked checkout and names the ones that fail (native=fail:<names>); such a host is not-ready on node_modules and held from pregate · full-gate · tsc · test-run · hand-placement; after the image rebuild a ready re-probe admits it again — real probeScript on the host sh over seeds 1..3 (bufferutil · node-pty · both missing)."
+    }
+  }
+}

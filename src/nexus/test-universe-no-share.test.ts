@@ -3,8 +3,8 @@
 // (and any sudo around it). Everything above it is the real path: the headless daemon's own mount, `pwa start --https`, the
 // real switch read, the real instance resolver.
 //   U1: the operational config with the share ON copied into a temporary --config-dir → headless daemon boots → serve 0.
-//   explicit flag: `pwa start --https` in the same test universe → serve 1 (the one way in).
-//   E1: an instance that resolves to the operational root reads its switch as is → the real mount serves (serve 1);
+//   explicit flag: `pwa start --https` in the same test universe → serve 0.
+//   E1: an instance that resolves to the operational root reads its switch as is → the share switch stays enabled;
 //       `config sync-test` leaves the operational config byte-identical and writes disabled into the test copy.
 import * as realChildProcess from 'node:child_process';
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test';
@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { runNexus } from './index.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { resetUserConfig } from '../user-config.js';
-import { mountShareIfEnabled, readShareSwitch } from '../cli/share-auto-mount.js';
+import { readShareSwitch } from '../cli/share-auto-mount.js';
 import { runPwaStart } from '../cli/pwa-start.js';
 import { buildTestSafeRawConfig, syncTestConfig } from '../cli/config-test-sync.js';
 import { resolveInstance } from '../instance/resolve.js';
@@ -97,22 +97,24 @@ describe('TEST-UNIVERSE-NO-TAILNET-SHARE', () => {
     expect(JSON.parse(readFileSync(join(copied, 'config.json'), 'utf8')).global.nexus.pwa.shareTailnet).toBe('enabled');
   }, 60_000); // 출처: src/nexus/index.test.ts runHeadlessShareLifecycle — a headless boot with the HTTP listener
 
-  test('explicit flag: `pwa start --https` in the same test universe mounts the share (the one way in)', async () => {
+  test('explicit flag: `pwa start --https` in the same test universe cannot mount the share', async () => {
     const copied = tmp('test-universe-https-');
     writeFileSync(join(copied, 'config.json'), operationalConfig);
     setElanousConfigDir(copied);
     resetUserConfig();
     const out = { logs: [] as string[], log(s: string) { this.logs.push(s); }, error(s: string) { this.logs.push(s); } };
-    const result = await runPwaStart({ https: true, httpPort: 31452, out, bgLaunchFn: async () => ({ exitCode: 0 }) });
+    const shareProbeFn = async () => ({ installed: true, alive: true, binary: 'tailscale' });
+    const result = await runPwaStart({ https: true, httpPort: 31452, out, shareProbeFn, bgLaunchFn: async () => ({ exitCode: 0 }) });
     expect(result.exitCode).toBe(0);
-    expect(serveCalls()).toBe(1);
+    expect(out.logs.some((line) => line.includes('serve exit 1'))).toBe(true);
+    expect(serveCalls()).toBe(0);
     // And the same command without the flag mounts nothing.
     tailscaleCalls.length = 0;
     await runPwaStart({ httpPort: 31453, out, bgLaunchFn: async () => ({ exitCode: 0 }) });
     expect(serveCalls()).toBe(0);
   }, 60_000); // 출처: test/cli-pwa-start.test.ts — runPwaStart with the bg launch stubbed
 
-  test('E1: an instance on the operational root reads the share switch as is → the real mount serves', async () => {
+  test('E1: the operational universe reads the configured share switch', () => {
     const home = tmp('ops-home-');
     const opsRoot = join(home, '.elanous');
     mkdirSync(opsRoot, { recursive: true });
@@ -123,9 +125,6 @@ describe('TEST-UNIVERSE-NO-TAILNET-SHARE', () => {
     const universe = shareUniverseOf(resolveInstance({ explicitFlagRoot: opsRoot, prodRoot: opsRoot }));
     expect(universe).toBe('prod');
     expect(readShareSwitch(universe)).toBe('enabled');
-    const mounted = await mountShareIfEnabled({ httpPort: 31454, readShareSwitchFn: () => readShareSwitch(universe) });
-    expect(mounted.outcome).toBe('serving');
-    expect(serveCalls()).toBe(1);
     // A test root and a sim run read the very same file as disabled.
     expect(readShareSwitch(shareUniverseOf(resolveInstance({ explicitFlagRoot: join(home, 'other'), prodRoot: opsRoot })))).toBe('disabled');
     expect(shareUniverseOf({ kind: 'prod' }, { ELANOUS_SIM_UNIVERSE: '1' })).toBe('sim');
@@ -141,6 +140,6 @@ describe('TEST-UNIVERSE-NO-TAILNET-SHARE', () => {
     const copy = JSON.parse(readFileSync(join(testDir, 'config.json'), 'utf8')) as { global: Record<string, any> };
     expect(copy.global.nexus.pwa).toEqual({ shareTailnet: 'disabled', keep: 'me' });
     expect(copy.global.theme).toBe('dark');
-    expect(buildTestSafeRawConfig({ global: { theme: 'dark' } }).global).toEqual({ theme: 'dark' });
+    expect(buildTestSafeRawConfig({ global: { theme: 'dark' } }).global).toEqual({ theme: 'dark', nexus: { pwa: { shareTailnet: 'disabled' } } });
   });
 });

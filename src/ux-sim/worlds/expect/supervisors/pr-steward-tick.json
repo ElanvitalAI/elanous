@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-STEWARD-TICK": {
+      "expect": "green",
+      "greenSince": "2026-12-19 PR-STEWARD-ELAN",
+      "reason": "PR-STEWARD-ELAN tick (land triage run → stewardStep): an 80h RED PR whose cell is still open goes to one bundled DSP repair mail and is never closed, a done-cell PR and an older PR superseded by a newer same-cell PR close, a done draft with a same-head GREEN is readied, a fresh RED is left alone, a second tick mails nothing new, and with the steward off every judge reads RED."
+    }
+  }
+}

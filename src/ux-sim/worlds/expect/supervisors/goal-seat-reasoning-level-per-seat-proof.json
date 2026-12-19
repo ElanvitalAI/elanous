@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SEAT-REASONING-LEVEL-PER-SEAT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "SEAT-REASONING-LEVEL-PER-SEAT: 14 synthetic seat events through the real seatTurnReasoningConfig → provider wire; cell low/high/off, max/empty/missing/unregistered/null fall back, coordinator legacy high, explicit llm/codex config wins, input not mutated."
+    }
+  }
+}

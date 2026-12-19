@@ -84,7 +84,12 @@ export function liveOrganMail(storePath?: string): OrganMailPort {
   return {
     unread: (address, max) => withStore(s => s.listByRecipient(address, 0, Math.max(1, Math.min(1000, max))).map(organMailOf)),
     get: id => withStore(s => { const x = s.getMessage(id); return x ? organMailOf(x) : null; }),
-    reply: (to, from, body, replyTo) => { withStore(s => s.post({ from, to, kind: 'reply', body, replyTo } as Parameters<typeof s.post>[0])); },
+    // COORD-INBOX-REPLY r1: one answer per (organ, mail) in the store itself — a crash between this post and the ledger's receipt line
+    // re-runs the reply on the next tick and finds the key (no second answer)
+    reply: (to, from, body, replyTo) => {
+      const { appendOnce } = require('../../msg/append-once.js') as typeof import('../../msg/append-once.js');
+      withStore(s => { appendOnce(s, organReplyKey(from, replyTo), () => ({ from, to, kind: 'reply', body, replyTo } as import('../../msg/msg-store.js').MessageEnvelope)); });
+    },
     ack: (address, id, o) => {
       withStore(s => {
         // the organ read it: the same «seen» a seat's CLI ack leaves (wake-seen contract) — written BEFORE the ack, so a failed
@@ -112,7 +117,7 @@ export interface MailPolicy {
     machineSenders: Readonly<Record<string, { readonly lane: string; readonly infoOnly?: true }>>;
     /** a body this matches is a person's ask relayed by a machine (crown id · forwarded-from) — never a machine lane */
     humanRelayBody: RegExp;
-    goalGuidance: readonly { sender: string; bodyPattern: RegExp; text: string }[];
+    goalGuidance: readonly { sender: string; bodyPattern: RegExp; text: string; dueFromSendMin?: number }[];
     goalCell: { id: string; titleMaxChars: number; claimPrefix: string; argv: readonly string[]; contractArgv: readonly string[]; world: string; priority: string; kind: string; proofUniverse: string; proofCli: string; proofCommand: string; timeoutSec: number }; successionTail: readonly string[] };
   slotUnboundCardTo: string;
 }
@@ -131,6 +136,7 @@ export function mailPolicy(path = join(import.meta.dir, '../../../graphs/policie
     const row = (x ?? {}) as Record<string, unknown>;
     const key = `mail_route.goal_guidance[${i}]`;
     return { sender: str(row.sender, `${key}.sender`).toUpperCase(),
+      ...(row.due_from_send_min === undefined ? {} : { dueFromSendMin: n(row.due_from_send_min, `${key}.due_from_send_min`) }),
       bodyPattern: new RegExp(str(row.body_pattern, `${key}.body_pattern`), 'u'), text: str(row.text, `${key}.text`) };
   });
   const routes = (Array.isArray(r.routes) ? r.routes : []).map((x, i) => {
@@ -198,6 +204,18 @@ export const organLedgerPolicy = (pol: MailPolicy = mailPolicy()): ElanLedgerPol
   const p = loadElanLedgerPolicy();
   return { ...p, rx: { ...p.rx, successionTail: pol.route.successionTail, noReader: pol.route.noReader } };
 };
+/** COORD-INBOX-REPLY r1: the provenance key of an organ's one answer to one mail. */
+export const organReplyKey = (organ: string, mail: number): string => `organ-reply:${organ.toUpperCase()}:${mail}`;
+/** COORD-INBOX-REPLY: the senders whose asks carry a reply duty — the overdue watch's own list (one source · prescription-mail.yaml
+ *  overdue.watch_senders) · r3: an unreadable policy = null (unknown duty — the intake keeps such asks unread instead of acking them
+ *  without an answer; the next tick with a readable policy answers each once). */
+export function replyDutySenders(): ReadonlySet<string> | null {
+  try {
+    const { readPrescriptionMailPolicy } = require('../mail-door/prescription-mail.js') as typeof import('../mail-door/prescription-mail.js');
+    const pol = readPrescriptionMailPolicy();
+    return pol ? new Set(pol.overdue.watchSenders.map(x => x.toUpperCase())) : null;
+  } catch { return null; }
+}
 /** The route of one mail kind (absent kind = request · first match · '*' = the rest). */
 export const routeOf = (pol: MailPolicy, kind: string | undefined): MailRoute =>
   pol.route.routes.find(r => r.kinds.includes((kind ?? 'request').toLowerCase())) ?? pol.route.routes.find(r => r.kinds.includes('*')) ?? pol.route.routes[pol.route.routes.length - 1]!;
@@ -208,7 +226,9 @@ const firstLine = (body: string): string => (body.split('\n').find(l => l.trim()
  *  (capped per peer · never to itself · never for an answer). Errors leave the mail unread (next tick). */
 export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: string, now: Date, port: OrganMailPort, pol: MailPolicy = mailPolicy(),
   /** OWNER-LIVENESS-GATE (B4): accountable owner → the live owner on its chain (absent = as routed) */
-  ownerOf: (address: string) => { owner: string; why: string | null } = a => ({ owner: a, why: null })): { read: number; rows: string[]; stale?: number; seen?: number; routed?: Record<string, number>; lanes?: Record<string, number> } {
+  ownerOf: (address: string) => { owner: string; why: string | null } = a => ({ owner: a, why: null }),
+  /** COORD-INBOX-REPLY r3: the reply-duty senders (null = policy unreadable) */
+  dutyOf: () => ReadonlySet<string> | null = replyDutySenders): { read: number; rows: string[]; stale?: number; seen?: number; routed?: Record<string, number>; lanes?: Record<string, number> } {
   const address = spec.id.toUpperCase();
   const ledger = organLedgerPolicy(pol);
   // ORGAN-MAIL-STALE (12-10 09:0x live: TC 467 unread, oldest from retired hand tabs — 5 receipts a tick went to dead seats and the
@@ -245,23 +265,11 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
   let stale = 0; let seen = 0; const lanes: Record<string, number> = {};
   // r1 m2: every lane event is one durable line (<organ ledger dir>/machine-lane.jsonl) — the copy stays visible past this tick
   const laneLog = join(dirname(prescriptionsPath(stateRoot, spec.id)), 'machine-lane.jsonl');
-  for (const m of batch) {
-    if (isStale(m) && stale < pol.staleAckPerTick) { port.ack(address, m.id); stale++; continue; }
-    if (isStale(m)) continue;
-    const lane = laneOf(m);
-    if (ackOnly(m) || lane) {
-      try {
-        port.ack(address, m.id, { seenRequired: true }); seen++;
-        if (lane) {
-          lanes[lane] = (lanes[lane] ?? 0) + 1;
-          try { mkdirSync(dirname(laneLog), { recursive: true }); appendFileSync(laneLog, `${JSON.stringify({ at: now.toISOString(), mail: m.id, from: m.from, lane, line: firstLine(m.body).slice(0, 200) })}\n`); } catch { /* the count in organ-observe.json still says it */ }
-        }
-      } catch { /* unread → next tick */ }
-    }
-  }
-  const mails = batch.filter(m => !isStale(m) && !ackOnly(m) && !laneOf(m)).slice(0, pol.perTick);
+  // COORD-INBOX-REPLY (r1): the senders whose asks carry a reply duty — see the receipt loop below
+  const replyDuty = dutyOf();
+  // r3: a reply-duty sender's mail while the duty list is unreadable — kept unread (never acked without its answer)
+  const dutyUnknown = (m: OrganMail): boolean => replyDuty === null && !ackOnly(m);
   const p = prescriptionsPath(stateRoot, spec.id);
-  const rows: string[] = []; const routed: Record<string, number> = {};
   // receipts already sent to a peer inside the window (the ledger keeps `receipt: true` on the intake line)
   const windowStart = now.getTime() - pol.route.receiptPerPeer.windowMin * MIN_MS;
   // a line carries `receipt: true` only after the reply was posted (a failed reply is retried on the next read of the mail)
@@ -278,12 +286,49 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
       } catch { /* torn line */ }
     }
   } catch { /* no ledger yet */ }
+  for (const m of batch) {
+    if (isStale(m) && stale < pol.staleAckPerTick) {
+      // a reply-duty ask past the window still gets its one answer («행동 없음: 창 지남») before the ack · a failed answer = unread
+      if (dutyUnknown(m)) continue;
+      // r3: a mail the ledger already answered (`receipt: true` on its line · an answer stored before a crash) gets no second answer
+      // r5: ack-only first — with the duty list unreadable an ack-only mail never reaches the set (dutyUnknown is false for it)
+      if (!ackOnly(m) && !answered.has(m.id) && replyDuty!.has(m.from.toUpperCase())) {
+        try { port.reply(m.from, address, `[${address} 기관 접수] #${m.id} → 행동 없음: 접수 창(${pol.maxAgeMin}분) 지남 — 아직 필요하면 다시 보내 주세요`, m.id); } // not-policy: one reason line
+        catch { continue; }
+      }
+      port.ack(address, m.id); stale++; continue;
+    }
+    if (isStale(m)) continue;
+    const lane = laneOf(m);
+    if (ackOnly(m) || lane) {
+      try {
+        port.ack(address, m.id, { seenRequired: true }); seen++;
+        if (lane) {
+          lanes[lane] = (lanes[lane] ?? 0) + 1;
+          try { mkdirSync(dirname(laneLog), { recursive: true }); appendFileSync(laneLog, `${JSON.stringify({ at: now.toISOString(), mail: m.id, from: m.from, lane, line: firstLine(m.body).slice(0, 200) })}\n`); } catch { /* the count in organ-observe.json still says it */ }
+        }
+      } catch { /* unread → next tick */ }
+    }
+  }
+  const mails = batch.filter(m => !isStale(m) && !ackOnly(m) && !laneOf(m)).slice(0, pol.perTick);
+  const rows: string[] = []; const routed: Record<string, number> = {};
   const existing = new Map(readRx(p).map(r => [r.id, r] as const));
+  // COORD-INBOX-REPLY (12-19 live: OP → TC 19 asks in 12h · 8 never answered): the per-peer receipt cap (receipt_per_peer) met a
+  // reply-duty sender — the 3rd ask in the window was acked with no answer and the COS «미회신» watch fired on it every hour. A sender
+  // the overdue watch holds to a reply (prescription-mail.yaml overdue.watch_senders · the same list the alarm reads) gets exactly one
+  // answer per mail (`answered` ⊕ the store's organ-reply key keep it idempotent) · the cap still guards every other peer.
   for (const mail of mails) {
     const route = routeOf(pol, mail.kind);
     const prefix = pol.route.goalCell.claimPrefix.replace('{mail}', () => String(mail.id)).replace('{sender}', () => mail.from);
     const body = mail.body.replace(/\s+/gu, ' ');
     const claim = `${prefix} ${body.trim()}`;
+    const guidance = route.door === 'fleet-goal'
+      ? pol.route.goalGuidance.find(rule => rule.sender === mail.from.toUpperCase() && rule.bodyPattern.test(body))
+      : undefined;
+    const sent = Date.parse(mail.at ?? '');
+    const due = guidance?.dueFromSendMin === undefined
+      ? now.getTime() + pol.dueMin * MIN_MS
+      : (Number.isFinite(sent) ? Math.min(sent, now.getTime()) : now.getTime()) + guidance.dueFromSendMin * MIN_MS;
     const symptom = route.door === 'fleet-goal' && pol.route.fullClaimSenders.includes(mail.from.toUpperCase())
       ? claim
       : `mail #${mail.id} from ${mail.from}: ${body.slice(0, 160)}`;
@@ -291,7 +336,7 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     const row = rxRow({ id: `${spec.id}:mail#${mail.id}`, elan: address, kpi: 'organ_mail_unanswered',
       symptom: live.why ? `${symptom} · [책임 승계] ${live.why}` : symptom,
       actor: live.owner, door: route.door,
-      due: new Date(now.getTime() + pol.dueMin * MIN_MS).toISOString(), verify: `probe:door-ran:${route.door}#mail${mail.id}`,
+      due: new Date(due).toISOString(), verify: `probe:door-ran:${route.door}#mail${mail.id}`,
       succession: [address] }, now, ledger);
     const extra = (receipt: boolean) => () => ({ organ: spec.id, unit: `mail#${mail.id}`, since: now.toISOString(), owner: live.owner, mail: mail.id, from: mail.from, ...(receipt ? { receipt } : {}) });
     const prior = existing.get(row.id);
@@ -307,8 +352,7 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
           noAction = 'the cell door refused the goal cell (the row stays open for its owner)';
           const cell = pol.route.goalCell.id.replace('{ORGAN}', address).replace('{organ}', spec.id).replace('{mail}', String(mail.id));
           const title = `${prefix} ${firstLine(mail.body)}`.slice(0, pol.route.goalCell.titleMaxChars);
-          const guidance = pol.route.goalGuidance.find(rule => rule.sender === mail.from.toUpperCase() && rule.bodyPattern.test(body));
-          const goalBody = guidance ? `${mail.body}\n\n${guidance.text}` : mail.body;
+          const goalBody = guidance ? `${mail.body}\n\n${guidance.text.replaceAll('{due}', prior?.due ?? row.due)}` : mail.body;
           const got = port.fileGoal(cell, title, address, mail.id, goalBody, claim);
           if (got) done = `fleet-goal cell ${got} filed (the fleet conductor authors its goal)`;
         } else if (route.door === 'cos-card' && port.cosCard) {
@@ -320,7 +364,10 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
       else appendRx(p, [{ ...row, why: `행동 없음: ${noAction}` }], extra(false));
     }
     // one answer per mail (capped per peer): the delegation that happened, or «행동 없음: 이유» — never a bare «접수»
-    if (!answered.has(mail.id) && (receipts.get(mail.from) ?? 0) < pol.route.receiptPerPeer.max) {
+    const underCap = (receipts.get(mail.from) ?? 0) < pol.route.receiptPerPeer.max;
+    // r3: over the cap with the duty list unreadable — the mail stays unread (the next tick knows whether it owes an answer)
+    if (!answered.has(mail.id) && !underCap && dutyUnknown(mail)) { rows.push(row.id); routed[route.door] = (routed[route.door] ?? 0) + 1; continue; }
+    if (!answered.has(mail.id) && (underCap || replyDuty!.has(mail.from.toUpperCase()))) {
       try {
         port.reply(mail.from, address, `[${address} 기관 접수] #${mail.id} → ${done ? `위임: ${done}` : `행동 없음: ${noAction}`} · 원장 행 ${row.id} (주인 ${live.owner})`, mail.id);
         receipts.set(mail.from, (receipts.get(mail.from) ?? 0) + 1); answered.add(mail.id);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOOP-STALL-COMPACTION-NOOP": {
+      "expect": "green",
+      "greenSince": "2026-12-19 LOOP-STALL-COMPACTION-NOOP",
+      "reason": "A loop stall retries oversized null and rejected summaries with a smaller prefix, persists the summary and preserves human text and the untouched tail."
+    }
+  }
+}

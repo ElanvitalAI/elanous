@@ -7,8 +7,11 @@ import type { SeatControlExpected } from '../cli/seat-control-cli.js';
 import { seatOfFolder } from '../seat/seat-identity.js';
 import { HERDR_HOST_NAME } from './herdr-host.js';
 import { detectRuntime, executableOf } from './runtime-adapters/index.js';
+import { REGISTRY_HEALTH } from '../kit/resource-facts/host-tags.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export interface UpdateAllPolicy {
+  readonly unreachableHostHealth: readonly string[];
   readonly nonElnRuntimes: readonly string[];
   readonly remoteRetry: {
     readonly maxAttempts: number;
@@ -34,6 +37,7 @@ let cachedUpdateAllPolicy: { readonly path: string; readonly value: UpdateAllPol
 export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLICY_PATH): UpdateAllPolicy {
   if (cachedUpdateAllPolicy && cachedUpdateAllPolicy.path === policyPath) return cachedUpdateAllPolicy.value;
   const fallback: UpdateAllPolicy = {
+    unreachableHostHealth: [],
     nonElnRuntimes: ['codex', 'claude', 'grok', 'agy', 'shell'],
     remoteRetry: { maxAttempts: 3, backoffMs: [1000, 2000, 4000] },
     buildLag: { incidentThresholdMin: 60 },
@@ -43,6 +47,7 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
   try {
     if (!existsSync(policyPath)) return fallback;
     const raw = parseYaml(readFileSync(policyPath, 'utf8')) as {
+      unreachable_host_health?: unknown;
       non_eln_runtimes?: unknown;
       remote_retry?: { max_attempts?: unknown; backoff_ms?: unknown };
       build_lag?: { incident_threshold_min?: unknown };
@@ -61,6 +66,8 @@ export function loadUpdateAllPolicy(policyPath: string = DEFAULT_UPDATE_ALL_POLI
       ? raw.build_lag.incident_threshold_min
       : fallback.buildLag.incidentThresholdMin;
     const value: UpdateAllPolicy = {
+      unreachableHostHealth: REGISTRY_HEALTH.filter(state => state !== 'ready'
+        && Array.isArray(raw.unreachable_host_health) && raw.unreachable_host_health.includes(state)),
       nonElnRuntimes: nonElnRuntimes.length !== 0 ? nonElnRuntimes : fallback.nonElnRuntimes,
       remoteRetry: { maxAttempts, backoffMs: backoffMs.length !== 0 ? backoffMs : fallback.remoteRetry.backoffMs },
       buildLag: { incidentThresholdMin },
@@ -112,7 +119,7 @@ export interface UpdateSeatRow {
 export interface UpdateResultRow {
   readonly tab: string;
   readonly seat: string;
-  readonly result: 'updated' | 'waiting' | 'failed' | 'skipped';
+  readonly result: 'updated' | 'waiting' | 'failed' | 'skipped' | 'skipped-unreachable';
   readonly detail: string;
   readonly runtime?: string;
   /** Verified executed installed SHA for this row. */
@@ -303,6 +310,7 @@ export function loopViewAgentOf(command: readonly string[] | null | undefined): 
 }
 
 function skipReasonLabel(row: UpdateResultRow): string {
+  if (row.result === 'skipped-unreachable') return row.result;
   if (row.detail.startsWith('unidentified tab')) return 'unidentified';
   if (row.detail === 'exited') return 'exited';
   if (row.runtime === 'loop' || row.cause === 'loop-view') return 'loop-view';
@@ -317,7 +325,7 @@ export function railUpdateSummaryLine(rows: readonly UpdateResultRow[], carried 
   const updated = tabs.filter(row => row.result === 'updated').length;
   const waitingRows = tabs.filter(row => row.result === 'waiting').length;
   const carriedCount = Math.max(carried, waitingRows);
-  const skippedRows = tabs.filter(row => row.result === 'skipped');
+  const skippedRows = tabs.filter(row => row.result === 'skipped' || row.result === 'skipped-unreachable');
   const failed = rows.filter(row => row.result === 'failed').length;
   const skipByReason = new Map<string, number>();
   for (const row of skippedRows) {
@@ -337,7 +345,7 @@ export function updateSummary(rows: readonly UpdateResultRow[]): string {
   for (const row of rows) if (row.seat && !row.tab.endsWith(':*') && !nonEln.includes(row.runtime ?? '')) {
     const key = `${row.tab.split(':')[0]}:${row.seat}`;
     const prior = seats.get(key);
-    const rank = { skipped: 0, updated: 1, waiting: 2, failed: 3 } as const;
+    const rank = { 'skipped-unreachable': 0, skipped: 0, updated: 1, waiting: 2, failed: 3 } as const;
     if (!prior || rank[row.result] > rank[prior.result]) seats.set(key, row);
   }
   const values = [...seats.entries()];
@@ -349,7 +357,9 @@ export function updateSummary(rows: readonly UpdateResultRow[]): string {
   const eln = rows.filter(row => !row.tab.endsWith(':*') && row.seat && !nonEln.includes(row.runtime ?? ''));
   const tabCount = (result: UpdateResultRow['result']) => eln.filter(row => row.result === result).length;
   const unidentified = rows.filter(row => !row.tab.endsWith(':*') && !row.seat && row.detail.startsWith('unidentified tab')).map(row => safe(row.tab));
-  return `Done: migrated ${migrated} · waiting ${waiting.length}${waiting.length ? ` (${waiting.map(([name, row]) => `${safe(name)}: ${safe(row.detail)}`).join(', ')})` : ''} · unreachable ${failed.length}${failed.length ? ` (${failed.map(([name]) => safe(name)).join(', ')})` : ''}${failedHosts.length ? ` · unreachable hosts ${failedHosts.length} (${failedHosts.join(', ')})` : ''}\neln tabs: migrated ${tabCount('updated')} / waiting ${tabCount('waiting')} / unreachable ${tabCount('failed')} · other runtimes: ${others} (no migration needed)${unidentified.length ? `\nunidentified eln tabs: ${unidentified.length} (${unidentified.join(', ')}) — no seat identity, not migrated` : ''}`;
+  const skipped = rows.filter(row => row.result === 'skipped-unreachable');
+  const skippedLine = skipped.length ? `\nskipped-unreachable ${skipped.length} (${skipped.map(row => safe(row.tab)).join(', ')})` : '';
+  return `Done: migrated ${migrated} · waiting ${waiting.length}${waiting.length ? ` (${waiting.map(([name, row]) => `${safe(name)}: ${safe(row.detail)}`).join(', ')})` : ''} · unreachable ${failed.length}${failed.length ? ` (${failed.map(([name]) => safe(name)).join(', ')})` : ''}${failedHosts.length ? ` · unreachable hosts ${failedHosts.length} (${failedHosts.join(', ')})` : ''}\neln tabs: migrated ${tabCount('updated')} / waiting ${tabCount('waiting')} / unreachable ${tabCount('failed')} · other runtimes: ${others} (no migration needed)${skippedLine}${unidentified.length ? `\nunidentified eln tabs: ${unidentified.length} (${unidentified.join(', ')}) — no seat identity, not migrated` : ''}`;
 }
 
 /** REMOTE-UPDATE-TRANSPORT ④ (11-30): a remote host whose update failed is an incident owned by the update-all repair owner (kit/incident ·
@@ -361,8 +371,9 @@ export function remoteUpdateIncidents(rows: readonly UpdateResultRow[]): { raise
     if (!row.tab.endsWith(':*')) continue;
     const host = row.tab.slice(0, -2);
     if (!host || host === HERDR_HOST_NAME) continue;
-    if (row.result === 'failed') {
-      const panes = rows.filter(r => r.tab.startsWith(`${host}:`) && !r.tab.endsWith(':*') && r.result === 'failed').length;
+    if (row.result === 'failed' || row.result === 'skipped-unreachable') {
+      const panes = rows.filter(r => r.tab.startsWith(`${host}:`) && !r.tab.endsWith(':*')
+        && (r.result === 'failed' || r.result === 'skipped-unreachable')).length;
       raise.push({ host, detail: `els update-all: remote host ${host} not updated — ${row.detail} · ${panes} tab(s) left on their old build` });
     } else if (row.result === 'updated') resolve.push(host);
   }
@@ -720,7 +731,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     return raw && raw.length !== 0 ? raw : undefined;
   };
   const sender = deps.sender();
-  if (sender !== 'OP' && sender !== 'RES-INFRA') return { ok: false, rows: [], reason: 'operator-seat-required' };
+  if (!sender || (!isOpFaceSeat(sender) && sender !== 'RES-INFRA')) return { ok: false, rows: [], reason: 'operator-seat-required' };
   const approved = deps.expectedDesired;
   if (approved !== undefined && (!SHA.test(approved) || deps.target().desired?.toLowerCase() !== approved.toLowerCase()))
     return { ok: false, rows: [], reason: 'approved-desired-changed' };
@@ -998,7 +1009,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     if (pane.reach === 'local' && pane.state !== 'exited' && isTriggersMonitor(pane)) {
       rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'skipped',
         detail: 'read-only triggers monitor', cause: 'triggers-monitor' });
-    } else if (deps.baton && pane.seat === 'OP' && pane.reach === 'local' && pane.state !== 'exited'
+    } else if (deps.baton && isOpFaceSeat(pane.seat) && pane.reach === 'local' && pane.state !== 'exited'
       && !nonElnRuntimes.includes(pane.kind ?? '')) {
       deferredOp.push(pane);
     } else {
@@ -1031,7 +1042,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
       if (candidates.some(seat => pending.has(seat))) return; // a candidate is still restarting: keep waiting
       await skipOp('acting-unhealthy'); return;
     }
-    const oldPids = current.filter(row => row.kind === 'tui' && row.seat === 'OP').map(row => row.ownerPid);
+    const oldPids = current.filter(row => row.kind === 'tui' && isOpFaceSeat(row.seat)).map(row => row.ownerPid);
     let handed: { ok: boolean; reason?: string };
     try { handed = await baton.hand(`update-all migration to ${pinnedSha.slice(0, 12)}`, oldPids, chosen); }
     catch (error) { handed = { ok: false, reason: error instanceof Error ? error.message : String(error) }; }
@@ -1090,7 +1101,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
       if (!restarted || next.sessionId !== wait.sessionId || !statePreserved || next.build?.source !== 'installed'
         || next.build.sha.toLowerCase() !== pinnedSha) continue;
       let detail = pinnedSha.slice(0, 12);
-      if (seat === 'OP' && deps.baton) {
+      if (isOpFaceSeat(seat) && deps.baton) {
         let back = false;
         try { back = await deps.baton.giveBack(`update-all: new OP ${next.ownerPid} on ${pinnedSha.slice(0, 12)}`); } catch { back = false; }
         detail += back ? ' · baton returned' : ' · baton return pending';

@@ -1,0 +1,52 @@
+# GUARDIAN-LOAD-ACT-BODY (0.4.20 P0 · CEO 12-19 13:3x «수호자가 부하를 줄일 수 있는 몸도 조치») — the guardian's host-load relief organ.
+#
+# S: 12-19 — a lane host ran load 302 on 32 cores for days. Causes: a file-event daemon at 27 GB · two sim-world-runner processes
+#    whose parent was gone (PPID 1 · 2 days+ · 145 % CPU · started in hand work trees) · a 2-day-old elanous session · a root-wide
+#    rg. A Claude seat killed the exact PIDs by hand → load 47. The guardian saw «host-overload» but its organs for it
+#    (body-zombie-reconcile · capacity-provision-repair) had no body: the brain could only name them.
+# C: route-away / input-cut steer NEW work off a hot host; nothing took load OFF it, and the t-killer's targets never matched
+#    a runner started from a hand work tree.
+# Q: which ladder lets the guardian relieve a saturated host by itself without ever killing what it cannot prove is ours?
+# A: (src/kit/host-load-relief) every pulse reads each probed host's load/ncpu (the world-ledger host list the pulse already
+#    probes); a host over `over_load_per_cpu` for `sustain_min` → ① drain (close its lane rooms · guardian host clamp ⊕ res hold)
+#    ② reap only «certain orphans»: our user · PPID 1 · command matches `orphan_targets` · older than its age · no live
+#    registration holds its group · not tolerated (kit/immune planKill ⊕ Treg · kill = kit/reap killExact, exact PID TERM→KILL)
+#    ③ hot processes it may not touch (system daemons · user apps · els holders · TUI sessions) → one OP card «사람 판단»
+#    ④ load/ncpu back under `recover_load_per_cpu` → the drain is released. Every act is one ledger row with before / after load.
+# 세 얼굴: 관측 = <stateRoot>/loop-agents/guardian/host-load-relief.jsonl (facts · acts · before/after) ⊕ the macrophage
+#          `host-load-host` rows · 판단 근거 = this file (ledger overlay: graphs/policies/ops-values.yaml) · 수복과 인계 = drain /
+#          orphan reap / release by the guardian · everything else = the OP card (a person decides).
+# No shadow mode: `enabled: false` is the repair switch (observe + facts only), not a rehearsal mode.
+version: 1
+enabled: true
+# 출처: 12-19 incident 302/32 = 9.4 for days · host_load_per_cpu_max (1.0, guardian agent.yaml) is the routing headroom, not
+# the act line — 3× the cores is saturation no queueing explains.
+over_load_per_cpu: 3.0
+# 출처: guardian pulse cadence (pulse every ~5 min) — two pulses over in a row before acting; a single build spike does not drain.
+sustain_min: 10
+# 출처: half of the act line — hysteresis so a drained host does not flap (drain ↔ release) around one threshold.
+recover_load_per_cpu: 1.5
+# 출처: guardian agent.yaml fire_input_cut_ttl_min order of magnitude — renewed every pulse while the host stays over.
+drain_hold_min: 60
+# 출처: guardian agent.yaml subs[neuron].fire input-cut args.stages — the lanes whose rooms a drained host closes.
+drain_stages: [test, impl]
+# 출처: one facts row per host per this window while over (a repeated pulse in the same window writes none).
+facts_every_min: 10
+# 출처: kit/immune immune.yaml storm cap order — at most this many exact-PID reaps per host per pulse.
+reap_per_tick_max: 8
+# 출처: top of `ps` by CPU kept on each facts row (enough to name the culprit · small rows).
+top_procs: 8
+# 출처: a process at or above this % CPU that the guardian may not reap is named on the OP card.
+human_card_min_cpu: 80
+# 출처: one OP card per host per this window.
+human_card_every_min: 60
+# «Certain orphans» — our user · PPID 1 · older than max_age_min · these command shapes only (kit/immune KillerTarget form).
+# 출처: 12-19 incident (`bun scripts/sim-world-runner.ts` from hands/HAND-03/work/… and hands/HAND-05/mission-…, 2 days+).
+orphan_targets:
+  - { id: relief-sim-world-runner, command: '(^|/)(bun|node)\s.*scripts/sim-world-runner\.ts', max_age_min: 120, min_cpu: 0 }
+  - { id: relief-hand-work, command: '(^|/)(bun|node)\s.*/hands/[^/\s]+/(work|mission-)', max_age_min: 120, min_cpu: 0 }
+# Never reaped here, whatever the command shape (card only) — added to immune-killer.yaml tolerance_classes.
+never_reap:
+  - { class: system-daemon, command: '(^|/)(fseventsd|mds|mds_stores|mdworker\S*|kernel_task|launchd|WindowServer)(\s|$)|^/System/|^/usr/(libexec|sbin)/' }
+  - { class: user-app, command: '/Applications/|\.app/Contents/' }
+  - { class: els-holder, command: 'holder-main\.ts|\bels\b.*\bholder\b' }

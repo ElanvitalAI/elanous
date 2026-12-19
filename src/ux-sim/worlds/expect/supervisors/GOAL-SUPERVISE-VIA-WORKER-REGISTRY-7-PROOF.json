@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SUPERVISE-VIA-WORKER-REGISTRY-7-PROOF": {
+      "expect": "green",
+      "greenSince": "SUPERVISE-VIA-WORKER-REGISTRY-7",
+      "reason": "Exactly one hand migration, orphan stop and overdue card. Reopening preserves all six rows and one stop. The exited child and unknown-parent child trigger no further action."
+    }
+  }
+}

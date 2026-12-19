@@ -111,7 +111,7 @@ const CLASS_OF = { person: 'person', seat: 'agent', coach: 'agent', loop: 'loop'
 const ANSWERS_OF = (a: true | false | 'budget'): GuideActor['answers'] => (a === true ? 'yes' : a === false ? 'no' : 'budget');
 
 /** Seats federation.yaml retired (`org.seats.<X>: null`) — not actors of today's world. */
-function retiredSeats(text: string | null): Set<string> {
+export function retiredSeats(text: string | null): Set<string> {
   if (!text) return new Set();
   try { return new Set(Object.entries(obj(obj(obj(parse(text)).org).seats)).filter(([, v]) => v === null).map(([k]) => k.toUpperCase())); } catch { return new Set(); }
 }

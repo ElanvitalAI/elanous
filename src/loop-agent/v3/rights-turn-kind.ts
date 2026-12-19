@@ -36,7 +36,7 @@ import type { ActionResult, AgentBody, Observation, PlannedAction, VoiceLlm } fr
 import { agentHome } from '../memory.js';
 import { pv } from '../policy-context.js';
 import { loadRights, rightsPrompt, runRight, type RightOutcome, type RightsPorts, type RightsTable } from '../../kit/agent-rights/index.js';
-import { supplySnapshot, offered, prescription, judgeEffect, type Supply, type Effect } from './rights-turn-supply.js';
+import { supplySnapshotWhy, offered, prescription, judgeEffect, type Supply, type Effect } from './rights-turn-supply.js';
 import { readPullJournal, withPullLock, writePullJournal } from './rights-turn-kind.pull-state.js';
 
 export const RIGHTS_TURN_KIND = 'rights-turn.observe';
@@ -193,8 +193,12 @@ export interface RightsTurnDeps {
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
   /** BRD-SUPPLY-PULL-HONEST-KPI — the working board ⊕ the next scheduled board (null = none) · null = unread */
   boards?(): { current: string; next: string | null; later?: readonly string[] } | null;
+  /** Instance owning the roster and checklist. */
+  rosterRoot?: string;
   /** ready cells on a board (yellow · unowned · predecessors met · done criterion), rank order */
   readyOn?(version: string): Array<{ id: string; priority: string | null }>;
+  /** ELAN-BODYLESS-ORGAN-RUNTIME: the shared prescription ladder — an unknown control KPI opens one «관측 결함» row (absent = none) */
+  ladder?: import('../../kit/elan-resident/ladder.js').LadderPort;
 }
 
 interface TurnState { effect?: Effect; lastTurnAt: string | null; lastLever?: { row: string; at: string } | null; leverAsks?: string[]; turns: Array<{ at: string; done: number; refused: number; denied: number; lines: string[]; pull?: { beforeSum: number; afterSum: number; moved: number } }> }
@@ -271,7 +275,25 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       ...(st.turns.length ? [`마지막 턴 ${st.turns.at(-1)!.at.slice(5, 16)}Z · 행동 ${st.turns.at(-1)!.done} · 거절 ${st.turns.at(-1)!.refused} · 거부 ${st.turns.at(-1)!.denied}`] : [])];
     supply = null;
     if (stale) return { kpi: null, subjects: [], facts: [stale, ...facts], unreadable: stale };
-    supply = !tabLive && spec.brain && spec.pull ? supplySnapshot(env.stateRoot, deps, spec.pull, ctx.now, pv('situation_stale_min', 30)) : null;
+    const snap = !tabLive && spec.brain && spec.pull ? supplySnapshotWhy(env.stateRoot, deps, spec.pull, ctx.now, pv('situation_stale_min', 30)) : null;
+    supply = snap?.supply ?? null;
+    // ELAN-BODYLESS-ORGAN-RUNTIME ②: the control KPI unknown is a «관측 결함» row to its producer (ladder · ownerless → policy), never a
+    // quiet «? · 행동 0/0» · a measured snapshot closes it
+    if (snap && env.card.kpi.name === 'pickable_per_idle' && deps.ladder) {
+      try {
+        const lad = require('../../kit/elan-resident/ladder.js') as typeof import('../../kit/elan-resident/ladder.js');
+        // the streak lives beside the turn state (one small file · the same step the resident organ pass runs: climb after N · close on a value)
+        const marksFile = join(home, 'elan-blind-marks.json');
+        let marks: Record<string, string> = {};
+        try { marks = JSON.parse(readFileSync(marksFile, 'utf8')) as Record<string, string>; } catch { marks = {}; }
+        if (!snap.supply) facts.push(`pickable_per_idle 모름 — ${snap.why}`);
+        facts.push(...lad.blindKpiStep(deps.ladder, marks, { agent: card.id, kpi: 'pickable_per_idle', dir: 'at_least', target: ratioTarget, blind: !snap.supply,
+          value: snap.supply ? snap.supply.ratio : null, owner: null, why: snap.supply ? '' : `모름: ${snap.why}` }, ctx.now));
+        for (const st of deps.ladder.sweep(card.id, k => (k === 'pickable_per_idle' && snap.supply ? snap.supply.ratio : null), ctx.now))
+          facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+        mkdirSync(home, { recursive: true }); writeFileSync(marksFile, JSON.stringify(marks));
+      } catch { /* the ledger is observation */ }
+    } else if (snap && !snap.supply && env.card.kpi.name === 'pickable_per_idle') facts.push(`pickable_per_idle 모름 — ${snap.why}`);
     if (supply && spec.brain) {
       if (st.effect && st.effect.after === undefined) {
         judgeEffect(env.stateRoot, card.id, st.effect, supply, ctx.now);
@@ -347,11 +369,32 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
     return [...out.filter(x => x.target.split(':')[1] !== last), ...out.filter(x => x.target.split(':')[1] === last)];
   };
 
+  const roster = () => {
+    if (card.id !== 'brd' || tabLive || !spec?.pull || !deps.rosterRoot) return;
+    const boards = deps.boards?.();
+    if (!boards) return;
+    const { rosterRefill } = require('../../kit/work-pull/refill.js') as typeof import('../../kit/work-pull/refill.js');
+    return rosterRefill(deps.rosterRoot, boards);
+  };
+  const refillTarget = 'roster:refill';
+  const reviewTarget = 'roster:review';
   const plan = (obs: Observation, ctx: { now: Date; card?: { rights: { cooldownMin: number } }; state?: { acted: Record<string, string> } }): PlannedAction[] => {
-    if (!obs.subjects.length) return [];
-    const target = obs.subjects[0]!.id;
-    if (supply || !turnCooling(target, ctx)) return [{ action: RIGHTS_TURN_ACTION, target, why: `${obs.subjects[0]!.summary} — 행동권 표에서 고르는 한 턴` }];
-    return leverCandidates(ctx, ctx.card?.rights.cooldownMin ?? card.rights.cooldownMin).slice(0, 1);
+    const refill = roster();
+    if (refill && !refill.review) return [{ action: RIGHTS_TURN_ACTION, target: refillTarget, why: refill.why }];
+    // A review has its own cooldown and failure streak. Keep the KPI response eligible
+    // even when the runtime parks the review or the card allows only one action.
+    const actions: PlannedAction[] = [];
+    if (obs.subjects.length) {
+      const target = obs.subjects[0]!.id;
+      if (supply || !turnCooling(target, ctx)) actions.push({ action: RIGHTS_TURN_ACTION, target, why: `${obs.subjects[0]!.summary} — 행동권 표에서 고르는 한 턴` });
+      else actions.push(...leverCandidates(ctx, ctx.card?.rights.cooldownMin ?? card.rights.cooldownMin).slice(0, 1));
+    }
+    if (refill) {
+      const review = { action: RIGHTS_TURN_ACTION, target: reviewTarget, why: refill.why };
+      if (ctx.state?.acted[`${RIGHTS_TURN_ACTION}:${reviewTarget}`]) actions.push(review);
+      else actions.unshift(review);
+    }
+    return actions;
   };
 
   /** One lever (RIGHTS_NEXT_LEVER_ACTION): `lever:<pull.action>` = the policy pull outside the turn gate (it never stamps the turn) ·
@@ -610,8 +653,13 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
       [RIGHTS_TURN_ACTION]: {
         describe: 'KPI 가 목표를 어기면 한 LLM 턴 — 행동권 표(rights_turn.rights)에서 명령을 골라 실행(인자 꼴 검사 · 셸 없음 · 거부 목록 = L0 카드 1장)',
         // BRD-BREACH-COOLDOWN-NEXT-LEVER: the turn paces on turn_every_min (the phase knob · ACCEL 15) — not the card's cooldown 30 too
-        cooldownMin: target => target === 'supply:breach' ? 0 : pv('turn_every_min', 30),
-        run: (target, ctx) => { if (ctx.card && ctx.card.id === env.card.id) card = flowPolicyCard(ctx.card); return turn(target, ctx.now); },
+        cooldownMin: target => target === refillTarget || target === 'supply:breach' ? 0 : pv('turn_every_min', 30),
+        run: (target, ctx) => {
+          if (ctx.card && ctx.card.id === env.card.id) card = flowPolicyCard(ctx.card);
+          if (target === refillTarget || target === reviewTarget) return withPullLock(home, async () =>
+            roster()?.apply(ctx.now) ?? { ok: true, line: 'Roster already reconciled' });
+          return turn(target, ctx.now);
+        },
       },
       [RIGHTS_NEXT_LEVER_ACTION]: {
         describe: '흐름 KPI 위반 중 턴이 쿨다운이면 다음 지렛대 하나 — rights_turn.breach 후보 순서(직전 지렛대는 뒤로) · LLM 없음 · 정책 당김(cell-move) 또는 준비 칸 하나 배정 요청(ask-dsp)',
@@ -630,6 +678,7 @@ export function createRightsTurnBody(env: BodyEnv, deps: RightsTurnDeps = liveRi
 export function liveRightsTurnDeps(env: BodyEnv): RightsTurnDeps {
   const card = env.card;
   return {
+    ...(() => { try { return { ladder: (require('../../kit/elan-resident/ladder.js') as typeof import('../../kit/elan-resident/ladder.js')).liveLadder(env.stateRoot) }; } catch { return {}; } })(),
     spec: () => rightsTurnSpecOf(card.id),
     table: ref => loadRights(ref, REPO),
     measure(key) {
@@ -702,6 +751,7 @@ export function liveRightsTurnDeps(env: BodyEnv): RightsTurnDeps {
       },
     },
     post: (key, to, body, kind) => (require('../live.js') as typeof import('../live.js')).livePostResult(env.stateRoot, card, card.id)(key, to, body, kind),
+    rosterRoot: (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot(),
     boards() {
       try {
         const wv = require('../../release-loop/working-version.js') as typeof import('../../release-loop/working-version.js');

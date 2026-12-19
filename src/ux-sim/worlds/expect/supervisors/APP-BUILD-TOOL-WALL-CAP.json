@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-BUILD-TOOL-WALL-CAP": {
+      "expect": "green",
+      "reason": "A long app_build finishes and a cancelled owner presentation resumes by polling the same approval once authenticated.",
+      "greenSince": "APP-BUILD-TOOL-WALL-CAP"
+    }
+  }
+}

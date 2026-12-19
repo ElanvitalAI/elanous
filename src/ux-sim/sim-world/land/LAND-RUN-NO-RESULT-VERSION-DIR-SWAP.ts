@@ -6,9 +6,11 @@
 // mid-run → the job sees no ENOENT and no lost cwd, the folder now carries the new copy, and the running copy sits aside
 // under versions/.retired-* for prune. No shadow mode: the real installer and a real child process.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { liveDeskStore, liveLaunch, loadJobKinds, runJobOnce } from '../../../kit/gate-desk/live.js';
+import { submit } from '../../../kit/gate-desk/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -46,7 +48,11 @@ const errors = []; let reads = 0;
 writeFileSync(ready, '1');
 const tick = () => {
   try { process.cwd(); } catch (e) { errors.push('cwd ' + e.code); }
-  for (const p of [abs, 'src/land/land-desk.ts']) { try { readFileSync(p, 'utf8'); reads++; } catch (e) { errors.push(p + ' ' + e.code); } }
+  for (const p of [abs, 'src/land/land-desk.ts']) { try {
+    const source = readFileSync(p, 'utf8');
+    if (p !== abs && !source.includes("'A'")) errors.push('cwd switched versions');
+    reads++;
+  } catch (e) { errors.push(p + ' ' + e.code); } }
   if (existsSync(stop)) { writeFileSync(out, JSON.stringify({ reads, errors: [...new Set(errors)] })); process.exit(0); }
   setTimeout(tick, 5);
 };
@@ -75,16 +81,66 @@ export async function runVersionDirSwap(root: string, installer = join(REPO, 'sc
   const versions = existsSync(join(prefix, 'versions')) ? readdirSync(join(prefix, 'versions')).sort() : [];
   const observed = { secondInstall: second.status, jobErrors: result.errors, reads: result.reads, currentMark: current.trim(), versions };
   if (second.status !== 0) return { ...fail('second install', { ...observed, stderr: second.stderr.slice(-600) }), observed };
-  if (result.errors.length) return { ...fail('running job lost its version folder', observed), observed };
+  if (code !== 0 || !result.reads || result.errors.length) return { ...fail('running job lost its version folder', observed), observed };
   if (!current.includes("'B'")) return { ...fail('folder does not carry the new copy', observed), observed };
   if (!versions.some((v) => v.startsWith(`.retired-${VERSION}-`)) || versions.some((v) => v.startsWith('.stage-'))) return { ...fail('running copy not set aside for prune', observed), observed };
   return { ok: true, observed };
 }
 
+// Force the fallback too: a running child switches current and loses its own version before its lazy read.
+function forcedRemoval(ctx: SimWorldScenarioContext, kind: 'land-run' | 'land-finisher'): SimWorldScenarioOutcome {
+  const root = join(ctx.universeRoot, kind);
+  const entry = 'node_modules/elanous/bin/elanous.mjs';
+  const old = join(root, 'versions', 'A');
+  const bin = join(old, entry);
+  const replacement = join(root, 'versions', 'B', entry);
+  mkdirSync(dirname(bin), { recursive: true });
+  mkdirSync(dirname(replacement), { recursive: true });
+  const current = join(root, 'current');
+  symlinkSync(old, current);
+  writeFileSync(bin, `
+    import { unlinkSync, symlinkSync, rmSync, readFileSync } from 'node:fs';
+    unlinkSync(${JSON.stringify(current)});
+    symlinkSync('versions/B', ${JSON.stringify(current)});
+    rmSync(${JSON.stringify(old)}, { recursive: true });
+    readFileSync(new URL('../src/land-graph/land-desk.ts', import.meta.url));
+  `);
+  writeFileSync(replacement, `
+    console.log(JSON.stringify(process.argv[4] === 'land-one'
+      ? { rc: 0, text: 'B' } : { result: { jobs: {}, outcomes: [], mark: 'B' } }));
+  `);
+  const store = liveDeskStore(root);
+  const { job } = submit(store, loadJobKinds(), { kind, by: 'sim', params: {
+    pr: '42', head: 'a'.repeat(40), n: '1', retry: '0', batch: 'batch-1',
+  } }, Date.now());
+  store.write({ ...job, status: 'running', host: 'sim' });
+  const retry = runJobOnce(root, job.key, Date.now, { landBin: bin });
+  const events = readFileSync(join(store.root, 'events.jsonl'), 'utf8');
+  ctx.recorder.event('version-loss', { kind, status: retry?.status, infraAttempts: retry?.infraAttempts });
+  if (existsSync(old) || retry?.status !== 'queued' || retry.attempt !== 2 || retry.infraAttempts !== 1
+      || !events.includes('"why":"infra version-swap"') || events.includes('no land result (exit 1)')) {
+    return fail('version loss did not requeue as infrastructure', { retry, events });
+  }
+  let selected: string | undefined;
+  liveLaunch(retry, (_args, opts) => {
+    selected = opts?.bin;
+    return { pid: 42, on() {}, unref() {} } as unknown as ReturnType<typeof spawn>;
+  }, bin);
+  if (selected !== join(current, entry)) return fail('retry missed current install', { selected });
+  store.write({ ...retry, status: 'running', host: 'sim' });
+  const done = runJobOnce(root, job.key, Date.now, { landBin: selected });
+  if (done?.status !== 'done' || done.result?.rc !== 0 || !done.result.receiptPath) return fail('retry failed', done);
+  const receipt = JSON.parse(readFileSync(done.result.receiptPath, 'utf8'));
+  if (receipt.attempt !== 2 || (kind === 'land-run' ? receipt.text : receipt.result?.mark) !== 'B') return fail('wrong retry receipt', receipt);
+  return { ok: true };
+}
+
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const r = await runVersionDirSwap(join(ctx.universeRoot, 'version-dir-swap'));
   ctx.recorder.event('version-dir-swap', ((r as { observed?: Record<string, unknown> }).observed ?? {}) as Record<string, unknown>);
-  return r.ok ? { ok: true } : { ok: false, reason: r.reason, diff: r.diff };
+  if (!r.ok) return { ok: false, reason: r.reason, diff: r.diff };
+  const land = forcedRemoval(ctx, 'land-run');
+  return land.ok ? forcedRemoval(ctx, 'land-finisher') : land;
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

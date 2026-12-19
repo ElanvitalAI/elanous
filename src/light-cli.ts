@@ -31,6 +31,11 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   // The legacy msg command maps parser failures to rc 2; use an override only
   // there so the other roots retain their native Commander exit behavior.
   if (route === 'msg-list' || route === 'msg') program.exitOverride();
+  let setParseError = '';
+  if (route === 'release-set') {
+    program.exitOverride();
+    program.configureOutput({ writeErr: (message) => { setParseError += message; } });
+  }
   if (row.module && row.register) {
     const registrar = await import(new URL(`../${row.module}`, import.meta.url).href);
     const parent = row.mount && row.mount !== 'root' ? program.command(row.mount) : program;
@@ -124,6 +129,13 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
     await program.parseAsync(['node', 'elanous', ...process.argv.slice(2)]);
   } catch (error) {
     if (error instanceof CommanderError) {
+      if (route === 'release-set' && error.code === 'commander.unknownOption') {
+        // Commander checks unknown options before running the action.
+        const { runCli } = await import('./index.js');
+        await runCli();
+        return;
+      }
+      if (setParseError) process.stderr.write(setParseError);
       process.exitCode = ['commander.helpDisplayed', 'commander.version'].includes(error.code) ? 0 : (route === 'msg' || route === 'msg-list') ? 2 : error.exitCode;
       return;
     }

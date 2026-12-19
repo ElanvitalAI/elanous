@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FLEET-CONDUCTOR-HONOR-CLAIM-FREEZE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FLEET-CONDUCTOR-HONOR-CLAIM-FREEZE-PROOF.ts }

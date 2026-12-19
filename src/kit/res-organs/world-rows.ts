@@ -62,7 +62,7 @@ export interface Hypothesis { readonly id: string; readonly text: string; readon
 export interface OutputExpect { readonly measure: string; readonly atLeast: number; readonly owner: string; readonly hypotheses: readonly Hypothesis[] }
 export interface TickExpect { readonly graph: string; readonly maxAgeMin: number; readonly owner: string; readonly hypotheses: readonly Hypothesis[] }
 export interface PipelinePolicy { readonly snapshotMaxAgeMin: number; readonly expect: readonly OutputExpect[]; readonly ticks: readonly TickExpect[]; readonly unconfirmed: readonly string[]; readonly verifyTimeoutSec: number }
-export const WORLD_ACTIONS = ['spot-launch', 'spot-retire', 'host-quarantine', 'host-revive', 'spot-onboard', 'account-lease', 'clamp-clear', 'registry-reconcile', 'suspect', 'body-sweep', 'worktree-reclaim'] as const;
+export const WORLD_ACTIONS = ['spot-launch', 'spot-retire', 'host-quarantine', 'host-revive', 'spot-onboard', 'account-lease', 'clamp-clear', 'registry-reconcile', 'suspect', 'body-sweep', 'worktree-reclaim', 'disk-reclaim'] as const;
 export type WorldAction = typeof WORLD_ACTIONS[number];
 
 export function parseWorldRowsPolicy(text: string, vars: Readonly<Record<string, string>> = {}): { policy: WorldRowsPolicy | null; errors: string[] } {
@@ -79,6 +79,7 @@ export function parseWorldRowsPolicy(text: string, vars: Readonly<Record<string,
   for (const a of WORLD_ACTIONS) {
     const d = rawDoors[a];
     if (a === 'clamp-clear' || a === 'suspect' || a === 'host-revive') continue;   // clamp-clear: in-process (the guardian's own file) · suspect: the hypotheses below are its steps
+    if (a === 'disk-reclaim' && d === undefined) continue;   // GUARDIAN-SITUATION-BOARD-HEAL: the board ladder's door · optional (older policies have none)
     if (!isObj(d) || !Array.isArray(d.steps) || !d.steps.length) { errors.push(`doors.${a}: steps required`); continue; }
     const steps: DoorStep[] = [];
     for (const [i, s] of d.steps.entries()) {
@@ -441,9 +442,11 @@ export function runDoor(d: DoorAction, vars: Readonly<Record<string, string>>, f
 export interface ActRow { readonly at: string; readonly action: string; readonly target: string; readonly ok: boolean; readonly line: string; readonly via: 'brain' | 'auto' }
 export interface OutcomeRow { readonly at: string; readonly action: string; readonly target: string; readonly actAt: string; readonly outcome: 'healed' | 'no-effect' | 'failed' }
 /** Acts past `afterMin` with no outcome yet → healed (its choice left the table) · no-effect (still offered) · failed (the act failed). Pure. */
-export function dueOutcomes(acts: readonly ActRow[], judged: ReadonlySet<string>, stillOffered: (action: string, target: string) => boolean, nowMs: number, afterMin: number): OutcomeRow[] {
+export function dueOutcomes(acts: readonly ActRow[], judged: ReadonlySet<string>, stillOffered: (action: string, target: string) => boolean, nowMs: number, afterMin: number,
+  defer: (action: string, target: string) => boolean = () => false): OutcomeRow[] {
   const at = new Date(nowMs).toISOString();
-  return acts.filter(a => !judged.has(`${a.action}:${a.target}:${a.at}`) && nowMs - Date.parse(a.at) >= afterMin * 60_000)
+  // GUARDIAN-SITUATION-BOARD-HEAL: a deferred act (its target unobserved this pulse) stays unjudged — judged on a later reading
+  return acts.filter(a => !judged.has(`${a.action}:${a.target}:${a.at}`) && nowMs - Date.parse(a.at) >= afterMin * 60_000 && !defer(a.action, a.target))
     .map(a => ({ at, action: a.action, target: a.target, actAt: a.at, outcome: !a.ok ? 'failed' : stillOffered(a.action, a.target) ? 'no-effect' : 'healed' }));
 }
 

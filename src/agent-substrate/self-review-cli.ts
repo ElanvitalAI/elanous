@@ -67,6 +67,9 @@ import { classifyFinding, findingClaim, loadInterRoundPolicy, type InterRoundPol
 import { assessDeltaEdges, consolidateDeltaPrior, deltaPriorEdges, sameDeltaClaim, sameDeltaWording, type DeltaEdgeAssessment, type DeltaPriorConsolidation } from '../kit/review-loop/delta-prior.js';
 import { isLandGateWaiver } from '../kit/review-loop/land-gate-waiver.js';
 import { applyR1Door, diffSize, loadR1DoorPolicies, observeR1Round, r1CapState, recordR1Door, type R1DoorResult } from './review-r1-door.js';
+import { liveDirectionPost, observeReviewRounds, planReviewRoundsLive, type BoardPort, type PostPort } from '../kit/review-rounds/live.js';
+import type { ReviewRoundsField } from '../kit/review-rounds/index.js';
+import { readPrReviewRows } from '../kit/review-loop/r1-eval.js';
 import { remoteUrlVia } from '../git-fs/origin-url.js';
 import { judSeatForSavePrefix, signJudVerdict } from '../kit/verdict-sign/index.js';
 import { appendDecompositionContext, loadReviewerContext, renderReviewerContextStatus, reviewerContextOutput, type DecompositionLookupResult, type LoadedReviewerContext, type ReviewerContextOptions } from './self-review-context.js';
@@ -201,6 +204,10 @@ export interface SelfReviewCliOpts extends ReviewerContextOptions {
 
 /** 셸/네트워크/로그 경계 — 테스트는 전부 대역으로 채운다. */
 export interface SelfReviewCliDeps {
+  /** REVIEW-ROUNDS-6COURSE: board port (tests / sim) · default = the live board (kit/review-rounds/live.ts liveBoard). */
+  reviewRoundsBoard?: BoardPort;
+  /** REVIEW-ROUNDS-6COURSE: direction-required mail port (tests / sim) · default = the live msg store. */
+  reviewRoundsPost?: PostPort;
   reviewScenePass?: typeof reviewScenePass;
   /** Message boundary for isolated review tests. */
   requestClassification?: typeof requestSecurityClassification;
@@ -3968,6 +3975,12 @@ export async function runSelfReviewCliCommand(
               // REVIEW-TRIAGE-AT-HAND-DOOR: the mix saved the lane's row — observe it here (ledger ⊕ status ⊕ reject comment), once.
               const seen = observeR1Round({ root: effectiveInstanceRoot(), row: enriched, pr, head: pinnedHead, now: new Date(deps.now()), gh: deps.gh });
               if (seen.error || seen.commented !== undefined) deps.log('review.r1-observed', { pr, head: pinnedHead, ...seen }, { level: seen.error || (seen.commented ?? 0) !== 0 ? 'warn' : 'info' });
+              // REVIEW-ROUNDS-6COURSE: the mix-saved row's course / direction observation (the head's own row only · same as the single path).
+              if (!saved.scope) {
+                const seenRounds = observeReviewRounds({ root: effectiveInstanceRoot(), row: enriched, pr, head: pinnedHead, now: new Date(deps.now()),
+                  gh: deps.gh, post: deps.reviewRoundsPost ?? liveDirectionPost() });
+                if (seenRounds.error || seenRounds.wrote.length) deps.log('review.rounds-observed', { pr, head: pinnedHead, ...seenRounds }, { level: seenRounds.error ? 'warn' : 'info' });
+              }
               const classificationStatus = requestSavedClassification({ path: saved.path, pr, head: pinnedHead,
                 result: normalized.result, from: opts.classificationFrom, to: opts.classificationTo, request: deps.requestClassification,
                 currentHead: () => { const current = prHeadCommit(pr, deps); return current.state === 'known' ? current.value : undefined; } });
@@ -5779,6 +5792,24 @@ async function runSelfReviewCliCommandPinned(
           core: r1Door.r1.core.length, ...(r1Door.gate ? { open: r1Door.gate.open.length, late: r1Door.gate.late.length } : { counts: r1Door.r1.counts }) }, { level: 'info' });
       }
     }
+    // REVIEW-ROUNDS-6COURSE (CEO 12-13 «1라운드 6꼴 트리아지» · 12-19): the r1 FAIL picks ONE course (PR fixed) · every round carries the
+    // round number, the r1 core closure and — from review-rounds.yaml direction_by — `directionRequired` when no direction is recorded.
+    // Same door for every reviewer (hand · fleet · subagent · delegation): this is the `eln self review` door itself.
+    let roundsPlan: { field: ReviewRoundsField; print: string } | null = null;
+    if (r1Door && r1Pol) {
+      try {
+        const roundsRoot = effectiveInstanceRoot();
+        const writerSeat = (() => { try { return resolveWriterSeat({ pr: { body, headRef: prHeadRef(pr, deps)?.branch } }, liveWriterRules()).seat ?? null; } catch { return null; } })();
+        roundsPlan = planReviewRoundsLive({ pr, head: diffRead.headCommit, root: roundsRoot, mode: r1Door.mode, r1Head: r1Door.r1.head,
+          r1Core: r1Door.r1.core.map(c => c.text), open: r1Door.gate ? r1Door.gate.open.length : r1Door.r1.core.length,
+          splitSuggested: r1Door.r1.splitSuggested, roundCap: r1Pol.r1.roundCap, rows: readPrReviewRows(pr, roundsRoot),
+          title, body, owner: writerSeat, gh: deps.gh, ...(deps.reviewRoundsBoard ? { board: deps.reviewRoundsBoard } : {}) });
+        if (roundsPlan) deps.log('review.rounds', { pr, head: diffRead.headCommit, round: roundsPlan.field.round, course: roundsPlan.field.course?.course ?? null,
+          directionRequired: roundsPlan.field.directionRequired, r1Open: roundsPlan.field.r1Core.open }, { level: roundsPlan.field.directionRequired ? 'warn' : 'info' });
+      } catch (error) {
+        deps.log('review.rounds-error', { pr, head: diffRead.headCommit, error: safeLogText(error instanceof Error ? error.message : String(error), 300) }, { level: 'warn' });
+      }
+    }
     // ⛔ 금지 백엔드가 낸 판정은 «근거 거부»다 — verdict·mustFix 를 그대로 실어 보내면 읽는 쪽이
     //    그것을 착지 판정으로 쓴다(관문도 reviewed===true 를 근거 조건으로 본다).
     const refusalOverride = landingGateAdmitted ? {} : { reviewed: false, verdict: null, refusal: 'review-forbidden-acp-backend' as const };
@@ -5907,7 +5938,7 @@ async function runSelfReviewCliCommandPinned(
       split: { core: openCore({ findings: classified }).length, edge: classified.filter(f => f.class === 'edge').length }, demotions };
     const resultOutput = { pr, model: selectedModel, ...jsonReview,
       ...(resolved ? { coreProofs: resolved.coreProofs, coreClear: resolved.coreClear } : {}),
-      reviewSplit, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), findings: classified, edgeRecipes: recipes,
+      reviewSplit, modelVerdict: modelVerdictRaw, ...(r1Door ? r1Door.fields : {}), ...(roundsPlan ? { reviewRounds: roundsPlan.field } : {}), findings: classified, edgeRecipes: recipes,
       mustFix: openCore({ findings: classified }).map(f => f.text),
       shouldFix: classified.filter(f => f.class === 'edge' && !f.fixed).map(f => f.text),
       // REVIEW-DELTA-UNPARSED-CARRYOVER: a FAIL whose only must is the parse placeholder is marked as this round's reviewer-tool
@@ -5929,6 +5960,8 @@ async function runSelfReviewCliCommandPinned(
     if (opts.json || opts.save !== undefined || shouldPersistCapResult) results.push(resultOutput);
     // REVIEW-NO-SILENT-GLM-FALLBACK — an invalid verdict never becomes the canonical same-head result
     //   (it stays in `--json`/`--save` output, which the land reader refuses).
+    // REVIEW-ROUNDS-6COURSE (#48254 r1): course / direction observation only after the head's own row was saved.
+    let roundsRowSaved = false;
     if (!shouldPersistCapResult && !opts.reviewerMixPrimaryLane
       && !reviewInvalid
       && landingGateAdmitted && review.reviewed === true && diffRead.headCommitState === 'known'
@@ -5949,6 +5982,7 @@ async function runSelfReviewCliCommandPinned(
           },
           ...(deps.lessonOptions ? { lessonOptions: deps.lessonOptions } : {}) });
         capAttempt.markSaved?.();
+        if (!saved.scope) roundsRowSaved = true;
         if (saved.scope) {
           // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: the head's own verdict stands — this result sits beside it (observed · told).
           deps.log('review.saved-beside', { pr, head: diffRead.headCommit, scope: saved.scope, file: basename(saved.path), kept: basename(path) }, { level: saved.scope === SAME_HEAD_REREVIEW_SCOPE ? 'warn' : 'info' });
@@ -5971,9 +6005,14 @@ async function runSelfReviewCliCommandPinned(
       const seen = observeR1Round({ root: effectiveInstanceRoot(), row: resultOutput, pr, head: diffRead.headCommit, now: new Date(deps.now()), gh: deps.gh }, r1Pol);
       if (seen.error || seen.commented !== undefined) deps.log('review.r1-observed', { pr, head: diffRead.headCommit, ...seen }, { level: seen.error || (seen.commented ?? 0) !== 0 ? 'warn' : 'info' });
     }
+    if (roundsPlan && roundsRowSaved && review.reviewed === true && landingGateAdmitted && !reviewInvalid && !opts.reviewerMixPrimaryLane) {
+      const seenRounds = observeReviewRounds({ root: effectiveInstanceRoot(), row: resultOutput, pr, head: diffRead.headCommit, now: new Date(deps.now()),
+        gh: deps.gh, post: deps.reviewRoundsPost ?? liveDirectionPost() });
+      if (seenRounds.error || seenRounds.wrote.length) deps.log('review.rounds-observed', { pr, head: diffRead.headCommit, ...seenRounds }, { level: seenRounds.error ? 'warn' : 'info' });
+    }
     if (!opts.json) {
       if (!landingGateAdmitted) deps.print(`\n━━ PR ${pr} (${selectedModel}) ━━\n${renderProvenance(diffRead)}\n⛔ LANDING GATE: review-forbidden-acp-backend (${landingGateDeniedBackend ?? 'unknown'}) — 이 리뷰는 착지 근거가 아닙니다.\n${reviewerContextStatus}`);
-      else deps.print(`\n━━ PR ${pr} (${selectedModel}) ━━\n${renderProvenance(diffRead)}\n${evidenceLine}\n${reviewerContextStatus}\n${deps.renderReview(review)}${pathWarnings.length ? `\n${pathWarnings.join('\n')}` : ''}${designTransition ? `\n⚠ 설계 전환 신호 (${designTransition.category}, 라운드 ${designTransition.round}): ${designTransition.recommendation}` : ''}${r1Door ? `\n${r1Door.print}` : ''}`);
+      else deps.print(`\n━━ PR ${pr} (${selectedModel}) ━━\n${renderProvenance(diffRead)}\n${evidenceLine}\n${reviewerContextStatus}\n${deps.renderReview(review)}${pathWarnings.length ? `\n${pathWarnings.join('\n')}` : ''}${designTransition ? `\n⚠ 설계 전환 신호 (${designTransition.category}, 라운드 ${designTransition.round}): ${designTransition.recommendation}` : ''}${r1Door ? `\n${r1Door.print}` : ''}${roundsPlan ? `\n${roundsPlan.print}` : ''}`);
     }
     // REVIEW-ERROR-RC — 기본(API)·role 경로가 1차·폴백 모두 실패해 reviewed≠true 로 끝나도 «못 리뷰한 PR» 이다(verdict:null).
     // ⛔ 착지 관문 거부도 같은 회계다 — 금지 백엔드가 판정을 냈으면 리뷰가 «성공»해도 근거가 아니다(rc≠0).

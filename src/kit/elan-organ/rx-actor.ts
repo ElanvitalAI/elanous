@@ -76,7 +76,8 @@ export function readRxStrict(path: string): { rows: RxRow[]; why: string | null 
 
 /** Live: the rows `actor` still owes (open · assigned · handoff) on every declared organ's Rx ledger. */
 export function owedRx(stateRoot: string, actor: string, organIds?: readonly string[]): OwedRxRead {
-  const ids = organIds ?? loadOrgans().flatMap(o => (o.spec ? [o.spec.id] : []));
+  // ELAN-BODYLESS-ORGAN-RUNTIME: the resident runtime's own ladder ledger (kit/elan-resident/ladder.ts LADDER_ORGAN) is read with the organs
+  const ids = organIds ?? [...loadOrgans().flatMap(o => (o.spec ? [o.spec.id] : [])), 'elan-contract'];
   const p = loadElanLedgerPolicy();
   const rows: OwedRx[] = []; const unreadable: Array<{ organ: string; why: string }> = [];
   const who = actor.trim().toUpperCase();

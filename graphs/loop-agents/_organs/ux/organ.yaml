@@ -11,10 +11,13 @@ level: live  # no shadow mode
 priority: $policies.priority
 members:
   - { role: convener, kind: resident, agent: ux-super-agent, label: UX, duty: "캡틴 · 표면 계약 주인 · 처방 행 · CEO 직지시 일은 덮지 않음" }
-  - { role: supply, kind: resident, agent: dsp, label: DSP, duty: "배정 — 처방의 문(eln work next --seat UX) 주인" }
-  - { role: doctor, kind: resident, agent: run-doctor, duty: "멈춘 멤버 거두기" }
   - { role: plan, kind: task, template: mice-analyst, isolation: none, max: $policies.delegates_max, brain: brain-high, label: Plan, duty: "UX 흐름 ⊕ Figma 먼저 시안 브리프" }
   - { role: build, kind: task, template: dev-mission, isolation: worktree, max: $policies.delegates_max, brain: brain-base, after: [plan], label: Build, duty: "확정 시안을 코드로 · SimKit 검증" }
+# ORGAN-MEMBERS-FROM-LIAISON (대표 12-19 08:3x): DSP and RUN-DOCTOR are TC members (liaison-map up TC) — this organ BORROWS them as
+# doors (eln work next --seat UX · stalled-member reaping), it does not own them.
+borrow:
+  - { role: supply, agent: dsp, label: DSP, duty: "배정 — 처방의 문(eln work next --seat UX) 주인" }
+  - { role: doctor, agent: run-doctor, duty: "멈춘 멤버 거두기" }
 form:
   source: seat-cells:UX  # src/kit/elan-organ/sources.ts — yellow cells owned by UX on every board not yet cut
   units_at_least: $policies.form_min

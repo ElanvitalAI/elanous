@@ -172,21 +172,22 @@ describe('self-check on a toy body (contradiction · budget · fail-safe)', () =
         { resolve: () => null, fallbacks: () => [], provider: (name, model) => ({ name, model }),
           stream: async (_prompt, options) => { calls.push(String(options.model)); throw new Error('provider unavailable'); } },
         loopVoicePolicy(), DEFAULT_LLM.routes,
-        { sample: () => ({ levels: { sol: 'L0', terra: 'L0', default: 'L0' }, at: T0.toISOString() }), now: () => T0.getTime() },
+        { sample: () => ({ levels: { default: 'L0', team: 'L0', third: 'L0' }, at: T0.toISOString() }), now: () => T0.getTime() },
       );
       expect(routed.grade).toBe('apex-judge');
-      expect(routed.chain.map(c => c.id)).toEqual(['sol-default', 'terra-default', 'grok', 'claude-acp']);
+      // BRAIN-APEX-DROP-SOL (대표 12-19): the shipped grade row, every step tried once
+      expect(routed.chain.map(c => c.id)).toEqual((loopVoicePolicy().grades['apex-judge'] ?? []).map(s => s.replace(/^route:/, '').split('@')[0]!));
       const state = { acted: {} as Record<string, string> };
       const body = withElanOrgans(toy(2, 2, ['A', 'B']), { ...spec, brain: { ...spec.brain!, model: 'apex' } },
         { agentId: 'dsp', existence: 'x', brain: () => routed.llm });
       await body.observe(ctx(0, state));
       const failed = await body.observe(ctx(11, state));
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(routed.chain.length);
       expect(body.plan(failed, ctx(11, state)).map(p => p.target)).toEqual(['A', 'B']);
       expect(failed.incidents?.[0]?.owner).toBe('OP');
       expect(failed.incidents?.[0]?.detail).toContain('두뇌 막힘');
       const limited = await body.observe(ctx(15, state));
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(routed.chain.length);
       expect(body.plan(limited, ctx(15, state)).map(p => p.target)).toEqual(['A', 'B']);
       expect(limited.incidents?.[0]?.owner).toBe('OP');
       expect(limited.incidents?.[0]?.detail).toContain('두뇌 예산 소진 1/1(시간)');

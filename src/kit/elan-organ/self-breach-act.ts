@@ -45,7 +45,10 @@ export interface SelfActorRule { readonly kpi: string; readonly levers: readonly
 /** heldEveryMin (QW-3 · SELF-BREACH-HELD-ROW): a tick that cannot judge its flow KPI (suppressed behind an earlier front red · unmeasured)
  *  writes one `held` row with the reason at most this often — 12-18 06:27~08:08Z TRAIN-MANAGER was suppressed and its ledger stayed silent
  *  (no row = no observation). null = the key is absent (no held rows). */
-export interface SelfBreachPolicy { readonly actors: Readonly<Record<string, SelfActorRule>>; readonly heldEveryMin?: number | null }
+export interface SelfBreachPolicy { readonly actors: Readonly<Record<string, SelfActorRule>>; readonly heldEveryMin?: number | null;
+  /** SELF-BREACH-SILENCE-AND-RETRY: the same failure reason this many times in a row on one lever → one `unfit` hypothesis row
+   *  («지렛대 부적합» · 12-18: one reason 54× and never a pattern) · null = the key is absent (no hypothesis rows). */
+  readonly unfitAfterFailures?: number | null }
 
 /** Parse the lever table (refused with every reason). */
 export function parseSelfBreachPolicy(raw: unknown): { policy: SelfBreachPolicy | null; errors: string[] } {
@@ -72,7 +75,9 @@ export function parseSelfBreachPolicy(raw: unknown): { policy: SelfBreachPolicy 
   }
   const held = doc.held_every_min;
   if (held !== undefined && (typeof held !== 'number' || !Number.isFinite(held) || !(held > 0))) errors.push('held_every_min: a number > 0 (minutes)');
-  return errors.length ? { policy: null, errors } : { policy: { actors, heldEveryMin: typeof held === 'number' ? held : null }, errors };
+  const unfit = (doc as { unfit_after_failures?: unknown }).unfit_after_failures;
+  if (unfit !== undefined && (typeof unfit !== 'number' || !Number.isInteger(unfit) || unfit < 2)) errors.push('unfit_after_failures: an integer ≥ 2');
+  return errors.length ? { policy: null, errors } : { policy: { actors, heldEveryMin: typeof held === 'number' ? held : null, unfitAfterFailures: typeof unfit === 'number' ? unfit : null }, errors };
 }
 export function loadSelfBreachPolicy(path = SELF_BREACH_POLICY_PATH): SelfBreachPolicy {
   const { parse } = require('yaml') as typeof import('yaml');
@@ -96,10 +101,15 @@ export interface SelfLever {
   /** TRAIN-MANAGER-STACK-REBIND-LEVER (#47532 r1 m4): the lever's own machine check of a settled pull (its pulled row) — ANDed with the
    *  KPI verify · absent = the KPI alone. */
   verify?(pulled: { readonly at: string; readonly why: string }, now: Date): { readonly ok: boolean; readonly why: string };
+  /** SELF-BREACH-SILENCE-AND-RETRY: the lever's own inputs as a short key (e.g. the order-pin limit in force) — a refusal this hour
+   *  holds only while the inputs are the same; changed inputs (with the flow target in force) = pulled again. Absent = the target alone. */
+  inputKey?(now: Date): string;
 }
 
-export type SelfRowResult = 'intent' | 'pulled' | 'failed' | 'skipped' | 'verified' | 'unverified' | 'escalated' | 'held';
-export interface SelfRow { readonly at: string; readonly actor: string; readonly kpi: string; readonly result: SelfRowResult; readonly lever?: string; readonly value?: number | null; readonly target?: number; readonly why?: string; readonly undo?: string; readonly ref?: string }
+export type SelfRowResult = 'intent' | 'pulled' | 'failed' | 'skipped' | 'verified' | 'unverified' | 'escalated' | 'held' | 'unfit';
+export interface SelfRow { readonly at: string; readonly actor: string; readonly kpi: string; readonly result: SelfRowResult; readonly lever?: string; readonly value?: number | null; readonly target?: number; readonly why?: string; readonly undo?: string; readonly ref?: string;
+  /** the inputs a pull or refusal ran on (flow target in force | the lever inputKey) — a changed input lifts «refused this hour» */
+  readonly input?: string }
 export interface SelfBreachResult {
   readonly actor: string; readonly flow: FlowRead | null; readonly breached: boolean | null;
   readonly pulled: ReadonlyArray<{ readonly lever: string; readonly why: string; readonly undo: string | null }>;
@@ -108,7 +118,12 @@ export interface SelfBreachResult {
   readonly verified: ReadonlyArray<{ readonly lever: string; readonly ok: boolean; readonly why: string }>;
   readonly escalated: { readonly rx: string; readonly to: string; readonly why: string } | null;
   readonly incident: string | null;
+  /** SELF-BREACH-SILENCE-AND-RETRY: hypothesis rows written this tick («지렛대 부적합» — the same failure reason N× in a row) */
+  readonly unfit?: ReadonlyArray<{ readonly lever: string; readonly count: number; readonly why: string }>;
 }
+
+/** A failure reason without its moving parts (times · counts · PR numbers) — «the same reason» across ticks. */
+export const failureKey = (why: string | undefined): string => (why ?? '').replace(/\d+/gu, '#').replace(/\s+/gu, ' ').trim().slice(0, 160);
 
 export { selfBreachLogPath } from './lever-pulls.js';
 /** absent = none · a torn line = throw (an unreadable ledger never frees a cap or a settle window — fail closed) */
@@ -131,7 +146,8 @@ export function selfBreachTick(o: {
   const actor = o.actor.trim().toUpperCase();
   const at = o.now.toISOString(); const nowMs = o.now.getTime();
   const out = { actor, flow: o.flow, breached: o.flow ? breached(o.flow) : null, pulled: [] as Array<{ lever: string; why: string; undo: string | null }>, failed: [] as Array<{ lever: string; why: string }>,
-    skipped: [] as Array<{ lever: string; why: string }>, verified: [] as Array<{ lever: string; ok: boolean; why: string }>, escalated: null as SelfBreachResult['escalated'], incident: null as string | null };
+    skipped: [] as Array<{ lever: string; why: string }>, verified: [] as Array<{ lever: string; ok: boolean; why: string }>, escalated: null as SelfBreachResult['escalated'], incident: null as string | null,
+    unfit: [] as Array<{ lever: string; count: number; why: string }> };
   const pol = o.policy ?? loadSelfBreachPolicy();
   const rule = pol.actors[actor];
   if (!rule) return out; // not an actor this table governs
@@ -182,8 +198,12 @@ export function selfBreachTick(o: {
     const other = o.otherPulls?.(l.lever, nowMs) ?? { count: 0, lastAt: null };
     const lastAt = [mine.filter(r => r.result === 'pulled').at(-1)?.at, other.lastAt].filter((x): x is string => !!x).sort().at(-1);
     if (lastAt && nowMs - Date.parse(lastAt) < l.settleMin * MIN_MS) { skip(l.lever, `settling — pulled ${lastAt.slice(11, 16)}Z · verify after ${l.settleMin} min`); continue; }
+    // SELF-BREACH-SILENCE-AND-RETRY: a refusal holds for the hour only while the inputs are the same (flow target in force ⊕ the
+    // lever's own inputKey) — 12-18 the order pin stayed «refused this hour» after the phase moved its limit 4 → 6
+    let input: string;
+    try { input = `${flow.target}|${fn.inputKey?.(o.now) ?? ''}`; } catch { input = `${flow.target}|?`; }
     const refused = hour.filter(r => r.lever === l.lever && r.result === 'failed').at(-1);
-    if (refused) { skip(l.lever, `refused this hour (${refused.at.slice(11, 16)}Z: ${(refused.why ?? '').slice(0, 140)})`); continue; }
+    if (refused && (refused.input === undefined || refused.input === input)) { skip(l.lever, `refused this hour (${refused.at.slice(11, 16)}Z: ${(refused.why ?? '').slice(0, 140)})`); continue; }
     const pulls = hour.filter(r => r.lever === l.lever && r.result === 'pulled').length + other.count;
     if (a.perHourMax !== null && pulls >= a.perHourMax) { skip(l.lever, `cap ${a.perHourMax}/h reached`); continue; }
     // the undo first: the lever's own snapshot of what it may change (written 'wx' — never overwrites) before any act
@@ -195,16 +215,30 @@ export function selfBreachTick(o: {
       writeFileSync(undo, JSON.stringify({ at, actor, lever: l.lever, authority: l.authority, undo: 'undo' in a ? a.undo : null, snapshot: snap }), { flag: 'wx' });
     } catch (e) {
       const why = `undo snapshot failed — not pulled: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`;
-      const row: SelfRow = { at, actor, kpi: flow.kpi, result: 'failed', lever: l.lever, value: flow.value, target: flow.target, why };
+      const row: SelfRow = { at, actor, kpi: flow.kpi, result: 'failed', lever: l.lever, value: flow.value, target: flow.target, why, input };
       append(p, row); rows.push(row); hour.push(row); out.failed.push({ lever: l.lever, why }); continue;
     }
     append(p, { at, actor, kpi: flow.kpi, result: 'intent', lever: l.lever, value: flow.value, target: flow.target, undo });
     let res: { ok: boolean; why: string };
     try { res = fn.pull({ now: o.now, flow, actor }); } catch (e) { res = { ok: false, why: `lever threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
-    const row: SelfRow = { at, actor, kpi: flow.kpi, result: res.ok ? 'pulled' : 'failed', lever: l.lever, value: flow.value, target: flow.target, why: res.why, undo };
+    const row: SelfRow = { at, actor, kpi: flow.kpi, result: res.ok ? 'pulled' : 'failed', lever: l.lever, value: flow.value, target: flow.target, why: res.why, undo, input };
     append(p, row); rows.push(row); hour.push(row);
     if (res.ok) { out.pulled.push({ lever: l.lever, why: res.why, undo }); break; }
     out.failed.push({ lever: l.lever, why: res.why });
+    // SELF-BREACH-SILENCE-AND-RETRY: the same reason N× in a row (since the lever last succeeded) → one hypothesis row per reason
+    const n = pol.unfitAfterFailures ?? null;
+    if (n !== null) {
+      const since = mine.concat(row).filter(r => r.result === 'pulled' || r.result === 'failed' || r.result === 'unfit');
+      const key = failureKey(res.why);
+      let streak = 0;
+      for (let i = since.length - 1; i >= 0 && since[i]!.result !== 'pulled'; i--) if (since[i]!.result === 'failed') { if (failureKey(since[i]!.why) === key) streak++; else break; }
+      const told = since.some((r, i) => r.result === 'unfit' && r.ref === key && !since.slice(i + 1).some(x => x.result === 'pulled'));
+      if (streak >= n && !told) {
+        const why = `lever unfit hypothesis — ${l.lever} failed ${streak}× in a row for the same reason: ${(res.why ?? '').slice(0, 200)} · not the lever for this breach (check its precondition or retire it)`;
+        const u: SelfRow = { at, actor, kpi: flow.kpi, result: 'unfit', lever: l.lever, value: flow.value, target: flow.target, why, ref: key };
+        append(p, u); rows.push(u); out.unfit.push({ lever: l.lever, count: streak, why });
+      }
+    }
   }
   if (out.pulled.length) return out;
   // ③ no lever left while breached → one Rx row up the chain per (actor · kpi · hour) with every reason

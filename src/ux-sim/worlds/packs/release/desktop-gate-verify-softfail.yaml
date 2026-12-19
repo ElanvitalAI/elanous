@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: DESKTOP-GATE-VERIFY-SOFTFAIL
+    module: src/ux-sim/sim-world/release/desktop-gate-verify-softfail.ts

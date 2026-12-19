@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHECKLIST-SET-FASTPATH-CONTRACT": {
+      "expect": "green",
+      "greenSince": "CHECKLIST-SET-FASTPATH-CONTRACT",
+      "reason": "The default entry delegates an unknown set option to the full CLI, which emits one diagnostic."
+    }
+  }
+}

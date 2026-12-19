@@ -64,6 +64,7 @@ import { CapsuleActivity } from './chat/capsule-activity.js';
 import { withCapsuleDone } from './chat/capsule-transcript.js';
 import { createNoticeGate, nextNoticeRows } from './chat/notice-gate.js';
 import { detectSeat, detectSeatTui } from '../seat/seat-boot-preamble.js';
+import { createSeatQuietMail, loadSeatQuietPolicy, seatGoalContinueEnabled } from '../seat/seat-quiet-policy.js';
 import { isHandSeat, pullGateOpen, type PullGateVerdict } from './work-pull-knock.js';
 import type { SeatWorkPullMountDeps } from './seat-work-pull.js';
 import { randomUUID } from 'node:crypto';
@@ -77,7 +78,7 @@ import { defaultMsgStorePath, openMsgStore, readUnreadSummary } from '../msg/msg
 import { HQ_MAIL_REST, type HqMailRestRequest, type MailSweepResult, type QueueFacts, type ResetCounts } from '../kit/remote-hand/hq-mail-rest-contract.js';
 import { HAND_RAISE_TICK_MS, createHandRaiseReplyGate, handRaiseClosedOn, isHandRaiseMail } from './hand-raise-reply-gate.js';
 import { pullSeatAfterGoal, releaseBusyAfterSettle, settleSeatPullTurnEnd, type SeatPullAfterGoalDeps } from './seat-pull-after-goal.js';
-import { createSessionWakeupBinder, WAKEUP_DEFER_MAX_MS } from '../skills/tools/schedule-wakeup.js';
+import { WAKEUP_DEFER_MAX_MS } from '../skills/tools/schedule-wakeup.js';
 import { createSelfWakeCoachFeed, DIVERTED_FEED_TICK_MS, turnOpenedByMail, type SelfWakeCoachFeed } from './self-wake-coach-feed.js';
 import { countInterimDisplay, internalTurnOriginOfText, planInterimDisplay } from './chat/goal-interim.js';
 import type { NextTuiLoopBranch } from '../tui-client/next-loop-command.js';
@@ -94,7 +95,7 @@ import { createNeedsHumanDeps } from './needs-human-wiring.js';
 import { createSeatMailArrivalWatcher } from './seat-mail-arrival.js'; // #38031 자리 우편 도착 감시
 import { createIdleEventWake, graphNodeEndNotice, graphRunIdleNotice, idleChildLabel } from './idle-event-wake.js';
 import { createIdleWakeDoor } from './idle-wake-door.js';
-import { createQueueFinishFirst, heldChip, midTurnMailAction, openContinuationTurn, orderReleased, P1_PAUSE_NOTE, personQueuedCount, RESUME_PAUSED_WORK_PROMPT } from './queue-finish-first.js';
+import { createQueueFinishFirst, heldChip, midTurnMailAction, openContinuationTurn, personTurnMailGate, orderReleased, P1_PAUSE_NOTE, personQueuedCount, RESUME_PAUSED_WORK_PROMPT } from './queue-finish-first.js';
 import { modelWakeDelayMs } from '../session-autopilot/goal-drive.js';
 import type { StartTurnIfIdleOptions, StartTurnIfIdleResult } from '../chat/internal-turn-contract.js';
 import { QUEUE_IDLE_STALL_MS, QUEUE_IDLE_TICK_MS, createQueueIdleWatchdog } from './core/queue-idle-watchdog.js';
@@ -160,6 +161,7 @@ import { setBackgroundPendingProbe } from '../turn-capsule/background-pending.js
 import { wireNoticeEvents } from './agent-event-notice-wire.js';
 import { createWakeupBusConsumer, openLateWakeupTurn, type WakeupBusConsumer } from './turn-events/wakeup-consumer.js';
 import { nextTuiAuthFailureKindOf as authFailureKindOf } from '../tui-client/next-auth-preflight.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 let nextTuiRouteRegistry: typeof import('./core/registry.js') | undefined;
 /** Full picker chrome: title + four candidates + hint (the previous fixed default). */
@@ -530,7 +532,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   };
   const finishFirst = createQueueFinishFirst({ log: (category, event, data) => { debug.log(category, event, data); }, holdOnlyWhileBusy: seatPassiveFlush,
     // OP-INBOX-PULSE-BATCH (CEO 11-26) — the OP seat (same resolution as the seat-mail bell) batches non-P0 mail to the pulse.
-    opBatch: detectSeat(process.cwd())?.seat === 'OP',
+    opBatch: isOpFaceSeat(detectSeat(process.cwd())?.seat),
     // SEAT-QUEUE-PRIORITY-LANES — P1 joins at the next turn boundary (steward-mail.yaml lanes.p1JoinWithinSeconds).
     ...(() => { try { return { opBatchActionMaxMs: readStewardMailPolicy().lanes.p1JoinWithinMs }; } catch { return {}; } })() });
   // RESOURCE-OPT-STEWARD — a non-HQ seat's turn end is a seat-idle event for the HQ steward (throttled file write).
@@ -1063,7 +1065,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         const seat = detectSeat(process.cwd())?.seat;
         // ELS-BATON-AUTO-ON-RESTART: the OP TUI hands the OP lease to the acting seat right before it stops
         // (the server takes it back when the next OP TUI in this pane reports its build). Best effort, never blocks the stop.
-        if (seat === 'OP' && process.env.ELANOUS_ELS_PANE && process.env.ELANOUS_ELS_SOCKET) {
+        if (isOpFaceSeat(seat) && process.env.ELANOUS_ELS_PANE && process.env.ELANOUS_ELS_SOCKET) {
           try {
             const { requestEls } = await import('../els/client.js');
             await requestEls(process.env.ELANOUS_ELS_SOCKET, { op: 'baton', action: 'auto-hand', reason: `seat-stop ${mode}`, exclude: [process.pid] }, 3_000);
@@ -1316,6 +1318,16 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // [턴 근본 배선 #3] C3 (CC-4 #89716 · always on since CAPSULE-FLAGS-REMOVE-DEFAULT): one owner per seat mail, shared
   // by the watcher and the plan — the modules' own default instances are for tests only (CC-4 #90942).
   const seatMailAdapter: SeatMailAdapter | null = createSeatMailAdapter({ log: (event, data) => { debug.log('seat-mail', event, data); } });
+  // SEAT-QUIET (SEAT-MAIL-WAKE-CROWN-COS-ONLY · SEAT-GOAL-CONTINUE-SWITCH · 대표 12-19) — per-seat switches (graphs/policies/seat-quiet.yaml ⊕
+  // ops-value ledger). A mail that does not wake the seat never becomes a queue row or a plan item: it is held here and rides the
+  // next turn's input as one «결정 필요 n · 목록» block. A person's input is untouched (always at once).
+  const seatQuietSeat = detectSeat(process.cwd())?.seat ?? null;
+  const seatQuietPolicy = () => loadSeatQuietPolicy();
+  const seatQuietMail = createSeatQuietMail({ policy: seatQuietPolicy, log: (event, data) => { debug.log('seat.quiet', event, data); } });
+  const { coordinatorWakeSeat } = await import('../tui-client/next-wakeup.js');
+  const coordinator = process.env.ELANOUS_HARNESS_ROLE?.trim() ? undefined : coordinatorWakeSeat(seatQuietSeat);
+  const seatMailWakeFilter: typeof seatQuietMail.wakeFilter = (seat, message) =>
+    (!!coordinator && !busy && seat === coordinator) || seatQuietMail.wakeFilter(seat, message);
   // REMOTE-SEAT-MAIL-HQ (0.4.4 P0) — a remote seat (the wrapper mark ELANOUS_HQ_ELN · a fact in its seat folder) keeps HQ as its
   // one mail ledger: inbox = the HQ nexus stream, receipts/acks/posts = the ssh door, HQ away = local outbox ⊕ banner ⊕ replay.
   // This host's ledger is neither read nor written for the seat's mail (no split brain). null = a local seat, unchanged.
@@ -1370,7 +1382,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const booted = createSeatMailPlanRuntime({ cwd: planSeat?.cwd ?? process.cwd(), ...(planSeat ? { deps: { home: planSeat.home } } : {}),
       queue: seatTaskQueueFromPromptQueue(queue, (messageId, eventId) => {
         if (recipient) clockWriter.recordStarted?.({ messageId, recipient, eventId });
-      }), ...(seatMailAdapter ? { mailAdapter: seatMailAdapter } : {}) });
+      }), ...(seatMailAdapter ? { mailAdapter: seatMailAdapter } : {}), wakeFilter: seatMailWakeFilter });
     if (booted.runtime) { seatPlan = booted.runtime; seatPlanLink = createSeatPlanTurnLink(booted.runtime); seatMailHeader = booted.header; }
   } catch { /* boot goes on without a plan */ }
   // #38031 (ELN-CHILD-NOTICE) — 사이드탭 미션 종결 알림 생산자(같은 (source,text) 중복 적입 억제).
@@ -1665,6 +1677,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       if (!busy) for (const arrival of kept ?? []) if (arrival.msgId !== undefined) seatMailBusBridge?.arrive({ msgId: arrival.msgId, text: arrival.text, urgent: (arrival as { urgent?: boolean }).urgent === true });
       inner(kept); })(seatMailOnArrived({
       busy: () => busy, injectKey: () => { idleWakeDoor.knock('seat-mail'); }, queueWake,
+      ...(coordinator ? { coordinator: { seat: coordinator, wake: queue.wakeCoordinatorMail, log: emitTurnLife } } : {}),
       // SEAT-MAIL-FLOOD (Q9) — seats only: > 10 turn-opening mails in 10 min → only crown · human · ✋ · alert · P0 open a turn.
       ...(seatFloodMeter ? { flood: seatFloodMeter } : {}),
       // SEAT-MAIL-COALESCE-NOTICE — arrivals within 3s share one knock (one digest turn).
@@ -1683,6 +1696,21 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // QUEUE-FINISH-FIRST ⊕ QUEUE-P1-3MIN — while the seat's own work is open: P2 is held (the next continuation peeks
         // it); a P1 joins the running turn at the next step boundary (steer · after the running tool batch, never cutting
         // a tool) once it has waited 60 s — a decision at once. P0 and related mail keep the steer path unchanged.
+        // DIR-PERSON-TURN-NO-ALERT-PREEMPT — a person's own turn is not cut by machine mail (COS «미회신» alert bursts): it
+        // stays queued and starts at that turn's end (a P0 passes the idle boundary at once). Crown · person · proxy ·
+        // release-stop still steer in (queue-finish-first.ts preemptsPersonTurn).
+        if (event.kind === 'seat-mail') {
+          const gate = personTurnMailGate(finishFirst, queue.logicalItems, Number(event.id), Date.now());
+          if (gate.kind === 'held') {
+            debug.log('tui.queue', 'held', { class: gate.cls, waitedMs: 0, reason: 'person-turn', msgId: Number(event.id), midTurn: true,
+              ...(gate.item.firstClass ? { firstClass: gate.item.firstClass } : {}), ...(gate.item.mailIntent ? { intent: gate.item.mailIntent } : {}) });
+            return false;
+          }
+          if (gate.kind === 'steer' && offerSteer()) {
+            debug.log('tui.queue', 'person-turn-steer', { class: gate.cls, msgId: Number(event.id) });
+            return true;
+          }
+        }
         if (event.kind === 'seat-mail' && finishFirst.holding()) {
           const msgId = Number(event.id);
           const item = queue.logicalItems.find((one) => one.kind === 'notice' && one.source === 'seat-mail' && one.msgId === msgId);
@@ -1750,6 +1778,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       } },
     }),
     ...(seatMailAdapter ? { mailAdapter: seatMailAdapter } : {}),
+    wakeFilter: seatMailWakeFilter,
   });
   // Project the actual watcher's health alongside the existing plan in every header render.
   const mailHeaderSeat = options.seatPlanBootForTest;
@@ -2152,6 +2181,10 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   slashHandlers.set('status', handleStatus);
   slashHandlers.set('st', handleStatus);
   slashHandlers.set('remaining', async (args, context) => (await import('./branches/remaining.js')).handleNextTuiRemainingSlash(args, context));
+  slashHandlers.set('goal', async (args, context) => {
+    const { handleGoalClearSlash } = await import('./goal-clear-slash.js');
+    handleGoalClearSlash(args, context.chatLines, seatDrive, autopilot, refreshAutopilotChip);
+  });
   // SESSION-AUTOPILOT — `/autopilot on [goal] | off | resume | hold | goals | status` calls the same controller as the tool.
   slashHandlers.set('autopilot', async (args, context) => {
     const { runAutopilotSlash } = await import('../session-autopilot/autopilot-slash.js');
@@ -3493,6 +3526,13 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
    * (B) related mail (a reply to what the work waits on · the seat's own child result) in full, taken off the queue.
    */
   const startContinuationTurn = (text: string, opts: StartTurnIfIdleOptions): StartTurnIfIdleResult => {
+    // SEAT-GOAL-CONTINUE-SWITCH — a seat whose policy is off opens no goal-continue turn of its own. The drive of an autopilot a
+    // person switched on explicitly (`/autopilot on` · 대표) is that person's request and still runs.
+    if (opts.origin === 'goal-continue' && !seatGoalContinueEnabled(seatQuietPolicy(), seatQuietSeat)
+      && !(opts.reason === 'autopilot drive' && autopilot?.isActive() === true)) {
+      debug.log('seat.quiet', 'goal-continue-off', { seat: seatQuietSeat, reason: opts.reason ?? null });
+      return { opened: false, reason: 'Disabled', detail: 'seat goal-continue off (seat-quiet.yaml)' };
+    }
     const opened = openContinuationTurn({
       text, opts, queued: queuedForFinishFirst(), finishFirst,
       startTurnIfIdle: (turnText, turnOpts) => wakeup!.gate.startTurnIfIdle(turnText, turnOpts),
@@ -3534,7 +3574,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     try { opened = goalContinue?.isArmed() === true && goalContinue.check().opened; } catch { opened = false; }
     if (opened) return;
     const seat = detectSeat(process.cwd())?.seat ?? null;
-    if (seat !== 'OP' || !wakeup) { knockAgain(); return; }
+    if (!isOpFaceSeat(seat) || !wakeup) { knockAgain(); return; }
     void import('../op-requirements/turn-end.js')
       .then(({ runRequirementTurnEnd }) => runRequirementTurnEnd({ seat, humanTurn: null, startTurnIfIdle: startContinuationTurn,
         notify: (line) => { pushNotice(line); render(); } }))
@@ -3681,7 +3721,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // machine actions run now, pending OP actions lead the next plan as FORCED, the turn is a no-op in the retro.
   const opTurnEndEnforce = (end: { from: unknown; fingerprint: string; startedAt?: number }): void => {
     try {
-      if (end.startedAt === undefined || detectSeat(process.cwd())?.seat !== 'OP') return;
+      if (end.startedAt === undefined || !isOpFaceSeat(detectSeat(process.cwd())?.seat)) return;
       const origin = (end.from as { kind?: string; origin?: string } | undefined)?.kind === 'system' ? (end.from as { origin?: string }).origin : undefined;
       if (origin !== 'pulse' && origin !== 'goal-continue') return;
       const { promiseOnly } = require('../loops/op-turn-enforce.js') as typeof import('../loops/op-turn-enforce.js');
@@ -4274,7 +4314,9 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // view is stripped back to the notice text (public-history, like the interrupt/candidate heads).
         const withNotice = noticeSource !== null ? withQueueNoticeContext(withCandidate, noticeSource, noticeMeta) : withCandidate;
         const passiveCarry = preparePassiveResultCarry(queue, withNotice);
-        const childText = interruptContext !== null ? withInterruptedOnPurposeContext(passiveCarry.text, interruptContext) : passiveCarry.text;
+        // SEAT-MAIL-WAKE-CROWN-COS-ONLY — held mail rides this turn's input as one «결정 필요 n · 목록» block (pull · no wake of its own).
+        const heldCarry = seatQuietMail.carry(passiveCarry.text);
+        const childText = interruptContext !== null ? withInterruptedOnPurposeContext(heldCarry.text, interruptContext) : heldCarry.text;
         if (noticeSource !== null) debug.log('tui.next', 'turn-notice-context', { source: noticeSource, chars: text.length });
         if (replacementContextLine) debug.log('tui.next', 'turn-replacement-candidate-context', { chars: text.length });
         if (interruptContext !== null) debug.log('tui.next', 'turn-after-interrupt', { chars: text.length });
@@ -4356,6 +4398,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
             render();
           }, turnFrom, () => {
             passiveCarry.commit();
+            heldCarry.commit();
             // A child pipe flush is the best available delivery boundary, not provider acknowledgement.
             if (interruptContext !== null && interruptContextFor === interruptContext) interruptContextFor = null;
           }, workReferences);
@@ -4722,12 +4765,12 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
                     // OP-REQUIREMENT-LOOP: open OP requirements get one continuation turn before self-pull.
                     const pullSeat = detectSeat(process.cwd())?.seat ?? null;
                     // RESOURCE-OPT-HOURLY: an assignment table with open rows reopens the turn before anything else is pulled.
-                    if (pullSeat === 'OP' && resourceOptGate) {
+                    if (isOpFaceSeat(pullSeat) && resourceOptGate) {
                       try {
                         if (resourceOptGate.check().opened) { continuationOpenedAtEnd = true; return { pulled: false, skipped: 'goal-opened' as const, hook: seatSelfPull }; }
                       } catch (error) { debug.log('resource', 'gate-check-failed', { error: String(error).slice(0, 200) }); }
                     }
-                    if (pullSeat === 'OP') {
+                    if (isOpFaceSeat(pullSeat)) {
                       try {
                         const { runRequirementTurnEnd } = await import('../op-requirements/turn-end.js');
                         const req = await runRequirementTurnEnd({ seat: pullSeat, humanTurn: from?.kind === 'human' ? { turnId: turnRunId, text: turnText } : null,
@@ -4914,7 +4957,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         const intervalMin = parseSeatRetroIntervalMin(process.env.ELANOUS_SEAT_RETRO_INTERVAL_MIN);
         if (!seatName || intervalMin <= 0) return {};
         // OP-CEO-ALLOCATION-LOOP: the OP retro carries the runtime-built operating dashboard in its metrics slot (turn tail · cache-safe).
-        const opDashboard = seatName === 'OP' ? await import('../ops-dashboard/retro-wiring.js').then((m) => m.startOpDashboardRefresh()).catch(() => null) : null;
+        const opDashboard = isOpFaceSeat(seatName) ? await import('../ops-dashboard/retro-wiring.js').then((m) => m.startOpDashboardRefresh()).catch(() => null) : null;
         try { return { retro: { seat: seatName, intervalMin, store: createFileSeatRetroStateStore(seatRetroStateFile(seatName)), ...(opDashboard ? { metrics: opDashboard.metrics } : {}) } }; }
         catch { return {}; }
       })();
@@ -4922,7 +4965,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       const pulseDep = await (async () => {
         const { resolveSeatRetroSeat } = await import('../seat/seat-retro-seat.js');
         const seat = resolveSeatRetroSeat(process.cwd());
-        if (seat !== 'OP') return {};
+        if (!seat || !isOpFaceSeat(seat)) return {};
         const [{ join: joinPath }, { homedir }] = await Promise.all([import('node:path'), import('node:os')]);
         const dir = joinPath(process.env.ELANOUS_SEAT_STATE ?? joinPath(homedir(), 'elanous-hq', 'seat-state'), 'OP', 'pulse');
         return { pulse: { inboxPath: joinPath(dir, 'inbox.json'), consumedPath: joinPath(dir, 'inbox.consumed'), retroSeat: seat } };
@@ -4934,6 +4977,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // INBOX-1E-A — seat mail rides the bus: arrival → publish · the turn that carries the msgIds → take · turn end → ack.
   seatMailBusBridge = createSeatMailBusBridge({ bus: turnEventBus });
       wakeup = createNextTuiWakeup({
+        ...(seatQuietSeat ? { seat: seatQuietSeat } : {}),
+        ...(coordinator ? { seatStateRoot: process.env.ELANOUS_SEAT_STATE?.trim() || (await import('../loops/msg-wake.js')).resolveSeatStateRoot() } : {}),
         isTurnRunning: () => busy,
     turnLifeLog: emitTurnLife,
         ...(pacing ? { pacing } : {}),
@@ -4970,7 +5015,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       wakeupBusConsumer = createWakeupBusConsumer({ bus: turnEventBus,
         wakeups: () => wakeupScheduler.list().map((entry) => ({ id: entry.id, fireCount: entry.fireCount, deliverBy: entry.dueAt + WAKEUP_DEFER_MAX_MS })),
         log: (event, data) => { try { emitTurnLife(`turn-life:${event}`, data); } catch { /* observability is fail-open */ } } });
-      bindWakeupSession = createSessionWakeupBinder(wakeup.scheduler, detectSeat(process.cwd())?.seat);
+      bindWakeupSession = wakeup.bindSession;
       bindWakeupSession(id);
       setNextTuiWakeupTool(wakeup.tool);
       // MAIL-ANTI-FLOOD F·G — a seat's self-wakes arm through this scheduler; coach notes (≤1 per 30 min) and the folded
@@ -5066,6 +5111,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       goalContinue = dashboardRuntime.createGoalContinue({
         // QUEUE-FINISH-FIRST — the continuation carries the held-mail peek and related mail (startContinuationTurn).
         startTurnIfIdle: (text, opts) => startContinuationTurn(text, opts),
+        // SEAT-GOAL-CONTINUE-SWITCH — the env switch (harness child · ELANOUS_TUI_GOAL_CONTINUE) ⊕ the seat policy (off by default on seats).
+        isEnabled: () => dashboardRuntime.isGoalContinueEnabledByEnv() && seatGoalContinueEnabled(seatQuietPolicy(), seatQuietSeat),
         notify: (line) => { pushNotice(line); render(); },
         // SEAT-STATE-ENUM: the block goes to els as a code (BLOCKED + one reason), never as the notice sentence.
         onBlocked: (reason, detail, text, cause) => { agentEvents.blocked(reason, detail); needsHuman.blocked(reason, text || detail, cause); },
@@ -5094,7 +5141,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       // RESOURCE-OPT-HOURLY (OP trace 11-25 L1) — every hour at :05 and on demand (`eln resource optimize --now`), the HQ
       // coordinator gets an assignment turn whose prompt is the ledger-built matching table; the gate reopens it until
       // each row has an action or a reject reason. SCHEDULER-TO-GRAPH-RUNNER (#38363) is not on main → TUI system turn.
-      if (detectSeat(process.cwd())?.seat === 'OP' && !process.env.ELANOUS_HARNESS_ROLE?.trim()) {
+      if (isOpFaceSeat(detectSeat(process.cwd())?.seat) && !process.env.ELANOUS_HARNESS_ROLE?.trim()) {
         try {
           const [{ createAssignmentGate }, { createResourceOptScheduler }, { gatherMatchingTable, takePendingTable, watchResourceOptTrigger }] = await Promise.all([
             import('../resource-opt/assignment-gate.js'), import('../resource-opt/scheduler.js'), import('../resource-opt/gather.js')]);

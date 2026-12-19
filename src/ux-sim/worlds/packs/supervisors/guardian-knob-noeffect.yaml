@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GUARDIAN-KNOB-NOEFFECT-FALSE-FREEZE-PROOF
+    module: src/ux-sim/sim-world/supervisors/guardian-knob-noeffect.ts

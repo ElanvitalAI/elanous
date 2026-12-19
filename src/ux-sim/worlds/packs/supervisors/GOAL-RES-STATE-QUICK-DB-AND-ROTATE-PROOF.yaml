@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-RES-STATE-QUICK-DB-AND-ROTATE-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-RES-STATE-QUICK-DB-AND-ROTATE-PROOF.ts

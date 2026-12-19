@@ -147,6 +147,8 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
     'simkit-run-seeds': async () => {
       const iso = isolation!; const p = pack!;
       const startedAt = performance.now();
+      // Explicit shard paths can carry replay inputs alongside the registered scene id.
+      const packFile = p.kind === 'shard' && /\.ya?ml$/iu.test(p.ref) ? resolve(p.ref) : '';
       const jobs = seeds.flatMap((seed) => p.scenes.map((scene) => ({ seed, scene })));
       try {
         if (options.applyEnvToProcess) Object.assign(process.env, iso.env());
@@ -154,7 +156,7 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
         await pool(jobs, mode === 'inline' ? 1 : options.parallel ?? policy.run.parallel, async ({ seed, scene }) => {
           const runId = `${runTag}-s${seed}-${scene}`;
           const summary = await (options.runWorlds ?? runSimWorlds)({ worldId: p.world, seed, engine, only: scene, stateRoot: iso.root, runId, packRoot,
-            expectBaseFile: null, env: iso.env(), isolate: mode, packKillMs: policy.run.sceneKillMs });
+            expectBaseFile: null, env: { ...iso.env(), ELANOUS_SIMKIT_PACK_FILE: packFile }, isolate: mode, packKillMs: policy.run.sceneKillMs });
           const published = options.pr !== undefined ? publish(summary.summaryPath, runId) : null;
           const row = rowFromSummary(seed, scene, summary, published, policy.judge.passVerdicts);
           rows.push(row);

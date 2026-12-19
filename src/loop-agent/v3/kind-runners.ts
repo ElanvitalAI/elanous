@@ -565,7 +565,9 @@ const shadowAgreementObserve: KindRunner = async ({ stateRoot, agentId }) => {
 
 /** elan-organ.observe — the live coordinator body (UX/MK/TC-SUPER-ELAN-LIVE): this agent's organ tick ⊕ front red ⊕ prescription row.
  *  `io` = the scene's mail port ⊕ organ specs (absent = the live msg store ⊕ the shipped organs). */
-export function elanOrganObserveWith(io: { readonly mail?: () => import('../../kit/elan-organ/coordinator-observe.js').OrganMailPort | undefined; readonly organs?: () => readonly import('../../kit/elan-organ/spec.js').OrganSpec[] } = {}): KindRunner {
+export function elanOrganObserveWith(io: { readonly mail?: () => import('../../kit/elan-organ/coordinator-observe.js').OrganMailPort | undefined; readonly organs?: () => readonly import('../../kit/elan-organ/spec.js').OrganSpec[];
+  /** TC-ELAN-ACT-ZERO: the owner liveness reader (scenes inject · absent = the live loop-liveness reader) */
+  readonly liveness?: () => import('../../kit/elan-ledger/owner-liveness.js').OwnerLiveness | false } = {}): KindRunner {
   return async ({ stateRoot, agentId, nowMs, picks, node }) => {
     if (!agentId) throw new Error('elan-organ.observe needs the agent id (run it through runAgentBody)');
     // ELAN-GAP-JUDGE-BUTLER: a node with target_selection.recovery observes a delegate's KPI ⊕ heartbeat and refires its registered
@@ -584,9 +586,9 @@ export function elanOrganObserveWith(io: { readonly mail?: () => import('../../k
     const now = nowMs !== undefined ? new Date(nowMs) : new Date();
     const { liveOwnerLiveness } = await import('../../kit/elan-ledger/owner-liveness.js');
     const o = await observeCoordinatorOrgan({ stateRoot, agentId, ...(mail ? { mail } : {}), ...(io.organs ? { organs: io.organs() } : {}),
-      now, liveness: liveOwnerLiveness(stateRoot, now), proxyCard: (await import('../../kit/owner-body/index.js')).liveProxyCardPort((await import('../../msg/msg-path.js')).defaultMsgStorePath(stateRoot)),
+      now, liveness: io.liveness ? io.liveness() : liveOwnerLiveness(stateRoot, now), proxyCard: (await import('../../kit/owner-body/index.js')).liveProxyCardPort((await import('../../msg/msg-path.js')).defaultMsgStorePath(stateRoot)),
       ...(picks?.length ? { brainPick: picks[0]! } : {}) });
-    return { summary: o, outcome: o.outcome, acted: o.prescribedNew === true,
+    return { summary: o, outcome: o.outcome, acted: o.prescribedNew === true || !!o.climbed?.length || !!o.woken?.length,
       ...(o.brainPick ? { picked: { [o.brainPick.pick]: { ok: o.brainPick.row !== null, line: `${o.brainPick.why}${o.brainPick.row ? ` · ${o.brainPick.row}` : ''}` } } } : {}),
       text: `${agentId} organ ${o.organ ?? '-'} · ${o.outcome} · ${o.why}${o.mail?.read ? ` · 우편 ${o.mail.read} 접수` : ''}${o.prescription ? ` · 처방 ${o.prescription.unit} → ${o.prescription.owner} (${o.prescription.door})` : ''}${o.brainPick ? ` · 두뇌 고름 ${o.brainPick.pick} → ${o.brainPick.row ?? o.brainPick.why}` : ''}` };
   };

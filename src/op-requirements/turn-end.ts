@@ -11,6 +11,7 @@ import {
   type P0ClosureFacts, type Requirement, type SeedInput, type WaitFor, type WaitState,
 } from './requirement-loop.js';
 import { boardVersion } from '../release-loop/board-version.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const REQUIREMENT_LOOP_SEAT = 'OP';
 const CATEGORY = 'op.requirements';
@@ -180,7 +181,7 @@ async function defaultGather(seat: string, requirements: readonly Requirement[])
  * open requirements wait on (`mail-reply:<id>` waits) — a reply to one of them joins the current work.
  */
 export async function runRequirementTurnEnd(deps: RequirementTurnEndDeps): Promise<{ opened: boolean; reason: string; pending?: boolean; waitingReplyTo?: number[] }> {
-  if (deps.seat !== REQUIREMENT_LOOP_SEAT) return { opened: false, reason: 'not-op' };
+  if (!deps.seat || (deps.seat !== REQUIREMENT_LOOP_SEAT && !isOpFaceSeat(deps.seat))) return { opened: false, reason: 'not-op' };   // SEAT-RENAME-DIRECTOR
   const log = deps.log ?? ((c, e, d) => debug.log(c, e, d));
   const now = (deps.now ?? (() => new Date()))();
   const path = requirementStorePath(deps.stateRoot ? deps.stateRoot() : await defaultStateRoot(), deps.seat);

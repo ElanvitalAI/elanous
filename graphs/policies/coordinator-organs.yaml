@@ -58,6 +58,19 @@ mail_route:
   full_claim_senders: [DSP, COS, RELEASE-ROCKET]   # MACHINE-MAIL-NOT-CELL: the machine senders file no goal any more (their lane holds it)
   # Send the fleet author the evidence needed to investigate recovery breaches.
   goal_guidance:
+    # OP #424215 · keep the order clock anchored to dispatch even on a delayed intake tick.
+    - sender: OP
+      body_pattern: '^\[OP · 오더 · 기한 30분 · 다음 틱 검증\] 원격 손 ssh 문 우회 .*칸 HQ-REMOTE-HANDS-403-SSH-FALLBACK(?:\s|$)'
+      due_from_send_min: 30
+      text: >-
+        처리 기한은 {due}이다. TC는 HQ-REMOTE-HANDS-403-SSH-FALLBACK 칸에서 원격 손의 /hq/q 및 /hq/mail/stream 응답과
+        nexus.tailnet-auth 로그를 대조한다. 같은 손의 forward.jsonl에서 transport와 gateStatus를 확인한다.
+        403,200은 조회 중 HQ가 바뀌어 재조회에 성공한 경우다. none은 관문 미시도이며 기록이 없으면 원인 미확인이다.
+        SSH 사용량만으로 403을 단정하지 않는다. 403이 지속된 경로에서 Serve 대상, 로그인 전달, 경로별 권한,
+        자리 등록을 구분해 확인하고 인증을 유지한 채 잘못된 연결을 수리한다. 손 TUI 정리 및 승격 금지.
+        다음 틱에 같은 손의 조회 성공과 스트림 수신을 확인하고 sshd-session 자식 bun 수와 ssh-fallback 코어의
+        전후 값을 기록한다. worktrees 부하는 별도로 집계한다. 미복구 또는 측정 불가 시 차단 사유와 담당자,
+        다음 확인 시각을 남기고 원인 칸을 열어 둔다.
     # OP baton recovery: do not confuse a delegated goal with evidence of a safe restart.
     - sender: OP
       body_pattern: '(?:#423916|baton 복구선)[\s\S]*#424075[\s\S]*unhealthy[\s\S]*OP 재시작'

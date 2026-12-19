@@ -16,7 +16,7 @@ export const BUTLER_SUPERVISOR = 'JUD';
 export const BUTLER_LEVELS = ['live', 'L1', 'shadow', 'off'] as const;
 export type ButlerLevel = typeof BUTLER_LEVELS[number];
 /** Seats that may demote / promote the butler (its L0, HQ, the CEO copy). */
-export const BUTLER_DEMOTERS = new Set(['JUD', 'OP', 'CLAUDE-OP', 'CEO']);
+export const BUTLER_DEMOTERS = new Set(['JUD', 'OP', 'DIRECTOR', 'CLAUDE-OP', 'CEO']);
 
 export const butlerHome = (stateRoot: string, agent: string = BUTLER_ID): string => join(stateRoot, 'loop-agents', agent);
 

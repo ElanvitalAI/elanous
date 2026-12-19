@@ -34,6 +34,7 @@ rates:
 
 # 측정원 규칙 — 1급 원장만(⛔ logs.db). 꼬리만 읽는다(창 6h 를 덮는 크기 · 12-18 실측 desk 6 MB ≈ 44h · review 2 MB ≈ 10h · train 3 MB ≈ 10h).
 sources:
+  facts_tail_bytes: 8000000      # fed-state/facts.jsonl · bounded work-event history
   desk_tail_bytes: 8000000       # <stateRoot>/gate-desk/events.jsonl
   review_tail_bytes: 3000000     # <stateRoot>/stage-ledger/review.jsonl
   train_tail_bytes: 4000000      # <stateRoot>/land-graph/train.jsonl
@@ -77,6 +78,8 @@ organs:
     kpis:
       - { kpi: idle_with_work, dir: at_most, violate_at: 3 }              # 대표 12-18 «idle-with-work = 0 목표 · ≥3 이면 위반»
       - { kpi: working_hand_ratio, dir: at_least, stage: hands }           # 일하는 손 ÷ 살아 있는 손 ≥ 손 목표 ÷ 살아 있는 손
+      # Distinct PR handoffs must at least replenish the landing target.
+      - { kpi: hand_prs_per_hour, dir: at_least }
       - { kpi: impl_throughput, dir: at_least, from_stage: impl }
   - domain: 손 정지         # RUN-DOCTOR
     kpis:

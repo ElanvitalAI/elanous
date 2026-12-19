@@ -68,18 +68,29 @@ export function loadSimWorldPack(world: SimWorldPackId, packRoot: string,
 
 // Use the kernel's final registrations, including implicit expect/module pairs.
 // A pregate diff selects owners to check, never the set of possible peers.
-export function lintSimPackOwners(packRoot: string, changed?: ReadonlySet<string>): string[] {
-  const owners = new Map<string, { source: string; touched: boolean }>();
-  const errors: string[] = [];
+/** One cross-pack collision: `kept` was registered first (in world order) · `added` is the second registration of the same id. */
+export interface SimPackCollision {
+  readonly id: string;
+  readonly kept: { readonly world: string; readonly source: string; readonly module?: string; readonly touched: boolean };
+  readonly added: { readonly world: string; readonly source: string; readonly module?: string; readonly touched: boolean };
+}
+/** The structured form of the owner lint (SIM-DUP-SCENE-DRAFT-SUPERSEDE): every collision a changed registration takes part in. */
+export function simPackCollisions(packRoot: string, changed?: ReadonlySet<string>): SimPackCollision[] {
+  const owners = new Map<string, { world: string; source: string; module?: string; touched: boolean }>();
+  const out: SimPackCollision[] = [];
   for (const world of discoverSimWorldIds(packRoot)) {
     loadSimWorldPack(world, packRoot, (id, source, module) => {
       const touched = !changed || changed.has(source) || (module !== undefined && changed.has(module));
       const previous = owners.get(id);
       if (previous && (previous.touched || touched)) {
-        errors.push(`Duplicate sim scene ${id} in ${previous.source} and ${source}; keep one registration`);
+        out.push({ id, kept: { world: previous.world, source: previous.source, ...(previous.module ? { module: previous.module } : {}), touched: previous.touched },
+          added: { world, source, ...(module ? { module } : {}), touched } });
       }
-      if (!previous || touched) owners.set(id, { source, touched });
+      if (!previous || touched) owners.set(id, { world, source, ...(module ? { module } : {}), touched });
     });
   }
-  return errors;
+  return out;
+}
+export function lintSimPackOwners(packRoot: string, changed?: ReadonlySet<string>): string[] {
+  return simPackCollisions(packRoot, changed).map(c => `Duplicate sim scene ${c.id} in ${c.kept.source} and ${c.added.source}; keep one registration`);
 }

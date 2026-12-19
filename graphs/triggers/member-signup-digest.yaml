@@ -1,0 +1,42 @@
+# MEMBER-SIGNUP-DIGEST-1213 — 회원가입 요약 하루 2회(09:00 · 21:00 KST) → 메인 운영 봇 op-report 한 통(0건이면 «새 가입 0»).
+# Cron = graphs/policies/member-signup-digest.yaml schedule.cron (one source · scripts/members/signup-digest.test.ts pins them equal).
+# Automations(넥서스 트리거) — no crontab line, no shadow mode.
+graph_id: member-signup-digest
+version: 1
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }   # the same owner as the other host-schedule reflex bodies (hq-backup-chain-*)
+loop:
+  title: "회원가입 요약 — 하루 2회 텔레그램"
+  root: OP
+  managed_by: trigger-registry
+  lane: reflex   # deterministic · LLM 0 · one IAP read + one notify (< 2 min)
+  description: >-
+    직전 보고 이후 새 가입(핸들 · 가입 시각 · 유입 추천/코드/직접 · 이메일 도메인만)을 하루 두 번 op-report 한 통으로.
+    scripts/members/signup-digest.ts send · cursor = {stateRoot}/loops/member-signup-digest/cursor.json · 수집 실패면 cursor 그대로.
+  owner: OP
+  scope: hq
+  trigger:
+    cron: '0 9,21 * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/member-signup-digest/run.stamp'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+entry_node: run
+terminal_nodes: [done, failed]
+nodes:
+  - node_id: run
+    kind: agent
+    recipe: cmd:host-schedule-run
+    max_visits: 1
+    input:
+      command: "[ -r {seatState}/OP/tools/gcp-auto-env.sh ] && . {seatState}/OP/tools/gcp-auto-env.sh; bun {runtimeRoot}/scripts/members/signup-digest.ts send --state-dir {stateRoot}/loops/member-signup-digest"
+      timeout_sec: 180
+      stamp: '{stateRoot}/loops/member-signup-digest/run.stamp'
+      log: '{stateRoot}/loops/member-signup-digest/run.log'
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

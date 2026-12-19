@@ -1,6 +1,7 @@
 // OP-HANDLES-L2b — the live wiring for seatAssign (CLI `eln seat assign` and the SeatAssign tool share it).
 // Ledgers: release checklist (owner) · seat mail (assignment) · wakeRecipient (idle-only typing) · gh/git (writers).
 
+import { isSeatCoordinator } from '../kit/seat-area/index.js';
 import { spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -204,6 +205,7 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
     },
     // MODEL-BY-DIFFICULTY: score the cell from facts, write the seat's model directive (applied at the hand's next turn).
     modelFor: (seat, item, paths) => {
+      if (isSeatCoordinator(seat)) return null;
       const m = require('./model-by-difficulty.js') as typeof import('./model-by-difficulty.js');
       const { effectiveInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
       const d = m.directiveFor({ seat, cell: item.id, facts: { cellId: item.id, paths, priorAttempts: priorAttempts(item.id) }, usedShare: m.liveUsedShare, by: 'seat-assign', now: new Date() });

@@ -114,6 +114,13 @@ export function brainLadder(req: Requisition, contract: SupplyContract): { shape
 export async function issueBrainReceipt(req: Requisition, contract: SupplyContract, port: BrainSupplyPort): Promise<BrainReceiptResult> {
   const rid = requisitionId(req);
   const { shape, preset, names } = brainLadder(req, contract);
+  // FLEET-REPAIR-NO-COMMIT: a brain the requisition names but nobody knows is refused, never silently replaced by the ladder
+  // (12-19: `--brain gpt-6.1-terra` → 12/12 capsules on the ladder head, the operator saw no refusal).
+  if (req.brain && !port.resolve(req.brain)) {
+    const reason = 'unknown brain (not an LLM catalog model, route or ACP ref) — the requested brain is not replaced by the ladder';
+    return { ok: false, requisitionId: rid, refused: `no brain supplied for ${shape} (${req.who} · ${req.what}): ${req.brain} — ${reason}`,
+      attempts: [{ brain: req.brain, model: req.brain, ok: false, toolCalls: 0, reason }] };
+  }
   const attempts: BrainAttempt[] = [];
   const tried = new Set<string>();
   for (const name of names) {

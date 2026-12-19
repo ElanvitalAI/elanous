@@ -142,9 +142,10 @@ export function planHandResponseAction(action: HandResponseAction, context: Grap
       if (!Array.isArray(hosts) || hosts.length === 0 || hosts.some((host) => typeof host !== 'string' || !HOST.test(host))) {
         throw new Error('hosts must be a non-empty allowlisted host-name list');
       }
-      if (!approved) return { command: 'zsh', args: [], summary: `plan rail-now for ${hosts.join(', ')}`, mutatesState: true, approved };
-      return { command: 'zsh', args: [tools('rail-now.sh')], env: { ...env, RAIL_HOSTS: hosts.join(' ') },
-        summary: `run rail-now for explicit hosts: ${hosts.join(', ')}`, mutatesState: true, approved };
+      if (!approved) return { command: eln, args: [], summary: `plan rail-now for ${hosts.join(', ')}`, mutatesState: true, approved };
+      return { command: eln, args: ['loop', 'trigger', 'emit', 'rail.now', '--data', 'actor=REL', 'caller=hand-response-node',
+        'why=hand-response-node: approved release recovery', `hosts=${hosts.join(' ')}`, '--json'],
+        summary: `request rail for explicit hosts: ${hosts.join(', ')}`, mutatesState: true, approved };
     }
     case 'rla-nexus-restart':
       if (platform !== 'darwin') throw new Error('Nexus launchd restart requires macOS');

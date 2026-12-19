@@ -1033,7 +1033,7 @@ const describeEntry = (e: WakeupEntry): Record<string, unknown> => ({
 /** 자리 TUI 의 host tool — 대시보드가 자기 스케줄러를 넘겨 등록한다(하니스 자식·비 TUI 표면엔 없다). */
 export function buildScheduleWakeupHostTool(scheduler: WakeupScheduler): LLMToolDef {
   // 저장 여부는 세션이 늦게 붙으면 바뀐다 — 설명(생성 시점)은 단정하지 않고, 결과(호출 시점)의 `saved` 가 사실을 말한다.
-  const durable = 'When this TUI is attached to a session file, wakeups are saved per session and restored when that session is reopened; each schedule result reports `saved` (false = memory only, gone when this TUI exits). Wakeups belong to the session that created them and do not move when you switch sessions. Two TUIs writing the same session file is not supported (last write wins). A failed save leaves the previous file untouched and schedule/cancel then report an error; a damaged file refuses scheduling and cancelling. A one-shot past its time wakes late (immediately) on restore instead of being discarded; repeats resume at their next tick. ';
+  const durable = 'Coordinator wakeups follow the seat across sessions. Other persisted wakeups are restored when their session reopens. Each schedule result reports `saved` (false = memory only, gone when this TUI exits). Two TUIs writing the same wake file is not supported (last write wins). A failed save leaves the previous file untouched and schedule/cancel then report an error; a damaged file refuses scheduling and cancelling. A one-shot past its time wakes late (immediately) on restore instead of being discarded; repeats resume at their next tick. ';
   return {
     name: SCHEDULE_WAKEUP_TOOL_NAME,
     description:

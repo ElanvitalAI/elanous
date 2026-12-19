@@ -1,7 +1,7 @@
 // BRAIN-SUPPLY-RECEIPT — the live port: seed = the env names a body's brain rides (workdir allowlist) · ping = ONE real call on that
 // brain that must reach a tool call (a text-only answer is not supply — 12-09: 89 capsule children answered text, called nothing).
 import { debug } from '../../debug/log.js';
-import { catalogRoute, loadLlmCatalog, type LlmCatalog } from '../resource-facts/llm-catalog.js';
+import { catalogRoute, loadLlmCatalog, resolveCatalog, type LlmCatalog } from '../resource-facts/llm-catalog.js';
 import type { BrainEntry, BrainSupplyPort, PingResult } from './index.js';
 
 const PING_TOOL = 'supply_ping';
@@ -40,7 +40,13 @@ export function resolveBrain(name: string, catalog: LlmCatalog = loadLlmCatalog(
   const acp = /^(agy|claude):(.+)$/u.exec(name);
   if (acp) return { name, model: name, billing: 'subscription' };
   let route;
-  try { route = catalogRoute(name, catalog); } catch { return null; }
+  try { route = catalogRoute(name, catalog); } catch {
+    // FLEET-REPAIR-NO-COMMIT (12-19: `fleet batch --brain gpt-6.1-terra` silently became gemini — a model id is not a route, the
+    // resolver answered null and the ladder took over): a catalog model id or alias rides its first subscription route.
+    const hit = resolveCatalog(name, catalog);
+    const sub = hit && (hit.kind === 'model' || hit.kind === 'alias') ? hit.model.routes.find((r) => r.billing === 'subscription') : undefined;
+    return sub ? resolveBrain(sub.name, catalog) : null;
+  }
   if (route.channel === 'acp' && ACP_PROVIDERS.has(route.provider)) return { name, model: `${route.provider}:${route.modelId}`, billing: route.billing };
   return { name, model: route.model, provider: route.provider, billing: route.billing, ...(route.account ? { account: route.account } : {}) };
 }

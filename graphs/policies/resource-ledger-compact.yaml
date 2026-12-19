@@ -5,9 +5,9 @@
 #    ~25 grants a minute queued every writer behind the lock (judge-butler tick and the guardian pulse waited 9 min on 12-06).
 # A: an allocation whose close (alloc.release · alloc.reclaim) is older than retain_closed_alloc_hours leaves the live file — all its
 #    rows go, unchanged, to an archive segment. Every allocator window is ≤ 24 h (fold.ts · allocator.ts · advisor.ts), so the
-#    retention keeps every row any reader folds. Nothing else is touched (world rows · policies · decisions stay).
+#    retention keeps every row any reader folds. World and observation retention is listed below.
 # 세 얼굴: 관측 = {stateRoot}/resource-ledger/compact.json (before/after bytes · rows moved · segment) · 판단 근거 = this file ·
-#          수복과 인계 = the archive segment holds every moved row byte for byte (cat it back to restore) · a run that cannot finish
+#          수복과 인계 = the archive segment holds every moved row byte for byte (restore in original order) · a run that cannot finish
 #          leaves the live file untouched.
 schema: 1
 # closed allocations older than this leave the live ledger — above every allocator window (24 h today) by a 2 h margin · 12-06 measured: 26 h moves 76 MB of 134 MB
@@ -16,3 +16,21 @@ retain_closed_alloc_hours: 26
 min_bytes: 33554432
 # archive segments older than this are deleted (days)
 archive_keep_days: 14
+
+# RES-LEDGER-COMPACT-WORLD. Unknown types, leases, slot/phase policies, host registry writes and sweep deltas stay.
+# Archive superseded samples only. Keep the latest status per subject and the brain book's signin, ok and failure suffix.
+retain_hours:
+  world-host-observation: 2  # above host-liveness observations.window_min
+  host-readiness-heartbeat: 2
+  host-util-observed: 2
+  pool-gate-observed: 2
+  vm-state-observed: 2
+  image-pin-observed: 2
+  subscription-observed: 26
+  brain-observed: 26
+  res-decision: 72  # shadow comparison days; capacity-door receipts remain replayable
+  world-sweep: 2    # quiet rows only, last result and last success stay
+  world-actor: 26   # retire stale, absent transient actors. Other patches collapse without a time cutoff.
+brain_failure_suffix: 20 # kit/brain-door/ledger.ts KEEP_FAILURES
+retire_kinds: [process, test-universe, pane, run, hand-workspace]
+proof: { input_bytes: 219000000, max_bytes: 40000000, recent_bytes: 20000000 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PR-STEWARD-CREATE-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-19 PR-STEWARD-ELAN",
+      "reason": "PR-STEWARD-ELAN create gate: through the real gh door an agent's PR without a cell id is refused (0 creates · reason row), an open PR of the same cell on another branch routes the call to that PR (0 new PRs · exit 1 naming open #N · routed row), a new cell and a person's branch create once, and with the gate off both rules read RED."
+    }
+  }
+}

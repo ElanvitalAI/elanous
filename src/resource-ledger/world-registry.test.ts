@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { readResourceLedger, recordWorldEvents } from './resource-ledger.js';
 import type { WorldActorFields, WorldLedgerEvent } from './world-ledger-events.js';
 import { anomaliesOf, eventsFor, foldWorld, judgeActor, summarize, summaryLine } from './world-registry.js';
+import { compactPolicyPath, compactResourceLedger, parseCompactPolicy } from './compact.js';
 import { localHostKey, normalizeHost, observeLoops, observeProbe, parseEtime, parseProbe, processSignature, universeDirOf } from './world-discover.js';
 import { CENSUS_SEED, seedApplied, seedEvents } from './world-seed.js';
 import { mayWrite } from './world-types.js';
@@ -187,4 +188,44 @@ describe('census seed', () => {
     expect(get('launchd:com.elanous.train-manager@mshq').state).toBe('zombie');
     expect(get('loop:guardian').owner).toBe('RES');
   });
+});
+
+test('compaction checkpoints owner + discovery around sweeps and retires only absent ephemeral discoveries', () => {
+  const policy = parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8'));
+  const id = 'process:kept';
+  const base = { id, kind: 'process', mode: 'discover' } as const;
+  const gone = 'process:gone';
+  const rows = [
+    decl({ ...base, mode: 'owner', owner: 'OP', registered: true, heartbeatSource: 'seen', meta: { first: true } }),
+    decl({ ...base, id: gone }),
+    sweep('scope', { appeared: [id, gone] }, at(1)),
+    decl({ ...base, owner: 'other', meta: { second: true } }, at(2)),
+    sweep('scope', { gone: [gone] }, at(3)),
+    sweep('scope', { ok: false }, at(4)),
+  ];
+  recordWorldEvents(rows, path);
+  const now = new Date(at(60 * policy.archiveKeepDays * 24));
+  const before = foldWorld(rows, now);
+  const report = compactResourceLedger(path, { ...policy, minBytes: 0 }, now);
+  expect(report.outcome).toBe('compacted');
+  const live = readResourceLedger(path);
+  expect(live.filter(e => e.event === 'world-actor')).toHaveLength(1);
+  expect(foldWorld(live, now)).toEqual({ ...before, actors: before.actors.filter(a => a.id !== gone) });
+  expect(readFileSync(report.segment!, 'utf8')).toContain(gone);
+  expect(compactResourceLedger(path, { ...policy, minBytes: 0 }, now).outcome).toBe('nothing');
+});
+
+test('an off actor revived during retirement keeps its original owner and the appended patch', () => {
+  const policy = parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8'));
+  const base = { id: 'pane:paused', kind: 'pane', mode: 'owner' } as const;
+  const paused = decl({ ...base, registered: true, owner: 'OP', declaredState: 'off' });
+  const now = new Date(at(60 * policy.archiveKeepDays * 24));
+  const resume = decl({ ...base, declaredState: 'live' }, now.toISOString());
+  recordWorldEvents([paused], path);
+  const report = compactResourceLedger(path, { ...policy, minBytes: 0 }, now, {
+    beforeLock: () => recordWorldEvents([resume], path),
+  });
+  expect(report.outcome).toBe('error');
+  expect(readResourceLedger(path)).toEqual([paused, resume]);
+  expect(foldWorld(readResourceLedger(path), now).actors[0]).toMatchObject({ owner: 'OP', state: 'live' });
 });

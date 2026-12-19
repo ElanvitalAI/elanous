@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CHILD-HARNESS-ELN-MODEL-ARGV-3-PROOF
+    module: src/ux-sim/sim-world/supervisors/child-harness-eln-model-argv-3.ts

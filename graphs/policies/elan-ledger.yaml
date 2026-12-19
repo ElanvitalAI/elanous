@@ -35,6 +35,8 @@ rx:
 knob:
   # ELAN-V2 §2 «효과 없음 2회면 그 손잡이를 얼리고 부모에게 올린다» — reverted changes in a row that freeze the knob.
   freeze_after_no_effect: 2
+  # A stage cap can be tested only with at least one runnable unit at verification.
+  stage_min_valid_demand: 1
   # the escalation Rx a freeze opens: its door and how long the parent has (관측 정의: one decision window · 60 min)
   freeze_door: knob.unfreeze-or-restructure
   freeze_due_min: 60
@@ -50,3 +52,16 @@ unmeasured:
   due_min: 1440
   # a stage with no owner on the tree goes to this address (the KPI tree's owner)
   ownerless: OP
+# ELAN-BODYLESS-ORGAN-RUNTIME (OP 12-19 12:0x · kit/elan-resident/ladder.ts): the resident Elan runtime's two prescription kinds on the
+# shared ladder (the tc organ ledger · TC sweep climbs on due · the resident closes its own row when the KPI recovers):
+#   bodyless — a breached KPI whose declared organs have no body in this runtime (an organ only the contract names) → one row to the
+#              KPI's owner (the Elan's supervisor chain) instead of a «missing organ» the brain repeats
+#   blind    — a KPI with no value (null / unobservable) → one «관측 결함» row to its measure producer (ownerless → blind_ownerless)
+#              · the same KPI blind blind_escalate_ticks ticks in a row → the row climbs one rung at once
+elan_contract:
+  bodyless_door: elan.organ.build-or-route    # build the organ's body, or route the KPI to an organ that has one
+  blind_door: kpi.measure.connect             # same door as unmeasured.door — connect the measure producer
+  blind_ownerless: FED-AUDITOR                # no known producer of the reading → the federation auditor owns the observation defect
+  succession: [GUARDIAN]                      # owner → GUARDIAN → (succession_tail OP · DIRECTOR)
+  due_min: 60
+  blind_escalate_ticks: 3

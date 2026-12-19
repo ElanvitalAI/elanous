@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { blockedOn, buildFedSnapshot, formatAnomalies, formatSnapshot, type FedSources } from './snapshot.js';
-import { latestAnomalyBlock, liveTopBlocker, readLatestSnapshot, runFedSnapshotCli, saveSnapshot } from './fed-observe-cli.js';
+import { isOwnDeadlineTerm, latestAnomalyBlock, liveTopBlocker, readLatestSnapshot, runFedSnapshotCli, saveSnapshot } from './fed-observe-cli.js';
 import { readFedAnomalyDigest } from '../op-control/pulse-digest.js';
 
 const NOW = new Date('2026-11-26T14:30:00.000Z');
@@ -232,5 +232,57 @@ describe('LOOP-TAB-PARITY ② — loop agents as seat rows', () => {
     ]);
     expect(s.seats.find(r => r.seat === 'JUDGE-BUTLER')!.mail).toBeNull();
     expect(s.seats.find(r => r.seat === 'RAIL-CANARY')!.pane).toBe('OFF');
+  });
+});
+
+describe('FED-OBSERVE-TRIGGER-FAIL — a run TERMed by its own hard deadline says why on stderr', () => {
+  test('wedged collector · deadline 1 s → exit 124 · stderr names the hard deadline (was: silent signal death)', async () => {
+    const { spawn } = await import('node:child_process');
+    const dir = mkdtempSync(join(tmpdir(), 'fed-dl-'));
+    const script = join(dir, 'wedged.ts');
+    writeFileSync(script, `import { runFedSnapshotCli } from ${JSON.stringify(join(import.meta.dir, 'fed-observe-cli.ts'))};
+setInterval(() => {}, 1000);
+await runFedSnapshotCli({ quiet: true }, {
+  collect: () => new Promise(() => {}),
+  flight: { policy: { ttlMs: 0, waitMs: 0, staleLockMs: 60_000, pollMs: 50, deadlineMs: 1_000, graceMs: 2_000, advancedMaxAgeMs: 900_000 }, lockDir: ${JSON.stringify(dir)} },
+} as never);
+`);
+    const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr!.on('data', (c: Buffer) => { err += c.toString('utf8'); });
+    const code = await new Promise<number | null>(r => { const t = setTimeout(() => { child.kill('SIGKILL'); r(-1); }, 10_000); child.once('close', c => { clearTimeout(t); r(c); }); });
+    expect(code).toBe(124);
+    expect(err).toContain('fed snapshot: hard deadline 1s reached');
+  }, 15_000);
+
+  test('an outside TERM before the deadline is named as such (exit 143) — not mistaken for the hard deadline', async () => {
+    const { spawn } = await import('node:child_process');
+    const dir = mkdtempSync(join(tmpdir(), 'fed-dl-'));
+    const script = join(dir, 'wedged.ts');
+    writeFileSync(script, `import { runFedSnapshotCli } from ${JSON.stringify(join(import.meta.dir, 'fed-observe-cli.ts'))};
+setInterval(() => {}, 1000);
+await runFedSnapshotCli({ quiet: true }, {
+  collect: () => new Promise(() => {}),
+  flight: { policy: { ttlMs: 0, waitMs: 0, staleLockMs: 60_000, pollMs: 50, deadlineMs: 60_000, graceMs: 2_000, advancedMaxAgeMs: 900_000 }, lockDir: ${JSON.stringify(dir)} },
+} as never);
+`);
+    const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let err = '';
+    child.stderr!.on('data', (c: Buffer) => { err += c.toString('utf8'); });
+    await new Promise(r => setTimeout(r, 1_500));
+    child.kill('SIGTERM');
+    const code = await new Promise<number | null>(r => { const t = setTimeout(() => { child.kill('SIGKILL'); r(-1); }, 10_000); child.once('close', c => { clearTimeout(t); r(c); }); });
+    expect(code).toBe(143);
+    expect(err).toContain('fed snapshot: terminated by SIGTERM after');
+    expect(err).not.toContain('hard deadline 60s reached');
+  }, 15_000);
+
+  test('boundary: a TERM exactly at the deadline is the own deadline · 1 ms before is outside · the monotonic clock is read before the watchdog spawns', () => {
+    expect(isOwnDeadlineTerm(1_000, 241_000, 240_000)).toBe(true);
+    expect(isOwnDeadlineTerm(1_000, 240_999, 240_000)).toBe(false);
+    const src = readFileSync(join(import.meta.dir, 'fed-observe-cli.ts'), 'utf8');
+    expect(src.indexOf('const armedAt = performance.now();')).toBeGreaterThan(-1);
+    expect(src.indexOf('const armedAt = performance.now();')).toBeLessThan(src.indexOf('const disarmDog ='));
+    expect(src).toContain('const now = performance.now();');
   });
 });

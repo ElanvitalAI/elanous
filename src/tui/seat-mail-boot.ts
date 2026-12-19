@@ -295,6 +295,8 @@ export function createSeatMailPlanRuntime(
     planDir?: string;
     /** The seat's one mail owner — the same instance the notice watcher gets (entry.ts). */
     mailAdapter?: SeatMailPlanWireOptions['mailAdapter'];
+    /** SEAT-MAIL-WAKE-CROWN-COS-ONLY — the same filter the notice watcher gets (entry.ts). */
+    wakeFilter?: SeatMailPlanWireOptions['wakeFilter'];
   }>,
 ): { header: ReturnType<typeof createSeatMailHeaderHook>; runtime: SeatPlanRuntime | null } {
   const snapshot = readSeatMailSnapshot(options.cwd, options.deps ?? {});
@@ -330,7 +332,7 @@ export function createSeatMailPlanRuntime(
       } finally { store.close(); }
     };
     runtime = wireSeatMailToPlan(options.queue, { seat: snapshot.seat, ledger, store: createSeatPlanFileStore(planFile), recordReceipts,
-      ...(options.mailAdapter ? { mailAdapter: options.mailAdapter } : {}) });
+      ...(options.mailAdapter ? { mailAdapter: options.mailAdapter } : {}), ...(options.wakeFilter ? { wakeFilter: options.wakeFilter } : {}) });
     runtime.absorb();
   } catch {
     runtime = null; // boot continues without a plan (ledger missing or damaged)

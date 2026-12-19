@@ -206,7 +206,7 @@ levels:
   values: [live, L1, shadow, off]
 
 # LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
-space: TC
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 
 # CORE-ELAN-DUTY-SLA-RECOVERY — duties, not liveness (kit defaults graphs/policies/homeostasis.yaml). RUN-DOCTOR is GUARDIAN's
 # deputy and its mutual watcher; it has no deputy of its own (rung b skipped → one human card).

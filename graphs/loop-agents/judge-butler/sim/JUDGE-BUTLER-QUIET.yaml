@@ -1,0 +1,11 @@
+schema: elan-sim-scene@1
+id: JUDGE-BUTLER-QUIET
+agent: judge-butler
+start: '2026-12-12T00:00:00Z'
+brain: stub
+ticks: [{}]
+expect:
+  - { kind: acted, none: true }
+  - { kind: mail, none: true }
+  - { kind: card, none: true }
+  - { kind: refused, none: true }

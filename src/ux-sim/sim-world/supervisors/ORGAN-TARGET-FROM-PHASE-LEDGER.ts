@@ -14,8 +14,8 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { runKpiRollup, type RollupSpec } from '../../../kit/kpi/rollup.js';
-import { decideSet } from '../../../kit/op-phase/index.js';
-import { appendRow, liveCaps, livePhasePolicy, organTargetInForce, standingTargets } from '../../../kit/op-phase/live.js';
+import { decideSet, showReport } from '../../../kit/op-phase/index.js';
+import { appendRow, liveActive, liveAgentDefs, liveCaps, liveVerdicts, measuredOf, livePhasePolicy, organTargetInForce, standingTargets } from '../../../kit/op-phase/live.js';
 import { situationDir, writeSituation } from '../../../kit/liaison/live.js';
 import { coordinatorKpi } from '../../../loop-agent/v3/tick-kpi.js';
 import { runCoordinatorTickCli, type CoordinatorTickPorts } from '../../../loop-agent/tick-cli.js';
@@ -87,6 +87,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mem.writeState({ ...mem.readState(), kpiOk: false, breachSince: openSince });
     await tickOnce();
     const onDisk = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'));
+    // Use the phase show report at the tick clock, including the target displayed in its gap table.
+    const { active, rows } = liveActive(root, now.getTime());
+    const defs = liveAgentDefs(policy);
+    const report = showReport(rows, defs.subs, defs.bases, active, measuredOf(liveVerdicts(root)), policy, now.getTime());
+    const landing = report.targetGaps.find(gap => gap.name === '착지/h')?.want;
+    ctx.recorder.event('organ-target.phase-show', { landing, tick: onDisk.kpiLine });
+    if (landing !== 30 || onDisk.kpiLine !== 'lands_per_hour 8 /h (target ≥ 30)') {
+      return fail('Phase show and the train-manager tick must both report a landing target of 30/h', { landing, tick: onDisk.kpiLine });
+    }
     const held = mem.readState();
     ctx.recorder.event('organ-target.ladder', { breach: onDisk.breach, escalated: onDisk.escalated, kpiOk: held.kpiOk, breachSince: held.breachSince, mailed });
     if (onDisk.breach !== 'ongoing' || held.kpiOk !== false || held.breachSince !== openSince) return fail('flow 8/30 with the control KPI held must keep the open breach (ongoing · since kept), never «recovered»', { breach: onDisk.breach, held });
@@ -94,7 +103,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const r1 = rollup();
     ctx.recorder.event('organ-target.tick', { onDisk, r1, printed, mailed });
     if (!printed.some(t => t.includes('(target ≥ 30)'))) return fail('the CLI tick must print the flow line with the target in force 30', printed);
-    if (onDisk.controlKpiOk !== true || onDisk.flowKpiOk !== false || onDisk.kpiOk !== false || !String(onDisk.kpiLine).includes('(target ≥ 30)')) return fail('last-tick.json: controlKpiOk true · flowKpiOk false · kpiOk false · target 30', onDisk);
+    if (onDisk.controlKpiOk !== true || onDisk.flowKpiOk !== false || onDisk.kpiOk !== false) return fail('last-tick.json: controlKpiOk true · flowKpiOk false · kpiOk false · target 30', onDisk);
     if (r1.ok !== false || !r1.value.includes('착지 위반')) return fail('the KPI rollup must read TRAIN-MANAGER as 위반', r1);
     // ⑤ flow unmeasured: no situation board → «flow unmeasured» · flowKpiOk null · the body's kpiOk stays · rollup = 미측정 (not met)
     const board = situationDir(root);

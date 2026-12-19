@@ -14,6 +14,10 @@
 //             before and after the run.
 //   judge:    the outcome decides the card status; a focus change overrides «done» (the background promise broke).
 //   repair:   failed / needs-human cards carry the blocked step and one human action — the hand-off.
+import { Database } from 'bun:sqlite';
+import { join } from 'node:path';
+import component from '../../graphs/ui/components/result-card.yaml';
+import { policy, type Shotlist } from '../kit/atelier-storyboard/shotlist.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { createComputerUseProvider, type ComputerUseHost } from '../graph-runner/capability-providers/computer-use.js';
 import type { GraphCapabilityProvider } from '../graph-runner/capabilities.js';
@@ -56,7 +60,18 @@ export interface OutputFirstDeps {
   readonly signal?: AbortSignal;
 }
 
+type Door = 'recipe' | 'weave' | 'video';
+interface CardButton { readonly door: Door; readonly label: string; readonly runId: string; readonly disabled: boolean }
+const { rtcuButtons } = component as { rtcuButtons: readonly Pick<CardButton, 'door' | 'label'>[] };
+/** The card's three doors for one run: enabled only on a done card. */
+export function outputCardButtons(run: string, status: OutputCardStatus): readonly CardButton[] {
+  return rtcuButtons.map(button => ({ ...button, runId: run, disabled: status !== 'done' }));
+}
+
 export interface OutputCard {
+  readonly ref: OutputRunRef;
+  readonly buttons: readonly CardButton[];
+  readonly irreversible: readonly string[];
   readonly kind: typeof OUTPUT_CARD_KIND;
   readonly status: OutputCardStatus;
   readonly title: string;
@@ -178,6 +193,9 @@ export async function runOutputFirstCard(
     : `${status === 'needs-human' ? '사람 확인 필요' : '실패'} — ${step!.what}`;
   return {
     kind: OUTPUT_CARD_KIND,
+    ref: { ...ref },
+    buttons: outputCardButtons(ref.run, status),
+    irreversible: (instruction.irreversible ?? []).map(clean),
     status,
     title,
     app,
@@ -202,5 +220,67 @@ export function renderOutputCard(card: OutputCard): string {
   const rows = [`${head} · ${card.title}`, card.result];
   if (card.blocked) rows.push(`막힘: ${card.blocked.what}`, `할 일 하나: ${card.blocked.humanAction}`);
   rows.push(`증거: 프레임 ${card.evidence.frameHashes.length} · ${card.evidence.mode}`, `${card.replay.label}: ${card.replay.href}`);
+  rows.push(card.buttons.map(b => b.disabled ? `[${b.label} (disabled)]` : `[${b.label}]`).join(' '));
   return rows.join('\n');
+}
+
+/** Build drafts only. Opening a door never executes the graph or orders a video. */
+function draft(card: OutputCard, door: Door) {
+  const { title: goal, app: target_app, irreversible } = card;
+  const input = { goal, target_app, irreversible };
+  switch (door) {
+    case 'recipe': return { ...input, source: card.ref, replay: card.replay.href };
+    case 'weave': return {
+      apiVersion: 'elanous.dev/graph/v2',
+      graph: { id: 'screen-recipe', version: '1.0.0', layer: 'flow', purpose: goal },
+      entry: 'preview', terminal: ['done', 'failed', 'needs-human'],
+      nodes: [{ id: 'preview', type: 'computer-use', requires: 'computer-use.run@1', with: input }],
+      edges: [{ from: 'preview', on: 'outcome', map: { done: 'done', failed: 'failed', 'needs-human': 'needs-human', rejected: 'failed' } }],
+    };
+    case 'video': return {
+      shotlist: 1,
+      brief: { goal, seconds: policy.default_seconds, aspect: '16:9', photo: null, brand: null, locale: 'en' },
+      elements: [{ id: 'prod', kind: 'product', refs: [] }],
+      scenes: [{ id: 'preview', shots: [{
+        id: 'screen', dur_s: policy.default_seconds, action: `${target_app} — ${goal}`,
+        camera: { move: 'locked', lens: '35mm', framing: 'wide' }, refs: ['prod'], takes: [],
+        pick: { capability: 'video.shot', provider: Object.keys(policy.dialects)[0]!, source: policy.shot_sources[0]!, model: null, est_usd: null },
+      }] }],
+    } satisfies Shotlist;
+  }
+}
+
+/** The host supplies the universe and originating card. Only the first selection promotes a run. */
+export function handleOutputCard(root: string, card: OutputCard, event: Pick<CardButton, 'door' | 'runId'> | { correction: string }) {
+  const { graph, run, node } = card.ref;
+  const correction = 'correction' in event ? clean(event.correction) : '';
+  if ('door' in event) {
+    if (card.status !== 'done' || event.runId !== run || !card.buttons.some(b => b.door === event.door && !b.disabled)) return null;
+  } else if (!correction || card.status !== 'done') return null; // a correction repairs a finished run, not a blocked one
+
+  const db = new Database(join(root, 'recipe-ledger.sqlite'));
+  try {
+    db.run(`CREATE TABLE IF NOT EXISTS recipe_ledger (
+      graph TEXT, run_id TEXT, node TEXT, kind TEXT, detail TEXT, payload TEXT NOT NULL,
+      PRIMARY KEY (graph, run_id, node, kind, detail))`);
+    return db.transaction(() => {
+      const put = (kind: string, payload: unknown, detail = '') => {
+        db.run('INSERT INTO recipe_ledger VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+          [graph, run, node, kind, detail, JSON.stringify(payload)]);
+      };
+      if ('door' in event) {
+        put(event.door, draft(card, event.door));
+        put('promotion', { door: event.door });
+      } else {
+        put('repair', { correction }, correction);
+      }
+      const kind = 'door' in event ? event.door : 'repair';
+      const row = db.query<{ payload: string }, string[]>(
+        'SELECT payload FROM recipe_ledger WHERE graph=? AND run_id=? AND node=? AND kind=? AND detail=?',
+      ).get(graph, run, node, kind, correction)!;
+      return { runId: run, kind, payload: JSON.parse(row.payload) as unknown };
+    })();
+  } finally {
+    db.close();
+  }
 }

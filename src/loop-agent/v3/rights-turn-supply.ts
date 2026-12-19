@@ -17,22 +17,31 @@ export interface Supply {
 }
 
 export function supplySnapshot(root: string, deps: RightsTurnDeps, pull: RightsTurnPull, now: Date, staleMin: number): Supply | null {
+  return supplySnapshotWhy(root, deps, pull, now, staleMin).supply;
+}
+/** ELAN-BODYLESS-ORGAN-RUNTIME (12-19 BRD «pickable_per_idle ? · 대상 0 · 행동 0/0»): the snapshot or the one-line reason it is
+ *  unknown — the producer is fleet-conductor candidates.json (eligible[current board] / capacity.freeHosts) · the reason rides the
+ *  facts and the «관측 결함» ladder row, never a bare «?». */
+export function supplySnapshotWhy(root: string, deps: RightsTurnDeps, pull: RightsTurnPull, now: Date, staleMin: number): { supply: Supply | null; why: string } {
   const b = deps.boards?.();
-  if (!b || !deps.readyOn) return null;
+  if (!b) return { supply: null, why: 'working board unread (release-loop working-version)' };
+  if (!deps.readyOn) return { supply: null, why: 'no ready-cell reader in this runtime' };
   try {
     const file = join(root, 'loop-agents', 'fleet-conductor', 'candidates.json');
     const data = JSON.parse(readFileSync(file, 'utf8'));
     const age = now.getTime() - Date.parse(data.at);
     const pickable = data.eligible?.[b.current], idle = data.capacity?.freeHosts;
-    if (!(age >= 0 && age <= staleMin * 60_000) || !Number.isSafeInteger(pickable) || pickable < 0
-      || !Number.isSafeInteger(idle) || idle < 0 || !Array.isArray(data['needs-contract'])) return null;
+    if (!(age >= 0 && age <= staleMin * 60_000)) return { supply: null, why: `fleet-conductor candidates.json at ${String(data.at)} older than ${staleMin}m (or in the future)` };
+    if (!Number.isSafeInteger(pickable) || pickable < 0) return { supply: null, why: `fleet-conductor candidates.json eligible[${b.current}] missing (board ${b.current} not in the conductor's boards)` };
+    if (!Number.isSafeInteger(idle) || idle < 0) return { supply: null, why: 'fleet-conductor candidates.json capacity.freeHosts missing' };
+    if (!Array.isArray(data['needs-contract'])) return { supply: null, why: 'fleet-conductor candidates.json needs-contract missing' };
     const boards: Supply['boards'] = {};
     for (const version of [b.current, b.next, ...(b.later ?? [])].slice(0, 1 + (pull.boards ?? 1))) {
       if (version) boards[version] = deps.readyOn(version).filter(row => pull.priorities.includes(row.priority ?? ''));
     }
     const queue = data['needs-contract'].filter((x: unknown): x is string => typeof x === 'string' && Object.hasOwn(boards, x.split('@')[1] ?? ''));
-    return { at: data.at, current: b.current, pickable, idle, ratio: idle ? pickable / idle : 1, queue, boards };
-  } catch { return null; }
+    return { supply: { at: data.at, current: b.current, pickable, idle, ratio: idle ? pickable / idle : 1, queue, boards }, why: '' };
+  } catch (e) { return { supply: null, why: `fleet-conductor candidates.json unreadable: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}` }; }
 }
 
 type Command = Record<string, unknown>;

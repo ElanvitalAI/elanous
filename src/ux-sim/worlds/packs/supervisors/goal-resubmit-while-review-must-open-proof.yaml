@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+ - id: GOAL-RESUBMIT-WHILE-REVIEW-MUST-OPEN-PROOF
+   module: src/ux-sim/sim-world/supervisors/goal-resubmit-while-review-must-open-proof.ts

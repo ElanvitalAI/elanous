@@ -246,7 +246,7 @@ export function ratchetGateHosts(hosts: readonly HostFact[], schema: HostTagSche
   const eligible = new Set(hosts.filter(h =>
     /^[a-z0-9][a-z0-9_.-]*$/iu.test(h.host)
     && !h.hq && (!h.paid || h.paidApproved)
-    && matchesSelector({ host: h.host, tags: h.tags ?? effectiveTags([], h.roles, schema),
+    && matchesSelector({ host: h.host, tags: effectiveTags(h.tags ?? [], h.roles, schema),
       state: h.state ?? 'active', registryHealth: h.registryHealth ?? registryHealthOf(null, h.health, schema) }, 'role:gate', schema))
     .map(h => h.host));
   return requested === undefined ? [...eligible] : [...new Set(requested)].filter(h => eligible.has(h));

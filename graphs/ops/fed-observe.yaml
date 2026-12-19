@@ -21,6 +21,7 @@ ops:
 supervisors:
   - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [hitl] }
 loop:
+  group: periodic-fed-observe
   title: Federation snapshot floor
   root: 자원국
   description: >-
@@ -29,7 +30,9 @@ loop:
     `fed snapshot --quiet` in the graph's own universe (single flight and the hard deadline are the command's, from fed-observe.yaml);
     a failure raises one incident to GUARDIAN. No screen reads and no evidence-folder writes: the mail and turn log is
     `eln fed chatlog`, the 30-min analysis is fed-analyst-agent.
-  owner: OP
+  # FED-OBSERVE-TRIGGER-FAIL (12-19): the lane owner was OP, so trigger exception cards (#437839) landed on OP, which does not run
+  # single ops. R&R (liaison-map «연방 항상성»): re-register/retry = GUARDIAN · diagnosis cross = FED-AUDITOR — the same owner as ops.owner.
+  owner: GUARDIAN
   absorbs: [cron-fed-chatlog-collect-1126-25b8]
   trigger:
     condition:

@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-ROUNDS-6COURSE-MERGE, module: src/ux-sim/sim-world/supervisors/review-rounds-6course.ts }
+  - { id: REVIEW-ROUNDS-6COURSE-REPAIR, module: src/ux-sim/sim-world/supervisors/review-rounds-6course.ts }
+  - { id: REVIEW-ROUNDS-6COURSE-PREREQ, module: src/ux-sim/sim-world/supervisors/review-rounds-6course.ts }
+  - { id: REVIEW-ROUNDS-6COURSE-R2, module: src/ux-sim/sim-world/supervisors/review-rounds-6course.ts }
+  - { id: REVIEW-ROUNDS-6COURSE-R3, module: src/ux-sim/sim-world/supervisors/review-rounds-6course.ts }
+  - { id: REVIEW-ROUNDS-6COURSE-MUTATION, module: src/ux-sim/sim-world/supervisors/review-rounds-6course.ts }

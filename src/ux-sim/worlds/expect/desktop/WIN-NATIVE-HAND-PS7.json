@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NATIVE-HAND-PS7": {
+      "expect": "green",
+      "greenSince": "WIN-NATIVE-HAND-PS7",
+      "reason": "Fake helper children speak the real line protocol to the real lineHelper: N requests get N replies paired by id and in order on pwsh 7 and on the 5.1 fallback with late replies, the pre-fix lag fails as helper_timeout instead of mis-pairing, a child exit fails every in-flight request, the runtime host lands on the session start row, and the helper script holds its static contract. The Windows real-machine run (Azure x64) is recorded as pending."
+    }
+  }
+}

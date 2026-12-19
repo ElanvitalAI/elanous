@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-PR-REVIEWER-0B9186": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The reviewer sends the diff, retains a blocker and refuses a response without a verdict."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-ELN-OP-CONTEXT-LIFETIME-SOAK-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-ELN-OP-CONTEXT-LIFETIME-SOAK-PROOF.ts }

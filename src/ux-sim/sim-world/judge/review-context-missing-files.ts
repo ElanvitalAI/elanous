@@ -24,12 +24,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       h.deps.reviewPullRequest = reviewPullRequest;
       h.deps.renderReview = renderReview;
       h.deps.makeApiLlm = () => async input => { prompt = input; return `VERDICT: FAIL\nMUST-FIX:\n- ${path} was not provided`; };
-      const result = await runSelfReviewCliCommand(['5504'], { ...OPTS, full: true, json: true, model: 'sim-model-a', context: [path], contextText: ['x'.repeat(20000)] }, h.deps);
+      const replay = () => runSelfReviewCliCommand(['45073'], { ...OPTS, full: true, json: true, model: 'sim-model-a', context: [path], contextText: ['x'.repeat(20000)] }, h.deps);
+      const result = await replay();
+      const repeated = await replay();
+      const prior = await reviewPullRequest({ prDiff: diff, phaseIntent: 'Re-check the prior blocker on the new head', deltaReview: true, reviewContext: { round: 4 }, reviewerContext: [{ label: path, body: fileBody }, { label: 'notes', body: 'x'.repeat(20000) }] }, async () => 'VERDICT: FAIL\nMUST-FIX:\n- example.ts implementation was not provided; prior blocker remains open');
       const missing = await reviewPullRequest({ prDiff: diff, phaseIntent: 'review' }, async () => 'VERDICT: FAIL\nMUST-FIX:\n- src/absent.ts was not provided');
       const normal = await reviewPullRequest({ prDiff: diff, phaseIntent: 'review' }, async () => 'VERDICT: PASS');
       const row = result.results[0];
+      const repeatRow = repeated.results[0];
+      const diffBudget = row?.diffBudget;
+      const contextBudget = row?.contextBudget;
       ctx.recorder.event('review-context-missing', { result: result.results, diffDelivered: prompt.includes(diff), fileDelivered: prompt.includes(fileBody), missing, normal });
       if (!prompt.includes(diff) || !prompt.includes(fileBody) || row?.reviewed !== false || !JSON.stringify(row).includes(path)
+        || typeof diffBudget !== 'object' || diffBudget === null
+        || !('omittedFiles' in diffBudget) || diffBudget.omittedFiles !== 0
+        || !('truncated' in diffBudget) || diffBudget.truncated !== false
+        || typeof contextBudget !== 'object' || contextBudget === null
+        || !('truncated' in contextBudget) || contextBudget.truncated !== true
+        || !Array.isArray(row.mustFix) || row.mustFix.length !== 0
+        || repeatRow?.reviewed !== false || !Array.isArray(repeatRow.mustFix) || repeatRow.mustFix.length !== 0
+        || !JSON.stringify(repeatRow).includes('src/example.ts')
+        || prior.reviewed !== false || prior.mustFix.length !== 0 || !prior.failureReason?.includes('src/example.ts')
         || missing.reviewed !== true || missing.verdict !== 'fail' || missing.mustFix[0] !== 'src/absent.ts was not provided'
         || normal.reviewed !== true || normal.verdict !== 'pass') {
         return { ok: false, diff: `expected refusal for ${path}, full inputs and preserved edge verdicts; observed ${JSON.stringify(row)}` };

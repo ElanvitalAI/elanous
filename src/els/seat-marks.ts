@@ -29,7 +29,7 @@ export const DEFAULT_SEAT_MARKS_POLICY: SeatMarksPolicy = {
   personReasons: new Set<BlockReason>(['HUMAN_DECISION', 'APPROVAL_PENDING', 'TOOL_DENIED']),
   policyDetails: new Map([['plan-limit', 'DSP'], ['seat-cap-limit', 'DSP']]),
   waitReasons: new Map<BlockReason, string>([['DEPENDENCY_WAIT', 'ledger'], ['PROVIDER_ERROR', 'GUARDIAN'], ['OWNER_UNKNOWN', 'DSP'], ['NO_WORK', 'DSP']]),
-  personRungs: new Set(['OP', 'CEO', 'CLAUDE-OP']),
+  personRungs: new Set(['DIRECTOR', 'OP', 'CEO', 'CLAUDE-OP']),
 };
 
 const isReason = (v: unknown): v is BlockReason => typeof v === 'string' && (BLOCK_REASONS as readonly string[]).includes(v);

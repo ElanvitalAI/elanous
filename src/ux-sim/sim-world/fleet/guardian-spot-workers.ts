@@ -7,6 +7,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { loadSpotPolicy, runSpotNode, type SpotDeps, type SpotFleet } from '../../../res-graphs/spot-workers.js';
+
+/** the scenes' month (3,000,000원 ≈ $2,143) — their pace arithmetic and the BUDGET-CAP fixture are written against it; the shipped
+ *  value moves by 대표 (12-19 → 4,200,000원) without changing what these scenes prove */
+const SCENE_MONTHLY_KRW = 3000000;
 import { sanitizeSourceTree } from '../../../kit/remote-hand/cloud-vm-ready.js';
 import type { JevAsk } from '../../../res-graphs/vm-autoscale.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -29,6 +33,8 @@ interface Opts {
   deskRows?: SpotDeps['deskRows'];
   offerIds?: readonly string[];
   pressure?: boolean;
+  conductorDir?: string;
+  launchHosts?: SpotDeps['launchHosts'];
   gateMinutes?: number;
   runRateUsd?: () => number;
   quotaAvailable?: () => number;
@@ -67,9 +73,10 @@ export function spotWorld(universe: string, o: Opts = {}) {
       return this.spot(step, host, offer);
     },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
-    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
+    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
     stageSlots: o.stageSlots,
+    conductorDir: o.conductorDir, launchHosts: o.launchHosts,
     deskRows: o.deskRows,
     gateMinutes: () => o.gateMinutes ?? null,
     // 출처: AWS on-demand r8g.2xlarge Seoul = r8g.4xlarge 1.13696 / 2 (OP/cloud-rates.tsv row) — a literal here

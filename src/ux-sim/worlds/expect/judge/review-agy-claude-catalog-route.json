@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-AGY-CLAUDE-CATALOG-ROUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Claude and Neon select both signed-in agy hosts and exclude the signed-out host. Claude runs through agy ACP."
+    }
+  }
+}

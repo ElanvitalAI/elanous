@@ -2,7 +2,7 @@
 // Every snapshot is saved (rotating) next to the fed-state ledger: `<state>/fed-state/snapshots/` — `latest.json` is what
 // OP's pulse digest and the board read; the timestamped files keep the last SNAPSHOT_KEEP for «what was it at 23:10».
 import { readWaitingPolicy, syncWaitingCases, WAITING_CASE_DOMAIN, type WaitingFinding } from '../fed-state/waiting-missing.js';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { fedCandidates, judgeButlerResult, ledgerRowOf, parseTopBlockerPolicy, rankTopBlocker, topBlockerKpi, topBlockerKpiLine, topBlockerLine, type ThroughputVerdictRow, type TopLedgerRow } from '../kit/top-blocker/index.js';
 import { openBlocksLine } from '../fed-state/block-clock.js';
 import { lensPolicyPath } from '../op-world/world-lens.js';
@@ -179,6 +179,9 @@ export function liveSyncWaitingCases(findings: readonly WaitingFinding[], now: D
   } catch (e) { debug.log('fed.observe', 'waiting-cases-failed', { error: e instanceof Error ? e.message : String(e) }, { level: 'warn' }); }
 }
 
+/** A TERM at `now` is the run's own hard deadline when it came at or after `deadlineMs` from `armedAt` (taken before the watchdog spawned). */
+export function isOwnDeadlineTerm(armedAt: number, now: number, deadlineMs: number): boolean { return now - armedAt >= deadlineMs; }
+
 export interface SnapshotFlight {
   readonly policy: RunControl;
   readonly io?: SingleFlightIo;
@@ -198,7 +201,26 @@ export async function runFedSnapshotCli(opts: { json?: boolean; anomalies?: bool
   const advanced = opts.advanced === true;
   const flight = deps.flight !== undefined ? deps.flight : deps.collect || opts.save === false ? null : { policy: readRunControl() };
   if (!flight) return runFedSnapshotOnce(opts, deps);
-  const disarm = flight.armDeadline === null ? () => {} : (flight.armDeadline ?? armHardDeadline)(flight.policy.deadlineMs, flight.policy.graceMs);
+  // The clock starts BEFORE the watchdog is spawned: its TERM comes ≥ deadlineMs after its own start (it sleeps whole seconds,
+  // ceil(deadlineMs / 1000) of them), so it is always ≥ deadlineMs after armedAt — the own-deadline test below can't misread it.
+  // Monotonic clock (performance.now): a wall-clock step back can't make the own TERM look early.
+  const armedAt = performance.now();
+  const disarmDog = flight.armDeadline === null ? () => {} : (flight.armDeadline ?? armHardDeadline)(flight.policy.deadlineMs, flight.policy.graceMs);
+  // FED-OBSERVE-TRIGGER-FAIL: the watchdog's TERM used to end the run silently (no stdout · no stderr) — the graph step then had
+  // no reason to show. A live run (default deadline) says why on stderr before it exits 124 (the timeout convention).
+  // A TERM from elsewhere (the caller's own timeout) before the deadline is named as such — not mistaken for the deadline.
+  const onTerm = flight.armDeadline === undefined ? (): void => {
+    const now = performance.now();
+    const s = Math.round((now - armedAt) / 1000);
+    const mine = isOwnDeadlineTerm(armedAt, now, flight.policy.deadlineMs);
+    try {
+      writeSync(2, mine ? `fed snapshot: hard deadline ${Math.round(flight.policy.deadlineMs / 1000)}s reached — run killed (fed-observe.yaml hardDeadlineSeconds)\n`
+        : `fed snapshot: terminated by SIGTERM after ${s}s (before the ${Math.round(flight.policy.deadlineMs / 1000)}s hard deadline)\n`);
+    } catch { /* stderr gone */ }
+    process.exit(mine ? 124 : 143);
+  } : null;
+  if (onTerm) process.once('SIGTERM', onTerm);
+  const disarm = (): void => { disarmDog(); if (onTerm) process.removeListener('SIGTERM', onTerm); };
   try {
     const dir = flight.lockDir ?? snapshotDir();
     const read = (): Cached<FedSnapshot> | null => {

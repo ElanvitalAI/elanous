@@ -1,0 +1,168 @@
+/** Scheduled dispatch, live admission and stage signals for release graph tick. */
+import type { Command } from 'commander';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readSchedule } from '../release-loop/feature-store.js';
+import { dispatchScheduledGraph } from '../release-loop/scheduled-graph-dispatch.js';
+import {
+  createRun, hasWouldRunSteps, listRuns, loadRun, partitionReleaseRuns, readLedger,
+  releaseRunnableSince, tickRelease, type ExecDeps, type RunState,
+} from '../release-loop/release-graph-exec.js';
+import { releaseSignalOf, stageSignals } from '../kit/stage-slots/index.js';
+import { liveReleaseSlots, readStageSignals, recordStageSignal, stageSignalsPath } from '../kit/stage-slots/live.js';
+import { readStage } from '../kit/stage-ledger/index.js';
+import { fail, out, readConfig, virtualClock, type ReleaseGraphCliDeps } from './release-graph-cli-runtime.js';
+
+/** Partition active run entries into live (checked against `state.version`, so `<v>-rehearsal` inherits its release version's live mode) vs shadow. */
+export function splitLiveReleaseRuns(
+  entries: ReadonlyArray<{ version: string; state: RunState }>,
+  modeOf: (version: string, state: RunState) => 'live' | 'shadow',
+): { liveEntries: Array<{ version: string; state: RunState }>; shadowVersions: string[] } {
+  const liveEntries: Array<{ version: string; state: RunState }> = [];
+  const shadowVersions: string[] = [];
+  for (const entry of entries) {
+    if (modeOf(entry.state.version, entry.state) === 'live') liveEntries.push(entry);
+    else shadowVersions.push(entry.version);
+  }
+  return { liveEntries, shadowVersions };
+}
+
+/** STAGE-SLOTS-BY-PRESSURE (`release` stage): emit one `release` signal row per real tick pass (fail-open). */
+export function recordReleaseStageSignal(
+  stateRoot: string,
+  runs: ReadonlyArray<{ version: string; state: RunState }>,
+  waiting: number,
+  capOverride: number | null,
+  nowMs: number,
+  waitMinutes?: readonly number[],
+): boolean {
+  try {
+    const sigPath = stageSignalsPath(stateRoot);
+    const sinceMs = stageSignals(readStageSignals(sigPath), 'release').at(-1)?.at ?? nowMs - 5 * 60_000;
+    let done = 0;
+    let rehearsalRed = 0;
+    let rollback = 0;
+    for (const { version, state } of runs) {
+      const ledgerRows = readLedger(stateRoot, version);
+      const hasHardStop = ledgerRows.some((e) => e.kind === 'hard-stop');
+      for (const ev of ledgerRows) {
+        const atMs = Date.parse(ev.at);
+        if (!Number.isFinite(atMs) || atMs <= sinceMs || atMs > nowMs) continue;
+        if (ev.kind === 'finished' && ev.hardStop === null && state.kind !== 'rehearsal') done++;
+        else if (ev.kind === 'rehearsal-receipt') {
+          if (ev.ok === true) done++;
+          else if (ev.ok === false && !hasHardStop) rehearsalRed++;
+        } else if (ev.kind === 'hard-stop') {
+          if (state.kind === 'rehearsal') rehearsalRed++;
+          else rollback++;
+        }
+      }
+    }
+    try {
+      for (const r of readStage(stateRoot, 'rail')) {
+        const atMs = Date.parse(r.at);
+        if (r.phase === 'result' && (r.path === 'rollback' || r.meta?.kind === 'rollback') && r.outcome !== 'refused' && Number.isFinite(atMs) && atMs > sinceMs && atMs <= nowMs) rollback++;
+      }
+    } catch { /* no rail ledger */ }
+    const refused: Record<string, number> = {};
+    if (rehearsalRed > 0) refused['rehearsal-red'] = rehearsalRed;
+    if (rollback > 0) refused.rollback = rollback;
+    const cap = capOverride ?? 1;
+    return recordStageSignal(releaseSignalOf({ waiting, cap, done, refused, waitMinutes }, new Date(nowMs)), { path: sigPath });
+  } catch { return false; }
+}
+
+/** One scheduler step. All side effects are supplied by the caller for isolated tests. */
+export async function scheduleGraphTick(input: {
+  stateRoot: string; version?: string; d: ExecDeps;
+  schedule: (version: string) => ReturnType<typeof readSchedule>;
+}): Promise<string> {
+  const { stateRoot, version, d } = input;
+  if (!version || d.mode(version) !== 'live') return 'none';
+  const hasRun = !!loadRun(stateRoot, version);
+  // An existing run does not depend on the schedule store remaining available.
+  let schedule: ReturnType<typeof readSchedule> = null;
+  if (!hasRun) {
+    try { schedule = input.schedule(version); }
+    catch (error) {
+      d.post('OP', 'alert', `🔴 release graph ${version}: no run; cannot read schedule: ${error instanceof Error ? error.message : String(error)}`);
+      return 'red';
+    }
+  }
+  const outcome = await dispatchScheduledGraph({
+    mode: 'live', version, now: d.now(), hasRun,
+    schedule, claimPath: join(stateRoot, 'release-graph', 'schedule-claims.sqlite'),
+    red: async (v, reason) => { d.post('OP', 'alert', `🔴 release graph ${v}: ${reason}`); },
+    // RELEASE-CUT-TRIGGER-OWNER: this tick is the release manager's countdown executor (graphs/release-rocket · supervised by
+    // loop:release-rocket) — a run it opens at the cut time is the release manager's, recorded as such.
+    create: async (v, clock) => { createRun(stateRoot, { version: v, quick: true, clock, profile: 'quick-surgery', by: 'release-rocket' }, d.now()); },
+  });
+  if (outcome === 'already-claimed' && !loadRun(stateRoot, version)) {
+    d.post('OP', 'alert', `🔴 release graph ${version}: creation claim exists without a run; reconcile before retry`);
+    return 'red';
+  }
+  return outcome;
+}
+
+export function registerGraphTick(
+  graph: Command, deps: ReleaseGraphCliDeps, root: () => string, exec: (stateRoot: string) => ExecDeps,
+): void {
+  graph.command('tick').description('모든 런 한 틱(트리거 그래프 graphs/release-rocket/release-rocket.yaml 이 2분마다 부른다)')
+    .option('--at <iso>', '가상 시각(그림자 전용)').option('--json')
+    .action(async (o: { at?: string; json?: boolean }) => {
+      try {
+        const stateRoot = root();
+        const d = exec(stateRoot);
+        const config = deps.graphConfig ? deps.graphConfig() : (readConfig() as { release?: { graph?: { mode?: unknown; version?: unknown } } } | null)?.release?.graph;
+        // Virtual-clock replays never create live runs or post live alerts.
+        let scheduleOutcome = 'none';
+        if (!o.at && config?.mode === 'live') {
+          if (typeof config.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(config.version)) {
+            d.post('OP', 'alert', `🔴 release graph: invalid configured live version ${String(config.version)}`);
+            scheduleOutcome = 'red';
+          } else scheduleOutcome = await scheduleGraphTick({ stateRoot, version: config.version, d, schedule: deps.schedule ?? (v => readSchedule(v)) });
+        }
+        const nowMs = d.now().getTime();
+        const activeEntries: Array<{ version: string; state: RunState }> = [];
+        for (const v of listRuns(stateRoot)) {
+          const s = loadRun(stateRoot, v);
+          const vd = virtualClock(d, v, o.at);
+          // A finished run keeps ticking until publish + 4h so REL's later hand steps still land in the comparison table.
+          if (!s) continue;
+          const promotesShadow = vd.mode(s.version, s) === 'live' && hasWouldRunSteps(s);
+          if (s.done && !promotesShadow && vd.now().getTime() > Date.parse(s.clock.publishAt) + 4 * 3600_000) continue;
+          activeEntries.push({ version: v, state: s });
+        }
+        const liveMode = !o.at && config?.mode === 'live';
+        const { liveEntries, shadowVersions } = liveMode
+          ? splitLiveReleaseRuns(activeEntries, (v, state) => d.mode(v, state))
+          : { liveEntries: [], shadowVersions: [] as string[] };
+        const releaseSlots = !o.at ? liveReleaseSlots({ now: nowMs, stateRoot }) : null;
+        const part = liveMode
+          ? partitionReleaseRuns(liveEntries, releaseSlots?.cap ?? null, nowMs, d.planOptions)
+          : { alwaysTick: [], admitted: activeEntries.map((e) => e.version), waiting: [] as string[] };
+        const toTick = [...shadowVersions, ...part.alwaysTick, ...part.admitted];
+        const results = [];
+        for (const v of toTick) {
+          results.push(await tickRelease(v, virtualClock(d, v, o.at)));
+        }
+        if (!o.at) {
+          const signalNowMs = Math.max(nowMs, d.now().getTime());
+          const signalEntries = liveMode ? liveEntries : activeEntries;
+          const refreshed = signalEntries.map(({ version }) => ({ version, state: loadRun(stateRoot, version) })).filter((x): x is { version: string; state: RunState } => !!x.state);
+          const waiting = new Set(part.waiting);
+          const waitMinutes = liveEntries.filter(({ version }) => waiting.has(version)).flatMap(({ state }) => {
+            const since = releaseRunnableSince(state, nowMs, d.planOptions);
+            return since === null || since > nowMs ? [] : [(nowMs - since) / 60_000];
+          });
+          recordReleaseStageSignal(stateRoot, refreshed, part.waiting.length, releaseSlots?.cap ?? null, signalNowMs, waitMinutes);
+        }
+        mkdirSync(join(stateRoot, 'release-graph'), { recursive: true });
+        // Goal file for the trigger registry (file-mtime): proves the tick ran this window.
+        writeFileSync(join(stateRoot, 'release-graph', 'last-tick.json'), `${JSON.stringify({ at: d.now().toISOString(), runs: results.map(r => ({ version: r.version, mode: r.mode, events: r.events.length, done: r.done, hardStop: r.hardStop })) })}\n`);
+        const beat = deps.heartbeat ?? (await import('../kit/heartbeat/index.js')).beatSafe;
+        beat({ name: 'release-graph-tick', saw: results.length, everyMin: 5, last: d.now().toISOString() });
+        out({ outcome: scheduleOutcome === 'red' ? 'red' : 'ok', ok: scheduleOutcome !== 'red', scheduleOutcome, runs: results.map(r => ({ version: r.version, mode: r.mode, events: r.events.map(e => `${e.kind}${e.step ? `:${e.step}` : ''}`), done: r.done, hardStop: r.hardStop })) }, o.json);
+      } catch (e) { (deps.heartbeat ?? (await import('../kit/heartbeat/index.js')).beatSafe)({ name: 'release-graph-tick', saw: 0, everyMin: 5, err: e instanceof Error ? e.message : String(e) }); fail(e, o.json); }
+    });
+}

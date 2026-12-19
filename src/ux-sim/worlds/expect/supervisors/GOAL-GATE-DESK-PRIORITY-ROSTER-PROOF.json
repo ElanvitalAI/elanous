@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-DESK-PRIORITY-ROSTER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GATE-DESK-PRIORITY-ROSTER",
+      "reason": "Live dispatch promotes open MUST and P0 pregates by cut and roster rank, ignoring expired cuts."
+    }
+  }
+}

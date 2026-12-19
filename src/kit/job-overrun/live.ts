@@ -144,7 +144,7 @@ export function liveCapResolver(policy: OverrunPolicy, root = REPO): (kind: stri
 export interface ReaperHost { readonly host: string; readonly factor: number; readonly local: boolean }
 /** The world-ledger hosts of the policy's topic, each with its factor (host knob clamped into the knob's range → policy default).
  *  r1 m3: an unreadable ledger is not «this host only» in silence — `error` names it and the pass records it red. */
-export function liveReaperHosts(policy: OverrunPolicy, nowMs = Date.now()): { hosts: ReaperHost[]; error?: string } {
+export function liveReaperHosts(policy: OverrunPolicy, nowMs = Date.now(), ledgerPath?: string): { hosts: ReaperHost[]; error?: string } {
   const me = shortHost();
   try {
     const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
@@ -153,7 +153,7 @@ export function liveReaperHosts(policy: OverrunPolicy, nowMs = Date.now()): { ho
     const selector = schema.topics[policy.hostTopic]?.select.trim();
     if (!selector) throw new Error(`host topic ${policy.hostTopic} missing in host-registry.yaml`);
     const range = schema.capacityKnobs?.[FACTOR_KNOB] ?? { min: 1, max: 3 };
-    const hosts = rf.resourceFacts({ now: new Date(nowMs) }).hosts.filter((h) => h.source === 'ledger')
+    const hosts = rf.resourceFacts({ now: new Date(nowMs), ledgerPath }).hosts.filter((h) => h.source === 'ledger')
       .map((h) => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? schema.defaultSelectorHealth }));
     const picked = rf.selectFrom(hosts, selector, schema);
     const clamp = (v: number) => Math.min(range.max, Math.max(Math.max(1, range.min), v));

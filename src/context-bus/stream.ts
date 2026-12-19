@@ -46,7 +46,7 @@ export const BUS_PINNED_TYPES: readonly BusType[] = ['ceo-request', 'decision', 
 const FOLDABLE: ReadonlySet<string> = new Set(['status', 'opinion']);
 export const BUS_DEFAULT_SPACE = 'OP';
 /** The two readers whose acks bound the OP space's rollup (a row neither has seen is never folded) — other spaces: their ackers. */
-export const BUS_READERS: readonly string[] = ['OP', 'CLAUDE-OP'];
+export const BUS_READERS: readonly string[] = ['OP', 'DIRECTOR', 'CLAUDE-OP'];   // DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR)
 
 export interface ContextBusStreamPolicy {
   readonly maxLines: number;

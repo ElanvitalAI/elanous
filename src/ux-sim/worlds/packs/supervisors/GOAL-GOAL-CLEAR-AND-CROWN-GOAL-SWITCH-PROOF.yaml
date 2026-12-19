@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GOAL-CLEAR-AND-CROWN-GOAL-SWITCH-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GOAL-CLEAR-AND-CROWN-GOAL-SWITCH-PROOF.ts }

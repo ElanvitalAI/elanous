@@ -376,6 +376,26 @@ describe('E4 fed-observe graph (OPS-SCRIPTS-TO-GRAPH 1st exemplar · product com
     expect(run.reason).toContain('fed snapshot: hard deadline 120s');
   });
 
+  test('FED-OBSERVE-TRIGGER-FAIL: a silent signal death (rc null · SIGTERM · no output) still names its why — never «no reason given»', async () => {
+    const u = universe(); const w = world({ snapshot: [{ rc: null, signal: 'SIGTERM', stdout: '', stderr: '' }] });
+    const run = await runGraph(graph('fed-observe'), { quiet: true, deps: runDeps(u, w) });
+    expect(run.status).toBe('failed');
+    expect(u.incidents).toEqual([{ key: `fed-observe-failed:${run.runId}`, owner: 'GUARDIAN' }]);
+    expect(run.reason).toBe('snapshot: killed by SIGTERM');
+    expect(run.reason).not.toContain('no reason given');
+  });
+
+  test('FED-OBSERVE-TRIGGER-FAIL: the runner deadline (timedOut · no output) reads «timed out»', async () => {
+    const u = universe(); const w = world({ snapshot: [{ rc: null, signal: 'SIGTERM', timedOut: true, stdout: '', stderr: '' }] });
+    const run = await runGraph(graph('fed-observe'), { quiet: true, deps: runDeps(u, w) });
+    expect(run.reason).toBe('snapshot: timed out · killed by SIGTERM');
+  });
+
+  test('FED-OBSERVE-TRIGGER-FAIL live shell: a TERMed child reports its signal', async () => {
+    const r = await liveShell('kill -TERM $$', { env: process.env, timeoutMs: 10_000 });
+    expect([r.rc, r.signal, r.timedOut]).toEqual([null, 'SIGTERM', false]);
+  });
+
   test('condition: quiet while the pulse refreshed latest.json 10 min ago · fires once it is 31 min old', async () => {
     const pred = readTriggerDecl('graphs/ops/fed-observe.yaml', REPO).condition!.predicate;
     const now = new Date('2026-12-02T08:00:00Z');

@@ -24,11 +24,11 @@ export type PlaytestExpect =
 
 export interface PlaytestView { readonly url: string; readonly title: string; readonly text: string }
 
-export interface PlaytestDriver {
+export interface PlaytestDriver<View extends PlaytestView = PlaytestView> {
   /** A fresh session (no state from an earlier run): every replay starts here. */
   reset(): Promise<void>;
   step(step: PlaytestStep): Promise<void>;
-  view(): Promise<PlaytestView>;
+  view(): Promise<View>;
 }
 
 export interface PlaytestScope { readonly origins: readonly string[]; readonly maxSteps: number }
@@ -151,7 +151,7 @@ export function bugCardId(steps: readonly PlaytestStep[], expect: PlaytestExpect
 }
 
 /** Replay the recipe from a fresh session. Out of scope → refused before the driver is touched. */
-export async function replayRecipe(driver: PlaytestDriver, steps: readonly PlaytestStep[], expect: PlaytestExpect, scope: PlaytestScope): Promise<{ refused: string } | { capped: string } | { holds: boolean; view: PlaytestView }> {
+export async function replayRecipe<View extends PlaytestView>(driver: PlaytestDriver<View>, steps: readonly PlaytestStep[], expect: PlaytestExpect, scope: PlaytestScope): Promise<{ refused: string } | { capped: string } | { holds: boolean; view: View }> {
   // Scope first (a foreign or secret step anywhere refuses the recipe outright), then the step bound — both before the driver.
   const refused = scopeRefusal(steps, scope);
   if (refused) return { refused };
@@ -159,7 +159,7 @@ export async function replayRecipe(driver: PlaytestDriver, steps: readonly Playt
   if (capped) return { capped };
   // A click or a redirect can leave the allowed origins: the page is checked after every step, not only the open strings.
   // The verdict uses the SAME view whose origin was just checked — a second read could land on a page that redirected away.
-  let view: PlaytestView | undefined;
+  let view: View | undefined;
   let i = 0;
   try {
     await driver.reset();

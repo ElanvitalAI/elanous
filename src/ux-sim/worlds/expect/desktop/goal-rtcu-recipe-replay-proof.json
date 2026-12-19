@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-RTCU-RECIPE-REPLAY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 RTCU-RECIPE-REPLAY",
+      "reason": "Same screen job three times: model once, then the stored recipe replays with zero model calls; a moved button still replays, a renamed or covered target stops and re-plans only the rest, wrong-target clicks 0."
+    }
+  }
+}

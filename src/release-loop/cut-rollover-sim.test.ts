@@ -287,15 +287,13 @@ describe('RELEASE-ROLLOVER-AT-CUT simulation universe', () => {
     expect(emptyRes.remainingEligibleInSource).toBe(0);
     expect(listChecklist('0.4.8').items).toEqual([]);
 
-    // (f) Independent ID conflict: target already holds an unrelated cell with the same ID ->
-    //     explicit failure + atomic rollback preserves 100% of source & target.
+    // (f) A duplicate merges without blocking an independent move.
     addItem('0.4.8', { id: 'CLEAN-1', title: 'Clean source cell', owner: 'OP', priority: 'P1' });
     addItem('0.4.8', { id: 'CONFLICT-1', title: 'Source cell', owner: 'OP', priority: 'P0' });
     addItem('0.4.9', { id: 'CONFLICT-1', title: 'Unrelated target cell', owner: 'TC', priority: 'P0' }, { allowDuplicateId: true });
     const conflictRes = tryRolloverAtCutBoard({ from: '0.4.8', to: '0.4.9', cutEventId: 'cut:conflict' });
-    expect(conflictRes).toMatchObject({ ok: false, stage: 'write', unmoved: ['CLEAN-1', 'CONFLICT-1'] });
-    expect(conflictRes.ok === false && conflictRes.error).toContain('이월 충돌');
-    expect(listChecklist('0.4.8').items.map((i) => i.id).sort()).toEqual(['CLEAN-1', 'CONFLICT-1']);
-    expect(listChecklist('0.4.9').items.map((i) => `${i.id}:${i.title}`)).toEqual(['CONFLICT-1:Unrelated target cell']);
+    expect(conflictRes).toMatchObject({ ok: true, moved: ['CLEAN-1'], skippedAlreadyInTarget: ['CONFLICT-1'] });
+    expect(listChecklist('0.4.8').items).toEqual([]);
+    expect(listChecklist('0.4.9').items.map((i) => `${i.id}:${i.title}`).sort()).toEqual(['CLEAN-1:Clean source cell', 'CONFLICT-1:Unrelated target cell']);
   });
 });

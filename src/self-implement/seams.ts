@@ -98,6 +98,7 @@ import { LogStore } from '../mss/logging/log-store.js';
 import { instanceNameForStateDir } from '../instance-identity.js';
 import { queryStructuredChildProviderErrors, readHarvestPrBody, updateHarvestPrBody } from './orchestrator.js';
 import { consumePtyExitSignal, formatImplementExitTag, recordImplementExitFacts } from './pod-died-cause.js';
+import { budgetMarker, exhaustedBudget, implementChildOptions } from './implement-budget.js';
 import { buildImplementReport } from './off-diff-evidence.js';
 import { countReflectFactConflicts, type MustFixRefutation, type ReflectEvidenceFacts, type ReflectGateFacts } from './reflect-mustfix.js';
 import { isSupervisorDecisionSection, splitGoalSections, supervisorGoalDigest } from './goal-digest.js';
@@ -1962,7 +1963,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       }
     },
 
-    implement: async ({ cwd, feature, documentReferences, escalateTier, childLlm, signal, runId, shardIdentity, onProgress, onSurfaceProgress, onLifecycleScreenClassification, onSupervisorInput, roundContext, harnessSeededPaths }) => {
+    implement: async ({ retryMultiplier, cwd, feature, documentReferences, escalateTier, childLlm, signal, runId, shardIdentity, onProgress, onSurfaceProgress, onLifecycleScreenClassification, onSupervisorInput, roundContext, harnessSeededPaths }) => {
       const executionSignal = signal && o.signal ? AbortSignal.any([signal, o.signal]) : signal ?? o.signal;
       // ★ #2 모델 escalation 이중 티어(2026-07-22 대표 결론) — base(terra) 소진 시 sol, sol 도 못 풀면 opus.
       //   프롬프트 rigor 힌트는 buildReworkFeature 가 이미 주입(feature 에 "sol/opus·근본부터"). 모델 티어
@@ -2001,12 +2002,34 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const stateDirSource = capsuleRoot ? 'derived' : o.stateDirSource;
       // PTY launch can rebuild its environment from the login shell. Pass
       // the capsule entrance and the parent's LLM mode controls explicitly.
+      const budgetEnv = implementChildOptions(retryMultiplier);
       const ptyChildEnv = capsuleRoot ? {
         ...o.childEnv,
         ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
         ...(process.env.ELANOUS_LLM_MODE ? { ELANOUS_LLM_MODE: process.env.ELANOUS_LLM_MODE } : {}),
         ...(process.env.ELANOUS_TEST_FAKE_LLM === '1' ? { ELANOUS_TEST_FAKE_LLM: '1' } : {}),
       } : o.childEnv;
+      // A repair starts on an existing PR diff. Only changes since this launch count on a capped exit.
+      const startHead = git(cwd, ['rev-parse', '--verify', 'HEAD']);
+      const measureChanges = (transcript: string) => {
+        if (!retryMultiplier && !exhaustedBudget(transcript)) return worktreeHasChanges(cwd, harnessSeededPaths ?? []);
+        if (!startHead.ok || !startHead.stdout.trim()) throw Error('missing start HEAD');
+        const paths = [...NOT_OUR_OWN_LEAVINGS, ...(harnessSeededPaths ?? []).map(p => `:(exclude)${p}`)];
+        const pending = git(cwd, ['status', '--porcelain', ...paths]);
+        const committed = git(cwd, ['diff', '--name-only', startHead.stdout.trim(), 'HEAD', ...paths]);
+        if (!pending.ok || !committed.ok) throw Error('git status or diff failed');
+        return !!pending.out.trim() || !!committed.out.trim();
+      };
+      // Measurement happens after child exit. Its failures must never trigger a transport fallback.
+      const childChanged = (transcript: string, timedOut: boolean, reached: boolean, toolCalls: number) => {
+        try { return measureChanges(transcript); }
+        catch (error) {
+          return {
+            ok: false, summary: `Unable to measure implementation changes: ${String(error)}`,
+            ...(timedOut ? { terminalStatus: { timedOut: true as const, reached, toolCalls, changed: null } } : {}),
+          };
+        }
+      };
       const maxWaitSec = o.implementMaxWaitSec ?? 600;
       const activityGraceSec = o.implementActivityGraceSec;
       const reviewerContext = budgetReviewerContext(o.reviewerContext);
@@ -2074,7 +2097,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
             ...(runId ? { runId } : {}),   // ★ K run-identity — 라운드 전부가 호출 1개의 runId 를 공유
             ...(shardIdentity ? { shardIdentity } : {}),
             ...(o.configDir ? { configDir: o.configDir } : {}),
-            ...(ptyChildEnv ? { childEnv: ptyChildEnv } : {}),
+            childEnv: { ...ptyChildEnv, ...budgetEnv },
             ...(stateDir ? { stateDir } : {}),
             // ⛔⭐ 뿌리를 넘길 땐 «출처»도 같이 — 한 홉이라도 빠지면 자식이 「명시」로 읽는다(`OBS-T121`)
             ...(stateDirSource ? { stateDirSource } : {}),
@@ -2090,7 +2113,8 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
             ...(roundContext ? { roundContext } : {}),
           });
           if (res.ok) {
-            const changed = worktreeHasChanges(cwd, harnessSeededPaths ?? []);
+            const changed = childChanged(res.transcript, res.timedOut, res.reachedCompletion, res.toolCalls);
+            if (typeof changed !== 'boolean') return changed;
             const exitSignal = consumePtyExitSignal(res.ptyId);
             debug.log('self-implement', 'implement.result', { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut, exit: res.exitCode, ...(exitSignal ? { signal: exitSignal } : {}), exitReason: res.exitReason, transport: 'pty', pty: res.ptyId, ...(runId ? { runId } : {}) });
             // ⭐ 부팅 단계에서 죽었으면 **그 사유를 이름으로** 올린다 — 상위 층이 `aborted` 하나로
@@ -2114,7 +2138,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
               ...(completionDisposition ? { completionDisposition } : {}),
               // ★ I-9 — 두 갈래가 **같은 조립기**를 쓴다(갈래마다 짜면 한쪽만 정직해진다).
               ...report,
-              summary: exitTag ? `${report.summary} [${exitTag}]` : report.summary,
+              summary: `${!changed && exhaustedBudget(res.transcript) ? budgetMarker + ' ' : ''}${report.summary}${exitTag ? ` [${exitTag}]` : ''}`,
               toolCalls: res.toolCalls,
               terminalStatus: { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut },
             };
@@ -2158,6 +2182,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         //   (worktree 이름·PTY 경로와 동형)로 SPACE 를 보장 + boundary(worktree=cwd) 전파.
         env: {
           ...inheritedEnv,
+          ...budgetEnv,
           ...(stateDir ? { ELANOUS_STATE_DIR: stateDir } : {}),
           // ⛔⭐⭐⭐ **뿌리와 «한 벌»로 간다** — 안 주면 자식이 「파생」을 「사람이 말한 격리」로 읽는다.
           //   ⇒ 실물: 쿼터 신호가 갱신 안 되는 우주를 봐서 전 계정 unknown ⇒ 회전이 100% 계정 선택 ⇒ 429(4회).
@@ -2188,7 +2213,8 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const timedOut = errCode === 'ETIMEDOUT' || r.signal === 'SIGTERM';
       const reached = /^\s*GOAL-COMPLETE\s*$/m.test(transcript) || (r.status === 0 && !timedOut);
       const toolCalls = (transcript.match(/⏺\s+\w+\(/g) || []).length;
-      const changed = worktreeHasChanges(cwd, harnessSeededPaths ?? []);
+      const changed = childChanged(transcript, timedOut, reached, toolCalls);
+      if (typeof changed !== 'boolean') return changed;
       const exitSignal = r.signal ?? null;
       const fallbackExitReason = timedOut ? 'soft-timeout' : exitSignal ? 'child-exit' : r.status === 0 ? 'child-exit' : 'child-exit';
       debug.log('self-implement', 'implement.result', {
@@ -2214,7 +2240,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
         ok: changed && !timedOut,
         ...(completionDisposition ? { completionDisposition } : {}),
         ...report,
-        summary: exitTag ? `${report.summary} [${exitTag}]` : report.summary,
+        summary: `${!changed && exhaustedBudget(transcript) ? budgetMarker + ' ' : ''}${report.summary}${exitTag ? ` [${exitTag}]` : ''}`,
         toolCalls,
         terminalStatus: { reached, changed, toolCalls, timedOut },
       };

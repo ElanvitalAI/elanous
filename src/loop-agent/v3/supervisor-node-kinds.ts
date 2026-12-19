@@ -82,6 +82,11 @@ export const SUPERVISOR_NODE_KINDS: Readonly<Record<string, NodeKindDef>> = {
     kind: 'dsp.supply-refill', status: 'ready',
     describe: 'DSP supply refill (kit/supply-refill): conductor queue below the pipeline-check supply line ⊕ an idle host → pin node (origin/main paths · git grep score → high/medium/low) → high/medium pins become goals with ## CONTRACT (one per file group · ≤ policy cap) → conductor ledger verified rows ⊕ pin store ⊕ cell «대상 경로:» line',
   },
+  // ORPHAN-FAIL-PR-ADOPTION (0.4.20 P0): a review-FAILed PR whose author body ended (kit/owner-body) → its repair cell back into supply
+  'dsp.orphan-adopt': {
+    kind: 'dsp.orphan-adopt', status: 'ready',
+    describe: 'DSP orphan FAIL-PR adoption (kit/orphan-pr): the newest review of an open PR head is a FAIL older than answer_grace_min ⊕ no fresh writer on LAND-REPAIR-<pr> ⊕ no live conductor goal ⊕ no acting author loop (kit/owner-body) → one DSP supply row (adoption ledger) ⊕ the head marked adopted (PR · branch · conductor row untouched — archive / push right = EDGE ORPHAN-ADOPT-ARCHIVE-ATOMIC) · receiver resolved by owner-body (adopt_to → deputy / up → «대행 요청» row) · older than close_after_days → close-candidate row',
+  },
   'bottleneck-doctor.diagnose': {
     kind: 'bottleneck-doctor.diagnose', status: 'ready', step: 'observe',
     describe: 'Choose the first red stage, prescribe to its owner, and verify due episodes for COS',

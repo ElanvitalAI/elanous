@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-PULSE-RETIRE-STICKY-PROOF": {
+      "expect": "green",
+      "greenSince": "OP-PULSE-RETIRE-STICKY",
+      "reason": "A real CLI declaration update preserves retired stage until explicit revive."
+    }
+  }
+}

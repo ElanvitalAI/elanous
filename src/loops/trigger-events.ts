@@ -27,6 +27,16 @@ const TOPIC = /^[a-z][\w.:-]{0,79}$/u;
 export function appendTriggerEvent(ledger: string, topic: string, fields: Record<string, EventScalar>, now = new Date(), eventId: string = randomUUID()): TriggerEventRow {
   if (!TOPIC.test(topic)) throw new Error(`event topic must match ${TOPIC.source}: ${topic}`);
   for (const k of Object.keys(fields)) if (k === 'id' || k === 'at' || k === 'topic') throw new Error(`event field ${k} is reserved`);
+  if (topic === 'rail.now') {
+    const missing = ['why', 'actor'].filter(k => typeof fields[k] !== 'string' || !fields[k].trim());
+    if (missing.length) {
+      const caller = [fields.caller, fields.actor, process.env.ELANOUS_ACTOR, process.env.ELANOUS_TRACK]
+        .find(v => typeof v === 'string' && v.trim()) ?? 'loop trigger emit';
+      const refusal = { topic: 'rail-emit-unlabeled', caller, missing: missing.join(',') };
+      appendTriggerEvent(ledger, refusal.topic, { caller, missing: refusal.missing }, now);
+      throw new Error(`${refusal.topic}: ${caller} missing ${refusal.missing}`);
+    }
+  }
   const row: TriggerEventRow = { ...fields, id: eventId, at: now.toISOString(), topic };
   mkdirSync(dirname(ledger), { recursive: true });
   appendFileSync(ledger, `${JSON.stringify(row)}\n`);

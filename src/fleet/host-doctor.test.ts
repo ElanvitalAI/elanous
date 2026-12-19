@@ -20,6 +20,7 @@ import {
   type HostDoctorRemote,
 } from './host-doctor.js';
 import { loadMachineLedger, validateMachineLedger } from '../machines/machine-ledger.js';
+import { loadHostHealPolicy } from '../kit/host-liveness/host-heal-act.js';
 import type { ResourceView } from '../control-plane/ledger.js';
 import { debug } from '../debug/log.js';
 import { readResourceLedger, recordWorldEvents } from '../resource-ledger/resource-ledger.js';
@@ -501,7 +502,7 @@ test('macOS CLI absence is unmeasured and requires a human even with --fix', asy
     },
   });
   expect(report.checks.find(({ id }) => id === 'tailnet.route')).toMatchObject({ status: 'unmeasured', fixKind: 'human' });
-  expect(probes).not.toContain('tailscale down && tailscale up --accept-routes');
+  expect(probes).not.toContain(loadHostHealPolicy().reconnect.darwin);
 });
 
 test('tailnet timeout uses the registered LAN address and stays unmeasured without one', async () => {
@@ -541,7 +542,7 @@ test('reconnect rechecks the route, audits each act, and enforces the per-host c
     const options = {
       host: 'host-a', fix: true, ledgerPath, by: 'OP', now: () => new Date(Date.UTC(2026, 11, 14, 0, minutes)),
       remote: (host: string, command: string) => {
-        if (command === 'tailscale down && tailscale up --accept-routes') {
+        if (command === loadHostHealPolicy().reconnect.darwin) {
           fixes++;
           if (fixes === 1) iface = 'utun7';
           return { status: fixes === 1 ? 0 : 1, stdout: '', stderr: '' };

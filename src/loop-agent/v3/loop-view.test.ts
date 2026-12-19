@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { DEFAULT_ORG, orgSpaceOfSeat } from '../../org/org-map.js';
 import { findAgent, loopMembership, readAgents } from '../../kit/supervisor-index/owners.js';
 import { lintAgentYaml } from './agent-yaml.js';
-import { loopElsRows, loopLiveness, loopSeatState, loopViewPaneAgent, parseLoopViewPolicy, planLoopViewTabs, readLoopViewTabs, wakeCadenceMin, writeLoopViewTab, loadLoopViewPolicy } from './loop-view.js';
+import { loopElsRows, loopLiveness, loopSeatState, loopViewPaneAgent, parseLoopViewPolicy, placeLoopViewTabs, planLoopViewTabs, readLoopViewTabs, wakeCadenceMin, writeLoopViewTab, loadLoopViewPolicy } from './loop-view.js';
 import { filterPanesBySeatState, parsePaneSeatStatus, statusBoardLines } from '../../els/seat-status.js';
 import { formatKstStamp, renderLoopAgentView } from '../../tui/widgets/scenes/loop-agent-view.js';
 import type { LoopViewSnapshot } from './loop-view.js';
@@ -46,11 +46,12 @@ describe('membership', () => {
     expect(findAgent(agents, 'nobody')).toBeUndefined();
   });
   test('agent.yaml lint: space must be an els space name · absent = null', () => {
-    const text = readFileSync(join(REPO, 'graphs', 'loop-agents', 'steward-mail', 'agent.yaml'), 'utf8');
-    const dir = join(REPO, 'graphs', 'loop-agents', 'steward-mail');
-    expect(lintAgentYaml(text, dir).compiled?.space).toBe('OP');
-    expect(lintAgentYaml(text.replace(/^space: OP$/mu, ''), dir).compiled?.space).toBeNull();
-    const bad = lintAgentYaml(text.replace(/^space: OP$/mu, 'space: "/Users/x"'), dir);
+    // RNR-LEDGER-SYNC-TC-SPACE: steward-mail no longer repeats its derived space (liaison-map COS up OP) — guardian keeps an exception (SUP)
+    const text = readFileSync(join(REPO, 'graphs', 'loop-agents', 'guardian', 'agent.yaml'), 'utf8');
+    const dir = join(REPO, 'graphs', 'loop-agents', 'guardian');
+    expect(lintAgentYaml(text, dir).compiled?.space).toBe('SUP');
+    expect(lintAgentYaml(text.replace(/^space: SUP$/mu, ''), dir).compiled?.space).toBeNull();
+    const bad = lintAgentYaml(text.replace(/^space: SUP$/mu, 'space: "/Users/x"'), dir);
     expect(bad.ok).toBe(false);
     expect(bad.errors.some(e => e.startsWith('space "/Users/x" is not an els space name'))).toBe(true);
   });
@@ -133,21 +134,22 @@ describe('els rows · view tabs', () => {
   });
   test('the view tab ledger: open records · reopen when gone · move from another space · close forgets', () => {
     const state = tmp();
-    writeLoopViewTab(state, { agent: 'steward-mail', ws: 'OP' });
-    expect(readLoopViewTabs(state)).toEqual([{ agent: 'steward-mail', ws: 'OP' }]);
+    writeLoopViewTab(state, { agent: 'steward-mail', open: true });
+    expect(readLoopViewTabs(state)).toEqual(['steward-mail']); // RNR-LEDGER-SYNC-TC-SPACE: the cache keeps no space
+    const kept = (): ReturnType<typeof placeLoopViewTabs> => placeLoopViewTabs(readLoopViewTabs(state), () => 'OP');
     const known = new Map([['steward-mail', 'COS']]);
-    expect(planLoopViewTabs(readLoopViewTabs(state), { panes: [], workspaces: [] }, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [] });
+    expect(planLoopViewTabs(kept(), { panes: [], workspaces: [] }, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [] });
     const elsewhere = { workspaces: [{ id: 'w1', name: 'OP' }, { id: 'w2', name: 'SUP' }], panes: [{ tab: 't2', workspace: 'SUP', address: 'h:w2/t2/p', command: ['x', 'loop', 'view', 'steward-mail'], state: 'idle' }] };
-    expect(planLoopViewTabs(readLoopViewTabs(state), elsewhere, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 't2', agent: 'steward-mail' }] });
+    expect(planLoopViewTabs(kept(), elsewhere, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 't2', agent: 'steward-mail' }] });
     const here = { workspaces: [{ id: 'w1', name: 'OP' }], panes: [{ tab: 't1', workspace: 'OP', address: 'h:w1/t1/p', command: ['x', 'loop', 'view', 'steward-mail'], state: 'idle' }] };
-    expect(planLoopViewTabs(readLoopViewTabs(state), here, known)).toEqual({ open: [], close: [] });
+    expect(planLoopViewTabs(kept(), here, known)).toEqual({ open: [], close: [] });
     // ELS-RESTART-NO-DEAD-TABS (12-06 15:15): an exited view tab closes in the same pass the live one opens — no dead duplicate.
     const dead = { workspaces: [{ id: 'w1', name: 'OP' }], panes: [{ tab: 'td', workspace: 'OP', address: 'h:w1/td/p', command: ['x', 'loop', 'view', 'steward-mail'], state: 'exited' }] };
-    expect(planLoopViewTabs(readLoopViewTabs(state), dead, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 'td', agent: 'steward-mail' }] });
+    expect(planLoopViewTabs(kept(), dead, known)).toEqual({ open: [{ agent: 'steward-mail', ws: 'OP', title: 'COS' }], close: [{ tab: 'td', agent: 'steward-mail' }] });
     const deadAndLive = { workspaces: [{ id: 'w1', name: 'OP' }], panes: [...dead.panes, ...here.panes] };
-    expect(planLoopViewTabs(readLoopViewTabs(state), deadAndLive, known)).toEqual({ open: [], close: [{ tab: 'td', agent: 'steward-mail' }] });
+    expect(planLoopViewTabs(kept(), deadAndLive, known)).toEqual({ open: [], close: [{ tab: 'td', agent: 'steward-mail' }] });
     expect(planLoopViewTabs([{ agent: 'gone-agent', ws: 'OP' }], { panes: [] }, known)).toEqual({ open: [], close: [] });
-    writeLoopViewTab(state, { agent: 'steward-mail', ws: null });
+    writeLoopViewTab(state, { agent: 'steward-mail', open: false });
     expect(readLoopViewTabs(state)).toEqual([]);
   });
   test('LOOP-VIEW-NO-GARBAGE: one view per agent on the current install — duplicates and older-install views close', () => {

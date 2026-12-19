@@ -29,3 +29,5 @@ export type {
   KnowledgeWriteToolInput,
   KnowledgeWriteToolResult,
 } from './tools/knowledge-write.js';
+
+export { refreshKnowledgeBundle } from './knowledge-bundle.js';

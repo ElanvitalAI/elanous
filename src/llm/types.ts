@@ -284,6 +284,7 @@ export interface LLMOpts {
    *  and agents pass higher values (20–30) so multi-phase work has
    *  room to finish before the loop terminates. */
   maxTurns?: number;
+  toolTurnMultiplier?: number;
   /** Override the slow-tool watchdog tick (ms). Defaults to SLOW_TOOL_TICK_MS.
    *  Primarily a test seam. */
   slowToolTickMs?: number;

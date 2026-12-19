@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-RTCU-RECIPE-REPLAY-PROOF
+    module: src/ux-sim/sim-world/desktop/goal-rtcu-recipe-replay-proof.ts

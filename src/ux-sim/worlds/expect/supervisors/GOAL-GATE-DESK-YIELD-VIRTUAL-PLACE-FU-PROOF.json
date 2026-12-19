@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-DESK-YIELD-VIRTUAL-PLACE-FU-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GATE-DESK-YIELD-VIRTUAL-PLACE-FU",
+      "reason": "Claim planning reserves yielded pregates after peers and accounts for virtual requester shares."
+    }
+  }
+}

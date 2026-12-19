@@ -18,6 +18,7 @@ export interface SeatMailOnArrivedDeps {
   busy: () => boolean;
   injectKey: (key: unknown) => boolean | void;
   queueWake: unknown;
+  coordinator?: { seat: string; wake: (ids: ReadonlySet<number>) => void; log: typeof emitTurnLife };
   /**
    * SEAT-TURN-MIDTURN-MAIL 어댑터 — 턴 중 도착은 이벤트함에 한 건(id = ledger msgId).
    * 접수 성립(true) 즉시 이 모듈이 원본 큐 노티스 제거를 호출한다(N03-SEED7 — 이중 배달 창 폐쇄).
@@ -48,6 +49,16 @@ export function seatMailOnArrived(deps: SeatMailOnArrivedDeps): (arrivals?: read
     deps.schedule(() => { knockPending = false; deps.injectKey(deps.queueWake); }, SEAT_MAIL_COALESCE_MS);
   };
   return (rawArrivals) => {
+    if (deps.coordinator && rawArrivals?.length && !deps.busy()) {
+      const { seat, wake, log } = deps.coordinator;
+      const ids = new Set(rawArrivals.flatMap(a => a.msgId === undefined ? [] : [a.msgId]));
+      if (ids.size) {
+        wake(ids);
+        deps.injectKey(deps.queueWake);
+        try { log('turn-life:coordinator-mail-wake', { seat, msgIds: [...ids] }); } catch { /* fail-open */ }
+        return;
+      }
+    }
     // SEAT-MAIL-FLOOD — count the turn-opening arrivals; in flood, ordinary mail is folded to the digest (marked passive here).
     const at = (deps.now ?? Date.now)();
     const arrivals = rawArrivals === undefined || !deps.flood ? rawArrivals : rawArrivals.map((arrival) => {

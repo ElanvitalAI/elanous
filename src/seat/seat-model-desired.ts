@@ -18,6 +18,7 @@ import { TIER_PROVIDERS } from '../model-tier/llm-tier-map.js';
 import { issueWriterKey, signDesiredWrite, writerKeyPath, type DesiredWriter } from '../nexus/world/guard.js';
 import { desiredWritePayload, worldDbPath, WorldStore } from '../nexus/world/store.js';
 import type { ActorRole, DesiredRow, ObservedRow } from '../nexus/world/types.js';
+import { isOpFaceSeat } from './director-seat.js';
 
 export const SEAT_ID_RE = /^[A-Z][A-Z0-9_-]{0,63}$/u;
 
@@ -135,15 +136,15 @@ export function choiceFromLedger(model: string | undefined, provider: string | u
 
 /** The world role a seat id takes when it is registered by this door. */
 export function seatActorRole(seat: string): ActorRole {
-  if (seat === 'OP') return 'op';
+  if (isOpFaceSeat(seat)) return 'op'; // SEAT-RENAME-DIRECTOR: DIRECTOR is the OP seat
   if (seat.startsWith('HAND-')) return 'hand';
   return 'coord';
 }
 
-/** Who writes: a person at a plain terminal = CEO (KING) · OP (the Claude OP proxy acts as OP) · GUARDIAN. Any other seat is refused. */
+/** Who writes: a person at a plain terminal = CEO (KING) · OP (the DIRECTOR seat and the Claude OP proxy act as OP) · GUARDIAN. Any other seat is refused. */
 export function seatModelWriter(caller: string | null): DesiredWriter | null {
   if (caller === null) return 'KING';
-  if (caller === 'OP' || caller === 'CLAUDE-OP') return 'OP';
+  if (isOpFaceSeat(caller) || caller === 'CLAUDE-OP') return 'OP';
   if (caller === 'GUARDIAN' || caller === 'KING') return caller;
   return null;
 }

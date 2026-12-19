@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COEVO-CHAT-CARD-THREE-DOORS
+    module: src/ux-sim/sim-world/desktop/coevo-chat-card-three-doors.ts

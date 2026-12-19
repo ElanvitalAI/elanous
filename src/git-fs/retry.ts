@@ -1,5 +1,5 @@
 
-const MAX_GIT_RETRY_ATTEMPTS = 6;
+export const MAX_GIT_RETRY_ATTEMPTS = 6;
 
 export type GitRunResult = {
   status: number | null;

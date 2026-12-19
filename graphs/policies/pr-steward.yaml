@@ -1,0 +1,45 @@
+# PR-STEWARD-ELAN (CEO 12-19 16:5x · OP 조직 결정 PR-INVENTORY-RNR · A = TC · R = PR-STEWARD «PR 집사»).
+# S: 12-19 open PRs 818 → 406 by hand. 270 (33%) carried no cell id; the fleet ship path never checked for an open PR of the same cell
+#    (the hand tab's `work next` does · wip-pr), so one cell grew several open PRs that nobody harvested.
+# A: one create gate in the governed gh door (src/git-fs/gh-cli.ts runGhCliWithResult → src/kit/pr-steward/create-gate.ts) — every
+#    automated `gh pr create` (fleet ship · capsule · self-impl · OpenPullRequest · the gh shim) passes it: ① no cell id → refused
+#    (reason row) ② an open PR of the same cell (another branch) → no new PR · the call answers with that PR (row: the branch is a
+#    proposal for it). Reads only the shared open-PR snapshot (gh-governor open-prs-*.json · zero GitHub calls). A person's branch
+#    (no agent runtime / run id in the env) is exempt. Code holds none of these values.
+# 세 얼굴: 관측 = <stateRoot>/pr-steward/create-gate.jsonl (one row per refused / routed / passed-without-snapshot call) /
+#   판단 근거 = the PR's own cell declaration (title · body «칸:» line · prWorkFingerprint) ⊕ the open-PR snapshot /
+#   수복과 인계 = a refused call keeps the pushed branch (nothing deleted) · a routed branch is a proposal row PR-STEWARD hands to
+#   the open PR's owner · off = `create_gate.enabled: false` or env ELANOUS_PR_CREATE_GATE=off for one call.
+schema: 1
+
+create_gate:
+  enabled: true
+  require_cell: true            # ① a PR without a cell id is refused
+  accept_goal_fingerprint: false  # a goal / self-impl branch slug alone is not a cell id
+  route_same_cell: true         # ② an open PR of the same cell on another branch → that PR, no new one
+  # Umbrella cells whose distinct child PRs legitimately stack (TRIAGE-DUP-EVIDENCE 12-03: seven distinct ACP parity PRs) — by PR only.
+  # A child PR that names its own refinement (ACP-PARITY-TUI) is already its own cell (prWorkFingerprint mostSpecific).
+  stack_cells: [ACP-PARITY]
+  # Machine PRs that are not cell work (regex on the title · case-sensitive): the release version bump (land-global-checks
+  # «version: 0.4.x-dev.0») and the rail watch's revert (land-graph/rail-watch.ts «revert: #N (post-rail regression …)»).
+  exempt_title_patterns: ['^version: ', '^[Rr]evert[: ]']
+  ledger: pr-steward/create-gate.jsonl   # under the instance state root
+
+# PR-STEWARD tick (src/kit/pr-steward/tick.ts) — runs inside `land triage run` after the triage over the same open set (TriagePr ·
+# no new GitHub read): done draft (same-head GREEN) → ready · RED / review must untouched ≥ red_untouched_hours → one bundled repair
+# mail to repair_to (DSP · per head once) · head idle ≥ abandoned_hours ⊕ no same-head GREEN ⊕ (cell done · or a newer open PR of the
+# same cell) → close (reopenable). A PR whose cell is still open with no newer same-cell PR is never closed for its age — repair.
+# Done-cell statuses · green statuses · ready base = graphs/policies/pr-aging.yaml triage (one source).
+steward:
+  enabled: true
+  red_untouched_hours: 4          # = pr-aging.yaml inventory.untouched_after_fail_hours (KPI red_fail_untouched_4h)
+  abandoned_hours: 72             # = pr-aging.yaml triage.harvest.abandoned_hours (#48235)
+  repair_to: DSP                  # liaison-map: PR 재고 R = DSP (repair · adoption reassignment)
+  # a keep label on these branches is the opening agent's own mark (fleet-conductor.yaml ship.labels) — not a person's keep
+  agent_branch_prefixes: [fleet/implement-, capsule/, self-impl/]
+  per_run:
+    close: 10                     # = pr-aging.yaml triage.per_run.close — reversible, but never a sweep
+    ready: 10
+    repair_prs: 40                # PRs per bundled DSP mail
+  ledger: pr-steward/steward.jsonl
+  state: pr-steward/steward-repair-sent.json

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45562-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The shipped els command resolves the federated organ pane, keeps it open, sorts it above the master tab, and reports missing and unreadable ledgers as unknown."
+    }
+  }
+}

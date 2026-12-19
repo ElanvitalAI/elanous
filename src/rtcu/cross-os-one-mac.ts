@@ -16,7 +16,7 @@
 import { redactSecretText } from '../debug/secret-redaction.js';
 import {
   OUTPUT_CARD_KIND, REPLAY_LABEL, THINKING_LINE, defaultReplayLink,
-  type FocusProbe, type OutputCard, type OutputCardStatus, type OutputRunRef,
+  outputCardButtons, type FocusProbe, type OutputCard, type OutputCardStatus, type OutputRunRef,
 } from './output-first-card.js';
 import {
   withSnapshot, type PrlRun, type PrlTarget, type PrlUnstick,
@@ -176,6 +176,9 @@ function buildCard(input: {
     : `${input.status === 'needs-human' ? '사람 확인 필요' : '실패'} — ${input.blocked?.what ?? clean(input.stopReason)}`;
   return {
     kind: OUTPUT_CARD_KIND,
+    ref: { ...input.ref },
+    buttons: outputCardButtons(input.ref.run, input.status),
+    irreversible: [],
     status: input.status,
     title,
     app,

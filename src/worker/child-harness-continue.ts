@@ -124,6 +124,8 @@ export async function continueChildHarness(opts: {
   readonly stopped?: () => string | null;
   /** Observation hook after each turn (the driver emits it as an output event). */
   readonly onTurn?: (turn: number, limit: number, reply: string) => void;
+  /** Outstanding push diagnostics take priority over a turn that claims completion. */
+  readonly repairFeedback?: () => { message: string; retry: boolean } | null;
   /**
    * CHILD-HARNESS-DONE-NEEDS-ARTIFACT: a done line whose artifact contract is incomplete is interim.
    * Return the gap reason to continue the same session; null accepts the done. Cap spent → blocked, never done.
@@ -134,6 +136,7 @@ export async function continueChildHarness(opts: {
   let sessionId: string | null = null;
   let reply = '';
   let turns = 0;
+  let feedback: string | null = null;
   let lastExit: number | null = null;
   const limit = 1 + (Number.isInteger(cap) && cap > 0 ? cap : 0);
   for (let i = 0; i < limit; i++) {
@@ -145,7 +148,7 @@ export async function continueChildHarness(opts: {
     if (i > 0 && !sessionId) {
       return { state: 'budget', turns, sessionId, reply, reason: 'session lost — no session id to continue' };
     }
-    const goal = i === 0 ? opts.goal : `${opts.goal}\n\n${CONTINUE_LINE}`;
+    const goal = i === 0 ? opts.goal : `${opts.goal}\n\n${CONTINUE_LINE}${feedback ? '\n' + feedback : ''}`;
     const argv = childHarnessArgv(opts.policy.argv, goal, sessionId);
     const ran = await opts.run(argv);
     const turn = parseChildHarnessTurn(ran.out, ran.exitCode);
@@ -154,6 +157,14 @@ export async function continueChildHarness(opts: {
     lastExit = ran.exitCode;
     if (turn.sessionId) sessionId = turn.sessionId;
     opts.onTurn?.(turns, limit, reply);
+    const red = opts.repairFeedback?.();
+    feedback = red?.message ?? null;
+    if (feedback) {
+      if (!sessionId || i + 1 >= limit || !red?.retry) {
+        return { state: 'blocked', turns, sessionId, reply, reason: feedback };
+      }
+      continue;
+    }
     const end = childHarnessEndLine(reply);
     // A done line without the artifact contract is not the end — continue the same session.
     if (end?.state === 'done') {

@@ -20,9 +20,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { OP_FACE_SEATS } from './director-seat.js';
 
 /** Coordinator + leader seats that update in place. Hands keep the update-all migrate path. */
-export const IN_PLACE_SEATS: readonly string[] = ['OP', 'TC', 'UX', 'MK', 'JUD'];
+// ELN-OP-TUI-RESTART-NEW-BUILD (12-19): after SEAT-RENAME-DIRECTOR the OP face runs as DIRECTOR — a literal 'OP' list left it
+// out, so the DIRECTOR TUI only showed «⟳ 재기동 필요 (새 판 …)» (stale-install) and never switched (mshq 12-19: 4 markers ·
+// 0 seat.inplace-update rows). The OP face comes from director-seat (one source), the other coordinators stay listed.
+export const IN_PLACE_SEATS: readonly string[] = [...OP_FACE_SEATS, 'TC', 'UX', 'MK', 'JUD'];
 /** EX_TEMPFAIL — «relaunch me on the current install». Any other code is a normal exit or a crash. */
 export const SEAT_UPDATE_EXIT_CODE = 75;
 /** A person who pressed a key this recently is still typing — the switch waits. */

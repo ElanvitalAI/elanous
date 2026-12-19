@@ -11,6 +11,7 @@ import type { GraphNodeSpec } from '../../self-implement/graph-yaml.js';
 import { assertReleaseKnownIssueWaiverApproval, KNOWN_ISSUE_ROUTE } from '../release-known-issue-waiver.js';
 import { lastJsonObject } from '../runner-primitives.js';
 import type { GraphRunState } from '../runner-types.js';
+import { isOpFaceSeat } from '../../seat/director-seat.js';
 
 function stableSha256(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex');
@@ -197,7 +198,7 @@ export function decideGraphApprovalWithReader(
   }
   if (outcome !== undefined) {
     if (decision !== 'approved' || outcome !== KNOWN_ISSUE_ROUTE.outcome || graphId !== KNOWN_ISSUE_ROUTE.graph ||
-      state.pending.nodeId !== KNOWN_ISSUE_ROUTE.approval || by !== 'OP')
+      state.pending.nodeId !== KNOWN_ISSUE_ROUTE.approval || !isOpFaceSeat(by))
       throw new Error('named approval outcome is unavailable for this graph, node, or approver');
     assertReleaseKnownIssueWaiverApproval(state, root);
   }

@@ -319,6 +319,13 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
     for (const directory of ['scenarios', 'plugins', 'apps/desktop/src/design']) {
       cpSync(join(repoRoot, directory), join(stagedRepo, directory), { recursive: true, dereference: true });
     }
+    // src/platform/win-node-install.ts imports the desktop doctor-remedy catalog (#47903): without it the
+    // Next type check fails «Cannot find module» and the release prepare stops (0.4.20 cut · 12-20 04:17).
+    for (const file of ['apps/desktop/src/doctor-remedy.ts']) {
+      if (!existsSync(join(repoRoot, file))) continue;
+      mkdirSync(dirname(join(stagedRepo, file)), { recursive: true });
+      cpSync(join(repoRoot, file), join(stagedRepo, file), { dereference: true });
+    }
     // First-run provider selection imports its curated model list from catalog/.
     linkStagedRepoDirectory(repoRoot, stagedRepo, 'catalog');
     // The OpenRouter model picker also imports its Solar profile from docs/.

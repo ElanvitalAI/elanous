@@ -22,6 +22,7 @@ import { laneRoomByHost } from '../gate-desk/live.js';
 import { ledgerRulesOutIn } from '../../land-graph/train/live.js';
 import type { LaneHost } from '../stage-slots/index.js';
 import { resRoot } from '../../res-graphs/burst.js';
+import { liveWriteRows } from '../host-readiness/live.js';
 
 const schema = loadHostTagSchema();
 const NOW = new Date('2026-12-13T07:25:00Z');
@@ -58,6 +59,8 @@ beforeEach(() => {
     expect(door({ op: 'add', host, kind: 'host', addTags: [...tags] }).result).toBe('applied');
     expect(door({ op: 'set', host, health: 'ready' }).result).toBe('applied');
   }
+  // HOST-READINESS-GATE: the two spots passed GUARDIAN's readiness probe (a new relay host is placed only after it)
+  liveWriteRows([SPOT_30G, SPOT_15G].map(host => ({ host, row: { verdict: 'ready' as const, at: new Date(NOW.getTime() + 1000).toISOString(), failed: [] } })), ledger, NOW); // measured after the health write
 });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFactsCache(); });
 

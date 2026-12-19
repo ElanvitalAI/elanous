@@ -338,10 +338,13 @@ export function superCoverTick(o: { readonly stateRoot: string; readonly super: 
 
 /** Direct (super-owned) lever bodies by lever id — a delegate table names them (super-cover.yaml supers.<S>.delegated). Absent = «not
  *  wired» (skipped with the reason → the card). HOST-SELF-HEAL-ACT registers host-tailnet-reup · host-route-away here. */
-export const DIRECT_LEVER_BODIES: Record<string, (stateRoot: string) => ((rx: OwedRx, now: Date) => { ok: boolean; why: string }) | null> = {};
+type HealLeverOptions = import('../host-liveness/host-heal-act.js').HealLeverOptions;
+export const DIRECT_LEVER_BODIES: Record<string, (stateRoot: string, options?: HealLeverOptions) => ((rx: OwedRx, now: Date) => { ok: boolean; why: string }) | null> = {};
+// HOST-SELF-HEAL-ACT: the guardian's direct levers past a RES due (bodies = kit/host-liveness/host-heal-act.ts · lazy · same shared gate)
+for (const id of ['host-tailnet-reup', 'host-route-away']) DIRECT_LEVER_BODIES[id] = (sr, options) => (rx, now) => (require('../host-liveness/host-heal-act.js') as typeof import('../host-liveness/host-heal-act.js')).liveHostHealLeverBodies(options)[id]!(sr, rx, now);
 
 /** The live ports of one super over a state root. */
-export function liveCoverPorts(stateRoot: string, now: Date): CoverPorts {
+export function liveCoverPorts(stateRoot: string, now: Date, options?: HealLeverOptions): CoverPorts {
   const { loadLiaisonMap, readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
   const map = loadLiaisonMap();
   const facts = readLoopAgentFacts();
@@ -408,7 +411,7 @@ export function liveCoverPorts(stateRoot: string, now: Date): CoverPorts {
       const r = ports.fire(`${id}-agent`, reason, at);
       return r.ok ? { ok: true, why: `${id}-agent re-fired (${r.line})` } : { ok: false, why: `${id}-agent re-fire refused: ${r.line}` };
     },
-    direct: (lever) => DIRECT_LEVER_BODIES[lever]?.(stateRoot) ?? null,
+    direct: (lever) => DIRECT_LEVER_BODIES[lever]?.(stateRoot, options) ?? null,
     authority: (organ, id) => sb.loadSelfAuthority(organ, id),
     card: (to, from, key, body) => {
       // OP-ELAN-DECIDES-FIRST (대표 12-18 02:2x): a card to OP is the OP Elan's to decide first — the decide inbox (kit/op-decide), never

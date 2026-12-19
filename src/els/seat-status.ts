@@ -4,6 +4,7 @@
 // 출처: seat-state/OP/orders/SEAT-STATE-ENUM-1123.md (SeatState · BlockReason 표 · pull 절).
 import { isSeatState, isBlockReason, seatStateNeedsReason, SEAT_STATES, type BlockReason, type SeatState } from '../agent-events/protocol.js';
 import { blockKindOf } from './seat-marks.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 /** What an eln pane reported last (the code event), kept per pane by the server. */
 export interface ReportedSeat { readonly state: SeatState; readonly reason?: BlockReason; readonly detail?: string; readonly at: number }
@@ -125,7 +126,7 @@ interface ListedWorkspace { readonly id?: unknown; readonly name?: unknown; read
  * Returns undefined for «all», else the space names.
  */
 export function viewerSpaces(viewer: string | null | undefined, listed: { readonly hqCoordinatorSeat?: unknown; readonly workspaces?: readonly ListedWorkspace[] }): string[] | undefined {
-  if (!viewer || viewer === 'unknown' || viewer === 'OP' || viewer === listed.hqCoordinatorSeat) return undefined;
+  if (!viewer || viewer === 'unknown' || isOpFaceSeat(viewer) || viewer === listed.hqCoordinatorSeat) return undefined;
   const own = (listed.workspaces ?? []).filter((ws) => ws.coordinatorSeat === viewer && typeof ws.name === 'string').map((ws) => ws.name as string);
   return own.length > 0 ? own : undefined;
 }

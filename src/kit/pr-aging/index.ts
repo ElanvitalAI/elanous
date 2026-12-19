@@ -226,6 +226,23 @@ export interface PrTriagePolicy {
   /** PREGATE-AUTO-READY-RESPECTS-REVIEW C9: the hold markers of both auto-ready doors (the pregate door's AUTO_READY_HOLD · one list) —
    *  case-insensitive regexes over the title ⊕ the first `bodyChars` of the body. */
   readonly readyHold: { readonly bodyChars: number; readonly markers: readonly RegExp[] };
+  /** PR-TRIAGE-DRAFT-HARVEST: agent drafts whose keep label was put there by the opening agent (not a person) are harvested —
+   *  absent = off (every keep label keeps, as before). */
+  readonly harvest?: DraftHarvestPolicy;
+}
+
+/** PR-TRIAGE-DRAFT-HARVEST (12-19 15:2x KST): 499 open drafts · the fleet opens every draft with `--label elanous:keep`
+ *  (graphs/policies/fleet-conductor.yaml) and this triage read that label as «a person asked to keep it» — 283 drafts were
+ *  kept forever, never pregated, never readied, never closed. A keep label on a draft whose head branch starts with one of
+ *  `agentBranchPrefixes` is the agent's own mark: the draft is sorted by its shape instead —
+ *  working (pushed < idleHours ago) → keep · done (idle · touches a proof file · no RED) → pregate, or ready on a same-head GREEN ·
+ *  abandoned (idle ≥ abandonedHours ⊕ cell done / newer same-cell PR) → close proposal (a ledger row, never closed here). */
+export interface DraftHarvestPolicy {
+  readonly agentBranchPrefixes: readonly string[];
+  readonly agentKeepLabels: readonly string[];
+  readonly idleHours: number;
+  readonly abandonedHours: number;
+  readonly proofPaths: readonly RegExp[];
 }
 
 /** Parse the `triage:` section of graphs/policies/pr-aging.yaml. A missing / invalid value throws (never defaulted). */
@@ -265,7 +282,29 @@ export function parsePrTriagePolicy(text: string): PrTriagePolicy {
     duplicate: { minFileOverlap },
     kpi: { greenDraftPrsMax: num(kpi, 'triage.kpi.', 'green_draft_prs_max'), inactivePrsMax: num(kpi, 'triage.kpi.', 'inactive_prs_max'), openPrsMax: num(kpi, 'triage.kpi.', 'open_prs_max') },
     readyHold: { bodyChars: num(rh, 'triage.ready_hold.', 'body_chars', 1), markers },
+    ...(t?.harvest === undefined ? {} : { harvest: parseHarvest(sec('harvest'), num, names) }),
   };
+}
+
+function parseHarvest(h: Record<string, unknown>, num: (o: Record<string, unknown>, at: string, key: string, min?: number) => number,
+  names: (o: Record<string, unknown>, at: string, key: string) => string[]): DraftHarvestPolicy {
+  const at = 'triage.harvest.';
+  const idleHours = num(h, at, 'idle_hours'); const abandonedHours = num(h, at, 'abandoned_hours', 1);
+  if (abandonedHours <= idleHours) throw new Error('pr-triage policy: triage.harvest.abandoned_hours ≤ idle_hours');
+  return {
+    agentBranchPrefixes: names(h, at, 'agent_branch_prefixes'), agentKeepLabels: names(h, at, 'agent_keep_labels'), idleHours, abandonedHours,
+    proofPaths: names(h, at, 'proof_paths').map(src => {
+      try { return new RegExp(src, 'i'); } catch { throw new Error(`pr-triage policy: invalid ${at}proof_paths «${src}»`); }
+    }),
+  };
+}
+
+/** PR-TRIAGE-DRAFT-HARVEST: true when this PR's only keep is an agent's own keep label on its draft (harvest on · agent branch). */
+export function agentKept(p: Pick<TriagePr, 'draft' | 'labels' | 'headRef'>, pol: Pick<PrTriagePolicy, 'keepLabels' | 'harvest'>): boolean {
+  const h = pol.harvest;
+  if (!h || !p.draft || !p.headRef || !h.agentBranchPrefixes.some(x => p.headRef!.startsWith(x))) return false;
+  const keeps = p.labels.filter(l => pol.keepLabels.includes(l));
+  return keeps.length > 0 && keeps.every(l => h.agentKeepLabels.includes(l));
 }
 
 /** The live triage policy (re-read every call — a run is minutes apart) · null = unreadable / invalid. */
@@ -301,6 +340,14 @@ export interface TriagePr {
    *  reviewAdmission: review-fail · open core awaiting its delta verdict · an unreadable gate = fail closed) — its why · absent / null =
    *  none (or not read: a non-draft PR is the land graph's). */
   readonly reviewMust?: string | null;
+  /** PR-INVENTORY-KPI (kit/pr-aging/inventory): PR creation (ms) · newest same-head PREGATE-RED receipt time (ms) · the current head's
+   *  review admission is a FAIL (cls review-fail) — absent / null = unknown (the inventory reads unmeasured, never 0). */
+  readonly createdAt?: number | null;
+  readonly redAt?: number | null;
+  /** a PREGATE-RED receipt taken on this very head (redSteps may also carry an older head's RED reused by patch-id) */
+  readonly sameHeadRed?: boolean;
+  /** null = the review gate could not be read (unknown) */
+  readonly reviewFail?: boolean | null;
 }
 
 /** The case ledger domain of triage incidents (kit/incident · the same ladder and clock as land-refusal, its own cases). */
@@ -351,7 +398,10 @@ export function triageIndex(prs: readonly TriagePr[], pol: PrTriagePolicy) {
   // duplicate evidence against a newer one (findDuplicateWorkPrs · policy triage.duplicate) — distinct PRs under one umbrella
   // cell are a stack and both stay. A duplicate is closed only as a draft with no same-head GREEN; otherwise dup-candidate.
   const supersededBy = new Map<number, { by: number; kind: WorkFingerprintKind; id: string; why: string }>();
-  for (const g of findDuplicateWorkPrs(prs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap })) {
+  // PR-TRIAGE-DRAFT-HARVEST: an agent's own keep label does not shield its draft from duplicate evidence (harvestRow proposes, never closes).
+  const h = pol.harvest;
+  const dupInput = h ? prs.map(p => (agentKept(p, pol) ? { ...p, labels: p.labels.filter(l => !h.agentKeepLabels.includes(l)) } : p)) : prs;
+  for (const g of findDuplicateWorkPrs(dupInput, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap })) {
     for (const oldPr of g.superseded) supersededBy.set(oldPr, { by: g.evidence[oldPr]!.by, kind: g.kind, id: g.id, why: g.evidence[oldPr]!.why });
   }
   return { byHead, supersededBy };
@@ -371,6 +421,8 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
     const green = greenOf(p, pol);
     const keepLabel = p.labels.find(l => pol.keepLabels.includes(l));
     const keepTitle = pol.keepTitleMarkers.find(m => p.title.toLowerCase().includes(m));
+    const harvest = pol.harvest && !keepTitle && !p.held && agentKept(p, pol) ? pol.harvest : null;
+    if (harvest) { harvestRow(p, pol, harvest, age, green, supersededBy.get(p.pr)?.by, row); continue; }
     if (keepLabel || keepTitle || p.held) { row('keep', keepLabel ? `label ${keepLabel}` : keepTitle ? `title ${keepTitle}` : 'land hold'); continue; }
     const dup = supersededBy.get(p.pr);
     if (dup) {
@@ -415,6 +467,30 @@ export function triageRows(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs:
   return out;
 }
 
+/** PR-TRIAGE-DRAFT-HARVEST: one class for an agent-kept draft (see DraftHarvestPolicy). Never `close` — an abandoned draft is a
+ *  close proposal (`candidate` · the run ledger keeps the row) so a person or the owner closes it. */
+function harvestRow(p: TriagePr, pol: PrTriagePolicy, h: DraftHarvestPolicy, age: number | null, green: boolean, newerSameWork: number | undefined,
+  row: (cls: TriageClass, why: string, incident?: string, dupOf?: number, readyHold?: string | null) => void): void {
+  // Order (review r1): a hold first (never proposed, never readied) · working · abandoned · conflict · RED · proof — GREEN readies last.
+  const hold = readyHoldOf(p, pol);
+  if (hold) { row('keep', `harvest: kept: ${hold}`.slice(0, 300)); return; }
+  if (age === null || age < h.idleHours) { row('keep', `harvest: agent draft pushed ${age === null ? '(age unknown)' : `${Math.floor(age * 10) / 10}h`} ago < ${h.idleHours}h — still working`); return; }
+  const doneCell = p.cell && pol.closeCellStatuses.includes(p.cell.status) ? p.cell : null;
+  if (age >= h.abandonedHours && (doneCell || newerSameWork !== undefined)) {
+    row('candidate', `harvest: close proposal — agent draft idle ${Math.floor(age)}h ≥ ${h.abandonedHours}h · ${doneCell ? `cell ${doneCell.id} ${doneCell.status}` : `superseded by #${newerSameWork}`}`);
+    return;
+  }
+  const proof = (p.files ?? []).find(f => h.proofPaths.some(re => re.test(f)));
+  const sig = triageSignal(p, pol);
+  // the smart-merge «up-to-date → ready» step of an incident row must not ready what harvest would not (readyHold withholds gh pr ready)
+  if (sig) { row('incident', `harvest: draft · ${sig} on this head`, sig, undefined, 'harvest: ready only on a same-head GREEN with a proof file'); return; }
+  if (p.redSteps.length) { row('wait', `harvest: pregate RED on this head (${p.redSteps.join(', ')}) — the author's`); return; }
+  if (!proof) { row('keep', `harvest: agent draft idle ${Math.floor(age)}h · no proof file (scene / test) — not done`); return; }
+  if (p.base !== pol.readyBase) { row('keep', `harvest: base ${p.base} ≠ ${pol.readyBase}`); return; }
+  if (green) { row('ready', `harvest: done agent draft · proof ${proof} · same-head GREEN ${p.green}`); return; }
+  row('pregate', `harvest: done-shape agent draft · idle ${Math.floor(age)}h ≥ ${h.idleHours}h · proof ${proof} · no receipt — pregate, then ready on GREEN`);
+}
+
 export interface TriageKpi {
   readonly green_draft_prs: number; readonly inactive_prs: number; readonly open_prs: number;
   /** KPI names whose value is above the policy maximum */
@@ -425,7 +501,8 @@ export interface TriageKpi {
 export function triageKpi(prs: readonly TriagePr[], pol: PrTriagePolicy, nowMs: number, minus: { readied?: readonly number[]; closed?: readonly number[] } = {}): TriageKpi {
   const closed = new Set(minus.closed ?? []); const readied = new Set(minus.readied ?? []);
   const open = [...new Map(prs.map(p => [p.pr, p] as const)).values()].filter(p => !closed.has(p.pr));
-  const kept = (p: TriagePr) => p.held || p.labels.some(l => pol.keepLabels.includes(l)) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m))
+  const working = (p: TriagePr) => { const a = ageHours(p, nowMs); return a === null || a < pol.harvest!.idleHours; }; // harvest: a hand still pushing
+  const kept = (p: TriagePr) => p.held || (p.labels.some(l => pol.keepLabels.includes(l)) && (!agentKept(p, pol) || working(p))) || pol.keepTitleMarkers.some(m => p.title.toLowerCase().includes(m))
     || readyHoldOf(p, pol) !== null; // a kept PR is never acted on — not counted as waiting (C9: a ready-held draft is not «waiting for ready»)
   const greenDrafts = open.filter(p => p.draft && !kept(p) && !readied.has(p.pr) && greenOf(p, pol) && p.base === pol.readyBase && !triageSignal(p, pol)).length;
   const inactive = open.filter(p => { const a = ageHours(p, nowMs); return a !== null && a >= pol.inactiveDays * 24; }).length;

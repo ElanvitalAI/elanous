@@ -17,6 +17,9 @@
 //   by itself (expiresAt) · a refused budget → one card to OP per lane per month · a host that failed to come up fails_max times →
 //   cooldown row (the next grant picks another host or refuses with the reason).
 import { parse as parseYaml } from 'yaml';
+import { readinessBlocks, readinessCurrent, type liveReadinessGate } from '../host-readiness/index.js';
+import { registryBlock, healthBlock } from '../resource-facts/placement-health.js';
+import type { HostFact } from '../resource-facts/types.js';
 import { jobAvoidNow, matchesHostTags, type Job, type JobKind, type JobKinds } from './index.js';
 
 const MIN = 60_000; // not-policy: unit conversion
@@ -36,6 +39,7 @@ export interface CapacityPolicy {
   readonly requestTtlMin: number;
   readonly leaseTtlMin: number;
   readonly slotsPerHost: number;
+  readonly refusalCardAfter: number;
   readonly flap: FlapPolicy;
 }
 
@@ -61,6 +65,8 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
     scaleDownIdleMin: num(c.scale_down_idle_min, 'scale_down_idle_min'), minLeaseMin: num(c.min_lease_min, 'min_lease_min'),
     cooldownMin: num(c.cooldown_min, 'cooldown_min'), stepMaxSlots: num(c.step_max_slots, 'step_max_slots', 1),
     requestTtlMin: num(c.request_ttl_min, 'request_ttl_min', 1), leaseTtlMin: num(c.lease_ttl_min, 'lease_ttl_min', 1),
+    refusalCardAfter: typeof c.refusal_card_after === 'number' && Number.isFinite(c.refusal_card_after)
+      ? Math.max(1, Math.min(100, Math.floor(c.refusal_card_after))) : 3,
     slotsPerHost: num(c.slots_per_host, 'slots_per_host', 1),
     flap: { failsMax: num(f.fails_max, 'flap.fails_max', 1), windowMin: num(f.window_min, 'flap.window_min', 1), cooldownMin: num(f.cooldown_min, 'flap.cooldown_min', 1) },
   };
@@ -72,7 +78,7 @@ export interface ScaleReason { readonly queued: number; readonly oldestAgeMin: n
   /** DESK-ROOM-AVOID-HONEST: free slots left out of `room` because every queued job of the group avoids that host · absent = 0. */
   readonly avoidedRoom?: number }
 export interface RequestRow extends RowBase { readonly type: 'request'; readonly kind: 'scale-up' | 'scale-down'; readonly lane: string; readonly slots: number; readonly reason: ScaleReason; readonly jobKind?: string; readonly requiredHostTag?: string; readonly excludedHostTag?: string; readonly ttlMin: number; readonly expiresAt: string; readonly leaseIds?: readonly string[] }
-export interface ResponseRow extends RowBase { readonly type: 'response'; readonly requestId: string; readonly requestKind: RequestRow['kind']; readonly lane: string; readonly decision: 'approved' | 'partial' | 'refused' | 'expired'; readonly grantedSlots: number; readonly hosts: readonly string[]; readonly leaseIds: readonly string[]; readonly costEstKrw: number; readonly card?: string }
+export interface ResponseRow extends RowBase { readonly type: 'response'; readonly requestId: string; readonly requestKind: RequestRow['kind']; readonly lane: string; readonly decision: 'approved' | 'partial' | 'refused' | 'expired'; readonly grantedSlots: number; readonly hosts: readonly string[]; readonly leaseIds: readonly string[]; readonly costEstKrw: number; readonly card?: string; readonly refusalClass?: RefusalClass; readonly cardKey?: string }
 export interface RoomEntry { readonly host: string; readonly slots: number; readonly freeSlots: number; readonly leaseId: string; readonly grantedAt: string; readonly expiresAt: string | null }
 export interface RoomRow extends RowBase { readonly type: 'room'; readonly lanes: Readonly<Record<string, readonly RoomEntry[]>> }
 export interface CooldownRow extends RowBase { readonly type: 'cooldown'; readonly host: string; readonly fails: number; readonly until: string }
@@ -238,6 +244,9 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     // the pool's ask names the members that wait (all of them when none does) — one kind = its own id, as before
     const waitingIds = kindsIn.filter((k) => queuedJobs.some((j) => j.kind === k.id)).map((k) => k.id);
     const askKind = kindsIn.length > 1 ? (waitingIds.length ? waitingIds : kindsIn.map((k) => k.id)).join('+') : kind?.id;
+    // A full step of pregate pressure confirmed on the next tick need not wait out the normal blip filter.
+    const urgentPregate = lane === 'pregate' && needSlots >= policy.stepMaxSlots
+      && prev.overSince !== null && now > prev.overSince;
     if (kind && capabilityBlocked) {
       action = `${askKind}: blocked on capability ${kind.requiredHostTag} · ${reason.queued} queued`;
       if (!busy && cooled && !capBound) {
@@ -245,7 +254,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: 'scale-up', slots,
           jobKind: askKind, requiredHostTag: kind.requiredHostTag, excludedHostTag: kind.excludedHostTag, why: action });
       }
-    } else if (over && m.overSince !== null && now - m.overSince >= policy.scaleUpAfterMin * MIN) {
+    } else if (over && m.overSince !== null && (urgentPregate || now - m.overSince >= policy.scaleUpAfterMin * MIN)) {
       if (capBound) action = `over · cap-bound (cap room ${capLeft} ≤ host room ${hostRoom}) · raise the stage-slots cap, not hosts`;
       else if (busy) action = 'over · waiting answer';
       else if (!cooled) action = 'over · cooldown';
@@ -292,6 +301,8 @@ export interface CapacityInput {
   readonly policy: CapacityPolicy;
   readonly nowMs: number;
   readonly candidates: readonly LeaseCandidate[];
+  /** Active registry facts for the guardian's spot fleet, separate from on-demand lease candidates. */
+  readonly spots?: { hosts: readonly HostFact[]; gate: ReturnType<typeof liveReadinessGate>; roles: ReadonlyMap<string, string> };
   /** Eligible paid hosts for each lane before applying the RES catalog and hold filters. */
   readonly paidHostCounts?: ReadonlyMap<string, number>;
   /** Every lease the lease graph knows (state · host · when it changed). */
@@ -317,6 +328,42 @@ export function flapCooldowns(failures: CapacityInput['failures'], flap: FlapPol
     if (until > nowMs) out.set(host, { fails: ts.length, until });
   }
   return out;
+}
+
+type RefusalClass = 'spot-held-readiness' | 'no-spot-ready' | 'budget' | 'catalog-empty';
+
+export function emptyPoolReason(req: Pick<RequestRow, 'lane' | 'requiredHostTag' | 'excludedHostTag'>, spots: CapacityInput['spots'], paid: number | undefined,
+  budgetBlocked: boolean): { cls: RefusalClass; detail: string } {
+  const held: string[] = [];
+  const role = spots?.roles.get(req.lane);
+  let ready = false;
+  if (spots && role) for (const f of spots.hosts) {
+    if (!f.preemptible || f.source !== 'ledger' || !f.roles.some(r => r === role) || !matchesHostTags(req, f.tags)) continue;
+    if (registryBlock(f, req.lane) || healthBlock(f)) continue;
+    const block = readinessBlocks(f, req.lane, spots.gate.policy, spots.gate.done);
+    if (!block) { ready = true; continue; }
+    const reason = readinessCurrent(f)?.reason;
+    held.push(`${f.host} (${block}${reason ? ' · ' + reason : ''})`);
+  }
+  if (held.length) return { cls: 'spot-held-readiness', detail: `${held.length} held · ${held.join(' · ')}` };
+  if (budgetBlocked) return { cls: 'budget', detail: 'monthly budget unavailable or exhausted' };
+  if (role && !ready && paid === undefined) return { cls: 'no-spot-ready', detail: 'paid pool unknown' };
+  if (role && !ready && paid !== undefined && paid > 0) return { cls: 'no-spot-ready', detail: 'guardian can read the ask via deskAsk' };
+  return { cls: 'catalog-empty', detail: 'no free matching lease candidate' };
+}
+
+const day = (at: string) => new Date(Date.parse(at) + 9 * 60 * MIN).toISOString().slice(0, 10); // KST
+function readinessCard(history: readonly CapRow[], lane: string, at: string, after: number, why: string, ports: CapacityPorts) {
+  const cardKey = `gate-desk:${lane}:spot-held-readiness:${day(at)}`;
+  let streak = 1;
+  for (let k = history.length - 1; k >= 0 && streak < after; k--) {
+    const r = history[k]!;
+    if (r.type !== 'response' || r.lane !== lane) continue;
+    if (r.requestKind !== 'scale-up' || r.refusalClass !== 'spot-held-readiness') break;
+    streak++;
+  }
+  if (streak < after || history.some(r => r.type === 'response' && r.cardKey === cardKey)) return {};
+  return { cardKey, card: ports.card(cardKey, `${lane} scale-up refused at least ${after} times · ${why}`) };
 }
 
 const LIVE = new Set(['requested', 'active', 'draining']);
@@ -345,9 +392,9 @@ export function decideCapacity(i: CapacityInput, ports: CapacityPorts): Capacity
     const row: CooldownRow = { v: 1, id: rid('cooldown', now, host), type: 'cooldown', at, by, host, fails: c.fails, until: iso(c.until), why: `준비 실패 ${c.fails}회(${policy.flap.windowMin}분 안) → ${policy.flap.cooldownMin}분 쿨다운 — 깜빡임 방지` };
     rows.push(row); cooldowns.push(row);
   }
-  const answer = (req: RequestRow, decision: ResponseRow['decision'], why: string, extra: Partial<Pick<ResponseRow, 'grantedSlots' | 'hosts' | 'leaseIds' | 'costEstKrw' | 'card'>> = {}) => {
+  const answer = (req: RequestRow, decision: ResponseRow['decision'], why: string, extra: Partial<Pick<ResponseRow, 'grantedSlots' | 'hosts' | 'leaseIds' | 'costEstKrw' | 'card' | 'cardKey' | 'refusalClass'>> = {}) => {
     const row: ResponseRow = { v: 1, id: rid('response', now, req.id.slice(-12)), type: 'response', at, by, why, requestId: req.id, requestKind: req.kind, lane: req.lane, decision,
-      grantedSlots: extra.grantedSlots ?? 0, hosts: extra.hosts ?? [], leaseIds: extra.leaseIds ?? [], costEstKrw: extra.costEstKrw ?? 0, ...(extra.card ? { card: extra.card } : {}) };
+      grantedSlots: extra.grantedSlots ?? 0, hosts: extra.hosts ?? [], leaseIds: extra.leaseIds ?? [], costEstKrw: extra.costEstKrw ?? 0, ...extra };
     rows.push(row); responses.push(row);
   };
   let spentKrw = i.spend.estKrw;
@@ -375,9 +422,13 @@ export function decideCapacity(i: CapacityInput, ports: CapacityPorts): Capacity
       const leased = laneCandidates.filter((c) => busyHosts.has(c.host)).length;
       const paid = i.paidHostCounts?.get(req.lane);
       const facts = paid === undefined ? '' : ` · 목적별 유료 호스트 ${paid}`;
-      answer(req, 'refused', `빈 후보 호스트 없음${facts} · 카탈로그·보류 검사 통과 ${laneCandidates.length} · 활성 임대 ${leased}${cooling.length ? ` · ${cooling.join(', ')}` : ''}`); continue;
+      const { cls, detail } = emptyPoolReason(req, i.spots, paid,
+        i.spend.capKrw === null || i.spend.usdKrw === null || spentKrw >= i.spend.capKrw);
+      const why = `빈 후보 호스트 없음${facts} · 카탈로그·보류 검사 통과 ${laneCandidates.length} · 활성 임대 ${leased}${cooling.length ? ` · ${cooling.join(', ')}` : ''} · ${cls} · ${detail}`;
+      const escalation = cls === 'spot-held-readiness' ? readinessCard([...i.rows, ...responses], req.lane, at, policy.refusalCardAfter, why, ports) : {};
+      answer(req, 'refused', why, { refusalClass: cls, ...escalation }); continue;
     }
-    if (i.spend.capKrw === null || i.spend.usdKrw === null) { answer(req, 'refused', '예산 상한 모름(graphs/policies/res-budget.yaml) — 유료 임대 안 함'); continue; }
+    if (i.spend.capKrw === null || i.spend.usdKrw === null) { answer(req, 'refused', '예산 상한 모름(graphs/policies/res-budget.yaml) — 유료 임대 안 함 · budget', { refusalClass: 'budget' }); continue; }
     const hoursOf = policy.leaseTtlMin / 60;
     const fit: LeaseCandidate[] = []; let cost = 0;
     for (const c of pool) {
@@ -389,7 +440,7 @@ export function decideCapacity(i: CapacityInput, ports: CapacityPorts): Capacity
     if (!fit.length) {
       const key = `gate-desk-budget:${req.lane}:${at.slice(0, 7)}`;
       const card = ports.card(key, `[수호자 · 게이트 접수처 증설 거부] ${req.lane} +${req.slots}슬롯 — 이번 달 추정 ₩${spentKrw.toLocaleString('en-US')} + 임대 ₩${Math.round(pool[0]!.ratePerHourUsd * hoursOf * i.spend.usdKrw).toLocaleString('en-US')} > 상한 ₩${i.spend.capKrw.toLocaleString('en-US')} · room 안에서만 돈다(유실 0 · 대기 유지) · 상한 변경 = 사람(res-budget.yaml)`);
-      answer(req, 'refused', `월 예산 상한 ₩${i.spend.capKrw.toLocaleString('en-US')} 초과(추정 ₩${spentKrw.toLocaleString('en-US')})`, { card }); continue;
+      answer(req, 'refused', `월 예산 상한 ₩${i.spend.capKrw.toLocaleString('en-US')} 초과(추정 ₩${spentKrw.toLocaleString('en-US')}) · budget`, { card, refusalClass: 'budget' }); continue;
     }
     const hosts: string[] = []; const leaseIds: string[] = [];
     for (const c of fit) {

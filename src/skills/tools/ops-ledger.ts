@@ -87,6 +87,7 @@ import { fileLeaseStore } from '../../hq/lease.js';
 import { isIsolatedLedgerWriteRoot } from '../../hq/ledger-write-target.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import { boardVersion } from '../../release-loop/board-version.js';
+import { isOpFaceSeat } from '../../seat/director-seat.js';
 
 // ── shared helpers ──────────────────────────────────────────────────────────
 
@@ -933,7 +934,7 @@ export async function dispatchChecklistMove(rawArgs: Record<string, unknown>, de
   if (actor === 'cli') {
     debug.log('release.placement', 'anonymous-move', { id, from, to });
     checklistFeatures.move(id, from, to, actor, undefined, undefined, reason);
-  } else if (actor !== 'OP') {
+  } else if (!isOpFaceSeat(actor)) {
     seatMove(id, from, to, actor, reason, { schedules: listSchedules(ledgerRoot) });
   } else {
     checklistFeatures.move(id, from, to, actor, undefined, undefined, reason);

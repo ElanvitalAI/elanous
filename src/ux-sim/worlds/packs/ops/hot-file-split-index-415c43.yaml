@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-INDEX-415C43
+    module: src/ux-sim/sim-world/ops/hot-file-split-index-415c43.ts

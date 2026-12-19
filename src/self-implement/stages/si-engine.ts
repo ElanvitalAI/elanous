@@ -15,6 +15,7 @@ import { classifyFailureHandler } from '../../graph-runner/classify-failure-hand
 import { runGraph } from '../../graph-runner/runner.js';
 import type { InProcessHandlerRegistry, InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { implementAbortClass } from '../implement-budget.js';
 import type { SelfImplementResult } from '../orchestrator.js';
 
 /** One engine left. `'legacy'` is still READ (older hosts pin it into Pod children · old configs) and means the graph. */
@@ -123,14 +124,15 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
     const detail = typeof r?.detail === 'string' && r.detail.trim() ? r.detail.trim() : null;
     return detail ? `${outcome}: ${detail}` : `step ended at stage ${outcome}`;
   };
-  const guardStep = async (fn: () => Promise<InProcessHandlerResult>): Promise<InProcessHandlerResult> => {
+  const guardStep = async (fn: () => Promise<InProcessHandlerResult>, implementing = false): Promise<InProcessHandlerResult> => {
     try {
       const r = await fn();
       return r.ok || r.error || r.outcome.startsWith('__') ? r : { ...r, error: diagnostic(r.outcome) };
     } catch (error) {
       hasCaughtError = true;
       caughtError = error;
-      return { ok: false, outcome: '__threw__', error: error instanceof Error ? error.message : String(error) };
+      const message = error instanceof Error ? error.message : String(error);
+      return { ok: false, outcome: '__threw__', error: implementing ? `implement-abort=${implementAbortClass(message)} · ${message}` : message };
     }
   };
 
@@ -149,8 +151,12 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
       }
       const outcome = await input.implementStep();
       if (outcome === 'gate') return { ok: true, outcome: 'continue' };
+      if (outcome === 'aborted') {
+        const detail = diagnostic(outcome);
+        return { ok: false, outcome, error: `implement-abort=${input.getIterationResult()?.implementAbortReason ?? implementAbortClass(detail)} · ${detail}` };
+      }
       return { ok: false, outcome };
-    }),
+    }, true),
 
     'si-gate': () => guardStep(async () => {
       const outcome = await input.gateStep();

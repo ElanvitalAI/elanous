@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-RELEASE-GRAPH-CLI-2DC85A": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The split tick command alerts OP without creating a run when the live schedule is missing."
+    }
+  }
+}

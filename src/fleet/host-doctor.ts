@@ -559,7 +559,8 @@ async function runCheck(spec: HostDoctorCheckSpec, options: {
   return { id: spec.id, fixKind: spec.fixKind, ...(spec.fix !== undefined ? { fix: spec.fix } : {}), ...spec.expect(run, options) };
 }
 
-function ledgerLanAddress(host: string, path: string, now: Date): string | undefined {
+/** HOST-SELF-HEAL-ACT: the guardian repair ladder reads the same ledger second path (one source). */
+export function ledgerLanAddress(host: string, path: string, now: Date): string | undefined {
   const declarations = readResourceLedgerShared(path).filter(event => event.event === 'world-actor'
     && event.actor.mode === 'owner' && (event.actor.kind === 'host' || event.actor.kind === 'vm'));
   const actors = foldWorld(declarations, now).actors;

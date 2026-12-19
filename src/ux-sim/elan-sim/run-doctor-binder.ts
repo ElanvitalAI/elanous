@@ -4,7 +4,7 @@ import { createBody, type DiagnosisRow, type RunDoctorDeps } from '../../loop-ag
 import type { AgentCard } from '../../loop-agent/card.js';
 import type { WorkerWatchDeps } from '../../loop-agent/v3/worker-watch-kind.js';
 import { workerKpi } from '../../worker/census.js';
-import type { ElanSimEvent } from './run.js';
+import type { ElanSimEvent } from './binder.js';
 
 export function bindRunDoctor(
   card: AgentCard, stateRoot: string, repoRoot: string,

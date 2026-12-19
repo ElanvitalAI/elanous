@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SMALLFIX-1219-48109-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 SMALLFIX-1219-48109",
+      "reason": "PR #48109 merged with origin/main preserves #48126 DIRECTOR separation, #48237 PR-INVENTORY-KPI, and #48109 OP/TC/COS/GUARDIAN R&R clauses with zero PUBLIC-EXPORT ceo-mark leaks."
+    }
+  }
+}

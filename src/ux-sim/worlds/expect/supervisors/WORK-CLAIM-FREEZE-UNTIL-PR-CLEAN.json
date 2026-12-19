@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN": {
+      "expect": "green",
+      "greenSince": "2026-12-19 WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN",
+      "reason": "With new_claim_freeze on (ops-value ledger · eln work freeze) the work next wiring claims no new cell: only a LAND-REPAIR cell and an ownerless draft PR are taken through the pool guards (seat area holds); freeze off restores the normal pull."
+    }
+  }
+}

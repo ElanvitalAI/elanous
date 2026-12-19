@@ -595,9 +595,9 @@ function autoInitialReviewHarness(overrides: Partial<AutoInitialReviewerDeps> = 
     reviewDiffBudgetObservation: () => ({}),
     mapReviewToInjected,
     log: (_category, event, data) => { observations.push({ event, data: data ?? {} }); },
-    execFileSync: (file, args) => {
-      if (file === 'gh' && args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/x b/x\n+ok\n';
-      if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') return 'title';
+    gh: (args) => {
+      if (args[0] === 'pr' && args[1] === 'diff') return 'diff --git a/x b/x\n+ok\n';
+      if (args[0] === 'pr' && args[1] === 'view') return 'title';
       return '';
     },
     lookupPrGoalAcceptance: (prNumber) => {

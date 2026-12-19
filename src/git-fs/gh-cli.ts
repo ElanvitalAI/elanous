@@ -4,7 +4,8 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLedger, GH_DOOR_ENV, governGhRun, governGhRunAsync, governorWho, ledgerWho, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
 import { landTrainStampDecision, landTrainStampLine } from '../kit/gh-governor/land-train-stamp.js';
 import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
-import { planPrCreateSupersede, readCachedOpenPrs } from '../kit/pr-aging/dup-supersede.js';
+import { planPrCreateSupersede, readCachedOpenPrs, type FingerprintPrInput } from '../kit/pr-aging/dup-supersede.js';
+import { appendGateRow, gateRowOf, liveCreateGatePolicy, planPrCreateGate } from '../kit/pr-steward/create-gate.js';
 import { writeCliStderr } from './cli-stderr.js';
 import { localGhAnswer, snapshotFileOpenPrs } from '../kit/gh-proxy/local-answer.js';
 import { snapshotViewPrs } from '../kit/gh-proxy/view-prs.js';
@@ -173,7 +174,38 @@ function doorEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   return { ...(env ?? process.env), [GH_DOOR_ENV]: '1' };
 }
 
+/** PR-STEWARD-ELAN create gate answer · null = pass (create as before). A refusal and a route both exit 1 with one stderr line and
+ *  create nothing: a route names the open PR of the cell (`open #N`) and its ledger row binds this branch to it as a proposal — the
+ *  caller never mistakes another PR for its own (no URL on stdout: fleet ship / pr-manager would queue work on a head that is not that PR's). */
+function createGateAnswer(args: string[], author: { runtime: string | null; run: string | null; seat: string | null },
+  stateRoot: string | null, openPrs: readonly FingerprintPrInput[], cwd: string, env: NodeJS.ProcessEnv): GhCliResult | null {
+  // null = unreadable → planPrCreateGate refuses an agent's create (fail closed · review r2) · ELANOUS_PR_STEWARD_POLICY = another file (scenes)
+  const policy = liveCreateGatePolicy(env.ELANOUS_PR_STEWARD_POLICY || undefined);
+  // review r1: without `--head` gh opens the checkout's current branch — the gate judges (and records) that branch
+  const hasHead = args.some(a => a === '--head' || a === '-H' || a.startsWith('--head='));
+  const branch = hasHead ? null : (() => {
+    const r = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8', timeout: 5_000 }); // Source: one local ref read.
+    const b = r.status === 0 ? String(r.stdout ?? '').trim() : '';
+    return b && b !== 'HEAD' ? b : null;
+  })();
+  const d = planPrCreateGate({ args, openPrs, author, policy, env, currentBranch: branch });
+  const row = stateRoot ? gateRowOf(args, d, author, new Date(), branch) : null;
+  if (row && stateRoot) appendGateRow(stateRoot, policy, row);
+  if (d.kind === 'pass') return null;
+  const line = d.kind === 'refuse'
+    ? `[pr-steward] create refused: ${d.why}`
+    : `[pr-steward] create routed to open #${d.pr}: ${d.why}`;
+  return ghResult(args, Buffer.alloc(0), Buffer.from(`${line}\n`), 1);
+}
+
 /** Executes gh through the governed retry gateway and returns its raw stdout with outcome metadata. */
+/** One gh call through the governed door as text: stdout (utf8) · throws (exit code ⊕ stderr head) when gh failed. */
+export function ghDoorText(args: readonly string[], timeoutMs: number): string {
+  const r = runGhCliWithResult([...args], { timeoutMs });
+  if (!r.ok) throw new Error(`gh ${args.slice(0, 2).join(' ')} exit ${r.exitCode}: ${r.stderr.toString('utf8').slice(0, 200)}`);
+  return r.stdout.toString('utf8');
+}
+
 export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhCliResult {
   const governor = liveGhGovernor();
   // GH-QUOTA-BURN-1204: a read git (or the shared open-PR snapshot) answers exactly never reaches GitHub (kit/gh-proxy/local-answer.ts).
@@ -200,24 +232,26 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
     stampNote = Buffer.from(landTrainStampLine(stamp, ok, ok ? '' : (s.refused ?? s.stderr.toString('utf8'))));
   }
   const isPrCreate = args[0] === 'pr' && args[1] === 'create';
-  const prAttribution = isPrCreate
-    ? injectPrCreateAttribution(args, resolveAuthorFingerprint({ cwd: opts.cwd ?? process.cwd(), env: opts.env ?? process.env }))
-    : { args, cleanup: () => {}, injected: false };
   const env = opts.env ?? process.env;
-  const supersedeStateRoot = isPrCreate && env.ELANOUS_DISABLE_DUP_PR_SUPERSEDE !== '1'
-    ? (env.ELANOUS_STATE_DIR ?? (!opts.bin ? effectiveInstanceRoot() : null))
-    : null;
+  const author = isPrCreate ? resolveAuthorFingerprint({ cwd: opts.cwd ?? process.cwd(), env }) : null;
+  const createStateRoot = isPrCreate ? (env.ELANOUS_STATE_DIR ?? (!opts.bin ? effectiveInstanceRoot() : null)) : null;
+  const cachedOpenPrs = createStateRoot
+    ? readCachedOpenPrs(createStateRoot).map(p => ({
+        pr: p.number, title: p.title, body: p.body, headRef: p.headRefName, labels: (p.labels ?? []).map(l => l.name),
+      }))
+    : [];
+  // PR-STEWARD-ELAN create gate (12-19): no cell id → refused · an open PR of the same cell → that PR, no new one (snapshot only).
+  //   A test's fake gh (opts.bin) is not gated unless it asks (ELANOUS_PR_CREATE_GATE=on).
+  if (isPrCreate && author && (!opts.bin || env.ELANOUS_PR_CREATE_GATE === 'on')) {
+    const gate = createGateAnswer(args, author, createStateRoot, cachedOpenPrs, opts.cwd ?? process.cwd(), env);
+    if (gate) return gate;
+  }
+  const prAttribution = isPrCreate && author
+    ? injectPrCreateAttribution(args, author)
+    : { args, cleanup: () => {}, injected: false };
+  const supersedeStateRoot = isPrCreate && env.ELANOUS_DISABLE_DUP_PR_SUPERSEDE !== '1' ? createStateRoot : null;
   const prSupersede = supersedeStateRoot
-    ? planPrCreateSupersede(
-        prAttribution.args,
-        readCachedOpenPrs(supersedeStateRoot).map(p => ({
-          pr: p.number,
-          title: p.title,
-          body: p.body,
-          headRef: p.headRefName,
-          labels: (p.labels ?? []).map(l => l.name),
-        })),
-      )
+    ? planPrCreateSupersede(prAttribution.args, cachedOpenPrs)
     : { args: prAttribution.args, cleanup: () => {}, injected: false, supersedes: [] as number[], fingerprint: null };
   const effectiveArgs = prSupersede.args;
   // A cold view goes through the governor, but must not wait indefinitely for the child.

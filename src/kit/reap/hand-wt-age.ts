@@ -17,7 +17,7 @@
 //          hold and release are values there / 수복과 인계 = the pass removes (a dirty tree's patch first) · the hold takes the
 //          host out of routing and puts it back · a host still held past the guardian's case SLA → the L0 (detector hand-disk).
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statfsSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -98,8 +98,11 @@ export interface HandTreeObs {
   readonly busy: boolean;
   /** uncommitted changes · null = git could not tell (kept) */
   readonly dirty: boolean | null;
+  /** HAND-WT-ORPHAN-REAP: the tree's `.git` file names a gitdir that no longer exists — git can never read it again, so «git could
+   *  not tell» is permanent (12-19 minim5: 20 such trees · ~25 GB kept as git-unreadable while the disk sat at 100 %) */
+  readonly orphan?: boolean;
 }
-export type HandTreeVerdict = { readonly path: string; readonly verdict: 'remove' | 'salvage-remove' } | { readonly path: string; readonly verdict: 'keep'; readonly why: string };
+export type HandTreeVerdict = { readonly path: string; readonly verdict: 'remove' | 'salvage-remove' | 'orphan-salvage-remove' } | { readonly path: string; readonly verdict: 'keep'; readonly why: string };
 
 /** Pure: which hand trees go (oldest-first order is the caller's) — busy · recent · unreadable stay; the cap keeps the rest. */
 export function planHandTrees(trees: readonly HandTreeObs[], p: HandWtAgePolicy): HandTreeVerdict[] {
@@ -108,9 +111,11 @@ export function planHandTrees(trees: readonly HandTreeObs[], p: HandWtAgePolicy)
     if (t.busy) return { path: t.path, verdict: 'keep', why: 'busy' };
     if (t.recent === null) return { path: t.path, verdict: 'keep', why: 'mtime-unreadable' };
     if (t.recent) return { path: t.path, verdict: 'keep', why: 'recent' };
-    if (t.dirty === null) return { path: t.path, verdict: 'keep', why: 'git-unreadable' };
+    // an orphan (its gitdir gone) passed busy and recent above: its edits are salvaged as files (no git), then it goes
+    if (t.dirty === null && !t.orphan) return { path: t.path, verdict: 'keep', why: 'git-unreadable' };
     if (n >= p.maxRemovePerRun) return { path: t.path, verdict: 'keep', why: 'run-cap' };
     n += 1;
+    if (t.orphan) return { path: t.path, verdict: 'orphan-salvage-remove' };
     return { path: t.path, verdict: t.dirty ? 'salvage-remove' : 'remove' };
   });
 }
@@ -216,6 +221,59 @@ export function hasRecentChange(dir: string, cutoffMs: number, depth: number, sk
   return walk(dir, depth);
 }
 
+/** HAND-WT-ORPHAN-REAP · a linked tree whose `.git` file points at a gitdir that does not exist · false = a normal tree or unreadable. */
+export function isOrphanTree(tree: string): boolean {
+  try {
+    const g = join(tree, '.git');
+    if (!lstatSync(g).isFile()) return false;
+    const m = /^gitdir:\s*(.+)$/mu.exec(readFileSync(g, 'utf8'));
+    if (!m) return false;
+    const dir = resolve(tree, m[1]!.trim());
+    return !existsSync(dir);
+  } catch { return false; }
+}
+
+/** Save an orphan tree's edits without git — «what we cannot read, we do not delete»: every entry (only `.git` — the dangling pointer
+ *  — and `node_modules` — installed, regenerable — are not walked) changed after the tree was made (its birth time ⊕ a minute — the
+ *  checkout itself writes everything at birth) is copied under <dest>/<name>.orphan/ (a symlink as a symlink with its target), and
+ *  the manifest goes beside it (<name>.orphan.manifest.txt · never inside the copy). Any unreadable folder or entry, an entry that is
+ *  neither file, folder nor symlink, a salvage folder already there, edits over salvage_max_mb or a failed copy → refused, the tree
+ *  is kept. */
+export function salvageOrphan(tree: string, root: string, dest: string, p: HandWtAgePolicy, bornMs?: number): { ok: true; files: number } | { ok: false; why: string } {
+  const name = relative(root, tree).split('/').join('__');
+  let born: number;
+  try { const st = statSync(tree); born = (bornMs ?? (st.birthtimeMs > 0 ? st.birthtimeMs : st.ctimeMs)) + 60_000; } catch { return { ok: false, why: 'orphan-unreadable' }; }
+  const picked: { rel: string; size: number; link?: string }[] = []; let bytes = 0;
+  type Walk = 'ok' | 'unreadable' | 'too-large' | 'special';
+  const walk = (d: string): Walk => {
+    let names: string[]; try { names = readdirSync(d); } catch { return 'unreadable'; }
+    for (const n of names) {
+      if ((d === tree && n === '.git') || n === 'node_modules') continue;
+      const f = join(d, n); let st; try { st = lstatSync(f); } catch { return 'unreadable'; }
+      if (st.isDirectory()) { const r = walk(f); if (r !== 'ok') return r; continue; }
+      if (st.mtimeMs <= born) continue;
+      if (st.isSymbolicLink()) { let target: string; try { target = readlinkSync(f); } catch { return 'unreadable'; } picked.push({ rel: relative(tree, f), size: 0, link: target }); continue; }
+      if (!st.isFile()) return 'special';
+      bytes += st.size; if (bytes > p.salvageMaxMb * MIB) return 'too-large';
+      picked.push({ rel: relative(tree, f), size: st.size });
+    }
+    return 'ok';
+  };
+  const w = walk(tree);
+  if (w !== 'ok') return { ok: false, why: `orphan-salvage-${w}` };
+  const out = join(dest, `${name}.orphan`); const manifest = `${out}.manifest.txt`;
+  if (existsSync(out) || existsSync(manifest)) return { ok: false, why: 'orphan-salvage-exists' };
+  try {
+    mkdirSync(out, { recursive: true });
+    for (const f of picked) {
+      const to = join(out, f.rel); mkdirSync(dirname(to), { recursive: true });
+      if (f.link !== undefined) symlinkSync(f.link, to); else writeFileSync(to, readFileSync(join(tree, f.rel)), { flag: 'wx' });
+    }
+    writeFileSync(manifest, `${tree}\norphan: gitdir missing · edits after ${new Date(born).toISOString()}\n${picked.map(f => `${f.size}\t${f.rel}${f.link !== undefined ? ` -> ${f.link}` : ''}`).join('\n')}\n`, { flag: 'wx' });
+  } catch { return { ok: false, why: 'orphan-salvage-failed' }; }
+  return { ok: true, files: picked.length };
+}
+
 /** Save a dirty tree's work under the salvage folder: <name>.patch (tracked ⊕ untracked, binary) · .status · .head. Returns
  *  the patch size, or a refusal (bigger than salvage_max_mb · git failed) — a refused tree is kept. */
 function salvageTree(tree: string, root: string, dest: string, p: HandWtAgePolicy, deps: HandWtAgeDeps): { ok: true } | { ok: false; why: string } {
@@ -276,12 +334,18 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
     const isBusy = busy.some((b) => matchesBusyEntry(t, b));
     if (isBusy || recent !== false) return { path: t, recent, busy: isBusy, dirty: false };
     const st = deps.git(['--no-optional-locks', 'status', '--porcelain'], t);
-    return { path: t, recent, busy: isBusy, dirty: st.status === 0 ? st.stdout.trim().length > 0 : null };
+    const dirty = st.status === 0 ? st.stdout.trim().length > 0 : null;
+    return { path: t, recent, busy: isBusy, dirty, ...(dirty === null && isOrphanTree(t) ? { orphan: true } : {}) };
   });
   const salvageDest = join(root, p.salvageDir, at.slice(0, 10).replace(/-/g, ''));
   for (const v of planHandTrees(obs, p)) {
     if (v.verdict === 'keep') { bump(v.why); continue; }
-    if (!input.apply) { (v.verdict === 'salvage-remove' ? salvaged : removed).push(v.path); continue; }
+    if (!input.apply) { (v.verdict === 'remove' ? removed : salvaged).push(v.path); continue; }
+    if (v.verdict === 'orphan-salvage-remove') {
+      const s = salvageOrphan(v.path, root, salvageDest, p);
+      if (!s.ok) { bump(s.why); continue; }
+      salvaged.push(v.path);
+    }
     if (v.verdict === 'salvage-remove') {
       const s = salvageTree(v.path, root, salvageDest, p, deps);
       if (!s.ok) { bump(s.why); continue; }
@@ -294,13 +358,50 @@ export function runHandWtAge(input: RunHandWtAgeInput, deps: HandWtAgeDeps = liv
     // Fleet-conductor keeps batch checkouts under ~/fleet-work/fc-*, not under the hand root.
     // Keep the small batch receipts outside the checkout before reclaiming a finished batch.
     const fleet = cachePathUnderHome(p.pressure.fleetBatchRoot, home);
+    /** a finished mission capsule (its launcher pid gone): the receipts are kept, a clean tree/ worktree is removed by git, then the
+     *  folder · a dirty or unreadable tree, a live pid, a busy path or a recent change keeps it (never removed unsaved). */
+    const reapMissionCapsule = (batch: string, name: string): void => {
+      if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); return; }
+      const recent = hasRecentChange(batch, now.getTime() - p.pressure.fleetBatchMaxAgeHours * MS_PER_HOUR, p.mtimeScanDepth, p.mtimeSkipDirs);
+      if (recent !== false) { bump(recent === null ? 'mtime-unreadable' : 'recent'); return; }
+      // «what we cannot read, we do not delete»: an unreadable · empty · non-numeric pid cannot prove the launcher ended
+      let raw: string;
+      try { raw = readFileSync(join(batch, 'launch.pid'), 'utf8').trim(); } catch { bump('fleet-pid-unreadable'); return; }
+      if (!/^[1-9][0-9]*$/u.test(raw)) { bump('fleet-pid-unreadable'); return; }
+      if (pidAlive(Number(raw))) { bump('busy'); return; }
+      const tree = join(batch, 'tree');
+      const hasTree = existsSync(join(tree, '.git'));
+      // a tree/ folder that is not a checkout git can read (no .git · or git fails) is kept — its files cannot be proven saved
+      if (existsSync(tree) && !hasTree) { bump('fleet-tree-unreadable'); return; }
+      if (hasTree) {
+        const st = deps.git(['--no-optional-locks', 'status', '--porcelain'], tree);
+        if (st.status !== 0) { bump(isOrphanTree(tree) ? 'fleet-tree-orphan' : 'fleet-tree-unreadable'); return; }
+        if (st.stdout.trim()) { bump('fleet-checkout-dirty'); return; }
+      }
+      const keep = ['receipt.json', 'result.md', 'prompt.txt', 'launch.log'].filter((f) => statSync(join(batch, f), { throwIfNoEntry: false })?.isFile());
+      try {
+        if (keep.some((f) => statSync(join(batch, f)).size > MIB)) { bump('fleet-receipt-oversized'); return; }
+        if (input.apply) {
+          mkdirSync(salvageDest, { recursive: true });
+          for (const f of keep) writeFileSync(join(salvageDest, `fleet__${name}.${f}`), readFileSync(join(batch, f)), { flag: 'wx' });
+          if (hasTree && !removeTree(tree, fleet!, deps)) { bump('remove-failed'); return; }
+          if (!deps.removeDir(batch)) { bump('remove-failed'); return; }
+        }
+        removed.push(batch);
+      } catch { bump('fleet-salvage-failed'); }
+    };
     if (fleet && lstatSync(fleet, { throwIfNoEntry: false })?.isDirectory()) {
       for (const entry of readdirSync(fleet, { withFileTypes: true })) {
         if (!entry.isDirectory() || !/^fc-[a-zA-Z0-9_-]+$/.test(entry.name)) continue;
         const batch = join(fleet, entry.name);
         const goals = join(batch, 'goals.json');
         const rc = join(batch, 'batch.rc');
-        if (!statSync(goals, { throwIfNoEntry: false })?.isFile() || !statSync(rc, { throwIfNoEntry: false })?.isFile()) continue;
+        // HAND-WT-ORPHAN-REAP · FLEET-MISSION-CAPSULE (12-19 minim5): the mission capsule layout (fleet-conductor graph-nodes.ts —
+        // launch.pid · receipt.json · result.md · a linked worktree at tree/) never had goals.json ⊕ batch.rc, so 310 finished capsules
+        // (each a full checkout) were skipped without a word while the disk sat at 100 %. Its own branch below · any other layout is
+        // counted (fleet-layout-unknown), never silently passed over.
+        if (statSync(join(batch, 'launch.pid'), { throwIfNoEntry: false })?.isFile()) { reapMissionCapsule(batch, entry.name); continue; }
+        if (!statSync(goals, { throwIfNoEntry: false })?.isFile() || !statSync(rc, { throwIfNoEntry: false })?.isFile()) { bump('fleet-layout-unknown'); continue; }
         if (busy.some((b) => matchesBusyEntry(batch, b))) { bump('busy'); continue; }
         const fleetCutoffMs = now.getTime() - p.pressure.fleetBatchMaxAgeHours * MS_PER_HOUR;
         const recent = hasRecentChange(batch, fleetCutoffMs, p.mtimeScanDepth, p.mtimeSkipDirs);

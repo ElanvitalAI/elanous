@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELAN-CONTEXT-RECEPTOR, module: src/ux-sim/sim-world/supervisors/ELAN-CONTEXT-RECEPTOR.ts }

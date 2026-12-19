@@ -1,6 +1,7 @@
 'use client';
 
 import { OrganRunCard } from './OrganRunCard';
+import { OutputCardView } from './blocks/OutputCardView';
 import { chatCardKind, chatCardLabel, validateChatCard, type PrStatusData } from '../../../../../src/domains/chat-card';
 import { CanvasAgentWidget } from '@/components/workflows/CanvasAgentCatalog';
 import { useState, type ReactNode } from 'react';
@@ -370,6 +371,7 @@ function BlocksBody({ blocks, showCards, mobileSimple = false, previewDiff = fal
         if (block.kind === 'found_values') return <FoundValuesCard key={`found-${block.toolId}`} found={block.found} />;
         if (block.kind === 'app_card') return <AppCardWidget key={`app-${block.app.id}`} app={block.app} />;
         if (block.kind === 'schedule') return <ScheduleCard key={`schedule-${block.proposal.id}`} initial={block.proposal} />;
+        if (block.kind === 'output_card') return <OutputCardView key={`output-card-${block.card.ref.run}`} card={block.card} />;
         if (block.kind === 'weave_draft') return <WeaveDraftCard key={`weave-${block.draft.draftId}`} initial={block.draft} />;
         if (block.kind === 'weave_draft_error') return <p key={`weave-error-${idx}`} data-elanous-weave-draft-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">{block.reason}</p>;
         if (block.kind === 'schedule_error') return <p key={`schedule-error-${idx}`} data-elanous-schedule-card role="alert" className="my-2 rounded-lg border border-destructive p-3 text-sm text-destructive">Schedule not proposed: {block.reason}</p>;
@@ -482,7 +484,7 @@ function MinimalAssistantBody({ message, mobileSimple }: { message: ChatMessageT
   // answer, never folded (it used to fall in neither list and vanish from the chat).
   const visible = blocks.filter((block) =>
     block.kind === 'html' || block.kind === 'pdf' || block.kind === 'organ_run' || block.kind === 'harness_ask' || block.kind === 'image' || block.kind === 'mcp_app' || block.kind === 'deploy_result'
-    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error' || block.kind === 'weave_draft' || block.kind === 'weave_draft_error',
+    || block.kind === 'tool_diff' || block.kind === 'citation' || block.kind === 'sheet' || block.kind === 'workbook' || block.kind === 'found_values' || block.kind === 'creative_widget' || block.kind === 'app_card' || block.kind === 'schedule' || block.kind === 'schedule_error' || block.kind === 'weave_draft' || block.kind === 'weave_draft_error' || block.kind === 'output_card',
   );
   const hidden = blocks.filter((block) =>
     block.kind === 'tool_use' || block.kind === 'agent_thinking' || block.kind === 'agent_status'

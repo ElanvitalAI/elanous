@@ -115,6 +115,7 @@ export function classifySeatMail(m: SeatMailClassInput): SeatMailClass {
 
 /** The queue item fields this leaf reads (a queue item, or a drained notice entry — no `kind` there means a notice). */
 export interface QueueClassItem {
+  readonly coordinatorWake?: boolean;
   readonly id: string;
   readonly text: string;
   readonly kind?: NextTuiQueueItem['kind'];
@@ -200,6 +201,55 @@ export function p1DueInMs(item: QueueClassItem, workInProgress: boolean, now: nu
   return Math.max(0, QUEUE_P1_JOIN_AFTER_MS - (now - arrivedAt(item)!));
 }
 
+/**
+ * DIR-PERSON-TURN-NO-ALERT-PREEMPT (대표 12-19 07:4x «DIRECTOR 가 대표의 말을 제대로 수행할 수 없는 구조»).
+ * S: 12-19 07:11 a CEO line («연방 전체 상황 10줄») ran on the OP seat; COS's overdue-ask reminder #435575 (kind/intent
+ *    `alert` → first-class `incident` · P0) arrived and steered into that turn: the running Bash was detached
+ *    (steer-preempt), the model switched to the reminder and the CEO's answer came 2 min later behind mail work.
+ *    COS sends these in bursts (#435490–#435497: 8 at once).
+ * A: while a person's own turn runs, only the person's side may cut it — a crown / person-origin mail (first-class
+ *    `crown`, or rank 0 with no first-class reason = routed crown/human), the CEO's proxy (rank 1) — and a release stop.
+ *    Every other mail (machine alert · incident · card · deadline · P1 · P2) is held; at that turn's end the idle
+ *    boundary starts a P0 at once (decideIdleQueue `pass-unheld`), so nothing is lost and nothing is reordered.
+ * Structured fields only (b5c5c3b3: the sender NAME grants nothing).
+ */
+export function preemptsPersonTurn(item: QueueClassItem): boolean {
+  if (item.kind === 'user' || item.source === 'ceo-ingress') return true;
+  if (item.source !== 'seat-mail') return true; // only seat mail is gated here; other sources keep their own path
+  if ((item.mailKind ?? '').toLowerCase() === RELEASE_STOP_MAIL_KIND) return true;
+  if (item.firstClass === 'crown') return true;
+  if (item.mailRank === 1) return true;
+  return item.mailRank === 0 && item.firstClass === undefined;
+}
+
+/** The finish-first state the person-turn gate reads (createQueueFinishFirst satisfies it). */
+export interface PersonTurnGateState {
+  personTurn(): boolean;
+  classify(item: QueueClassItem): QueueHoldClass;
+  holding(): boolean;
+}
+
+export type PersonTurnMailGate =
+  /** Not a person's turn, or the row is not queued: the ordinary mid-turn path decides. */
+  | { readonly kind: 'none' }
+  /** The person's side (crown · person · proxy) or a release stop: steer into the person's turn now. */
+  | { readonly kind: 'steer'; readonly item: QueueClassItem; readonly cls: QueueHoldClass }
+  /** Machine mail: stays queued until the person's turn ends (a P0 passes the next idle boundary at once). */
+  | { readonly kind: 'held'; readonly item: QueueClassItem; readonly cls: QueueHoldClass };
+
+/**
+ * DIR-PERSON-TURN-NO-ALERT-PREEMPT — THE gate `tui/entry.ts` enqueueMidTurn runs first for every seat mail that arrives
+ * mid-turn (one function, so the TUI and the op-channel scene run the same code).
+ */
+export function personTurnMailGate(state: PersonTurnGateState, items: readonly QueueClassItem[], msgId: number, now: number): PersonTurnMailGate {
+  if (!state.personTurn()) return { kind: 'none' };
+  const item = items.find((one) => one.kind === 'notice' && one.source === 'seat-mail' && one.msgId === msgId);
+  if (!item) return { kind: 'none' };
+  const cls = state.classify(item);
+  const action = midTurnMailAction(item, cls, state.holding(), now, { personTurn: true });
+  return action.kind === 'held' ? { kind: 'held', item, cls } : { kind: 'steer', item, cls };
+}
+
 export type MidTurnMailAction = { readonly kind: 'steer-now' } | { readonly kind: 'steer-at'; readonly inMs: number } | { readonly kind: 'held' };
 
 /**
@@ -207,7 +257,11 @@ export type MidTurnMailAction = { readonly kind: 'steer-now' } | { readonly kind
  * (peeked by the next continuation). P1 → steer now when due (decision · 60 s waited), else steer when it falls due —
  * the steer joins at the next step boundary (after the running tool batch; a tool is never cut).
  */
-export function midTurnMailAction(item: QueueClassItem, cls: QueueHoldClass, holding: boolean, now: number): MidTurnMailAction {
+export function midTurnMailAction(item: QueueClassItem, cls: QueueHoldClass, holding: boolean, now: number,
+  opts: { readonly personTurn?: boolean } = {}): MidTurnMailAction {
+  // DIR-PERSON-TURN-NO-ALERT-PREEMPT — a person's turn is cut only by the person's side (crown · a person · the CEO's proxy)
+  // or a release stop; machine P0 mail (alert / incident / card / deadline) waits for that turn's end and starts right after.
+  if (opts.personTurn === true && item.source === 'seat-mail') return preemptsPersonTurn(item) ? { kind: 'steer-now' } : { kind: 'held' };
   if (!holding || (cls !== 'P1' && cls !== 'P2')) return { kind: 'steer-now' };
   if (cls === 'P2') return { kind: 'held' };
   const inMs = p1DueInMs(item, true, now);
@@ -265,6 +319,12 @@ export interface IdleQueueInput {
  *   9. else → continue (open the continuation first; held mail waits and is peeked).
  */
 export function decideIdleQueue(input: IdleQueueInput): IdleQueueDecision {
+  // A fresh idle arrival opens the door without flushing older pulse mail or ending open work.
+  if (input.items.some(item => item.source === 'seat-mail' && item.coordinatorWake)) {
+    const classify = input.opBatch ? classifyOpBatchItem : classifyQueueItem;
+    const heldIds = input.items.filter(item => !item.coordinatorWake && isHoldable(classify(item, input.waits))).map(item => item.id);
+    return { kind: 'pass-unheld', heldIds };
+  }
   if (input.opBatch) return decideOpBatch(input);
   const classed = input.items.filter((item) => !digestRowWaiting(item, input.now)).map((item) => ({ item, cls: classifyQueueItem(item, input.waits) }));
   const held = classed.filter((c) => isHoldable(c.cls));
@@ -484,6 +544,8 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
   let resumeDue = false;
   /** 11-25 OP deaf: the idle-stall watchdog saw the seat idle with held mail — the next decide releases it. */
   let forcedRelease = false;
+  /** DIR-PERSON-TURN-NO-ALERT-PREEMPT — a person's own turn is open (from noteHumanTurn to the next noteTurnEnd). */
+  let personTurnOpen = false;
   const input = (items: readonly QueueClassItem[]): IdleQueueInput =>
     ({ items, waits, workInProgress, continuationsWhileHolding, awaitingStartSince, continuationTried, lastMailTurnAt,
       ...(deps.holdOnlyWhileBusy ? { holdOnlyWhileBusy: true } : {}), ...(opBatch ? { opBatch: true, pulseDue } : {}),
@@ -510,6 +572,7 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
       // QUEUE-P1-3MIN — the P1 turn ended without its own open work: the paused work resumes (front of the line).
       if (paused !== null && !input.workInProgress) { resumeDue = true; }
       workInProgress = input.workInProgress || resumeDue;
+      personTurnOpen = false;
       continuationTried = false;
       waits = { replyTo: new Set(input.waitingReplyTo ?? []) };
       if (!workInProgress) continuationsWhileHolding = 0;
@@ -525,7 +588,9 @@ export function createQueueFinishFirst(deps: { now?: () => number; log?: QueueFi
     /** Any turn started — a pending continuation is no longer awaited. */
     noteTurnStarted(): void { awaitingStartSince = null; },
     /** A person's own turn: the work is theirs now; accounting restarts. */
-    noteHumanTurn(): void { continuationsWhileHolding = 0; },
+    noteHumanTurn(): void { continuationsWhileHolding = 0; personTurnOpen = true; },
+    /** DIR-PERSON-TURN-NO-ALERT-PREEMPT — is a person's own turn open (machine P0 mail waits for its end)? */
+    personTurn(): boolean { return personTurnOpen; },
     decide(items: readonly QueueClassItem[]): IdleQueueDecision {
       for (const item of firstClassOverdue(items, now(), (_item, at) => at + handleWithinMs)) {
         if (loggedOverdue.has(item.id)) continue;

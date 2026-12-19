@@ -1,0 +1,11 @@
+version: 1
+# Bound the combined image payload independently of the text budget.
+max_review_images: 4
+max_review_image_total_bytes: 12582912 # 12 MiB
+# Reserve a useful excerpt for each file in a large diff.
+min_per_file: 300
+# Keep reviewer notes and referenced files within separate prompt budgets.
+reviewer_context_max_chars: 12000
+referenced_context_max_files: 4
+referenced_context_max_chars_per_file: 4000
+referenced_context_max_chars: 12000

@@ -101,12 +101,12 @@ export function readRestartState(): RestartStateFile | null {
   }
 }
 
-export function clearRestartState(): void {
+export function clearRestartState(strict = false): void {
   const path = nexusRestartStatePath();
   try {
-    if (existsSync(path)) unlinkSync(path);
-  } catch {
-    /* best-effort */
+    unlinkSync(path);
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
 

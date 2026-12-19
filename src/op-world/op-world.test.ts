@@ -19,7 +19,7 @@ describe('WORLD block render', () => {
       '- Release: unknown',
       '- Board: unknown',
       '- Release graph: unknown',
-      '- Last 1h: landed unknown/10 · green unknown/10 (target 10/10)',
+      '- Last 1h: landed unknown/10 · green unknown/10 (target 10/10 · 정본 목표 미측정 — 코드 기본값)',
       '- ✋ open: unknown',
       '- Org: unknown',
       '- Coach actions: unknown',
@@ -41,7 +41,7 @@ describe('WORLD block render', () => {
       '- Board: 1 green / 3 yellow / 5 total · open owners: OP 2 · (none) 1 · TC 1',
       '  OP pool: 1 open cell(s) · pull eligibility depends on work-next rules',
       '- Release graph: unknown',
-      '- Last 1h: landed 4/10 ↓ · green unknown/10 (target 10/10)',
+      '- Last 1h: landed 4/10 ↓ · green unknown/10 (target 10/10 · 정본 목표 미측정 — 코드 기본값)',
     ]);
   });
 

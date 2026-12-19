@@ -47,6 +47,8 @@ launch_when:
 # (RES evidence PREGATE-GREEN/*/SUMMARY.json). When changed-tsc drops to 25–40 s (#42586) the same queue wants fewer workers.
 demand:
   wait_per_slot_target: 2
+  # With impl on, outstanding fleet repairs keep one spot warm until ta-launch has a spot.
+  # Then use slots_per_worker for the queue. A hand-proof request expires at launch_when.max_fact_age_min.
   slots_per_worker: 3                # a spot worker (r8g.2xlarge · 8 vCPU) takes ~3 pregate/test slots
   drain_target_min: 30               # the queue beyond target should clear within this
   # GUARDIAN-SCALE-ON-DESK-REQUEST (12-09 P0): the gate desk's latest unfilled scale-up request per lane (refused · expired · partial ·
@@ -114,7 +116,10 @@ budget:
   # 12 (M4 pilot) → 48 (12-09 P0 · 대표 12-06 13:3x «12-15 호주 출장 전 최대한 비용 집행» standing burst · burst.json until 12-15): at 12 the
   # day's $8.8 ⊕ two live × 24 h refused every spot offer for 14 h while the desk queue held 437 test-runs. 48 ≈ 14 workers × $0.14/h ×
   # 24 h; the month pace (monthly_krw) and idle 30 min retire still bound it (month 417/2143 USD at 12-08 22:51Z).
-  monthly_krw: 3000000
+  # SPOT-MONTHLY-BUDGET-4200000 (대표 12-19 08:4x «월 예산 $3,000 승인»): 3,000,000원(≈ $2,143) → 4,200,000원(= $3,000 × 1400).
+  # 12-19 08:28 the month pace read $2584 > $2143 and refused every refill with zero spots live. Money keys stay YAML-canonical until
+  # OPS-VALUES-MONEY-KEYS (graphs/policies/ops-values.yaml deferred) — this default change is the one door for now.
+  monthly_krw: 4200000
   krw_per_usd: 1400                  # 출처: guardian-vm-autoscale.yaml budget.krw_per_usd (12-01 환율 근사)
   horizon_h: 4
   # BURST-UNTIL (대표 12-06 13:3x «용량 걱정 말고 지금 가속 · 12-15 호주 출장 전 최대한 비용 집행»): while a burst window is open the month
@@ -185,7 +190,17 @@ providers:
   # from launch to join (deleted then, on a failed launch and at terminate); the instance gets only a 15-min presigned URL
   join_bucket: elanvital-elanous-ops
   join_region: ap-northeast-2
-  aws: { key_name: elanous-burst, security_group: sg-031e78375e5bd2898, user: ubuntu }
+  aws:
+    key_name: elanous-burst
+    security_group: sg-031e78375e5bd2898
+    user: ubuntu
+    # SPOT-IMAGE-NO-NODE · golden-aws is arm64. Pin from the release SHASUMS256.txt.
+    node:
+      version: v25.8.2
+      url: https://nodejs.org/dist/v25.8.2/node-v25.8.2-linux-arm64.tar.xz
+      sha256: b7e8e0c9d48b6d9a43cf6e8d3960127473db001d60e964cb5e955e95603666eb
+      target: /usr/local/bin/node
+      apt: [libatomic1, xz-utils]
   gcp: { project: pearlplaygroud, impersonate: elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com, user: user, disk_gb: 500 }
 
 # Worker mesh (WORKER-HOST-SSH-MESH-4): the public keys of the world registry's healthy, non-HQ hosts with these roles are

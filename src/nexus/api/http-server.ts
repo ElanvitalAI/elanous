@@ -33,7 +33,14 @@ import {
 import { BUILTIN_DIR } from "../../plugins/core/host.js";
 import { getUserConfig, resolveNexusRelayConfig } from "../../user-config.js";
 import type { TelegramEvent } from "../../workflow-runtime/triggers/telegram-source.js";
-import { spawnSync } from "node:child_process";
+import {
+  isPortBusy,
+  type NexusPortProbe,
+  type NexusPortProbeVerdict,
+  probeLoopbackHealth,
+  readProbeVerdict,
+} from "./http-port-probe.js";
+import { parseTelegramDispatchEvent } from "./telegram-dispatch-event.js";
 import { isIP } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -148,6 +155,12 @@ import { resolvePublicAppUserId } from "../../relay/relay-server.js";
 import { isBareStaticAssetRequest } from "../../relay/bare-static-path.js";
 import { elanousConfigDir } from "../config/paths.js";
 
+export {
+  type NexusPortProbe,
+  type NexusPortProbeVerdict,
+  nexusPortProbeUrl,
+} from "./http-port-probe.js";
+export { parseTelegramDispatchEvent };
 export { DEFAULT_NEXUS_HTTP_PORT } from "../default-port.js";
 import type { TabRegistry } from "../state/tab-registry.js";
 import type { FeedbackEnvelope } from "../../feedback/envelope.js";
@@ -683,6 +696,7 @@ import {
   handleGraphWizardPost,
   handleGraphWizardPacksGet,
 } from "./graph-wizard-api.js";
+import { OUTPUT_CARD_ACTION_PATH, handleOutputCardActionPost } from "./output-card-handler.js";
 import { GRAPH_AUTHOR_DRAFT_ROUTE, handleGraphAuthorChatPost, handleGraphAuthorDraftGet, handleGraphAuthorPost } from "./graph-author-handler.js";
 import { syncInstalledPluginNodes } from "../../graph-kinds/installed-plugin-nodes.js";
 import { elanousStateRoot } from "../../autopilot/state-paths.js";
@@ -1944,53 +1958,15 @@ export const NEXUS_HTTP_PORT_RANGE = 16; // try 31415..31430
 /** Short timeout for the pre-bind localhost occupancy probe. */
 export const NEXUS_PORT_PROBE_TIMEOUT_MS = 400;
 
-export type NexusPortProbeVerdict = "occupied" | "available";
-/** Injectable pre-bind probe. Failures and timeouts fail-open as available.
- *  The scan stays synchronous, so probes must return a verdict directly. */
-export type NexusPortProbe = (port: number) => NexusPortProbeVerdict;
-
-export function nexusPortProbeUrl(port: number): string {
-  return `http://127.0.0.1:${port}/v1/health`;
-}
-
-function readProbeVerdict(result: unknown): NexusPortProbeVerdict {
-  return result === "occupied" ? "occupied" : "available";
-}
-
-/** Default occupancy probe used by `startNexusHttpServer`: a short-timeout
- *  GET of `/v1/health` on loopback. Any HTTP response means occupied —
- *  including 3xx. `redirect: 'manual'` judges the first hop so an
- *  unreachable Location cannot flip the verdict to available, and the
- *  local probe cannot follow off-box. Network errors and timeouts are
- *  available.
- *
- *  Runs in a subprocess so a peer daemon's event loop can answer while this
- *  scan stays synchronous. Same-process occupants cannot reply while the
- *  thread is blocked — that is not the production collision (two PIDs). */
 export function probeNexusHttpPort(
   port: number,
   timeoutMs: number = NEXUS_PORT_PROBE_TIMEOUT_MS,
 ): NexusPortProbeVerdict {
-  const url = JSON.stringify(nexusPortProbeUrl(port));
   const timeout =
     Number.isFinite(timeoutMs) && timeoutMs > 0
       ? timeoutMs
       : NEXUS_PORT_PROBE_TIMEOUT_MS;
-  try {
-    const result = spawnSync(
-      process.execPath,
-      [
-        "-e",
-        `await fetch(${url}, { signal: AbortSignal.timeout(${timeout}), redirect: 'manual' }); process.stdout.write('occupied');`,
-      ],
-      { encoding: "utf8", timeout: timeout + 500 },
-    );
-    return (result.stdout ?? "").trim() === "occupied"
-      ? "occupied"
-      : "available";
-  } catch {
-    return "available";
-  }
+  return probeLoopbackHealth(port, timeout);
 }
 
 /** Subset of WsBridgeOpts that the caller supplies — hostname/port are
@@ -2014,6 +1990,8 @@ export interface NexusHttpServerOpts {
   fabricPlans?: FabricPlansRouteOpts;
   /** GRAPH-WIZARD 시험 주입(LLM·템플릿 뿌리). 운영은 비워 둔다. */
   graphWizard?: import("../../graph-wizard/generate.js").GraphWizardDeps;
+  /** COEVO-CHAT-CARD-THREE-DOORS — recipe-ledger root for chat card doors (default: the instance rtcu folder). */
+  outputCardRoot?: string;
   /** Roots the remote folder picker may browse (default: the daemon user's home). Tests inject a temp root. */
   projectFolderRoots?: string[];
   /** Optional installer state root for isolated API consumers and tests. */
@@ -2812,18 +2790,6 @@ export function startNexusHttpServer(
       setInProcessOutbound(null);
     },
   };
-}
-
-function isPortBusy(err: unknown): boolean {
-  if (!err) return false;
-  // Bun.serve errors expose `.code === 'EADDRINUSE'` (Node-compatible)
-  // alongside an SDK-side `.errno`. Fall back to message-string match
-  // for runtimes that only stringify.
-  const e = err as { code?: string; errno?: number; message?: string };
-  if (e.code === "EADDRINUSE") return true;
-  if (e.errno === -48 || e.errno === -98) return true; // darwin / linux
-  const msg = e.message ?? String(err);
-  return /EADDRINUSE|address already in use/i.test(msg);
 }
 
 let execRequestRunnerInstance: ExecRequestRunner | undefined;
@@ -4882,6 +4848,12 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
     if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
     return handleGraphAuthorChatPost(req, opts.graphWizard);
+  }
+  // COEVO-CHAT-CARD-THREE-DOORS — the chat result card's three doors and correction (drafts only · same owner auth as author).
+  if (method === "POST" && pathname === OUTPUT_CARD_ACTION_PATH) {
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    return handleOutputCardActionPost(req, opts.outputCardRoot);
   }
   // CANVAS-CHAT-TO-CANVAS — the chat card's «open in Weave» reads the kept draft (read-only · same owner auth as author).
   if (method === "GET" && GRAPH_AUTHOR_DRAFT_ROUTE.test(pathname)) {
@@ -7777,37 +7749,6 @@ export function createFeedbackEmitter(
       detail: env as unknown as Record<string, unknown>,
     });
     if (broadcast) void broadcast(sessionId, env);
-  };
-}
-
-/** `{ event: TelegramEvent }` 만 받는다 — 모르는 kind·빈 칸은 400. */
-export function parseTelegramDispatchEvent(
-  body: unknown,
-): TelegramEvent | null {
-  if (!body || typeof body !== "object") return null;
-  const e = (body as { event?: unknown }).event;
-  if (!e || typeof e !== "object") return null;
-  const r = e as Record<string, unknown>;
-  if (
-    r.kind !== "message" &&
-    r.kind !== "command" &&
-    r.kind !== "callback_query"
-  )
-    return null;
-  if (
-    typeof r.chat !== "string" ||
-    typeof r.user !== "string" ||
-    typeof r.body !== "string"
-  )
-    return null;
-  if (r.command !== undefined && typeof r.command !== "string") return null;
-  return {
-    kind: r.kind,
-    chat: r.chat,
-    user: r.user,
-    body: r.body,
-    ...(typeof r.command === "string" ? { command: r.command } : {}),
-    ...(r.raw !== undefined ? { raw: r.raw } : {}),
   };
 }
 

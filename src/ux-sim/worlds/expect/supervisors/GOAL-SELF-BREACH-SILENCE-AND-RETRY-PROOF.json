@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SELF-BREACH-SILENCE-AND-RETRY-PROOF": {
+      "expect": "green",
+      "greenSince": "SELF-BREACH-SILENCE-AND-RETRY",
+      "reason": "The self-breach door writes a held row every 15 min while its flow KPI is suppressed; a lever refused this hour is pulled again once its inputs change (order pin 4 → ACCEL 6); unchanged inputs stay refused; the same failure reason 3× in a row writes one lever-unfit hypothesis row."
+    }
+  }
+}

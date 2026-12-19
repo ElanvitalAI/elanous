@@ -1,7 +1,10 @@
 // LAND-CHECKS-REMOTE-BY-CAPACITY in the train graph — the check node's shard commands start on the placed host and fall back down
 // the capacity ranking; isolation runs through the remote runner (never the HQ-local isolation-merge-check.sh).
 import { describe, expect, test } from 'bun:test';
-import { repeatedUnmeasuredHosts, shardCommand, shardRanked, type LivePaths } from './live.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { finishShard, sh, ratchetRuns, repeatedUnmeasuredHosts, shardCommand, shardRanked, type LivePaths } from './live.js';
 import type { Car } from './plan.js';
 
 test('repeated unmeasured excludes only the same shard and PR heads; green resets it', () => {
@@ -64,3 +67,35 @@ describe('GATE-HOST-ALLOWLIST-FROM-FACTS — ranked fallback on the shard path',
     expect(shardRanked(undefined, () => { throw new Error('facts down'); }, () => true)).toEqual([]);
   });
 });
+
+test('ratchet ledger records each actual worker and its duration after fallback', () => {
+  expect(ratchetRuns([
+    'RATCHET_SKIP host=short reason=slots full',
+    'RATCHET_HOST host=slow sec=81 result=unmeasured rc=2',
+    'RATCHET_HOST host=free sec=42 result=passed rc=0',
+  ].join('\n'))).toEqual([
+    { host: 'slow', sec: 81, verdict: 'unmeasured', rc: 2 },
+    { host: 'free', sec: 42, verdict: 'green', rc: 0 },
+  ]);
+});
+
+test('train timeout during fallback records the running gate, excluding the skipped host', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ratchet-ledger-'));
+  const ledgerFile = join(dir, 'attempts');
+  try {
+    const script = `
+      import { dispatchRatchet, loadLandChecksPolicy } from ${JSON.stringify(join(import.meta.dir, '../land-checks-remote.ts'))};
+      dispatchRatchet({ hosts: ['short', 'free'], head: 'abc', pr: '7' }, {
+        createBundle: () => 'bundle', removeLocal() {}, now: Date.now, copy: () => true,
+        probe: h => ({status: 0, stdout: '134217728 ' + (h === 'short' ? 1 : 134217728) + ' 0 0'}),
+        ssh() { console.error('entered-ssh'); Bun.sleepSync(30000); }
+      }, loadLandChecksPolicy());
+    `;
+    const r = await sh(process.execPath, ['-e', script], { timeoutMs: 2000 });
+    expect(r.rc).toBe(124);
+    expect(r.out).toContain('entered-ssh');
+    const result = finishShard({ ...paths, ledgerFile }, 'ratchet', { host: 'short', spot: true }, 'short', [], false, 2000, 2, r);
+    expect(JSON.parse(readFileSync(ledgerFile, 'utf8'))).toMatchObject({ host: 'free', verdict: 'unmeasured', rc: 124 });
+    expect(result.verdict).toBe('unmeasured');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 15000);

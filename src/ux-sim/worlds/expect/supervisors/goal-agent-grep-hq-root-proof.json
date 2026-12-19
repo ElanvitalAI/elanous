@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-AGENT-GREP-HQ-ROOT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Daemon Grep, skill Grep and Glob refuse wide roots with a logged hint and allow a narrower search across restarts."
+    }
+  }
+}

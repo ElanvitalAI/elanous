@@ -55,6 +55,7 @@ import { nextAutoPageState, spaceFocusForWorkspace, stepPage, visibleSpaceIds } 
 import { assignSlots, drawTileFrame, modelOf, parseStageFeed, spaceTile, stageHeader, stageLane, stageRibbon, tileLayout, type StageFeed, moveFocus, tileGrid, MAX_TILES, TILE_REFRESH_MS, type TileFrameInput, type TileGridSpec, type TileInput, filterTileRows, tileFilterTags, tileScopeCycle, tileScopeStepUp, type TileScopeLevel } from './tile-view.js';
 import { boundTileScreen, createTileFpsTuner } from './tile-fps.js';
 import { createRemoteTilePoller } from './tile-remote-live.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 /** ELS-STALE-CLIENT: the one-line hint while this client is older than the server it talks to. */
 export const STALE_CLIENT_HINT = 'Update ready · restarting when idle';
@@ -214,7 +215,7 @@ type Confirm = { readonly what: 'close' | 'close-workspace' | 'quit'; readonly t
 /** ELS-TAB-CONTEXT-MENU: the tab menu's width when the split policy could not be read (its labels + hints fit in it). */
 const TAB_MENU_FALLBACK_COLS = 30;
 /** ELS-TAB-CONTEXT-MENU: the OP seat's tab and the master tabs (graphs/policies/els-master-tabs.yaml) — Close asks once first. */
-export const isGuardedTab = (row: Pick<PaneRow, 'remote' | 'seat' | 'master'>): boolean => !row.remote && (row.seat === 'OP' || row.master === true);
+export const isGuardedTab = (row: Pick<PaneRow, 'remote' | 'seat' | 'master'>): boolean => !row.remote && (isOpFaceSeat(row.seat) || row.master === true);
 
 export function createAttachApp(deps: AttachAppDeps): AttachApp {
   const router = createKeyRouter();

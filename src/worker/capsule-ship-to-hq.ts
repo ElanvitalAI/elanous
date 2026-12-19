@@ -67,6 +67,8 @@ export function shipLocal(input: {
   readonly baseSha: string;
   readonly end: ChildHarnessContinueResult;
   readonly policy: ShipToHqPolicy;
+  readonly repair?: { pr: number; mark: { trailer: string; value: string } };
+  readonly beforeShip?: (head: string) => void;
   readonly git: (args: readonly string[]) => string;
 }): ShipLocalResult {
   const { git } = input;
@@ -80,11 +82,18 @@ export function shipLocal(input: {
     }
     const ahead = git(['rev-list', '--count', `${input.baseSha}..HEAD`]).trim();
     if (!ahead || ahead === '0') return { branch: null, head: null, line: 'nothing to ship' };
+    if (input.repair && input.end.state === 'done') {
+      const { pr, mark } = input.repair;
+      git(['merge-base', '--is-ancestor', input.baseSha, 'HEAD']);
+      git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--allow-empty',
+        '-m', `repair #${pr}: auto-repair push mark\n\n${mark.trailer}: ${mark.value}\nRepair-Of: ${input.baseSha}`]);
+    }
     const branch = `${input.policy.branchPrefix}${input.id}`;
     const head = git(['rev-parse', 'HEAD']).trim();
+    if (input.end.state === 'done') input.beforeShip?.(head);
     git(['update-ref', `refs/heads/${branch}`, head]);
     const done = input.end.state === 'done';
-    return { branch, head, line: `${done ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${head.slice(0, 12)}` };
+    return { branch, head, line: `${done ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}` : head.slice(0, 12)}` };
   } catch (error) {
     return { branch: null, head: null, line: `ship-to-hq failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
   }

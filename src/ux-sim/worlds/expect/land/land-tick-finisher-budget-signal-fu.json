@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-TICK-FINISHER-BUDGET-SIGNAL-FU": {
+      "expect": "green",
+      "reason": "Expiry stops board reads and preserves the completed landing in the stage signal.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

@@ -24,7 +24,7 @@ export interface WorldActorFields {
   meta?: Record<string, unknown>;
 }
 
-export type WorldActorEvent = { event: 'world-actor'; at: string; by: string; actor: WorldActorFields };
+export type WorldActorEvent = { event: 'world-actor'; at: string; by: string; actor: WorldActorFields; checkpointCreatedAt?: string };
 export type WorldSweepEvent = {
   event: 'world-sweep'; at: string; by: string; scope: string; ok: boolean; error?: string;
   appeared: string[]; gone: string[]; beats: Record<string, string>; counts: Record<string, number>;
@@ -43,6 +43,9 @@ export type WorldControlEvent = {
 export type WorldHostProposalEvent = {
   event: 'world-host-proposal'; at: string; by: string; host: string; op: string; change: Record<string, unknown>; reason: string;
   result: 'proposed' | 'refused'; why: string;
+  /** GUARDIAN-DIRECTOR-PRIORITY: the els server confirmed the proposer's pane seat equals `by` (absent = not checked). Only a
+   *  confirmed DIRECTOR/OP proposal jumps the guardian's queue — a typed `--by DIRECTOR` is still a proposal, never a priority. */
+  byConfirmed?: boolean;
 };
 /** HOST-CHANGE-RECORD (대표 12-06 18:0x · 18:1x · 18:2x) — one machine change (a cloud VM started / stopped / deleted, a machine
  *  rebooted / enrolled / retired / updated) recorded through the one door (`eln world host record` · `eln guardian vm record` ·
@@ -126,7 +129,7 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
       && (evidence === null ? row.decision === 'drain-proposal' : isRec(evidence)
         && text(evidence.workKind, Infinity) && text(evidence.spotUnfitReason, Infinity) && text(evidence.reviewDate, 10));
   }
-  if (row.event === 'world-actor') return validWorldActorFields(row.actor);
+  if (row.event === 'world-actor') return validWorldActorFields(row.actor) && (row.checkpointCreatedAt === undefined || ts(row.checkpointCreatedAt));
   if (row.event === 'world-sweep') {
     return text(row.scope, 200) && typeof row.ok === 'boolean' && optText(row.error)
       && Array.isArray(row.appeared) && row.appeared.every(id => text(id, 300))
@@ -136,7 +139,8 @@ export function validWorldLedgerEvent(row: Record<string, unknown>): boolean {
   }
   if (row.event === 'world-host-proposal') {
     return text(row.host, 200) && text(row.op, 40) && isRec(row.change) && text(row.reason, 1000)
-      && (row.result === 'proposed' || row.result === 'refused') && typeof row.why === 'string' && row.why.length <= 2000;
+      && (row.result === 'proposed' || row.result === 'refused') && typeof row.why === 'string' && row.why.length <= 2000
+      && (row.byConfirmed === undefined || typeof row.byConfirmed === 'boolean');
   }
   if (row.event === 'world-host-change') {
     return text(row.host, 200) && (HOST_CHANGES as readonly string[]).includes(String(row.change)) && text(row.reason, 1000)

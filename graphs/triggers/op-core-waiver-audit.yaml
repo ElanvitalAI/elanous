@@ -1,0 +1,33 @@
+# OP-WAIVER-CORE-SCOPE (CEO 12-19 · #48239): the daily post-audit of OP core-scope waivers → ONE digest mail to COS (security first ·
+# none → no mail). The land door admits an OP core-scope stamp on the cover of this audit (src/land-graph/op-core-waiver.ts).
+# 세 얼굴: 관측 = {stateRoot}/land-graph/op-core-waiver-audit.jsonl.digest.json (day marker) ⊕ the COS mail · 판단 근거 = the audit
+# ledger · 수복과 인계 = COS reads the list; a wrong disposition becomes a follow-up cell (never a revert by itself).
+graph_id: op-core-waiver-audit
+version: 1
+supervisors:
+  - { ref: 'loop:steward-mail@2', role: primary, scope: run, authority: [repair] }
+loop:
+  title: OP 직권 웨이버 사후 감사 — 하루 1회 COS 묶음
+  root: 비서실
+  owner: COS
+  managed_by: trigger-registry
+  description: >-
+    Once a day (KST 09:10): the last 24 h of OP core-scope waivers from the audit ledger, security waivers first, as one digest
+    mail to COS. Done-when = the day marker rewritten (a day with no waiver writes the marker and posts nothing).
+  trigger:
+    cron: '10 0 * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/land-graph/op-core-waiver-audit.jsonl.digest.json'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+    backoff_sec: [120]
+entry_node: digest
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: digest, kind: agent, recipe: 'cmd:op-core-waiver-audit-digest', max_visits: 1 }
+  - { node_id: done, kind: gate, max_visits: 1 }
+  - { node_id: failed, kind: gate, max_visits: 1 }
+edges:
+  - { from: digest, on: outcome, map: { ok: done, fail: failed, error: failed } }

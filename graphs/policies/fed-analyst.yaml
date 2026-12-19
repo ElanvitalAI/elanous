@@ -17,4 +17,4 @@ not_dormant: [OP]
 hand_prefixes: [TC-H, MVP, HAND, MOB]
 # the live mail window = what the 30-min chat-log collector reads: these seats ⊕ every seat with a pane
 # (seat-state/OP/tools/fed-chatlog-collect-1126.sh SEATS)
-collector_seats: [OP, TC, JUD, UX, MK, REL, RES, RES-INFRA, CLAUDE-OP, OPC, JUD-B, JUD-C, JUD-3, REVIEW-1, ORCHESTRATOR]
+collector_seats: [OP, DIRECTOR, TC, JUD, UX, MK, REL, RES, RES-INFRA, CLAUDE-OP, OPC, JUD-B, JUD-C, JUD-3, REVIEW-1, ORCHESTRATOR]

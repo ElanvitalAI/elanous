@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { seatOfFolder } from '../seat/seat-identity.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export interface ActingBaton {
   readonly owner: string;
@@ -165,7 +166,7 @@ export interface OpRowProbe { readonly kind: string; readonly alive: boolean; re
 export function opBackOnDesired(rows: readonly OpRowProbe[], desired: string | undefined | null, handedAt: number): boolean {
   if (!desired || !/^[a-f0-9]{40}$/i.test(desired)) return false;
   // A TUI that booted without a registered seat (12-01: the new OP never ran `els seat set OP`) is named by its seats/OP folder.
-  return rows.some(row => row.kind === 'tui' && row.alive && (row.seat === 'OP' || (!row.seat && seatOfFolder(row.workdir ?? '') === 'OP'))
+  return rows.some(row => row.kind === 'tui' && row.alive && (isOpFaceSeat(row.seat) || (!row.seat && isOpFaceSeat(seatOfFolder(row.workdir ?? ''))))
     && row.build?.source === 'installed'
     && row.build.sha.toLowerCase() === desired.toLowerCase() && typeof row.startedAt === 'number' && row.startedAt > handedAt);
 }

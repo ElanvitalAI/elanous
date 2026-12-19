@@ -38,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const cleanup = await tick(b, false, [pane('ghost'), pane('dead', 'local', 'exited'), pane('first', 'up')]);
     const oldHq = await tick(a, false, [pane('first')]);
     const newHq = await tick(b, true, []);
-    writeLoopViewTab(a, { agent: 'op-organ', ws: 'OP' });
+    writeLoopViewTab(a, { agent: 'op-organ', open: true });
     const recorded = await tick(a, false, [pane('manual'), pane('second', 'up')]);
 
     const actual = { initial, cleanup, oldHq, newHq, recorded };

@@ -31,6 +31,7 @@ import { boundPrs } from '../land-graph/pr-binding.js';
 import type { ExpireRow, Hold, HoldBlock } from '../hold-ledger/hold-ledger.js';
 import { frozenBy, holdsCovering } from '../hold-ledger/hold-ledger.js';
 import { GREEN_RULES, isE4Cell, judgeCell, RULES_VERSION, signWithoutE4, simEvidenceLine, type CellIn, type PrFacts, type Verdict } from './done-when.js';
+import { scenePath } from '../kit/jud-loop-e4/scene-missing.js';
 import { evidenceCommandOf, evidenceCommandResolution, evidenceFallbackNote, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs } from '../release-loop/green-triage.js';
 import { pv } from '../loop-agent/policy-context.js';
@@ -127,6 +128,7 @@ export type Action =
   | { kind: 'dispute'; cell: string; fp: string; verdictKey: string; from: string; key: string | null; why: 'no-key' | 'not-required' | 'unknown-key'; evidence: string }
   | { kind: 'expire-holds' }
   | { kind: 'propose-narrow'; hold: string; to: string; key: string; body: string }
+  | { kind: 'hold-owner-mail'; hold: string; key: string }
   | { kind: 'escalate-hold'; hold: string; key: string; body: string }
   | { kind: 'notify-freed'; hand: string; hold: string; key: string; body: string }
   | { kind: 'answer-hand'; hand: HandIn; text: string; owner: string; deadline: string; refs: readonly string[]; afterSign?: string }
@@ -273,11 +275,15 @@ export function planTick(view: ButlerView, state: ButlerState, evidenceStd: Evid
   // ② HOLDs: expiry / unlock sweep first, then what still freezes
   actions.push({ kind: 'expire-holds' });
   const live = view.holds.filter(h => h.state === 'active' && Date.parse(h.expiresAt) > nowMs);
+  for (const h of live) {
+    const key = `hold-owner-mail:${h.id}`;
+    if (!h.owner.trim() && !state.sent[key]) actions.push({ kind: 'hold-owner-mail', hold: h.id, key });
+  }
   const { frozen } = frozenBy(live, view.blocks, now);
   const frozenNow = new Map<string, string>();
   for (const row of frozen) for (const hand of row.hands) frozenNow.set(hand, row.hold.id);
   for (const row of frozen) {
-    if (row.hands.length < HOLD_FREEZE_HANDS) continue;
+    if (!row.hold.owner.trim() || row.hands.length < HOLD_FREEZE_HANDS) continue;
     const h = row.hold;
     const key = `propose:${h.id}:${h.narrowed}`;
     const sentAt = state.sent[key];
@@ -515,7 +521,7 @@ export interface TickReport {
   /** JUD-LOOP-SIGN: the judge queue — one lane per judged, unsigned yellow cell (butler · jud · evidence) · green-triage reads it. */
   readonly queue?: QueueRow[];
   /** The capsule admission snapshot and command coverage among evidence-run candidates. */
-  readonly scaleQueue?: Array<QueueRow & { pr?: number; head?: string; evidenceCommandPresent?: true }>;
+  readonly scaleQueue?: Array<QueueRow & { pr?: number; head?: string; evidenceCommandPresent?: true; scenePath?: string }>;
   readonly capsuleEvidence?: { candidates: number; withCommand: number; blocked: number };
   /** JUD-LOOP-SIGN: queue size per lane ⊕ wait age (judge_queue_median_wait) ⊕ human judge wakes this tick. */
   readonly queueKpi?: QueueKpi;
@@ -1350,6 +1356,16 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
           for (const row of ports.expireHolds(BUTLER_SEAT, { merged: ports.merged, green })) { r.expired.push(row.id); mem.appendCase(kase('hold-expire', row.id, row.audit, now, [`hold:${row.id}`])); }
           break;
         }
+        case 'hold-owner-mail': {
+          if (!std) break;
+          const id = ports.post(a.key, L0, `[판정 집사 · HOLD 주인 지정 요청] ${a.hold}: 이 HOLD의 책임자를 지정해 주세요.`, 'request');
+          if (id !== null) {
+            state.sent[a.key] = now.toISOString();
+            r.escalated.push(`${a.hold}#${id}`);
+            mem.appendCase(kase('hold-escalate', a.hold, 'HOLD 주인 지정 요청', now, [`hold:${a.hold}`, `msg:${id}`]));
+          }
+          break;
+        }
         case 'propose-narrow': case 'escalate-hold': {
           const to = a.kind === 'propose-narrow' ? a.to : L0; // JUD-LOOP-STANDARDS hold.unanswered_to: l0
           const id = ports.post(a.key, to, a.body, 'request');
@@ -1508,10 +1524,12 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       return head ? [{ pr, head }] : [];
     });
     let evidenceCommandPresent: true | undefined;
+    let path: string | undefined;
     // Bound sign rows use pregate; unbound sign rows need a cell evidence command.
     if (row.reason === 'missing' || (row.reason === 'signable' && !bound.length)) {
       capsuleEvidence.candidates++;
-      if (!cell || !evidenceCommandOf(cell)) {
+      const command = cell && evidenceCommandOf(cell);
+      if (!command) {
         capsuleEvidence.blocked++;
         const owner = cell?.owner?.split('/')[0]?.trim().toUpperCase();
         // JUDGE-DONEPROOF-UNSUPPORTED-FALLBACK: name what was passed over (doneProof · title · done-when) and why
@@ -1534,8 +1552,9 @@ export async function runTick(view: ButlerView, ports: ButlerPorts, opts: { sign
       }
       capsuleEvidence.withCommand++;
       evidenceCommandPresent = true;
+      path = scenePath(command);
     }
-    const eligible = evidenceCommandPresent ? { ...row, evidenceCommandPresent } : row;
+    const eligible = evidenceCommandPresent ? { ...row, evidenceCommandPresent, ...(path ? { scenePath: path } : {}) } : row;
     return bound.length ? bound.map(binding => ({ ...eligible, ...binding })) : [eligible];
   });
   Object.assign(r, { queue: qPlan.rows, scaleQueue, queueKpi: { ...qPlan.kpi, woken: Object.keys(wakeLedger).length }, capsuleEvidence, woke });

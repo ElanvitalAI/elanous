@@ -1,0 +1,10 @@
+graph_id: knowledge-bundle
+version: 1
+entry_node: index
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: index, kind: gate, recipe: 'handler:knowledge-bundle-index', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: index, on: outcome, map: { ok: done, fail: failed } }

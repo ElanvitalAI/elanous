@@ -232,6 +232,7 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         const { trainDepartureLease } = await import('../land-graph/train/serve-fence.js');
         const res = await serveLandTrain(policy, paths, {
           queue,
+          mainRatchet: ports.mainRatchet,
           claimTake: liveClaimTake(paths.stateRoot),
           departureLease: trainDepartureLease,
           stacks: (reservedPrs) => {
@@ -292,11 +293,14 @@ export function registerLandTrainCommand(land: Command, statusIo: {
         for (const s of skipped) console.error(`LAND_TRAIN skip #${s.pr} · ${s.why}`);
         const ports = live.livePorts(policy, paths);
         let boarded: typeof cars = [];
-        liveClaimTake(paths.stateRoot)(cars, accepted => {
+        const pin = await ports.mainRatchet.pin();
+        const eligible = cars.filter(c => (pin === undefined || pin === c.pr) && ports.mainRatchet.allows(c.pr));
+        for (const c of cars) if (!eligible.includes(c)) skipped.push({ pr: c.pr, why: 'main ratchet red: waiting for repair', transient: true });
+        liveClaimTake(paths.stateRoot)(eligible, accepted => {
           boarded = accepted;
           if (accepted.length) ports.ledger({ event: 'train.take', prs: accepted.map(c => c.pr) });
         });
-        for (const c of cars) if (!boarded.includes(c)) skipped.push({ pr: c.pr, why: 'single-PR claim or claim lock busy', transient: true });
+        for (const c of eligible) if (!boarded.includes(c)) skipped.push({ pr: c.pr, why: 'single-PR claim or claim lock busy', transient: true });
         let res;
         try { res = await runLandTrain(boarded, ports, policy); }
         finally { if (boarded.length) ports.ledger({ event: 'train.serve-done', cars: boarded.map(c => c.pr) }); }

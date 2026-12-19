@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-ORGAN-ORDER-TO-READ-INBOX-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 OP-ORGAN-ORDER-TO-READ-INBOX",
+      "reason": "The real CEO tick directs unreadable CLAUDE-OP ladder rungs to OP decision rather than dead mail."
+    }
+  }
+}

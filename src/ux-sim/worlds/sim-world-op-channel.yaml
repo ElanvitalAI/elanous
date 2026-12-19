@@ -13,6 +13,7 @@ scenarios:
   - { id: OP-SEAT-MODEL-MIGRATION-E4, module: src/ux-sim/sim-world/op-channel/seat-model-migration-e4.ts }
   - { id: OP-SEAT-MODEL-DESIRED, module: src/ux-sim/sim-world/op-channel/seat-model-desired.ts }
   - { id: OP-QUEUE-LANES, module: src/ux-sim/sim-world/op-channel/queue-lanes.ts }
+  - { id: OP-PERSON-TURN-NO-ALERT-PREEMPT, module: src/ux-sim/sim-world/op-channel/person-turn-no-alert-preempt.ts }
   - { id: OP-PLAN-LIMIT, module: src/ux-sim/sim-world/op-channel/plan-limit.ts }
   - { id: OP-QUEUE-RESET, module: src/ux-sim/sim-world/op-channel/queue-reset.ts }
   - { id: OP-UPWARD-MAIL, module: src/ux-sim/sim-world/op-channel/upward-mail.ts }

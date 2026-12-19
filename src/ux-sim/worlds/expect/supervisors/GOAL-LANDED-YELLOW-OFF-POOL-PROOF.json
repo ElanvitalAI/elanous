@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LANDED-YELLOW-OFF-POOL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 LANDED-YELLOW-OFF-POOL",
+      "reason": "Real workNext skips landed yellow and claims unmerged work."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ROSTER-REFILL-AUTO-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-ROSTER-REFILL-AUTO-PROOF",
+      "reason": "Five done cells trigger five ordered BRD moves, with next-next fallback and no duplicate on replay."
+    }
+  }
+}

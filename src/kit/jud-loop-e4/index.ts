@@ -16,6 +16,7 @@ import { parse as parseYaml } from 'yaml';
 
 export interface JudLoopE4Policy {
   readonly schema: 1;
+  readonly sceneMissing: { supplySeat: string; noMatch: RegExp; missingPath: RegExp };
   readonly execution: {
     readonly maxRunsPerTick: number;
     readonly retryCooldownMin: number;
@@ -143,6 +144,10 @@ export function parseJudLoopE4Policy(text: string): JudLoopE4Policy {
   const raw = parseYaml(text) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('jud-loop-e4 policy: root must be a mapping');
   if (raw.schema !== 1) throw new Error('jud-loop-e4 policy: schema must be 1');
+  const scene = raw.scene_missing as Record<string, unknown> | undefined;
+  if (typeof scene?.supply_seat !== 'string' || !/^[A-Z][A-Z0-9-]*$/u.test(scene.supply_seat)
+    || typeof scene.no_match !== 'string' || !scene.no_match.trim()
+    || typeof scene.missing_path !== 'string' || !scene.missing_path.trim()) throw new Error('Invalid E4 scene supply policy');
   const ex = raw.execution as Record<string, unknown> | undefined;
   const rc = raw.receipt as Record<string, unknown> | undefined;
   const fl = raw.failure as Record<string, unknown> | undefined;
@@ -152,6 +157,7 @@ export function parseJudLoopE4Policy(text: string): JudLoopE4Policy {
   if (ex.hand_tabs_allowed !== 0) throw new Error('jud-loop-e4 policy: execution.hand_tabs_allowed must be 0');
   return {
     schema: 1,
+    sceneMissing: { supplySeat: scene.supply_seat, noMatch: new RegExp(scene.no_match, 'iu'), missingPath: new RegExp(scene.missing_path, 'iu') },
     execution: {
       maxRunsPerTick: posInt(ex, 'max_runs_per_tick', 'execution'),
       retryCooldownMin: posInt(ex, 'retry_cooldown_min', 'execution'),

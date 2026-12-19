@@ -117,3 +117,19 @@ describe('OP-WRITE-NO-HQ-GUARD-SPLIT-BRAIN-2: checklist set HQ write guard', () 
     expect(process.exitCode).toBe(0);
   });
 });
+
+test('light checklist set persists proof options', async () => {
+  const dir = makeRoot('proof');
+  setElanousConfigDir(dir);
+  const version = '9.9.9';
+  const id = 'PROOF-CELL';
+  const command = 'bun test src/cli/release-checklist-set-cli.test.ts';
+  addItem(version, { id, title: 'Proof target' });
+  const cli = new Command().exitOverride();
+  registerReleaseChecklistSetCommand(cli);
+  await cli.parseAsync([
+    'release', 'checklist', 'set', id, '--version', version,
+    '--proof-universe=test', '--proof-command', command,
+  ], { from: 'user' });
+  expect(listChecklist(version).items[0]?.doneProof).toEqual({ universe: 'test', command });
+});

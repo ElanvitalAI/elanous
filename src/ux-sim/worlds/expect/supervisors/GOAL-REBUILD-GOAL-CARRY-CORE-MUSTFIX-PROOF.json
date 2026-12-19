@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REBUILD-GOAL-CARRY-CORE-MUSTFIX-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 REBUILD-GOAL-CARRY-CORE-MUSTFIX",
+      "reason": "The queued goal preserves open core findings and handles an empty list."
+    }
+  }
+}

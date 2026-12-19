@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TEST-UNIVERSE-CONFIG-COPY-SHARE-OFF
+    module: src/ux-sim/sim-world/supervisors/test-universe-config-copy-share-off.ts
+fixture:
+  config: config.json
+  testRoot: copied
+  executable: fake-tailscale
+  calls: serve-calls
+  port: 31452
+  host: fixture.invalid
+  seeds: [1, 2, 3]

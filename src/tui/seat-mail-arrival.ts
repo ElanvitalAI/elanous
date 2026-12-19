@@ -7,7 +7,7 @@ import type { NoticeDedupeGate } from './turn-events/notice-dedupe.js';
 import { headerFieldsOf } from '../msg/msg-context-header.js';
 import type { NextTuiQueueTransitionListener } from './core/queue.js';
 import { NEXT_TUI_NOTICE_CAP } from './core/queue.js';
-import type { SeatMailMessageRead, SeatReceiptWriter } from './seat-message-receipts.js';
+import type { SeatMailMessage, SeatMailMessageRead, SeatReceiptWriter } from './seat-message-receipts.js';
 import type { TurnEventOutcome } from '../turn-capsule/contract.js';
 import type { MessageOrigin } from '../msg/msg-store.js';
 import { firstClassOfMail, isDecisionMail } from './seat-mail-priority.js';
@@ -294,6 +294,12 @@ export function createSeatMailArrivalWatcher(
      * recorded `seen` but never acked/done, its outcome is `unanswered`, and `noteUnanswered` hands it to the gate
      * (5 min P0 reminder · the HAND-RAISE-LADDER sweep auto-escalates at 10 min).
      */
+    /**
+     * SEAT-MAIL-WAKE-CROWN-COS-ONLY — false = this mail does not wake the seat: it is never queued (no turn · no mid-turn
+     * carry), stays unacked on the ledger, and the caller keeps it for the next turn's «결정 필요 n · 목록» block.
+     * Absent = every mail goes through the queue as before.
+     */
+    wakeFilter?: (seat: string, message: SeatMailMessage) => boolean;
     handRaise?: {
       replied: (q: { msgId: number; seat: string; sender: string; correlationId?: string }) => boolean;
       noteUnanswered: (q: { msgId: number; seat: string; sender: string; correlationId?: string; reason?: string; arrivedAt?: number }) => void;
@@ -590,6 +596,10 @@ export function createSeatMailArrivalWatcher(
       // At or below the floor and never offered by this watcher: it was announced by an earlier overflow summary.
       if (message.id <= floor) continue;
       queuedIds.add(message.id); // a second copy of the same row in this read is a dedupe hit too
+      // SEAT-MAIL-WAKE-CROWN-COS-ONLY — a held mail is offered once (the filter keeps it) and never becomes a queue row.
+      let wakes = true;
+      try { wakes = deps.wakeFilter ? deps.wakeFilter(read.seat, message) : true; } catch { wakes = true; }
+      if (!wakes) { offered.add(message.id); log('seat-mail-held-quiet', { seat: read.seat, msgId: message.id }); continue; }
       fresh.push(message);
     }
     const truncated = read.truncated === true;

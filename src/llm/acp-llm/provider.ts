@@ -32,7 +32,7 @@ import { conversationKey, splitForContinuation } from './conversation.js';
 import { AcpLlmError, acpLlmErrorMessage, classifyAcpLlmError } from './errors.js';
 import { ACP_LLM_MCP_SERVER_NAME, acpLlmMcpBridge, type BridgeRoute, type BridgeToolCall, type McpTransport } from './mcp-bridge.js';
 import { openingStep, type AcpLlmPool, type Lease, type PoolAgent } from './pool.js';
-import { mapMessagesToAcpPrompt, parseContractReply, reaskText, type AcpPromptBlock, type MappedAcpPrompt, type ParsedReply } from './prompt.js';
+import { mapMessagesToAcpPrompt, acpSessionSystem, parseContractReply, reaskText, type AcpPromptBlock, type MappedAcpPrompt, type ParsedReply } from './prompt.js';
 import { ACP_STEERING_METHOD, mcpCallOf, rateLimitRejected, readPromptUsage, readSessionUpdate, toolLabelOf } from './protocol.js';
 import { goalMethod, peerCaps, pickMcpTransport, steeringSupported } from './capabilities.js';
 import { acpLlmPoolFor } from './pool-registry.js';
@@ -385,7 +385,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     return stale.length;
   });
 
-  function endParked(turn: LiveTurn, event: 'tool-wait-expired' | 'parked-superseded' | 'relay-session-closed', reason: string): void {
+  function endParked(turn: LiveTurn, event: 'tool-wait-expired' | 'parked-superseded' | 'relay-session-closed' | 'parked-tools-grew', reason: string): void {
     if (turn.parkTimer) clearTimeout(turn.parkTimer);
     delete turn.parkTimer;
     for (const id of turn.pending.keys()) parked.delete(id);
@@ -426,7 +426,7 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
       let transport = wantsTools ? pickMcpTransport(profile, lease.agent) : null;
       metrics.tools = !wantsTools ? 'none' : transport ?? 'emulated';
       let toolsKey = transport ? toolsKeyOf(opts) : '';
-      const system = mapMessagesToAcpPrompt(messages.filter((m) => m.role === 'system')).system;
+      const system = acpSessionSystem(messages);
       let meta = buildSessionMeta(profile, system, transport ? ACP_LLM_MCP_SERVER_NAME : undefined);
       /** ACP-MCP-TOOL-LOSS — did the session just opened on `r` get our tools? Only asked of a backend that reads the
        *  list while it opens (`mcp.listsOnSessionOpen`); a miss is logged, never silent. */
@@ -630,7 +630,20 @@ export function makeAcpLlmProvider(backend: AcpLlmBackendId, deps: AcpLlmProvide
     };
     let yielded = false;
     const onYield = (): void => { yielded = true; };
-    const resumed = takeParked(backend, messages);
+    let resumed = takeParked(backend, messages);
+    // DIR-ACP-HYDRATE-REOPEN — the agent read our MCP tool list once, when its session opened (listChanged:false). A tool the
+    // caller added since (ToolSearch hydration: update_plan · Edit) never reaches that session: the parked turn would go on
+    // without it and the model hunted for it with Bash/Grep (DIRECTOR 12-18 22:09Z ×4). Give the turn up and continue on a
+    // session opened with the grown list — the transcript carries the ToolSearch result.
+    if (resumed?.turn.route && resumed.turn.transport) {
+      const served = new Set(resumed.turn.route.tools.map((t) => t.name));
+      const added = (opts.tools ?? []).filter((t) => !served.has(t.name)).map((t) => t.name);
+      if (added.length && opts.toolChoice !== 'none') {
+        endParked(resumed.turn, 'parked-tools-grew', 'The tool list grew; the conversation continues on a session that has the new tools.');
+        debug.log('llm.acp', 'tools-grew-reopen', { backend, added: added.slice(0, 16), sessionId: resumed.turn.sessionId });
+        resumed = null;
+      }
+    }
     // A new call of the same eln session that does not continue its parked turn means that turn is over (the caller went
     // on without it): free it now, not after toolResultWaitMs — a held worker made the next session wait 103 s (12-04 06:08Z).
     if (!resumed && opts.sessionId) {

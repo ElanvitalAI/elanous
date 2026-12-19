@@ -10,11 +10,13 @@ const PROGRESS: readonly ProgressSignal[] = ['claim', 'cell-change', 'activity',
 const RESOLVE: readonly BlockResolve[] = ['reply-to', 'cell-ref', 'cell-touch', 'addressed-mail'];
 
 export interface PullPolicy {
+  readonly roster?: { must: number; main: number; reserve: number };
   readonly coordinatorDepths: readonly number[];
   readonly priorities: readonly string[];
   readonly reserveMarkers: readonly string[];
   readonly neverMarkers: readonly string[];
   readonly writerLeaseMin: number;
+  readonly absentOwnerGraceMin?: number;
   readonly progress: readonly ProgressSignal[];
   readonly blockResolve: readonly BlockResolve[];
   /** ASSIGN-SINGLE-WRITER-AT-DOOR — an open PR (draft too) naming a cell, from another seat, holds the cell this many
@@ -102,6 +104,13 @@ export function parsePullPolicy(text: string): PullPolicy {
   if (!raw || typeof raw !== 'object') throw new Error('work-pull policy: not a mapping');
   const depths = raw.coordinator_depths;
   if (!Array.isArray(depths) || !depths.length || depths.some((d) => !Number.isInteger(d) || (d as number) < 1)) throw new Error('work-pull policy: coordinator_depths must be a list of ladder depths ≥ 1');
+  const sizes = raw.roster as Record<string, unknown> | undefined;
+  const size = (key: string) => {
+    const n = sizes?.[key];
+    if (typeof n !== 'number' || !Number.isSafeInteger(n)) throw Error('Invalid work-pull roster.' + key);
+    return Math.max(0, n);
+  };
+  const roster = sizes && { main: size('main'), must: Math.min(size('main'), size('must')), reserve: size('reserve') };
   const order = (raw.order ?? {}) as Record<string, unknown>;
   const writer = (raw.writer ?? {}) as Record<string, unknown>;
   const block = (raw.block ?? {}) as Record<string, unknown>;
@@ -111,6 +120,8 @@ export function parsePullPolicy(text: string): PullPolicy {
   if (typeof nextBoards !== 'number' || !Number.isInteger(nextBoards) || nextBoards < 0) throw new Error('work-pull policy: fallthrough.next_boards must be an integer ≥ 0');
   const lease = writer.lease_min;
   if (typeof lease !== 'number' || !Number.isFinite(lease) || lease <= 0) throw new Error('work-pull policy: writer.lease_min must be a number > 0');
+  const grace = writer.absent_owner_grace_min ?? lease;
+  if (typeof grace !== 'number' || !Number.isFinite(grace)) throw new Error('work-pull policy: invalid writer.absent_owner_grace_min');
   const prHold = door.open_pr_hold_min ?? lease;
   if (typeof prHold !== 'number' || !Number.isFinite(prHold) || prHold < 0) throw new Error('work-pull policy: door.open_pr_hold_min must be a number ≥ 0');
   const clockRaw = block.clock;
@@ -158,10 +169,12 @@ export function parsePullPolicy(text: string): PullPolicy {
   const ownership = parseOwnershipPolicy(raw.ownership);
   return {
     coordinatorDepths: depths as number[],
+    ...(roster ? { roster } : {}),
     priorities: strings(order.priorities, 'order.priorities'),
     reserveMarkers: order.reserve_markers === undefined ? [] : strings(order.reserve_markers, 'order.reserve_markers'),
     neverMarkers: order.never_markers === undefined ? [] : strings(order.never_markers, 'order.never_markers'),
     writerLeaseMin: lease,
+    absentOwnerGraceMin: Math.max(1, Math.ceil(grace)),
     progress: oneOf(writer.progress, 'writer.progress', PROGRESS),
     blockResolve: oneOf(block.resolve_on, 'block.resolve_on', RESOLVE),
     doorPrHoldMin: prHold,

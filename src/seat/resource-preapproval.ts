@@ -1,6 +1,6 @@
 // OP-HANDLES-L5 (TRACE-OP-RESOURCE-OPTIMIZATION-1125 §6-3 · §7 L5): the pre-approved resource pool.
 // A read-only run in the test universe on a pool host needs no RES approval — seats stop asking «RES 승인 슬롯?» and
-// stop holding work behind it (11-25 13:30 MK «RES 확인 전 실행 금지» NEED HUMAN). The default lives in code; RES owns
+// stop holding work behind it (11-25 13:30 MK «RES 확인 전 실행 금지» NEED HUMAN). The default lives in the resource census; RES owns
 // the override in its ledger `<seat-state>/RES/PREGATE-HOSTS.json` ({ "hosts": [{ "host": "minim5", "preApproved": true }] }).
 // A ledger that is present and readable replaces the default (only its preApproved=true rows count); an absent or broken
 // ledger keeps the default. Anything outside the pool (prod universe · a write · another host · paid VM) asks as before.
@@ -11,10 +11,11 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hostsFor } from '../kit/resource-facts/index.js';
+import { DEFAULT_HOSTS } from '../kit/resource-facts/defaults.js';
 
-/** Default pool (대표 11-25 L5): the registry's local test hosts (RESOURCE-FACTS-FROM-LEDGER) — the HQ host never has the role. */
-export const preapprovedTestHosts = (): readonly string[] => hostsFor('test-run');
+/** L5 approval uses the local test census independently of transient routing health. */
+export const preapprovedTestHosts = (): readonly string[] =>
+  DEFAULT_HOSTS.filter(h => !h.paid && !h.hq && h.roles.includes('test')).map(h => h.host);
 export const PREAPPROVED_SCOPE = 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)';
 export const PREGATE_HOSTS_LEDGER = join('RES', 'PREGATE-HOSTS.json');
 

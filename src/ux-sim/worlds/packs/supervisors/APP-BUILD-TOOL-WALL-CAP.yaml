@@ -1,0 +1,19 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APP-BUILD-TOOL-WALL-CAP
+    module: src/ux-sim/sim-world/supervisors/APP-BUILD-TOOL-WALL-CAP.ts
+fixture:
+  longMs: 4500000
+  interruptMs: 3660000
+  pendingMs: 120000
+  owner: owner-a
+  foreignOwner: owner-b
+  appSlug: ticketing
+  nexusUrl: https://api.elanous.ai
+  approvalUrl: https://api.elanous.ai/v1/members/deployment-approvals/8f195ad4-a4e2-4b31-a7bc-155602760279
+  args:
+    ask: Build a ticketing app
+    seedRequested: false
+    artifactMetadata:
+      runtime: { startCommand: [bun, backend/entry.ts], healthPath: /health }

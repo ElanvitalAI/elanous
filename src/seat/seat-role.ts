@@ -21,3 +21,13 @@ export function seatRole(seat: string | null | undefined, seats: readonly SeatEn
 export function isCoordinatorSeat(seat: string | null | undefined, seats?: readonly SeatEntry[]): boolean {
   return seatRole(seat, seats) === 'coordinator';
 }
+
+const LEVELS = ['off', 'low', 'medium', 'high', 'xhigh'] as const;
+export type SeatReasoningLevel = (typeof LEVELS)[number];
+
+/** SEAT-REASONING-LEVEL-PER-SEAT — 원장 `reasoningLevel` 칸(자리별). 없거나 모르는 값이면 null. */
+export function seatReasoningLevel(seat: string | null | undefined, seats: readonly SeatEntry[] = registeredSeats()): SeatReasoningLevel | null {
+  const id = seat?.trim().toUpperCase();
+  const level = id ? seats.find((candidate) => candidate.id.toUpperCase() === id)?.reasoningLevel : undefined;
+  return (LEVELS as readonly string[]).includes(level ?? '') ? (level as SeatReasoningLevel) : null;
+}

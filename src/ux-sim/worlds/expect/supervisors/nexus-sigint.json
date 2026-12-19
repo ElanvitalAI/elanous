@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-NEXUS-SIGINT-CLEANUP-8S-FLAKE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Independent drains overlap, optional timeout warns and exits cleanly, failed store close exits 1."
+    }
+  }
+}

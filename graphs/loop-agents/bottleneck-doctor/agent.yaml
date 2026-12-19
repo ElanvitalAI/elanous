@@ -21,7 +21,7 @@ identity:
   soul: soul.md
 rights: { profile: coordinator }
 supervisor: { duty: escalation-parent }
-space: TC
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 goal: Deliver one actionable prescription for the first red stage and verify recovery.
 done_when: [COS can inspect the prescription and its verification result]
 never_auto: [Wake OP directly]

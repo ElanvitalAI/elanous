@@ -682,6 +682,7 @@ export function isMergeOrTypecheckOnlyEvidence(value: string): boolean {
 // parseChecklistTargetPaths lives in checklist-target-path-hint.ts (re-exported) so kit/seat-area reads it without the checklist (CHAIN-CUT-HAND-RAISE-LADDER).
 export { parseChecklistTargetPaths } from './checklist-target-path-hint.js';
 import { parseChecklistTargetPaths } from './checklist-target-path-hint.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 /** Shadow check at checklist authorship. Callers supply the origin/main file probe and merged-PR file reader. */
 export function inspectChecklistTargetPaths(input: {
@@ -1033,6 +1034,21 @@ export function addItem(v: string, raw: ChecklistAddInput, options: { allowDupli
   });
 }
 
+/** Keep the next board's verdict and ownership. Only unresolved work inherits urgency. */
+export function mergeRolloverEvidence(target: ChecklistItem, source: ChecklistItem) {
+  const refs = [...new Set([...(target.refs ?? []), ...(source.refs ?? [])])];
+  const lines = new Set(target.evidence?.split('\n'));
+  const extra = (source.evidence?.split('\n') ?? []).filter(line => {
+    if (lines.has(line)) return false;
+    lines.add(line);
+    return true;
+  });
+  const evidence = extra.length ? [...(target.evidence === undefined ? [] : [target.evidence]), ...extra].join('\n') : target.evidence;
+  const priority = target.status !== 'done' && target.status !== 'green' && source.priority
+    && (!target.priority || source.priority < target.priority) ? source.priority : target.priority;
+  return { extra, merged: { evidence, refs: refs.length ? refs : undefined, priority } };
+}
+
 /** Copy yellow work in one fenced transaction. Never alter either the source verdict or an existing target. */
 export function rolloverYellowAtCut(from: string, to: string): string[] {
   const copied: string[] = [];
@@ -1368,7 +1384,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
   const replays = new Map<string, { snapshot: ChecklistItem; evidence: string; receipt: string }>();
   if ((originalPatch.status === 'green' || originalPatch.status === 'done') && ids.some(id => id.startsWith('AUTOPSY-HAND-'))) {
     const seat = (by ?? '').trim();
-    if (originalPatch.status !== 'green' || seat === 'OP' || seat === 'OPC' || seat.startsWith('JUD') || seat.startsWith('REVIEW') || seat === 'harness' || seat === 'tasks-green-sweep') {
+    if (originalPatch.status !== 'green' || isOpFaceSeat(seat) || seat === 'OPC' || seat.startsWith('JUD') || seat.startsWith('REVIEW') || seat === 'harness' || seat === 'tasks-green-sweep') {
       const items = listChecklist(v).items;
       for (const id of ids.filter(id => id.startsWith('AUTOPSY-HAND-'))) {
         const snapshot = items.find(item => item.id === id);
@@ -1419,7 +1435,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       if (patch.status === 'green') {
         const seat = (by ?? '').trim();
         const codeFixedAutomation = seat === 'harness' || seat === 'tasks-green-sweep';
-        if (!(seat === 'OP' || seat === 'OPC' || seat.startsWith('JUD') || seat.startsWith('REVIEW') || codeFixedAutomation))
+        if (!(isOpFaceSeat(seat) || seat === 'OPC' || seat.startsWith('JUD') || seat.startsWith('REVIEW') || codeFixedAutomation))
           throw new CliUserError(
             `checklist green flip is judge-only — store write by "${seat || 'cli'}" refused (judges: JUD-* / REVIEW-*; owner: OP/OPC)`,
             'JUD-* · REVIEW-* · OP/OPC — 판정자만 green 전환 가능',
@@ -1561,7 +1577,7 @@ export interface UnassignItemResult {
  * CELL-OWNER-RELEASE-VERB — explicit audited verb to clear a cell's owner (replacing empty `--owner ""`).
  * Idempotent when the cell already has no owner; throws and preserves the existing owner if the ledger write fails.
  */
-export function unassignItem(v: string, id: string, options: { actor?: string; reason?: string } = {}): UnassignItemResult {
+export function unassignItem(v: string, id: string, options: { actor?: string; reason?: string; expectedYellow?: { owner: string; updatedAt: string } } = {}): UnassignItemResult {
   assertNoOuterWhitespaceCellId(id);
   const actor = (options.actor ?? process.env.ELANOUS_TRACK ?? '').trim() || 'cli';
   const reason = options.reason?.trim() || 'explicit unassign';
@@ -1573,6 +1589,10 @@ export function unassignItem(v: string, id: string, options: { actor?: string; r
       state.outcome = 'already-unassigned';
       state.previousOwner = null;
       return false;
+    }
+    const expected = options.expectedYellow;
+    if (expected && (item.status !== 'yellow' || item.owner !== expected.owner || item.updatedAt !== expected.updatedAt)) {
+      throw new CliUserError(`Cell ${id} changed before release`, 'Refresh the checklist before retrying.');
     }
     state.previousOwner = item.owner;
     const at = new Date().toISOString();
@@ -1888,7 +1908,7 @@ export function cutChecklistGate(v: string, landBy: string | null | undefined, n
     if (item.kind === 'postpub' || item.status !== 'yellow' || item.priority !== 'P0') return false;
     if (item.disposition === 'known-issue') {
       const decision = [...history].reverse().find((entry) => entry.id === item.id && entry.field === 'disposition' && entry.to === 'known-issue');
-      if (decision?.by === 'OP') {
+      if (decision && isOpFaceSeat(decision.by)) {
         debug.log('release-loop.checklist', 'p0-known-issue-allowed', { version: v, id: item.id, by: decision.by, at: decision.at });
         return false;
       }

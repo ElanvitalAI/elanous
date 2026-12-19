@@ -169,6 +169,7 @@ export async function runInputEngineScene(seed: () => number): Promise<SimWorldS
     const started = await startHandSession(engineOptions({ helper: hand.helper, backend, brain: brain.link }, { record, ...extra }));
     return started.ok ? 'started' : [started.reason, brain.sent.length === 0 ? 'silent' : 'spoke'].join(':');
   }
+  same('no stop watch in dry-run → refuse', await refusal({}, fakeHand(window, { watch: false })), 'stop-watch-unavailable:silent');
   same('no stop watch → refuse', await refusal({ mode: 'background', permissions: granted, executionGate: openGate }, fakeHand(window, { watch: false })),
     'stop-watch-unavailable:silent');
   same('no permission rows → refuse', await refusal({ mode: 'background', executionGate: openGate }), 'permission-unverified:silent');

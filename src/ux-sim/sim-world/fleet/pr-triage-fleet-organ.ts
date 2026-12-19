@@ -65,7 +65,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         files: [pr === 2 || pr === 3 ? 'c' : 'file' + pr], green: null, olderReceipt: false, redSteps: [], landRefusals: [],
         headAt: { at: now - 90 * 3600000, source: 'commit' }, cell: pr === 3 || pr === 4 ? { id: 'DEC-09', status: 'working' } : null,
       }));
-      const prs = inputs.map(p => ({ ...p, number: p.pr, state: 'OPEN' as const, files: [...p.files!], labels: [...p.labels], author: 'OP', authorLogin: p.pr === 16 ? 'human' : 'joosung80' }));
+      const prs = inputs.map(({ createdAt: _ms, ...p }) => ({ ...p, number: p.pr, state: 'OPEN' as const, files: [...p.files!], labels: [...p.labels], author: 'OP', authorLogin: p.pr === 16 ? 'human' : 'joosung80' }));
       await triageFleetStep({ stateRoot: root }, prs, inputs, policy, new Date(now + hours * 3600000),
         { enabled: true, force: true, started: Date.now() }, {
           close(n, comment) { closed.push(n); comments.push(comment); return { ok: true }; },

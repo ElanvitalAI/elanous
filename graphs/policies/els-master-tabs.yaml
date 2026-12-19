@@ -9,7 +9,8 @@
 version: 1
 
 # Matched against a tab's label and its pane's seat (case-insensitive, whole word). First = leftmost.
-master_seats: [OP, CLAUDE-OP]
+# SEAT-RENAME-DIRECTOR (CEO 12-19): DIRECTOR = the eln TUI seat (CEO window · console) · OP = the OP Elan organ's view tab.
+master_seats: [DIRECTOR, OP, CLAUDE-OP]
 
 # The badge drawn after a master tab's name (plain text: it takes the terminal theme's own colours, dark or light).
 badge: "★ master"

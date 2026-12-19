@@ -29,6 +29,8 @@ timeout_sec:
 # TSC-HOST-RANK-MEM (12-08): the land train's pre-tsc pool drops hosts whose probe shows MemAvailable < mem_gb.tsc + mem_reserve_gb
 #   before the CPU-ranked pick (src/land-graph/train/live.ts pretscHostsByMemory) · all short → old pool ⊕ ledger «no host with tsc memory».
 slots:
+  ratchet_per_host: 1        # exclusive host lock, including remote setup
+  ratchet_install_sec: 300   # separate dependency installation budget
   mem_reserve_gb: 16          # OS ⊕ the host's own seats/hands — never handed to land checks (permanent seat hosts · spots carrying the `hand` role)
   # HOST-KIND-MEM-RESERVE (0.4.14 P1): a gate-only spot (preemptible, no `hand` role) has no seats or hands — only the OS — so it keeps
   # less. 12-13: m7g.2xlarge (32 GB) at 24.5 GB available sat under the 25 GB floor (9 tsc ⊕ 16) and could never take a tsc; with 8 the

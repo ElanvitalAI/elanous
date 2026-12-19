@@ -23,7 +23,7 @@ export const HAND_POOL_IDLE_CLOSE_HOURS = 6;
 export const OWNER_IDLE_WAKE_MS = 10 * 60_000;
 /** The `eln seat assign` seat argument that means «pick from the pool». */
 export const POOL_SEAT = 'POOL';
-const NOT_HANDS = new Set(['CEO', 'CLAUDE-OP', POOL_SEAT]);
+const NOT_HANDS = new Set(['CEO', 'CLAUDE-OP', 'DIRECTOR', POOL_SEAT]);
 const BUSY_PANE = new Set(['WORKING', 'STALLED', 'WAITING_REPLY', 'WAITING_APPROVAL', 'BLOCKED']);
 
 /** Judge hands belong to the judiciary kingdom (JUD, JUD-3, JUDGE-A, REVIEW-2 …) and are never lent. */

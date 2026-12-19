@@ -10,6 +10,7 @@ import { busSearch, recordCeoRequestMemory } from '../op-context-bus/seat-turn.j
 import { BUS_HQ_SPACE, busKnownSpace, busOwnSpace, busSpacesForSeat } from '../op-context-bus/spaces.js';
 import type { OrgMap } from '../org/org-map.js';
 import { isScheduledPrompt, readTrustDefaults } from '../msg/trust-defaults.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 /** Who typed a ceo-request line: a person (`human`) or the seat's own machinery (`scheduled` · `subagent` · …). */
 export const CEO_LINE_ORIGINS = ['human', 'scheduled', 'subagent'] as const;
@@ -28,7 +29,7 @@ export function classifyCeoLine(input: { body: string; seat: string; origin?: st
   const polluted = classifyPollutedDirective({ text: input.body, origin: input.source ?? null });
   if (polluted) return { kind: 'machine', reason: polluted };
   const seat = input.seat.trim().toUpperCase();
-  return { kind: 'human', verified: seat === 'OP' || policy.relays.has(seat) };
+  return { kind: 'human', verified: isOpFaceSeat(seat) || policy.relays.has(seat) };
 }
 
 export interface BusCliDeps {

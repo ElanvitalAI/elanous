@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NATIVE-HAND-PS7
+    module: src/ux-sim/sim-world/desktop/win-native-hand-ps7.ts

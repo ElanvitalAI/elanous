@@ -17,6 +17,7 @@ import { heartbeatRow, isLoopTabTitle, isOrganTabRow, loopFoldKey, loopsFoldedBy
 import { CEO_CROWN_BADGE, formatCeoWaitingAge } from './ceo-badge-failover.js';
 import { WORKER_GROUP_FOLDED_BY_DEFAULT, WORKER_SECTION_KEY, workerGroupKey, workerGroupName, workerGroupSummaryParts, workerSectionSummary } from './side-workers.js';
 import { liveParentPane, PARENT_GONE, type ElsGhost, type ParentSubagentGroup, type SubagentStatusColor, type SubagentUxProjection } from '../nexus/worker-registry/subagent-ux.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export interface LoopViewTabRender {
   readonly id: string;
@@ -439,7 +440,7 @@ export function layoutSpaceList(rows: readonly SpaceTabRow[], selectedPane: stri
   const isActing = (row: SpaceTabRow): boolean => !!actingSeat && !row.remote && row.seat === actingSeat;
   const nameOf = (space: Space): string => `${nameHead(space)}${personCount(space.panes)}`;
   // ELS-SCROLL-MOUSE: the agent-count badge («✋n») stays when a long name is cut — the name gives way, never the badge.
-  const nameHead = (space: Space): string => `${space.panes.some(isActing) ? '[OP 대행] ' : ''}${space.panes.some((row) => row.stale) ? `${UNREACHABLE_MARK} ` : ''}${space.panes.some((row) => row.role === 'coordinator') ? '⭐ ' : ''}${space.name.toLocaleUpperCase()}${actingSeat && space.panes.some(row => !row.remote && row.seat === 'OP') ? ` → ${actingSeat} acting` : ''}`;
+  const nameHead = (space: Space): string => `${space.panes.some(isActing) ? '[OP 대행] ' : ''}${space.panes.some((row) => row.stale) ? `${UNREACHABLE_MARK} ` : ''}${space.panes.some((row) => row.role === 'coordinator') ? '⭐ ' : ''}${space.name.toLocaleUpperCase()}${actingSeat && space.panes.some(row => !row.remote && isOpFaceSeat(row.seat)) ? ` → ${actingSeat} acting` : ''}`;
   const badgedLine = (head: string, badge: string, cells: number): string => badge && Bun.stringWidth(head + badge) > cells ? headCells(head, Math.max(1, cells - Bun.stringWidth(badge))) + badge : headCells(head + badge, cells);
   const items: Item[] = [];
   let agentsFrom = -1;   // ELS-SIDE-SPLIT-SCROLL: index of the «─» rule — spaces above it, the pinned agents head and the agents below

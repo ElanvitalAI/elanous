@@ -43,7 +43,7 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import { getSessionCwd } from '../../session/working-dir.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import { debug } from '../../debug/log.js';
-import { rgListFiles } from '../../tool-runtime/ripgrep-core.js';
+import { rgListFiles, searchRootRefusal } from '../../tool-runtime/ripgrep-core.js';
 import { mapToLatest, staleCwdFor, staleCwdHint } from '../../knowledge/stale-cwd.js';
 import {
   citeRefSourcePath,
@@ -198,6 +198,8 @@ function runRefGrep(
   }
 
   const targets = resolveRefGrepTargets(resolved.available, subpath);
+  const refusal = searchRootRefusal(targets);
+  if (refusal) throw new Error(refusal);
   if (targets.length === 0) {
     const notePrefix = notes.length > 0 ? `${notes.join('\n')}\n` : '';
     return {
@@ -376,7 +378,7 @@ function withLatestTreeResults(result: GrepResult, args: Record<string, unknown>
     if (!stale) return result;
     const searchPath = typeof args.path === 'string' && args.path ? expandHomePath(args.path) : '.';
     const mapped = mapToLatest(isAbsolute(searchPath) ? searchPath : resolve(cwd, searchPath), stale);
-    if (!mapped) return result;
+    if (!mapped || searchRootRefusal([mapped], stale.latestRoot)) return result;
     const pattern = String(args.pattern);
     const mode = validateMode(args.output_mode) ?? 'files_with_matches';
     const headLimit = clampInt(args.head_limit, DEFAULT_HEAD_LIMIT, 1, MAX_HEAD_LIMIT);
@@ -405,6 +407,8 @@ async function dispatchGrepCore(
   const headLimit = clampInt(args.head_limit, DEFAULT_HEAD_LIMIT, 1, MAX_HEAD_LIMIT);
   const offset = clampInt(args.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const searchPath = typeof args.path === 'string' && args.path ? expandHomePath(args.path) : '.';
+  const refusal = searchRootRefusal([searchPath], getSessionCwd());
+  if (refusal) throw new Error(refusal);
   // ★ Phase 4b PR3(2026-07-22) — 서피스 트러스트 정책. permissive(기본)=현행 무변경. 원격 메신저
   //   (telegram/discord)=strict: (1) 검색 루트가 cwd-탈출/자격증명 파일이면 차단(resolvePathWithPolicy),
   //   (2) 재귀 매칭에서 credential/키 파일을 rg exclude glob 으로 배제 → content mode 로도 .env/.ssh

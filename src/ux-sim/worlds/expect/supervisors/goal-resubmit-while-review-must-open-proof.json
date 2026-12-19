@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RESUBMIT-WHILE-REVIEW-MUST-OPEN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Both callers must stop on the reviewed head and admit the repair"
+    }
+  }
+}

@@ -192,6 +192,11 @@ export function seatRuleOf(seat: string, policy: SeatRolesPolicy): { readonly ke
   return glob ?? { key: 'default', rule: policy.fallback };
 }
 
+// Pool eligibility controls assignments. Even a coordinator eligible for assignments never runs as a hand.
+export function isSeatCoordinator(seat: string, policy = liveSeatRoles().policy): boolean {
+  return seatRuleOf(seat, policy).rule.kind === 'coordinator';
+}
+
 /** Pool hand = a seat the planner / stewards / work next may hand cells to (judges: the maker ≠ judge rules decide). */
 export const isPoolSeat = (seat: string, policy: SeatRolesPolicy): boolean => seatRuleOf(seat, policy).rule.pool;
 

@@ -17,7 +17,7 @@
 version: 1
 
 # Who may write (the world ledger's desired writers ⊕ the flow owners that own a registered key below).
-writers: [GUARDIAN, OP, KING, TC, COS]
+writers: [GUARDIAN, OP, DIRECTOR, KING, TC, COS]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
 
 # Registered keys: `<file under graphs/policies>#<dotted path>` · `*` matches one path segment. A set must name a path that already
 # exists in the YAML (the overlay never adds structure). type: int · number · bool · string · map-int · map-number.
@@ -33,7 +33,37 @@ keys:
   llm/hands.yaml#active_pool.size:                           { type: int,        min: 0, max: 200, owner: GUARDIAN }
   llm/hands.yaml#active_pool.models:                         { type: map-int,    min: 0, max: 200, owner: GUARDIAN }
   # LLM-SUBSCRIPTION-PACING base shares (llm/mix.yaml mix.<use>.<column> · reader src/kit/resource-facts/llm-mix.ts) · each row sums to 100
+  llm/mix.yaml#usage_curve.enabled:                          { type: bool, owner: GUARDIAN }
+  llm/mix.yaml#usage_curve.*:                                { type: map-number, min: 0, max: 1, owner: GUARDIAN }
   llm/mix.yaml#mix.*.*:                                      { type: map-number, min: 0, max: 100, sum: 100, owner: GUARDIAN }
+  # ORPHAN-FAIL-PR-ADOPTION (0.4.20 · reader src/kit/orphan-pr) — when a review-FAILed PR whose author body ended is adopted into supply
+  orphan-fail-pr.yaml#answer_grace_min:                     { type: int,        min: 0, max: 1440, owner: TC }
+  orphan-fail-pr.yaml#close_after_days:                     { type: int,        min: 1, max: 60,   owner: TC }
+  orphan-fail-pr.yaml#per_tick_max:                         { type: int,        min: 0, max: 50,   owner: TC }
+  orphan-fail-pr.yaml#max_adoptions:                        { type: int,        min: 0, max: 10,   owner: TC }
+  # SEAT-QUIET (seat-quiet.yaml · reader src/seat/seat-quiet-policy.ts) — per-seat self-continue and mail-wake switches
+  seat-quiet.yaml#goal_continue.default:                     { type: bool,                       owner: OP }
+  seat-quiet.yaml#goal_continue.seats.*:                     { type: bool,                       owner: OP }
+  seat-quiet.yaml#mail_wake.default:                         { type: string,                     owner: OP }
+  seat-quiet.yaml#mail_wake.seats.*:                         { type: string,                     owner: OP }
+  seat-quiet.yaml#mail_wake.cos_urgent_min_priority:         { type: int,        min: 0, max: 2,   owner: OP }
+  # GUARDIAN-PAID-VM-CARD-GATE (guardian-paid-vm-card.yaml · reader src/kit/paid-vm-card-gate/index.ts) — when a paid-VM card may reach OP
+  guardian-paid-vm-card.yaml#paid_vm_card.idle_hands_max:          { type: int, min: 0, max: 50,   owner: OP }
+  guardian-paid-vm-card.yaml#paid_vm_card.ready_min:               { type: int, min: 0, max: 5000, owner: OP }
+  guardian-paid-vm-card.yaml#paid_vm_card.sustain_min:             { type: int, min: 0, max: 1440, owner: OP }
+  guardian-paid-vm-card.yaml#paid_vm_card.per_day_max:             { type: int, min: 0, max: 24,   owner: OP }
+  guardian-paid-vm-card.yaml#paid_vm_card.assign_signal_every_min: { type: int, min: 5, max: 1440, owner: OP }
+  # WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (work-pull.yaml new_claim_freeze · reader src/kit/work-pull/claim-freeze-live.ts · door `eln work freeze`)
+  work-pull.yaml#new_claim_freeze.enabled:                   { type: bool,                       owner: OP }
+
+  # GUARDIAN-LOAD-ACT-BODY (host-load-relief.yaml · reader src/kit/host-load-relief/live.ts loadReliefPolicy) — the act line, its
+  # sustain window, its hysteresis, the reap cap and the repair switch move by one GUARDIAN/OP row, not a PR · ranges = the parser's
+  # bounds (recover < over is re-checked)
+  host-load-relief.yaml#enabled:                             { type: bool,                       owner: GUARDIAN }
+  host-load-relief.yaml#over_load_per_cpu:                   { type: number,     min: 1, max: 20,  owner: GUARDIAN }
+  host-load-relief.yaml#recover_load_per_cpu:                { type: number,     min: 0.1, max: 10, owner: GUARDIAN }
+  host-load-relief.yaml#sustain_min:                         { type: int,        min: 1, max: 240, owner: GUARDIAN }
+  host-load-relief.yaml#reap_per_tick_max:                   { type: int,        min: 1, max: 50,  owner: GUARDIAN }
 
 # Operating values that are NOT ledger-adjustable yet — the door refuses them by name (no grey zone): money keys need signed writes
 # and the remote cache path first (cell OPS-VALUES-MONEY-KEYS · same contract). Until then their YAML is canonical.

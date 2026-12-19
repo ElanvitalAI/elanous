@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GOAL-CLEAR-AND-CROWN-GOAL-SWITCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GOAL-GOAL-CLEAR-AND-CROWN-GOAL-SWITCH-PROOF",
+      "reason": "Real goal slash and autopilot mail entrypoints preserve clear and enforce the persisted crown switch across restart and both mail forms."
+    }
+  }
+}

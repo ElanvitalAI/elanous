@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-INDEX-A2A171-R2": {
+      "expect": "green",
+      "reason": "Independent review commands distinguish empty statistics, an empty PR list and failed authentication.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

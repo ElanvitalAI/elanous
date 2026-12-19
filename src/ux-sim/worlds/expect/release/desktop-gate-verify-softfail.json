@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/DESKTOP-GATE-VERIFY-SOFTFAIL": {
+      "expect": "green",
+      "reason": "A waived verify flake or an OP mark lets the desktop tail run (recorded gate verdict); a desktop hard verify cause blocks it with a ledger row and one OP card; with the accept list off the old exit-0 rule blocks.",
+      "greenSince": "2026-12-19 DESKTOP-GATE-VERIFY-SOFTFAIL"
+    }
+  }
+}

@@ -34,7 +34,7 @@ describe('runPushRatchetPreflight', () => {
       branch: 'feat/preflight-host',
       commits: [{
         message: trailerMsg('hardcoded host'),
-        files: { 'src/bad-host.ts': "export const target = 'mba';\n" },
+        files: { 'src/bad-host.ts': "export const target = 'msb1';\n" },
       }],
     });
     try {

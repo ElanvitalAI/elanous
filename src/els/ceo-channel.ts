@@ -21,6 +21,7 @@ import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import type { MessageEnvelope } from '../msg/msg-store.js';
+import { crownSeat as registeredCrownSeat } from '../seat/director-seat.js';
 
 /** Row ③ — 👀 SLA: a message the OP session has not picked up within this long goes red. */
 export const CEO_SEEN_SLA_MS = 30_000;
@@ -68,6 +69,8 @@ export interface CeoChannelOpts {
   /** Timer seam, so tests bound the SLAs without real waits. */
   readonly arm?: (delayMs: number, fire: () => void) => { cancel: () => void };
   readonly post?: CeoLedgerPost;
+  /** SEAT-RENAME-DIRECTOR — the seat a CEO message is filed to (default: DIRECTOR once registered, else OP · src/seat/director-seat.ts). */
+  readonly crownSeat?: () => string;
   readonly inject?: CeoInject;
   readonly sendReply?: CeoSendReply;
   /** Row ③ — the red: 30 s without a pickup. */
@@ -278,7 +281,7 @@ export function createCeoChannel(opts: CeoChannelOpts): CeoChannel {
       if (inserted.changes === 0) { audit('duplicate-ignored', keyOf(inbound)); return { status: 'duplicate' }; }
       audit('queued', { ...keyOf(inbound), chatId: inbound.chatId });
       // ① — the mail ledger gets it as from=CEO (priority over the inbox filing; fail-soft).
-      try { post(ceoEnvelope(inbound, 'OP', 'coord', `[TG-OP ${TG_OP_CROWN}] ${inbound.text.slice(0, TEXT_BOUND)}`)); }
+      try { post(ceoEnvelope(inbound, (opts.crownSeat ?? registeredCrownSeat)(), 'coord', `[TG-OP ${TG_OP_CROWN}] ${inbound.text.slice(0, TEXT_BOUND)}`)); }
       catch (error) { log('ledger-post-threw', { ...keyOf(inbound), error: error instanceof Error ? error.message : String(error) }); }
       await injectRow(inbound);
       armTimers(inbound);

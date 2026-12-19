@@ -6,7 +6,7 @@ graph_id: rail
 version: 1
 ops:
   owner: RELEASE-ROCKET
-  purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
+  purpose: 정규 2시간 ⊕ 수시(P0 수리 착지 직후 · `eln loop trigger emit rail.now --data why=… actor=…`) 레일 — 잠금 → main fetch → 설치 → 트리거 재등록 → 레일 원장 rc → update-all → els 재기동
   replaces:
     - '{seatState}/OP/tools/rail-now.sh'
     - '{seatState}/OP/tools/rail-now-1127.sh'
@@ -22,10 +22,11 @@ ops:
     # 재시도 간선은 잠금부터 다시 들어간다(실패 경로가 이미 잠금을 풀었다) · fetch 는 멱등.
     reentry: { fetch: lock, install: lock, ledger-rc: lock, update-all: lock, els-restart: lock }
     on_fail: { fetch: retry-edge, install: retry-edge, update-all: retry-edge, els-restart: retry-edge }
-  inputs: { why: text, actor: actor }
+  inputs: { why: text, actor: actor, hosts: text, expected_sha: head40 }
 supervisors:
   - { ref: 'loop:release-rocket@1', role: primary, scope: run, authority: [reroute, repair, hitl] }
 loop:
+  group: periodic-rail
   title: Rail (regular 2h ⊕ on demand)
   root: 발행국
   description: >-
@@ -42,7 +43,7 @@ loop:
           - all:
               - { kind: absent, name: rail-regular, source: { file: '{stateRoot}/ops-graphs/rail.done' }, within_min: 120 }
               - { kind: not, of: { kind: time, after: 'release.cutAt - 2h', before: 'release.publishAt + 30m' } }
-          - event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now } }
+          - event: { ledger: '{stateRoot}/loops/trigger-events.jsonl', match: { topic: rail.now }, inputs: [why, actor, hosts, expected_sha] }
       cooldown_min: 10
   goal:
     kind: file-mtime
@@ -73,7 +74,7 @@ nodes:
     # The rail door holds the lock across installation and restores the previous pin on failure.
     # RAIL-REGULAR-DOWNGRADE: rc 3 = «old target refused» (main behind the installed build · rail run) — a normal refusal, not a
     # failure: partial → done-mark (no incident · no retry) · the next regular rail fetches main's newest
-    input: { run: 'ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000, partial_rc: [3] }
+    input: { run: 'RAIL_HOSTS="${OPS_IN_HOSTS:-}" RAIL_EXPECTED_SHA="${OPS_IN_EXPECTED_SHA:-}" RAIL_USE_DESIRED="${OPS_IN_EXPECTED_SHA:+1}" RAIL_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}" ELANOUS_WHY="rail: ${OPS_IN_WHY:-regular}" eln rail run --world-hosts --rail-dir "$OPS_SEAT_STATE/OP/rail" --pin-repo "$OPS_SEAT_STATE/../repo.git" --rollback-on-fail', timeout_ms: 1800000, partial_rc: [3] }
   # RAIL-PARK-LEDGER-ADDITIVE: rail-park@1 only for adapters declared in graphs/policies/rail-park.yaml — one ledger row per
   # host/service (park=enabled · undeclared = park=unsupported). Always ok: the legacy rail below goes on unchanged (#44109 hold).
   - { node_id: park-ledger, kind: agent, recipe: 'cmd:ops-step', max_visits: 3, input: { builtin: rail-park, policy: '{runtime}/graphs/policies/rail-park.yaml' } }

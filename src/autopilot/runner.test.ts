@@ -252,3 +252,14 @@ test('rebuild preflight sees targets added after the local main checkout', async
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('rebuild queue carries original head open core findings verbatim', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rebuild-core-'));
+  try {
+    await queuePrRebuild({ number: 71, head: 'source-head', files: ['a.ts'], mustFix: ['first defect\nwith detail', 'second defect'] },
+      { repo: 'fixture/core', cwd: root }, { base: 'main', seat: 'OP' }, root, { onBase: paths => paths });
+    const say = listHarnessQueue({ root })[0]!.input;
+    expect(say).toContain('first defect\nwith detail');
+    expect(say).toContain('second defect');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

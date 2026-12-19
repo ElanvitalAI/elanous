@@ -4,6 +4,12 @@
 # desktop-browser-policy.ts assembles them for Bun to bundle into the app and daemon.
 # A malformed file throws at load (the browser is off and says why) — the code keeps only the shape.
 version: 1
+# Site decisions are scoped to an Electron profile partition and exact web origin.
+permissions:
+  timeout_ms: 30000
+  card_height_px: 64
+  state_directory: .elanous/desktop/browser-permissions
+
 pane:
   # A separate, persistent cookie jar: the in-app browser never sees the user's everyday browser profile.
   partition: persist:elanous-browser

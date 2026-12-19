@@ -178,6 +178,16 @@ describe('pre-approved pool (L5)', () => {
     const ledger = preapprovedPool('/state', () => JSON.stringify({ hosts: [{ host: 'minim5', preApproved: true }, { host: 'msb1', preApproved: false }, { host: 'aws1', preApproved: true }] }));
     expect(ledger).toEqual({ hosts: ['minim5', 'aws1'], scope: 'test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host)', source: '/state/RES/PREGATE-HOSTS.json' });
   });
+  test('a readable empty ledger denies and duplicate approved rows collapse', () => {
+    const empty = preapprovedPool('/state', () => JSON.stringify({ hosts: [] }));
+    expect(empty.hosts).toEqual([]);
+    expect(empty.source).toBe('/state/RES/PREGATE-HOSTS.json');
+    expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, empty).needsResApproval).toBe(true);
+    const host = 'minim5';
+    const duplicate = preapprovedPool('/state', () => JSON.stringify({ hosts: [{ host, preApproved: true }, { host: host.toUpperCase(), preApproved: true }] }));
+    expect(duplicate.hosts).toEqual(['minim5']);
+    expect(preapprovedPool('/state', () => '{broken').hosts).toEqual(['minim5', 'msb1', 'minih']);
+  });
   test('only test-universe runs on pool hosts skip RES (isolated temp writes count as read-only)', () => {
     expect(runNeedsResApproval({ host: 'minim5', universe: 'test', readOnly: true }, pool)).toEqual({ needsResApproval: false, reason: 'pre-approved: test-universe runs (own temp HOME/TMPDIR · mkdtemp · SQLite/file writes there · head fetch/push to the pool host) on minim5' });
     expect(runNeedsResApproval({ host: 'MSB1', universe: 'sim', readOnly: true }, pool).needsResApproval).toBe(false);

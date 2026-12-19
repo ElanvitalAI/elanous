@@ -8,6 +8,7 @@
 import type { ContentBlock, LLMMessage } from '../llm/types.js';
 import { applyMicrocompact } from './microcompact.js';
 import { applyToolOutputBudget } from './tool-output-budget.js';
+import { debug } from '../debug/log.js';
 import type { CompactProvider } from './provider.js';
 import {
   isAutoCompactBreakerTripped,
@@ -31,6 +32,8 @@ export interface RunCompactOpts {
    *  (LLM summarize via the provider) replacing the
    *  pre-preserveLastN slice with a single summary message. */
   provider?: CompactProvider;
+  /** Allow a paced watchdog probe even after auto-compaction has stopped. */
+  stallRepair?: boolean;
   /** Active model — fed to provider for summarizerModelHint
    *  resolution. Only meaningful when `provider` is set. */
   activeModelId?: string;
@@ -84,14 +87,20 @@ export async function runCompactPipeline(
   const sliceForSummary = layer2.messages.slice(anchorCount, sliceUntil);
 
   // 앵커+tail 이 전부를 덮어 요약할 중간이 없으면 L3 스킵(무의미한 요약·null 방지).
-  if (opts.provider && !breakerTripped && sliceForSummary.length > 0) {
-    const summary = await opts.provider.summarize({
+  const provider = opts.provider;
+  if (provider && (!breakerTripped || opts.stallRepair) && sliceForSummary.length > 0) {
+    const summarize = async () => provider.summarize({
       messages: layer2.messages,
       preserveLastN: policy.preserveLastN,
       preserveFirst: anchorCount,
       hint: opts.summaryHint,
       ...(opts.activeModelId ? { activeModelId: opts.activeModelId } : {}),
       ...(opts.summarizerModel ? { summarizerModel: opts.summarizerModel } : {}),
+    });
+    const summary = await summarize().catch((error: unknown) => {
+      if (!opts.stallRepair) throw error;
+      debug.log('compact.session', 'stall-summary-error', { sessionId, error: String(error) }, { level: 'warn' });
+      return null;
     });
     if (summary) {
       // Wave 5 · optional verify probe — only when explicitly opted in.

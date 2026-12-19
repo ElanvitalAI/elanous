@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUARDIAN-DIRECTOR-PRIORITY": {
+      "expect": "green",
+      "greenSince": "2026-12-19 GUARDIAN-DIRECTOR-PRIORITY",
+      "reason": "A DIRECTOR host registry proposal whose pane seat the els server confirmed heads the guardian's queue: answered first on the next pass, outside consume_per_tick, with the first reply mail to DIRECTOR; a typed --by DIRECTOR without the confirmed seat waits as an ordinary proposal; a confirmed one left unanswered past priority_alarm_min is named for the pulse's alarm"
+    }
+  }
+}

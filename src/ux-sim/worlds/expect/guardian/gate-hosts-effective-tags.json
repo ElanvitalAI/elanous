@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GATE-HOSTS-EFFECTIVE-TAGS": {
+      "expect": "green",
+      "reason": "Gate roles survive unrelated registry tags and explicit gate tags remain eligible.",
+      "greenSince": "2026-12-19 GATE-HOSTS-EFFECTIVE-TAGS"
+    }
+  }
+}

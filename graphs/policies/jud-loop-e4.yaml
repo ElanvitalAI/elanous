@@ -20,3 +20,8 @@ failure:
   notify_cell_owner_card: true
   dedupe_owner_card_per_build: true
   never_false_sign_on_fail: true
+
+scene_missing:
+  supply_seat: TC
+  no_match: 'Test filter(?: [^\r\n]*?)? had no matches'
+  missing_path: 'missing (?:scene|test file)|ENOENT|no such file or directory|(?:scene|file|path) (?:is )?(?:missing|not found)|cannot find (?:module|file)'

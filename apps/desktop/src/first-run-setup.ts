@@ -370,7 +370,7 @@ export interface SignInProcess {
 
 // ── the runner ─────────────────────────────────────────────────────────────────────
 
-export interface StepView { id: StepId; label: string; status: StepStatus; detail?: string; progress?: number; etaSec?: number }
+export interface StepView { id: StepId; mode?: 'native'; label: string; status: StepStatus; detail?: string; progress?: number; etaSec?: number }
 
 export interface SetupView {
   nativeStopWarning?: string;
@@ -857,7 +857,12 @@ export class FirstRunSetup {
   }
 
   private stepView(id: StepId): StepView {
-    return { id, label: id === 'kit' && this.nativeInstall ? this.windowsText.install : STEP_LABEL[id], status: 'pending' as StepStatus, etaSec: this.policy.etaSec[id] };
+    const name = id === 'kit' ? this.kitName(!!this.nativeInstall) : { label: STEP_LABEL[id] };
+    return { id, ...name, status: 'pending', etaSec: this.policy.etaSec[id] };
+  }
+
+  private kitName(native: boolean): Pick<StepView, 'label' | 'mode'> {
+    return native ? { label: this.windowsText.install, mode: 'native' } : { label: STEP_LABEL.kit, mode: undefined };
   }
 
   /**
@@ -930,7 +935,7 @@ export class FirstRunSetup {
     if (!native || this.running || this.disposed || !this.view.canContinueNative) return;
     this.nativeInstall = native;
     this.kitMode = 'user';
-    this.step('kit').label = this.windowsText.install;
+    Object.assign(this.step('kit'), this.kitName(true));
     this.baseUrl = null;
     await this.retry('kit');
   }
@@ -1314,7 +1319,7 @@ export class FirstRunSetup {
       const awake = marker && (marker.handover ? this.addWsl !== 'attach' && await host?.health?.() : await host?.wake?.());
       if (marker && marker.handover && !(awake && awake.up && await host?.verifyMode?.(awake.baseUrl, 'win32'))) {
         this.kitMode = 'attach';
-        this.step('kit').label = STEP_LABEL.kit;
+        Object.assign(this.step('kit'), this.kitName(false));
         return this.runWindowsKit();
       }
       const state = host?.markerPath && host.markerPath + windowsPolicy.windows.doctor_state_suffix;
@@ -1388,7 +1393,7 @@ export class FirstRunSetup {
       }
       this.kitMode = mode;
       this.baseUrl = null;
-      this.step('kit').label = STEP_LABEL.kit;
+      Object.assign(this.step('kit'), this.kitName(false));
       const wsl = await this.runWindowsKit();
       return partial ? { ...wsl, detail: `${partial} ${wsl.detail ?? ''}` } : wsl;
     } catch (error) {
@@ -1402,7 +1407,7 @@ export class FirstRunSetup {
       }
       delete this.view.approval;
       this.kitMode = 'user';
-      this.step('kit').label = this.windowsText.install;
+      Object.assign(this.step('kit'), this.kitName(true));
       if (error instanceof RestartPending || !(await this.deps.health()).up) {
         const restored = await this.runWindowsKit(native);
         return partial ? ready : restored;

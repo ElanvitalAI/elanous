@@ -25,6 +25,9 @@ import {
   showSuccessOr,
 } from '../../onboarding/io-extended.js';
 
+import { isOperationalConfigAndState } from '../../config.js';
+import { shareUniverse } from './test-universe-share.js';
+
 export type ShareTailnetValue = 'ask' | 'enabled' | 'disabled';
 
 export interface PwaSharePromptDeps {
@@ -165,6 +168,11 @@ async function serveViaMount(
   port: number,
   useSudo: true | undefined,
 ): Promise<ServeMountResult> {
+  const universe = shareUniverse();
+  if (universe !== 'prod' || !isOperationalConfigAndState()) {
+    try { debug.log('nexus.pwa-share', 'serve-refused', { universe, reason: 'non-operational-root' }); } catch { /* keep the refusal */ }
+    return { exitCode: 1 };
+  }
   const { mountTailscaleServe } = await import('../../cli/tailscale-serve.js');
   // The unified helper expects to discover the binary via probe; we
   // already have the binary path from the caller (pwa-start /

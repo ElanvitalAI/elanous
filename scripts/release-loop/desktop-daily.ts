@@ -5,6 +5,7 @@ import { macSignSecretNames } from './desktop-mac-sign.js';
 import { maskSensitiveOutput, runDesktopWinSign, windowsSignPolicy } from './desktop-win-sign-node.js';
 import { runWindowsFeedNode } from './desktop-win-feed-stage.js';
 import type { GraphContext } from './node-verdict.js';
+import { verifyPassedForDesktop } from '../../src/kit/release-desktop-gate/index.js';
 
 const visits = ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish'];
 const SIGNED_WINDOWS_BUILDER_RE = /(?:^|\/)windows-signed$/;
@@ -91,7 +92,8 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
   const requireSuccess = (id: string) => {
     if (readFileSync(join(logs, id + '.rc'), 'utf8').trim() !== '0') throw new Error('Failed prerequisite: ' + id);
   };
-  requireSuccess('verify');
+  // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: verify rc 0, or the graph's recorded gate verdict (soft-fail · mark).
+  if (!verifyPassedForDesktop(logs, version)) throw new Error('Failed prerequisite: verify');
   const context: GraphContext = {
     graphId: 'release-loop', nodeId, runId: commit, input: { version, previousVersion: '', app: 'elanous' },
     outputs: { prepare: { out, commit }, 'version-release': { commit }, verify: { outcome: 'ok' } },

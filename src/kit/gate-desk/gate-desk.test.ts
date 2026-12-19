@@ -656,5 +656,34 @@ test('infraHostObservation: push-failed rc=128 / ssh timeout are transport obser
   expect(infraHostObservation(failed('infra push-failed rc=128: remote: Permission to mirror denied'))).toBeNull();
   expect(infraHostObservation(failed('infra push-failed rc=1: ! [rejected] non-fast-forward'))).toBeNull();
   expect(infraHostObservation(failed('tsc red: 3 errors'))).toBeNull();
+  // DESK-RUN-TIMEOUT-NOT-TRANSPORT: a run that used its whole budget on the host is load, not an ssh transport failure
+  expect(infraHostObservation(failed('infra ssh rc=null SystemError: spawnSync ssh ETIMEDOUT: __GATE_REMOTE_INFRA=run-timeout @ssh'))).toBeNull();
+  expect(infraHostObservation(failed('infra ssh: connect to host run-timeout-01 port 22: Operation timed out'))).toMatchObject({ signal: 'ssh' });
   expect(infraHostObservation(failed('infra push-failed rc=128', null))).toBeNull();
+});
+
+test('empty pool separates a held spot, an unfilled ask, budget and an empty catalog', () => {
+  const { emptyPoolReason, parseCapacityPolicy } = require('./capacity.js') as typeof import('./capacity.js');
+  const { loadReadinessPolicy } = require('../host-readiness/index.js') as typeof import('../host-readiness/index.js');
+  const req = { lane: 'pregate' };
+  const spots = { gate: { policy: loadReadinessPolicy(), done: null }, roles: new Map([[req.lane, 'gate']]), hosts: [] };
+  const held = { host: 'fixture', source: 'ledger', preemptible: true, roles: ['gate'], paid: true, paidApproved: true,
+    hq: false, priority: 1, health: 'healthy', ncpu: null, note: null,
+    readiness: { verdict: 'not-ready', at: '2026-12-19T12:00:00Z', failed: ['node_modules'] } } as const;
+  const result = emptyPoolReason(req, { ...spots, hosts: [held] }, 1, false);
+  expect(result.cls).toBe('spot-held-readiness');
+  expect(result.detail).toContain('fixture (readiness not-ready: node_modules)');
+  for (const excluded of [{ state: 'retired' }, { state: 'removed' }, { health: 'unhealthy' }, { health: 'reserved' }, { registryHealth: 'unmeasured' }] as const) {
+    expect(emptyPoolReason(req, { ...spots, hosts: [{ ...held, ...excluded }] }, 1, false).cls).toBe('no-spot-ready');
+  }
+  expect(emptyPoolReason(req, spots, undefined, false)).toEqual({ cls: 'no-spot-ready', detail: 'paid pool unknown' });
+  const unfilled = emptyPoolReason(req, spots, 1, false);
+  expect(unfilled.cls).toBe('no-spot-ready');
+  expect(unfilled.detail).toContain('deskAsk');
+  expect(unfilled.detail).not.toContain('forwarded');
+  expect(emptyPoolReason(req, spots, 1, true).cls).toBe('budget');
+  expect(emptyPoolReason(req, spots, 0, false).cls).toBe('catalog-empty');
+  const yaml = readFileSync(resolve(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8');
+  const threshold = (v: string) => parseCapacityPolicy(yaml.replace(/refusal_card_after: .*/, v)).refusalCardAfter;
+  expect([threshold(''), threshold('refusal_card_after: 0'), threshold('refusal_card_after: 5')]).toEqual([3, 1, 5]);
 });

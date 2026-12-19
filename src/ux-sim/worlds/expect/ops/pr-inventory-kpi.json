@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PR-INVENTORY-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "PR-INVENTORY-KPI: the «PR 재고» stage (A = TC · R = DSP ⊕ PR triage) measures open PRs, open PR age p90, drafts unchanged 24h and PRs left untouched 4h after a same-head pregate RED / review FAIL from the triage's open set, writes them to pr-triage.json inventory for the situation, reads null when unmeasured (stale / absent file · every fact unknown), sends a breach to TC through the weakest-stage door and an unmeasured Rx to TC when the inventory stops."
+    }
+  }
+}

@@ -390,11 +390,13 @@ import { initTui, closeTui } from './tui.js';
 import { extractRootTuiEntry } from './cli/root-tui-entry.js';
 import { selectedIndexFastRoot, selectedIndexNextTuiRoot, selectedRootArgs } from './cli/index-root-selection.js';
 import * as ui from './ui.js';
-import type { ReviewResult } from './agent-substrate/pr-reviewer.js';
-import type { ReviewVerdict } from './agent-mission/review-loop.js';
 import type { SyncMode } from './types.js';
 import type { OnboardingStepId } from './onboarding.js';
 import { getUserConfig, reloadUserConfig, userConfigPath, saveUserConfig, backupUserConfig, backupConfigPath, addRotationEntry, resolveRoleLlm } from './user-config.js';
+import { registerReviewStats } from './cli/review-stats.js';
+import { registerReviewWatch } from './cli/review-watch.js';
+export { formatReviewStatsPercentage } from './cli/review-stats.js';
+export { runAutoInitialReview, type AutoInitialReviewerDeps } from './cli/review-watch.js';
 import type { RotationEntry } from './user-config/types.js';
 import { reviewReasoningEffort } from './model-tier/review-effort.js';
 import { configuredOpenGatewayKeys, isKeylessProvider, resolveProviderCredential } from './llm/provider-credentials.js';
@@ -6683,6 +6685,25 @@ selfCmd
     process.exit(0);
   });
 
+// self review-direction — REVIEW-ROUNDS-6COURSE (CEO 12-13 · 12-19): 3라운드 안에 리뷰 방향(계속 / 6꼴 중 전환)을 기록한다.
+// 기록이 없으면 r3 부터 리뷰 결과에 direction-required(graphs/policies/review-rounds.yaml · 내부 문서 `REVIEW-ROUNDS`).
+selfCmd
+  .command('review-direction <pr> <choice>')
+  .description('리뷰 방향 기록 — choice = continue | re-pregate | smart-merge | fleet-repair | core-edge-split | close | prerequisite (review-rounds.yaml direction_choices)')
+  .requiredOption('--reason <text>', '방향의 근거 한 줄')
+  .option('--by <seat>', '결정한 자리(기본 ELANOUS_TRACK)')
+  .option('--head <sha>', '결정 시점의 PR head(선택)')
+  .option('--json', '기록한 행을 JSON 한 줄로')
+  .action(async (prArg: string, choice: string, opts: { reason: string; by?: string; head?: string; json?: boolean }) => {
+    const { recordReviewDirection } = await import('./kit/review-rounds/live.js');
+    const { effectiveInstanceRoot } = await import('./instance/resolve.js');
+    const res = recordReviewDirection(effectiveInstanceRoot(), { pr: Number(String(prArg).replace(/^#/, '')), choice, reason: opts.reason,
+      by: opts.by ?? process.env.ELANOUS_TRACK ?? '', ...(opts.head ? { head: opts.head.toLowerCase() } : {}), now: new Date() });
+    if (!res.ok) { ui.error(`review-direction 거부: ${res.why}`); process.exit(2); }
+    process.stdout.write(opts.json ? `${JSON.stringify(res.row)}\n` : `review-direction #${prArg} → ${choice} 기록\n`);
+    process.exit(0);
+  });
+
 // self review — 외부/대표가 임의 GitHub PR 을 elanous 의 자율 PR 리뷰어(substrate·sol)로 리뷰하는 창구.
 // gh pr diff → reviewPullRequest(agent-substrate/pr-reviewer·미션/하니스와 동일 엔진) → verdict/must-fix/
 // should-fix. read-only(머지 안 함·머지=HITL 불변). self implement(구현)와 짝: 구현→PR→review.
@@ -7761,239 +7782,8 @@ registerReviewLoopOptions(
     process.exit(r.action === 'parked' || (r.action === 'reworked' && r.reworkOk === false) ? 2 : 0);
   });
 
-export interface AutoInitialReviewerDeps {
-  reviewPullRequest: (
-    input: { prDiff: string; phaseIntent: string; acceptance?: string },
-    llm: (prompt: string) => Promise<string>,
-  ) => Promise<Pick<ReviewResult, 'verdict' | 'mustFix' | 'shouldFix' | 'reviewed' | 'diffBudget'>>;
-  reviewDiffBudgetObservation: (review: Pick<ReviewResult, 'diffBudget'>) => object;
-  mapReviewToInjected: (r: Pick<ReviewResult, 'verdict' | 'mustFix' | 'shouldFix' | 'reviewed'>) => { verdict: ReviewVerdict; asks: string[] };
-  log: (category: string, event: string, data?: Record<string, unknown>) => void;
-  execFileSync: (file: string, args: readonly string[], options: { encoding: 'utf8'; timeout: number; maxBuffer?: number }) => string;
-  lookupPrGoalAcceptance: (prNumber: number) => { acceptance?: string; goalLoaded: boolean; acceptanceChars: number };
-}
-
-function parseAutoInitialReviewPrNumber(pr: string): number | undefined {
-  const trimmed = pr.trim();
-  if (!/^[0-9]+$/.test(trimmed)) return undefined;
-  const n = Number.parseInt(trimmed, 10);
-  return Number.isSafeInteger(n) ? n : undefined;
-}
-
-/** L3 auto-initial-review — PR 문자열을 정수로 바꿀 수 있을 때만 공용 골 조회 심을 태운다. */
-export async function runAutoInitialReview(
-  pr: string,
-  acpLLM: (prompt: string) => Promise<string>,
-  deps: AutoInitialReviewerDeps,
-): Promise<{ verdict: ReviewVerdict; asks: string[] } | null> {
-  let diff = '';
-  try {
-    diff = deps.execFileSync('gh', ['pr', 'diff', pr], { encoding: 'utf8', timeout: 25000, maxBuffer: 12 * 1024 * 1024 });
-  } catch {
-    return null;
-  }
-  if (!diff.trim()) return null;
-  let intent = `PR ${pr}`;
-  try {
-    intent = deps.execFileSync('gh', ['pr', 'view', pr, '--json', 'title', '-q', '.title'], { encoding: 'utf8', timeout: 15000 }).trim() || intent;
-  } catch { /* noop */ }
-
-  let goalAcceptance: { acceptance?: string; goalLoaded: boolean; acceptanceChars: number } = {
-    goalLoaded: false,
-    acceptanceChars: 0,
-  };
-  const prNumber = parseAutoInitialReviewPrNumber(pr);
-  if (prNumber !== undefined) {
-    try {
-      goalAcceptance = deps.lookupPrGoalAcceptance(prNumber);
-    } catch {
-      goalAcceptance = { goalLoaded: false, acceptanceChars: 0 };
-    }
-  }
-
-  const rr = await deps.reviewPullRequest({
-    prDiff: diff,
-    phaseIntent: intent,
-    ...(goalAcceptance.acceptance ? { acceptance: goalAcceptance.acceptance } : {}),
-  }, acpLLM);
-  deps.log('review-watch', 'review.done', {
-    pr, source: 'auto-initial-review', verdict: rr.verdict, reviewed: rr.reviewed ?? false,
-    mustFix: rr.mustFix.length, shouldFix: rr.shouldFix.length,
-    ...deps.reviewDiffBudgetObservation(rr),
-    goalLoaded: goalAcceptance.goalLoaded,
-    acceptanceChars: goalAcceptance.acceptanceChars,
-  });
-  if (!rr.reviewed) return null; // 1차 리뷰 실패(fail-soft) → 발동 안 함(오판 방지)
-  return deps.mapReviewToInjected(rr);
-}
-
-/**
- * `review-stats` 사람용 출력은 안전한 수치 0과 표본 부재를 구별한다.
- * 퍼널과 같은 규율을 따르되, 해당 포매터를 옮기면 도메인 결합이 생기므로 이 렌더 경로에 둔다.
- * 두 사본은 한쪽만 고쳐질 수 있는 위험이 있지만, 이번 변경 범위를 렌더링으로 한정하기 위해 받아들인다.
- */
-export function formatReviewStatsPercentage(rate: number, denominator: number): string {
-  return denominator > 0 ? `${(rate * 100).toFixed(0)}%` : '미측정';
-}
-
-agentCmd
-  .command('review-stats')
-  .description('★ G9 학습루프 — 무인 리뷰 결정 결과 통계(무게별 회귀율) + 무게 경계 보정 제안. 관측=elanous logs --category review-loop')
-  .option('--json', '구조화 출력')
-  .action(async (opts: Record<string, any>) => {
-    const { openReviewOutcomeDb, queryReviewStats, detectFollowups } = await import('./agent-mission/review-outcomes.js');
-    const db = openReviewOutcomeDb();
-    // ★ FU 감지 최신화 — 무인 머지 후 같은 파일 수정 PR 이 나왔으면 followup-fixed 로 갱신(회귀율 정확도↑).
-    let fuNote = '';
-    try {
-      const { execFileSync } = await import('node:child_process');
-      const ghRun = (args: string[]): string => execFileSync('gh', args, { encoding: 'utf8', timeout: 30000, maxBuffer: 20 * 1024 * 1024 });
-      const fus = detectFollowups(db, { gh: ghRun, now: new Date().toISOString() });
-      if (fus.length > 0) fuNote = `  (FU 감지: ${fus.length}건 followup-fixed 갱신 — #${fus.join(', #')})`;
-    } catch { /* fail-soft — gh 실패 시 기존 데이터로 통계 */ }
-    const s = queryReviewStats(db);
-    db.close();
-    if (opts.json === true) { await writeStdoutJson(JSON.stringify(s, null, 2) + '\n'); return; }
-    const lightN = s.light.merged + s.light.bad;
-    const heavyN = s.heavy.merged + s.heavy.bad;
-    console.log(`[review-stats · G9 학습루프] 무인 리뷰 결정 결과 (총 ${s.total}건)`);
-    if (fuNote) console.log(fuNote);
-    console.log(`  light(1차+tsc): 머지 ${s.light.merged} · 회귀 ${s.light.bad} · 회귀율 ${formatReviewStatsPercentage(s.light.regressionRate, lightN)}`);
-    console.log(`  heavy(2차 심판): 머지 ${s.heavy.merged} · 회귀 ${s.heavy.bad} · 회귀율 ${formatReviewStatsPercentage(s.heavy.regressionRate, heavyN)}`);
-    // 보정 제안 — 위험 방향은 HITL(제안만), 안전 방향은 review-loop 이 자동 승격.
-    const suggestions: string[] = [];
-    if (lightN >= 5 && s.light.regressionRate > 0.3) suggestions.push(`⚠️ light 회귀율 높음(${formatReviewStatsPercentage(s.light.regressionRate, lightN)}) — 무게 임계를 낮춰 더 많이 heavy 로(config autoReview.depth.maxLightFiles/Lines↓). review-loop 이 이미 안전 방향 자동 승격 중.`);
-    if (heavyN >= 5 && s.heavy.regressionRate > 0.2) suggestions.push(`⚠️ heavy(2차 심판)도 회귀(${formatReviewStatsPercentage(s.heavy.regressionRate, heavyN)}) — 심판/게이트 근본 검토 필요(대표 결정).`);
-    if (lightN >= 10 && s.light.regressionRate < 0.05) suggestions.push(`💡 light 회귀 거의 없음(${formatReviewStatsPercentage(s.light.regressionRate, lightN)}) — G8 자동부착(autoReview.mode=auto) 확대 검토 가능(대표 결정·위험 방향이라 HITL).`);
-    if (suggestions.length === 0) console.log(`  제안: 없음(데이터 부족 또는 안정).`);
-    else { console.log(`  보정 제안:`); for (const x of suggestions) console.log(`    - ${x}`); }
-  });
-
-agentCmd
-  .command('review-watch')
-  .description('★ L3 standing 폴러 — opt-in 라벨(auto-review) 붙은 열린 PR 을 주기 폴링, 새 사람 리뷰 감지 시 review-loop 무인 발동. 관측=elanous logs --category review-watch')
-  .option('--label <name>', 'opt-in 감시 라벨 (기본 auto-review)', 'auto-review')
-  .option('--once', '1사이클만 실행하고 종료 (기본: interval 폴링 루프)')
-  .option('--interval <sec>', '폴링 주기 초 (기본 300)', '300')
-  .option('--max-triggers <n>', '사이클당 최대 발동 건수 (기본 1·codex rate limit)', '1')
-  .option('--final-judge', '발동 시 ACP Claude Code 독립 심판(L2)까지', false)
-  .option('--auto-merge', '심판 merge 판정 시 자동 squash-merge (opt-in 라벨 PR 한정)', false)
-  .option('--no-verify-merge', 'G10 안전봉투 해제 — 자율머지 후 통합 회귀검증(tsc→revert PR) 안 함 (기본: 검증 on)')
-  .option('--judge-rounds <n>', '심판 rework 최대 라운드 (기본 3)', '3')
-  .option('--rework-backend <id>', 'rework 에이전트 백엔드 (기본: 설정 acp.reworkBackend, 없으면 codex)')
-  .option('--auto-initial-review', '자동 초기리뷰어(§2b) — 리뷰 없는 라벨 PR 에 1차 리뷰(ACP Opus) 발동(사람 0 파이프라인)', false)
-  .option('--dry-run', '발동 대신 감지만 로그 (안전 시연·커서 갱신 안 함)', false)
-  .option('--context <path>', 'review-loop 리뷰어에게 그대로 전달할 저장소 내부 참고 자료 경로(반복 가능)', (value: string, previous: string[] = []) => [...previous, value])
-  .option('--context-text <text>', 'review-loop 리뷰어에게 그대로 전달할 인라인 참고 자료(반복 가능)', (value: string, previous: string[] = []) => [...previous, value])
-  .action(async (opts: Record<string, any>) => {
-    delete process.env.OPENAI_API_KEY; // 구독 모드
-    // logs.db 싱크·레거시 alias 관측은 agentCmd preAction 훅에서 중앙 배선(위).
-    const { debug: watchDebug } = await import('./debug/log.js');
-    // ★ in-flight lock(G10 안전봉투·2026-07-23·[[ROADMAP-elanous-is-all §2b]]) — cron/수동으로 review-watch
-    //   프로세스가 겹쳐 뜨면 각자 runReviewLoop(codex rework+ACP 심판·수분 소요)을 동시 발동 → codex 미션
-    //   rate limit 충돌·중복 rework. 파일락+pid liveness(mission-run-lock 재사용·stale 자동청소)로
-    //   single-flight 보장. dry-run 은 발동 안 하므로(읽기만) 제외. release=exit 훅 + --once finally.
-    let releaseWatchLock: (() => void) | null = null;
-    if (opts.dryRun !== true) {
-      const { acquireRunLock, releaseRunLock } = await import('./autopilot/mission-run-lock.js');
-      const { elanousStateRoot } = await import('./autopilot/state-paths.js');
-      // 상태 경로는 안정 식별자로 codex-mission 유지(코드는 agent-mission 로 리네임했으나 기존 락/DB 고아화 방지).
-      const lockOpts = { baseDir: _joinPath(elanousStateRoot(), 'codex-mission', 'locks') };
-      if (!acquireRunLock('review-watch', lockOpts)) {
-        console.log('[review-watch] 이전 폴러가 진행 중 — skip (in-flight lock)');
-        watchDebug.log('review-watch', 'lock-held', {});
-        process.exit(0);
-      }
-      watchDebug.log('review-watch', 'lock-acquired', { pid: process.pid });
-      releaseWatchLock = () => releaseRunLock('review-watch', lockOpts);
-      process.once('exit', releaseWatchLock);
-    }
-    const [{ runPrReviewWatchCycle }, { reviewerContextArgs }] = await Promise.all([
-      import('./agent-mission/pr-review-watch.js'),
-      import('./agent-substrate/self-review-cli.js'),
-    ]);
-    const contextOrder = reviewerContextArgs(process.argv.slice(2));
-    // ⛔ 한 사이클의 config는 이 스냅샷 하나만 쓴다 — judge·rework·depth가 같은 시점 값을 본다.
-    const config = getUserConfig();
-    const configuredJudgeBackend = config.acp.reviewBackend;
-    const configuredReworkBackend = config.acp.reworkBackend;
-    const configuredReviewDepth = config.autoReview?.depth;
-    const reviewLoopOpts = {
-      finalJudge: opts.finalJudge === true,
-      autoMerge: opts.autoMerge === true,
-      verifyMerge: opts.verifyMerge !== false, // G10 안전봉투 기본 on(--no-verify-merge 로 해제)
-      judgeRounds: parseInt(opts.judgeRounds, 10),
-      // ⛔ 같은 스냅샷을 다시 읽지 않는다 — 두 번 읽으면 사이에 config 가 바뀌었을 때 «한 사이클 안에서»
-      //   서로 다른 값이 쓰인다(리뷰 should-fix · 2026-08-06).
-      ...(configuredJudgeBackend ? { configuredJudgeBackend } : {}),
-      ...(opts.reworkBackend ? { reworkBackend: opts.reworkBackend as string } : {}),
-      ...(configuredReworkBackend ? { configuredReworkBackend } : {}),
-      // 2계층 리뷰 무게 임계(config autoReview.depth) — heavy→2차 심판 강제.
-      ...(configuredReviewDepth ? { depthConfig: configuredReviewDepth } : {}),
-      ...(contextOrder.length > 0 ? { contextOrder } : {}),
-    };
-    // ★ 자동 초기리뷰어(§2b) — 리뷰 없는 라벨 PR 에 선택한 ACP 백엔드의 기본 모델로 1차 리뷰를 발동해
-    //   injectedReview 로 review-loop 을 시작(사람이 첫 리뷰조차 안 함=사람 0). dry-run 이면 구성 안 함.
-    let initialReviewer: ((pr: string) => Promise<{ verdict: import('./agent-mission/review-loop.js').ReviewVerdict; asks: string[] } | null>) | undefined;
-    if (opts.autoInitialReview === true && opts.dryRun !== true) {
-      const { reviewDiffBudgetObservation, reviewPullRequest } = await import('./agent-substrate/pr-reviewer.js');
-      const { makeAcpReviewLLM, DEFAULT_REVIEW_BACKEND } = await import('./agent-substrate/acp-reviewer.js');
-      const { mapReviewToInjected } = await import('./agent-mission/pr-review-watch.js');
-      const { execFileSync } = await import('node:child_process');
-      const { lookupPrGoalAcceptance } = await import('./self-implement/run-ledger.js');
-      const acpLLM = makeAcpReviewLLM({ cwd: process.cwd(), backend: configuredJudgeBackend ?? DEFAULT_REVIEW_BACKEND });
-      initialReviewer = async (pr: string) => runAutoInitialReview(pr, acpLLM, {
-        reviewPullRequest,
-        reviewDiffBudgetObservation,
-        mapReviewToInjected,
-        log: (category, event, data) => watchDebug.log(category, event, data),
-        execFileSync,
-        lookupPrGoalAcceptance,
-      });
-    }
-    const base = {
-      label: opts.label as string,
-      maxTriggers: parseInt(opts.maxTriggers, 10),
-      reviewLoopOpts,
-      ...(opts.autoInitialReview === true && initialReviewer ? { autoInitialReview: true, initialReviewer } : {}),
-      // dry-run: 발동 대신 감지 로그만(커서 미갱신 위해 db 없이 no-op trigger 를 쓰되, 여기선 감지 관측이 목적).
-      ...(opts.dryRun === true
-        ? { trigger: async (pr: string) => { console.log(`[dry-run] 발동 대상 PR #${pr}`); return null; } }
-        : {}),
-    };
-    const runCycle = async (): Promise<void | { error: import('./agent-mission/pr-review-watch.js').ReviewWatchGhErrorKind }> => {
-      try {
-        const out = await runPrReviewWatchCycle(base);
-        const triggered = out.filter(o => o.status === 'triggered').length;
-        console.log(`[review-watch] label=${opts.label} scanned=${out.length} triggered=${triggered}${opts.dryRun ? ' (dry-run)' : ''}`);
-        for (const o of out) if (o.status === 'triggered') console.log(`  → #${o.pr}: ${o.result?.action ?? 'error'}`);
-      } catch (e) {
-        const { ReviewWatchGhError } = await import('./agent-mission/pr-review-watch.js');
-        if (!(e instanceof ReviewWatchGhError)) throw e;
-        const guidance = {
-          auth: 'gh auth login 으로 GitHub 인증을 확인하세요.',
-          'not-found': 'gh repo view 로 저장소 접근 권한과 현재 디렉터리를 확인하세요.',
-          'missing-binary': 'gh CLI 설치와 PATH 를 확인하세요.',
-          other: 'gh pr list 와 네트워크 상태를 확인하세요.',
-        }[e.kind];
-        console.error(`[review-watch] 목록 조회 실패 (${e.kind}): ${guidance}`);
-        return { error: e.kind };
-      }
-    };
-    if (opts.once === true) {
-      let result: Awaited<ReturnType<typeof runCycle>>;
-      try { result = await runCycle(); } finally { releaseWatchLock?.(); }
-      process.exit(result ? 1 : 0);
-    }
-    // interval 폴링 루프 (standing). Ctrl-C 로 종료. 운영 cron 배선은 대표 몫. lock=exit 훅으로 해제.
-    const intervalMs = parseInt(opts.interval, 10) * 1000;
-    console.log(`[review-watch] standing 폴링 시작 — ${opts.interval}s 주기 (Ctrl-C 종료)`);
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      try { await runCycle(); } catch (e) { console.error(`[review-watch] 사이클 오류: ${(e as Error).message}`); }
-      await new Promise(r => setTimeout(r, intervalMs));
-    }
-  });
+registerReviewStats(agentCmd);
+registerReviewWatch(agentCmd);
 
 agentCmd
   .command('setup')
@@ -11840,19 +11630,13 @@ const nexusRunCmd = nexusCmd
       // Only isolated daemons force exit after SIGINT cleanup; production and
       // SIGTERM keep their existing service-manager lifecycle contracts.
       const isolatedDaemon = (await import('./instance/current.js')).resolveCurrentInstance().kind === 'test';
-      let stoppedBySigint = false;
-      let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
-      const onStop = () => {
-        if (!isolatedDaemon) return;
-        stoppedBySigint = true;
-        cleanupTimer = setTimeout(() => {
-          console.error('elanous nexus: SIGINT cleanup exceeded 8s; exiting');
-          process.exit(1);
-        }, 8_000);
-      };
-      if (isolatedDaemon) process.once('SIGINT', onStop);
+      const isolatedSigint = isolatedDaemon
+        ? (await import('./nexus/sigint.js')).nexusSigint(code => process.exit(code))
+        : undefined;
+      if (isolatedSigint) process.once('SIGINT', isolatedSigint.onSignal);
       try {
         await runNexus({
+          ...(isolatedSigint ? { isolatedSigint } : {}),
           headless: true,
           tools: toolsKind ?? 'webterm',
           autoMountShare: !bgChild,
@@ -11870,17 +11654,12 @@ const nexusRunCmd = nexusCmd
           ...(resolvedHttpHost ? { httpHost: resolvedHttpHost } : {}),
           ...(resolvedPort !== undefined ? { httpStartPort: resolvedPort } : {}),
         });
-      } catch (error) {
-        if (stoppedBySigint) {
-          console.error(`elanous nexus: SIGINT cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
-          process.exit(1);
-        }
-        throw error;
       } finally {
-        process.removeListener('SIGINT', onStop);
-        if (cleanupTimer) clearTimeout(cleanupTimer);
+        if (isolatedSigint) {
+          process.removeListener('SIGINT', isolatedSigint.onSignal);
+          isolatedSigint.dispose();
+        }
       }
-      if (stoppedBySigint) process.exit(0);
       return;
     }
 

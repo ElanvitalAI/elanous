@@ -72,7 +72,7 @@ export async function repairInputLag(input: LagTrigger & {
 }, deps: NextTuiCompactDeps & { mailPath?: string } = {}) {
   const { stateRoot, sessionId, p90, stallMs, modelId } = input;
   const { compactNextTuiSession } = await import('./slash/compact.js');
-  const outcome = await compactNextTuiSession(sessionId, { force: true, modelId }, deps);
+  const outcome = await compactNextTuiSession(sessionId, { force: true, modelId, stallRepair: stallMs !== undefined }, deps);
   const at = new Date().toISOString();
   const why = [
     p90 !== undefined && `Key-to-paint p90 ${p90.toFixed(1)} ms exceeded ${policy.p90_limit_ms} ms`,

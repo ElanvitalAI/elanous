@@ -29,10 +29,12 @@ import { dirname, join } from 'node:path';
 import { kpiOk } from '../kpi/index.js';
 import type { AgentBody, BodyCtx, Observation, PlannedAction, VoiceLlm } from '../../loop-agent/runtime.js';
 import {
-  activationVerdict, evaluateContract, excludedPicks, outcomesPromptLines, pickOutcomes, readingLine, unobservable, valueReading,
+  activationVerdict, BODYLESS_LINT, bodylessOrgans, ELAN_RX_LADDER_ORGAN, evaluateContract, excludedPicks, kpiBreached, outcomesPromptLines, pickOutcomes,
+  readingLine, routeBodyless, unobservable, valueReading,
   type BuildFacts, type ContractKpi, type ElanContractFile, type LastPicks, type MissingOrganRow, type PickOutcome,
 } from './contract.js';
 import type { ElanResidentSpec } from './spec.js';
+import { blindKpiStep, type LadderPort } from './ladder.js';
 
 export * from './contract.js';
 export { parseElanResident, type ElanResidentSpec } from './spec.js';
@@ -77,6 +79,8 @@ export interface ElanOrganDeps {
   readonly existence: string;
   /** One receipt line per judge turn (observation only · absent = none). */
   receipt?(row: Obj): void;
+  /** ELAN-DECISION-TEMPLATE — the addresses an owner may name (the liaison-map actors) · absent = the address shape only. */
+  owners?(): readonly string[];
   /** ELAN-INTELLIGENCE-CONTRACT ports (absent = the contract still judges; nothing is written). */
   readonly contract?: {
     /** the per-tick contract file (KPI elan_contract_defects reads it). */
@@ -87,6 +91,13 @@ export interface ElanOrganDeps {
     outcome?(row: PickOutcome & { readonly agent: string }): void;
     /** the silence line on the bus (once per window per Elan). */
     bus?(key: string, line: string): void;
+    /** ELAN-BODYLESS-ORGAN-RUNTIME: the shared prescription ladder (kit/elan-resident/ladder.ts) — a breached KPI whose organs have no
+     *  body here and a blind KPI open one owned row there · absent = no rows (the contract still names the organ as missing). */
+    ladder?: LadderPort;
+    /** the producer (an address) of a KPI's reading — the owner of a «관측 결함» row · null / absent = policy ownerless. */
+    measureOwner?(kpi: string): string | null;
+    /** the contract lint card (`contract-bodyless-organ` · idempotent by key · to COS) — the id, or null when not written. */
+    lint?(key: string, to: string, body: string): number | string | null;
   };
   /** the running build vs the deployed one (null = unknown). */
   build?(): BuildFacts | null;
@@ -118,14 +129,63 @@ const json = <T>(v: string | undefined, fallback: T): T => { try { return v ? JS
 
 /** Pure: the judge prompt — existence, the KPI and facts, the rules' plan and the closed choice table (⊕ outcomes · organs). */
 export function elanJudgePrompt(existence: string, kpiLine: string, facts: readonly string[], causes: readonly string[], rules: readonly PlannedAction[], choices: readonly PlannedAction[], picksMax: number,
-  extra: { readonly outcomes?: readonly string[]; readonly idleOrgans?: readonly string[]; readonly organization?: string } = {}): { system: string; user: string } {
+  extra: { readonly outcomes?: readonly string[]; readonly idleOrgans?: readonly string[]; readonly organization?: string; readonly laddered?: readonly string[] } = {}): { system: string; user: string } {
   return {
-    system: `## 존재 이유\n${existence.trim()}\n\n## 답 형식\n오직 JSON {"picks":[{"action":"<행동>","target":"<대상>","why":"<한 줄>"}],"missing":[{"organ":"<없는 기관 이름>","why":"<한 줄>"}]} — picks 최대 ${picksMax}개. 아래 «고를 수 있는 것» 표의 (행동, 대상) 쌍만 고른다. 표 밖은 없다. 표에 이 위반을 고칠 것이 없으면 picks 는 비우고 missing 에 필요한 기관(행동) 이름과 이유를 적는다 — 효과 없던 고름을 되풀이하지 않는다.`,
+    system: `## 존재 이유\n${existence.trim()}\n\n## 답 형식\n오직 JSON {"picks":[{"action":"<행동>","target":"<대상>","why":"<한 줄>"}],"missing":[{"organ":"<없는 기관 이름>","why":"<한 줄>","owner":"<주인>","due":"<기한>"}]} — picks 최대 ${picksMax}개. 아래 «고를 수 있는 것» 표의 (행동, 대상) 쌍만 고른다. 표 밖은 없다. 표에 이 위반을 고칠 것이 없으면 picks 는 비우고 missing 에 필요한 기관(행동) 이름과 이유를 적는다 — 효과 없던 고름을 되풀이하지 않는다.\n\n${ELAN_DECISION_CONTRACT}`,
     user: `## KPI\n${kpiLine}\n\n## 자기 점검 모순\n${causes.join('\n')}\n\n## 관측\n${facts.slice(0, 12).join('\n')}\n\n## 규칙이 세운 계획 (${rules.length})\n${rules.map(p => `- ${p.action} ${p.target} — ${p.why}`).join('\n') || '(없음)'}\n\n## 고를 수 있는 것\n${choices.map(p => `- ${p.action} ${p.target} — ${p.why}`).join('\n') || '(없음)'}`
       + (extra.organization ? `\n\n${extra.organization}` : '')
       + (extra.idleOrgans?.length ? `\n\n## 지금 대상이 없는 기관\n${extra.idleOrgans.map(o => `- ${o}`).join('\n')}` : '')
+      + (extra.laddered?.length ? `\n\n## 처방 사다리에 오른 위반 (주인·기한 있음 — 같은 이름을 없는 기관으로 다시 적지 않는다)\n${extra.laddered.map(o => `- ${o}`).join('\n')}` : '')
       + (extra.outcomes?.length ? `\n\n## 지난 고름의 결과 (최근 ${extra.outcomes.length})\n${extra.outcomes.join('\n')}` : ''),
   };
+}
+
+/** ELAN-DECISION-TEMPLATE (DIRECTOR-BRAIN-PARITY) — the decision template of the director turn, in the judge's JSON shape: a «missing»
+ *  organ is a decision too, so it carries its owner (an action body that builds or covers it) and its due. */
+export const ELAN_DECISION_CONTRACT = '결정 템플릿: picks 가 비면 missing 의 각 항목에 "owner"(행동 몸이 있는 자리·기관 — 이 기관을 만들거나 대행할 주인)와 "due"(KST 기한)를 반드시 적는다. picks 0 ⊕ owner/due 없는 missing = 결정 아님(반려 · 감독에게 결정 요청 카드) — 같은 이름을 되풀이하지 않는다.';
+
+/** Allowed shapes (not a placeholder blacklist): an address · a time · an organ id. */
+const ADDRESS = /^[A-Z][A-Z0-9_-]{1,31}$/u;
+const ORGAN_ID = /^[a-z0-9][a-z0-9._:-]{1,59}$/u;
+/** `HH:MM` (⊕ `KST`) or an ISO date-time — a due that parses into a clock. */
+export function parseDue(v: string): boolean {
+  const t = v.trim().replace(/\s*KST$/iu, '');
+  const hm = /^(\d{1,2}):(\d{2})$/u.exec(t);
+  if (hm) return Number(hm[1]) < 24 && Number(hm[2]) < 60;
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/u.test(t) && Number.isFinite(Date.parse(t));
+}
+const organId = (v: string): string => v.trim().toLowerCase().replace(/[^a-z0-9._:-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 60);
+/** A template placeholder (`<due>` · `{owner}` · `[기관]`) is rejected before any normalisation. */
+const PLACEHOLDER = /[<>{}[\]]/u;
+const validOrgan = (raw: string): boolean => !PLACEHOLDER.test(raw) && ORGAN_ID.test(organId(raw));
+
+export interface ElanDecisionVerdict {
+  readonly valid: boolean;
+  /** picks · missing-owned (every missing = organ id ⊕ known owner ⊕ parsed due) · no-action-no-owner · unparseable */
+  readonly kind: 'picks' | 'missing-owned' | 'no-action-no-owner' | 'unparseable';
+  /** the organs (ids) the answer left without a valid owner/due — `(이름 없음)` for a nameless one */
+  readonly missingWithoutOwner: readonly string[];
+}
+
+/** Pure: the judge answer under the decision template. `picksInTable` = the picks that survived the closed table (parseBrainPicks).
+ *  `owners` = the addresses an owner may name (the liaison-map actors). Absent or empty = the owner cannot be verified, and an
+ *  unverified owner is never accepted (OP 12-19: owner map unreadable = no decision). */
+export function judgeElanDecision(answer: string, picksInTable: number, owners?: readonly string[] | null): ElanDecisionVerdict {
+  const j = answerJson(answer);
+  if (!j) return { valid: false, kind: 'unparseable', missingWithoutOwner: [] };
+  if (picksInTable > 0) return { valid: true, kind: 'picks', missingWithoutOwner: [] };
+  const known = new Set((owners ?? []).map(o => o.toUpperCase()));
+  const okOwner = (v: unknown): boolean => { const raw = s(v).trim(); const o = raw.toUpperCase(); return !PLACEHOLDER.test(raw) && ADDRESS.test(o) && known.has(o); };
+  const okDue = (v: unknown): boolean => !PLACEHOLDER.test(s(v)) && parseDue(s(v));
+  const missing = Array.isArray(j.missing) ? j.missing.filter(isObj) : [];
+  const without: string[] = [];
+  for (const m of missing) {
+    const raw = s(m.organ);
+    const named = validOrgan(raw);
+    if (!named || !okOwner(m.owner) || !okDue(m.due)) without.push(named ? organId(raw) : '(이름 없음)');
+  }
+  if (missing.length && !without.length) return { valid: true, kind: 'missing-owned', missingWithoutOwner: [] };
+  return { valid: false, kind: 'no-action-no-owner', missingWithoutOwner: [...new Set(without)] };
 }
 
 const answerJson = (text: string): Obj | null => {
@@ -150,15 +210,17 @@ export function parseBrainPicks(text: string, choices: readonly PlannedAction[],
 }
 
 /** Pure: the organs the judge says are missing (`missing: [{organ, why}]` ⊕ a pick `missing-organ:<name>`) · names become ids. */
-export function parseBrainMissing(text: string): Array<{ organ: string; why: string }> {
+export function parseBrainMissing(text: string): Array<{ organ: string; why: string; owner?: string; due?: string }> {
   const j = answerJson(text);
   if (!j) return [];
-  const out: Array<{ organ: string; why: string }> = [];
-  const add = (organ: string, why: string): void => {
-    const o = organ.trim().toLowerCase().replace(/[^a-z0-9._:-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 60);
-    if (o && !out.some(x => x.organ === o)) out.push({ organ: o, why: why.slice(0, 200) || 'named by the brain' });
+  const out: Array<{ organ: string; why: string; owner?: string; due?: string }> = [];
+  const add = (organ: string, why: string, owner = '', due = ''): void => {
+    const o = validOrgan(organ) ? organId(organ) : '';
+    const own = !PLACEHOLDER.test(owner) && ADDRESS.test(owner.trim().toUpperCase()) ? owner.trim().toUpperCase() : '';
+    const by = !PLACEHOLDER.test(due) && parseDue(due) ? due.trim().slice(0, 40) : '';
+    if (o && !out.some(x => x.organ === o)) out.push({ organ: o, why: why.slice(0, 200) || 'named by the brain', ...(own ? { owner: own } : {}), ...(by ? { due: by } : {}) });
   };
-  if (Array.isArray(j.missing)) for (const m of j.missing) if (isObj(m)) add(s(m.organ), s(m.why));
+  if (Array.isArray(j.missing)) for (const m of j.missing) if (isObj(m)) add(s(m.organ), s(m.why), s(m.owner), s(m.due));
   if (Array.isArray(j.picks)) for (const p of j.picks) if (isObj(p) && s(p.action).startsWith('missing-organ:')) add(s(p.action).slice('missing-organ:'.length), s(p.why));
   return out.slice(0, 5);
 }
@@ -166,6 +228,30 @@ export function parseBrainMissing(text: string): Array<{ organ: string; why: str
 const keyOf = (p: { action: string; target: string }): string => `${p.action}:${p.target}`;
 
 /** Wrap a body with the resident Elan organs (self-check ⊕ brain ⊕ contract). Same actions · readback · rights — nothing else changes. */
+/** ELAN-BODYLESS-ORGAN-RUNTIME (review r1b–r1d): the KPIs an Elan WITHOUT a contract is judged on, by source — the card's primary KPI
+ *  (obs.kpi) · the facet's own KPI · facet KPIs · its stage lines. Not deduped: a name read by several sources is judged on all of them. */
+export function contractlessKpis(card: { readonly kpi: { readonly name: string; readonly dir: 'at_most' | 'at_least'; readonly target: number } }, obs: ElanObservation,
+  f: ElanFacet | undefined, stage: StageContractPort | null): Array<ContractKpi & { readonly src: 'card' | 'facet' | 'facet-kpis' | 'stage' }> {
+  const read = (v: number | null, why?: string) => (v !== null ? valueReading(v) : why ? unobservable(why) : null);
+  return [
+    { name: card.kpi.name, dir: card.kpi.dir, target: card.kpi.target, reading: read(obs.kpi, obs.unobservable), src: 'card' as const },
+    ...(f?.kpi ? [{ name: f.kpi.name, dir: f.kpi.dir, target: f.kpi.target, reading: read(f.kpi.value), src: 'facet' as const }] : []),
+    ...(f?.kpis ?? []).map(k => ({ ...k, src: 'facet-kpis' as const })), ...(stage?.rows.map(r => ({ ...r.kpi, src: 'stage' as const })) ?? []),
+  ];
+}
+/** The ladder sweep's read: a stage line wins (the stage rows are what the stage ladder rows verify on), then facet KPIs, the facet's own
+ *  KPI, the card — the first source of that name that has a value. */
+export const sweepRead = (list: ReadonlyArray<ContractKpi & { readonly src?: string }>) => (name: string): number | null => {
+  const order = ['stage', 'facet-kpis', 'facet', 'card', undefined];
+  for (const src of order) { const r = list.find(x => x.name === name && x.src === src)?.reading; if (r?.kind === 'value') return r.value; }
+  return null;
+};
+/** One blind-pass entry per name: blind when ANY source of that name is blind (unknown is red) · the value = the sweep read. */
+export function blindEntries(list: ReadonlyArray<ContractKpi & { readonly src?: string }>, isBlind: (k: ContractKpi & { readonly src?: string }) => boolean): Array<{ k: ContractKpi; blind: boolean; value: number | null }> {
+  const names = [...new Set(list.map(k => k.name))]; const value = sweepRead(list);
+  return names.map(n => { const all = list.filter(k => k.name === n); const b = all.find(isBlind); return { k: b ?? all[0]!, blind: !!b, value: value(n) }; });
+}
+
 export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: ElanOrganDeps): AgentBody {
   let picks: PlannedAction[] = []; let brainTag = '';
   return {
@@ -176,11 +262,50 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       const organization = deps.organization?.(ctx.now);
       const obs = organization ? { ...observed, facts: [organization, ...observed.facts] } : observed;
       const f = obs.elan;
-      if (!ctx.state || (!f && !spec.contract)) return obs;
+      if (!ctx.state) return obs;
+      // Without an elan_contract policy keep the original idle table and "not built" records.
+      const ladderPort = deps.contract?.ladder?.hasPolicy === false ? undefined : deps.contract?.ladder;
+      if (!f && !spec.contract) {
+        // no facet, no contract: the organ pass does not run — but a card KPI with no value still opens its «관측 결함» row (review r1c)
+        const port = ladderPort;
+        if (!port) return obs;
+        let st0: StageContractPort | null = null;
+        try { st0 = deps.stageContract?.(ctx.now) ?? null; } catch { st0 = null; }
+        const list = contractlessKpis(ctx.card, obs as ElanObservation, undefined, st0);
+        const lines: string[] = [];
+        try {
+          const marks0 = (ctx.state.marks ??= {});
+          const entries = blindEntries(list.filter(k => k.src === 'card'), k => k.reading?.kind !== 'value');
+          for (const e of entries) {
+            let owner: string | null = null; if (e.blind) { try { owner = deps.contract?.measureOwner?.(e.k.name) ?? null; } catch { owner = null; } }
+            lines.push(...blindKpiStep(port, marks0, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now));
+          }
+          for (const st of port.sweep(deps.agentId, sweepRead(list), ctx.now, new Set(entries.filter(e => e.blind).map(e => e.k.name)))) lines.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+        } catch { /* the ledger is observation */ }
+        return lines.length ? { ...obs, facts: [...obs.facts, ...lines] } : obs;
+      }
       // PRESCRIPTION-TO-OWNER-KPI ①: the stage contract this Elan owns (pipeline-check.yaml) — read every tick, never copied into agent.yaml
       let stage: StageContractPort | null = null;
       try { stage = deps.stageContract?.(ctx.now) ?? null; } catch { stage = null; }
-      if (f && (f.kpi ? f.kpi.value : obs.kpi) === null && !spec.contract && !stage?.breaches.length) return obs;
+      if (f && (f.kpi ? f.kpi.value : obs.kpi) === null && !spec.contract && !stage?.breaches.length) {
+        // ELAN-BODYLESS-ORGAN-RUNTIME ②: an Elan without a contract whose KPI has no value still opens its «관측 결함» row (review r1)
+        const port = ladderPort;
+        if (!port) return obs;
+        const list = contractlessKpis(ctx.card, observed, f, stage);
+        const lines: string[] = [];
+        try {
+          const marks0 = (ctx.state.marks ??= {});
+          const isBlind = (k: ContractKpi & { src?: string }) => k.reading === null || (k.reading.kind === 'unobservable' && (k.src === 'card' || k.src === 'facet'));
+          const entries = blindEntries(list, isBlind);
+          for (const e of entries) {
+            let owner: string | null = null; if (e.blind) { try { owner = deps.contract?.measureOwner?.(e.k.name) ?? null; } catch { owner = null; } }
+            lines.push(...blindKpiStep(port, marks0, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now));
+          }
+          // the sweep reads the real values (a recovered stage line verifies here, never climbs on a null read) · a still-blind name never verifies
+          for (const st of port.sweep(deps.agentId, sweepRead(list), ctx.now, new Set(entries.filter(e => e.blind).map(e => e.k.name)))) lines.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+        } catch { /* the ledger is observation */ }
+        return lines.length ? { ...obs, facts: [...obs.facts, ...lines] } : obs;
+      }
       const marks = (ctx.state.marks ??= {});
       const nowMs = ctx.now.getTime(); const at = ctx.now.toISOString();
       const facts = [...obs.facts]; const incidents = [...(obs.incidents ?? [])];
@@ -243,17 +368,77 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
       }
       // a broken stage line is a breach of this Elan's own contract — the brain takes a breach turn (never «periodic · no breach»)
       if (stage?.breaches.length) { causes.push(...stage.breaches); breachOpen = true; }
+      // ── ELAN-BODYLESS-ORGAN-RUNTIME: a contract organ this body cannot run is linted once (card to COS) and never shown to the brain
+      // as an «idle organ» (12-19: TC scale-dispatch named missing 98 min · acted 0) — its KPI rides the prescription ladder (⑤) ──
+      const available = new Set([...Object.keys(inner.actions), ...(deps.repair ? [ELAN_ACTIVATION_ORGAN] : [])]);
+      const bodyless = new Set(bodylessOrgans(spec.contract?.organs ?? {}, available));
+      // hidden from the brain only where the ladder carries the KPI — no ladder port = the old contract (idle list · missing rows) intact
+      const hidden: ReadonlySet<string> = ladderPort ? bodyless : new Set<string>();
+      // a stage line this Elan owns that is broken rides the ladder before the brain turn (a contract or not — RUN-DOCTOR has none) ·
+      // the brain sees the row (owner · due) instead of naming the stage as a missing organ (12-19 «implement» · «conductor_feature_queue»)
+      const laddered: string[] = [];
+      if (ladderPort && stage) for (const r of stage.rows) {
+        // a stage KPI the contract maps to an organ this body runs is that organ's (review r1) — only an organless line rides the ladder
+        if ((spec.contract?.organs[r.kpi.name] ?? []).some(o => !bodyless.has(o))) continue;
+        try {
+          if (r.breached === true) {
+            const row = ladderPort.open({ kind: 'bodyless', agent: deps.agentId, kpi: r.kpi.name, actor: ctx.card.address, dir: r.kpi.dir, target: r.kpi.target,
+              symptom: `${r.kpi.name} ${readingLine(r.kpi.reading)} (목표 ${r.kpi.dir === 'at_most' ? '≤' : '≥'} ${r.kpi.target}) — 단계 계약 줄 · 이 KPI 를 움직일 기관이 이 몸에 없다` }, ctx.now);
+            if (row) { laddered.push(`${r.kpi.name} → ${row.actor} (${row.id})`); if (row.fresh) facts.push(`처방 사다리 — ${r.kpi.name} → ${row.actor} (${row.id})`); }
+          } else if (r.breached === false) ladderPort.close(deps.agentId, 'bodyless', r.kpi.name, `${r.kpi.name} ${readingLine(r.kpi.reading)} meets the stage contract`, ctx.now);
+        } catch { /* the ledger is observation */ }
+      }
+      // an Elan without a contract (no ⑤ pass) sweeps its rows here — the climb never waits on a contract it does not have
+      const clKpis = !spec.contract ? contractlessKpis(ctx.card, observed, f, stage) : [];
+      if (ladderPort && !spec.contract) {
+        try {
+          const valueOf = sweepRead(clKpis);
+          const clBlind = new Set(blindEntries(clKpis, k => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.src === 'card' || k.src === 'facet'))).filter(e => e.blind).map(e => e.k.name));
+          for (const st of ladderPort.sweep(deps.agentId, valueOf, ctx.now, clBlind)) facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+        } catch { /* the ledger is observation */ }
+      }
+      /** the blind pass over a KPI list: null · a broken source · the primary KPI unobservable = blind (a typed, known absence is not) */
+      // grouped by name (blindEntries): a name blind in any source is blind — a later value of the same name never closes its row
+      const blindPass = (list: readonly ContractKpi[]): string[] => {
+        if (!ladderPort) return [];
+        const out: string[] = [];
+        for (const e of blindEntries(list, k => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.name === ctx.card.kpi.name)))) {
+          let owner: string | null = null;
+          if (e.blind) { try { owner = deps.contract?.measureOwner?.(e.k.name) ?? null; } catch { owner = null; } }
+          try { out.push(...blindKpiStep(ladderPort, marks, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now)); }
+          catch { /* the ledger is observation */ }
+        }
+        return out;
+      };
+      // an Elan without a contract (no ⑤ pass) runs the blind pass on its own KPI ⊕ facet KPIs ⊕ stage lines here
+      if (ladderPort && !spec.contract) {
+        const isBlind = (k: ContractKpi & { src?: string }) => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.src === 'card' || k.src === 'facet'));
+        for (const e of blindEntries(clKpis, isBlind)) {
+          let owner: string | null = null; if (e.blind) { try { owner = deps.contract?.measureOwner?.(e.k.name) ?? null; } catch { owner = null; } }
+          try { facts.push(...blindKpiStep(ladderPort, marks, { agent: deps.agentId, kpi: e.k.name, dir: e.k.dir, target: e.k.target, blind: e.blind, value: e.value, owner, why: readingLine(e.k.reading) }, ctx.now)); }
+          catch { /* the ledger is observation */ }
+        }
+      }
+      for (const o of bodyless) {
+        const mk = `elan:bodyless:${o}`;
+        if (marks[mk]) continue;
+        const line = `[${ctx.card.address} · 엘란 계약 lint ${BODYLESS_LINT}] 계약 organs 가 «${o}» 를 선언했지만 이 몸에는 그 행동(몸 노드)이 없다 — 두뇌 표·대기 기관에서 뺐고 그 KPI 는 처방 사다리(주인 → GUARDIAN → OP)로 간다 · 몸을 붙이거나 계약에서 빼 달라 · ${deps.agentId}`;
+        let id: number | string | null = null;
+        try { id = deps.contract?.lint?.(`${BODYLESS_LINT}:${deps.agentId}:${o}`, 'COS', line) ?? null; } catch { id = null; }
+        facts.push(`엘란 계약 lint ${BODYLESS_LINT} ${o}${id !== null ? ` → COS (#${id})` : ''}`);
+        if (id !== null || !deps.contract?.lint) marks[mk] = at;
+      }
       // ── ③ brain — on a breach, or periodically (budgeted · closed table · fail-safe) ──
       // the periodic clock starts at the first tick (no turn then) · a breach turn also resets it
       if (brainSpec?.periodicEveryMin && !marks[MARK_BRAIN_AT]) marks[MARK_BRAIN_AT] = at;
       const lastBrainMs = Date.parse(marks[MARK_BRAIN_AT] ?? '');
       const periodic = !breachOpen && !!f && !!brainSpec?.periodicEveryMin && Number.isFinite(lastBrainMs) && nowMs - lastBrainMs >= brainSpec.periodicEveryMin * 60_000;
       let brainLine = '두뇌 없음(선언 안 함)';
-      let brainMissing: Array<{ organ: string; why: string }> = [];
+      let brainMissing: Array<{ organ: string; why: string; owner?: string; due?: string }> = [];
       if ((breachOpen || periodic) && f && brainSpec) {
         const turnCauses = breachOpen ? causes : [`periodic: ${brainSpec.periodicEveryMin}분 주기 점검 — 위반 없이 추세를 본다 (수요 ${f.demand} · ${f.demandLine})`];
         const declared = Object.values(spec.contract?.organs ?? {}).flat();
-        const idleOrgans = [...new Set(declared)].filter(o => !choices.some(c => c.action === o));
+        const idleOrgans = [...new Set(declared)].filter(o => !hidden.has(o) && !choices.some(c => c.action === o));
         if (!choices.length && !idleOrgans.length) brainLine = '두뇌 — 고를 것 없음(표 비어 있음)';
         else {
           const used = Number(marks[brainMark(ctx.now)] ?? 0);
@@ -264,18 +449,55 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
             if (!llm) brainLine = `두뇌 막힘(${brainSpec.model} 없음) — 규칙 경로만`;
             else {
               const q = elanJudgePrompt(deps.existence, `${kpiName} ${value ?? '?'} (수요 ${f.demand})`, observed.facts, turnCauses, rules, choices, brainSpec.picksMax,
-                { outcomes: outcomesPromptLines(outcomes, brainSpec.outcomesKept ?? 0), idleOrgans, organization });
+                { outcomes: outcomesPromptLines(outcomes, brainSpec.outcomesKept ?? 0), idleOrgans, organization, laddered });
               try {
                 const out = await llm.complete(q.system, q.user);
                 const got = parseBrainPicks(out.text, choices, brainSpec.picksMax);
-                brainMissing = parseBrainMissing(out.text);
+                let noDecision: { kind: string; organs: readonly string[]; reason?: string } | null = null;
+                // a bodyless organ the brain still names is the lint's (one card) and the ladder's — never a missing row again
+                brainMissing = parseBrainMissing(out.text).filter(m => !hidden.has(m.organ));
                 for (const m of brainMissing) missingRows.push({ at, agent: deps.agentId, kpi: ctx.card.kpi.name, organ: m.organ, why: m.why, source: 'brain' });
                 if (got === null) brainLine = `두뇌 답 형식 밖(${out.model}) — 규칙 경로만`;
                 else {
                   picks = got.filter(p => !rules.some(r => keyOf(r) === keyOf(p))); brainTag = out.model;
-                  brainLine = `두뇌 ${out.model}${periodic ? '(주기)' : ''} 고름 ${picks.length}${picks.length ? `: ${picks.map(keyOf).join(' · ')}` : ''}${brainMissing.length ? ` · 없는 기관 ${brainMissing.map(m => m.organ).join('·')}` : ''}`;
+                  brainLine = `두뇌 ${out.model}${periodic ? '(주기)' : ''} 고름 ${picks.length}${picks.length ? `: ${picks.map(keyOf).join(' · ')}` : ''}${brainMissing.length ? ` · 없는 기관 ${brainMissing.map(m => `${m.organ}${m.owner ? `(주인 ${m.owner}${m.due ? ` · ${m.due}` : ''})` : ''}`).join('·')}` : ''}`;
                 }
-                try { deps.receipt?.({ at, agent: deps.agentId, model: out.model, runtime: out.runtime, causes: turnCauses, picks: got, ...(brainMissing.length ? { missing: brainMissing } : {}), ...(periodic ? { periodic } : {}), ...(out.trail?.length ? { trail: out.trail } : {}) }); } catch { /* receipts are observation */ }
+                // ELAN-DECISION-TEMPLATE — on a breach turn the answer owes a decision: picks in the table, or every missing organ with
+                // a known owner (action body) ⊕ a due. Anything else (an unparseable answer included) is no decision: rejected on the
+                // line and carded to the supervisor once per organ per hour — never repeated tick after tick. A periodic check without
+                // a breach may rightly pick nothing.
+                let owners: readonly string[] | undefined;
+                try { owners = deps.owners?.(); } catch { owners = undefined; }
+                const verdict = judgeElanDecision(out.text, got?.length ?? 0, owners);
+                // OP 12-19 (#48144 r1b): the owner map unreadable (absent · empty · threw) = the judgement is HELD — no card, no
+                // unverified owner accepted, the receipt says why. An unparseable answer needs no owner map and is judged as is.
+                const ownerMapUnreadable = !owners?.length && verdict.kind !== 'picks' && verdict.kind !== 'unparseable';
+                if (!verdict.valid && breachOpen && ownerMapUnreadable) {
+                  brainLine += ' · 결정 판정 보류(owner-map-unreadable)';
+                  noDecision = { kind: 'held', reason: 'owner-map-unreadable', organs: [] };
+                } else if (!verdict.valid && breachOpen) {
+                  const hour = at.slice(0, 13);
+                  const organs = verdict.missingWithoutOwner.length ? verdict.missingWithoutOwner : [verdict.kind === 'unparseable' ? '(답 형식 밖)' : '(없음)'];
+                  brainLine += ` · 결정 무효(${verdict.kind === 'unparseable' ? '답 형식 밖' : `주인·기한 없음: ${organs.join('·')}`})`;
+                  for (const k of Object.keys(marks)) if (k.startsWith(`elan-no-decision:${deps.agentId}:`) && !k.endsWith(`:${hour}`)) delete marks[k];
+                  const markOf = (o: string): string => `elan-no-decision:${deps.agentId}:${o}:${hour}`;
+                  // per organ: one card per organ per hour, whatever the order or the rest of the list
+                  const fresh = [...new Set(organs)].filter(o => !marks[markOf(o)]).sort();
+                  // one card per organ, keyed by the organ ⊕ hour (the store dedupes by key — a retry after a crash between the card
+                  // and the mark writes no second card) · the mark is set per organ as its card lands
+                  if (deps.repair) {
+                    const why = `위반 ${turnCauses.map(c => c.slice(0, c.indexOf(':') > 0 ? c.indexOf(':') : 40)).join('+')}`;
+                    for (const o of fresh) {
+                      let id: number | string | null = null;
+                      try {
+                        id = deps.repair(markOf(o), ctx.card.supervisor, `[${ctx.card.address} · 엘란 결정 무효] 두뇌(${out.model})가 ${verdict.kind === 'unparseable' ? '판정 답 형식 밖을 냈다' : `고를 것 0 · 없는 기관 ${o} 를 주인(행동 몸)·기한 없이 냈다`} — ${why} · 그 기관을 만들거나 대행할 주인·기한을 정해 달라 · ${deps.agentId}`);
+                      } catch { id = null; }
+                      if (id !== null) { marks[markOf(o)] = at; facts.push(`엘란 결정 무효 카드 ${o} → ${ctx.card.supervisor} (#${id})`); }
+                    }
+                  }
+                  noDecision = { kind: verdict.kind, organs };
+                }
+                try { deps.receipt?.({ at, agent: deps.agentId, model: out.model, runtime: out.runtime, causes: turnCauses, picks: got, ...(brainMissing.length ? { missing: brainMissing } : {}), ...(noDecision ? { noDecision } : {}), ...(periodic ? { periodic } : {}), ...(out.trail?.length ? { trail: out.trail } : {}) }); } catch { /* receipts are observation */ }
               } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
                 brainLine = `두뇌 막힘(${msg.slice(0, 80)}) — 규칙 경로만`;
@@ -321,8 +543,44 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
           ...(stage?.rows.map(r => r.kpi) ?? []),
           { name: ELAN_BUILD_KPI, dir: 'at_most', target: c.activationGraceMin, reading: act.state === 'unknown' ? unobservable(act.line) : valueReading(act.state === 'stale' ? Math.round(act.ageMin) : 0) },
         ];
-        const organs = { ...c.organs, [ELAN_BUILD_KPI]: [ELAN_ACTIVATION_ORGAN] };
-        const available = new Set([...Object.keys(inner.actions), ...(deps.repair ? [ELAN_ACTIVATION_ORGAN] : [])]);
+        // ELAN-BODYLESS-ORGAN-RUNTIME: bodyless organs leave the contract · a KPI that named only those rides the ladder organ
+        // (no ladder port in this runtime = the old contract: the organ is named missing «not built» — honest, never silently dropped)
+        const ladder = ladderPort;
+        // this Elan's own ladder rows, swept on this tick's readings: verify holds → verified · due passed → the next rung
+        if (ladder) {
+          try {
+            // the last source of that name with a value (the stage lines come last — a stage row verifies on the stage value)
+            const valueOf = (name: string): number | null => { const r = [...kpis].reverse().find(x => x.name === name && x.reading?.kind === 'value')?.reading; return r?.kind === 'value' ? r.value : null; };
+            const blindNow = new Set(blindEntries(kpis.filter(k => k.name !== ELAN_BUILD_KPI), k => k.reading === null || (k.reading.kind === 'unobservable' && (k.observationDefect === true || k.name === ctx.card.kpi.name))).filter(e => e.blind).map(e => e.k.name));
+            for (const st of ladder.sweep(deps.agentId, valueOf, ctx.now, blindNow)) facts.push(`처방 사다리 ${st.to === 'verified' ? '확인' : st.to === 'handoff' ? `상향 → ${st.actor}` : st.to} — ${st.id}`);
+          } catch { /* the ledger is observation */ }
+        }
+        const routed: { organs: Record<string, readonly string[]>; routed: string[] } = ladder ? routeBodyless(c.organs, bodyless) : { organs: { ...c.organs }, routed: [] };
+        // a KPI with no organ at all (a stage line this Elan owns · a KPI declared `[]`) rides the same ladder — 12-19 DSP named the stage
+        // KPI conductor_feature_queue and RUN-DOCTOR the stage «implement» as «missing organs» every turn (decision rejected · act 0)
+        if (ladder) for (const k of kpis) if (k.name !== ELAN_BUILD_KPI && !(routed.organs[k.name] ?? []).length) { routed.organs[k.name] = [ELAN_RX_LADDER_ORGAN]; routed.routed.push(k.name); }
+        const organs = { ...routed.organs, [ELAN_BUILD_KPI]: [ELAN_ACTIVATION_ORGAN] };
+        if (ladder) available.add(ELAN_RX_LADDER_ORGAN);
+        const ladderActs: Array<{ action: string; target: string; via: 'acted' }> = [];
+        for (const name of routed.routed) {
+          const k = kpis.find(x => x.name === name);
+          if (!k) continue;
+          const br = kpiBreached(k);
+          if (br === false && ladder) { try { if (ladder.close(deps.agentId, 'bodyless', name, `${name} ${readingLine(k.reading)} meets its target`, ctx.now)) facts.push(`처방 사다리 닫음 — ${name} 회복`); } catch { /* the ledger is observation */ } }
+          if (br !== true) continue;
+          if (!ladder) continue;
+          let row: ReturnType<LadderPort['open']> = null;
+          try {
+            row = ladder.open({ kind: 'bodyless', agent: deps.agentId, kpi: name, actor: ctx.card.address, dir: k.dir, target: k.target,
+              symptom: `${name} ${readingLine(k.reading)} (목표 ${k.dir === 'at_most' ? '≤' : '≥'} ${k.target}) — ${(c.organs[name] ?? []).length ? `계약 기관 ${c.organs[name]!.join('·')} 은 이 몸에 없다(${BODYLESS_LINT})` : '이 KPI 를 움직일 기관이 계약에 없다'}` }, ctx.now);
+          } catch { row = null; }
+          if (!row) { declined[ELAN_RX_LADDER_ORGAN] = 'ladder row not written (graphs/policies/elan-ledger.yaml elan_contract absent or refused)'; continue; }
+          ladderActs.push({ action: ELAN_RX_LADDER_ORGAN, target: row.id, via: 'acted' });
+          if (row.fresh) facts.push(`처방 사다리 — ${name} → ${row.actor} (${row.id})`);
+        }
+        // ELAN-BODYLESS-ORGAN-RUNTIME ②: a KPI with no value never ends the tick quietly — one «관측 결함» row to its measure producer
+        // (ownerless → policy) · blind N ticks → one rung up (retried until it lands) · a value again → the row closes
+        if (ladder) facts.push(...blindPass(kpis.filter(k => k.name !== ELAN_BUILD_KPI)));
         // an organ whose every candidate left the table after no effect = excluded (it moves nothing now)
         const excludedOrgans: Record<string, string> = {};
         for (const [k, why] of excluded) { const o = k.slice(0, k.indexOf(':')); if (!choices.some(x => x.action === o)) excludedOrgans[o] = why; }
@@ -331,6 +589,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
           ...picks.map(p => ({ action: p.action, target: p.target, via: 'brain' as const })),
           ...Object.entries(ctx.state.acted).filter(([k, t]) => t === at && !k.startsWith('planned:')).map(([k]) => ({ action: k.slice(0, k.indexOf(':')), target: k.slice(k.indexOf(':') + 1), via: 'acted' as const })),
           ...repairActs,
+          ...ladderActs,
         ];
         const v = evaluateContract({ organs }, { kpis, acts, available, declined, brainMissing, excluded: excludedOrgans });
         const named = [...new Set(v.records.flatMap(r => (r.kind === 'missing-organ' ? [r.organ] : [])))];

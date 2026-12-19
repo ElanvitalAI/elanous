@@ -14,6 +14,14 @@ import { parse } from 'yaml';
 import { BACKUP_POLICY_PATH, GOLDEN_POLICY_PATH, homeIn, judgeDoor, kstSec, type Ctx, type DoorObservation } from './dr-failover-door.js';
 import { kst } from './dr-ladder.js';
 
+export function standbyClaimNames(target: string, peers: { HostName?: string; DNSName?: string; Online?: boolean }[]): string[] {
+  const esc = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${esc}(-\\d+|-stage-.*)?$`, 'i');
+  const label = (p: { HostName?: string; DNSName?: string }) => (p.DNSName ?? '').split('.')[0] || (p.HostName ?? '');
+  const claim = peers.filter((p) => re.test(label(p)));
+  return claim.map((p) => `${label(p)}${p.Online ? '' : '(offline)'}`);
+}
+
 export type RingState = 'ok' | 'broken' | 'unmeasured';
 export interface Ring { id: string; state: RingState; text: string }
 export interface LivenessReport { at: string; rings: Ring[]; broken: string[]; unmeasured: string[]; ok: boolean }
@@ -141,12 +149,8 @@ export async function measureLiveness(c: Ctx, observe: () => DoorObservation, ge
     } catch { peers = null; }
     if (!peers) add('tailnet-name', 'unmeasured', 'tailscale status unreadable');
     else {
-      const esc = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`^${esc}(-\\d+|-stage-.*)?$`, 'i');
-      const label = (p: { HostName?: string; DNSName?: string }) => (p.DNSName ?? '').split('.')[0] || (p.HostName ?? '');
-      const claim = peers.filter((p) => re.test(label(p)));
-      const names = claim.map((p) => `${label(p)}${p.Online ? '' : '(offline)'}`);
-      add('tailnet-name', claim.length <= 1 ? 'ok' : 'broken', claim.length <= 1 ? `${target}: ${names[0] ?? 'free'}` : `${target} name contention: ${names.join(', ')} — remove the stale nodes or the booted VM joins as ${target}-1`);
+      const names = standbyClaimNames(target, peers);
+      add('tailnet-name', names.length <= 1 ? 'ok' : 'broken', names.length <= 1 ? `${target}: ${names[0] ?? 'free'}` : `${target} name contention: ${names.join(', ')} — remove the stale nodes or the booted VM joins as ${target}-1`);
     }
   }
 

@@ -28,7 +28,7 @@ wait_reasons:
   NO_WORK: DSP
 
 # A seat whose open ✋ on the ledger sits at one of these rungs reads ✋ whatever its code (the ladder climbed to a person).
-person_rungs: [OP, CEO, CLAUDE-OP]
+person_rungs: [DIRECTOR, OP, CEO, CLAUDE-OP]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
 
 # HAND-RAISE-SEMANTICS ② — a latched block resumes when its ✋ is answered on the ledger (src/tui/blocked-resume.ts).
 resume:

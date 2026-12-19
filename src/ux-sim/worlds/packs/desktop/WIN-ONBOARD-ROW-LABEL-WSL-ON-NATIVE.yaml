@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: WIN-ONBOARD-ROW-LABEL-WSL-ON-NATIVE
     module: src/ux-sim/sim-world/desktop/WIN-ONBOARD-ROW-LABEL-WSL-ON-NATIVE.ts
+  - id: WIN-ONBOARD-ROW-LABEL-WSL-ON-NATIVE-SCREEN
+    module: src/ux-sim/sim-world/desktop/WIN-ONBOARD-ROW-LABEL-WSL-ON-NATIVE.ts

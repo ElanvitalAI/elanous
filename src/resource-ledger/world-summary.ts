@@ -2,8 +2,9 @@
 // Reads the lease ledger, folds the world, and says how fresh the last sweep is (a stale ledger must not read as «all well»).
 // Faces: observe = the line itself names sweep age · judge = `staleSweep` (no sweep newer than WORLD_SWEEP_STALE_MIN) ·
 //        heal = fail open to null (callers print «unmeasured world»); never throws into the snapshot or the pulse.
-import { readResourceLedgerShared, resourceLedgerPath } from './resource-ledger.js';
-import { anomaliesOf, foldWorld, summarize, summaryLine, type WorldSummary, type WorldView } from './world-registry.js';
+import { currentWorld } from '../state/quick-db.js';
+import { resourceLedgerPath } from './resource-ledger.js';
+import { anomaliesOf, summarize, summaryLine, type WorldSummary, type WorldView } from './world-registry.js';
 import { hostRowOf } from './host-registry.js';
 import type { WorldAnomaly, WorldHostBrains } from './world-types.js';
 
@@ -42,7 +43,7 @@ export function worldHostBrains(view: WorldView): WorldHostBrains {
 
 /** Read the same registry axis for DSP without requiring a healthy sweep or a fresh digest. */
 export function readWorldHostBrains(now: Date, path = resourceLedgerPath()): WorldHostBrains {
-  return worldHostBrains(foldWorld(readResourceLedgerShared(path), now));
+  return worldHostBrains(currentWorld(now, path));
 }
 
 /** A tagged host also excludes a hand whose brain cannot be established. */
@@ -72,7 +73,7 @@ export function worldDigest(view: WorldView, now: Date): WorldDigest {
 
 /** Live: digest from the lease ledger (null when the ledger cannot be read). */
 export function liveWorldDigest(now: Date = new Date(), path: string = resourceLedgerPath()): WorldDigest | null {
-  try { return worldDigest(foldWorld(readResourceLedgerShared(path), now), now); } catch { return null; }
+  try { return worldDigest(currentWorld(now, path), now); } catch { return null; }
 }
 
 export interface WorldApiBody { digest: WorldDigest; actors?: WorldView['actors']; anomalies?: WorldAnomaly[] }

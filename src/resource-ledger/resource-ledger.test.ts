@@ -1,10 +1,14 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { activeResourceLeases, activeResourcePools, admitGuardianHostLease, beginResourceLease, declareResourcePool, endGuardianHostLease, endResourceLease, guardianHostLeaseRecords, heartbeatResourceLease, latestWarmPoolPodReceipts, readResourceLedger, recordLlmProxyCall, recordWarmPoolPodReceipt, replaceResourcePool, requestGuardianHostLease,
   reconcileResourceLeases, reapResourceLeaseIfCurrent, resourceMatrix, reassignResourcePools, type ResourceLease, type ResourceMeasurement } from './resource-ledger.js';
 import { buildResourceLedgerSnapshot, collectResourceMeasurement, registerResourceLedgerCommands, type ResourceCommandRunner } from '../cli/resource-ledger-cli.js';
+import { compactPolicyPath, compactResourceLedger, parseCompactPolicy } from './compact.js';
+import { foldBrainFacts } from '../kit/brain-door/ledger.js';
+import { capacityDoorActor } from '../kit/capacity-door/live.js';
+import { projectHostReadiness } from './host-readiness.js';
 import { Command } from 'commander';
 
 const dirs: string[] = [];
@@ -312,4 +316,37 @@ test('ps failure reports unknown process count as null and status unmeasured', a
   try { await root.parseAsync(['node', 'eln', 'resources', 'reconcile', '--dry-run', '--json']); }
   finally { console.log = original; }
   expect(JSON.parse(output[0]!)).toMatchObject({ unknownProcessCount: null, unknownProcessStatus: 'unmeasured' });
+});
+
+test('compaction preserves brain suffix, readiness on delayed delivery, decision boundary and door receipt', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-retention-')); dirs.push(dir);
+  const path = join(dir, 'events.jsonl');
+  const policy = parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8'));
+  const now = new Date('2026-12-19T00:00:00Z');
+  const cut = now.getTime() - policy.retainHours['res-decision'] * 3_600_000;
+  const at = new Date(cut - 1).toISOString();
+  const boundary = new Date(cut).toISOString();
+  const host = lease().host;
+  const brain = { event: 'brain-observed', by: 'OP', host, at, provider: 'sim' };
+  const row = { source: 'guardian', action: 'request', host, decision: 'allow', rule: 'check', policyVersion: 'test' };
+  const heartbeat = { host, sshAvailable: true, maintenance: false, gateProtected: false, tools: {} };
+  const history = [
+    { ...brain, fact: 'signin', signedIn: true }, { ...brain, fact: 'ok' }, { ...brain, fact: 'ok' },
+    ...Array.from({ length: policy.brainFailureSuffix + 1 }, (_, i) => ({ ...brain, fact: 'fail', class: 'retry', error: String(i) })),
+    { event: 'res-decision', at, row }, { event: 'res-decision', at: boundary, row },
+    { event: 'res-decision', at, row: { ...row, actor: capacityDoorActor, ref: 'receipt' } },
+    { event: 'host-readiness-heartbeat', at: boundary, heartbeat: { ...heartbeat, at: boundary, maintenance: true } },
+    { event: 'host-readiness-heartbeat', at, heartbeat: { ...heartbeat, at } },
+  ];
+  writeFileSync(path, history.map(e => JSON.stringify(e) + '\n').join(''));
+  const snapshot = () => {
+    const events = readResourceLedger(path);
+    return { book: foldBrainFacts(events.filter(e => e.event === 'brain-observed')), ready: projectHostReadiness(events, now) };
+  };
+  const before = snapshot();
+  const report = compactResourceLedger(path, { ...policy, minBytes: 0 }, now);
+  expect(report.movedRows).toBe(4);
+  expect(snapshot()).toEqual(before);
+  expect(readResourceLedger(path).filter(e => e.event === 'res-decision').map(e => e.row.ref ?? e.at)).toEqual([boundary, 'receipt']);
+  expect(readFileSync(report.segment!, 'utf8')).toContain(JSON.stringify({ event: 'res-decision', at, row }));
 });

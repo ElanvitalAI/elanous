@@ -11,6 +11,9 @@
 // HITL(제1원칙): 코딩은 자율, PR open 은 approvePr 게이트(대표 승인·draft 기본). 실패 시 worktree 는
 // 보존(검사용). 관측 = self-implement.* 카테고리.
 
+import { decideGateFailureDisposition, GATE_TIMEOUT_UNMEASURED_MERGE_REASON, isTimeoutOnlyUnmeasuredGate, postSyncGateObservation, postSyncGatePolicy, postSyncTimeoutOnly, type PostSyncStatus } from './orchestrator-gate-policy.js';
+import { changedFileIsInsideDeclaredTarget, DECLARED_SCOPE_OUTSIDE_NAME_CAP, declaredPathsFromGoalDocumentText, declaredPremiseScopePaths, declaredScopeDiffObservation, declaredScopeUnmadeLine, detectDeclaredScopeDiff, isHarnessGeneratedGoal, isHarnessTempArtifact, normalizeDeclaredScopePath, revertGuardTargetPaths } from './declared-scope-diff.js';
+import { baselineObservationSource, classifyObservationMeasurement, type ObservationMeasurementBasis } from './observation-measurement.js';
 import { correctAfterReview, recordGoalRevision, recordRoundCorrections, reviseJudgmentAfterImpl } from './goal-revise.js';
 import { reviewerTag, recordReviewerOnCard, type ReviewerRan } from './reviewer-record.js';
 import {
@@ -168,7 +171,6 @@ import { askAtExecution, type ExecutionClarificationResult } from './execution-c
 import { decideScopeExpansion, renderScopeExpansionSection, SCOPE_EXPANSION_CAP, type ScopeExpansion, type ScopeStopReason } from './scope-adjacency.js';
 import { targetScopedGoalText } from './goal-text-path-scope.js';
 import { selectKnowhowPack, selectHealKnowhowPack } from './knowhow-pack.js';
-import { declaredNewFilePaths } from './goal-new-paths.js';
 import { dropStaleReverts, type RevertGuardResult } from './revert-guard.js';
 import type { SelfDevGoalType } from '../self-dev/orchestrate.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE, gateGitResidue, observeGitResidue } from '../git-fs/worktree.js';
@@ -335,6 +337,7 @@ import { hasModuleLoadFailure, type GateTestFailure } from './gate-baseline.js';
 import { commitWorktree, defaultBranchRef, preservationHasChanges } from './seams.js';
 import { CAPSULE_DONE_LABEL, SCAFFOLD_ONLY_TOKEN, checkWorktreeScaffold, decideScaffoldPr, type ScaffoldCheck } from './scaffold-pr-filter.js';
 import { RUN_NO_PROGRESS_CLASS } from '../kit/failure-class/run.js';
+import { implementAbortClass, implementWithBudgetRetry } from './implement-budget.js';
 import { detectUncommittedWork } from './uncommitted-work.js';
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -570,134 +573,7 @@ function resolveDefaultBranchTarget(
   }
 }
 
-/**
- * ⭐ `OBS-T96` 🅐 — 정합 «뒤» 게이트 관측 payload.
- *
- * 🔑 실패일 때만 두 칸을 더한다 — 성공 경로 payload 를 바꾸면 기존 소비자가 흔들린다.
- *   `moduleLoadFailure` 는 ***「산출이 상했다」와 「그 순간 트리가 불일치했다」***를 가르는 값이다.
- */
-type PostSyncStatus = 'merged' | 'llm-resolved' | 'deterministic-resolved';
-
-type PostSyncGatePolicy = {
-  exempted: boolean;
-  exemptionWithheld: boolean;
-  mustStop: boolean;
-};
-
-/** 타임아웃 또는 재실행 강등«뿐»인 게이트 실패 — 도입 0 · 미분류 0 · (timedOut + flakyRerun) > 0 · 자식 책임 없음. */
-export const GATE_TIMEOUT_UNMEASURED_MERGE_REASON = 'gate-timeout-unmeasured';
-
-function isTimeoutOnlyUnmeasuredGate(facts: {
-  introduced?: number;
-  unknown?: number;
-  timedOut?: number;
-  flakyRerun?: number;
-  childResponsibility?: string;
-} | undefined): facts is {
-  introduced: 0;
-  unknown: 0;
-  timedOut: number;
-  childResponsibility: 'none';
-} {
-  return facts?.introduced === 0
-    && facts.unknown === 0
-    && ((facts.timedOut ?? 0) + (facts.flakyRerun ?? 0)) > 0
-    && facts.childResponsibility === 'none';
-}
-
-export function decideGateFailureDisposition(facts: {
-  introduced: number;
-  preexisting: number;
-  unknown: number;
-  unknownReason?: string;
-  childResponsibility?: string;
-} | undefined): 'escalate-child-unrelated' | 'rework-facts-unmeasured' | 'rework' {
-  if (facts?.childResponsibility !== 'none') return 'rework';
-  if (facts.unknownReason !== undefined || facts.unknown > 0 || facts.preexisting > 0) return 'escalate-child-unrelated';
-  if (facts.introduced === 0 && facts.preexisting === 0 && facts.unknown === 0) return 'rework-facts-unmeasured';
-  return 'rework';
-}
-
-function postSyncTimeoutOnly(facts: { introduced?: number; unknown?: number; timedOut?: number; flakyRerun?: number; childResponsibility?: string } | undefined): boolean {
-  // Post-sync attribution may omit childResponsibility; zero introduced/unknown with only
-  // timeout evidence is sufficient here, without weakening the main-loop predicate.
-  return (facts?.childResponsibility === undefined || facts.childResponsibility === 'none')
-    && isTimeoutOnlyUnmeasuredGate(facts && { ...facts, childResponsibility: 'none' });
-}
-
-function postSyncGatePolicy(
-  passed: boolean,
-  facts: { introduced?: number; unknown?: number; timedOut?: number; flakyRerun?: number; childResponsibility?: string } | undefined,
-  syncStatus: PostSyncStatus,
-): PostSyncGatePolicy {
-  const timeoutOnly = !passed && postSyncTimeoutOnly(facts);
-  const introduced = (facts?.introduced ?? 0) > 0;
-  const childResponsibility = facts?.childResponsibility;
-  const exemptionWithheld = !timeoutOnly && !passed
-    && !introduced && childResponsibility === 'none'
-    && syncStatus === 'llm-resolved';
-  const exempted = !passed
-    && (timeoutOnly || (!introduced && childResponsibility === 'none' && (syncStatus === 'merged' || syncStatus === 'deterministic-resolved')));
-  return {
-    exempted,
-    exemptionWithheld,
-    mustStop: !passed && !timeoutOnly && (introduced || childResponsibility !== 'none' || exemptionWithheld),
-  };
-}
-
-export function postSyncGateObservation(
-  regate: {
-    passed: boolean;
-    deferredToLand?: true;
-    log?: string;
-    scopeReason?: string;
-    testStepExecuted?: boolean;
-    measuredFileCount?: number;
-    comparisonBase?: string | null;
-    reflectGateFacts?: { introduced: number; preexisting: number; unknown: number; timedOut?: number; flakyRerun?: number; childResponsibility?: string };
-  },
-  branch: string,
-  detectModuleLoadFailure: (output: string) => boolean,
-  syncStatus: PostSyncStatus,
-): Record<string, unknown> {
-  if (regate.deferredToLand) return {
-    passed: false,
-    deferredToLand: true,
-    gateExecuted: false,
-    mode: 'deferred-to-land',
-    branch,
-    syncStatus,
-    landingGate: 'merge-train',
-  };
-  const facts = regate.reflectGateFacts;
-  const { exempted, exemptionWithheld } = postSyncGatePolicy(
-    regate.passed,
-    facts,
-    syncStatus,
-  );
-  return {
-    passed: regate.passed,
-    mode: 'full',
-    branch,
-    syncStatus,
-    scopeReason: regate.scopeReason ?? 'unavailable',
-    measuredFileCount: regate.measuredFileCount ?? 0,
-    comparisonBase: regate.comparisonBase ?? null,
-    childResponsibility: facts?.childResponsibility ?? null,
-    exempted,
-    exemptionWithheld,
-    ...(regate.passed ? {} : {
-      moduleLoadFailure: detectModuleLoadFailure(regate.log ?? ''),
-      testStepExecuted: regate.testStepExecuted ?? null,
-      ...(facts ? {
-        introduced: facts.introduced,
-        preexisting: facts.preexisting,
-        unknown: facts.unknown,
-        timedOut: facts.timedOut ?? 0,
-      } : {}),
-    }),
-  };
-}
+export { decideGateFailureDisposition, GATE_TIMEOUT_UNMEASURED_MERGE_REASON, postSyncGateObservation } from './orchestrator-gate-policy.js';
 
 /** 내부 리뷰 결과(reviewPullRequest·agent-substrate 매핑). verdict fail=must-fix 있음→rework/hold. */
 export interface SelfImplementReview {
@@ -853,186 +729,11 @@ export function collectRunFacts(cwd: string): { commits?: readonly string[]; cha
   };
 }
 
-/**
- * ⭐ 자식이 실제로 바꾼 파일 중, 골이 선언한 대상 밖에 있는 것을 센다.
- *
- * ⛔ 원장의 경로별 `declared`/`traced`/`both` 와 혼동하지 않는다 — 그 값은 골 문서의
- *   다른 절에서 온 것이고, 이 관측은 `collectRunFacts` 가 모은 자식 변경만 쓴다.
- * ⛔ 막지 않는다. 세기만 한다. 대상 밖 편집이 필요한 경우가 있다.
- * ⛔ 선언을 못 읽으면 0 이 아니라 `unknown` 이다 — 못 읽은 것을 없음으로 접지 않는다.
- */
-export const DECLARED_SCOPE_OUTSIDE_NAME_CAP = 6;
-
-export type DeclaredScopeDiffStatus = 'known' | 'unknown' | 'unknown-changed-files';
-
-export interface DeclaredScopeDiff {
-  status: DeclaredScopeDiffStatus;
-  outsideCount: number | null;
-  outsideNames: readonly string[];
-  nameCapReached: boolean;
-  /**
-   * ⭐⭐ ***선언했는데 «하나도 안 채워진» 대상 경로.***
-   * ⛔ `outside` 의 «반대 방향»이다 — 그쪽은 「밖으로 샜나」, 이쪽은 「안을 «비웠나»」.
-   * 🩸 2026-09-12 실측: A/B 네 판이 `docs/`·`TASK.md` 만 둔 채 ***「구현 완료 · gate 통과」***로 찍혔다.
-   *    골은 `index.html`·`style.css` 를 «선언»했는데 ***그것을 보는 자가 «없었다».***
-   */
-  unmadeCount: number | null;
-  unmadeNames: readonly string[];
-  /**
-   * ⭐⭐ ***선언 경로가 «몇 개였나».*** ⛔ 이것이 없으면 `unmadeCount>0` 을 「결함」으로 읽게 된다.
-   * 🩸 [T] 지적(2026-09-12): 골의 `대상 경로:` 는 ***이미 있는 파일***을 자주 대고,
-   *    한 조각이 그중 «하나»만 건드리는 것은 ***정상***이다.
-   * ⇒ 🔑 찾는 신호는 `unmadeCount > 0` 이 «아니라» ***`unmadeCount === declaredCount`***(하나도 안 채웠다).
-   */
-  declaredCount: number | null;
-}
-
-export function declaredScopeDiffObservation(diff: DeclaredScopeDiff): Record<string, unknown> {
-  return {
-    declaredScopeDiffStatus: diff.status,
-    declaredScopeOutsideCount: diff.outsideCount,
-    declaredScopeOutsideNames: diff.outsideNames,
-    declaredScopeOutsideNameCapReached: diff.nameCapReached,
-    // ⛔ 「못 쟀다」(null)와 「0개」를 «다른 값»으로 낸다 — 앞 칸들과 같은 계약.
-    declaredScopeUnmadeCount: diff.unmadeCount,
-    declaredScopeUnmadeNames: diff.unmadeNames,
-    declaredScopeDeclaredCount: diff.declaredCount,
-  };
-}
-
-/**
- * 사람 표면에 낼 한 줄. ⛔ ***「하나도 안 만들었을 때만»*** 낸다 — 부분 달성은 다른 축이다.
- * ⛔ 「못 쟀다」(status!=='known')면 «조용하다» — 지어내지 않는다.
- */
-export function declaredScopeUnmadeLine(diff: DeclaredScopeDiff): string | null {
-  if (diff.status !== 'known') return null;
-  if (diff.unmadeCount === null || diff.declaredCount === null) return null;
-  if (diff.declaredCount === 0) return null;
-  // ⛔⭐ ***「일부만 채웠다」는 «정상»이다*** — 조각이 선언 셋 중 하나만 건드리는 것은 흔하다([T] 2026-09-12).
-  //    ⇒ 사람 줄은 ***「하나도 안 채웠을 때만»*** 낸다.
-  if (diff.unmadeCount !== diff.declaredCount) return null;
-  return `⚠️ 선언한 대상 ${diff.declaredCount}개를 «하나도» 안 만들었다 — ${diff.unmadeNames.join(' · ')}`;
-}
-
-function normalizeDeclaredScopePath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
-}
-
-function changedFileIsInsideDeclaredTarget(changedFile: string, declaredPath: string): boolean {
-  const file = normalizeDeclaredScopePath(changedFile);
-  const target = normalizeDeclaredScopePath(declaredPath);
-  if (!file || !target) return false;
-  return file === target || file.startsWith(`${target}/`)
-    || (target.endsWith('.ts') && !target.endsWith('.test.ts') && file === `${target.slice(0, -3)}.test.ts`)
-    // SCOPE-LOCKFILE-PAIR — 선언한 package.json 을 고치면 같은 폴더의 bun.lock 이 따라 바뀐다(10-11 TSGO-TRIAL 이 bun.lock 하나로 보류).
-    || ((target === 'package.json' || target.endsWith('/package.json')) && file === `${target.slice(0, -'package.json'.length)}bun.lock`);
-}
-
-function parseDeclaredTargetPathsFromAsk(askText: string): { readable: boolean; paths: readonly string[] } {
-  const firstLine = askText.split(/\r?\n/).find((line) => line.trim() !== '');
-  if (firstLine === undefined) return { readable: false, paths: [] };
-  const match = /^\s*(?:대상\s*경로|target\s*paths?)\s*[:：]\s*(.*)$/i.exec(firstLine);
-  if (!match) return { readable: false, paths: [] };
-  const paths: string[] = [];
-  for (const fragment of match[1]!.split(/[·,]/)) {
-    const piece = fragment.trim().replace(/^`+|`+$/g, '');
-    if (piece === '' || !/[/.]/.test(piece) || /\s/.test(piece)) continue;
-    paths.push(normalizeDeclaredScopePath(piece));
-  }
-  return { readable: true, paths: [...new Set(paths.filter(Boolean))] };
-}
+export { DECLARED_SCOPE_OUTSIDE_NAME_CAP, declaredScopeDiffObservation, declaredScopeUnmadeLine, detectDeclaredScopeDiff, isHarnessGeneratedGoal, isHarnessTempArtifact, type DeclaredScopeDiff, type DeclaredScopeDiffStatus } from './declared-scope-diff.js';
 
 /** A goal whose contract declares it proof-only (`mode: proof-only`) may end without changes — every other goal gets one retry. */
 const PROOF_ONLY_GOAL_RE = /(^|\n)\s*(?:mode|kind)\s*:\s*proof-only\b/i;
 const GOAL_CONTRACT_RE = /(^|\n)\s*contract\s*:\s*goal-contract@1\b/;
-
-// SCOPE-NEW-FILES-LINE — 칸 문면의 신설 경로도 선언 범위다.
-//   10-11 FLEX-SIGNALS run-95799887: 칸이 적은 신설 파일 둘을 «범위 밖»으로 세어 구현을 보류했다.
-function declaredPathsFromGoalDocumentText(document: string): { readable: boolean; paths: readonly string[] } {
-  const originalAsk = extractVerbatimOriginalAsk(document)?.ask ?? null;
-  if (originalAsk === null) return { readable: false, paths: [] };
-  const declared = parseDeclaredTargetPathsFromAsk(originalAsk);
-  if (!declared.readable) return declared;
-  const newFiles = declaredNewFilePaths(originalAsk);
-  return newFiles.length > 0 ? { readable: true, paths: [...new Set([...declared.paths, ...newFiles])] } : declared;
-}
-
-/** P3 전제의 경계 — ask 머리줄 «대상 경로:» ⊕ «신설:» 줄의 합집합. 못 읽으면 빈 목록(그때 P3 는 unknown). */
-function declaredPremiseScopePaths(askText: string): string[] {
-  return [...new Set([...parseDeclaredTargetPathsFromAsk(askText).paths, ...declaredNewFilePaths(askText)])];
-}
-
-/** Only paths explicitly designated as targets in the ask or piece text protect an intentional revert. */
-function declaredRevertGuardPaths(text: string): string[] {
-  const lines = targetScopedGoalText(text).split(/\r?\n/);
-  const pieceTargets: string[] = [];
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]!.replace(/^\s*(?:[-*+]\s+|>\s*)+/, '');
-    const declaration = /^(?:조각\s+)?(?:대상\s*경로|target\s*paths?)\s*[:：]\s*(.*)$/i.exec(line);
-    if (!declaration) continue;
-    const fragments = [declaration[1]!];
-    while (index + 1 < lines.length) {
-      const next = lines[index + 1]!.trim().replace(/^(?:[-*+]\s+|>\s*)+/, '');
-      const paths = parseDeclaredTargetPathsFromAsk(`대상 경로: ${next}`).paths;
-      const tokens = next.split(/[·,]/).map((part) => part.trim().replace(/^`+|`+$/g, ''));
-      if (!tokens.length || !tokens.every((token) => token && paths.includes(normalizeDeclaredScopePath(token)))) break;
-      fragments.push(next);
-      index++;
-    }
-    pieceTargets.push(...parseDeclaredTargetPathsFromAsk(`대상 경로: ${fragments.join(',')}`).paths);
-  }
-  return pieceTargets;
-}
-
-function revertGuardTargetPaths(feature: string, goalDocument?: string): string[] {
-  const originalAsk = goalDocument ? extractVerbatimOriginalAsk(goalDocument)?.ask : undefined;
-  return [...new Set([...declaredRevertGuardPaths(feature), ...(originalAsk ? declaredRevertGuardPaths(originalAsk) : [])])];
-}
-
-/** 하니스가 작업 트리에 잠깐 쓰는 임시물 — 범위 판정·결정 카드에서 뺀다. */
-export function isHarnessTempArtifact(file: string): boolean {
-  return /(^|\/)\.elanous-typecheck-scope-[^/]+\.json$/.test(file);
-}
-
-/** Only this run's GOAL document is a harness artifact; unrelated GOAL edits remain in scope accounting. */
-export function isHarnessGeneratedGoal(file: string, goalDocumentPath?: string): boolean {
-  const ownGoal = goalDocumentPath?.replace(/\\/g, '/').match(/(?:^|\/)(docs\/goals\/GOAL-[^/]+\.(?:md|txt))$/)?.[1];
-  return !!ownGoal && normalizeDeclaredScopePath(file) === ownGoal;
-}
-
-export function detectDeclaredScopeDiff(input: {
-  goalDocument?: string | null;
-  goalDocumentPath?: string;
-  changedFiles?: readonly string[] | null;
-  nameCap?: number;
-}): DeclaredScopeDiff {
-  const nameCap = input.nameCap ?? DECLARED_SCOPE_OUTSIDE_NAME_CAP;
-  if (input.goalDocument === undefined || input.goalDocument === null) {
-    return { status: 'unknown', outsideCount: null, outsideNames: [], nameCapReached: false, unmadeCount: null, unmadeNames: [], declaredCount: null };
-  }
-  const declared = declaredPathsFromGoalDocumentText(input.goalDocument);
-  if (!declared.readable) {
-    return { status: 'unknown', outsideCount: null, outsideNames: [], nameCapReached: false, unmadeCount: null, unmadeNames: [], declaredCount: null };
-  }
-  if (input.changedFiles === undefined || input.changedFiles === null) {
-    return { status: 'unknown-changed-files', outsideCount: null, outsideNames: [], nameCapReached: false, unmadeCount: null, unmadeNames: [], declaredCount: null };
-  }
-  const outside = [...new Set(input.changedFiles.map(normalizeDeclaredScopePath).filter(Boolean))]
-    .filter((file) => !isHarnessGeneratedGoal(file, input.goalDocumentPath)
-      && !declared.paths.some((target) => changedFileIsInsideDeclaredTarget(file, target)));
-  // ⭐ 「선언했는데 «안 채워진»」 것 — `outside` 의 반대 방향이다.
-  const changed = [...new Set(input.changedFiles.map(normalizeDeclaredScopePath).filter(Boolean))];
-  const unmade = declared.paths.filter((target) => !changed.some((file) => changedFileIsInsideDeclaredTarget(file, target)));
-  return {
-    status: 'known',
-    outsideCount: outside.length,
-    outsideNames: outside.slice(0, nameCap),
-    nameCapReached: outside.length > nameCap,
-    unmadeCount: unmade.length,
-    unmadeNames: unmade.slice(0, nameCap),
-    declaredCount: declared.paths.length,
-  };
-}
 
 function observeDeclaredScopeDiff(
   observe: ReturnType<typeof makeRunObserver>,
@@ -1113,10 +814,12 @@ export type SupervisorDeliveryLine = SupervisorDeliveryState | 'queued';
 
 export type ImplementTerminalStatus = {
   readonly reached: boolean;
-  readonly changed: boolean;
   readonly toolCalls: number;
-  readonly timedOut: boolean;
-};
+} & (
+  | { readonly changed: boolean; readonly timedOut: boolean }
+  // A timeout is conclusive even when Git cannot measure the child's changes.
+  | { readonly changed: null; readonly timedOut: true }
+);
 
 export interface SelfImplementSeams {
   /** Run-observer ledger sink. Tests inject an in-memory sink to avoid touching user state. */
@@ -1220,7 +923,7 @@ export interface SelfImplementSeams {
    *  escalateTier(#2) — sol 단일 승급으로 재시도하고 seam 이 그 대상을 honor한다. */
   /** ⚠️ `runId` 는 **필수**(리뷰 should-fix) — 오케스트레이터가 항상 보장하므로 옵셔널로 두면 새 seam
    *  구현이 전파를 조용히 빠뜨릴 수 있다. 필수로 선언해 컴파일 시점에 막는다. */
-  implement: (ctx: { sessionId?: string; cwd: string; feature: string; /** 하니스가 워크트리에 깔아 둔 경로(워크트리 상대) — «자식의 변경» 판정에서 뺀다. PR 에는 그대로 실린다. */ harnessSeededPaths?: readonly string[]; documentReferences?: readonly DocumentReferenceStatus[]; escalateTier?: EscalateTier; childLlm?: ChildLlmSelection; signal?: AbortSignal; runId: string; shardIdentity?: RunShardIdentity; /** Execute judge only: raw PTY delta arrives every poll and must never render on a parent surface. */ onProgress?: (delta: string) => void; /** Parent-surface only: sparse boundary, supervision, and frame-stall progress lines. */ onSurfaceProgress?: (line: string) => void; onLifecycleScreenClassification?: (classification: LifecycleScreenComparison) => void; onSupervisorInput?: (text: string, updateDelivery?: (delivery: SupervisorDeliveryState, reason?: string) => void) => void; roundContext?: { round: number; effectiveMax: number; previousRoundFailure: string; landedSiblings?: { items: readonly { runId: string; shardId?: string; pieceIndex?: number; prNumber: number }[]; shownItems: number; totalItems: number; omittedItems: number; truncated: boolean } } }) => Promise<{ ok: boolean; summary: string; completionDisposition?: SelfImplementCompletionDisposition; /** ★ I-9 — 화면 **전체**에서 수확한 `EVIDENCE`/`RESULT` 줄. 미주입 시 `summary`(꼬리 2000자) 폴백(무회귀). */ evidenceTranscript?: string; /** 자식 화면에서 이미 센 도구 호출 횟수. 미주입은 모름이지 0이 아니다. */ toolCalls?: number; /** 자식 실행이 관측한 종결 상태. 미주입은 모름이지 false/0이 아니다. */ terminalStatus?: ImplementTerminalStatus }>;
+  implement: (ctx: { retryMultiplier?: number; sessionId?: string; cwd: string; feature: string; /** 하니스가 워크트리에 깔아 둔 경로(워크트리 상대) — «자식의 변경» 판정에서 뺀다. PR 에는 그대로 실린다. */ harnessSeededPaths?: readonly string[]; documentReferences?: readonly DocumentReferenceStatus[]; escalateTier?: EscalateTier; childLlm?: ChildLlmSelection; signal?: AbortSignal; runId: string; shardIdentity?: RunShardIdentity; /** Execute judge only: raw PTY delta arrives every poll and must never render on a parent surface. */ onProgress?: (delta: string) => void; /** Parent-surface only: sparse boundary, supervision, and frame-stall progress lines. */ onSurfaceProgress?: (line: string) => void; onLifecycleScreenClassification?: (classification: LifecycleScreenComparison) => void; onSupervisorInput?: (text: string, updateDelivery?: (delivery: SupervisorDeliveryState, reason?: string) => void) => void; roundContext?: { round: number; effectiveMax: number; previousRoundFailure: string; landedSiblings?: { items: readonly { runId: string; shardId?: string; pieceIndex?: number; prNumber: number }[]; shownItems: number; totalItems: number; omittedItems: number; truncated: boolean } } }) => Promise<{ ok: boolean; summary: string; completionDisposition?: SelfImplementCompletionDisposition; /** ★ I-9 — 화면 **전체**에서 수확한 `EVIDENCE`/`RESULT` 줄. 미주입 시 `summary`(꼬리 2000자) 폴백(무회귀). */ evidenceTranscript?: string; /** 자식 화면에서 이미 센 도구 호출 횟수. 미주입은 모름이지 0이 아니다. */ toolCalls?: number; /** 자식 실행이 관측한 종결 상태. 미주입은 모름이지 false/0이 아니다. */ terminalStatus?: ImplementTerminalStatus }>;
   /** Same-goal prior-run projection for rework diagnosis. Null distinguishes an unreadable ledger from an empty history. */
   priorRunsByGoalId?: (goalId: string, limit: number) => GoalPriorRuns | null;
   /** Authored goal document path recorded by the goal ledger; undefined means the provenance is unknown. */
@@ -1616,284 +1319,7 @@ function budgetReviewFindings(items: readonly string[]): ReviewFindingBudget {
   };
 }
 
-export type ObservationMeasurementBasis = 'new-observation-name' | 'existing-observation-fields' | 'no-observation';
-
-type ObservationCall = { name: string; payloadKeys: Set<string> };
-type DiffSourcePair = { path: string | undefined; before: string[]; after: string[] };
-
-function isRuntimeSourcePath(path: string | undefined): boolean {
-  if (path === undefined || !/\.[cm]?[jt]sx?$/i.test(path)) return false;
-  return !/(?:^|\/)(?:__fixtures__|fixtures|__snapshots__|snapshots?|test|tests|docs?|reports?|generated|dist|build|coverage)(?:\/|$)|\.(?:test|spec|snap|fixture)\.[cm]?[jt]sx?$/i.test(path);
-}
-
-function diffSourcePairs(diff: string): DiffSourcePair[] {
-  const pairs: DiffSourcePair[] = [];
-  let pair: DiffSourcePair = { path: undefined, before: [], after: [] };
-  const finishPair = (): void => {
-    if (pair.before.length || pair.after.length) pairs.push(pair);
-  };
-  for (const line of diff.split(/\r?\n/)) {
-    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-    if (header) {
-      finishPair();
-      pair = { path: header[2], before: [], after: [] };
-      continue;
-    }
-    const afterPath = /^\+\+\+ (?:b\/)?(.+)$/.exec(line);
-    if (afterPath) {
-      if (afterPath[1] !== '/dev/null') pair.path = afterPath[1];
-      continue;
-    }
-    if (/^(?:--- |@@|index |new file mode |deleted file mode |similarity index |rename (?:from|to) )/.test(line)) continue;
-    if (line.startsWith('+')) pair.after.push(line.slice(1));
-    else if (line.startsWith('-')) pair.before.push(line.slice(1));
-    else if (line.startsWith(' ')) {
-      pair.before.push(line.slice(1));
-      pair.after.push(line.slice(1));
-    }
-  }
-  finishPair();
-  return pairs;
-}
-
-function skipSourceTrivia(source: string, from: number): number {
-  let index = from;
-  while (index < source.length) {
-    if (/\s/.test(source[index]!)) {
-      index += 1;
-      continue;
-    }
-    if (source.startsWith('//', index)) {
-      index = source.indexOf('\n', index + 2);
-      return index < 0 ? source.length : skipSourceTrivia(source, index + 1);
-    }
-    if (source.startsWith('/*', index)) {
-      const end = source.indexOf('*/', index + 2);
-      index = end < 0 ? source.length : end + 2;
-      continue;
-    }
-    break;
-  }
-  return index;
-}
-
-type QuotedScan = { value: string | undefined; end: number; expressions: string[] };
-
-function scanTemplateExpression(source: string, from: number): { expression: string; end: number } | undefined {
-  let depth = 1;
-  for (let index = from; index < source.length; index += 1) {
-    const quoted = scanQuoted(source, index);
-    if (quoted) {
-      index = quoted.end - 1;
-      continue;
-    }
-    if (source.startsWith('//', index)) {
-      const end = source.indexOf('\n', index + 2);
-      index = end < 0 ? source.length : end;
-      continue;
-    }
-    if (source.startsWith('/*', index)) {
-      const end = source.indexOf('*/', index + 2);
-      index = end < 0 ? source.length : end + 1;
-      continue;
-    }
-    if (source[index] === '{') depth += 1;
-    else if (source[index] === '}' && --depth === 0) {
-      return { expression: source.slice(from, index), end: index + 1 };
-    }
-  }
-  return undefined;
-}
-
-function scanQuoted(source: string, from: number): QuotedScan | undefined {
-  const quote = source[from];
-  if (quote !== "'" && quote !== '"' && quote !== '`') return undefined;
-  let value = '';
-  const expressions: string[] = [];
-  for (let index = from + 1; index < source.length; index += 1) {
-    const char = source[index]!;
-    if (char === '\\') {
-      if (index + 1 < source.length) value += source[++index]!;
-      continue;
-    }
-    if (char === quote) return { value: expressions.length ? undefined : value, end: index + 1, expressions };
-    if (quote === '`' && char === '$' && source[index + 1] === '{') {
-      const parsed = scanTemplateExpression(source, index + 2);
-      if (!parsed) return undefined;
-      expressions.push(parsed.expression);
-      index = parsed.end - 1;
-      continue;
-    }
-    value += char;
-  }
-  return undefined;
-}
-
-function callArguments(source: string, openParen: number): { args: string[]; end: number } | undefined {
-  const args: string[] = [];
-  let start = openParen + 1;
-  const stack = ['('];
-  for (let index = start; index < source.length; index += 1) {
-    const quoted = scanQuoted(source, index);
-    if (quoted) {
-      index = quoted.end - 1;
-      continue;
-    }
-    if (source.startsWith('//', index)) {
-      const end = source.indexOf('\n', index + 2);
-      index = end < 0 ? source.length : end;
-      continue;
-    }
-    if (source.startsWith('/*', index)) {
-      const end = source.indexOf('*/', index + 2);
-      index = end < 0 ? source.length : end + 1;
-      continue;
-    }
-    const char = source[index]!;
-    if (char === '(' || char === '{' || char === '[') stack.push(char);
-    else if (char === ')' || char === '}' || char === ']') {
-      const expected = char === ')' ? '(' : char === '}' ? '{' : '[';
-      if (stack.at(-1) !== expected) return undefined;
-      stack.pop();
-      if (!stack.length) {
-        args.push(source.slice(start, index).trim());
-        return { args, end: index + 1 };
-      }
-    } else if (char === ',' && stack.length === 1) {
-      args.push(source.slice(start, index).trim());
-      start = index + 1;
-    }
-  }
-  return undefined;
-}
-
-function objectPayloadKeys(source: string): Set<string> {
-  const keys = new Set<string>();
-  let index = skipSourceTrivia(source, 0);
-  if (source[index] !== '{') return keys;
-  let depth = 0;
-  while (index < source.length) {
-    const quoted = scanQuoted(source, index);
-    if (quoted) {
-      if (quoted.value !== undefined && depth === 1 && source[skipSourceTrivia(source, quoted.end)] === ':') keys.add(quoted.value);
-      index = quoted.end;
-      continue;
-    }
-    if (source.startsWith('//', index) || source.startsWith('/*', index)) {
-      index = skipSourceTrivia(source, index);
-      continue;
-    }
-    const char = source[index]!;
-    if (char === '{') depth += 1;
-    else if (char === '}') depth -= 1;
-    else if (depth === 1 && /[A-Za-z_$]/.test(char)) {
-      const identifier = /^[A-Za-z_$][\w$]*/.exec(source.slice(index))?.[0];
-      if (identifier) {
-        const end = index + identifier.length;
-        if (source[skipSourceTrivia(source, end)] === ':') keys.add(identifier);
-        index = end;
-        continue;
-      }
-    }
-    index += 1;
-  }
-  return keys;
-}
-
-function observationCalls(source: string): ObservationCall[] {
-  const calls: ObservationCall[] = [];
-  for (let index = 0; index < source.length;) {
-    const next = skipSourceTrivia(source, index);
-    if (next !== index) {
-      index = next;
-      continue;
-    }
-    const quoted = scanQuoted(source, index);
-    if (quoted) {
-      for (const expression of quoted.expressions) calls.push(...observationCalls(expression));
-      index = quoted.end;
-      continue;
-    }
-    const callee = /^(?:debug\.log|observe[A-Za-z0-9_]*)\b/.exec(source.slice(index))?.[0];
-    if (!callee) {
-      index += 1;
-      continue;
-    }
-    const openParen = skipSourceTrivia(source, index + callee.length);
-    if (source[openParen] !== '(') {
-      index += callee.length;
-      continue;
-    }
-    const parsed = callArguments(source, openParen);
-    if (!parsed) {
-      index += callee.length;
-      continue;
-    }
-    const nameIndex = callee === 'debug.log' ? 1 : 0;
-    const name = scanQuoted(parsed.args[nameIndex] ?? '', 0)?.value;
-    if (name !== undefined) {
-      const category = callee === 'debug.log' ? scanQuoted(parsed.args[0] ?? '', 0)?.value : undefined;
-      const payloadIndex = callee === 'debug.log' ? 2 : 1;
-      calls.push({ name: `${callee}:${category ?? ''}:${name}`, payloadKeys: objectPayloadKeys(parsed.args[payloadIndex] ?? '') });
-    }
-    for (const arg of parsed.args) calls.push(...observationCalls(arg));
-    index = parsed.end;
-  }
-  return calls;
-}
-
-function callsByName(calls: readonly ObservationCall[]): Map<string, Set<string>> {
-  const result = new Map<string, Set<string>>();
-  for (const call of calls) {
-    const keys = result.get(call.name) ?? new Set<string>();
-    for (const key of call.payloadKeys) keys.add(key);
-    result.set(call.name, keys);
-  }
-  return result;
-}
-
-/** A literal runtime observation absent from the complete baseline name set is new; otherwise any added
- * call or top-level payload property on a baseline name counts as an existing-observation field extension. */
-export function classifyObservationMeasurement(diff: string, baselineSource = ''): ObservationMeasurementBasis {
-  const pairs = diffSourcePairs(diff).filter((pair) => isRuntimeSourcePath(pair.path));
-  const baselineCalls = callsByName(observationCalls(baselineSource));
-  for (const pair of pairs) {
-    for (const call of observationCalls(pair.before.join('\n'))) {
-      const keys = baselineCalls.get(call.name) ?? new Set<string>();
-      for (const key of call.payloadKeys) keys.add(key);
-      baselineCalls.set(call.name, keys);
-    }
-  }
-
-  let existingObservationExtended = false;
-  for (const pair of pairs) {
-    const before = callsByName(observationCalls(pair.before.join('\n')));
-    const after = callsByName(observationCalls(pair.after.join('\n')));
-    for (const [name, afterKeys] of after) {
-      if (!baselineCalls.has(name)) return 'new-observation-name';
-      const beforeKeys = before.get(name);
-      if (!beforeKeys || [...afterKeys].some((key) => !beforeKeys.has(key))) existingObservationExtended = true;
-    }
-  }
-  return existingObservationExtended ? 'existing-observation-fields' : 'no-observation';
-}
-
-function baselineObservationSource(cwd: string, base: string): string | undefined {
-  const matching = runGitCommand(cwd, [
-    'grep', '-l', '-I', '-E', '(debug[.]log|observe[A-Za-z0-9_]*)', base, '--',
-    '*.ts', '*.tsx', '*.mts', '*.mtsx', '*.cts', '*.ctsx', '*.js', '*.jsx', '*.mjs', '*.cjs',
-  ], { encoding: 'utf8' });
-  if (matching.status !== 0 && matching.status !== 1) return undefined;
-  const sources: string[] = [];
-  for (const matched of matching.stdout.split(/\r?\n/).filter(Boolean)) {
-    const path = matched.startsWith(`${base}:`) ? matched.slice(base.length + 1) : matched;
-    if (!isRuntimeSourcePath(path)) continue;
-    const shown = runGitCommand(cwd, ['show', `${base}:${path}`], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
-    if (shown.status !== 0) return undefined;
-    sources.push(shown.stdout);
-  }
-  return sources.join('\n');
-}
+export { classifyObservationMeasurement, type ObservationMeasurementBasis } from './observation-measurement.js';
 
 export interface GoalExecutionRecord {
   runId: string;
@@ -2438,6 +1864,8 @@ export function buildRefutationGuidance(): string {
 export type { SelfImplementStage } from './run-status-mapping.js';
 
 export interface SelfImplementResult {
+  implementAbortReason?: ReturnType<typeof implementAbortClass>;
+  implementTerminalStatus?: ImplementTerminalStatus;
   /** ⭐ 이 시도가 «어떻게 걸었나» — 노드 진입 순서. 호출부가 `onNodeEntry` 를 주면 채워진다.
    *  🩸 2026-09-08 이전: 걸음이 런 «안»에서 끝나 런 슈퍼바이저가 「요약 판정」만 봤다.
    *  ⛔ 비어 있으면 «싣지 않는다» — 「안 걸었다」와 「관측을 안 붙였다」를 같은 값으로 두지 않기 위해서다. */
@@ -4686,12 +4114,15 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
           goalText,
         });
         const missingTargets = scopeBlocked && goalText ? detectScopeStopContradiction(goalText).missingWiringTargets : [];
+        // Preserve the generic stop contract for legacy seams without child exit facts or a recognizable cause.
+        const abortReason = addressedResult.implementAbortReason;
+        const childStop = abortReason && (addressedResult.implementTerminalStatus || abortReason !== 'other');
         const stopInput = { runId, ...(opts.goalId ? { goalId: opts.goalId } : {}), shardIdentity,
           site: envDeficitStop ? 'gate-env-deficit' : aborted ? 'implement-aborted' : 'merge-hold',
           class: envDeficitStop
             ? 'env-unrelated'
             : aborted
-              ? (abortedTerminationCause ? 'pod-died' : scopeBlocked ? 'scope-blocked' : 'unclassified')
+              ? (abortedTerminationCause ? 'pod-died' : scopeBlocked ? 'scope-blocked' : childStop ? 'implement-aborted' : 'unclassified')
               : classifyMergeHoldStop(reason),
           cause: envDeficitStop
             ? addressedResult.detail ?? 'gate environment deficit'
@@ -4702,7 +4133,7 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
                   ? (missingTargets.length
                     ? `scope-blocked: stop-if-out-of-list conflicts with unlisted wiring target(s): ${missingTargets.join(', ')}`
                     : 'scope-blocked: zero-change aborted under scope/stop-if-out-of-list constraint')
-                  : 'implement aborted')
+                  : childStop ? `implement aborted (${abortReason})` : 'implement aborted')
               : `merge held: ${reason}`,
           evidenceRef: addressedResult.prUrl ?? `run-ledger:${runId}:${aborted ? 'implemented' : 'merge-decision'}`,
           nextMove: envDeficitStop
@@ -4793,6 +4224,7 @@ export async function runSelfImplement(opts: SelfImplementOptions): Promise<Self
         ...(capturedGraphRunId ? { graphRunId: capturedGraphRunId } : {}),
         ok: false,
         ...(harvestable ? { harvestable: true } : {}),
+        ...(e.step === 'implement' ? { implementAbortReason: 'wallclock' as const } : {}),
         stage: 'timed-out',
         node: 'implement',
         ...resolveRunOutcome({ termination: 'abandoned' }),
@@ -8071,7 +7503,7 @@ async function runSelfImplementInner(
             grokCredential, alternateQuotaExhausted: codexQuota.exhausted ?? null });
         }
       }
-      implementPromise = s.implement({
+      implementPromise = implementWithBudgetRetry(s.implement, {
       sessionId, cwd: wt.path, feature, runId, shardIdentity, signal: implementAbortController.signal,
       ...(harnessSeededPaths.length ? { harnessSeededPaths } : {}),
       onSurfaceProgress: (line) => progress('implementing', line.trimEnd()),
@@ -8489,7 +7921,7 @@ async function runSelfImplementInner(
         if (eligible.length) {
           inspectStaleReverts(revertGuardTargetPaths(roundGoal, goalDocument)); // E3 — refine 뒤 v2 «대상 경로»
           const message = `self-implement: ${prTitle(opts.feature, opts.goalFile)}`;
-          let outcome: { ok: boolean; out: string };
+          let outcome: { ok: boolean; out: string; committed?: boolean };
           try {
             outcome = (s.commitFinishedChildWork ?? ((cwd, paths, title) => {
               const env = { ...process.env };
@@ -8508,7 +7940,15 @@ async function runSelfImplementInner(
               // FINISHED-CHILD-MERGE-COMMIT (12-10 08:5x XS5: every LAND-REPAIR capsule died «cannot do a partial commit during a
               // merge»): a merge in progress (the repair child ran `git merge origin/main`) is concluded with the whole index — git
               // refuses a pathspec commit there. Otherwise --only commits these paths even when unrelated edits were staged before.
-              const merging = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']).status === 0;
+              const merge = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+              const merging = merge.status === 0;
+              if (!merging) {
+                if (merge.status !== 1) return { ok: false, out: merge.stderr || merge.error?.message || 'MERGE_HEAD check failed' };
+                // An earlier round may already have committed every declared path.
+                const diff = git(['diff', '--cached', '--quiet', '--', ...paths]);
+                if (diff.status === 0) return { ok: true, committed: false, out: '' };
+                if (diff.status !== 1) return { ok: false, out: diff.stderr || diff.error?.message || 'git diff failed' };
+              }
               const commit = git(merging ? ['commit', '--no-edit', '-m', title] : ['commit', '-m', title, '--only', '--', ...paths]);
               return { ok: commit.status === 0, out: commit.stderr || commit.stdout || commit.error?.message || '' };
             }))(wt.path, eligible, message);
@@ -8517,9 +7957,9 @@ async function runSelfImplementInner(
           }
           finishedChildCommitMissing = !outcome.ok;
           finishedChildCommitFailure = outcome.ok ? undefined : outcome.out;
-          finishedChildCommitted = outcome.ok;
+          finishedChildCommitted = outcome.ok && outcome.committed !== false;
           observe('finished-child-commit', {
-            round, status: outcome.ok ? 'committed' : 'commit-missing', paths: eligible,
+            round, status: !outcome.ok ? 'commit-missing' : finishedChildCommitted ? 'committed' : 'unchanged', paths: eligible,
             ...(outcome.ok ? {} : { reason: outcome.out.slice(0, 500) }),
           }, outcome.ok ? {} : { level: 'warn' });
         } else {
@@ -8634,7 +8074,9 @@ async function runSelfImplementInner(
       finalizeSupervisorDeliveries('next-round-implement-not-ok');
       const abort = buildImplementAbortRecord(impl.summary, impl.terminalStatus);
       const progressLine = formatImplementAbortProgressLine(abort.reason, impl.toolCalls);
+      const implementAbortReason = impl.terminalStatus?.timedOut ? 'wallclock' : implementAbortClass(impl.summary);
       observe('implement-abort-reason', {
+        implementAbortReason,
         hasReason: progressLine !== IMPLEMENT_ABORT_PROGRESS_BASE,
         // ⭐ 단위를 이름에 담는다(`R-CLM16`) — 「글자 수」와 UTF-16 코드 «단위»는 다르다.
         reasonCodePoints: Array.from(abort.reason).length,
@@ -8655,6 +8097,7 @@ async function runSelfImplementInner(
       });
       const implementationStop = impl.summary.split(/\r?\n/u, 1)[0]?.trim().slice(0, 240);
       return finishIteration({ ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }),
+        implementAbortReason, ...(impl.terminalStatus ? { implementTerminalStatus: impl.terminalStatus } : {}),
         ...(tddEvidenceFailure ? { terminationReason: tddEvidenceFailure.reason, tddEvidenceFailure }
           : goalOnlyReworkExhausted ? { terminationReason: 'goal-only-rework-exhausted' as const }
             : { terminationReason: implementationStop || 'implementation-did-not-converge', terminationDetail: implementationStop || 'implementation did not converge' }),
@@ -8666,7 +8109,7 @@ async function runSelfImplementInner(
       finalizeSupervisorDeliveries('finished-child-commit-missing');
       const detail = `finished child changes could not be committed: ${finishedChildCommitFailure ?? 'commit failed'}`;
       progress('aborted', detail);
-      return finishIteration({ ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, detail });
+      return finishIteration({ ok: false, stage: 'aborted', node: 'implement', implementAbortReason: implementAbortClass(detail), ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, detail });
     }
 
     // Measure the existing declared-target boundary after implementation, before gate/PR.

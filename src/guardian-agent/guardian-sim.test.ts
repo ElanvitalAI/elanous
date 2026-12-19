@@ -92,9 +92,18 @@ describe('guardian sim — seeds 1–5 reproduce 07:3x (msb1 135/32 · 234 orpha
     });
   }
 
-  test('no local headroom → paid VM escalated to OP, never started; no scale-up', () => {
+  test('no local headroom · idle hands → DSP assign signal, no paid VM card (GUARDIAN-PAID-VM-CARD-GATE)', () => {
     const h = harness(1, { allLoaded: true });
     const r = runGuardian(h.view(T0), h.ports);
+    expect(r.escalations).toHaveLength(0);
+    expect(h.posts.some(p => p.to === 'DSP' && p.body.includes('배정 문제'))).toBe(true);
+  });
+
+  test('no local headroom · idle 0 · ready > 200 held 30 min → paid VM escalated to OP, never started; no scale-up', () => {
+    const hands: HandIn[] = [{ seat: 'TC-H-3', host: 'minim5', state: 'working', idleMs: 0 }];
+    const h = harness(1, { allLoaded: true, ready: { total: 245, p0: 0 }, hands });
+    expect(runGuardian(h.view(T0), h.ports).escalations).toHaveLength(0); // first sight — sustain window starts
+    const r = runGuardian(h.view(new Date(T0.getTime() + 35 * 60_000)), h.ports);
     expect(r.escalations).toHaveLength(1);
     expect(h.posts.find(p => p.key.startsWith('paid-vm'))).toMatchObject({ to: 'OP' });
     expect(h.posts.some(p => p.key.startsWith('scale-up'))).toBe(false);

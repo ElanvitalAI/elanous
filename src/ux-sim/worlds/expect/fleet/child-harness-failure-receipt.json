@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHILD-HARNESS-FAILURE-RECEIPT": {
+      "expect": "green",
+      "reason": "A failed child graph must collect a blocked receipt with the failure and run id, never a success or PR.",
+      "greenSince": "2026-12-11"
+    }
+  }
+}

@@ -1,12 +1,13 @@
 import { join } from 'node:path';
 import { runHostDoctor, type HostDoctorRemote, type HostDoctorReport } from '../../../fleet/host-doctor.js';
 import { readResourceLedger, recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
+import { loadHostHealPolicy } from '../../../kit/host-liveness/host-heal-act.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 const id = 'GUARDIAN-HOST-TAILNET-ROUTE-HEAL';
 const host = 'host-a';
 const lan = '192.168.7.12';
-const reconnect = 'tailscale down && tailscale up --accept-routes';
+const reconnect = loadHostHealPolicy().reconnect.darwin!; // the one darwin reconnect command (host_doctor_tailnet_route)
 const route = (report: HostDoctorReport) => report.checks.find(check => check.id === 'tailnet.route');
 
 function fixture(ctx: SimWorldScenarioContext, opts: { timedOut?: boolean; noCli?: boolean; heal?: boolean } = {}) {

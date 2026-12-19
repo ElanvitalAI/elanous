@@ -15,6 +15,13 @@
 // 세 얼굴 — 관측: `eln world host proposals` ⊕ `eln world host show <h>` (cognition rows) ⊕ the reply mail · 판단 근거:
 //   graphs/policies/host-registry.yaml `proposals:` ⊕ the host's observations · 수복과 인계: applied = the guardian's own write
 //   (reversible by the next proposal) · refused / left for CROWN = named in the reply, the proposer re-proposes or asks 대표.
+//
+// GUARDIAN-DIRECTOR-PRIORITY (대표 12-19 07:2x «호스트 태그 등은 수호자가 대신 적용하되, DIRECTOR 의 요청이 최우선으로 처리되는
+// 구조»): a proposal by a `priority_from` seat (DIRECTOR · OP) whose pane seat the els server confirmed (`byConfirmed`) goes to the
+// head of the queue — before every older proposal, outside consume_per_tick, and the pulse answers the queue before its own probes and
+// health tick. Only the order changes: apply_from, the write door's checks and the failed-probe refusal stay as they are.
+// `overduePriority(…)` names a priority proposal still unanswered past priority_alarm_min (shadow / off / a failing pass) — the pulse
+// alarms the proposer and the guardian's supervisor once per proposal.
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { hostRegistryPolicyPath } from '../kit/resource-facts/host-tags.js';
@@ -27,11 +34,22 @@ export interface ProposalPolicy {
   readonly applyFrom: readonly string[];
   readonly readyBlockOnFailedObservationMin: number;
   readonly dedupeMin: number;
+  /** GUARDIAN-DIRECTOR-PRIORITY: proposers whose confirmed proposal heads the queue (default DIRECTOR · OP). */
+  readonly priorityFrom: readonly string[];
+  /** a priority proposal unanswered this long → one alarm (default 6 min ≈ 3 guardian pulses). */
+  readonly priorityAlarmMin: number;
 }
 
 const posNum = (v: unknown, key: string): number => {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`host-registry policy: proposals.${key} must be a number ≥ 0`);
   return v;
+};
+
+/** The seats that speak for the CEO console (the OP face): DIRECTOR (the eln TUI seat · 대표 12-19) ⊕ OP (its address until cutover). */
+export const DEFAULT_PRIORITY_FROM: readonly string[] = ['DIRECTOR', 'OP'];
+const strList = (v: unknown, key: string): string[] => {
+  if (!Array.isArray(v) || !v.every(x => typeof x === 'string')) throw new Error(`host-registry policy: proposals.${key} must be a string list`);
+  return v as string[];
 };
 
 /** Strict parse of the `proposals:` block (throws naming the bad key). */
@@ -47,6 +65,8 @@ export function parseProposalPolicy(text: string): ProposalPolicy {
     applyFrom: from as string[],
     readyBlockOnFailedObservationMin: posNum(p.ready_block_on_failed_observation_min, 'ready_block_on_failed_observation_min'),
     dedupeMin: posNum(p.dedupe_min, 'dedupe_min'),
+    priorityFrom: p.priority_from === undefined ? DEFAULT_PRIORITY_FROM : strList(p.priority_from, 'priority_from'),
+    priorityAlarmMin: p.priority_alarm_min === undefined ? 6 : posNum(p.priority_alarm_min, 'priority_alarm_min'),
   };
 }
 
@@ -66,6 +86,8 @@ const sameProposal = (a: WorldHostProposalEvent, b: WorldHostProposalEvent): boo
 
 /** The cognition row key that marks one proposal answered. */
 export const proposalKey = (p: Pick<WorldHostProposalEvent, 'by' | 'host' | 'op' | 'at'>): string => `host-proposal:${p.by}:${p.host}:${p.op}:${p.at}`;
+/** The cognition row key that marks a priority answer's reply delivered (GUARDIAN-DIRECTOR-PRIORITY r1). */
+export const repliedKey = (proposal: string): string => `${proposal}:replied`;
 
 /** Pure: the earlier equal non-applied row within the window (newest first scan · stops past the window), or null.
  *  A `proposed` row the guardian already answered is not a repeat — a re-proposal after an answer is a new request. */
@@ -93,6 +115,8 @@ export interface ProposalAnswer {
   readonly why: string;
   /** the write result when the guardian wrote (applied · noop · refused) */
   readonly write?: HostWritePlan['result'];
+  /** answered at the head of the queue (GUARDIAN-DIRECTOR-PRIORITY) */
+  readonly priority?: boolean;
 }
 
 export interface ConsumeDeps {
@@ -104,8 +128,9 @@ export interface ConsumeDeps {
   write(w: HostWrite): HostWritePlan;
   /** append the answer rows */
   record(rows: readonly WorldHostCognitionEvent[]): void;
-  /** one reply mail to the proposer · absent = no mail */
-  reply?(key: string, to: string, body: string): void;
+  /** one reply mail to the proposer · absent = no mail. A priority reply counts as delivered only when this neither throws nor
+   *  returns null / false (the pulse's post returns null on a failed append) — undelivered ones are re-posted next pass. */
+  reply?(key: string, to: string, body: string): unknown;
   /** the guardian's writer name (default loop:guardian) */
   readonly by?: string;
 }
@@ -114,9 +139,17 @@ export interface ConsumeReport {
   readonly at: string;
   readonly pending: number;
   readonly answered: ProposalAnswer[];
+  /** priority replies re-posted this pass (their first post failed) */
+  readonly resent?: number;
 }
 
 const isFrom = (by: string, list: readonly string[]): boolean => list.some(w => w.toLowerCase() === by.trim().toLowerCase());
+/** A queue-head proposal: a priority_from seat ⊕ an apply_from seat ⊕ the els server confirmed the seat (a typed --by is not enough). */
+export const isPriorityProposal = (x: Pick<WorldHostProposalEvent, 'by' | 'byConfirmed'>, p: ProposalPolicy): boolean =>
+  x.byConfirmed === true && isFrom(x.by, p.priorityFrom) && isFrom(x.by, p.applyFrom);
+/** Queue order: priority proposals first, then oldest first (a stable sort keeps time order inside each band). */
+const queueOrder = (p: ProposalPolicy) => (a: WorldHostProposalEvent, b: WorldHostProposalEvent): number =>
+  (Number(isPriorityProposal(b, p)) - Number(isPriorityProposal(a, p))) || (Date.parse(a.at) - Date.parse(b.at));
 
 /** Pure-ish (deps injected): one pass over the proposal queue — oldest first, at most consume_per_tick applied/refused answers. */
 export function consumeProposals(d: ConsumeDeps): ConsumeReport {
@@ -130,46 +163,116 @@ export function consumeProposals(d: ConsumeDeps): ConsumeReport {
     else if (e.event === 'world-host-proposal' && (e as WorldHostProposalEvent).result === 'proposed') proposals.push(e as WorldHostProposalEvent);
     else if (e.event === 'world-host-observation') observations.push(e as unknown as { host: string; at: string; ok: boolean; signal: string });
   }
-  const pending = proposals.filter(x => !answered.has(proposalKey(x))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const pending = proposals.filter(x => !answered.has(proposalKey(x))).sort(queueOrder(p));
+  // GUARDIAN-DIRECTOR-PRIORITY r1: a priority answer whose reply never went out (post failed) is re-posted this pass, same key.
+  const cognitionOf = new Map<string, WorldHostCognitionEvent>();
+  for (const e of events) if (e.event === 'world-host-cognition') cognitionOf.set((e as WorldHostCognitionEvent).changeKey, e as WorldHostCognitionEvent);
+  // No age cap: an answer stays owed until delivered, however long the post outage (r1b).
+  const unreplied = d.reply ? proposals.filter(x => isPriorityProposal(x, p) && answered.has(proposalKey(x)) && !answered.has(repliedKey(proposalKey(x)))) : [];
   const out: ProposalAnswer[] = [];
   let budget = p.consumePerTick;
+  // GUARDIAN-DIRECTOR-PRIORITY r5 ② (the regression this PR's reorder would open): the units a priority proposal set this pass
+  // (host × unit) — the ordinary budget must not overwrite them later in the same pass. Units: one per tag (add ⊕ remove of the same tag collide · another tag does not) · `state` for add · retire · rm ·
+  // restore · one per other field (capacity per key). A non-priority row loses only the units the console set: the rest still applies.
+  const won = new Set<string>();
+  const STATE_OPS = new Set(['add', 'retire', 'rm', 'restore']);
+  const unitsOf = (x: WorldHostProposalEvent): string[] => {
+    const u: string[] = STATE_OPS.has(x.op) ? ['state'] : [];
+    for (const [k, v] of Object.entries(x.change)) {
+      if ((k === 'addTags' || k === 'removeTags') && Array.isArray(v)) for (const t of v) u.push(`tag:${String(t)}`);
+      else if (k === 'capacity' && v && typeof v === 'object') for (const c of Object.keys(v)) u.push(`capacity.${c}`);
+      else u.push(k);
+    }
+    return u.map(n => `${x.host}\u0000${n}`);
+  };
+  /** The non-priority change minus the units the console set this pass — null when nothing of it may still apply. */
+  const remainder = (x: WorldHostProposalEvent): Record<string, unknown> | null => {
+    const hit = (n: string) => won.has(`${x.host}\u0000${n}`);
+    if (STATE_OPS.has(x.op) && hit('state')) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(x.change)) {
+      if ((k === 'addTags' || k === 'removeTags') && Array.isArray(v)) { const keep = v.filter(t => !hit(`tag:${String(t)}`)); if (keep.length) out[k] = keep; }
+      else if (k === 'capacity' && v && typeof v === 'object') { const keep = Object.fromEntries(Object.entries(v).filter(([c]) => !hit(`capacity.${c}`))); if (Object.keys(keep).length) out[k] = keep; }
+      else if (!hit(k)) out[k] = v;
+    }
+    return Object.keys(out).length || STATE_OPS.has(x.op) ? out : null;
+  };
   for (const x of pending) {
     const key = proposalKey(x);
     const age = nowMs - Date.parse(x.at);
-    if (!(age <= p.maxAgeHours * 3600_000)) { out.push({ key, proposal: x, verdict: 'expired', why: `older than ${p.maxAgeHours}h — never applied late; re-propose if it still holds` }); continue; }
+    const priority = isPriorityProposal(x, p);
+    const pr = priority ? { priority } : {};
+    if (!(age <= p.maxAgeHours * 3600_000)) { out.push({ key, proposal: x, verdict: 'expired', ...pr, why: `older than ${p.maxAgeHours}h — never applied late; re-propose if it still holds` }); continue; }
     // superseded only by a newer row asking for the same fields (a later health set does not swallow an earlier tag change)
     const fields = JSON.stringify(Object.keys(x.change).sort());
-    const newer = pending.find(y => y !== x && y.by === x.by && y.host === x.host && y.op === x.op && JSON.stringify(Object.keys(y.change).sort()) === fields && Date.parse(y.at) > Date.parse(x.at));
-    if (newer) { out.push({ key, proposal: x, verdict: 'superseded', why: `a newer ${x.op} by ${x.by} for ${x.host} (${newer.at}) is the one answered` }); continue; }
+    // GUARDIAN-DIRECTOR-PRIORITY r5 ①: a confirmed priority row is out of the newer/supersede search for any unconfirmed row
+    // (only a newer confirmed one replaces it) · the general same-pass conflict model = EDGE cell GUARDIAN-DIRECTOR-CONFLICT-RESOLVE
+    const newer = pending.find(y => y !== x && y.by === x.by && y.host === x.host && y.op === x.op && JSON.stringify(Object.keys(y.change).sort()) === fields && Date.parse(y.at) > Date.parse(x.at)
+      && (isPriorityProposal(y, p) || !isPriorityProposal(x, p)));
+    if (newer) { out.push({ key, proposal: x, verdict: 'superseded', ...pr, why: `a newer ${x.op} by ${x.by} for ${x.host} (${newer.at}) is the one answered` }); continue; }
     if (!isFrom(x.by, p.applyFrom)) { out.push({ key, proposal: x, verdict: 'left-for-crown', why: `${x.by} is not in proposals.apply_from (${p.applyFrom.join(' · ')}) — CROWN reviews it` }); continue; }
-    if (budget <= 0) continue;
-    budget--;
-    if (x.change.health === 'ready') {
+    if (!priority && budget <= 0) continue;   // a priority proposal never waits for the per-tick budget · no budget = stays pending
+    // r5 ② after apply_from and the budget gate (r1e): a CROWN-bound row stays left-for-crown, a row without budget stays pending
+    const clash = !priority && unitsOf(x).some(u => won.has(u));
+    const change = clash ? remainder(x) : x.change;
+    if (change === null) { out.push({ key, proposal: x, verdict: 'superseded', why: `a confirmed priority request set ${x.host} ${x.op} ${JSON.stringify(x.change)} this pass — it stands; re-propose to change it` }); continue; }
+    if (!priority) budget--;
+    if (change.health === 'ready') {
       const win = nowMs - p.readyBlockOnFailedObservationMin * MIN_MS;
       const last = observations.filter(o => o.host === x.host && Date.parse(o.at) >= win).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-      if (last && !last.ok) { out.push({ key, proposal: x, verdict: 'refused', why: `${x.host} latest observation ${last.signal} failed at ${last.at} — not ready by a word; the health tick lifts it when ssh ⊕ tailnet answer` }); continue; }
+      if (last && !last.ok) { out.push({ key, proposal: x, verdict: 'refused', ...(priority ? { priority } : {}), why: `${x.host} latest observation ${last.signal} failed at ${last.at} — not ready by a word; the health tick lifts it when ssh ⊕ tailnet answer` }); continue; }
     }
     // the proposal's change first: it can never override op · host · by · reason
-    const w: HostWrite = { ...(x.change as Partial<HostWrite>), op: x.op as HostWrite['op'], host: x.host, by, reason: `proposal ${x.by}@${x.at}: ${x.reason}`.slice(0, 1000) };
+    const w: HostWrite = { ...(change as Partial<HostWrite>), op: x.op as HostWrite['op'], host: x.host, by, reason: `proposal ${x.by}@${x.at}: ${x.reason}`.slice(0, 1000) };
     let plan: HostWritePlan | null = null;
-    try { plan = d.write(w); } catch (e) { out.push({ key, proposal: x, verdict: 'refused', why: `write failed — ${e instanceof Error ? e.message : String(e)}` }); continue; }
+    try { plan = d.write(w); } catch (e) { out.push({ key, proposal: x, verdict: 'refused', ...(priority ? { priority } : {}), why: `write failed — ${e instanceof Error ? e.message : String(e)}` }); continue; }
     const ok = plan.result === 'applied' || plan.result === 'noop';
-    out.push({ key, proposal: x, verdict: ok ? 'applied' : 'refused', why: plan.why, write: plan.result });
+    if (ok && priority) for (const u of unitsOf(x)) won.add(u);
+    const trimmed = clash ? ` · applied without what a confirmed priority request set this pass (${JSON.stringify(x.change)} → ${JSON.stringify(change)})` : '';
+    out.push({ key, proposal: x, verdict: ok ? 'applied' : 'refused', why: `${plan.why}${trimmed}`, write: plan.result, ...(priority ? { priority } : {}) });
   }
   if (out.length) {
     d.record(out.map(a => ({ event: 'world-host-cognition' as const, at, by, host: a.proposal.host, changeKey: a.key,
       cognition: `proposal by ${a.proposal.by} (${a.proposal.at}): ${a.proposal.op} ${JSON.stringify(a.proposal.change)} — ${a.proposal.reason}`.slice(0, 1000),
       action: `${a.verdict}: ${a.why}`.slice(0, 1000), result: a.verdict === 'applied' ? 'acted' as const : 'no-action' as const })));
-    if (d.reply) for (const a of out) {
-      if (!isFrom(a.proposal.by, p.applyFrom)) continue;
-      try { d.reply(`${a.key}:answer`, a.proposal.by, `[수호자 · 원장 제안 회신] ${a.proposal.host} ${a.proposal.op} ${JSON.stringify(a.proposal.change)} (${a.proposal.at}) → ${a.verdict} — ${a.why}`); } catch { /* the cognition row is the answer */ }
-    }
   }
-  return { at, pending: pending.length, answered: out };
+  const replied: WorldHostCognitionEvent[] = [];
+  const send = (x: WorldHostProposalEvent, key: string, priority: boolean, result: string): void => {
+    let ok = false;
+    try { const r = d.reply!(`${key}:answer`, x.by, `[수호자 · ${priority ? '우선 처리 회신' : '원장 제안 회신'}] ${x.host} ${x.op} ${JSON.stringify(x.change)} (${x.at}) → ${result}`); ok = r !== null && r !== false; }
+    catch { ok = false; }   // the cognition row is the answer; a priority reply is retried next pass
+    if (ok && priority) replied.push({ event: 'world-host-cognition', at, by, host: x.host, changeKey: repliedKey(key),
+      cognition: `reply to ${x.by} for ${key}`.slice(0, 1000), action: 'replied', result: 'acted' });
+  };
+  if (d.reply) {
+    for (const x of unreplied) { const key = proposalKey(x); send(x, key, true, cognitionOf.get(key)?.action ?? 'answered'); }
+    for (const a of out) if (isFrom(a.proposal.by, p.applyFrom)) send(a.proposal, a.key, a.priority === true, `${a.verdict} — ${a.why}`);
+  }
+  if (replied.length) d.record(replied);
+  return { at, pending: pending.length, answered: out, ...(unreplied.length ? { resent: unreplied.length } : {}) };
+}
+
+/** Pure: priority proposals still unanswered past priority_alarm_min (and inside max_age) — oldest first. The pulse alarms each once. */
+export function overduePriority(events: readonly { event: string }[], p: ProposalPolicy, now: Date): WorldHostProposalEvent[] {
+  const answered = new Set<string>(); const rows: WorldHostProposalEvent[] = [];
+  for (const e of events) {
+    if (e.event === 'world-host-cognition') answered.add((e as WorldHostCognitionEvent).changeKey);
+    else if (e.event === 'world-host-proposal' && (e as WorldHostProposalEvent).result === 'proposed') rows.push(e as WorldHostProposalEvent);
+  }
+  const nowMs = now.getTime();
+  // not answered, or answered but its reply never went out (GUARDIAN-DIRECTOR-PRIORITY r1)
+  // an unanswered one inside max_age (past it the pass answers «expired» — which is owed a reply too) · an answered-but-unreplied one
+  // at any age (the answer is owed until the post goes through · r1b)
+  return rows.filter(x => isPriorityProposal(x, p)).filter(x => {
+    const age = nowMs - Date.parse(x.at); if (!(age > p.priorityAlarmMin * MIN_MS)) return false;
+    if (!answered.has(proposalKey(x))) return age <= p.maxAgeHours * 3600_000;
+    return !answered.has(repliedKey(proposalKey(x)));
+  })
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 /** The live pass: the lease ledger · writeHost(loop:guardian) · cognition rows appended · reply through the pulse's post. */
-export function liveConsumeProposals(now = new Date(), opts: { ledgerPath?: string; reply?: (key: string, to: string, body: string) => void } = {}): ConsumeReport | null {
+export function liveConsumeProposals(now = new Date(), opts: { ledgerPath?: string; reply?: (key: string, to: string, body: string) => unknown } = {}): ConsumeReport | null {
   const policy = tryProposalPolicy();
   if (!policy) return null;
   /* eslint-disable @typescript-eslint/no-require-imports */

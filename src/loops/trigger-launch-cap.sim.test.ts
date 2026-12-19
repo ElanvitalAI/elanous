@@ -57,7 +57,7 @@ function world(ids: readonly string[], policy: RunTimeoutPolicy, load: { load1: 
       load: () => load,
     },
   };
-  for (const id of ids) registerTrigger(db, decl(id), { now: new Date(T0 - MIN) });
+  for (const id of ids) registerTrigger(db, { ...decl(id), owner: id }, { now: new Date(T0 - MIN) });
   return { db, deps, root, stateRoot, advance: (ms: number) => { clock += ms; } };
 }
 
@@ -184,7 +184,7 @@ test('a tick with room still records one launch-cap row', async () => {
   try {
     const events = await tickTriggers(w.db, w.deps);
     expect(launchedIn(events).length).toBe(3);
-    expect(events.filter(e => e.event === 'launch-cap').map(e => e.detail)).toEqual(['started 3 · window 3/4 · deferred 0']);
+    expect(events.filter(e => e.event === 'launch-cap').map(e => e.detail)).toEqual(['started 3 · window 3/4 · deferred 0 · top 5 starts: sim-t00×1, sim-t01×1, sim-t02×1']);
   } finally { w.db.close(); }
 });
 
@@ -243,13 +243,12 @@ function filledTotal(shedding: boolean, extraOrdinary = 0) {
   return { w, rate, max, supervisors, ordinaryIds };
 }
 
-test.each([
-  { name: '13/14', shedding: false, ordinary: 5, before: 13, forced: false, cap: 'max=14' },
-  { name: '14/14', shedding: false, ordinary: 6, before: 14, forced: true, cap: 'max=14' },
-  { name: '5/6 under shed', shedding: true, ordinary: 0, before: 5, forced: false, cap: 'shed.max=6' },
-  { name: '6/6 under shed', shedding: true, ordinary: 1, before: 6, forced: true, cap: 'shed.max=6' },
-])('capacity first attempt after the reserve fills: $name', async ({ shedding, ordinary, before, forced, cap }) => {
-  const { w, supervisors, ordinaryIds } = filledTotal(shedding);
+test.each([false, true].flatMap(shedding => [false, true].map(forced => ({ shedding, forced }))))(
+  'capacity first attempt after the reserve fills: shedding=$shedding forced=$forced', async ({ shedding, forced }) => {
+  const { w, supervisors, ordinaryIds, max } = filledTotal(shedding);
+  const before = forced ? max : max - 1;
+  const ordinary = before - supervisors.length;
+  const cap = `${shedding ? 'shed.' : ''}max=${max}`;
   try {
     for (const id of [...supervisors, ...ordinaryIds.slice(0, ordinary)]) {
       expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);

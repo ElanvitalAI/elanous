@@ -13,7 +13,7 @@
 version: 1
 
 op_proxy:
-  senders: [OP, CLAUDE-OP]   # who proxies (the OP seat and its Claude hand) — liaison-map OP rows
+  senders: [OP, DIRECTOR, CLAUDE-OP]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR) · who proxies (the OP seat and its Claude hand) — liaison-map OP rows
   marker: '대행'              # Source: RCA S «오늘 OP 는 조율자 몫을 직접 대행했다» — OP's own proxy mails carry this word
   window_h: 2                # Source: RCA A3 table «2h 에 ≥1 → 저하 · ≥3 → 아픔»
   degraded_at: 1

@@ -39,7 +39,7 @@ supervisor:
   duty: escalation-parent
 # LOOP-AGENT-SPACE (대표 11-30 08:2x «루프 에이전트 특정 멤버십»): the els space this agent is a member of — its `els ls` loop row and
 # its view tab (`els loop open steward-mail`) live there · absent = the space of the L0 seat. COS = OP 비서실장 — OP 공간의 탭.
-space: OP
+# space: derived — RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거»): the space follows graphs/policies/liaison-map.yaml up (owners.ts upSpace) · write space: here only for an exception
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): COS = the pipeline's capacity owner (graphs/contracts/pipeline.yaml capacity_owner) —
 # the calibrate thread folds the pipeline board and moves a saturated stage's knob inside the guardian-signed cap (kit/pipeline).
 contract: { file: graphs/contracts/pipeline.yaml, stage: capacity }

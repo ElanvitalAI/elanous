@@ -13,6 +13,7 @@ import { readInstalledIdentity } from '../cli/self-update.js';
 import { readStandingApproval, standingApprovalPath } from './update-all-op-approval.js';
 import { renderUpdateAllWave, type StepResult, type UpdateAllGraphInput } from './update-all-graph.js';
 import { fileWaveIo } from './update-all-wave.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const UPDATE_ALL_GRAPH_PATH = resolve(import.meta.dir, '../../graphs/triggers/els-update-all.yaml');
 
@@ -30,7 +31,7 @@ export async function launchUpdateAllGraph(o: {
   // ELS-UPDATE-ALL-BY-OP: the terminal question stays here (graph nodes have no terminal). A standing approval for the
   // installed target, or a non-terminal caller, leaves the decision to the install node (standing or «needs approval»).
   let approved = false;
-  if (seat === 'OP' && terminal.tty && o.approvedTarget) {
+  if (isOpFaceSeat(seat) && terminal.tty && o.approvedTarget) {
     const standing = readStandingApproval(standingApprovalPath(elanousStateRoot()));
     const installedIsTarget = readInstalledIdentity().installedCommit.toLowerCase() === o.approvedTarget.toLowerCase()
       && (desiredSha() ?? '').toLowerCase() === o.approvedTarget.toLowerCase();

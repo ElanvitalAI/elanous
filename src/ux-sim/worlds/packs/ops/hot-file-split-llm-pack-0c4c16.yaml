@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOT-FILE-SPLIT-LLM-PACK-0C4C16
+    module: src/ux-sim/sim-world/ops/hot-file-split-llm-pack-0c4c16.ts

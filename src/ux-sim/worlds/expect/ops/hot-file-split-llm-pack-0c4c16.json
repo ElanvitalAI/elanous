@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-LLM-PACK-0C4C16": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The smaller pack delegates to acyclic modules and preserves seat selection, cache invalidation and errors."
+    }
+  }
+}

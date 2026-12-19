@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/KNOWLEDGE-BUNDLE": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "One user-scoped graph indexes six synthetic documents across four indexes."
+    }
+  }
+}

@@ -151,7 +151,7 @@ describe('mountSeatWorkPull — entry 탑재 조립(OP #139787 part 4)', () => {
 
       expect(liveIsCoordinatorSeat('TC', { loadSeatRoles: loadValid })).toBe(true);
       expect(liveIsCoordinatorSeat('OP', { loadSeatRoles: loadValid })).toBe(true);
-      expect(liveIsCoordinatorSeat('MK', { loadSeatRoles: loadValid })).toBe(false);
+      expect(liveIsCoordinatorSeat('MK', { loadSeatRoles: loadValid })).toBe(true);
       expect(liveIsCoordinatorSeat('SEAT-A', { loadSeatRoles: loadValid })).toBe(false);
 
       for (const coordSeat of ['TC', 'OP']) {
@@ -272,7 +272,7 @@ describe('mountSeatWorkPull — entry 탑재 조립(OP #139787 part 4)', () => {
       // Default un-injected path uses liveSeatRoles() against shipped seat-roles.yaml and emits identical skip receipts across mounts.
       expect(liveIsCoordinatorSeat('TC')).toBe(true);
       expect(liveIsCoordinatorSeat('OP')).toBe(true);
-      expect(liveIsCoordinatorSeat('MK')).toBe(false);
+      expect(liveIsCoordinatorSeat('MK')).toBe(true);
 
       const defaultLogsFirst: Array<{ event: string; data?: Record<string, unknown> }> = [];
       const mountedDefaultFirst = mountSeatWorkPull({
@@ -304,7 +304,7 @@ describe('mountSeatWorkPull — entry 탑재 조립(OP #139787 part 4)', () => {
       expect(mountedDefaultRestart).toBeNull();
       expect(defaultLogsAfterRestart).toEqual(defaultLogsFirst);
 
-      // Default-path MK (coordinator with pool=true) is NOT skipped as coordinator-seat.
+      // Default-path MK (coordinator with pool=true) is skipped as coordinator-seat.
       const mkLogs: Array<{ event: string; data?: Record<string, unknown> }> = [];
       let mkScheduled = 0;
       const mountedMk = mountSeatWorkPull({
@@ -318,9 +318,9 @@ describe('mountSeatWorkPull — entry 탑재 조립(OP #139787 part 4)', () => {
         schedule: () => { mkScheduled += 1; return () => {}; },
         log: (event, data) => { mkLogs.push({ event, data }); },
       });
-      expect(mountedMk).not.toBeNull();
-      expect(mkScheduled).toBe(1);
-      expect(mkLogs).toEqual([]);
+      expect(mountedMk).toBeNull();
+      expect(mkScheduled).toBe(0);
+      expect(mkLogs).toEqual([{ event: 'work-pull.skipped', data: { seat: 'MK', reason: 'coordinator-seat' } }]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

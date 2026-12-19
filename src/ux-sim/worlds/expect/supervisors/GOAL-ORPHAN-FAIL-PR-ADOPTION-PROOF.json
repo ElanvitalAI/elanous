@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ORPHAN-FAIL-PR-ADOPTION-PROOF": {
+      "expect": "green",
+      "greenSince": "ORPHAN-FAIL-PR-ADOPTION",
+      "reason": "A review-FAILed PR whose author body ended is adopted as one DSP supply row; fresh, alive, placed and unmeasured PRs are not; 7+ days gives a close-candidate row; a dead receiver chain gives a proxy request and one OP card."
+    }
+  }
+}

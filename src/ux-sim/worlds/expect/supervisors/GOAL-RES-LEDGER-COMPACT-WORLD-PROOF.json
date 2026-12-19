@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RES-LEDGER-COMPACT-WORLD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 RES-LEDGER-COMPACT-WORLD",
+      "reason": "Mixed ledger fits the live budget with world patches, leases, slot policy and host liveness intact."
+    }
+  }
+}

@@ -1,0 +1,17 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-SCALE-DISPATCH-3147D3
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-SCALE-DISPATCH-3147D3.ts
+fixture:
+  agent: judge-butler
+  at: '2026-12-01T09:00:00Z'
+  nextWake: '2026-12-01T09:00:05Z'
+  cell: SIM-JUDGE
+  host: sim-dispatch
+  freeSlots: 1
+  refusal: 'guardian-budget: over cap'
+  expected:
+    leased: [0, 0]
+    queued: 1
+    cardReasons: ['guardian-budget: over cap']

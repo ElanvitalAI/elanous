@@ -38,3 +38,9 @@ tick_scan_rows: 512
 tick_max_per_run: 64
 tick_classify_sec: 2
 tick_dispose_sec: 3
+# GUARDIAN-MAIL-NO-REPLY (12-19): 80 old 대표-quoting mails were «crown», ate the whole cap, and every fresh OP request was cap-folded
+# (seen · no reply) the tick it arrived. A request-shaped mail from these senders carries a reply duty: inside
+# the answer window (own-inbox 6 h) the door answers it (never folded · outside the cap); past it, ONE «못 함 + 이유» reply, then seen.
+reply_duty_senders: [OP, DIRECTOR, CROWN]
+# «못 함» replies one run may post (the rest wait for the next tick · a one-time drain stays bounded in the senders' boxes)
+reply_duty_unable_per_run: 20

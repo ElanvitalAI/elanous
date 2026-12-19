@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ORPHAN-FAIL-PR-ADOPTION, module: src/ux-sim/sim-world/supervisors/orphan-fail-pr-adoption.ts }

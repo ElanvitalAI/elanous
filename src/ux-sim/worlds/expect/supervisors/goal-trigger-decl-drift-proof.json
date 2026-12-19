@@ -3,8 +3,8 @@
   "entries": {
     "supervisors/GOAL-TRIGGER-DECL-DRIFT-PROOF": {
       "expect": "green",
-      "greenSince": "2026-12-12",
-      "reason": "Rail registration updates a nested trigger to reflex and records one audit row for a refused declaration"
+      "greenSince": "2026-12-10 TRIGGER-DECL-DRIFT (this PR)",
+      "reason": "synthetic YAML outside graphs/triggers changes lane think to reflex and the registry row follows; a read-only registry leaves exactly one audit line"
     }
   }
 }

@@ -94,7 +94,10 @@ elan:
       organ_contract_breaches: [prescribe-front-red]
       seat_cells_waiting: [prescribe-front-red]
       oldest_cell_wait_min: [prescribe-front-red]
-      capsule_reassignments: [scale-dispatch]
+      # TC-SCALE-DISPATCH-ORGAN (OP 12-19 DECISIONS TC-SCALE-DISPATCH): scale-dispatch has no pick-taking body (no node) — listed here it
+      # showed the brain an «idle organ» it named as missing 98+ min (acted 0). It is out of TC's contract: the supply lever for the waiting
+      # cells is the prescription ladder of prescribe-front-red (_organs/tc rx_ladder · DSP → GUARDIAN → OP · #48137).
+      capsule_reassignments: [prescribe-front-red]
     silence_bus_every_min: $policies.contract_silence_bus_every_min
     activation: { grace_min: $policies.activation_grace_min, repair_to: RUN-DOCTOR }
 # ELAN-V2 (graphs/_schema/elan-contract.v2.schema.yaml) — the TC loop of 내부 문서 `TC-SUPER-ELAN` §4 as a declaration.
@@ -198,4 +201,4 @@ levels:
   values: [L1, live, off]
 # ACTOR-RESOLVE (src/kit/actor-resolve · graphs/policies/actor-resolve.yaml): what this elan can be recruited for.
 capabilities:
-  - { verbs: [prescribe, dispatch, decompose], domains: [cells, organs, capsules], doors: [prescribe-front-red, scale-dispatch], kpis: [organ_contract_breaches, capsule_reassignments] }
+  - { verbs: [prescribe, dispatch, decompose], domains: [cells, organs, capsules], doors: [prescribe-front-red], kpis: [organ_contract_breaches, capsule_reassignments] }   # scale-dispatch out (TC-SCALE-DISPATCH-ORGAN)

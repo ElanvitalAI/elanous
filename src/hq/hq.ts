@@ -398,6 +398,9 @@ export function readHqLease(deps: HqDeps = {}) {
   return { record, ageSeconds: record ? now - record.renewedAt : null, expired: record ? leaseExpired(record, now) : null };
 }
 
+/** Same configured arbiter as the lease reader, without a lease round trip. */
+export function hqArbiterHost(): string { return resolve().arbiter; }
+
 /** Read the lease and an optional home-relative file in one authoritative arbiter request. */
 export function readHqLeaseWithFile(path: string, deps: HqDeps = {}) {
   const { arbiter, ssh } = resolve(deps);

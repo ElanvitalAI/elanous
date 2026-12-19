@@ -1,0 +1,43 @@
+# SEAT-QUIET (SEAT-GOAL-CONTINUE-SWITCH · SEAT-MAIL-WAKE-CROWN-COS-ONLY · 대표 12-19 «auto pilot 기본 꺼짐 · 메시지를 모두 받는
+# 상태가 아니라 프리하게 — 대표 요청을 언제든 들을 수 있게» ⊕ OP 07:1x COS 카드 긴급 등급만 깨움).
+# S: ELN OP 12h 턴 308 — goal-continue 79 · 우편 알림 127 · 끼어듦 116 · 연방 발신 우편의 78%.
+# C: 사람 입력은 언제나 즉시 · crown 은 언제나 즉시 · 나머지 우편은 버리지 않는다(원장 우편함 그대로 · 다음 턴 입력에 요약).
+# Q: 자리마다 «자가 이어가기 턴»과 «턴을 여는 우편 종류»를 어떻게 고르나?
+# A: 이 파일 = 기본값과 범위(규칙) · 값 바꾸기 = `eln ops-value set seat-quiet.yaml#<path> <value>`(원장 · PR 없음) ·
+#    독자 = src/seat/seat-quiet-policy.ts(withOpsValues 한 문 · 잘못된 값은 이 파일의 기본값).
+# 세 얼굴: 관측 = debug.log('seat.quiet', 'mail-held' | 'mail-wake' | 'goal-continue-off' | 'held-carried') ·
+#          판단 근거 = 우편의 정식 필드(crownDirective · origin.kind · 보낸 자리 · priority)만(본문 키워드 0) ·
+#          수복과 인계 = 보류 우편은 원장 미확인으로 남고 다음 턴 입력에 «결정 필요 n · 목록» 한 덩어리로 실린다.
+schema: 1
+
+# goal-continue(목표 이어가기 자가 턴 · origin goal-continue). false = 자리가 스스로 다음 턴을 열지 않는다.
+# 명시 `/autopilot on`(대표 요청)으로 켠 자율주행의 drive 는 이 스위치와 별개다. 자리가 아닌 TUI 는 이 파일을 읽지 않는다.
+goal_continue:
+  default: false
+  seats:
+    OP: false
+    COS: false
+    TC: false
+    UX: false
+    MK: false
+    OPC: false
+    OPT: false
+
+# 자리 우편 깨움. all = 기존 규칙(우편 라우터 · 다이제스트 · 홍수 규칙) ·
+# crown-urgent-cos = crown(대표 · 사람 origin) ⊕ COS 카드(kind card·decision·decision-card · intent 만으로는 카드 아님) 중
+#   priority ≥ cos_urgent_min_priority(급 등급) 만 턴을 연다 · 진행 중 턴에도
+#   그것만 끼어든다 · 나머지는 큐에 넣지 않고 쌓아 두었다가 다음 턴 입력에 요약으로 싣는다(pull · 깨움 0).
+mail_wake:
+  default: all
+  # 우편 priority: urgent 2 · p0 1 · normal 0 (msg post --priority). COS 긴급 등급 = 발행 hard-stop · 비가역/보안 · 예산 초과 · 착지 0 1h+.
+  cos_urgent_min_priority: 1
+  # 다음 턴 입력에 싣는 보류 우편 목록 줄 수 상한(나머지는 «외 n»).
+  carry_max: 20
+  seats:
+    OP: crown-urgent-cos
+    COS: all
+    TC: all
+    UX: all
+    MK: all
+    OPC: all
+    OPT: all

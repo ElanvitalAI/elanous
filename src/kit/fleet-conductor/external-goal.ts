@@ -32,6 +32,7 @@ export interface ExternalGoal {
 }
 
 interface Row {
+  external?: true;
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string; route: 'goal'; why: string;
   status: string; attempts: number; at: string; goal?: string; brain?: 'llm'; repairHead?: string; triedHosts: string[]; pr?: number | null; cls?: string;
   summary?: string; host?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; askHost?: string;
@@ -246,7 +247,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
         // a conductor goal without its ## CONTRACT is refused at verify — an Elan goal brings the planned-scene contract (an ask
         // brings its own goal text and contract: refused by the conductor when it has none, as before)
         const contract = !askRunId && 'error' in contractFromDocument(text) ? elanGoalContract(id, done) : undefined;
-        l.goals[id] = { id, version: goal.version, kind: 'implement', world: goal.world, priority: goal.priority, title: goal.title, done: goal.done, route: 'goal',
+        l.goals[id] = { id, version: goal.version, kind: 'implement', external: true, world: goal.world, priority: goal.priority, title: goal.title, done: goal.done, route: 'goal',
           why, status: 'verified', attempts: prior?.attempts ?? 0, at: now().toISOString(),
           goal: contract ? `${goal.goal.trimEnd()}\n\n${contractDocumentBlock(contract)}\n` : goal.goal, brain: 'llm', triedHosts: [],
           ...(contract ? { contract } : {}),

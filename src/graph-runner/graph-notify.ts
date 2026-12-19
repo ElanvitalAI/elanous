@@ -1,6 +1,6 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parseAllDocuments } from 'yaml';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
 import { applyDecidedApprovals, raiseApprovalCard, type GraphApprovalCardDeps } from './graph-approval-card.js';
@@ -41,10 +41,18 @@ function filesUnder(dir: string, extension: string): string[] {
     : entry.isFile() && entry.name.endsWith(extension) ? [join(dir, entry.name)] : []).sort();
 }
 
+function* graphDocuments(graphsDir: string): Generator<unknown> {
+  for (const file of [...filesUnder(graphsDir, '.yaml'), ...filesUnder(graphsDir, '.yml')].sort()) {
+    for (const document of parseAllDocuments(readFileSync(file, 'utf8'))) {
+      if (document.errors.length) throw document.errors[0];
+      yield document.toJS();
+    }
+  }
+}
+
 function declarations(graphsDir: string): Map<string, Map<string, NodeDeclaration>> {
   const graphs = new Map<string, Map<string, NodeDeclaration>>();
-  for (const file of [...filesUnder(graphsDir, '.yaml'), ...filesUnder(graphsDir, '.yml')].sort()) {
-    const doc: unknown = parseYaml(readFileSync(file, 'utf8'));
+  for (const doc of graphDocuments(graphsDir)) {
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
     const graph = doc as { graph_id?: unknown; nodes?: unknown };
     if (typeof graph.graph_id !== 'string' || !Array.isArray(graph.nodes)) continue;

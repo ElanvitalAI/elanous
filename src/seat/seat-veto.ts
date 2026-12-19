@@ -19,6 +19,7 @@
 // 수복과 인계 = OP reads the mail and picks another hand (or accepts); a lost race says who owns the cell now.
 
 import type { ChecklistItem } from '../release-loop/checklist.js';
+import { isOpFaceSeat } from './director-seat.js';
 
 export const SEAT_VETO_MAIL_KIND = 'coord';
 
@@ -63,7 +64,7 @@ export function seatVeto(input: SeatVetoInput, deps: SeatVetoDeps): SeatVetoResu
   let scope: string | null = null;
   try { scope = deps.liveStewardScope(owner)?.toUpperCase() ?? null; } catch { scope = null; }
   const hq = deps.hq.toUpperCase();
-  const isHq = actor === hq || actor === 'OP';
+  const isHq = actor === hq || isOpFaceSeat(actor);
   if (!isHq && (!scope || scope !== actor)) {
     log('seat.veto.refused', { cellId: cell.item.id, actor, owner, code: 'not-steward', scope });
     return { ok: false, code: 'not-steward', reason: `seat veto: only the live steward of ${owner}'s scope may veto${scope ? ` (steward:${scope})` : ' (no live steward)'} — ${actor || '(no seat)'} may not` };

@@ -18,6 +18,7 @@ import type { Supervisor } from './index.js';
 import { debug } from '../../debug/log.js';
 
 export interface RestoreFromPendingOpts {
+  signal?: AbortSignal;
   state: NexusState;
   registry: TabRegistry;
   supervisor?: Supervisor;
@@ -54,6 +55,7 @@ export async function restoreFromPending(opts: RestoreFromPendingOpts): Promise<
     (opts.supervisor ? (id: string) => opts.supervisor!.startTab(id) : undefined);
 
   for (const entry of file.tabs) {
+    opts.signal?.throwIfAborted();
     if (!opts.registry.has(entry.id)) {
       unknown.push(entry.id);
       continue;
@@ -71,6 +73,7 @@ export async function restoreFromPending(opts: RestoreFromPendingOpts): Promise<
     }
   }
 
+  opts.signal?.throwIfAborted();
   // One-shot: clear after read so a future plain crash (no graceful exit)
   // doesn't inherit this snapshot.
   clearRestartState();

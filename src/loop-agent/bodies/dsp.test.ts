@@ -10,7 +10,8 @@ import { withPolicies } from '../policy-context.js';
 import { claimedWithoutTurn } from '../../kit/work-pull/claim-for.js';
 import { loadIncidentPolicy, readIncidents, readReadbacks } from '../../kit/incident/index.js';
 import { isActionAnswer, tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
-import { createBody, pairs, parseTarget, target, type Cell, type Hand, type DspDeps, type Hint } from './hand-steward.js';
+import { createBody, liveDeps, pairs, parseTarget, target, type Cell, type Hand, type DspDeps, type Hint } from './hand-steward.js';
+import { fedStatePath, recordFact } from '../../fed-state/ledger.js';
 import { answerAskingHands, askingSeatsFromFacts } from '../../kit/work-pull/asking-seats.js';
 import { buildWorkerCensus } from '../../worker/census.js';
 
@@ -607,6 +608,29 @@ describe('DSP-ANSWER-ASKING-HANDS', () => {
     const out = answerAskingHands(hands, new Set(['HAND-01', 'HAND-02', 'JUD-1']))!;
     expect(out.map(h => `${h.seat}:${h.state}`)).toEqual(['HAND-01:idle', 'HAND-02:no-pane', 'JUD-1:no-pane', 'HAND-09:no-pane']);
     expect(answerAskingHands(null, new Set(['HAND-01']))).toBeNull();
+  });
+  test('real fed-state reader feeds a blocked-screen asking hand into pairing, not recovery', async () => {
+    const h = harness(23);
+    try {
+      const path = fedStatePath(h.root);
+      expect(recordFact({ type: 'work', source: 'work-next', seat: 'HAND-01', state: 'empty', ts: new Date(T0.getTime() - 60_000).toISOString() }, path)).toBe(true);
+      expect(recordFact({ type: 'work', source: 'work-next', seat: 'HAND-02', state: 'empty', ts: new Date(T0.getTime() - 16 * 60_000).toISOString() }, path)).toBe(true);
+      const readAskingSeats = liveDeps(h.root, h.card).readAskingSeats!;
+      expect([...readAskingSeats(T0, 15)!]).toEqual(['HAND-01']);
+      const hinted: string[] = [];
+      const stuck = (seat: string) => ({ seat, owner: 'OP', ageMs: 10 * 60_000, sources: ['block'] as const, why: 'blocked screen' });
+      const deps: DspDeps = {
+        ...h.deps, readAskingSeats,
+        readHands: () => [{ seat: 'HAND-01', state: 'idle' }, { seat: 'HAND-02', state: 'no-pane' }],
+        readCells: () => ({ version: '0.4.17', cells: [{ id: 'READY', title: 'ready', status: 'yellow', priority: 'P0', owner: 'OP', coordinatorHeld: true, paths: [] }] }),
+        readStuck: () => ({ line: 'blocked', fuel: [], tally: { count: 2, oldest: stuck('HAND-01'), owners: [['OP', 2]], unobserved: [], hands: [stuck('HAND-01'), stuck('HAND-02')] } }),
+        hint: (_cell, seat) => { hinted.push(seat); },
+      };
+      const result = await tickAgent(h.card, createBody({ stateRoot: h.root, card: h.card }, deps), h.ports, T0);
+      expect(hinted).toEqual(['HAND-01']);
+      expect(result.acted.some(a => a.startsWith('recover-stopped-hand:') && a.includes('HAND-01'))).toBe(false);
+      expect(result.acted.some(a => a.startsWith('recover-stopped-hand:') && a.includes('HAND-02'))).toBe(true);
+    } finally { rmSync(h.root, { recursive: true, force: true }); }
   });
   test('scene: asking hands get the coordinator cell hint instead of recover-stopped-hand (No shadow mode)', async () => {
     const h = harness(21);

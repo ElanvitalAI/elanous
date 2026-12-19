@@ -64,6 +64,7 @@ import { postSeatCapResumeNotice } from '../core-turn/seat-cap-resume-notice.js'
 import { resolvePinnedObjective, releasePinnedGoal, sessionGoalPinStore } from '../core-turn/human-goal-pin.js';
 import { shouldReleasePinForGoalLoop } from '../tui-client/local-chat-turn-goalpin-wire.js';
 import { composeChildContext, type ChildContextProfile } from '../self-implement/child-context-composition.js';
+import { budgetMarker, implementTurnOptions } from '../self-implement/implement-budget.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { isResearchAgentIntent } from '../tool-hints/signals.js';
 import {
@@ -270,6 +271,16 @@ export function toLLM(
     out.push(row);
   }
   return out;
+}
+
+/** DIRECTOR-BRAIN-PARITY — the config's reasoning level reaches an ACP brain as the call's effort (claude: the session effort
+ *  option · agy: the model id suffix), the way it already reaches Codex (`reasoning.effort` from the same config). Before this
+ *  every ACP seat call ran with effort=null (eln logs llm.acp `call` · OP seat 12-18: 101/101) while the same coordinator turn
+ *  ran Codex at `high`. A call's own effort still wins; non-ACP providers and `off`/unset are unchanged. Exported for tests. */
+export function acpConfiguredEffort(providerName: string, level: string | undefined, llmOpts: LLMOpts | undefined): LLMOpts | undefined {
+  if (!providerName.startsWith('acp:') || !level || level === 'off' || llmOpts?.reasoningEffort) return llmOpts;
+  if (level !== 'low' && level !== 'medium' && level !== 'high' && level !== 'xhigh') return llmOpts;
+  return { ...(llmOpts ?? {}), reasoningEffort: level };
 }
 
 /** O4 prompt-cache prefix — insert this turn's volatile context as one `cacheVolatile` system
@@ -555,13 +566,14 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
 
   const provider = fastRouteProvider ?? opts.provider ?? await getProviderForConfigAsync(opts.userConfig, explicitTier?.model ?? opts.llmOpts?.model);
   const fastTier = simpleQuestionFastRoute ? fastRouteTier : undefined;
-  const llmOpts = explicitTier ? {
+  const llmOptsBase = explicitTier ? {
     ...(opts.llmOpts ?? {}), model: explicitTier.model,
     ...(explicitTier.reasoningEffort && !opts.llmOpts?.reasoningEffort ? { reasoningEffort: explicitTier.reasoningEffort } : {}),
   } : fastTier ? {
     // Codex Responses rejects `minimal`; low is its least accepted effort.
     ...(opts.llmOpts ?? {}), model: fastTier.model, reasoningEffort: 'low' as const,
   } : opts.llmOpts;
+  const llmOpts = acpConfiguredEffort(provider.name, opts.userConfig?.llm?.reasoningLevel, llmOptsBase);
   if (explicitTier) {
     debug.log('llm.tier', 'turn-tier-applied', {
       sessionId: opts.sessionId, tier: explicitTier.tier, source: explicitTier.source, model: explicitTier.model,
@@ -968,6 +980,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
         } catch { /* 계측은 턴을 깨지 않는다 */ }
       }
       const coreCtx: CoreTurnContext = {
+        ...(isSelfImplementChild ? implementTurnOptions() : {}),
         sessionId: opts.sessionId,
         ...(armResearchTurn ? { runId: randomUUID() } : {}),
         // ⭐ 이 턴의 «사람 문장» 운반자. 없으면 표면 판정이 늘 기본값으로 떨어진다
@@ -1040,6 +1053,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
           // SEAT-CAP-RESUME-NOTICE(연속 큐 미재개) — 상한 소진 마감 직전 자리 우편함에 재개 안내 1통.
           ...(seatTurnCap ? { onSeatCapExhausted: postSeatCapResumeNotice() } : {}),
         });
+        if (isSelfImplementChild && gl.toolBudgetExhausted) console.error(budgetMarker);
         text = gl.finalText;
         goalComplete = gl.goalComplete;
         // SEAT-HUMAN-GOAL-PIN ②(OP #131052): 핀 해제는 목표 완료 선언(update_goal complete)만.

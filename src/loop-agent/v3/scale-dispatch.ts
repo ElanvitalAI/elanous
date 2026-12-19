@@ -15,216 +15,35 @@
 // 세 얼굴: 관측 = <stateRoot>/loop-agents/<id>/last-scale.json (loop dump «scale» line) / 판단 근거 = agent.yaml scale: ⊕ the guardian
 //   facts above / 수복과 인계 = a budget-refusal episode → ONE L0 card (deduped by episode key) · an unreadable source = that input
 //   is empty this wake (the dispatcher still reaps and re-leases what it holds).
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import {
-  loadScaleState,
-  saveScaleState,
-  type GuardianBudgetGate,
-  type ScaleHostCapacity,
-  type ScaleL0Card,
-  type ScaleOutStatus,
-  type ScaleSupplyLane,
-  type ScaleWorkItem,
-  type ScaleWorkKind,
-} from '../../kit/loop-scale-out/index.js';
+import { statSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { requestScene } from '../../kit/jud-loop-e4/scene-missing.js';
+import type { ScaleWorkItem } from '../../kit/loop-scale-out/index.js';
 import {
   createFileCapsuleSignSink,
   createLiveCapsuleDoorRunner,
-  executeLeasedCapsules,
   liveFleetPolicy,
-  type CapsuleDoorBuilderOpts,
-  type CapsuleDoorRunner,
-  type CapsuleReceipt,
-  type CapsuleSignSink,
 } from '../../kit/loop-scale-out/capsule-executor.js';
-import type { WorkerRegistryStore } from '../../nexus/worker-registry/store.js';
-import type { AgentScalePolicy, CompiledAgent } from './agent-yaml.js';
-import { createAgentScaleOutExecutor, runScaleOutDispatchTick } from './scale-out-kind.js';
+import type { AgentScalePolicy } from './agent-yaml.js';
+import { guardianBudgetGate, scaleDispatchAndExecute, type ScaleDispatchResult } from './scale-dispatch-core.js';
+import { capsuleRepoContext, elanCapsuleRunnerFor, withReviewSlots } from './scale-dispatch-capsules.js';
+import { capsuleBreakerProbe, capsuleHealthLive } from './scale-dispatch-health.js';
+import { gateOpenPrHeads, guardianSupplyLanes, judgeQueueItems, liveOpenPrHeads, reviewWaitItems } from './scale-dispatch-work.js';
 
-export interface ScaleDispatchDeps {
-  readonly agent: CompiledAgent;
-  readonly registry: WorkerRegistryStore;
-  readonly nowMs: number;
-  /** waiting work now (the queue snapshot of the agent's own body) — items already queued / leased / committed coalesce */
-  incoming(): readonly ScaleWorkItem[] | null;
-  /** Current board owner, read when considering a queued item for a lease. */
-  cellOwner?(cell: string): string | null;
-  /** SCALE-POISON-PARK: reconcile the persisted queue with incoming() (only when it returned a snapshot, not null) */
-  readonly reconcile?: boolean;
-  /** SCALE-POISON-PARK breaker: max new capsules this wake (null = closed) — the live dep reads capsule_success_ratio_min */
-  breakerProbe?(): number | null;
-  /** SCALE-HEAD-GATE: keep-predicate over the whole queue (open PR at the same head) · null = no fresh snapshot */
-  keepItem?(): ((item: ScaleWorkItem) => boolean) | null;
-  /** the guardian's live host facts (freeSlots = live free count · our capsules already in it) */
-  hosts(): readonly ScaleHostCapacity[];
-  readonly budgetGate: GuardianBudgetGate;
-  /** the guardian's LLM supply plan · null = no lane bound */
-  supplyLanes(): readonly ScaleSupplyLane[] | null;
-  /** per-kind concurrent caps (security-review ← review slot cap − the review loop's in-flight reviews) */
-  kindCaps(): Partial<Record<ScaleWorkKind, number>>;
-  postCard(card: ScaleL0Card): void;
-}
+export {
+  guardianBudgetGate,
+  scaleDispatchAndExecute,
+  scaleDispatchOnce,
+  type ScaleDispatchDeps,
+  type ScaleDispatchExecuteDeps,
+  type ScaleDispatchExecuteResult,
+  type ScaleDispatchResult,
+} from './scale-dispatch-core.js';
+export { capsuleRepoContext, elanCapsuleRunnerFor, withReviewSlots } from './scale-dispatch-capsules.js';
+export { breakerProbeFor, capsuleBreakerProbe, capsuleHealthLive } from './scale-dispatch-health.js';
+export { gateOpenPrHeads, guardianSupplyLanes, judgeQueueItems, liveOpenPrHeads, reviewWaitItems } from './scale-dispatch-work.js';
+export { scaleLine } from './scale-status-line.js';
 
-export function guardianBudgetGate(readRefusal: () => string | null): GuardianBudgetGate {
-  let refusal: string | null;
-  try { refusal = readRefusal(); } catch { refusal = 'guardian-budget: unavailable'; }
-  return { authorize: () => refusal ? { ok: false as const, reason: refusal } : { ok: true as const } };
-}
-
-export function withReviewSlots(runner: CapsuleDoorRunner, slots: import('../../kit/stage-ledger/review.js').ReviewSlotPort): CapsuleDoorRunner {
-  return { async run(ctx) {
-    const item = ctx.lease.item;
-    if (item.kind !== 'security-review') return runner.run(ctx);
-    if (!item.pr) return { ok: false, exitCode: 1, summary: 'security review requires a PR', verdict: 'HOLD' };
-    const slot = slots.acquire({ pr: String(item.pr), head: item.head, seat: 'scale-out', engine: ctx.lease.lane ?? 'scale-out' });
-    // CAPSULE-OUTCOME-CLASS: a busy review slot is the slot's, not the PR's — infra (no attempt spent)
-    if (slot.status !== 'acquired' || !slot.token) return { ok: false, exitCode: 1, summary: `review slot unavailable: ${slot.reason ?? slot.status}`, verdict: 'HOLD', outcomeClass: 'infra' };
-    let outcome: Record<string, unknown> = { status: 'failed' };
-    try {
-      const result = await runner.run({ ...ctx, invocation: { ...ctx.invocation, env: { ...ctx.invocation.env, ELANOUS_REVIEW_SLOT_TOKEN: slot.token } } });
-      outcome = { status: result.ok ? 'done' : 'failed', reason: result.reason ?? result.summary };
-      return result;
-    } finally { slots.release(slot.token, outcome); }
-  } };
-}
-
-export interface ScaleDispatchResult { readonly status: ScaleOutStatus; readonly leased: number; readonly hostsRegistered: readonly string[]; readonly cards: number }
-
-export interface ScaleDispatchExecuteDeps extends ScaleDispatchDeps {
-  readonly runner: CapsuleDoorRunner;
-  readonly signSink: CapsuleSignSink;
-  readonly doorOpts?: CapsuleDoorBuilderOpts;
-  readonly renewIntervalMs?: number;
-  readonly ledgerPath?: string;
-  readonly now?: () => number;
-}
-
-export interface ScaleDispatchExecuteResult extends ScaleDispatchResult {
-  readonly executed: readonly CapsuleReceipt[];
-  readonly signed: number;
-  readonly fenced: number;
-  readonly failed: number;
-  readonly peakConcurrent: number;
-  readonly renewals: number;
-}
-
-/** Apply the board boundary to new and persisted queued items before acquiring leases. */
-function dispatchKeep(d: ScaleDispatchDeps): ((item: ScaleWorkItem) => boolean) | null {
-  const keep = d.keepItem?.() ?? null;
-  if (d.agent.policies.scope_assignments !== 1) return keep;
-  return item => Boolean(d.agent.space) && (keep?.(item) ?? true) && d.cellOwner?.(item.cell) === d.agent.space;
-}
-
-/** One dispatch wake: load state → register hosts → enqueue → reap ⊕ lease → cards → save. */
-export function scaleDispatchOnce(d: ScaleDispatchDeps): ScaleDispatchResult {
-  const ex = createAgentScaleOutExecutor(d.agent, { registry: d.registry, now: () => d.nowMs });
-  ex.importState(loadScaleState(d.registry, d.agent.id));
-  const hosts = d.hosts();
-  // worker_hosts is the canonical host registry — a lease on an unregistered host is refused («unknown host»)
-  const hostsRegistered: string[] = [];
-  for (const h of hosts) if (!d.registry.getHost(h.name)) { d.registry.upsertHost({ name: h.name }); hostsRegistered.push(h.name); }
-  ex.setLanes(d.supplyLanes());
-  for (const [k, n] of Object.entries(d.kindCaps())) ex.setKindCap(k as ScaleWorkKind, n ?? null);
-  const leased = runScaleOutDispatchTick(ex, { incoming: d.incoming(), hosts, budgetGate: d.budgetGate, nowMs: d.nowMs, ...(d.reconcile ? { reconcile: true } : {}), breakerProbe: d.breakerProbe?.() ?? null, keep: dispatchKeep(d) }).length;
-  const cards = ex.drainL0Cards();
-  for (const c of cards) d.postCard(c);
-  saveScaleState(d.registry, d.agent.id, ex.exportState(), new Date(d.nowMs));
-  return { status: ex.status(d.nowMs), leased, hostsRegistered, cards: cards.length };
-}
-
-/**
- * CAPSULE-EXECUTOR: full scale-out wake — plan ⊕ lease → persist active leases → execute all leased capsules
- * concurrently through existing remote doors with D1 renewal and generation-fenced signing → persist final state.
- */
-export async function scaleDispatchAndExecute(d: ScaleDispatchExecuteDeps): Promise<ScaleDispatchExecuteResult> {
-  const clock = d.now ?? (() => d.nowMs);
-  const ex = createAgentScaleOutExecutor(d.agent, { registry: d.registry, now: clock });
-  ex.importState(loadScaleState(d.registry, d.agent.id));
-  const hosts = d.hosts();
-  const hostsRegistered: string[] = [];
-  for (const h of hosts) if (!d.registry.getHost(h.name)) { d.registry.upsertHost({ name: h.name }); hostsRegistered.push(h.name); }
-  const lanes = d.supplyLanes();
-  ex.setLanes(lanes);
-  for (const [k, n] of Object.entries(d.kindCaps())) ex.setKindCap(k as ScaleWorkKind, n ?? null);
-  const leasedCapsules = runScaleOutDispatchTick(ex, { incoming: d.incoming(), hosts, budgetGate: d.budgetGate, nowMs: clock(), ...(d.reconcile ? { reconcile: true } : {}), breakerProbe: d.breakerProbe?.() ?? null, keep: dispatchKeep(d) });
-  const cards = ex.drainL0Cards();
-  for (const c of cards) d.postCard(c);
-  // Persist active leases before launching remote doors so concurrent wakes observe the leased shards.
-  saveScaleState(d.registry, d.agent.id, ex.exportState(), new Date(clock()));
-
-  const doorOpts: CapsuleDoorBuilderOpts = {
-    ...(d.doorOpts ?? {}),
-    ...(lanes && !d.doorOpts?.supplyPlan ? { supplyPlan: { lanes } } : {}),
-  };
-  const batch = await executeLeasedCapsules({
-    executor: ex,
-    leases: leasedCapsules,
-    runner: d.runner,
-    signSink: d.signSink,
-    doorOpts,
-    ...(d.renewIntervalMs !== undefined ? { renewIntervalMs: d.renewIntervalMs } : {}),
-    ...(d.ledgerPath ? { ledgerPath: d.ledgerPath } : {}),
-    now: clock,
-  });
-
-  const endMs = clock();
-  saveScaleState(d.registry, d.agent.id, ex.exportState(), new Date(endMs));
-  return {
-    status: ex.status(endMs),
-    leased: leasedCapsules.length,
-    hostsRegistered,
-    cards: cards.length,
-    executed: batch.receipts,
-    signed: batch.signed,
-    fenced: batch.fenced,
-    failed: batch.failed,
-    peakConcurrent: batch.peakConcurrent,
-    renewals: batch.renewals,
-  };
-}
-
-// ── work sources (what each scaled agent's own body already measured) ─────────────────────────────────────────────────
-const REASON_KIND: Readonly<Record<string, ScaleWorkKind>> = { sign: 'judge-candidate', signable: 'judge-candidate', missing: 'e4-run', security: 'security-review' };
-
-/** judge-butler: the queue rows its last tick wrote (last-tick.json `queue` · a failed tick leaves the previous rows = still waiting). */
-/** estMs = the work estimate when the body gives none: one lease_ttl_min (the unit a live capsule renews in · the executor learns real ÷ estimate). */
-export function judgeQueueItems(lastTick: unknown, nowMs: number, estMs: number): ScaleWorkItem[] {
-  type QueueSnapshotRow = { cell?: string; reason?: string; since?: string; pr?: number; head?: string; evidenceCommandPresent?: boolean };
-  const tick = lastTick as { scaleQueue?: readonly QueueSnapshotRow[]; queue?: readonly QueueSnapshotRow[] } | null;
-  const rows = tick?.scaleQueue ?? tick?.queue ?? [];
-  return rows.flatMap((r) => {
-    const kind = r.reason ? REASON_KIND[r.reason] : undefined;
-    if (!r.cell || !kind) return [];
-    // A pre-gate snapshot cannot authorize an evidence run, even if the preceding judge tick failed.
-    if (kind === 'e4-run' && r.evidenceCommandPresent !== true) return [];
-    const at = r.since ? Date.parse(r.since) : NaN;
-    const enq = Number.isFinite(at) ? at : nowMs;
-    // Legacy queue snapshots did not carry PR facts; retain their existing shard identity.
-    const head = r.head || enq.toString(16).padStart(12, '0');
-    return [{ id: r.pr ? `${r.cell}:${kind}:${r.pr}:${head}` : `${r.cell}:${kind}`, kind, cell: r.cell, head, ...(r.pr ? { pr: r.pr } : {}), enqueuedAtMs: enq, estDurationMs: estMs, estCostUsd: 0 }];
-  });
-}
-
-/** review-loop: review-required PR@head waits (land graph ledger ⊕ the butler's security-only requests · kit/review-loop). */
-export function reviewWaitItems(waits: ReadonlyArray<{ pr: number; head: string; since: string; cell?: string }>, nowMs: number, estMs: number): ScaleWorkItem[] {
-  return waits.map((w) => {
-    const at = Date.parse(w.since);
-    return { id: `PR#${w.pr}@${w.head.slice(0, 12)}`, kind: 'security-review' as const, cell: w.cell ?? `PR-${w.pr}`, head: w.head, pr: w.pr,
-      enqueuedAtMs: Number.isFinite(at) ? at : nowMs, estDurationMs: estMs, estCostUsd: 0 };
-  });
-}
-
-/**
- * GUARDIAN-LLM-SUPPLY adapter (대표 12-01 17:4x «리뷰·구현 LLM 은 수호자가 일괄 공급»): the ONE place a dispatcher asks for its LLM
- * lanes. TODO(GUARDIAN-LLM-SUPPLY): the guardian has no supply function yet → null = no lane gating (the review loop's own
- * review-mix pick still runs inside the review). Never read review-mix.yaml here.
- */
-export function guardianSupplyLanes(_agentId: string): readonly ScaleSupplyLane[] | null {
-  return null;
-}
-
-// ── live deps ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 function readJson(p: string): unknown { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }
 
 /** OP-PHASE (구독 확장): scale.max_parallel follows the agent's phase knob scale_max_parallel (agent.yaml phase: · REVIEW-LOOP) —
@@ -267,13 +86,25 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
     const headGate = (raw: readonly ScaleWorkItem[] | null): readonly ScaleWorkItem[] | null =>
       raw === null ? null : gateOpenPrHeads(raw, openHeads).kept;
     const judgeTick = id === 'judge-butler' ? readJson(join(home, 'last-tick.json')) : null;
+    const tree = resolve(import.meta.dir, '../../..');
     let judgeIncoming: readonly ScaleWorkItem[] | null = null;
     if (judgeTick !== null) {
-      try { judgeIncoming = judgeQueueItems(judgeTick, nowMs, estMs); } catch { /* unreadable snapshot cannot authorize evidence runs */ }
+      try {
+        const { evidenceHeadSha } = await import('../../cli/release-checklist-read-cli.js');
+        judgeIncoming = judgeQueueItems(judgeTick, nowMs, estMs, evidenceHeadSha(tree));
+      } catch { /* unreadable snapshot cannot authorize evidence runs */ }
     }
     const allowedEvidenceRuns = new Set(judgeIncoming?.filter(item => item.kind === 'e4-run').map(item => item.id));
     const r = await scaleDispatchAndExecute({
       agent, registry, nowMs,
+      scenes: {
+        present: path => statSync(join(tree, path), { throwIfNoEntry: false })?.isFile() ?? false,
+        supply: row => {
+          const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+          const store = m.openMsgStore(m.defaultMsgStorePath());
+          try { requestScene(store, agent.address, row); } finally { store.close(); }
+        },
+      },
       now: () => nowMs + Math.max(0, Date.now() - startWall),
       // CAPSULE-DOOR-REPO-CWD: review pins the PR head from the land repo, not the daemon's cwd.
       // ELAN-CAPSULE-TASK: the kinds agent.yaml names (scale.elan) run each capsule as a task Elan (kit/loop-scale-out/elan-runner ·
@@ -386,130 +217,4 @@ export async function liveScaleDispatch(id: string, stateRoot: string, nowMs = D
     unlinkSync(pending);
     return r;
   } finally { registry.close(); }
-}
-
-/**
- * SCALE-POISON-PARK breaker (capsule_success_ratio_min was a KPI only — 12-06 judge 0.02 · review 0 over 50 while 12 capsules ran
- * per wake): when the contract window is full, the success ratio is under the agent's min AND the last capsule failed, the wake
- * runs ONE probe capsule instead of the full fan-out (half-open). The first success closes it. The incident to the run doctor
- * (capsuleHealthLive · capsule-failing:<agent>) stays the one row the owner reads. null = closed / no contract / no min.
- */
-export function capsuleBreakerProbe(ledgerPath: string, minRatio: number | undefined, coolDownMin?: number, nowMs = Date.now()): number | null {
-  if (typeof minRatio !== 'number' || !(minRatio > 0)) return null;
-  try {
-    const pl = require('../../kit/pipeline/live.js') as typeof import('../../kit/pipeline/live.js');
-    const pk = require('../../kit/pipeline/index.js') as typeof import('../../kit/pipeline/index.js');
-    const c = pl.loadPipelineContract();
-    if (!c) return null;
-    const { readCapsuleReceipts } = require('../../kit/loop-scale-out/capsule-executor.js') as typeof import('../../kit/loop-scale-out/capsule-executor.js');
-    // the ledger tail (not just `successWindow` rows): infra rows are skipped by capsuleHealth, so a window-sized read behind a
-    // run of infra rows would never fill the counted window (Terra #43807 r2).
-    const rows = readCapsuleReceipts(ledgerPath) as unknown as ReadonlyArray<{ finishedAt?: unknown; doorOutcome?: { ok?: unknown; summary?: unknown; outcomeClass?: unknown } | null }>;
-    const h = pk.capsuleHealth(rows, c.capsule.successWindow);
-    const lastCounted = [...rows].reverse().find(r => r.doorOutcome?.outcomeClass !== 'infra');
-    const lastAtMs = typeof lastCounted?.finishedAt === 'string' ? Date.parse(lastCounted.finishedAt) : NaN;
-    return breakerProbeFor(h, c.capsule.successWindow, minRatio, coolDownMin === undefined ? undefined : { lastAtMs: Number.isFinite(lastAtMs) ? lastAtMs : null, nowMs, coolDownMin });
-  } catch { return null; }
-}
-
-/**
- * Pure: open (probe 1) when the window is full, ratio < min and the latest capsule failed.
- * REVIEW-LOOP-SCALE-ORGANS-BUDGET: the window only moves when capsules run, so a window of old failures kept the breaker open
- * forever (12-06 18:36Z failStreak 20 · nothing since). After `coolDownMin` with no counted capsule the old window is no longer
- * evidence about today's door — the breaker closes and the planner fans out again; the next failures re-open it.
- */
-export function breakerProbeFor(h: { successRatio: number | null; window: number; failStreak: number }, window: number, minRatio: number,
-  cool?: { readonly lastAtMs: number | null; readonly nowMs: number; readonly coolDownMin: number }): number | null {
-  if (h.successRatio === null || h.window < window) return null;
-  if (!(h.successRatio < minRatio && h.failStreak > 0)) return null;
-  if (cool && cool.lastAtMs !== null && cool.coolDownMin > 0 && cool.nowMs - cool.lastAtMs >= cool.coolDownMin * 60_000) return null; // not-policy: unit conversion
-  return 1;
-}
-
-/**
- * SCALE-HEAD-GATE: a PR work item runs only while its PR is open at the same head (the shared open-PR snapshot — 0 GitHub calls).
- * Closed / merged → dropped · head moved → dropped (the source's next row carries the new head) · no PR (cell-level row) or a PR
- * the snapshot skipped (head unknown) → kept. `heads` null (no fresh snapshot) → everything kept (fail-open: never judge blind).
- */
-export function gateOpenPrHeads(items: readonly ScaleWorkItem[], heads: ReadonlyMap<number, string | null> | null): { kept: ScaleWorkItem[]; closed: number; staleHead: number } {
-  if (!heads) return { kept: [...items], closed: 0, staleHead: 0 };
-  let closed = 0; let staleHead = 0;
-  const kept = items.filter((it) => {
-    if (typeof it.pr !== 'number' || it.pr <= 0) return true;
-    if (!heads.has(it.pr)) { closed += 1; return false; }
-    const cur = heads.get(it.pr);
-    if (cur && it.head && !cur.toLowerCase().startsWith(it.head.slice(0, 12).toLowerCase())) { staleHead += 1; return false; }
-    return true;
-  });
-  return { kept, closed, staleHead };
-}
-
-/** The live open-PR heads for the land repo (snapshot file only · stale_max_sec from gh-governor.yaml) · null = unknown. */
-export function liveOpenPrHeads(stateRoot: string, nowMs: number): Map<number, string | null> | null {
-  try {
-    const g = require('../../kit/gh-governor/index.js') as typeof import('../../kit/gh-governor/index.js');
-    const snap = require('../../kit/gh-governor/open-pr-snapshot.js') as typeof import('../../kit/gh-governor/open-pr-snapshot.js');
-    const pol = g.liveGhGovernorPolicy();
-    if (!pol) return null;
-    const slug = capsuleRepoContext().env?.GH_REPO ?? null;
-    return snap.peekOpenPrHeads(stateRoot, { slug }, nowMs, pol.snapshot.staleMaxSec * 1000);
-  } catch { return null; }
-}
-
-/** The repo a capsule door runs in (cwd ⊕ GH_REPO) — the land repo the in-tick review uses · {} = unresolved (fail-open: as before). */
-export function capsuleRepoContext(): { cwd?: string; env?: Record<string, string> } {
-  try {
-    const { resolveLandRepo } = require('../../cli/land-graph-cli.js') as typeof import('../../cli/land-graph-cli.js');
-    const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
-    const repo = resolveLandRepo({ defaultRoot: HQ_REPO_DIR });
-    return { ...(repo.root ? { cwd: repo.root } : {}), ...(repo.slug ? { env: { GH_REPO: repo.slug } } : {}) };
-  } catch { return {}; }
-}
-
-/** PIPELINE-RNR-ONE-STREAM: the receipts' health ⊕ the run doctor's incident on a fail streak (opened once · resolved on a success) ·
- *  null = no contract / unreadable (fail-open: last-scale.json goes without it). */
-export function capsuleHealthLive(id: string, stateRoot: string, ledgerPath: string, address: string, now = new Date()): import('../../kit/pipeline/index.js').CapsuleHealth | null {
-  try {
-    const pl = require('../../kit/pipeline/live.js') as typeof import('../../kit/pipeline/live.js');
-    const pk = require('../../kit/pipeline/index.js') as typeof import('../../kit/pipeline/index.js');
-    const c = pl.loadPipelineContract();
-    if (!c) return null;
-    const { readCapsuleReceipts } = require('../../kit/loop-scale-out/capsule-executor.js') as typeof import('../../kit/loop-scale-out/capsule-executor.js');
-    // review #46356 r1·r2: read the whole ledger — infra rows and (with the freshness window) old rows are dropped inside capsuleHealth,
-    // so a window-sized tail behind a burst of infra refusals would hide a fresh success
-    const h = pk.capsuleHealth(readCapsuleReceipts(ledgerPath, Number.POSITIVE_INFINITY) as unknown as Parameters<typeof pk.capsuleHealth>[0], c.capsule.successWindow, // the reader parses the whole ledger anyway — no tail cut before the infra · freshness filters
-      c.capsule.successMaxAgeMin === undefined ? undefined : { nowMs: now.getTime(), maxAgeMin: c.capsule.successMaxAgeMin });
-    try {
-      const k = require('../../kit/incident/index.js') as typeof import('../../kit/incident/index.js');
-      const live = require('../../kit/incident/live.js') as typeof import('../../kit/incident/live.js');
-      const io = live.liveIncidentIo(stateRoot, live.msgStoreMail(address));
-      const key = `capsule-failing:${id}`;
-      const step = pk.capsuleIncidentStep(h, c.capsule.failStreakIncident);
-      if (io && step === 'raise') k.raise(io, { key, owner: c.capsule.incidentOwner, by: address, severity: 'P1', refs: [`loop:${id}`],
-        detail: `[${id} · 캡슐 연속 실패 ${h.failStreak}] 성공률 ${h.successRatio ?? '?'}(최근 ${h.window}) · 마지막: ${h.lastError ?? '?'} — 용량 문제 아님(단계판 failing · 상한 고정) · 문·도구·argv 진단` }, now);
-      else if (io && step === 'resolve') k.resolve(io, key, { by: address, why: `캡슐 성공 — 성공률 ${h.successRatio ?? '?'}` }, now);
-    } catch { /* incident kit unreadable — last-scale.json still carries the ratio */ }
-    return h;
-  } catch { return null; }
-}
-
-export { scaleLine } from './scale-status-line.js';
-
-/** ELAN-CAPSULE-TASK: wrap the door runner for the kinds `scale.elan` names (null = the plain door). Evidence dirs = RES pregate
- *  receipts (seat state) ⊕ the instance's review results — the same files the plain door's consumers read. */
-export function elanCapsuleRunnerFor(spec: { readonly template: string; readonly kinds: readonly string[] } | null,
-  inner: import('../../kit/loop-scale-out/capsule-executor.js').CapsuleDoorRunner): import('../../kit/loop-scale-out/capsule-executor.js').CapsuleDoorRunner {
-  if (!spec) return inner;
-  try {
-    const er = require('../../kit/loop-scale-out/elan-runner.js') as typeof import('../../kit/loop-scale-out/elan-runner.js');
-    const { seatStateRoot } = require('../bodies/run-lifecycle-shared.js') as typeof import('../bodies/run-lifecycle-shared.js');
-    const { defaultReviewResultsDir } = require('../../steward/space/sources.js') as typeof import('../../steward/space/sources.js');
-    const cwd = capsuleRepoContext().cwd;
-    return er.elanCapsuleRunner(inner, spec, er.liveElanCapsulePorts({ ...(cwd ? { cwd } : {}), seatStateRoot: seatStateRoot(), reviewResultsDir: defaultReviewResultsDir() }));
-  } catch (e) {
-    // fail-open with a reason (Terra #43005 r2): the plain door runs every lease and each receipt says why the Elan layer is off
-    const why = (e instanceof Error ? e.message : String(e)).slice(0, 120);
-    try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('loop', 'scale-elan-runner-unavailable', { template: spec.template, why }); } catch { /* logging never blocks */ }
-    return { async run(ctx) { const o = await inner.run(ctx); return { ...o, summary: `elan layer unavailable (${why}) → plain door · ${o.summary}`.slice(0, 300) }; } };
-  }
 }

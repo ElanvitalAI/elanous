@@ -29,7 +29,7 @@ loop:
         status: yellow
         idle_min: 15
         ready_from: fed-kpi
-        exclude: [OP, CEO, CLAUDE-OP]
+        exclude: [OP, DIRECTOR, CEO, CLAUDE-OP]
       cooldown_min: 10
   goal:
     kind: ledger-line

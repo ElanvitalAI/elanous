@@ -1,5 +1,5 @@
-# 자원 월 예산 (GUARDIAN-CAPACITY-DOOR · 대표 12-01 «VM 예산 한 달 300만 원 안»).
+# 자원 월 예산 (GUARDIAN-CAPACITY-DOOR · 처음 CEO 12-01 «VM 예산 한 달 300만 원 안» → 지금 CEO 12-19 10:2x 420만 원).
 # 읽는 곳 = `eln res spend`(src/res-graphs/spend.ts) → 자원 문(graphs/policies/doors/resource.yaml budget) · 수호자 현황 한 장.
 # 추정 = 임대 원장(leases.json)의 시간당 요금 × 이번 달 안에서 켜져 있던 시간 — 공급자 청구서가 아니다(현황 줄에 «추정» 으로 적는다).
-monthly_cap_krw: 3000000
+monthly_cap_krw: 4200000  # CEO 12-19 10:2x «세 상한도 ₩420만으로» (3,000,000 → 4,200,000 · ratios follow) · money keys = YAML-canonical until OPS-VALUES-MONEY-KEYS
 usd_krw: 1400

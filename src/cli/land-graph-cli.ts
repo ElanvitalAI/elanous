@@ -67,6 +67,8 @@ import {
   type FleetBook, type FleetPr, type FleetRow, type FleetEffects, type JudgeItem,
 } from '../kit/pr-aging/fleet-triage.js';
 import { runTriageShards } from '../kit/pr-aging/triage-run.js';
+import { livePrInventoryPolicy, prInventory, type PrInventory } from '../kit/pr-aging/inventory.js';
+import { liveStewardPolicy, runStewardTick } from '../kit/pr-steward/tick.js';
 import { droppedHeadOf, queueDropFile, queueDropReader } from '../land-graph/train/queue-drop.js';
 import { enqueueCanonical, landTrainQueuePath, parseQueue } from '../land-graph/train/queue.js';
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner } from '../land-graph/refusal-incident.js';
@@ -334,7 +336,7 @@ const readJsonFile = (p: string): Record<string, unknown> | null => {
   try { const v = JSON.parse(readFileSync(p, 'utf8')) as unknown; return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
 };
 
-const INDIVIDUAL_DISPOSITION_ACTORS: ReadonlySet<string> = new Set(['CLAUDE-OP', 'OP']);
+const INDIVIDUAL_DISPOSITION_ACTORS: ReadonlySet<string> = new Set(['CLAUDE-OP', 'OP', 'DIRECTOR']);
 
 function hasCompleteOpDispositions(triage: Record<string, unknown>, mustFix: readonly string[]): boolean {
   if (!mustFix.length) return false;
@@ -1844,7 +1846,50 @@ export function synthPrs(): { prs: PrInfo[]; receipts: Record<number, Receipt>; 
 // folders read once, the land ledger and holds, the current board's cells. Observation = <stateRoot>/land-graph/pr-triage.json.
 
 const triageFile = (stateRoot: string): string => join(landHome(stateRoot), 'pr-triage.json');
-interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; duplicate_work_pairs?: number; duplicate_groups?: readonly unknown[]; jobs: Record<string, TriageJob>; rows?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; acts?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; incidents?: { opened: readonly string[]; open: number } | null }
+interface TriageFileBody { at: string; phase: 'count' | 'run'; kpi: TriageKpi; inventory?: PrInventory | null; duplicate_work_pairs?: number; duplicate_groups?: readonly unknown[]; jobs: Record<string, TriageJob>; rows?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; acts?: Awaited<ReturnType<typeof runTriageShards>>['ledger']; incidents?: { opened: readonly string[]; open: number } | null }
+/** The triage count node (`eln land triage count`): the KPI ⊕ duplicate pairs ⊕ the PR inventory (PR-INVENTORY-KPI) over the open set,
+ *  written to land-graph/pr-triage.json. `src` = where receipts / cells / review come from (absent = live · a sim world passes its own). */
+export async function triageCountOnce(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState' | 'now'> & Partial<Pick<LandDeps, 'receipt'>>, pol: PrTriagePolicy,
+  src?: Parameters<typeof triageInputs>[1]): Promise<{ kpi: TriageKpi; dup: ReturnType<typeof countDuplicateWorkPairs>; inventory: PrInventory | null }> {
+  const now = d.now();
+  const { inputs } = await triageInputs(d, src);
+  const kpi = triageKpi(inputs, pol, now.getTime());
+  const dup = countDuplicateWorkPairs(inputs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
+  const inventory = triageInventory(inputs, now);
+  writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'count', kpi, inventory, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups, jobs: readTriageJobs(d.stateRoot) });
+  return { kpi, dup, inventory };
+}
+
+/** PR-INVENTORY-KPI: the «PR 재고» stage numbers over this run's open set (kit/pr-aging/inventory) · null = policy unreadable (unmeasured). */
+function triageInventory(inputs: readonly TriagePr[], now: Date): PrInventory | null {
+  const pol = livePrInventoryPolicy();
+  return pol ? prInventory(inputs, pol, now.getTime()) : null;
+}
+/** The triage run node's body (`eln land triage run` after its seat check and lock): classify ⊕ act (triageFleetStep) ⊕ the KPI and
+ *  the PR inventory minus what this run readied / closed → land-graph/pr-triage.json. `external` = the GitHub doors (live: triageEffects)
+ *  · `devices` / `src` = a sim world's fleet devices and receipt / review sources (absent = live). */
+export async function triageRunOnce(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState'> & Partial<Pick<LandDeps, 'receipt'>>, pol: PrTriagePolicy, now: Date,
+  options: Parameters<typeof triageFleetStep>[5], external: (prs: readonly PrInfo[]) => Parameters<typeof triageFleetStep>[6],
+  devices?: Parameters<typeof triageFleetStep>[7], src?: Parameters<typeof triageInputs>[1],
+  /** PR-STEWARD-ELAN: an optional steward tick over the same open set after the fleet step (its readies / closes count in the KPI) */
+  steward?: (inputs: readonly TriagePr[], r: Awaited<ReturnType<typeof triageFleetStep>>, external: Parameters<typeof triageFleetStep>[6]) => ReturnType<typeof runStewardTick> | null) {
+  const { prs, inputs } = await triageInputs(d, src);
+  const ext = external(prs);
+  const r = await triageFleetStep(d, prs, inputs, pol, now, options, ext, devices);
+  const st = steward ? steward(inputs, r, ext) : null;
+  const stReady = (st?.acts ?? []).filter(a => a.act === 'ready' && a.ok).map(a => a.pr);
+  const stClosed = (st?.acts ?? []).filter(a => a.act === 'close' && a.ok).map(a => a.pr);
+  const kpi = triageKpi(inputs, pol, now.getTime(), { readied: [...r.acts.filter(a => a.state === 'readied').map(a => a.pr), ...stReady], closed: [...r.acts.filter(a => a.state === 'closed').map(a => a.pr), ...stClosed] });
+  const inventory = triageRunInventory(inputs, [...r.acts, ...stClosed.map(pr => ({ pr, state: 'closed' }))], now);
+  writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, inventory, jobs: r.jobs, rows: r.ledger, acts: r.ledger, incidents: r.incidents });
+  return { kpi, r, inventory, steward: st };
+}
+
+/** PR-INVENTORY-KPI: the run's inventory = the open set minus the PRs this run closed (the same «gone» rule as triageKpi's minus). */
+export function triageRunInventory(inputs: readonly TriagePr[], acts: readonly { pr: number; state: string }[], now: Date): PrInventory | null {
+  const closed = new Set(acts.filter(a => a.state === 'closed').map(a => a.pr));
+  return triageInventory(inputs.filter(p => !closed.has(p.pr)), now);
+}
 function readTriageJobs(stateRoot: string): Record<string, TriageJob> {
   try { const j = JSON.parse(readFileSync(triageFile(stateRoot), 'utf8')) as Partial<TriageFileBody>; return j.jobs && typeof j.jobs === 'object' ? j.jobs : {}; } catch { return {}; }
 }
@@ -1883,20 +1928,39 @@ function triageCells(): TriageCellOf {
  *  the land graph · train · single lane: review index ⊕ waivers ⊕ PR-own diff carry) — no receipt is read (a must does not depend on
  *  it · no receipt-source fetch). An unreadable gate fails closed (the draft is not readied). null = no open must. */
 export function liveTriageReviewMust(stateRoot: string): (p: PrInfo) => string | null {
+  return liveTriageReview(stateRoot).must;
+}
+/** The live review reader of one triage run: `must` (C9 · above) ⊕ `fail` (PR-INVENTORY-KPI: the head's admission is a review FAIL ·
+ *  an unreadable gate = null: unknown, the inventory reads unmeasured) — one gate, one admission per PR@head. */
+export function liveTriageReview(stateRoot: string): { must: (p: PrInfo) => string | null; fail: (p: PrInfo) => boolean | null } {
   let gate: LiveReviewHold | null = null;
-  return p => {
-    try {
-      gate ??= liveReviewHoldFor(stateRoot, getElanousConfigDir(), landTarget(readConfig()).root ?? process.cwd());
-      return openReviewMust(gate.admission({ number: p.number, head: p.head, title: p.title, labels: p.labels ?? [], files: p.files }, null, null));
-    } catch (e) { return `review gate unreadable (${String(e).slice(0, 100)}) — fail closed`; }
+  const seen = new Map<string, ReturnType<LiveReviewHold['admission']> | Error>();
+  const admit = (p: PrInfo) => {
+    const k = `${p.number}@${p.head}`;
+    if (!seen.has(k)) {
+      try {
+        gate ??= liveReviewHoldFor(stateRoot, getElanousConfigDir(), landTarget(readConfig()).root ?? process.cwd());
+        seen.set(k, gate.admission({ number: p.number, head: p.head, title: p.title, labels: p.labels ?? [], files: p.files }, null, null));
+      } catch (e) { seen.set(k, e instanceof Error ? e : new Error(String(e))); }
+    }
+    return seen.get(k)!;
   };
+  return {
+    must: p => { const a = admit(p); return a instanceof Error ? `review gate unreadable (${String(a).slice(0, 100)}) — fail closed` : openReviewMust(a); },
+    fail: p => { const a = admit(p); return a instanceof Error ? null : !a.admit && a.cls === 'review-fail'; },
+  };
+}
+
+function liveTriageSrc(stateRoot: string): { seatRoot: string; cellOf: TriageCellOf; reviewMust: (p: PrInfo) => string | null; reviewFail: (p: PrInfo) => boolean | null } {
+  const review = liveTriageReview(stateRoot);
+  return { seatRoot: seatState(), cellOf: triageCells(), reviewMust: review.must, reviewFail: review.fail };
 }
 
 /** Every open PR (drafts included) as the triage reads it. Throws when the open set is unreadable (the run fails · retried).
  *  `src` = where receipts and cells come from (production: the seat-state receipts and the current board · a sim world: its own) ·
  *  `reviewMust` (C9) = the open review must of a draft that could be readied (same-head GREEN or a smart-merge signal) · absent = none. */
 export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | 'stateRoot' | 'basePrState'> & Partial<Pick<LandDeps, 'receipt'>>,
-  src: { seatRoot: string; cellOf: TriageCellOf; reviewMust?: (p: PrInfo) => string | null } = { seatRoot: seatState(), cellOf: triageCells(), reviewMust: liveTriageReviewMust(d.stateRoot) },
+  src: { seatRoot: string; cellOf: TriageCellOf; reviewMust?: (p: PrInfo) => string | null; reviewFail?: (p: PrInfo) => boolean | null } = liveTriageSrc(d.stateRoot),
   cachedReceipt?: (p: PrInfo) => Pick<TriagePr, 'green' | 'olderReceipt' | 'redSteps'> | undefined): Promise<{ prs: PrInfo[]; inputs: TriagePr[] }> {
   const prs = [...new Map((await d.listPrs()).filter(p => p.state === 'OPEN').map(p => [p.number, p])).values()];
   const times = (() => { try { return d.headTimes ? d.headTimes(prs.map(p => p.head)) : new Map<string, number>(); } catch { return new Map<string, number>(); } })();
@@ -1933,12 +1997,18 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
     const sameHeadReds = redReceipts(reds.get(p.number) ?? [], p.head, p.number);
     const carriedRed = !sameHeadReds.length && reds.has(p.number) ? d.receipt?.(p.number, p.head) : null;
     const green = greenStatusOf(g, p.number, p.head);
-    const redSteps = [...new Set((carriedRed?.reusedFrom && carriedRed.red ? [carriedRed] : sameHeadReds).flatMap(r => (r.red?.failed ?? []).map(f => f.name)))];
-    return { green, redSteps, olderReceipt: g.some(x => !x.split('/').pop()!.startsWith(`${p.number}-${p.head.slice(0, 12)}-`)) };
+    const used = carriedRed?.reusedFrom && carriedRed.red ? [carriedRed] : sameHeadReds;
+    const redSteps = [...new Set(used.flatMap(r => (r.red?.failed ?? []).map(f => f.name)))];
+    // PR-INVENTORY-KPI: only a RED taken on THIS head counts (a RED carried from an older head is not «no commit since») ·
+    // its newest receipt time (receipt.json mtime) · none readable = null (unknown)
+    const redTimes = sameHeadReds.flatMap(r => { const m = (r as Receipt & { mtimeMs?: number }).mtimeMs; return typeof m === 'number' && Number.isFinite(m) ? [m] : []; });
+    return { green, redSteps, sameHeadRed: sameHeadReds.length > 0, redAt: redTimes.length ? Math.max(...redTimes) : null, olderReceipt: g.some(x => !x.split('/').pop()!.startsWith(`${p.number}-${p.head.slice(0, 12)}-`)) };
   };
   const inputs = prs.map((p): TriagePr => {
     const baseInfo = resolveTriageBase(p);
-    const { green, olderReceipt, redSteps } = cachedReceipt?.(p) ?? readReceipts(p);
+    const rec: Pick<TriagePr, 'green' | 'olderReceipt' | 'redSteps' | 'redAt' | 'sameHeadRed'> = cachedReceipt?.(p) ?? readReceipts(p);
+    const { green, olderReceipt, redSteps } = rec;
+    const createdAt = p.createdAt ? Date.parse(p.createdAt) : Number.NaN;
     const landRefusals = ledger.filter(r => r.pr === p.number && r.head === p.head && r.event === 'refused' && r.cls && !r.synthetic).map(r => r.cls!);
     // A review hold also vetoes stale and absorbed closes, including non-drafts.
     const reviewMust = src.reviewMust?.(p);
@@ -1956,6 +2026,10 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
       landRefusals,
       cell: cellOf(p),
       ...(reviewMust ? { reviewMust } : {}),
+      ...(Number.isFinite(createdAt) ? { createdAt } : {}),
+      ...(rec.redAt !== undefined ? { redAt: rec.redAt } : {}),
+      ...(rec.sameHeadRed !== undefined ? { sameHeadRed: rec.sameHeadRed } : {}),
+      ...(src.reviewFail ? { reviewFail: src.reviewFail(p) } : {}),
       ...baseInfo,
     };
   });
@@ -1971,6 +2045,22 @@ function triageEffects(d: LandDeps, prs: readonly TriageInfo[], now: Date): Tria
   const pr = (n: number) => { const p = byNo.get(n); if (!p) throw new Error(`#${n} not in the open set`); return p; };
   return {
     ready(n) {
+      // PR-STEWARD-ELAN review r2: re-read the PR right before readying — a new head, a changed title/body (hold marker), a land hold
+      // or a review must that appeared after the plan → no ready (the next run re-plans on the new facts)
+      const info = pr(n);
+      const current = viewBeforeClose(n, target);
+      if (current.state !== 'OPEN' || current.headRefOid !== info.head || current.title !== info.title || (current.body ?? '') !== (info.body ?? '') ||
+          current.baseRefName !== info.base || !current.labels || current.labels.some(l => !info.labels?.includes(l.name)))
+        return { ok: false, why: 'PR changed since triage' };
+      if (readHolds(d.stateRoot)[String(n)]) return { ok: false, why: 'Land hold' };
+      // a pregate RED taken on this very head after its newest same-head GREEN (receipt dirs `<PR>-<head12>-<host>`) → no ready ·
+      // a RED followed by a GREEN on the same head is a fixed flake, not a veto
+      const sameHead = (kind: 'PREGATE-RED' | 'PREGATE-GREEN'): number => Math.max(0, ...(receiptIndex(seatState(), kind).get(n) ?? [])
+        .filter(dir => basename(dir).startsWith(`${n}-${info.head.slice(0, 12)}`)).map(dir => { try { return statSync(dir).mtimeMs; } catch { return 0; } }));
+      const redAt = sameHead('PREGATE-RED');
+      if (redAt > 0 && redAt > sameHead('PREGATE-GREEN')) return { ok: false, why: 'Same-head pregate RED after its GREEN' };
+      const must = (() => { try { return liveTriageReview(d.stateRoot).must(info); } catch { return 'review admission unreadable'; } })();
+      if (must) return { ok: false, why: `Open review must — ${String(must).slice(0, 120)}` };
       const out = ghRun(['pr', 'ready', String(n)], target);
       if (!out.ok) return { ok: false, why: out.stderr.toString('utf8').trim().slice(0, 160) };
       invalidateOpenPrSnapshot(d.stateRoot, { slug: target.slug });
@@ -1989,6 +2079,9 @@ function triageEffects(d: LandDeps, prs: readonly TriageInfo[], now: Date): Tria
       const status = greenStatusOf(receiptIndex(seatState(), 'PREGATE-GREEN').get(n) ?? [], n, info.head);
       if (status || readHolds(d.stateRoot)[String(n)] || d.terra?.(n, info.head)?.securityFindings.length)
         return { ok: false, why: 'New receipt, hold or security finding' };
+      // PR-STEWARD-ELAN review r1: a review must that appeared on this head after the plan vetoes the close (unreadable = veto)
+      const must = (() => { try { return liveTriageReview(d.stateRoot).must(info); } catch { return 'review admission unreadable'; } })();
+      if (must) return { ok: false, why: `Open review must — ${String(must).slice(0, 120)}` };
       if (!d.closePr) return { ok: false, why: 'no close door' };
       return d.closePr(pr(n), comment);
     },
@@ -2175,7 +2268,18 @@ export async function triageFleetStep(d: Pick<LandDeps, 'stateRoot'>, prs: reado
     const tmp = `${fleetFile(d.stateRoot)}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(body)); renameSync(tmp, fleetFile(d.stateRoot));
   }
-  return r;
+  // PR-STEWARD-ELAN review r1: the steward closes through this same protected door (queue · landing · hard protections)
+  return Object.assign(r, { protectedClose: effects.close });
+}
+
+/** PR-STEWARD-ELAN: one steward tick after the triage (src/kit/pr-steward/tick.ts) · null = policy unreadable or off (logged, never
+ *  a failed run — the triage's own acts stand). Close and ready go through the triage's own external doors (re-check before close). */
+export function stewardStep(d: Pick<LandDeps, 'stateRoot' | 'post'>, inputs: readonly TriagePr[], pol: PrTriagePolicy, now: Date,
+  acted: ReadonlySet<number>, external: Pick<TriageEffects, 'ready' | 'close'>, policy = liveStewardPolicy(),
+  closedThisRun: ReadonlySet<number> = new Set()): ReturnType<typeof runStewardTick> | null {
+  if (!policy?.enabled) return null;
+  return runStewardTick({ stateRoot: d.stateRoot, prs: inputs, policy, triage: pol, now, acted, closedThisRun,
+    effects: { ready: n => external.ready(n), close: (n, c) => external.close(n, c), post: (to, body, opts) => d.post(to, body, opts) } });
 }
 
 // ── CLI ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -2338,6 +2442,26 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       const queue = readSecurityFuQueue(deps().stateRoot);
       emit(queue, !!o.json, () => queue.map(r => `#${r.pr} @${r.head.slice(0, 12)} · ${r.score} · ${r.owner} · ${r.findingsRef}`).join('\n'));
     }));
+  // OP-WAIVER-CORE-SCOPE: the daily post-audit list of OP core-scope waivers (security first) · --post-cos = the daily COS digest
+  // (graphs/triggers/op-core-waiver-audit.yaml · once per KST day · one mail to COS when any).
+  graph.command('op-core-waiver-audit').description('List OP core-scope waivers admitted in the last window (security first) · --post-cos posts the daily COS digest')
+    .option('--hours <n>', 'window in hours', '24').option('--post-cos', 'post the daily digest mail to COS (once per KST day)').option('--json')
+    .action((o: { hours: string; postCos?: boolean; json?: boolean }) => handle(async () => {
+      const ocw = await import('../land-graph/op-core-waiver.js');
+      const scope = loadReviewHoldPolicy().opCoreScope;
+      if (o.postCos) {
+        if (!scope) { emit({ outcome: 'ok', posted: false, why: 'op_core_scope off' }, !!o.json, () => 'op_core_scope off'); return; }
+        const { openMsgStore } = await import('../msg/msg-store.js');
+        const r = ocw.postOpCoreWaiverAuditDigest(deps().stateRoot, scope, body => {
+          const store = openMsgStore();
+          try { store.post({ from: 'land-graph', to: 'COS', kind: 'info', intent: 'info', body } as Parameters<typeof store.post>[0]); } finally { store.close(); }
+        });
+        emit({ outcome: 'ok', ...r }, !!o.json, () => `op-core-waiver digest ${r.day} · rows ${r.rows} · ${r.posted ? 'posted to COS' : r.skipped ?? 'nothing to post'}`);
+        return;
+      }
+      const rows = scope ? ocw.opCoreWaiverAuditList(deps().stateRoot, scope, new Date(), Number(o.hours) > 0 ? Number(o.hours) : 24) : [];
+      emit(rows, !!o.json, () => (scope ? ocw.opCoreWaiverAuditLines(rows).join('\n') || 'none' : 'op_core_scope off'));
+    }));
   graph.command('status').option('--json').action((o: { json?: boolean }) => handle(async () => {
     const d = deps(); const rows = readLedger(d.stateRoot).filter(r => !r.synthetic);
     const latest = new Map<number, (typeof rows)[number]>();
@@ -2474,11 +2598,8 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   triage.command('count').description('measure green_draft_prs · inactive_prs · open_prs · duplicate_work_pairs (outcome due when one breaches)').option('--json').action((o: { json?: boolean }) => handle(async () => {
     const pol = livePrTriagePolicy();
     if (!pol) throw new Error('pr-triage policy unreadable (graphs/policies/pr-aging.yaml triage:)');
-    const d = deps(); const now = d.now();
-    const { inputs } = await triageInputs(d);
-    const kpi = triageKpi(inputs, pol, now.getTime());
-    const dup = countDuplicateWorkPairs(inputs, { keepLabels: pol.keepLabels, minFileOverlap: pol.duplicate.minFileOverlap });
-    writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'count', kpi, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups, jobs: readTriageJobs(d.stateRoot) });
+    const d = deps();
+    const { kpi, dup } = await triageCountOnce(d, pol);
     const outcome = kpi.breaches.length || dup.pairs > 0 ? 'due' : 'idle';
     emit({ outcome, kpi, duplicate_work_pairs: dup.pairs, duplicate_groups: dup.groups }, !!o.json, () => `triage count · ${outcome} · green drafts ${kpi.green_draft_prs} · inactive ${kpi.inactive_prs} · open ${kpi.open_prs} · dup pairs ${dup.pairs}${kpi.breaches.length ? ` · breach ${kpi.breaches.join(', ')}` : ''}`);
   }));
@@ -2491,15 +2612,16 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const release = acquireLock(d.stateRoot, now.getTime(), undefined, 'pr-triage.lock');
     if (!release) { emit({ outcome: 'ok', skipped: 'another triage run holds the lock' }, !!o.json, () => 'triage run: another run holds the lock'); return; }
     try {
-      const started = Date.now();
-      const { prs, inputs } = await triageInputs(d);
-      const r = await triageFleetStep(d, prs, inputs, pol, now, { force: !!o.fleetNow, enabled: o.fleet !== false, started }, triageEffects(d, prs, now));
-      const kpi = triageKpi(inputs, pol, now.getTime(), { readied: r.acts.filter(a => a.state === 'readied').map(a => a.pr), closed: r.acts.filter(a => a.state === 'closed').map(a => a.pr) });
-      writeTriageFile(d.stateRoot, { at: now.toISOString(), phase: 'run', kpi, jobs: r.jobs, rows: r.ledger, acts: r.ledger, incidents: r.incidents });
+      // PR-STEWARD-ELAN (12-19): the PR steward's tick over the same open set — done drafts ready · RED/FAIL left untouched → one
+      // bundled DSP repair mail · abandoned (cell done / newer same-cell PR) close · an open cell's PR is repaired, never aged out.
+      const { kpi, r, steward } = await triageRunOnce(d, pol, now, { force: !!o.fleetNow, enabled: o.fleet !== false, started: Date.now() }, prs => triageEffects(d, prs, now),
+        undefined, undefined, (inputs, rr, external) => stewardStep(d, inputs, pol, now, new Set(rr.acts.map(a => a.pr)), { ready: external.ready, close: rr.protectedClose }, undefined, new Set(rr.acts.filter(a => a.state === 'closed').map(a => a.pr))));
       const counts: Record<string, number> = {};
       for (const x of r.ledger) counts[x.cls] = (counts[x.cls] ?? 0) + 1;
-      emit({ outcome: 'ok', kpi, counts, acts: r.ledger, incidents: r.incidents }, !!o.json, () =>
-        r.ledger.map(a => `#${a.pr} @${a.head.slice(0, 12)} ${a.cls} ${a.state} · ${a.why}`).join('\n'));
+      const stewardOut = steward ? { acts: steward.acts, repairMail: steward.repairMail } : { skipped: 'pr-steward policy unreadable or off' };
+      emit({ outcome: 'ok', kpi, counts, acts: r.ledger, incidents: r.incidents, steward: stewardOut }, !!o.json, () =>
+        [...r.ledger.map(a => `#${a.pr} @${a.head.slice(0, 12)} ${a.cls} ${a.state} · ${a.why}`),
+          ...(steward?.acts ?? []).map(a => `steward #${a.pr} ${a.act} ${a.ok ? 'ok' : 'refused'} · ${a.why}`)].join('\n'));
     } finally { release(); }
   }));
   // REPAIR-LANE (landing-heal · 대표 12-01 08:5x «수리 레인 · 새너타이징»): repeated churn refusals · triage class c · stale base →
@@ -2622,7 +2744,8 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
                 if (!main) throw baseRefreshFailure ?? new Error(`${baseRef} refresh failed`);
                 const current = await d.prNow?.(pr.number);
                 if (current?.state !== 'OPEN' || current.head !== pr.head || current.base !== pr.base) throw new Error('PR head changed or unavailable');
-                return queuePrRebuild(pr, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot, { baseCommit: main });
+                const review = readTerraReview(join(getElanousConfigDir(), 'review-results'), pr.number, pr.head, true);
+                return queuePrRebuild({ ...pr, mustFix: review?.mustFix }, { repo: target.slug ?? repo, cwd: repo }, rebuildPolicy, d.stateRoot, { baseCommit: main });
               },
               outcome: id => harnessQueueOutcome(id, { root: d.stateRoot }),
               retry: rebuildRetry,

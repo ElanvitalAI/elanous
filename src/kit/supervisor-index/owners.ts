@@ -44,6 +44,9 @@ export interface AgentDecl {
   readonly id: string; /** identity.address (default id upper-cased) — the name people see. */ readonly address: string; readonly kpis: readonly string[]; readonly trigger: string | null; readonly supervises: ReadonlyArray<{ graph: string; file: string | null; kpis: readonly string[] }>;
   /** LOOP-AGENT-SPACE: `space:` as declared (upper-cased) · null = none (the L0 seat's space — loopMembership resolves it). */
   readonly space?: string | null;
+  /** RNR-LEDGER-SYNC-TC-SPACE: the coordinator this agent climbs to — graphs/policies/liaison-map.yaml `up:` of its address (THE
+   *  membership source) · null = no liaison row. Read here once so every membership reader derives from the same line. */
+  readonly up?: string | null;
   /** identity.voices — old addresses that still name this agent (COS ← STEWARD-MAIL). */
   readonly voices?: readonly string[];
   /** supervisor: as declared (duty → seat through the org map · or a literal seat). */
@@ -69,6 +72,9 @@ export function readAgents(repoRoot: string, parseYaml: (text: string) => unknow
   const dir = join(repoRoot, 'graphs', 'loop-agents');
   if (!existsSync(dir)) return [];
   const book = readMailAddressBook();
+  const liaison = readYaml(join(repoRoot, 'graphs', 'policies', 'liaison-map.yaml'));
+  const actors = isObj(liaison) && isObj(liaison.actors) ? liaison.actors : {};
+  const upOf = (address: string): string | null => { const a = actors[address]; return isObj(a) && str(a.up) ? str(a.up).toUpperCase() : null; };
   return readdirSync(dir).sort().flatMap(id => {
     let j: unknown;
     try { j = parseYaml(readFileSync(join(dir, id, 'agent.yaml'), 'utf8')); } catch { return []; }
@@ -84,7 +90,7 @@ export function readAgents(repoRoot: string, parseYaml: (text: string) => unknow
     // DSP-RENAME: old addresses = identity.voices ⊕ the mail-door forward rows that end here (THE alias table · old rows read through it)
     const voices = [...new Set([...(Array.isArray(ident.voices) ? ident.voices : []).map(v => str(v).toUpperCase()).filter(Boolean), ...oldAddressesOf(address, book)])];
     return [{ id: aid, address, kpis, trigger: str(wake.registered_as) || null, supervises,
-      space: str(j.space).trim().toUpperCase() || null, voices, supervisor }];
+      space: str(j.space).trim().toUpperCase() || null, up: upOf(address), voices, supervisor }];
   });
 }
 
@@ -96,11 +102,23 @@ export interface LoopMember { readonly id: string; readonly address: string; rea
  * `eln org show` · `eln loop view` · `els ls` all read the space here (agent.yaml is the ledger · nothing keeps a copy).
  * Pure over the declarations and the org map; `org` absent = today's default org.
  */
-export function loopMembership(agents: readonly AgentDecl[], org: OrgMap = DEFAULT_ORG): LoopMember[] {
+export function loopMembership(agents: readonly AgentDecl[], org: OrgMap = DEFAULT_ORG, all: readonly AgentDecl[] = agents): LoopMember[] {
   return agents.map(a => {
     const l0 = a.supervisor?.seat ?? (a.supervisor?.duty ? org.duties[a.supervisor.duty] ?? DEFAULT_ORG.duties[a.supervisor.duty] ?? 'OP' : 'OP');
-    return { id: a.id, address: a.address, space: a.space ?? orgSpaceOfSeat(org, l0), declared: !!a.space, l0 };
+    const derived = upSpace(a, all);
+    return { id: a.id, address: a.address, space: a.space ?? derived ?? orgSpaceOfSeat(org, l0), declared: !!(a.space ?? derived), l0 };
   });
+}
+
+/**
+ * RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 08:3x «중복된 원장은 제거 · 신호가 엇갈리게 만드는 것을 빼라»): the space a loop agent's
+ * membership DERIVES from — the space of the coordinator its liaison-map `up:` names (that coordinator's own agent.yaml space, else
+ * the coordinator's name: TC → TC · OP → OP). agent.yaml `space:` is only an exception (an infra loop that climbs to OP but lives
+ * in SUP); writing the derived value again is a duplicate the organ-rnr lint refuses. null = no liaison row (the L0 seat decides).
+ */
+export function upSpace(a: Pick<AgentDecl, 'up'>, all: readonly Pick<AgentDecl, 'address' | 'space'>[]): string | null {
+  if (!a.up) return null;
+  return all.find(x => x.address === a.up)?.space ?? a.up;
 }
 
 /** The agent an id / address / old address names (case-insensitive) · undefined = none. */

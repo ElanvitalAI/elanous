@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"ops/TRIGGER-GROUPS-OWNER-BUDGET": {"expect": "green", "greenSince": "2026-12-19", "reason": "A group of 40 due triggers stops at its group budget, the lone trigger of another group starts in the same tick under the global cap, a GUARDIAN knob moves the budget, and without the group axis the lone trigger waits."}}}

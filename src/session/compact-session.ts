@@ -55,6 +55,8 @@ export interface CompactSessionOpts {
    *  the context is. Below-threshold histories may still no-op if there is
    *  nothing to summarize. */
   force?: boolean;
+  /** Cooldown-gated watchdog repair. Retry smaller prefixes without dropping rows. */
+  stallRepair?: boolean;
   /** CONTEXT-BUDGET-ROTATION — 요약 모델 명시 오버라이드(«명시 > 셀프»).
    *  RunCompactOpts.summarizerModel 로 통과한다. */
   summarizerModel?: string;
@@ -281,30 +283,37 @@ export async function compactSessionHistory(
   // 제외된다(COMPACT P0 OP #123867 · OP #124161) — 후보가 없으면 no-op 로 끝난다.
   let working = llm;
   let workingRows = convoIdx;
-  let result = await runCompactPipeline(working, {
+  const run = () => runCompactPipeline(working, {
     sessionId,
     provider,
     policy,
+    stallRepair: opts.stallRepair,
     ...(opts.modelId ? { activeModelId: opts.modelId } : {}),
     ...(opts.summarizerModel ? { summarizerModel: opts.summarizerModel } : {}),
   });
+  let result = await run();
   let overflowRetries = 0;
   const applied = (r: typeof result): boolean =>
     r.diagnostics.layer3SummaryApplied === 1 || r.diagnostics.layer5FallbackTruncated === 1;
 
   while (!applied(result) && overflowRetries < maxRetries) {
-    const drop = dropOldestIndex(working, opts.config.preserveLastN);
-    if (drop < 0) break; // nothing left to shed
-    working = [...working.slice(0, drop), ...working.slice(drop + 1)];
-    workingRows = [...workingRows.slice(0, drop), ...workingRows.slice(drop + 1)];
+    if (opts.stallRepair) {
+      // Persisted strings have no tool_result fallback. Bisect the summary
+      // range, keeping the untouched suffix in the pipeline's verbatim tail.
+      // An already-open breaker gets just one probe per watchdog cooldown.
+      if (result.diagnostics.breakerTripped || result.diagnostics.layer4VerifyVerdict === 'rejected') break;
+      const end = Math.max(0, working.length - policy.preserveLastN) >>> 1;
+      if (end <= 1 || dropOldestIndex(working, working.length - end) < 0) break;
+      policy.preserveLastN = working.length - end;
+      debug.log('compact.session', 'stall-retry', { sessionId, summaryRows: end });
+    } else {
+      const drop = dropOldestIndex(working, opts.config.preserveLastN);
+      if (drop < 0) break;
+      working = [...working.slice(0, drop), ...working.slice(drop + 1)];
+      workingRows = [...workingRows.slice(0, drop), ...workingRows.slice(drop + 1)];
+    }
     overflowRetries++;
-    result = await runCompactPipeline(working, {
-      sessionId,
-      provider,
-      policy,
-      ...(opts.modelId ? { activeModelId: opts.modelId } : {}),
-      ...(opts.summarizerModel ? { summarizerModel: opts.summarizerModel } : {}),
-    });
+    result = await run();
   }
 
   if (!applied(result)) {

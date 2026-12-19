@@ -14,6 +14,10 @@ import { join } from 'node:path';
 import { runGoalDecompose, type DecomposeCard, type FleetDecomposePorts } from '../../../worker/fleet-decompose-graph.js';
 import { decomposeBatchGoals } from '../../../worker/fleet-decompose-batch.js';
 import { fleetBatchCliSummary } from '../../../worker/fleet-batch-cli-summary.js';
+import { liveFleetDecomposePorts } from '../../../worker/fleet-decompose-live.js';
+import { decideFence } from '../../../hq/lease.js';
+import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { hqHosts } from '../../../kit/resource-facts/route.js';
 import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
 import { createWorkerFleet, type FleetDriver } from '../../../worker/fleet.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -379,6 +383,47 @@ async function atomicMultiModuleScene(ctx: SimWorldScenarioContext): Promise<Out
       same('independent child launches', w.launches, ['INDEPENDENT-1#1', 'INDEPENDENT-2#1', 'INDEPENDENT-3#1']),
     );
   } finally { rmSync(w.root, { recursive: true, force: true }); }
+}
+
+export async function registerOffHqScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const w = world({ plans: [TWO], pastFailures: { 'ENT-LEDGER-UNIFY': 4 }, random: ctx.random });
+  const hq = 'synthetic-hq';
+  const facts = resolveFacts({ actors: [], policy: { hosts: { [hq]: { hq: true } } }, hqHost: null });
+  const writes: string[] = [];
+  let refusals = 0;
+  try {
+    const { register } = await liveFleetDecomposePorts({
+      policy: w.ports.policy, repo: w.root, eln: ['fake-local-eln'],
+      ledgerPorts: {
+        fence: () => decideFence({ me: 'synthetic-worker', now: 1, local: {}, record: 'unreachable' }),
+        hqHosts: () => hqHosts(facts),
+        run: async (argv, stdin) => {
+          const command = argv[4] ?? '';
+          const cell = /^'eln' 'release' 'checklist' 'add' '([^']+)'/.exec(command)?.[1];
+          if (argv[0] !== 'ssh' || argv[3] !== hq || !cell || !command.endsWith("'--contract' '-'") ||
+              !stdin || JSON.parse(stdin).core[0].proof.ref !== `enterprise/${cell}`) {
+            refusals++;
+            return { ok: false, out: 'Ledger write refused: HQ holder and generation unknown' };
+          }
+          writes.push(cell);
+          return { ok: true, out: 'Added to HQ ledger' };
+        },
+      },
+    });
+    const batch = decomposeBatchGoals([{ goal: BIG_GOAL.goal, id: BIG_GOAL.id, ...(BIG_GOAL.cellId ? { cellId: BIG_GOAL.cellId } : {}), ...(BIG_GOAL.files ? { files: [...BIG_GOAL.files] } : {}) }], (goal, onRouted) =>
+      runGoalDecompose(goal, { ...w.ports, register }, { root: w.root, onRouted }));
+    const result = await batch.done;
+    return first(
+      same('register success nodes', result.outcomes.filter((o) => o.path.includes('fan-out')).length, 1),
+      same('HQ ledger rows', writes, ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']),
+      same('ledger refusals', refusals, 0),
+      same('needs-human outcomes', result.outcomes.filter((o) => o.terminal === 'needs-human').length, 0),
+      same('capsule launches', w.launches, ['ENT-LEDGER-UNIFY-1#1', 'ENT-LEDGER-UNIFY-2#1']),
+      same('batch state', result.handled.map((e) => e.state), ['done']),
+    );
+  } finally {
+    rmSync(w.root, { recursive: true, force: true });
+  }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

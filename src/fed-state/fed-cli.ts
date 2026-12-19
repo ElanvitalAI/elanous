@@ -82,7 +82,20 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const supplyWatermark = savedSupplyWatermark(effectiveInstanceRoot());
   const { readTriggerHealthKpi, formatTriggerHealthKpi } = await import('../ops/overview-owner.js');
   const triggerHealth = readTriggerHealthKpi(effectiveInstanceRoot(), now);
-  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, triggerHealth, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, formatTriggerHealthKpi(triggerHealth), ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
+  // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) as the situation reads it (pr-triage.json inventory · wants from the KPI tree)
+  const prInv = await (async () => {
+    try {
+      const inv = await import('../kit/pr-aging/inventory.js');
+      const measures = inv.readInventoryMeasures(join(effectiveInstanceRoot(), 'land-graph', 'pr-triage.json'), now.getTime());
+      const wants: Record<string, string> = {};
+      try {
+        const map = (await import('../kit/liaison/index.js')).loadLiaisonMap();
+        for (const st of map?.kpiTree.stages ?? []) if (st.measure && st.measure in measures && st.want && 'at_most' in st.want) wants[st.measure] = `≤${st.want.at_most}`;
+      } catch { /* wants omitted */ }
+      return { measures, line: inv.prInventoryLine(measures, wants) };
+    } catch { return { measures: null, line: 'PR 재고 (TC): UNMEASURED' }; }
+  })();
+  console.log(opts.json ? JSON.stringify({ ...k, landed, landedPerHour: landed, landedSource: LAND_SOURCE, ...idleFields, closedWithoutOp, supplyWatermark, triggerHealth, prInventory: prInv.measures, ...(bundle ? { landTrain: bundle.kpi, upgradeGap: bundle.upgradeGap ?? null } : { upgradeGap: null }), mode: opts.advanced ? 'advanced' : 'light', ...(note ? { note } : {}) }) : [...top, formatFedKpi(k).replace(/^idle-with-work hands: .*$/m, idleLine).replace(/^landed\/h: .*$/m, landedLine), noPaneLine, stalledLine, harvestKpiLine(effectiveInstanceRoot(), now.getTime(), k.hours), supplyWatermark, formatTriggerHealthKpi(triggerHealth), prInv.line, ...(bundle ? [bundle.line] : []), bundle?.upgradeGapLine ?? 'upgrade gap: UNMEASURED', ...(note ? [note] : [])].join('\n'));
   return 0;
 }
 

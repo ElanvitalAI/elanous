@@ -105,6 +105,7 @@ scenarios:
   - { id: COS-V4-E8, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
   - { id: COS-V4-E9, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
   - { id: COS-V4-E10, module: src/ux-sim/sim-world/supervisors/cos-mail-tick-v4.ts }
+  - { id: GOAL-E4-SKIP-MISSING-SCENE-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-E4-SKIP-MISSING-SCENE-PROOF.ts }
   - { id: JUD-LOOP-E4-FIVE-CELLS, module: src/ux-sim/sim-world/supervisors/jud-loop-e4.ts }
   - { id: JUD-LOOP-E4-FAULTS, module: src/ux-sim/sim-world/supervisors/jud-loop-e4.ts }
   # COS-LOOP-V4 (0.4.4 P0 · 대표 12-02 16:4x «메시지 처리 + 연방 용량 결정 동시에») — threads: a day of 1000+ mails ⊕ hourly calibration ·

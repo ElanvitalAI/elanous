@@ -1,0 +1,9 @@
+# RAIL-CATCHUP retry rule — ONBOARD-CATCHUP-DESIRED-CHURN (12-19 19:39·19:52Z `eln res onboard aws2`: two catchup incidents that were
+# not host faults — «desired changed before rail» while desired moved 155c9b → ffdff5 → 5d46aa, and «rail exit 3» from rail-now's
+# HQ-local install while aws2 itself got 0.4.20). Read by src/res-graphs/res-nodes.ts catchupRetries() for the onboard door
+# (onboard-door.ts) and the burst-lease graph's catchup step. Unreadable = 0 (no retry — the old one-attempt behaviour, fail closed).
+#   desired_churn_retries = extra catchup attempts after a retryable BLOCKED reason (desired changed before|during rail · rail exit N).
+#                           Each attempt is a full rail (≤ 25 min), so the cap bounds one onboard at (1 + this) × the catchup budget.
+#                           Source: the cell's «desired 이동 시 최신으로 재시도(상한)» · 12-19 desired moved 3× in ~15 min → 2 extra.
+version: 1
+desired_churn_retries: 2

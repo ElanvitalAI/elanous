@@ -11,7 +11,7 @@
 //          판단 근거 = organ.yaml contract.kpis (seat_cells_waiting · oldest_cell_wait_min) — every number is the organ's policy /
 //          수복과 인계 = the same unit is prescribed once per head (since) · an unreadable source = outcome unknown with its reason
 //          (never an empty «ok») · the hands get the work through the supply member's own door, never this body.
-import { existsSync as existsSyncFs, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync as existsSyncFs, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { appendRx, appendRxOnce, readRx, rxRow, sweepRxFile, type RxRow } from '../elan-ledger/index.js';
 import { liveOrganFacts } from './sources.js';
@@ -46,6 +46,12 @@ export interface CoordinatorObservation {
   readonly prescription: Prescription | null;
   /** ELAN-BRAIN-RESULT-WIRING: a prescription row was written this tick (a new head, or the brain's re-issue) — the node's «acted» */
   readonly prescribedNew?: boolean;
+  /** TC-ELAN-ACT-ZERO: front-red rows the sweep handed to their next rung this tick («<id> → <actor>») — the ledger act */
+  readonly climbed?: readonly string[];
+  /** TC-ELAN-ACT-ZERO: wake lines sent this tick to owed rungs («<id> → <actor>») — apart from the climb (a failed send retries) */
+  readonly woken?: readonly string[];
+  /** TC-ELAN-ACT-ZERO r1c ②: pending wake duties retired this tick («<key> superseded|closed» · recorded in rx-wake.jsonl) */
+  readonly wakeRetired?: readonly string[];
   /** the brain pick this tick consumed (`action:target`) · its re-issue row id, or why none */
   readonly brainPick?: { readonly pick: string; readonly row: string | null; readonly why: string };
   /** SUPER-ELAN-MAIL-INTAKE: mails to the organ's address read this tick → intake Rx ids. */
@@ -108,10 +114,13 @@ export function judgeCoordinator(spec: OrganSpec, agentId: string, facts: OrganF
     ...rxRow({ id: `${spec.id}:${frontRed.unit}@${frontRed.since}`, elan: spec.id.toUpperCase(), kpi: waitBreached ? 'oldest_cell_wait_min' : 'seat_cells_waiting',
       symptom: `cell ${cell} on board ${board} waits ${frontRed.waitMin} min (front red) — leaves yellow or is claimed by a hand before due`,
       actor: supply.toUpperCase(), door: `eln work next --seat ${seat ?? spec.id.toUpperCase()}`,
-      due: new Date(now.getTime() + (maxWait ?? spec.form.windowMin) * MIN_MS).toISOString(),
+      // TC-ELAN-ACT-ZERO (12-19 · 184 min acted 0): a count breach (323 > 200) kept a 1440-min due — the ladder stood still for a day ·
+      // form.rx_due_min (organ YAML) bounds the owner's window · absent = the old due
+      due: new Date(now.getTime() + (spec.form.rxDueMin ?? maxWait ?? spec.form.windowMin) * MIN_MS).toISOString(),
       verify: waitBreached ? `oldest_cell_wait_min <= ${maxWait}` : `seat_cells_waiting <= ${maxWaiting}`,
-      // on a miss: the organ's own coordinator address (= the organ id · liaison-map actor · e.g. MK) → OP → DIRECTOR
-      succession: [spec.id.toUpperCase()] }, now, organLedgerPolicy()),
+      // on a miss: the organ's own coordinator address (= the organ id · liaison-map actor · e.g. MK) → OP → DIRECTOR ·
+      // TC-ELAN-ACT-ZERO: form.rx_ladder names the next levers instead (TC: DSP → GUARDIAN capacity → OP — never TC itself)
+      succession: spec.form.rxLadder?.length ? [...spec.form.rxLadder] : [spec.id.toUpperCase()] }, now, organLedgerPolicy()),
     organ: spec.id, unit: frontRed.unit, since: frontRed.since, owner: supply.toUpperCase(),
   } : null;
   return { ...base, outcome: breaches.length ? 'breach' : 'ok', why: breaches.join(' · ') || `${kpi.seatCellsWaiting} waiting · oldest ${kpi.oldestCellWaitMin} min`, kpi, breaches, frontRed, prescription,
@@ -157,6 +166,73 @@ export function assignCap(organ: string, path = join(import.meta.dir, '../../../
 }
 
 export const observationPath = (stateRoot: string, agentId: string): string => join(stateRoot, 'loop-agents', agentId, 'organ-observe.json');
+
+const FRONT_RED_KPIS: ReadonlySet<string> = new Set(['seat_cells_waiting', 'oldest_cell_wait_min']);
+
+/** TC-ELAN-ACT-ZERO (OP 12-19 · read-time interpretation · ledger writes 0): an owed front-red row written before the organ declared its
+ *  ladder — its next rung is the organ itself, or it already sits on it (a pre-ladder [<organ>] chain · due = the 1440-min wait target) —
+ *  is READ by the sweep as a ladder row at rung 0: chain = rx_ladder ⊕ the policy tail (never the organ · never its actor) · due =
+ *  min(stored due, row at + rx_due_min). The stored line stays as written; the sweep's hand-off (→ GUARDIAN) is its only new line.
+ *  Other rows pass through unchanged. Pure. */
+export function legacyLadderView(spec: OrganSpec, tail: readonly string[]): (r: RxRow) => RxRow {
+  const ladder = spec.form.rxLadder; const dueMin = spec.form.rxDueMin; const self = spec.id.toUpperCase();
+  return r => {
+    if (!ladder?.length || (r.status !== 'open' && r.status !== 'handoff') || !FRONT_RED_KPIS.has(r.kpi) || !r.id.startsWith(`${spec.id}:`)) return r;
+    if (r.succession.some(a => a.toUpperCase() === ladder[0]!.toUpperCase())) return r;   // already on the ladder
+    if (r.actor.toUpperCase() !== self && (r.succession[r.step] ?? '').toUpperCase() !== self) return r;
+    const chain = [...ladder, ...tail].filter((a, i, xs) => a.toUpperCase() !== self && a !== r.actor && xs.indexOf(a) === i);
+    const due = dueMin === undefined ? r.due : new Date(Math.min(Date.parse(r.due), Date.parse(r.at) + dueMin * MIN_MS)).toISOString();
+    return { ...r, succession: chain, step: 0, due };
+  };
+}
+
+/** One wake obligation per (row id, step) — <organ dir>/rx-wake.jsonl, latest line per key wins. */
+export interface WakeDuty { readonly key: string; readonly id: string; readonly step: number; readonly to: string; readonly body: string;
+  readonly status: 'pending' | 'sent' | 'superseded' | 'closed'; readonly at: string; readonly why?: string }
+export const wakeDutyPath = (rxFile: string): string => join(dirname(rxFile), 'rx-wake.jsonl');
+function readWakeDuties(path: string): Map<string, WakeDuty> {
+  const m = new Map<string, WakeDuty>();
+  try { for (const l of readFileSync(path, 'utf8').split('\n')) { if (!l.trim()) continue; try { const d = JSON.parse(l) as WakeDuty; if (d.key) m.set(d.key, d); } catch { /* torn line */ } } } catch { /* none yet */ }
+  return m;
+}
+
+/** TC-ELAN-ACT-ZERO r1c ② (OP 결정): the wake duty is bound to (row, step). Each tick: every owed front-red hand-off on a rung other
+ *  than the organ itself opens its duty (pending) · a pending duty whose row moved to another step is recorded «superseded», one whose
+ *  row closed «closed» — never dropped silently · the rest is sent: only a true answer is «sent» — false or a throw stays pending and
+ *  is sent again next tick (OP 12-19: the shared mail port's contract is unchanged · a repeat is bounded by the (row, step) key).
+ *  Returns the lines sent now and the duties retired this tick. Rows written before the ladder are TC-RX-LEGACY-LADDER-MIGRATE's. */
+export function wakeFrontRedRungs(spec: OrganSpec, latest: readonly RxRow[], dutyFile: string, mail: OrganMailPort | undefined, now: Date):
+  { woken: string[]; retired: string[] } {
+  const from = spec.id.toUpperCase(); const at = now.toISOString();
+  const duties = readWakeDuties(dutyFile); const rows = new Map(latest.map(r => [r.id, r] as const));
+  const write: WakeDuty[] = []; const woken: string[] = []; const retired: string[] = [];
+  for (const r of latest) {
+    // a legacy row's chain [<organ>] climbs to the organ itself — no line to itself (its own walk already sees the row)
+    if (r.status !== 'handoff' || !FRONT_RED_KPIS.has(r.kpi) || r.actor.toUpperCase() === from) continue;
+    const key = `rx-climb:${r.id}#${r.step}`;
+    if (duties.has(key)) continue;
+    const d: WakeDuty = { key, id: r.id, step: r.step, to: r.actor, status: 'pending', at,
+      body: `[${from} 처방 사다리 → ${r.actor} · 요청] ${r.symptom} · ${r.why ?? 'due passed'} — 네 레버로 이 KPI 를 움직여 달라 ` +
+        `(검증 ${r.verify} · 기한 ${r.due} · 다음 ${r.succession.slice(r.step).join(' → ') || '없음'})` };
+    duties.set(key, d); write.push(d);
+  }
+  for (const d of [...duties.values()].filter(x => x.status === 'pending')) {
+    const r = rows.get(d.id);
+    // r1d m2: only a row still on its hand-off rung is owed a line — done (the cell left the hand door) · verified · escalated = closed
+    if (!r || r.status !== 'handoff') { const x = { ...d, status: 'closed' as const, at, why: `row ${r?.status ?? 'gone'} before the line went out` }; write.push(x); retired.push(`${d.key} closed`); continue; }
+    if (r.step !== d.step) { const x = { ...d, status: 'superseded' as const, at, why: `row moved to step ${r.step} (${r.actor}) before the line went out` }; write.push(x); retired.push(`${d.key} superseded`); continue; }
+    let ok = false;
+    try { ok = mail?.notify ? mail.notify(d.to, from, d.body, d.key) === true : false; } catch { ok = false; }
+    if (!ok) continue;   // no port · false · a throw — stays pending (sent again next tick)
+    write.push({ ...d, status: 'sent', at });
+    woken.push(`${d.id} → ${d.to}`);
+  }
+  if (write.length) {
+    mkdirSync(dirname(dutyFile), { recursive: true });
+    appendFileSync(dutyFile, write.map(x => JSON.stringify(x)).join('\n') + '\n');
+  }
+  return { woken, retired };
+}
 
 export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: string; now?: Date; organs?: readonly OrganSpec[]; mail?: OrganMailPort;
   /** OWNER-LIVENESS-GATE (B4): the liveness reader (the live runner passes liveOwnerLiveness · scenes inject) · absent / false = off */
@@ -290,7 +366,21 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     // one sweep on this tick's KPI read: verify holds → verified · due passed → the next succession address (kit/elan-ledger)
     const read = (k: string): number | null => (k === 'oldest_cell_wait_min' ? j.kpi.oldestCellWaitMin : k === 'seat_cells_waiting' ? j.kpi.seatCellsWaiting
       : (typeof subFacts[k] === 'number' ? subFacts[k]! : typeof stage?.facts?.[k] === 'number' ? stage.facts[k] as number : null));
-    if (j.outcome !== 'off' && !halt) sweepRxFile(p, now, read, organLedgerPolicy(pol));
+    // TC-ELAN-ACT-ZERO: pre-ladder rows are read on the ladder (legacyLadderView · no rewrite) — the sweep hands them on like any row
+    // (read failure → no re-reading: an unreadable source leaves the old rows on their stored clock)
+    const view = self.pending ? legacyLadderView(spec, organLedgerPolicy(pol).rx.successionTail) : undefined;
+    const swept = j.outcome !== 'off' && !halt ? sweepRxFile(p, now, read, organLedgerPolicy(pol), undefined, view) : [];
+    // TC-ELAN-ACT-ZERO: the ledger climb is the act (any front-red hand-off · even onto a legacy self rung) — the wake lines are apart:
+    // every owed rung is (re)woken each tick until its keyed line is sent once (a failed send on the climb tick is retried, never lost)
+    const climbed = swept.filter(x => x.to === 'handoff' && FRONT_RED_KPIS.has(x.row.kpi)).map(x => `${x.id} → ${x.row.actor}`);
+    if (climbed.length) obs = { ...obs, climbed };
+    if (j.outcome !== 'off' && !halt) {
+      try {
+        const w = wakeFrontRedRungs(spec, readRx(p), wakeDutyPath(p), o.mail ?? liveOrganMail(defaultMsgStorePathOf(o.stateRoot)), now);
+        if (w.woken.length) obs = { ...obs, woken: w.woken };
+        if (w.retired.length) obs = { ...obs, wakeRetired: w.retired };
+      } catch (e) { obs = { ...obs, why: `${obs.why} · rung wake failed: ${e instanceof Error ? e.message : String(e)}` }; }
+    }
     // the same unit on the same since (head) is prescribed once
     // the organ's own rows inside the last hour are capped (coordinator-authority.yaml assign.per_hour_max) — over the cap = no new row
     const cap = assignCap(spec.id);

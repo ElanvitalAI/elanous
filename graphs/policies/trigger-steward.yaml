@@ -16,7 +16,7 @@ sources:
   owners: graphs/policies/liaison-map.yaml                     # src/kit/liaison loadLiaisonMap — 레인 = actors 키
 lanes:
   # 실행 주인이 아닌 행위자(조율·사람) — 이 주인의 트리거는 «주인 공백»(재배정 제안 대상)
-  not_executor: [OP, CROWN, CLAUDE-OP]
+  not_executor: [OP, DIRECTOR, CROWN, CLAUDE-OP]
 kpi:
   retry_wait_ratio_max: 0.25         # 레인 live 트리거 중 마지막 상태 retry-wait 비율 상한
   retry_wait_spike: 5                # 지난 주기 대비 레인 retry-wait 증가 수 — 이 이상이면 급증

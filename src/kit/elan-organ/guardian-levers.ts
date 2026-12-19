@@ -371,7 +371,7 @@ export function liveRailPorts(): RailPorts {
       try { const j = JSON.parse(r.out) as { lastByKind?: { rail?: RailRow } }; return j.lastByKind?.rail ?? null; } catch { return null; }
     },
     railNow: (why) => {
-      const r = elnSync(['loop', 'trigger', 'emit', 'rail.now', '--data', `why=${why}`, '--json'], 60);
+      const r = elnSync(['loop', 'trigger', 'emit', 'rail.now', '--data', 'actor=GUARDIAN', `why=${why}`, '--json'], 60);
       return { ok: r.status === 0, line: lastLine(r.out).slice(0, 160) || lastLine(r.err).slice(0, 160) || `rc=${r.status}` };
     },
   };

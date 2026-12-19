@@ -13,6 +13,7 @@
 //
 // 세 얼굴: 관측 = plan rows (account · live → target · reason · fuel line) · 판단 근거 = fuel samples ⊕ cellDifficulty facts ⊕
 //          the YAML · 수복과 인계 = stop → 0 new Claude cells (open hands finish · the ritual closes them) · unknown → start.
+import { loadMix, usageCurveFactor, type MixPolicy } from '../resource-facts/llm-mix.js';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
@@ -25,6 +26,7 @@ const MINUTE = 60_000; // not-policy: one minute in ms
 // ── policy ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface ClaudeHandsPolicy {
+  readonly participation?: Pick<MixPolicy, 'usageCurve'> & { readonly payer: string };
   readonly runtime: string;
   readonly launch: { readonly command: string; readonly args: readonly string[]; readonly model: string };
   readonly homeRule: { readonly default: string; readonly named: string };
@@ -99,7 +101,10 @@ export function parseClaudeHandsPolicy(doc: unknown): ClaudeHandsPolicy {
 export const claudeHandsPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'llm', 'hands.yaml');
 /** No path = the pack (kit/resource-facts/llm-pack claude-hands view) · a path = that file (an `alias_of` file = the pack). */
 export function loadClaudeHandsPolicy(path?: string): ClaudeHandsPolicy {
-  return parseClaudeHandsPolicy(path ? readPolicyDoc(path, 'claude-hands') : llmPackView('claude-hands'));
+  const hands = parseClaudeHandsPolicy(path ? readPolicyDoc(path, 'claude-hands') : llmPackView('claude-hands'));
+  const mix = loadMix().policy;
+  const payer = mix?.payers['claude-hand'];
+  return mix?.usageCurve && payer ? { ...hands, participation: { usageCurve: mix.usageCurve, payer } } : hands;
 }
 
 // ── ① account homes ⊕ the pane command ────────────────────────────────────────────────────────────────────────────
@@ -182,16 +187,31 @@ const clamp = (n: number, p: ClaudeHandsPolicy): number => Math.max(p.scale.min,
 /** Is this sample's verdict still about now? (a window whose reset has passed says nothing about the new one) */
 const liveWindow = (w: FuelWindow | undefined, now: number): w is FuelWindow => !!w && w.resetsAt > now;
 
+/** Both pools use the same active seven-day window and the hand runtime's payer. */
+export function claudeParticipation(hands: ClaudeHandsPolicy, sample: FuelSample | null | undefined, now: number) {
+  const seven = sample?.windows.seven_day;
+  const policy = hands.participation;
+  const factor = policy && liveWindow(seven, now) ? usageCurveFactor(policy, policy.payer, seven.used * 100) : 1;
+  return { factor, stopped: factor < 0.1 };
+}
+
 function planAccount(account: string, live: number, samples: readonly FuelSample[], now: number, p: ClaudeHandsPolicy): AccountPlan {
   const mine = samples.filter((s) => s.account === account && s.at <= now).sort((a, b) => a.at - b.at);
   const latest = mine.at(-1);
-  const out = (target: number, reason: PlanReason): AccountPlan => ({ account, live, target: reason === 'overage' || reason === 'window-full' || reason === 'stop-at' ? 0 : clamp(target, p), reason, line: latest ? fuelLine(latest) : `${account} · no sample` });
+  const { factor, stopped } = claudeParticipation(p, latest, now);
+  // Scale the ceiling once. Scaling the current live count every tick would compound the reduction.
+  const ceiling = Math.max(p.scale.min, Math.round(p.scale.max * factor));
+  const out = (target: number, reason: PlanReason): AccountPlan => ({
+    account, live, reason,
+    target: reason === 'overage' || reason === 'window-full' || reason === 'stop-at' ? 0 : Math.min(ceiling, clamp(target, p)),
+    line: latest ? fuelLine(latest) + (factor < 1 ? ` · curve ×${Number(factor.toFixed(3))}` : '') : `${account} · no sample`,
+  });
   if (!latest) return out(Math.max(live, p.scale.start), 'no-sample');
   const seven = latest.windows.seven_day; const five = latest.windows.five_hour;
   // Stops first — they hold until the window that said so resets, stale or not.
   if (p.fuel.neverOverage && latest.overage && (liveWindow(seven, now) || liveWindow(five, now))) return out(0, 'overage');
   for (const w of [seven, five]) if (liveWindow(w, now) && w.status === 'rejected') return out(0, 'window-full');
-  if (liveWindow(seven, now) && seven.used >= p.fuel.stopAt) return out(0, 'stop-at');
+  if (liveWindow(seven, now) && (seven.used >= p.fuel.stopAt || stopped)) return out(0, 'stop-at');
   if (!liveWindow(seven, now)) return out(live > 0 ? live : p.scale.start, live > 0 ? 'no-seven-day' : 'resample');
   if (now - latest.at > p.fuel.sampleMaxAgeMin * MINUTE) return live > 0 ? out(live, 'stale') : out(p.scale.start, 'resample');
   const hold = liveWindow(five, now) && five.used >= p.fuel.fiveHourHold;

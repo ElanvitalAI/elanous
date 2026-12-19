@@ -12,3 +12,9 @@ body:
               - badge: { bind: "{result}/verdict" }
               - text: { bind: "{result}/summary" }
         - text: { bind: "{result}/receipt" }
+
+# Chat actions consumed by runOutputFirstCard. Generic Sim verdicts have no RTCU run.
+rtcuButtons:
+  - { label: Save as recipe, door: recipe }
+  - { label: Open in Weave, door: weave }
+  - { label: Make video, door: video }

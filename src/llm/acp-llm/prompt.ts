@@ -1,7 +1,11 @@
 // ACP-NATIVE-LLM — LLMMessage[] + LLMOpts → one ACP session prompt, and back.
 //
 // An ACP agent takes one prompt per turn in a fresh session, so the mapping is:
-//   system messages        → the session system prompt (backend-declared `_meta` path)
+//   leading system messages → the session system prompt (backend-declared `_meta` path)
+//   per-turn system context → inline, right before the turn's user message (DIRECTOR-BRAIN-PARITY: the same place
+//                             the Codex Responses serializer puts it — `cacheVolatile` notes and notes after the
+//                             conversation started never fold into the session prompt, and a continued session
+//                             still receives them)
 //   one user message       → the prompt text as is
 //   longer history         → a transcript block, then the last user message
 //   images on the last user message → ACP image blocks (when the peer takes images)
@@ -26,6 +30,25 @@ export interface MapMode {
   nativeTools?: boolean;
   /** The session already holds the conversation up to this many non-system messages: send only the rest. */
   tailFrom?: number;
+  /** DIRECTOR-BRAIN-PARITY — false = legacy: every system message folds into the session system prompt, and a
+   *  continued session (tailFrom) drops them. Default true (per-turn context rides inline before the user turn). */
+  inlineTurnContext?: boolean;
+}
+
+/** DIRECTOR-BRAIN-PARITY — the tag the per-turn context rides in (one block, same bytes on every ACP backend). */
+export const ACP_TURN_CONTEXT_OPEN = '<turn-context>';
+export const ACP_TURN_CONTEXT_CLOSE = '</turn-context>';
+
+/** Leading, non-volatile system messages = the session system prompt; every other system message is per-turn context. */
+export function splitSystemMessages(messages: readonly LLMMessage[]): { stable: LLMMessage[]; inline: Set<LLMMessage> } {
+  const stable: LLMMessage[] = [];
+  const inline = new Set<LLMMessage>();
+  let started = false;
+  for (const m of messages) {
+    if (m.role !== 'system') { started = true; continue; }
+    if (started || m.cacheVolatile) inline.add(m); else stable.push(m);
+  }
+  return { stable, inline };
 }
 
 export interface MappedAcpPrompt {
@@ -102,6 +125,12 @@ function mustCallFor(opts: LLMOpts): string | null {
   return typeof opts.toolChoice === 'object' ? opts.toolChoice.name : null;
 }
 
+/** The session system prompt of a call: its leading, non-volatile system messages (all of them with `inlineTurnContext: false`). */
+export function acpSessionSystem(messages: readonly LLMMessage[], mode: Pick<MapMode, 'inlineTurnContext'> = {}): string {
+  const stable = mode.inlineTurnContext === false ? messages.filter((m) => m.role === 'system') : splitSystemMessages(messages).stable;
+  return stable.map((m) => messageText(m)).filter(Boolean).join('\n\n');
+}
+
 /** LLMMessage[] → one ACP prompt. Media on any user turn (and tool-result images) ride as ACP blocks the peer
  *  takes — image · audio · else an embedded resource — and are referenced in the text as `[image #n]`. */
 export function mapMessagesToAcpPrompt(messages: readonly LLMMessage[], opts: LLMOpts = {}, peer: boolean | PeerPromptCaps = false, mode: MapMode = {}): MappedAcpPrompt {
@@ -121,13 +150,36 @@ export function mapMessagesToAcpPrompt(messages: readonly LLMMessage[], opts: LL
     media.dropped++;
     return `[${kind} #${n} not sent: this model takes no ${kind}]`;
   };
-  const system = messages.filter((m) => m.role === 'system').map((m) => messageText(m)).filter(Boolean).join('\n\n');
-  const all = messages.filter((m) => m.role !== 'system');
+  const inlineMode = mode.inlineTurnContext !== false;
+  const split = inlineMode ? splitSystemMessages(messages) : { stable: messages.filter((m) => m.role === 'system'), inline: new Set<LLMMessage>() };
+  const system = acpSessionSystem(messages, mode);
+  // Non-system messages, each with the per-turn context notes that came right before it (and any trailing ones).
+  const all: LLMMessage[] = [];
+  const contextBefore = new Map<LLMMessage, string[]>();
+  let pendingContext: string[] = [];
+  let nonSystemSeen = 0;
+  for (const m of messages) {
+    if (m.role === 'system') {
+      if (!split.inline.has(m)) continue;
+      const text = messageText(m).trim();
+      // A continued session already holds the notes sent before its tail.
+      if (text && (mode.tailFrom === undefined || nonSystemSeen >= mode.tailFrom)) pendingContext.push(text);
+      continue;
+    }
+    if (pendingContext.length) { contextBefore.set(m, pendingContext); pendingContext = []; }
+    all.push(m);
+    nonSystemSeen++;
+  }
+  const trailingContext = pendingContext;
+  const withContext = (m: LLMMessage, body: string): string => {
+    const ctx = contextBefore.get(m);
+    return ctx?.length ? `${ACP_TURN_CONTEXT_OPEN}\n${ctx.join('\n\n')}\n${ACP_TURN_CONTEXT_CLOSE}\n\n${body}` : body;
+  };
   const turns = mode.tailFrom !== undefined ? all.slice(mode.tailFrom) : all;
   const parts: string[] = [];
   if (mode.tailFrom !== undefined) {
-    // The session already holds everything before: only the new user turn(s).
-    parts.push(turns.map((m) => messageText(m, sink)).join('\n\n'));
+    // The session already holds everything before: only the new user turn(s), each with its turn context.
+    parts.push(turns.map((m) => withContext(m, messageText(m, sink))).join('\n\n'));
   } else {
     let lastUser = -1;
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.role === 'user') { lastUser = i; break; }
@@ -141,12 +193,19 @@ export function mapMessagesToAcpPrompt(messages: readonly LLMMessage[], opts: LL
     if (transcript.length) {
       parts.push('<conversation>');
       // Media of earlier turns is kept: the model sees every image of the conversation, not only the last one.
-      for (const m of transcript) parts.push(`[${m.role}]\n${messageText(m, m.role === 'assistant' ? undefined : sink)}`);
+      for (const m of transcript) {
+        const ctx = contextBefore.get(m);
+        if (ctx?.length) parts.push(`[context]\n${ctx.join('\n\n')}`);
+        parts.push(`[${m.role}]\n${messageText(m, m.role === 'assistant' ? undefined : sink)}`);
+      }
       parts.push('</conversation>');
     }
-    if (last && !continuing) parts.push(transcript.length ? `[user]\n${messageText(last, sink)}` : messageText(last, sink));
+    if (last && !continuing) parts.push(withContext(last, transcript.length ? `[user]\n${messageText(last, sink)}` : messageText(last, sink)));
+    // Context after the last message (e.g. [user, volatile system]) is kept on every path — never dropped.
+    if (trailingContext.length) parts.push(`${ACP_TURN_CONTEXT_OPEN}\n${trailingContext.join('\n\n')}\n${ACP_TURN_CONTEXT_CLOSE}`);
     if (continuing) parts.push('Continue as the assistant from the end of the conversation above.');
   }
+  if (mode.tailFrom !== undefined && trailingContext.length) parts.push(`${ACP_TURN_CONTEXT_OPEN}\n${trailingContext.join('\n\n')}\n${ACP_TURN_CONTEXT_CLOSE}`);
   const mustCall = mode.nativeTools ? mustCallFor(opts) : null;
   // Native tools: the vendor's own tool use replaces the tools contract; a JSON schema still needs one.
   const contract = mode.nativeTools ? contractFor({ ...opts, tools: [] }) : contractFor(opts);

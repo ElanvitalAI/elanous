@@ -20,7 +20,7 @@ organs:
     # («OP * master») — read from git on refresh, never written here · a missing folder shows no branch · the organ pane runs there.
     git_seat: OP
     # Mail with these peers is the organ's conversation · every other mail of the captain folds into one «기관 활동» line.
-    talk_peers: [OP, CLAUDE-OP, CROWN]
+    talk_peers: [OP, DIRECTOR, CLAUDE-OP, CROWN]
     # The els start/rail reconciler opens the organ tab when it is missing (the «OP» row heads its group without a manual open).
     auto_open: true
     captain: steward-mail          # the talk panel talks to the captain's address (COS intake) · crown mail stays with the Director
@@ -35,7 +35,9 @@ organs:
     # newest row older than this reads «멈춤» · `landed_by` = the file in the repo that makes the member real (absent = 아직 착지 전).
     feeds:
       - { id: cos, label: COS, agent: steward-mail, kind: cos-intake, log: cos/intake.jsonl, fresh_min: 30, landed_by: graphs/loop-agents/steward-mail/agent.yaml }
-      - { id: doctor, label: Doctor, agent: bottleneck-doctor, kind: doctor-observations, log: loop-agents/bottleneck-doctor/observations.jsonl, state: loop-agents/bottleneck-doctor/state.json, fresh_min: 30, landed_by: graphs/loop-agents/bottleneck-doctor/agent.yaml }
+      # RNR-LEDGER-SYNC-TC-SPACE (대표 12-19): the doctor is the TC organ's stage gauge (liaison-map up TC) — OP READS it (read: true =
+      # timeline · KPI chips · «지금 가장 중요한 것») but it is not an OP member (no chip · not in the alive count).
+      - { id: doctor, label: Doctor, agent: bottleneck-doctor, read: true, kind: doctor-observations, log: loop-agents/bottleneck-doctor/observations.jsonl, state: loop-agents/bottleneck-doctor/state.json, fresh_min: 30, landed_by: graphs/loop-agents/bottleneck-doctor/agent.yaml }
       - { id: landing, label: 착지감사, trigger: op-landing-auditor, kind: landing-audit, log: elan/organs/op/landing-audit.jsonl, fresh_min: 90, landed_by: graphs/triggers/op-landing-auditor.yaml }
       - { id: ceo, label: CEO틱, trigger: op-ceo-tick, kind: ceo-ticks, log: elan/organs/op/ceo-ticks.jsonl, fresh_min: 90, landed_by: graphs/triggers/op-ceo-tick.yaml, cell: OP-ELAN-THINK-LAYER }
       - { id: inspector, label: 감독, agent: op-inspector, kind: none, fresh_min: 90, landed_by: graphs/loop-agents/op-inspector/agent.yaml, cell: OP-ELAN-INSPECTOR }

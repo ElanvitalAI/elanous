@@ -324,7 +324,7 @@ describe('plan', () => {
     const byId = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, cloud).map(s => [s.id, s.cmd]));
     expect(byId.get('pregate')).toContain('pregate.py --host gcp3 --light ');
     expect(byId.get('pregate')).not.toContain('minim5');
-    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS='gcp3 local aws2' zsh /hq/seat-state/OP/tools/rail-now.sh");
+    expect(byId.get('rail')).toBe("elanous loop trigger emit rail.now --data actor=REL caller=release-graph-exec 'why=release-graph-exec: L-8 after publishing 0.3.36' 'hosts=gcp3 local aws2' --json");
     expect(byId.get('docs')).toContain(' && bun website/scripts/deploy-pages.ts --yes; rc=$?; ');
     expect(byId.get('docs')).not.toContain('--remote');
     const remote = new Map(releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, { ...OPTS, pagesHost: 'aws2' }).map(s => [s.id, s.cmd]));
@@ -361,7 +361,7 @@ describe('plan', () => {
     expect(npmCmd).toContain('rm -rf "$T"');
     expect(byId.get('cut-push')).toBe('cd /r/.claude/wt/release-0.3.36 && git push -q origin HEAD:refs/heads/release/0.3.36');
     expect(byId.get('els-restart')).toBe('case "$(uname -s)" in Darwin) launchctl kickstart -k gui/501/dev.elanous.els ;; Linux) systemctl --user restart dev.elanous.els.service ;; *) echo "els-restart: unsupported OS $(uname -s)" >&2; exit 1 ;; esac');
-    expect(byId.get('rail')).toBe("RAIL_ACTOR=REL RAIL_HOSTS=local zsh /hq/seat-state/OP/tools/rail-now.sh");
+    expect(byId.get('rail')).toBe("elanous loop trigger emit rail.now --data actor=REL caller=release-graph-exec 'why=release-graph-exec: L-8 after publishing 0.3.36' hosts=local --json");
     expect(byId.get('traffic-restore')).toBe('if [ -d /r/.claude/wt/release-0.3.36 ]; then cd /r/.claude/wt/release-0.3.36 && bun scripts/release-loop/traffic-node.ts traffic-prep --version 0.3.36 --restore; else elanous release traffic-prep --version 0.3.36 --restore; fi');
     expect(byId.get('update-all')).toBe('(cd /hq/seats/OP 2>/dev/null || cd "$HOME") && ELANOUS_TRACK=OP els update-all');
     expect(byId.get('docs')).toBe('cd /r && git fetch -q origin main && rm -rf /h/docs-main && git worktree prune && git worktree add -f --detach /h/docs-main origin/main && cd /h/docs-main && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts --remote minim5 --yes; rc=$?; has_src=false; [ -f /h/docs-main/release/public/docs/releases/0.3.36.md ] && has_src=true; has_page=false; grep -Fq \'"releases/0.3.36"\' /h/docs-main/website/pages.json 2>/dev/null && has_page=true; mkdir -p /h && printf \'{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n\' \'"0.3.36"\' \'"minim5"\' "$rc" "$has_src" "$has_page" > /h/docs-result.json; cd /r && git worktree remove --force /h/docs-main; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo \'docs: release/public/docs/releases/0.3.36.md or its website/pages.json entry is not on origin/main — the deploy published no 0.3.36 notes page (RELEASE-DOCS-ZERO-CHANGE)\' >&2; rc=3; fi; exit $rc');

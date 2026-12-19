@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-DSP-INBOX-DEAD-SINCE-1213-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 DSP-INBOX-DEAD-SINCE-1213",
+      "reason": "A loop coordinator's own-inbox pass answers each fresh OP request once on the next bounded tick even with a 700-row box and an answer cursor parked below the 6 h window (or garbage, or above the head), never re-processes it, and drains the 100 old broadcasts through the fold cursor — the pre-fix pager answers none."
+    }
+  }
+}

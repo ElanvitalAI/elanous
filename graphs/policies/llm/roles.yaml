@@ -152,7 +152,7 @@ roles:
   # TC-APEX-TIER (OP 12-09 20:5x · CEO 17:0x «TC 에 수호자급 능력과 결정권»): the addresses TC · UX · MK are the super Elans now
   # (seat tabs retired · tc/ux/mk-super-agent identity.address). TC = CTO with guardian-grade authority → the apex chain like OP ·
   # COS · GUARDIAN. UX · MK stay on the coordinator tier (terra) until their organ KPIs show the apex is worth it.
-  - { match: { address: [OP, COS, GUARDIAN, TC] }, tier: brain-apex }
+  - { match: { address: [OP, DIRECTOR, COS, GUARDIAN, TC] }, tier: brain-apex }   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
   - { match: { address: [UX, MK, JUD, TC-ADV] }, tier: seat }
   # FED-AUDITOR · BOTTLENECK-DOCTOR (OP organ sensing members · judgement over the stage board) had no tier (lint «no tier»).
   - { match: { address: [TRAIN-MANAGER, JUDGE-BUTLER, DSP, RUN-DOCTOR, BRD, RELEASE-ROCKET, FED-AUDITOR, BOTTLENECK-DOCTOR, TRIGGER-STEWARD] }, tier: brain-high }

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-GATE-DESK-YIELD-VIRTUAL-PLACE-FU-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-GATE-DESK-YIELD-VIRTUAL-PLACE-FU-PROOF.ts

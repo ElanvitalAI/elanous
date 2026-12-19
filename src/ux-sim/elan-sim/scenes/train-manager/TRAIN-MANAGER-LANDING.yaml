@@ -1,0 +1,34 @@
+schema: elan-sim-scene@1
+id: TRAIN-MANAGER-LANDING
+title: Two recent conflicts on one open lane trigger a pin proposal
+agent: train-manager
+assumptions: { seed: 1, clock: "2026-12-12T10:00:00Z", llm: stub }
+ticks: [{}]
+world:
+  open_prs:
+    - { number: 19, files: [src/shared.ts] }
+    - { number: 20, files: [src/shared.ts] }
+  ledger:
+    - { pr: 1, at: "2026-12-12T08:59:00Z", event: refused, cls: merge-conflict }
+    - { pr: 2, at: "2026-12-12T09:02:00Z", event: landed }
+    - { pr: 3, at: "2026-12-12T09:03:00Z", event: landed }
+    - { pr: 4, at: "2026-12-12T09:04:00Z", event: landed }
+    - { pr: 5, at: "2026-12-12T09:05:00Z", event: landed }
+    - { pr: 6, at: "2026-12-12T09:06:00Z", event: landed }
+    - { pr: 7, at: "2026-12-12T09:07:00Z", event: landed }
+    - { pr: 8, at: "2026-12-12T09:08:00Z", event: landed }
+    - { pr: 9, at: "2026-12-12T09:09:00Z", event: landed }
+    - { pr: 10, at: "2026-12-12T09:10:00Z", event: landed }
+    - { pr: 11, at: "2026-12-12T09:11:00Z", event: landed }
+    - { pr: 12, at: "2026-12-12T09:12:00Z", event: landed }
+    - { pr: 13, at: "2026-12-12T09:13:00Z", event: landed }
+    - { pr: 14, at: "2026-12-12T09:14:00Z", event: landed }
+    - { pr: 15, at: "2026-12-12T09:15:00Z", event: landed }
+    - { pr: 16, at: "2026-12-12T09:16:00Z", event: landed }
+    - { pr: 17, at: "2026-12-12T09:17:00Z", event: landed }
+    - { pr: 18, at: "2026-12-12T09:18:00Z", event: landed }
+    - { pr: 19, at: "2026-12-12T09:40:00Z", event: refused, cls: merge-conflict }
+    - { pr: 20, at: "2026-12-12T09:50:00Z", event: refused, cls: merge-conflict }
+expect:
+  - { tick: 1, kind: acted, count: 1 }
+  - { tick: 1, kind: mail, to: TC, count: 1 }

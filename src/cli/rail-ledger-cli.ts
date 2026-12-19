@@ -72,7 +72,7 @@ export async function pullRailForLanding(pr: number, receipt: RailLanding, cwd: 
   }
   const why = `${repair ? 'release-loop repair' : 'P0 landing'} #${pr}`;
   const mergeSha = normalizeCommitSha(sha);
-  const args = ['loop', 'trigger', 'emit', 'rail.now', '--data', `pr=${pr}`, `mergeSha=${mergeSha}`, `why=${why}`, '--json'];
+  const args = ['loop', 'trigger', 'emit', 'rail.now', '--data', 'actor=pr.land', `pr=${pr}`, `mergeSha=${mergeSha}`, `why=${why}`, '--json'];
   const matchedLiveTrigger = deps.emit ? deps.emit(args) : await emitLandingRail(args, cwd);
   if (!matchedLiveTrigger) {
     // The regular rail can still be owned by the legacy schedule. Launch the same graph's on-demand

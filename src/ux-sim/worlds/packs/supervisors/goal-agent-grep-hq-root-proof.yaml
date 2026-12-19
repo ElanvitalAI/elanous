@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+ - id: GOAL-AGENT-GREP-HQ-ROOT-PROOF
+   module: src/ux-sim/sim-world/supervisors/goal-agent-grep-hq-root-proof.ts

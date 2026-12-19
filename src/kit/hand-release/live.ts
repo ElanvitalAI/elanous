@@ -76,7 +76,7 @@ export function liveHandReleaseDeps(policy: HandReleasePolicy, opts: { version?:
       }
       return out;
     },
-    returnOwner: (c, to, actor) => checklist.swapOwnerIf(versionOfClaim(boards, c.cell) ?? version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: the hand returned the cell to its coordinator' }).outcome,
+    returnOwner: (c, to, actor) => checklist.swapOwnerIf(versionOfClaim(boards, c.cell) ?? version, c.cell, { expectedOwner: c.owner, to, actor, reason: 'hand-release: clear the returned hand owner' }).outcome,
     // HAND-RELEASE-MULTI-BOARD ① — every active board, not the one board: a hand holding a 0.4.5 cell while its 0.4.3
     // cell is released keeps the 0.4.5 cell's trees (othersHeld sees it, the worktree filter spares it).
     heldCells: (seat, except) => {

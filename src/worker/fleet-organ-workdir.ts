@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import type { FleetCleanup } from './fleet.js';
+import { installCapsulePush } from './capsule-pre-push.js';
 import { realChildHarnessHost } from './fleet-child-harness.js';
 import {
   elanWorkdirBody, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir, validateElanWorkdirContract,
@@ -71,7 +72,10 @@ export function fleetOrganWorkdir(value: unknown, bodyId: string): FleetOrganWor
       realChildHarnessHost.git(repo, ['worktree', 'add', '--detach', '-q', worktree, baseSha]);
     }
   }
-  try { materializeElanWorkdir(contract); }
+  try {
+    if (allocated && worktree) installCapsulePush(worktree);
+    materializeElanWorkdir(contract);
+  }
   catch (error) { cleanup(); throw error; }
   return { contract, cwd: worktree ?? contract.body!.scratchDir, cleanup };
 }

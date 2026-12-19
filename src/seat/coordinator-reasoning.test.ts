@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { coordinatorReasoningConfig } from './coordinator-reasoning.js';
-import { seatRole } from './seat-role.js';
+import { seatRole, seatReasoningLevel } from './seat-role.js';
 import { getProviderForConfig } from '../llm.js';
 import { withRealProviderFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 import type { UserConfig } from '../user-config/types.js';
@@ -36,5 +36,21 @@ describe('coordinator turn reasoning default', () => {
     expect(coordinatorReasoningConfig(codex, true)).toBe(codex);
     expect((await wire(coordinatorReasoningConfig(config('low'), true))).reasoning).toEqual({ effort: 'low' });
     expect((await wire(coordinatorReasoningConfig(config('off'), true))).reasoning).toBeUndefined();
+  });
+  test('per-seat ledger level reaches the wire; explicit config still wins; unknown value ignored', async () => {
+    const registry = [
+      { id: 'OPS', title: 'ops', role: 'coordinator' as const, reasoningLevel: 'low' },
+      { id: 'HAND', title: 'hand', reasoningLevel: 'high' },
+      { id: 'BAD', title: 'bad', reasoningLevel: 'max' },
+      { id: 'PLAIN', title: 'plain' },
+    ];
+    const run = (seat: string, cfg = config()) =>
+      wire(coordinatorReasoningConfig(cfg, seatRole(seat, registry) === 'coordinator', seatReasoningLevel(seat, registry)));
+    expect((await run('OPS')).reasoning).toEqual({ effort: 'low' });
+    expect((await run('HAND')).reasoning).toEqual({ effort: 'high' });
+    expect((await run('HAND', config('low'))).reasoning).toEqual({ effort: 'low' });
+    expect((await run('BAD')).reasoning).toEqual({ effort: 'medium' });
+    expect((await run('PLAIN')).reasoning).toEqual({ effort: 'medium' });
+    expect(seatReasoningLevel('nope', registry)).toBeNull();
   });
 });

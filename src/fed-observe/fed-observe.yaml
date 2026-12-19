@@ -10,8 +10,9 @@ waitSeconds: 40
 # A lock this old is reclaimed even when its pid is alive (a holder wedged past its own deadline).
 staleLockSeconds: 300
 # The wall-clock cap of one run: TERM at the deadline (process ⊕ its children), KILL after the grace.
-# 출처: a healthy snapshot takes seconds; 12-02 runs lived 2 h 44 m — 2 min is ample and ends a wedged run.
-hardDeadlineSeconds: 120
+# 출처: 12-02 runs lived 2 h 44 m (a wedged run must end). 12-19 at load 37–40 a healthy light run took 57 s and the 02:30Z floor
+# run was TERMed at 120 s with no output (FED-OBSERVE-TRIGGER-FAIL) — 4 min still ends a wedged run, stays under staleLockSeconds.
+hardDeadlineSeconds: 240
 killGraceSeconds: 5
 # The light (default) snapshot reads the git-derived values (judge queue · landed/h · idle-with-work · landed PRs) from the
 # last --advanced run while it is younger than this; older → those fields are «unmeasured (--advanced)».

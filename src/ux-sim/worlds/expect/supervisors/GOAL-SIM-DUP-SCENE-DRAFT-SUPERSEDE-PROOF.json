@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SIM-DUP-SCENE-DRAFT-SUPERSEDE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 SIM-DUP-SCENE-DRAFT-SUPERSEDE",
+      "reason": "Each cross-pack scene-id collision a changed registration takes part in gets one machine verdict from the pack tree the ratchet reads: the same module → drop-registration · the same cell (expect shard greenSince tag) → supersede (close list) · another cell → rename (GOAL-<PR cell>-PROOF) · untagged → rename with no guessed id · the PR side is the touched one in either world order · main-only collisions give none — simPackCollisions ⊕ resolveDupScenes over seeds 1..2."
+    }
+  }
+}

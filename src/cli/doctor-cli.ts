@@ -179,6 +179,7 @@ export interface DoctorOptions extends Pick<DoctorFixDeps, 'home' | 'lstat'> {
   readFile?: (path: string) => string;
   exists?: (path: string) => boolean;
   commandExists?: (name: string) => boolean;
+  selfRuntime?: () => string | null;
   /** Whether this process runs as root (uid 0) — git install then skips sudo. Test seam. */
   isRoot?: boolean;
   discoverChromeBinary?: () => string | null;
@@ -1030,7 +1031,7 @@ function describeUnknownProbe(probe: unknown): string {
   return String(probe);
 }
 
-function loadExternalCommands(path: string, readFile: (path: string) => string, commandExists: (name: string) => boolean, discoverChrome: () => string | null, platform: NodeJS.Platform, loadNativeModule: (name: string) => boolean, resolveNativeModuleDir: (name: string) => string | null, isExecutable: (path: string) => boolean): ExternalCommandsLoad {
+function loadExternalCommands(path: string, readFile: (path: string) => string, commandExists: (name: string) => boolean, discoverChrome: () => string | null, platform: NodeJS.Platform, loadNativeModule: (name: string) => boolean, resolveNativeModuleDir: (name: string) => string | null, isExecutable: (path: string) => boolean, selfRuntime: () => string | null): ExternalCommandsLoad {
   let source: string;
   try {
     source = readFile(path);
@@ -1059,28 +1060,30 @@ function loadExternalCommands(path: string, readFile: (path: string) => string, 
     const platforms = Array.isArray(entry.platforms) ? entry.platforms.filter((p): p is string => typeof p === 'string') : undefined;
     const skipped = (platformOnly && platformName !== platform) || (platforms !== undefined && !platforms.includes(platform));
     const probe = entry.probe === undefined ? 'path' : entry.probe;
-    const chromePath = !skipped && probe === 'chrome-discovery' ? discoverChrome() : null;
-    const nativeStatus = !skipped && probe === 'native-module'
-      ? probeNativeModuleStatus(entry.name, platform, loadNativeModule, resolveNativeModuleDir, isExecutable)
-      : 'missing';
-    const status = skipped
-      ? 'skipped'
-      : probe === 'path'
-        ? commandExists(entry.name) ? 'found' : 'missing'
-        : probe === 'chrome-discovery'
-          ? chromePath === null ? 'missing' : 'found'
-          : probe === 'native-module'
-            ? nativeStatus
-            : 'unknown-probe';
+    let status: DoctorExternalCommand['status'] = 'skipped';
+    let detail: string | undefined;
+    if (!skipped) {
+      if (probe === 'path' || probe === 'self-runtime') {
+        status = commandExists(entry.name) ? 'found' : 'missing';
+        if (status === 'missing' && probe === 'self-runtime' && selfRuntime()) {
+          status = 'found';
+          detail = 'running Elanous runtime (not on PATH)';
+        }
+      } else if (probe === 'chrome-discovery') {
+        detail = discoverChrome() ?? undefined;
+        status = detail === undefined ? 'missing' : 'found';
+      } else if (probe === 'native-module') {
+        status = probeNativeModuleStatus(entry.name, platform, loadNativeModule, resolveNativeModuleDir, isExecutable);
+      } else {
+        status = 'unknown-probe';
+        detail = describeUnknownProbe(probe);
+      }
+    }
     commands.push({
       name: entry.name,
       tier: entry.tier,
       status,
-      ...(!skipped && chromePath !== null
-        ? { detail: chromePath }
-        : !skipped && probe !== 'path' && probe !== 'chrome-discovery' && probe !== 'native-module'
-          ? { detail: describeUnknownProbe(probe) }
-          : {}),
+      ...(detail !== undefined ? { detail } : {}),
       ...(typeof entry.breaks === 'string' && !skipped ? { breaks: entry.breaks } : {}),
       ...(typeof entry.breaks_broken === 'string' && !skipped ? { breaks_broken: entry.breaks_broken } : {}),
       ...(typeof entry.fix === 'string' && !skipped ? { fix: entry.fix } : {}),
@@ -1196,7 +1199,8 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
     const names = credentialNames(readFile(join(root, '.env.example')));
     if (names.length === 0) return { ok: false, credentials: [], externalCommands: [], reason: 'Credential definitions are empty.' };
     const resourceMetadata = loadResourceMetadata(join(root, 'catalog', 'resources.yaml'), readFile);
-    const externalCommands = loadExternalCommands(join(root, 'catalog', 'external-commands.yaml'), readFile, commandExists, discoverChrome, platform, loadNativeModule, resolveNativeModuleDir, isExecutable);
+    const selfRuntime = options.selfRuntime ?? (() => process.versions.bun ? process.execPath : null);
+    const externalCommands = loadExternalCommands(join(root, 'catalog', 'external-commands.yaml'), readFile, commandExists, discoverChrome, platform, loadNativeModule, resolveNativeModuleDir, isExecutable, selfRuntime);
 
     const resolutionOptions = {
       env,

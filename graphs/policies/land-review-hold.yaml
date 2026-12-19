@@ -226,6 +226,15 @@ waiver:
   # REVIEW-DISPOSITION-CARRY-FORWARD 1차 (대표 12-13 15:5x · 11-28 «자기 diff 가 같으면 유효»): true = such a signature also stands for a
   # head of the SAME PR-own diff identity (identity: above · a main-merge-only head) · false = exactly the signed head (the old rule).
   head_exact_same_diff: true
+  # OP-WAIVER-CORE-SCOPE (CEO 12-19 15:4x «직권 웨이버의 범위를 늘려주세요» · 15:5x «보안 지적 포함 · 사후 가능성» · 16:0x «사후로만 커버 ·
+  # 슈퍼 웨이버»): S: 12-19 #48214 carried a CEO-approved OP waiver and still read «review fail … on this head» — the gate stamp never
+  # covered a core must (carried-over / OP-split / truncated-context musts kept the PR stuck). A: an OP stamp
+  # (review-results/opwaiver-<PR>-<head12>.json · scope core-must) on this exact head, issuer OP, approvedBy carrying the marker, a
+  # disposition ⊕ evidence token (or FU cell) on every must, all FAILs reviewed before it → admit, core and security alike; the cover is
+  # post-land: one audit row (COS daily list · security first) ⊕ a post-land security FU row for a security waiver. Remove = off.
+  op_core_scope:
+    approved_by_marker: 'CEO 12-19 standing grant'
+    audit_ledger: land-graph/op-core-waiver-audit.jsonl
 
 held:
   # A PR carrying one of these labels is an explicit hold: never auto-readied (PR triage keep_labels) and never landed.

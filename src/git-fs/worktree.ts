@@ -16,7 +16,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { gitCommand } from '../platform/git-command.js';
 import { findGitDir } from './locate.js';
-import { isTransientGitError, runGitWithRetry } from './retry.js';
+import { isTransientGitError, MAX_GIT_RETRY_ATTEMPTS, runGitWithRetry } from './retry.js';
 import { runGitCommand, type GitProcessHost } from './runner.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { debug } from '../debug/log.js';
@@ -29,6 +29,16 @@ const GIT_TIMEOUT_MS = 30_000;
 const SHALLOW_BASE_FETCH_DEPTH = 50;
 const BASE_FETCH_COALESCE_WINDOW_MS = 30_000;
 const BASE_FETCH_LOCK_WAIT_MS = GIT_TIMEOUT_MS + 5_000;
+// FLEET-REPAIR-NO-COMMIT (12-19 · 21:1x): a gate host started 8 repair capsules at once on one shallow fleet repo — four waited one
+// holder's window (35 s) in total for the repository-wide fetch lock, threw «fetch lock unavailable» and the capsule crashed with no
+// commit. The shallow gate never falls back to an unlocked fetch, so it waits while the queue moves: the wait restarts whenever the lock
+// changes hands, and one holder's wait covers the most a holder can keep the lock — every Git call it makes under the lock (the fetch with
+// its transient retries, then rev-parse FETCH_HEAD · update-ref origin/<branch> · rev-parse <base>) ends within GIT_TIMEOUT_MS, plus the
+// retry backoff. A holder past that is stuck, and the waiter reports it instead of waiting forever.
+const LOCKED_FOLLOW_UP_GIT_CALLS = 3;
+export const SHALLOW_HOLDER_MAX_MS = (MAX_GIT_RETRY_ATTEMPTS + LOCKED_FOLLOW_UP_GIT_CALLS) * GIT_TIMEOUT_MS
+  + 80 * (MAX_GIT_RETRY_ATTEMPTS * (MAX_GIT_RETRY_ATTEMPTS - 1)) / 2;
+export const SHALLOW_BASE_FETCH_LOCK_WAIT_MS = SHALLOW_HOLDER_MAX_MS + BASE_FETCH_LOCK_WAIT_MS;
 const WORKTREE_ADD_TIMEOUT_MS = 5 * 60_000;
 const WORKTREE_ADD_TIMEOUT_PER_TRACKED_FILE_MS = 600_000 / 25_000;
 const WORKTREE_ADD_TIMEOUT_MAX_MS = 15 * 60_000;
@@ -1065,8 +1075,10 @@ function recentBaseFetch(markerPath: string, branch: string, sha: string, now: n
 }
 
 /** Serialize fetch and FETCH_HEAD access across every branch of the common repository. */
-function acquireBaseFetchLock(path: string): (() => void) | null {
-  const deadline = Date.now() + BASE_FETCH_LOCK_WAIT_MS;
+export function acquireBaseFetchLock(path: string, waitMs: number = BASE_FETCH_LOCK_WAIT_MS,
+  o: { perHolder?: boolean } = {}): (() => void) | null {
+  let deadline = Date.now() + waitMs;
+  let holder: string | null = null;
   try { mkdirSync(dirname(path), { recursive: true }); } catch { return null; }
   const sleeper = new Int32Array(new SharedArrayBuffer(4));
   while (Date.now() <= deadline) {
@@ -1082,6 +1094,12 @@ function acquireBaseFetchLock(path: string): (() => void) | null {
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
         if (recoverDependencyStoreLock(path)) continue;
+        // FLEET-REPAIR-NO-COMMIT: the lock changed hands = the queue moved — the wait restarts for the new holder.
+        if (o.perHolder) {
+          let now: string | null = null;
+          try { now = readFileSync(join(path, 'owner.json'), 'utf8'); } catch { /* being written or released */ }
+          if (now !== null && now !== holder) { holder = now; deadline = Date.now() + waitMs; }
+        }
         Atomics.wait(sleeper, 0, 0, 25);
         continue;
       }
@@ -1277,8 +1295,8 @@ export function syncBaseWithRemote(
     const commonDir = common.status === 0 && common.stdout.trim()
       ? resolve(repoRoot, common.stdout.trim()) : findGitDir(repoRoot)?.commonGitDir;
     if (!commonDir) throw new Error('git worktree base sync failed — repository git directory unavailable; retry base sync');
-    releaseFetchLock = acquireBaseFetchLock(baseFetchPaths(realpathSync(commonDir), remoteBranch).lock);
-    if (!releaseFetchLock) throw new Error('git worktree base sync failed — repository fetch lock unavailable; retry base sync');
+    releaseFetchLock = acquireBaseFetchLock(baseFetchPaths(realpathSync(commonDir), remoteBranch).lock, SHALLOW_BASE_FETCH_LOCK_WAIT_MS, { perHolder: true });
+    if (!releaseFetchLock) throw new Error(`git worktree base sync failed — repository fetch lock held by one holder past ${SHALLOW_BASE_FETCH_LOCK_WAIT_MS / 1000}s; retry base sync`);
   }
 
   // ⭐ 얕은 저장소면 깊이를 묶는다 — 아니면 그 브랜치의 전 이력을 받느라 GIT_TIMEOUT_MS 를 넘긴다
@@ -1511,6 +1529,16 @@ function worktreeHoldingBranch(repoRoot: string, branch: string, host?: GitProce
   return null;
 }
 
+// Only descendants of a fleet capsule inherit its pre-push guard (including the proposal owner's deny rule).
+function inheritCapsuleHooks(path: string): void {
+  const parent = findGitDir(process.cwd());
+  if (!parent) return;
+  const hooks = join(parent.gitDir, 'capsule-hooks');
+  if (!existsSync(join(hooks, 'check.ts')) || findGitDir(path)?.commonGitDir !== parent.commonGitDir) return;
+  const result = runGitCommand(path, ['config', '--worktree', 'core.hooksPath', hooks], { encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(result.stderr || 'Cannot inherit capsule push guard');
+}
+
 export function createWorktree(opts: CreateWorktreeOpts, deps: WorktreeAddDeps = {}): CreateWorktreeResult {
   const { repoRoot, branch, worktreeRoot } = opts;
   validateBranchName(branch);
@@ -1534,6 +1562,7 @@ export function createWorktree(opts: CreateWorktreeOpts, deps: WorktreeAddDeps =
         const message = (head.stderr || head.stdout || '').trim() || `git exited ${head.status}`;
         throw new Error(`git worktree base resolution failed — ${message}`);
       }
+      inheritCapsuleHooks(branchHolder);
       return { path: resolve(branchHolder), branch, base: opts.base ?? 'HEAD', resolvedBase: headSha, baseFreshness: 'reused', reused: true };
     }
     // ⛔ 거부 — **요청하지 않은 호출자에게는 종전 문면 그대로**다(불변식). 요청했는데 조건을 못 맞춘
@@ -1648,6 +1677,7 @@ export function createWorktree(opts: CreateWorktreeOpts, deps: WorktreeAddDeps =
     const message = (resolvedBase.stderr || resolvedBase.stdout || '').trim() || `git exited ${resolvedBase.status}`;
     throw new Error(`git worktree base resolution failed — ${message}`);
   }
+  inheritCapsuleHooks(wtPath);
   return { path: resolve(wtPath), branch, base, resolvedBase: resolvedSha, baseFreshness };
 }
 

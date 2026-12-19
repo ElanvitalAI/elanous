@@ -98,5 +98,5 @@ export function isLive(m: { readonly expiresAt?: string | null }, now: number): 
 /** Who may retract a mail: its own sender, or OP / CLAUDE-OP (the federation HQ seats). */
 export function mayRetract(retractor: string, originalSender: string): boolean {
   const r = retractor.trim().toUpperCase();
-  return r === originalSender.trim().toUpperCase() || r === 'OP' || r === 'CLAUDE-OP';
+  return r === originalSender.trim().toUpperCase() || r === 'OP' || r === 'DIRECTOR' || r === 'CLAUDE-OP';
 }

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TRIGGER-GROUPS-OWNER-BUDGET
+    module: src/ux-sim/sim-world/ops/trigger-groups-owner-budget.ts

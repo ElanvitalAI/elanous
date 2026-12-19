@@ -1,0 +1,7 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOST-READINESS-GATE
+    module: src/ux-sim/sim-world/ops/host-readiness-gate.ts
+  - id: HOST-READINESS-SWEEP-CUT
+    module: src/ux-sim/sim-world/ops/host-readiness-gate.ts

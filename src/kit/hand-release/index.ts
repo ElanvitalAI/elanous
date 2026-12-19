@@ -112,8 +112,8 @@ export interface HandReleaseDeps {
   readonly claim: (cell: string) => HandClaim | null;
   /** ① clear the writer when it is the hand (compare-and-swap) — 'lost' = someone else holds it now. */
   readonly clearWriter: (claim: HandClaim, actor: string) => 'swapped' | 'lost' | 'missing';
-  /** ① owner → the coordinator when the hand owns the cell (compare-and-swap). */
-  readonly returnOwner: (claim: HandClaim, to: string, actor: string) => 'swapped' | 'lost' | 'missing';
+  /** ① clear owner when the hand owns the cell (compare-and-swap). */
+  readonly returnOwner: (claim: HandClaim, to: null, actor: string) => 'swapped' | 'lost' | 'missing';
   /** ② the other yellow cells the hand still holds (owner or writer) — while any is held, only this cell's trees are cleared.
    *  HAND-RELEASE-MULTI-BOARD ① — the hand's WIP may sit on ANOTHER board than the one this ritual was called for (a 0.4.3
    *  fallthrough cell with the working board at 0.4.2): the LIVE deps walk every active board ({@link releaseHeldBoards}),
@@ -202,7 +202,7 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
   if (!isReleasableHand(seat, policy)) return { ...base, status: 'skipped', reason: `${seat} is not a shared pool hand`, errors: [] };
   const errors: string[] = [];
 
-  // ① claim release → the coordinator ⊕ borrowed tags.
+  // ① claim release → unowned ⊕ borrowed tags.
   let claim: HandClaim | null = null;
   try { claim = deps.claim(cell); } catch (e) { errors.push(`claim: ${err(e)}`); }
   let coordinator = '';
@@ -217,8 +217,7 @@ export function releaseHand(input: { readonly seat: string; readonly cell: strin
     if (same(claim.writer)) { try { writer = deps.clearWriter(claim, seat); } catch (e) { writer = 'error'; errors.push(`writer: ${err(e)}`); } }
     const now = writer === 'swapped' ? { ...claim, writer: null } : claim;
     if (same(now.owner)) {
-      if (!coordinator || coordinator === seat) { owner = 'no-coordinator'; errors.push('owner: no coordinator to return the cell to'); }
-      else { try { owner = deps.returnOwner(now, coordinator, seat); } catch (e) { owner = 'error'; errors.push(`owner: ${err(e)}`); } }
+      try { owner = deps.returnOwner(now, null, seat); } catch (e) { owner = 'error'; errors.push(`owner: ${err(e)}`); }
     }
   }
   let tagsDropped: readonly string[] = [];

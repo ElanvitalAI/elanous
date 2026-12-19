@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HOST-SELF-HEAL-ACT": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "A host with tailnet presence but dead tailnet TCP is downed, reconnected over its LAN path by the guardian act door, verified and lifted to ready."
+    },
+    "fleet/HOST-SELF-HEAL-ACT-EDGES": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "RES silent past its due hands the direct levers to the guardian (reconnect then route-away); unclassified evidence and public addresses act 0."
+    }
+  }
+}

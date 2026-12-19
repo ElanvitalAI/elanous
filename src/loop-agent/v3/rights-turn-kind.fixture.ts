@@ -13,7 +13,7 @@ export const fakeLlm = (answers: string[], log: Array<{ system: string; user: st
 });
 
 export type Cell = { id: string; priority: string | null };
-export function world(o: { ready: number | null; claims?: number | null; tabLive?: boolean; turn?: string[]; noLlm?: boolean; pull?: boolean; boards?: Record<string, Cell[]>; root?: string; failMoveOnCall?: number; recordThrows?: boolean; spec?: RightsTurnSpec; boardsNull?: boolean; readyOnThrows?: boolean; stockThrows?: boolean }) {
+export function world(o: { ready: number | null; claims?: number | null; tabLive?: boolean; turn?: string[]; noLlm?: boolean; pull?: boolean; boards?: Record<string, Cell[]>; root?: string; rosterBoards?: ReturnType<NonNullable<RightsTurnDeps['boards']>>; failMoveOnCall?: number; recordThrows?: boolean; spec?: RightsTurnSpec; boardsNull?: boolean; readyOnThrows?: boolean; stockThrows?: boolean }) {
   const root = o.root ?? mkdtempSync(join(tmpdir(), 'brd-loop-'));
   const card = flowPolicyCard(loadCard('brd'));
   const calls: string[] = [];
@@ -55,7 +55,8 @@ export function world(o: { ready: number | null; claims?: number | null; tabLive
       if (key === 'readyCells' && o.stockThrows) throw new Error('stock read failed');
       return key === 'readyToClaimPerH' ? (o.claims === undefined ? o.ready : o.claims) : key === 'readyCells' ? o.ready : null;
     },
-    boards: () => (o.boardsNull ? null : { current: '0.4.10', next: '0.4.11' }),
+    ...(o.rosterBoards ? { rosterRoot: root } : {}),
+    boards: () => o.rosterBoards ?? (o.boardsNull ? null : { current: '0.4.10', next: '0.4.11' }),
     readyOn: v => {
       if (o.readyOnThrows) throw new Error(`readyOn(${v}) read failed`);
       return [...(o.boards?.[v] ?? [])];

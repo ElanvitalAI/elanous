@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isInfraOutcome } from './index.js';
-import { pregateUnmeasuredWhy, runPregateLightJob } from './live.js';
+import { loadPregateRatchet, pregateUnmeasuredWhy, runPregateLightJob } from './live.js';
 
 const HEAD = 'c'.repeat(40);
 // Source: 12-16 minim5 changed-tsc.raw (#46892 0646b041 · orphan ledger lock).
@@ -14,7 +14,7 @@ const SLOT_REFUSED = [
   'TSC_SLOT refused kind=affected owner=pregate:621e14d49e95 reason=no-free-slot why="ledger lock busy" waited=601s',
   '[tsc-gate] tsgo 못 잼(tsgo slot 없음 — no-free-slot: ledger lock busy) → tsc 로 확정한다.',
 ].join('\n');
-const RATCHET_CAP_SEC = 300; // Source: graphs/policies/pregate-light.yaml ratchet.timeout_sec
+const RATCHET_CAP_SEC = loadPregateRatchet()!.timeoutSec; // Source: graphs/policies/pregate-light.yaml ratchet.timeout_sec
 
 type Step = { name: string; exit: number; signal?: string; sec?: number };
 const ok = (name: string): Step => ({ name, exit: 0 });
@@ -28,17 +28,17 @@ test('slot refusal with no TS diagnostic is unmeasured · a TS error keeps the R
 });
 
 test('ratchet runner cut (kill signal) is unmeasured · a ratchet assertion is RED', () => {
-  expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: 300, signal: 'SIGKILL' }], 'ratchet', '', RATCHET_CAP_SEC)).toContain('killed');
-  // r1 #46939: an assertion failure that ends at 299.5 s rounds to sec 300 — without the kill signal it is RED.
-  expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: 300 }], 'ratchet', '', RATCHET_CAP_SEC)).toBeNull();
-  expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: 299 }], 'ratchet', '', RATCHET_CAP_SEC)).toBeNull();
+  expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: RATCHET_CAP_SEC, signal: 'SIGKILL' }], 'ratchet', '', RATCHET_CAP_SEC)).toContain('killed');
+  // r1 #46939: an assertion failure that rounds to the wall — without the kill signal it is RED.
+  expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: RATCHET_CAP_SEC }], 'ratchet', '', RATCHET_CAP_SEC)).toBeNull();
+  expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: RATCHET_CAP_SEC - 1 }], 'ratchet', '', RATCHET_CAP_SEC)).toBeNull();
   expect(pregateUnmeasuredWhy([ok('focused'), ok('changed-tsc'), { name: 'ratchet', exit: 1, sec: 73 }], 'ratchet', '', RATCHET_CAP_SEC)).toBeNull();
 });
 
 test('another failing step keeps the RED (focused failed, then the slot refused)', () => {
   const steps = [ok('diff-check'), { name: 'focused', exit: 1 }, { name: 'changed-tsc', exit: 1 }];
   expect(pregateUnmeasuredWhy(steps, 'focused', SLOT_REFUSED, RATCHET_CAP_SEC)).toBeNull();
-  expect(pregateUnmeasuredWhy([ok('focused'), { name: 'changed-tsc', exit: 1 }, { name: 'ratchet', exit: 1, sec: 300 }], 'changed-tsc', SLOT_REFUSED, RATCHET_CAP_SEC)).toBeNull();
+  expect(pregateUnmeasuredWhy([ok('focused'), { name: 'changed-tsc', exit: 1 }, { name: 'ratchet', exit: 1, sec: RATCHET_CAP_SEC }], 'changed-tsc', SLOT_REFUSED, RATCHET_CAP_SEC)).toBeNull();
   expect(pregateUnmeasuredWhy([ok('focused')], null, SLOT_REFUSED, RATCHET_CAP_SEC)).toBeNull();
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-STALE-HEAD-AUTOCANCEL": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "The gate desk cancels a live pregate-light job whose PR moved to another head (queued cancelled, running signalled then cancelled) or left the open set (merged/closed), from the shared open-PR snapshot; a landed-head run (merged=true), a job asked after the snapshot read, a head the snapshot skipped, and unreadable facts are never cancelled; a second pass is idempotent; the submit door scopes it to one PR."
+    }
+  }
+}

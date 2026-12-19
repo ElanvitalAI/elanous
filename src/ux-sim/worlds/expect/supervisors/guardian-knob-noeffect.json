@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-KNOB-NOEFFECT-FALSE-FREEZE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Only current runnable demand with no spare host room beyond the cap can produce a no-effect freeze."
+    }
+  }
+}

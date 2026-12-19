@@ -16,6 +16,12 @@ import { timelyRouterApiKeyFor } from './llm/timelyrouter-credential.js';
 export const REMOTE_HOME = homedir();
 export const LOCAL_SKILLS_DIR = join(REMOTE_HOME, '.claude/skills');
 export const LOCAL_AGENTS_DIR = join(REMOTE_HOME, '.claude/agents');
+/** Remote publication requires both the active config and state to belong to production. */
+export function isOperationalConfigAndState(): boolean {
+  const prod = prodInstanceRoot();
+  return effectiveInstanceRoot() === prod && effectiveStateRoot() === prod;
+}
+
 /**
  * 가변 상태(`plugin-trust.json` · `market-posture.json` · `execution-history.json` · `sync.db` …)의 폴더.
  * 🩸 2026-09-24: 종전엔 늘 «코드 옆» `<코드>/data` 였다. 운영이 설치본(`~/.local/share/elanous/versions/<판>`)으로 옮기자

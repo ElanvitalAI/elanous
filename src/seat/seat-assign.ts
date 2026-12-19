@@ -36,6 +36,7 @@ import { freeHands, noIdleHandLine, wip1Decide, type CellActivity, type HeldCell
 import type { AreaFit } from '../kit/seat-area/index.js';
 import { extractDataPointer, formatDataPointerLine } from '../kit/cell-data-pointer/index.js';
 import type { WriterHold } from '../kit/work-pull/index.js';
+import { isOpFaceSeat } from './director-seat.js';
 
 export const ASSIGN_DUE_MS = 30 * 60_000;
 export const LIVE_WRITER_MS = 2 * 60 * 60_000;
@@ -458,7 +459,7 @@ export async function seatAssign(input: SeatAssignInput, deps: SeatAssignDeps): 
     let ready = 0;
     try { ready = Math.max(0, deps.readyCells?.() ?? 0); } catch { ready = 0; }
     const pressure = idlePressureOf(entries, ready);
-    const by = actor === 'OP' || actor === hq ? 'op-direct' as const : 'coord-direct' as const;
+    const by = isOpFaceSeat(actor) || actor === hq ? 'op-direct' as const : 'coord-direct' as const;
     opDirect = { steward: ownerScope, pressure, by };
     log(`seat.assign.${by}`, { seat, cellId, actor, steward: ownerScope, ...pressure });
   }

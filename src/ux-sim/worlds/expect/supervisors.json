@@ -1234,6 +1234,11 @@
       "greenSince": "2026-12-01 BUS-EVENT-SOURCED-MEMORY (this PR)",
       "reason": "YAML bus-to-memory projection: byte-identical replay, bi-temporal valid_to on authorized replacement (arbitrary refs & unauthorized senders rejected), read/ack does not erase projections, seat digest carries new events + changed projections only, synthetic 3 decisions + 1 replacement + 2 commitments -> 4 directive cards + 1 invalidated + 2 tracked commitments (5 seeds · legacy+graph)"
     },
+    "supervisors/GOAL-E4-SKIP-MISSING-SCENE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 E4-SKIP-MISSING-SCENE",
+      "reason": "Five dispatcher wakes yield one missing-scene receipt, one supply request and no breaker charge. New head or scene supply reopens the cell."
+    },
     "supervisors/JUD-LOOP-E4-FIVE-CELLS": {
       "expect": "green",
       "greenSince": "2026-12-01 JUD-LOOP-E4 (this PR)",

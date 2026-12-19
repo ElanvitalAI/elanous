@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRSTRUN-NOTFULLY-OPTIONAL": {
+      "expect": "green",
+      "reason": "First launch with only optional or still-installing doctor items shows no «not fully working» sheet, only one quiet status line; a required item missing opens the sheet naming it in plain words; daemon, quarantine and window-load failures open it unchanged; doctor running on the pinned Bun runtime never reports bun as required-missing.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

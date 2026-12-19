@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MISSION-HARVEST-POSTLAND-BUNDLE-FU": {
+      "expect": "green",
+      "reason": "Harvest retries writes, rechecks parents and preserves merge-only work.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

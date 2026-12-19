@@ -18,6 +18,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appendAuditLine } from '../kit/audit-ledger/index.js';
 import { sameUidSeatBoundary } from './seat-boundary.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const CONTROL_ACTIONS = ['read', 'do', 'input', 'new', 'status', 'list', 'rename', 'move', 'close'] as const;
 
@@ -284,8 +285,8 @@ export function defaultDecision(principal: Principal, target: ControlTarget, act
     if (CONFIRM_REQUIRED_ACTIONS.has(action) && !confirmed) return { allow: false, reason: `${action} needs confirm:true (human confirmation)` };
     return { allow: true, reason: 'default rules (11-23 relaxed): seatless caller allowed, audited' };
   }
-  if (CONFIRM_REQUIRED_ACTIONS.has(action) && !confirmed && principal.seat !== 'OP') return { allow: false, reason: `${action} needs confirm:true (human confirmation)` };
-  if (principal.seat === 'OP') return { allow: true, reason: 'default rules: OP seat commands all panes' };
+  if (CONFIRM_REQUIRED_ACTIONS.has(action) && !confirmed && !isOpFaceSeat(principal.seat)) return { allow: false, reason: `${action} needs confirm:true (human confirmation)` };
+  if (isOpFaceSeat(principal.seat)) return { allow: true, reason: 'default rules: OP seat commands all panes' };
   if (principal.seat.startsWith('HAND-')) {
     const own = principal.workspaces ?? [];
     if (!own.includes(target.workspace)) return { allow: false, reason: `default rules: seat ${principal.seat} may control only its own workspaces (target ${target.workspace} not bound)` };
@@ -481,7 +482,7 @@ export function createControl(deps: ControlDeps) {
       // ELS-DOOR-STRUCT-OPS: close destroys work. It must carry a human confirmation marker — except for the OP
       // coordinator (its seat or the baton's acting OP): closing a seat tab is routine coordinator work (ELS-OP-CLOSE-TAB ·
       // 대표 11-24 «보안 기본 완화»). Its own tab is refused by the callers that know the tab's owner (tool · server).
-      const coordinatorClose = input.principal.seat === 'OP' || deps.isActingOperator?.(input.principal) === true;
+      const coordinatorClose = isOpFaceSeat(input.principal.seat) || deps.isActingOperator?.(input.principal) === true;
       if (input.action === 'close' && input.confirm !== true && !coordinatorClose) {
         const reason = 'close needs confirm:true (human confirmation)';
         audit({ ...socketAuditFields(input.socketAudit), principal: input.principal.id, kind: input.principal.kind, workspace: input.target.workspace, tab: input.target.tab, pane: input.target.pane, action: input.action, confirmed: false, result: 'denied', danger: 'n/a', reason, chars: 0, sha256: sha256(''), at: now() });

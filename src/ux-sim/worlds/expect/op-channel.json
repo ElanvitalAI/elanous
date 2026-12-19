@@ -41,6 +41,11 @@
       "greenSince": "2026-12-04 SEAT-MODEL-DESIRED (this PR)",
       "reason": "a seat's model set from outside through the world ledger (5 seeds × seats OP·TC·UX·OPT·MK × ACP/codex ids): idle → applied + observed converged · busy wake held, applied at the turn boundary in the same session · unknown id refused with ledger untouched · host cannot run it → observed old + reason · a person's /model writes the ledger as KING · offline → applied at the next start · a newer seat directive wins · the /model tier file is cleared by an explicit model"
     },
+    "op-channel/OP-PERSON-TURN-NO-ALERT-PREEMPT": {
+      "expect": "green",
+      "greenSince": "2026-12-19 DIR-PERSON-TURN-NO-ALERT-PREEMPT (this PR)",
+      "reason": "CEO line's turn on the OP seat (5 seeds): a burst of 1-8 COS overdue-ask alerts (first-class incident) is held, never steered into the person's turn · crown and release-stop still steer now · at the turn end the alerts pass the idle boundary at once, none lost · an auto turn keeps the incident steer"
+    },
     "op-channel/OP-QUEUE-LANES": {
       "expect": "green",
       "greenSince": "2026-11-30 SEAT-QUEUE-PRIORITY-LANES (this PR)",

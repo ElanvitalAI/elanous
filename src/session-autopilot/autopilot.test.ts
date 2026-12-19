@@ -289,11 +289,12 @@ function releaseLedger(published: string[]): void {
   mkdirSync(join(rel, '9.9.97'), { recursive: true }); // a ledger dir without release.json is not published
 }
 
-test('OP (coordinator) session start → ON with no goal (NO-RELEASE-GOAL); hand seat start → OFF', () => {
+test('OP (coordinator) session start → OFF with no goal (SEAT-AUTOPILOT-DEFAULT-OFF · NO-RELEASE-GOAL); hand seat start → OFF', () => {
   releaseLedger(['0.3.33', '0.3.34']);
   const op = harness({ coordinator: true }).make();
   op.refresh();
-  expect(op.state().on).toBe(true);
+  expect(op.state().on).toBe(false);
+  expect(op.state().by).toBe('default-off');
   expect(op.state().goal).toBeUndefined();
   expect(op.statusText()).not.toContain('0.3.35');
   file = join(dir, 'hand', 'state.json');
@@ -317,6 +318,7 @@ test('NO-RELEASE-GOAL: a release is published and the open count moves → no go
   const h = harness({ coordinator: true });
   const pilot = h.make();
   pilot.refresh();
+  pilot.set({ on: true }, 'slash'); // SEAT-AUTOPILOT-DEFAULT-OFF — a person switched it on
   for (let i = 0; i < 5; i += 1) { h.advance(MIN); pilot.tick(); }
   mkdirSync(join(dir, 'release', '0.3.38', 'prepared'), { recursive: true });
   writeFileSync(join(dir, 'release', '0.3.38', 'release.json'), JSON.stringify({ version: '0.3.38', prerelease: false, publishedAt: '2026-11-24T06:03:00.000Z' }));
@@ -332,7 +334,7 @@ test('NO-RELEASE-GOAL: a release is published and the open count moves → no go
 test('NO-RELEASE-GOAL: a stored release goal is dropped on the next refresh — one log line, no visible line', () => {
   mkdirSync(join(dir, '.autopilot'), { recursive: true });
   const churn = '0.3.38 개발 — CLAUDE-OP-PROXY-BUS · JUD-GREEN-CREDENTIAL · SPLIT-TO-GREEN (+155 open)';
-  writeFileSync(file, JSON.stringify({ v: 1, on: true, by: 'default', goal: churn, releaseSeen: '0.3.38',
+  writeFileSync(file, JSON.stringify({ v: 1, on: true, by: 'slash', goal: churn, releaseSeen: '0.3.38',
     standing: { version: '0.3.38', phase: '개발', note: 'CLAUDE-OP-PROXY-BUS · JUD-GREEN-CREDENTIAL · SPLIT-TO-GREEN (+155 open)' },
     derived: { tier: 'standing', source: 'standing', goal: churn } }));
   const h = harness({ coordinator: true });

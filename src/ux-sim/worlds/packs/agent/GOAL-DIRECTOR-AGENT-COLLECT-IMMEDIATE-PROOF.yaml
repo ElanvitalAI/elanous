@@ -1,0 +1,5 @@
+schema: 1
+world: agent
+scenarios:
+  - id: GOAL-DIRECTOR-AGENT-COLLECT-IMMEDIATE-PROOF
+    module: src/ux-sim/sim-world/agent/GOAL-DIRECTOR-AGENT-COLLECT-IMMEDIATE-PROOF.ts

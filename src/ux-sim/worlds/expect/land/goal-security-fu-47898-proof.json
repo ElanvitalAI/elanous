@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-47898-PROOF": { "expect": "green", "reason": "A cached screen verdict reaches send-keys only inside the key policy (SECURITY-FU-47898 fix forward #48258).", "greenSince": "SECURITY-FU-47898" }
+  }
+}

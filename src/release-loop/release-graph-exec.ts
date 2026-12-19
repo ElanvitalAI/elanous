@@ -33,6 +33,7 @@ import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { evaluatePredicate, type ConditionProbes, type Predicate } from '../loops/trigger-conditions.js';
 import { isAutoSurgeryDue, loadReleaseCadencePolicy, type ReleaseCadencePolicy } from '../kit/release-cadence/index.js';
 import type { CutFenceVerdict } from '../kit/decision-fence/index.js';
+import { DESKTOP_GATE_FILE, VERIFY_RECEIPT_FILE, desktopVerifyGate, readVerifyReceipt, writeDesktopGate, type DesktopVerifyGatePolicy } from '../kit/release-desktop-gate/index.js';
 
 const defaultRepoRoot = () => join(homedir(), 'elanous-hq', 'repo.git');
 
@@ -240,7 +241,7 @@ export interface PlanOptions {
   pregateHosts?: readonly string[];
   /** docs build host (`deploy-pages --remote <h>`; default minim5 · `local` = no `--remote`). */
   pagesHost?: string;
-  /** Additional rail-now.sh targets from release.graph.railHosts. */
+  /** Additional rail graph targets from release.graph.railHosts. */
   railHosts?: string;
   /** Active HQ from resource facts. Null represents a local plan without a known HQ identity. */
   railHqHost?: string | null;
@@ -254,6 +255,7 @@ const { windows_first_stable } = parseYaml(readFileSync(new URL('../../graphs/po
 const desktopPlan = parseYaml(readFileSync(new URL('../../graphs/policies/release-desktop-steps.yaml', import.meta.url), 'utf8')) as {
   command: string;
   steps: { id: string; needs: string; minutes: number }[];
+  verify_gate: DesktopVerifyGatePolicy;
 };
 
 export function lintDesktopSteps(steps: StepDef[]) {
@@ -385,7 +387,7 @@ export function releaseSteps(version: string, clock: ReleaseClock, files: { note
     s({ id: 'docs', phase: 'L-7', label: 'docs pages (fails loudly without the notes source on main)', needs: ['publish', 'notes-land'], expectMin: 15,
       cmd: `cd ${q(repo)} && git fetch -q origin main && rm -rf ${DW} && git worktree prune && git worktree add -f --detach ${DW} origin/main && cd ${DW} && bun install --frozen-lockfile >/dev/null && bun website/scripts/deploy-pages.ts${pagesHost === 'local' ? '' : ` --remote ${q(pagesHost)}`} --yes; rc=$?; has_src=false; [ -f ${DW}/release/public/docs/releases/${v}.md ] && has_src=true; has_page=false; grep -Fq ${q(`"releases/${v}"`)} ${DW}/website/pages.json 2>/dev/null && has_page=true; mkdir -p ${q(home)} && printf '{"version":%s,"pagesHost":%s,"rc":%d,"notesSourcePresent":%s,"pagesRegistered":%s}\\n' ${q(JSON.stringify(v))} ${q(JSON.stringify(pagesHost))} "$rc" "$has_src" "$has_page" > ${DR}; cd ${q(repo)} && git worktree remove --force ${DW}; if [ "$rc" = 0 ] && { [ "$has_src" != true ] || [ "$has_page" != true ]; }; then echo ${q(`docs: release/public/docs/releases/${v}.md or its website/pages.json entry is not on origin/main — the deploy published no ${v} notes page (RELEASE-DOCS-ZERO-CHANGE)`)} >&2; rc=3; fi; exit $rc` }),
     s({ id: 'rail', phase: 'L-8', label: 'rail active HQ and configured hosts', needs: ['publish'], host: railHost, hard: true, expectMin: 2.5,
-      cmd: `RAIL_ACTOR=${RELEASE_RAIL_ACTOR} RAIL_HOSTS=${q(railHosts)} zsh ${q(join(seat, 'OP', 'tools', 'rail-now.sh'))}` }),
+      cmd: `${opts.cli ?? 'eln'} loop trigger emit rail.now --data actor=${RELEASE_RAIL_ACTOR} caller=release-graph-exec ${q(`why=release-graph-exec: L-8 after publishing ${v}`)} ${q(`hosts=${railHosts}`)} --json` }),
     // Mac HQ = launchd agent · Linux cloud HQ (gcp1) = systemd user unit — one command, the host decides.
     s({ id: 'els-restart', phase: 'L-8', label: 'els server restart (launchd on Darwin · systemd --user on Linux)', needs: ['rail'], expectMin: 0.5,
       cmd: `case "$(uname -s)" in Darwin) launchctl kickstart -k gui/${uid}/dev.elanous.els ;; Linux) systemctl --user restart dev.elanous.els.service ;; *) echo "els-restart: unsupported OS $(uname -s)" >&2; exit 1 ;; esac` }),
@@ -1235,10 +1237,23 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
         const desktop = desktopPlan.steps.find(node => node.id === step.id);
         if (desktop && mode === 'live') {
           const prior = state.steps[desktop.needs]!;
-          if (prior.status === 'skipped' || (prior.exit != null && prior.exit !== 0)) {
+          // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: verify is advisory — its soft-fail waiver or a hand mark passes the
+          // desktop tail unless the verify receipt names a desktop hard cause (graphs/policies/release-desktop-steps.yaml).
+          const gate = desktop.needs === 'verify' ? desktopVerifyGate(prior, readVerifyReceipt(logs), desktopPlan.verify_gate) : null;
+          if (gate ? !gate.pass : prior.status === 'skipped' || (prior.exit != null && prior.exit !== 0)) {
             st.status = 'skipped'; st.by = 'graph'; st.endedAt = at;
-            log({ kind: 'desktop-blocked', step: step.id, prerequisite: desktop.needs });
+            if (gate) rmSync(join(logs, DESKTOP_GATE_FILE), { force: true }); // a blocked verdict never leaves an old pass behind
+            const reason = gate?.reason ?? `${desktop.needs} ${prior.status === 'skipped' ? 'skipped' : `exited ${prior.exit}`}`;
+            st.warnings = [...(st.warnings ?? []), `desktop blocked: ${reason}`];
+            log({ kind: 'desktop-blocked', step: step.id, prerequisite: desktop.needs, reason, ...(gate ? { basis: gate.basis } : {}) });
+            // Never silent: one OP card at the root of the block (a chained skip below a skipped desktop step adds none).
+            if (gate || prior.status !== 'skipped') card(step.id, 'desktop-blocked', `[release graph · ${version}] desktop tail blocked at ${step.id}: ${reason} — Mac/Windows installers and the update feed are NOT published. Fix, then: eln release graph run ${version} --resume ${step.id}`);
             progress(); changed = true; continue;
+          }
+          if (gate) {
+            try { mkdirSync(logs, { recursive: true }); writeDesktopGate(logs, version, gate); }
+            catch (e) { log({ kind: 'desktop-gate-write-failed', step: step.id, error: String(e) }); continue; } // retried next tick
+            if (gate.basis !== 'ok') log({ kind: 'desktop-gate-pass', step: step.id, prerequisite: desktop.needs, basis: gate.basis, reason: gate.reason });
           }
         }
         const earliest = earliestStart(step, state.clock);
@@ -1354,6 +1369,8 @@ async function tickLocked(version: string, deps: ExecDeps): Promise<TickSummary>
       mkdirSync(logs, { recursive: true });
       const logPath = join(logs, `${step.id}.log`); const rcPath = join(logs, `${step.id}.rc`);
       rmSync(rcPath, { force: true });
+      // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL: a new verify attempt voids the previous attempt's receipt and desktop verdict.
+      if (step.id === desktopPlan.steps[0]?.needs) for (const file of [VERIFY_RECEIPT_FILE, DESKTOP_GATE_FILE]) rmSync(join(logs, file), { force: true });
       try {
         st.pid = deps.start(step, step.cmd, logPath, rcPath, join(logs, `${step.id}.security4`));
         st.status = 'running'; st.startedAt = at; st.logSize = fileSize(logPath); st.lastOutputAt = at; st.stallWoken = false; progress(); changed = true;

@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isAutoCompactBreakerTripped, resetAutoCompactBreaker } from '../compact/auto-state.js';
+import { exerciseStall } from '../ux-sim/sim-world/supervisors/LOOP-STALL-COMPACTION-NOOP.js';
 import { expect, test } from 'bun:test';
 import { createInputLagRepair } from './input-lag-repair.js';
 
@@ -52,4 +57,33 @@ test('a failed clock read does not consume the pending stall', () => {
   expect(repair.claim('session')).toEqual({ stallMs: 6200 });
   repair.noteStall('session', 6500);
   expect(repair.claim('session')).toBeNull();
+});
+
+for (const failure of ['null', 'throw'] as const) {
+  test(`stall compacts persisted history after oversize summary returns ${failure}`, async () => {
+    const state = mkdtempSync(join(tmpdir(), 'stall-'));
+    try {
+      await exerciseStall(state, failure);
+    } finally {
+      resetAutoCompactBreaker();
+      rmSync(state, { recursive: true, force: true });
+    }
+  });
+}
+
+test('an open auto breaker allows one cooldown-gated stall probe and recovers on success', async () => {
+  const state = mkdtempSync(join(tmpdir(), 'stall-probe-'));
+  try {
+    const failed = await exerciseStall(state, 'unavailable');
+    expect(failed.attempts.length).toBeGreaterThan(0);
+    expect(isAutoCompactBreakerTripped()).toBeTrue();
+    const retry = await exerciseStall(join(state, 'retry'), 'unavailable');
+    expect(retry.attempts).toHaveLength(1);
+    const result = await exerciseStall(join(state, 'recovery'), 'probe');
+    expect(result.attempts).toHaveLength(1);
+    expect(isAutoCompactBreakerTripped()).toBeFalse();
+  } finally {
+    resetAutoCompactBreaker();
+    rmSync(state, { recursive: true, force: true });
+  }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LLM-USAGE-PARTICIPATION-CURVE-PROOF": {
+      "expect": "green",
+      "reason": "Window participation follows shipped points and caps. Disabling the curve fails the 72% expectation.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

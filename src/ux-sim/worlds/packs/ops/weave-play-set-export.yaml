@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: WEAVE-PLAY-SET-EXPORT
+    module: src/ux-sim/sim-world/ops/weave-play-set-export.ts

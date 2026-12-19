@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-REPAIR-NO-COMMIT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 FLEET-REPAIR-NO-COMMIT",
+      "reason": "Live ACP survives capsule boot, an unchanged declared path permits repair delivery, and closed targets never launch."
+    }
+  }
+}

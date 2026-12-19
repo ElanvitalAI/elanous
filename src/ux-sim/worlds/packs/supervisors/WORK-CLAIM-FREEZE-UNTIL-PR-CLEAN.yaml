@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN, module: src/ux-sim/sim-world/supervisors/WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN.ts }

@@ -1,0 +1,12 @@
+apiVersion: elanous.dev/elan-behavior/v1
+agent: judge-butler
+rows:
+  - id: landed-receipt-green
+    when: { effect: sign-green }
+    expect: { kind: acted }
+  - id: landed-no-receipt-evidence
+    when: { effect: pregate-light }
+    expect: { kind: acted }
+  - id: hold-unowned-mail
+    when: { effect: hold-owner-mail }
+    expect: { kind: mail, to: OP }

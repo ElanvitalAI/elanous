@@ -24,6 +24,7 @@ import { HERDR_HOST_NAME } from './herdr-host.js';
 import type { WaitingSinceIo, WaitingSinceMap } from './remote-waiting-since.js';
 import { loadUpdateAllPolicy, type RemoteBuildLagRow } from './update-all.js';
 import { AUTO_ACTING_SEATS, opBackOnDesired } from './baton.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export const UPDATE_ALL_STEPS = ['actor', 'install', 'enumerate', 'remote', 'migrate', 'baton', 'report'] as const;
 export type UpdateAllStep = typeof UPDATE_ALL_STEPS[number];
@@ -78,6 +79,9 @@ export interface UpdateAllGraphPorts {
    *  or `deferred` (active but not eligible · degraded …). An els host absent here (unknown · retired · removed) holds «ghost tabs».
    *  null/absent = the world facts are unreadable → no filter (every host asked, as before). */
   readonly worldHosts?: () => ReadonlyMap<string, WorldHostClass> | null;
+  /** Re-read at report time. A remote can go down after enumeration. */
+  readonly registry?: () => Pick<ResourceFacts, 'hosts' | 'retiredHosts'>;
+  readonly retiredSeats?: () => ReadonlySet<string>;
   /** REMOTE-WAITING-FOREVER-NO-INCIDENT: when each remote tab first answered waiting (kept across waves). Absent = no lag incidents. */
   readonly waitingSince?: WaitingSinceIo;
 }
@@ -201,7 +205,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
   if (!prior || prior.lock?.runId !== p.runId) return { outcome: 'fail', detail: 'wave not held by this run (actor node did not run)' };
   const w = prior;
   if (step === 'install') {
-    if (w.launch === 'tick' || w.sender !== 'OP') return { outcome: 'ok', detail: w.launch === 'tick' ? 'tick: install done by the launch' : 'not OP: install verified by its owner' };
+    if (w.launch === 'tick' || !isOpFaceSeat(w.sender)) return { outcome: 'ok', detail: w.launch === 'tick' ? 'tick: install done by the launch' : 'not OP: install verified by its owner' };
     try { await engineDeps(w, p).prepare?.(); }
     catch (error) { return failWave(w, p, error instanceof Error ? error.message : String(error)); }
     p.wave.write(touch(w, p));
@@ -210,7 +214,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
   if (step === 'enumerate') {
     const deps = engineDeps(w, p);
     const sender = w.sender;
-    if (sender !== 'OP' && sender !== 'RES-INFRA') return failWave(w, p, 'operator-seat-required');
+    if (!isOpFaceSeat(sender) && sender !== 'RES-INFRA') return failWave(w, p, 'operator-seat-required');
     const { desired, installed } = deps.target();
     if (p.input.expectedDesired && w.launch === 'cli' && desired?.toLowerCase() !== p.input.expectedDesired.toLowerCase()) return failWave(w, p, 'approved-desired-changed');
     if (!desired || !installed || !SHA.test(desired) || !SHA.test(installed) || desired.toLowerCase() !== installed.toLowerCase())
@@ -361,12 +365,51 @@ async function batonStep(w: UpdateWave, p: UpdateAllGraphPorts): Promise<StepRes
 // failure. Read as failed, msb1 and minim5 (both `waiting`) were 2/2 remotes failed → systemic → the rail failed with 0 failed rows.
 function hasFailedRows(rows: readonly UpdateResultRow[]): boolean {
   return rows.some(row => row.result === 'failed'
-    || (row.tab.endsWith(':*') && row.result !== 'updated' && row.result !== 'skipped' && row.result !== 'waiting'));
+    || (row.tab.endsWith(':*') && !['updated', 'skipped', 'skipped-unreachable', 'waiting'].includes(row.result)));
+}
+
+/** Keep the raw remote receipts for retries. Only the reported wave and its rail verdict use the final registry snapshot. */
+function classifyUpdateRows(w: UpdateWave, p: UpdateAllGraphPorts): void {
+  const unreachable = new Set<string>();
+  const health = loadUpdateAllPolicy().unreachableHostHealth;
+  try {
+    const facts = p.registry?.();
+    for (const h of facts?.retiredHosts ?? []) unreachable.add(h.host.toLowerCase());
+    for (const h of facts?.hosts ?? []) {
+      if (h.source !== 'default' && h.registryHealth && health.includes(h.registryHealth)) unreachable.add(h.host.toLowerCase());
+    }
+  } catch { /* missing evidence cannot excuse a failure */ }
+  let retired: ReadonlySet<string> = new Set();
+  try { retired = p.retiredSeats?.() ?? retired; } catch { /* keep live failures actionable */ }
+  const retiredPaneHosts = new Set<string>();
+  const skip = (row: UpdateResultRow, why: string): UpdateResultRow =>
+    ({ ...row, result: 'skipped-unreachable', detail: `${why} — ${row.detail}` });
+  w.rows = w.rows.map(row => {
+    const host = hostOfTab(row.tab);
+    const offline = unreachable.has(host.toLowerCase());
+    const deferred = row.cause === GHOST_HOST_CAUSE || row.cause === DEFERRED_HOST_CAUSE;
+    if (row.result !== 'failed' && row.result !== 'waiting' && !(offline && deferred)) return row;
+    if (!offline && !retired.has(row.seat.toUpperCase())) return row;
+    if (w.waits[row.seat]?.tab === row.tab) delete w.waits[row.seat];
+    if (!offline && Object.hasOwn(w.remote, host)) retiredPaneHosts.add(host);
+    return skip(row, offline ? 'host unavailable' : 'seat retired');
+  });
+  // SSH aggregates a child migration failure/wait into host:*. Drop that aggregate only if all its problems were retired.
+  for (const host of retiredPaneHosts) {
+    const panes = w.rows.filter(r => hostOfTab(r.tab) === host && !r.tab.endsWith(':*'));
+    if (panes.some(r => r.result === 'failed')) continue;
+    const i = w.rows.findIndex(r => r.tab === `${host}:*` && (r.result === 'failed' || r.result === 'waiting'));
+    if (i < 0) continue;
+    const aggregate = w.rows[i]!;
+    w.rows[i] = panes.some(r => r.result === 'waiting')
+      ? { ...aggregate, result: 'waiting' } : skip(aggregate, 'seat retired');
+  }
 }
 
 function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   const ownerOf = p.ownerOf ?? updateAllIncidentOwner;
   const now = p.now();
+  classifyUpdateRows(w, p);
   const waiting = Object.keys(w.waits).length;
   const lines: string[] = [];
   const failedRows = hasFailedRows(w.rows);
@@ -375,19 +418,26 @@ function report(w: UpdateWave, p: UpdateAllGraphPorts): StepResult {
   // failing, or most remotes failing, fails the wave. Ghost hosts are neither asked nor counted.
   const remoteNames = Object.keys(w.remote);
   // r1b m1: herdr is never a counted remote host (not a world host · updateRemoteHost skips it) — it must not dilute the majority
-  const counted = remoteNames.filter(h => h !== HERDR_HOST_NAME).filter(h => !w.remote[h]!.rows.some(r => r.tab === `${h}:*` && (r.cause === GHOST_HOST_CAUSE || r.cause === DEFERRED_HOST_CAUSE)));
-  const failedRemote = counted.filter(h => w.remote[h]!.result === 'failed' || hasFailedRows(w.remote[h]!.rows));
+  const skippedHosts = new Set(w.rows.filter(r => r.tab.endsWith(':*') && r.result === 'skipped-unreachable').map(r => hostOfTab(r.tab)));
+  const counted = remoteNames.filter(h => h !== HERDR_HOST_NAME && !skippedHosts.has(h)
+    && !w.remote[h]!.rows.some(r => r.tab === `${h}:*` && (r.cause === GHOST_HOST_CAUSE || r.cause === DEFERRED_HOST_CAUSE)));
+  const failedRemote = counted.filter(h => hasFailedRows(w.rows.filter(r => hostOfTab(r.tab) === h)));
   const localFailed = w.rows.some(row => row.result === 'failed' && !remoteNames.includes(hostOfTab(row.tab)));
   const hostVerdict = partialHostsVerdict({ remoteHosts: counted, failedRemote, localFailed });
   // A run that cannot say how many seats it asked never reports success (12-01 «unknown number of seats» with rc 0) — unless a
   // failed remote host already explains it (that host is its own incident).
-  if (w.requested === null && w.rows.length && !w.reason && !failedRows) w.reason = 'target-count-unknown';
+  const unknownCounts = remoteNames.filter(h => w.remote[h]!.requested === undefined);
+  const explained = unknownCounts.length > 0 && unknownCounts.every(h => skippedHosts.has(h));
+  if (w.requested === null && w.rows.length && !w.reason && !failedRows && !explained) w.reason = 'target-count-unknown';
   // RAIL-UPDATE-RC-SEMANTICS + RAIL-UPDATE-RC-NON-ELN: carried turn-boundary waits and all-skipped waves (non-eln / exited /
   // loop-view) stay rc 0, while empty zero-tab hosts (no rows and no carried waits) fail closed with reason='no-tabs' / rc 1.
-  const allSkipped = w.rows.length > 0 && w.rows.every(row => row.result === 'skipped');
+  const allSkipped = w.rows.length > 0 && w.rows.every(row => row.result === 'skipped' || row.result === 'skipped-unreachable');
   const progressed = w.rows.some(row => row.result === 'updated') || waiting > 0 || allSkipped;
   if (!w.reason && !w.rows.length && !waiting && w.desired) w.reason = 'no-tabs';
-  const failed = !!w.reason || (failedRows && hostVerdict.systemic) || !progressed;
+  // A returned pane failure is a migration failure even in a minority. Transport placeholders still use partialHostsVerdict.
+  const migrationFailed = w.rows.some(r => r.result === 'failed' && r.seat && !r.tab.endsWith(':*')
+    && (!r.cause || !w.remote[hostOfTab(r.tab)]?.rows.some(h => h.tab.endsWith(':*') && h.cause === r.cause)));
+  const failed = !!w.reason || migrationFailed || (failedRows && hostVerdict.systemic) || !progressed;
   if (failedRows && !failed && hostVerdict.isolated.length) lines.push(`isolated ${hostVerdict.isolated.join(', ')} — ${hostVerdict.why} · the wave goes on`);
   // Incidents: remote hosts · unidentified tabs (rows) ⊕ the run reasons above (one key per reason) — all one owner.
   lines.push(...recordRemoteUpdateIncidents(w.rows, p.incidents, now, ownerOf));

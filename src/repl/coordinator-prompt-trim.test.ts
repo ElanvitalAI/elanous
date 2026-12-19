@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
 import { splitDeferredToolSpecs } from '../session-runtime/tier-flip.js';
+import { PLAN_NUDGE_PROMPT } from '../tui/input/goal-continue.js';
 import { getUserConfig } from '../user-config.js';
 import { buildReplSystemPrompt, buildReplTools, coordinatorElsReadResult } from './index.js';
 
@@ -76,4 +77,13 @@ test('pane read keeps last 20 lines, while other actions and failures remain unc
   expect(coordinatorElsReadResult({ action: 'status' }, input)).toBe(input);
   const failed = JSON.stringify({ ok: false, message });
   expect(coordinatorElsReadResult({ action: 'read' }, failed)).toBe(failed);
+});
+
+test('DIR-PLAN-TOOL-IMMEDIATE: the coordinator turn holds update_plan in its active tool list (plan-nudge contract)', () => {
+  expect(PLAN_NUDGE_PROMPT).toContain('update_plan');
+  const coord = buildReplTools({ nextTui: true, seatRole: 'coordinator' });
+  expect(coord.specs.map(s => s.name)).toContain('update_plan');
+  const split = splitDeferredToolSpecs(coord.specs);
+  expect(split.active.map(s => s.name)).toContain('update_plan');
+  expect(split.deferred.map(s => s.name)).not.toContain('UpdatePlan');
 });

@@ -10,8 +10,8 @@
  *   retry <id> --window <iso>            re-arm an exception window
  */
 import type { Command } from 'commander';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { availableParallelism, cpus, homedir, loadavg } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
 import { readDefinitionYaml } from '../definitions/yaml.js';
@@ -23,7 +23,7 @@ import { liveOutcomeProbes } from './outcome-alarms.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
 import { listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
   memoCaps, shippedTriggerFiles, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
-import { launchAlive, loadRunTimeoutPolicy, pinnedGraphPath, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
+import { classifyReserve, launchAlive, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, runLaunchChild, spawnRunLaunch, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
@@ -267,16 +267,11 @@ async function scheduleManage(deps: TriggerCliDeps, args: Record<string, unknown
   return dispatchScheduleManage(args);
 }
 
-function triggerGraphFiles(root: string): string[] {
-  const dir = join(root, 'graphs', 'triggers');
-  return readdirSync(dir).filter(f => /\.ya?ml$/.test(f) && f !== 'recipes.yaml' && !f.endsWith('.rhythm.yaml')).map(f => relative(root, join(dir, f))).sort();
-}
-
 /** Report declarations missing from the registry without changing it or stopping the tick. */
 export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<TriggerRow, 'graphId' | 'declSha'>[]): Array<{ file: string; graphId?: string; error?: string }> {
   const registered = new Map(rows.map(row => [row.graphId, row.declSha]));
   let files: string[];
-  try { files = triggerGraphFiles(root); }
+  try { files = shippedTriggerFiles(root); }
   catch (error) { return [{ file: 'graphs/triggers', error: error instanceof Error ? error.message : String(error) }]; }
   return files.flatMap<{ file: string; graphId?: string; error?: string }>(file => {
     try {
@@ -391,9 +386,17 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const ov = await import('../loop-agent/v3/organ-view.js');
   let organs: import('../loop-agent/v3/organ-view.js').OrganViewDecl[] = [];
   try { if (opts.organViewPolicyPath !== null) organs = ov.loadOrganViewPolicy(opts.organViewPolicyPath ?? ov.organViewPolicyPath(root)); } catch (error) { process.stderr.write(`loop tabs: organ-view policy refused — ${error instanceof Error ? error.message : String(error)}\n`); }
-  const known = new Map(readAgents(root).map((a) => [a.id, a.address]));
+  const agentDecls = readAgents(root);
+  const known = new Map(agentDecls.map((a) => [a.id, a.address]));
   for (const d of organs) known.set(ov.organViewTarget(d), ov.organTabTitle(d));
-  const decls = lv.readLoopViewTabs(stateRoot);
+  // RNR-LEDGER-SYNC-TC-SPACE (대표 12-19 07:5x · 08:3x «중복된 원장은 제거»): where a view goes is DERIVED, never read from the cache —
+  // a loop agent = its membership (liaison-map up → that coordinator's space · agent.yaml space only as an exception · src/kit/
+  // supervisor-index/owners.ts loopMembership) · an organ = organ-view.yaml space. The cache names only which views are open (12-19:
+  // its 12-09 «ws» rows kept dsp · brd · bottleneck-doctor in OP and train-manager · run-doctor · gate-desk in SUP at every rail).
+  const { loopMembership } = await import('../kit/supervisor-index/owners.js');
+  const memberSpace = new Map(loopMembership(agentDecls, loadOrgMap().org).map((m) => [m.id, m.space]));
+  const organSpace = new Map(organs.map((d) => [ov.organViewTarget(d), d.space]));
+  const decls = lv.placeLoopViewTabs(lv.readLoopViewTabs(stateRoot), (agent) => organSpace.get(agent) ?? memberSpace.get(agent));
   // OP-ORGAN-TAB-HQ-ONLY (12-09 #44657 defect: every els host opened its own «OP» organ tab showing its empty local state): an
   // auto_open organ tab lives on the active HQ host only — decided from the HQ lease ⊕ federation.yaml (organHqHere · no host name
   // literal). Organ tabs are planned against THIS host's panes (a federated listing also carries the other hosts' panes — a remote
@@ -404,7 +407,12 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const organTargets = new Set(organs.map((d) => ov.organViewTarget(d)));
   const organDecls = decls.filter((t) => organTargets.has(t.agent));
   if (hqHere) for (const d of organs) if (d.autoOpen && !organDecls.some((t) => t.agent === ov.organViewTarget(d))) organDecls.push({ agent: ov.organViewTarget(d), ws: d.space });
-  const loopViews = lv.planLoopViewTabs(decls.filter((t) => !organTargets.has(t.agent)), { panes: rawPanes, workspaces }, known, { currentBin: bin });
+  // RNR-LEDGER-SYNC-TC-SPACE (read failure → zero writes): with liaison-map unreadable — or `actors` absent · {} · [] — the derivation would fall back to each L0
+  // seat's space and MOVE every TC child — no loop view is touched then (organ views keep their own organ-view.yaml space).
+  const { parse: parseYaml } = await import('yaml');
+  const liaisonReadable = (() => { try { const j = parseYaml(readFileSync(join(root, 'graphs', 'policies', 'liaison-map.yaml'), 'utf8')) as { actors?: unknown } | null; const a = j?.actors; return !!a && typeof a === 'object' && !Array.isArray(a) && Object.keys(a).length > 0; } catch { return false; } })();
+  if (!liaisonReadable) process.stderr.write('loop tabs: graphs/policies/liaison-map.yaml unreadable or actors missing/empty/not a map — loop view tabs left as they are (membership cannot be derived)\n');
+  const loopViews = liaisonReadable ? lv.planLoopViewTabs(decls.filter((t) => !organTargets.has(t.agent)), { panes: rawPanes, workspaces }, known, { currentBin: bin }) : { open: [], close: [] };
   const organViews = lv.planLoopViewTabs(organDecls, { panes: localPanes, workspaces }, known, { currentBin: bin });
   if (!hqHere) {
     for (const d of organs) {
@@ -543,11 +551,12 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       try {
         const known = new Map(listTriggers(db).map(row => [row.graphId, row]));
         const knownByPath = new Map([...known.values()].map(row => [pinnedGraphPath(root, row.file), row]));
-        const shipped = files.length ? [] : installPass ? shippedTriggerFiles(root, new Set(knownByPath.keys())) : triggerGraphFiles(root);
+        const shipped = files.length ? [] : shippedTriggerFiles(root, installPass ? new Set(knownByPath.keys()) : undefined);
         const pluginShims = files.length ? [] : (require('../plugins/install/loop-agents.js') as typeof import('../plugins/install/loop-agents.js')).installedLoopAgentShims(stateRoot)
           .filter(f => !shipped.some(s => dirname(s) === join('graphs', 'triggers') && basename(s) === basename(f)));
         const refused: Array<{ file: string; graphId: string; declaredSha: string | null; registrySha: string | null; refused: string }> = [];
         const stale: Array<{ file: string; graphId: string; skipped: string }> = [];
+        const audit: Array<{ file: string; graphId: string; declaredSha: string; registrySha: string; why: string }> = [];
         const results = (files.length ? files : [...shipped, ...pluginShims]).flatMap(file => {
           const path = resolve(root, file);
           let graphId: string | undefined;
@@ -566,9 +575,16 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
               stale.push({ file, graphId, skipped: 'registered declaration differs — re-register with --update' });
               return [];
             }
-            const { created, updated, row, retired } = installPass && unchanged && registered
-              ? { created: false, updated: false, row: registered, retired: [] }
-              : registerTrigger(db, decl, { update: !!opts.update, packageRoot: root });
+            let result: ReturnType<typeof registerTrigger>;
+            try {
+              result = installPass && unchanged && registered
+                ? { created: false, updated: false, row: registered, retired: [] }
+                : registerTrigger(db, decl, { update: !!opts.update, packageRoot: root });
+            } catch (error) {
+              audit.push({ file, graphId: decl.graphId, declaredSha, registrySha: registered?.declSha ?? '', why: error instanceof Error ? error.message : String(error) });
+              throw error;
+            }
+            const { created, updated, row, retired } = result;
             known.set(graphId, row);
             return [{ graphId: row.graphId, created, updated, stage: row.stage, trigger: row.cron ?? 'condition', owner: row.owner, supervisor: decl.supervisor, ...(retired.length ? { retired } : {}) }];
           } catch (error) {
@@ -593,10 +609,11 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         }
         const issues = installPass ? (await import('./trigger-install-check.js')).verifyTriggerInstall(root, listTriggers(db)) : [];
         if (issues.length) debug.log('loops.trigger-registry', 'install-path-drift', { issues }, { level: 'warn' });
-        await output([...results, ...stale, ...refused, ...issues], !!opts.json);
+        await output([...results, ...stale, ...refused, ...issues, ...audit], !!opts.json);
         for (const issue of issues) console.error(`${issue.kind} ${issue.id}: ${issue.reason} (${issue.path})`);
         if (issues.length) process.exitCode = 1;
         for (const s of stale) console.error(`skipped ${s.file} (${s.graphId}): ${s.skipped}`);
+        for (const row of audit) console.error(`audit ${row.file} (${row.graphId}): declared ${row.declaredSha} · registry ${row.registrySha || 'none'} · ${row.why}`);
         for (const r of refused) console.error(`refused ${r.file}: ${r.refused}`);
         // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB: in the install pass (rail re-register) a declaration that was never registered and still
         // does not validate is drift (the drift log above) — the pass fails only when a REGISTERED trigger's declaration is refused
@@ -607,10 +624,21 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
     }));
   trigger.command('list').option('--state-root <dir>').option('--json')
     .option('--owner <actor>', 'OPS-WORK: only this area owner\'s ops work (ops.owner) — registered rows ⊕ declared-but-unregistered ops graphs')
-    .action((opts: { stateRoot?: string; json?: boolean; owner?: string }) => handle(async () => {
+    .option('--groups', 'TRIGGER-GROUPS-OWNER-BUDGET: one row per start group — owners · members · running · waiting · failed · budget')
+    .action((opts: { stateRoot?: string; json?: boolean; owner?: string; groups?: boolean }) => handle(async () => {
       const db = openTriggerRegistry(roots(opts).stateRoot);
       try {
         if (opts.owner) { await output(opsWorkListing(listTriggers(db), roots(opts).root, opts.owner), !!opts.json); return; }
+        if (opts.groups) {
+          // the budget as the tick sees it: the pack ⊕ GUARDIAN knob overrides (classifyReserve resolves the knobs)
+          let groups;
+          try { groups = classifyReserve(loadRunTimeoutPolicy(), [], roots(opts).stateRoot).startRate?.groups; } catch (error) { groups = undefined; console.error(`group budget unread (budget and size shown as unknown): ${error instanceof Error ? error.message : String(error)}`); }
+          const summary = triggerGroupSummary(listTriggers(db), groups);
+          if (opts.json) { await output(summary, true); return; }
+          console.log('group\towners\tmembers\trunning\twaiting\tfailed\tbudget/window\tsize');
+          for (const g of summary) console.log([g.group, g.owners.join(','), g.count, g.running, g.waiting, g.failed, g.budget ?? '—', !groups ? 'unknown' : g.oversized ? `over ${groups.sizeWarn} — split (loop.group)` : 'ok'].join('\t'));
+          return;
+        }
         const now = deps.now?.() ?? new Date();
         const since = new Date(now.getTime() - 3_600_000).toISOString();
         const byGraph = memoSkipCounts(db, since);
@@ -951,7 +979,10 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const i = kv.indexOf('=');
         if (i <= 0) throw new Error(`--data ${kv}: expected key=value`);
         const v = kv.slice(i + 1);
-        fields[kv.slice(0, i)] = v === 'true' ? true : v === 'false' ? false : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
+        const key = kv.slice(0, i);
+        // Preserve text, including whitespace and all-digit commit hashes, until rail validation.
+        fields[key] = topic === 'rail.now' && ['why', 'actor', 'caller', 'hosts', 'expected_sha'].includes(key) ? v
+          : v === 'true' ? true : v === 'false' ? false : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
       }
       const ledger = triggerEventLedgerPath(stateRoot);
       const row = appendTriggerEvent(ledger, topic, fields, now);

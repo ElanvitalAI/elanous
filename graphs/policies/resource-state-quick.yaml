@@ -1,0 +1,12 @@
+# SQLite readers wait for the one cold fold before falling back to the room view.
+# The ledger lock's stale horizon is the upper bound (resource-ledger.ts).
+database_suffix: .state.sqlite
+builder_wait_ms: 30000
+# Isolated proof: a paid reservation beyond the daily retention in the same UTC month.
+proof:
+  at: '2026-12-18T19:50:00Z'
+  billed_at: '2026-12-02T00:00:00Z'
+  usd: 2.5
+  cpu_slots: 1
+  ttl_ms: 60000
+  min_bytes: 0

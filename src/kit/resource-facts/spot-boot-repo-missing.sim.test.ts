@@ -7,7 +7,8 @@ import type { HostFact, ResourceFacts } from './types.js';
 
 const host = (over: Partial<HostFact> & Pick<HostFact, 'host'>): HostFact => ({
   roles: ['gate', 'test'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 10,
-  ncpu: 8, diskFreeMb: 100_000, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready', ...over,
+  ncpu: 8, diskFreeMb: 100_000, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready',
+  readiness: { verdict: 'ready', at: '2026-12-19T00:00:00.000Z', failed: [] }, ...over,
 });
 
 const world = (hosts: readonly HostFact[]): ResourceFacts => ({ hosts }) as ResourceFacts;
@@ -63,6 +64,7 @@ test('simulate spot-boot: a ledger push failure is excluded while the replacemen
   const actor = (hostName: string, bootPush: 'ok' | 'missing', streak: number): ActorLike => ({
     kind: 'host', id: `host:${hostName}`, host: hostName, declaredState: 'live', state: 'active', reason: null, meta: {
       roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy', diskFreeMb: 100_000, preemptible: true, bootPush, repoMissingStreak: streak,
+      readiness: { verdict: 'ready', at: '2026-12-19T00:00:00.000Z', failed: [] },
     },
   });
   const facts = resolveFacts({ actors: [actor('spot-broken', 'missing', 2), actor('spot-ready', 'ok', 0)], policy: null, ledger: null });

@@ -35,6 +35,7 @@ import { buildActiveDirectivesBlock } from '../directives/active-directives-bloc
 import { readOpRolePackBootPrompt, readSeatHandoffBootPrompt } from './seat-handoff-boot.js';
 import { resolveSeatIdentity, type SeatIdentitySource } from './seat-identity.js';
 import { liveSeatRoles, seatRuleOf } from '../kit/seat-area/index.js';
+import { isOpFaceSeat } from './director-seat.js';
 
 export interface SeatDetection {
   seat: string;
@@ -102,7 +103,7 @@ export function resolveSessionMemoryStore(cwd: string, deps: SeatBootDeps = {}):
 function activeDirectivesMessages(store: MemoryStore, deps: SeatBootDeps): LLMMessage[] {
   try {
     let block: string | null = null;
-    if (store.kind === 'seat' && store.seat === 'OP') {
+    if (store.kind === 'seat' && isOpFaceSeat(store.seat)) {
       const stateRoot = join(deps.home ?? homedir(), 'elanous-hq', 'seat-state'); // 부트 카드와 같은 자리 상태 뿌리 · 없으면 색인만
       block = buildActiveDirectivesBlock({ label: store.seat, seat: store.seat, ledgerDir: join(stateRoot, store.seat, 'directives') },
         deps.directivesDbPath !== undefined ? { dbPath: deps.directivesDbPath } : {});
@@ -572,7 +573,7 @@ function buildCardMessages(cwd: string, deps: SeatBootDeps): CardEntry {
   // A missing policy falls back to the existing coordinator flow, never blanket direct-edit authority.
   const hand = roles.source === 'yaml' && seatRuleOf(detection.seat, roles.policy).rule.kind === 'hand';
   const content =
-    (detection.seat === 'OP' ? 'OP 첫 턴: PR 목록은 과거 스냅샷이다. 진행 중 PR을 말하기 전에 현재 GitHub 정본을 다시 확인하고, 조회 실패면 확인 불가로 말하라.\n' : '') +
+    (isOpFaceSeat(detection.seat) ? 'OP 첫 턴: PR 목록은 과거 스냅샷이다. 진행 중 PR을 말하기 전에 현재 GitHub 정본을 다시 확인하고, 조회 실패면 확인 불가로 말하라.\n' : '') +
     `## 자리 부트 카드 — 너는 이 작업 디렉터리의 ${detection.seat} 자리에서 일한다\n` +
     `(판정: ${detection.source === 'cwd' ? `cwd 의 /seats/${detection.seat}` : DETECTION_LABEL[detection.source]} · 세션 시작 스냅샷 ${at} · 이후 바뀐 값은 다시 조회하라)\n` +
     `${SEAT_FIRST_ANSWER_LINE}\n` +

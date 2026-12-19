@@ -1,0 +1,45 @@
+# ORPHAN-FAIL-PR-ADOPTION (0.4.20 P0 · OP 12-18 22:5x · 대표 23:0x «지금 바로 구현») — the DSP node `dsp.orphan-adopt`
+# (src/kit/orphan-pr · reads kit/owner-body, the one owner-body resolver).
+#
+# S: 12-18 37 open PRs had a GREEN receipt and a review FAIL on their head, and no commit after the FAIL. 2/3 had no authoring body
+#    left (a finished sub-agent · capsule · hand). Their LAND-REPAIR cells sat on the board with no writer, and the conductor's own row
+#    for each (29 «done» with no effect · 8 «carded» FLEET-NO-PUSH-FOREIGN-PR «the owner's lane») kept the cell out of supply forever
+#    (seat-state/OP/내부 문서).
+# C: «the author keeps the repair» was decided on the ADDRESS (branch / title / hq-lane receipt), never on a body that still acts.
+# Q: when does a FAILed PR stop being its author's, and how does it reach the supply line?
+# A: the FAIL on the current head is older than answer_grace_min ⊕ no fresh writer on its cells ⊕ the author address (if it names a
+#    loop) has no acting body (kit/owner-body bodyVerdictOf) → adopt: one DSP supply row in the adoption ledger ⊕ the head marked
+#    adopted. The PR, its branch and the conductor's row stay as they are — removing / archiving that row and the fleet's push right are
+#    the EDGE cell ORPHAN-ADOPT-ARCHIVE-ATOMIC (OP r5 scope).
+#    The receiving body is resolved by kit/owner-body (adopt_to → deputy / up → the stand-in row). A PR older than close_after_days is
+#    not adopted — one close-candidate row instead (never closed here).
+# Read by name. Operating values (answer_grace_min · close_after_days · per_tick_max · max_adoptions) are ledger-adjustable
+# (`eln ops-value` · graphs/policies/ops-values.yaml) — this file holds the default.
+version: 1
+# Minutes after the FAIL on the current head the author may still push before the PR is adopted (the head unchanged since).
+answer_grace_min: 120
+# A FAILed orphan PR older than this (days since it was opened) is a close candidate, not an adoption.
+close_after_days: 7
+# Most adoptions per DSP tick (close-candidate rows do not count).
+per_tick_max: 5
+# Adoptions per PR over all its heads — past it: one close-candidate row (no runaway re-supply).
+max_adoptions: 2
+# The body that receives the adopted repair (resolved by kit/owner-body: itself if it acts · deputy / up · else the stand-in row).
+adopt_to: DSP
+# The repair cell / conductor goal id of a PR (the land steward's repair-cell door · fleet-conductor kind land-repair).
+cell_prefix: LAND-REPAIR-
+# Under the state root: one row per decision that acted (adopt = the DSP supply row · no-receiver · close-candidate) ⊕ the adopted heads.
+ledger: orphan-pr/adoption.jsonl
+adopted: orphan-pr/adopted.json
+# A writer lease on the repair cell younger than this (minutes) = a body is at work on it (no adoption).
+writer_fresh_min: 90
+# Branch → the author's address (first match · `$1` = the first group). Its body is read live: a loop → kit/owner-body (acts ⊕
+# ticks) · a seat → a live pane / tab (the mail reader probe). An acting author keeps its FAIL PR. Branches matching none have no
+# author body to read — a Claude OP sub-agent (op/ · OP/ · its seat OP stays live, the sub-agent does not), a capsule (capsule/ ·
+# fleet/ · self-impl/ — its conductor goal status speaks for it), a one-off branch (fix/ · refactor/): only the FAIL age, the cell
+# writer and the conductor goal speak for those.
+authors:
+  - { branch: '^hand-?(\d+)/', address: 'HAND-$1' }          # hand tabs: hand04/… → HAND-04 · hand-100/… → HAND-100
+  - { branch: '^(tc|TC)/', address: TC }
+  - { branch: '^(ux|UX)/', address: UX }
+  - { branch: '^(mk|MK)/', address: MK }

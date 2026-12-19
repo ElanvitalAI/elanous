@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-SPOT-IMAGE-NODE-PTY-MISSING-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-IMAGE-NODE-PTY-MISSING-PROOF.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/HOT-FILE-SPLIT-ORCHESTRATOR-A3B641": {
+      "expect": "green",
+      "greenSince": "0.4.13 HOT-FILE-SPLIT-ORCHESTRATOR-A3B641",
+      "reason": "Source ownership drives synthetic overlap through the production split ledger and measurement tick."
+    }
+  }
+}

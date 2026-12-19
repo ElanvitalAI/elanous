@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: RNR-LEDGER-SYNC-TC-SPACE, module: src/ux-sim/sim-world/supervisors/RNR-LEDGER-SYNC-TC-SPACE.ts }

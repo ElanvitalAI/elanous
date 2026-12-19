@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-IDLE-PROBE-8S-TIMEOUT-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The idle ownership projection respects writer reset boundaries."
+    }
+  }
+}

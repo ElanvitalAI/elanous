@@ -160,6 +160,29 @@ export function readyPick(ctx: NodeContext, deps: NodeDeps = {}): Out {
   return { outcome: 'picked', host: pick.host, lease: lease.id, why: pick.why };
 }
 
+/** ONBOARD-CATCHUP-DESIRED-CHURN (12-19 19:39·19:52 eln res onboard aws2 · two catchup incidents): rail-catchup.py ends with one JSON
+ *  event row {status · reason}. Two of its BLOCKED reasons are not a host fault and pass on a fresh attempt:
+ *   · «desired changed before|during rail» — desired moved (155c9b → ffdff5 → 5d46aa in minutes): the next attempt reads the newest
+ *   · «rail exit N» — rail-now's HQ-local install failed though the remote target installed: the next attempt reads the remote version
+ *     first and answers READY «already current» when it is there (a truly failed remote fails again)
+ *  Returns the retryable reason or null (any other failure stays a failure). */
+export function catchupRetryReason(stdout: string): string | null {
+  const last = stdout.trim().split('\n').reverse().find(l => l.trim().startsWith('{'));
+  let row: { status?: unknown; reason?: unknown } | null = null;
+  try { row = last ? JSON.parse(last) as { status?: unknown; reason?: unknown } : null; } catch { row = null; }
+  if (row?.status !== 'BLOCKED' || typeof row.reason !== 'string') return null;
+  return /^(?:desired changed (?:before|during) rail|rail exit \d+)$/u.test(row.reason) ? row.reason : null;
+}
+export const RAIL_CATCHUP_POLICY = join(import.meta.dir, '../../graphs/policies/rail-catchup.yaml');
+/** Extra catchup attempts on a retryable reason (graphs/policies/rail-catchup.yaml desired_churn_retries) · unreadable = 0 (fail closed). */
+export function catchupRetries(path = RAIL_CATCHUP_POLICY): number {
+  try {
+    const { parse } = require('yaml') as typeof import('yaml');
+    const v = (parse(readFileSync(path, 'utf8')) as { desired_churn_retries?: unknown }).desired_churn_retries;
+    return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0;
+  } catch { return 0; }
+}
+
 /** One actuator step for this run's host. `catchup` first issues the graph's rail permit (no hand-written file). */
 export function step(ctx: NodeContext, name: string, deps: NodeDeps = {}): Out {
   const now = deps.now?.() ?? new Date(); const r = root(ctx); const run = loadRun(ctx);
@@ -168,7 +191,14 @@ export function step(ctx: NodeContext, name: string, deps: NodeDeps = {}): Out {
     if (!lease) return { outcome: 'fail', error: `lease ${run.leaseId} vanished` };
     issuePermit(r, lease, ctx.graphId ?? 'res');
   }
-  const res = actuate(deps, name, run.host, run.leaseId);
+  let res = actuate(deps, name, run.host, run.leaseId);
+  // ONBOARD-CATCHUP-DESIRED-CHURN: desired churn / an HQ-local rail failure → a fresh attempt (capped), each one with its receipt
+  for (let retry = 1, cap = name === 'catchup' ? catchupRetries() : 0; res.status !== 0 && retry <= cap; retry++) {
+    const why = catchupRetryReason(res.stdout);
+    if (!why) break;
+    receipt(r, { kind: 'step-catchup-retry', host: run.host, lease: run.leaseId, attempt: retry + 1, why }, now);
+    res = actuate(deps, name, run.host, run.leaseId);
+  }
   const tail = (res.stdout.trim().split('\n').at(-1) ?? '').slice(0, 300);
   receipt(r, { kind: `step-${name}`, host: run.host, lease: run.leaseId, exit: res.status, tail }, now);
   if (res.status !== 0) return { outcome: 'fail', step: name, host: run.host, exit: res.status, error: (res.stderr.trim() || tail).slice(-400) };

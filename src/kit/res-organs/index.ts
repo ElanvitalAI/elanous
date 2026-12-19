@@ -217,6 +217,22 @@ export function writeHostClamp(stateRoot: string, input: { stage: string; host: 
   writeJson(hostClampPath(stateRoot), [...live.filter(c => !(c.stage === input.stage && c.host === input.host)), row]);
   return row;
 }
+/** Lift the stage clamps that `owns` says this writer holds (GUARDIAN-LOAD-ACT-BODY release) · the rest stay. Returns the stages lifted. */
+export function releaseStageClamps(stateRoot: string, owns: (c: StageClamp) => boolean): string[] {
+  const all = readClamps(stateRoot);
+  const gone = all.filter(owns);
+  if (!gone.length) return [];
+  writeJson(stageClampPath(stateRoot), all.filter(c => !gone.includes(c)));
+  return gone.map(c => c.stage);
+}
+/** Lift one host's clamps that `owns` says this writer holds (GUARDIAN-LOAD-ACT-BODY release) · the rest stay. Returns the stages lifted. */
+export function releaseHostClamps(stateRoot: string, host: string, owns: (c: HostClamp) => boolean): string[] {
+  const all = readHostClamps(stateRoot);
+  const gone = all.filter(c => c.host === host && owns(c));
+  if (!gone.length) return [];
+  writeJson(hostClampPath(stateRoot), all.filter(c => !gone.includes(c)));
+  return gone.map(c => c.stage);
+}
 /** Pure: the consumer read under the host clamps — the clamped hosts leave the host order and take their slots with them, never
  *  below `floor`. Every lane host clamped → the read is unchanged (nowhere else to route · the stage clamp is the cut then). */
 export function applyHostClamps<T extends { cap: number; hostOrder: string[]; why: string }>(slots: T, clamped: readonly string[], floor: number): T {

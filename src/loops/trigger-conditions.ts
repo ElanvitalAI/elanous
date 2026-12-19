@@ -98,7 +98,7 @@ export type Predicate =
   /** A named fact (release.* · res.*) equals a value / is one of a set. Release facts key on the release version. */
   | { kind: 'fact'; fact: string; equals?: Scalar; in?: Scalar[] }
   /** A row in a jsonl event ledger whose fields match, at/after `since` (a time expression). Key = the first such row. */
-  | { kind: 'event'; ledger: string; match: Record<string, Scalar>; since?: string }
+  | { kind: 'event'; ledger: string; match: Record<string, Scalar>; since?: string; inputs?: string[] }
   /** Deadline branch: met once `after` passes; key carries `then` so the graph routes to its timeout path once. */
   | { kind: 'timeout'; after: string; then: string }
   /** A — expected-missing: `source` showed nothing for `withinMin` (only while the guard holds, when given). */
@@ -227,6 +227,8 @@ export interface ConditionProbes {
 }
 
 export interface PredicateResult {
+  /** Keep the matched row with its edge so a later append cannot change the target. */
+  eventInput?: { key: string; fields: Record<string, unknown> };
   met: boolean; key: string; evidence: string;
   /** A positive NO-GO (not merely «not yet»): the registry cards the owner once per key and never fires. */
   blocked?: string;
@@ -387,7 +389,10 @@ export function parsePredicate(raw: unknown, at = 'condition'): Predicate {
     case 'event': {
       if (!p.match || typeof p.match !== 'object' || Array.isArray(p.match)) throw new Error(`${at}.match must be an object`);
       if (p.since !== undefined) parseTimeExpr(str('since'));
-      return { kind: 'event', ledger: str('ledger'), match: p.match as Record<string, Scalar>, ...(p.since !== undefined ? { since: p.since as string } : {}) };
+      if (p.inputs !== undefined && (!Array.isArray(p.inputs) || !p.inputs.every(k => typeof k === 'string' && /^[a-z][a-z0-9_]*$/u.test(k))))
+        throw new Error(`${at}.inputs must be a list of field names`);
+      return { kind: 'event', ledger: str('ledger'), match: p.match as Record<string, Scalar>,
+        ...(p.inputs ? { inputs: p.inputs as string[] } : {}), ...(p.since !== undefined ? { since: p.since as string } : {}) };
     }
     case 'timeout': parseTimeExpr(str('after')); return { kind: 'timeout', after: str('after'), then: str('then') };
     case 'absent':
@@ -826,7 +831,9 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         const evidence = latest.topic === ROOM_MESSAGE_TOPIC
           ? `${ROOM_MESSAGE_TOPIC} ${JSON.stringify({ roomId: latest.roomId, messageId: latest.messageId, agent: latest.mentionedAgent })}`
           : `event ${JSON.stringify(pred.match)} at ${String(latest.at ?? '?')}`;
-        return { met: true, key: `event:${ledger}#${String(latest.id ?? latest.at ?? sha(latestLine))}`, evidence };
+        const key = `event:${ledger}#${String(latest.id ?? latest.at ?? sha(latestLine))}`;
+        const fields = Object.fromEntries((pred.inputs ?? []).map(name => [name, latest[name]]));
+        return { met: true, key, evidence, ...(pred.inputs ? { eventInput: { key, fields } } : {}) };
       }
       return { met: false, key: `event:${ledger}@none`, evidence: `event ${JSON.stringify(pred.match)} not in ${ledger}` };
     }
@@ -1128,10 +1135,11 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       for (const p of pred.of) parts.push(await evaluatePredicate(p, probes, opts));
       const met = pred.kind === 'all' ? parts.every(x => x.met) : parts.some(x => x.met);
       const relevant = pred.kind === 'all' ? parts : parts.filter(x => x.met);
+      const eventInput = relevant.find(x => x.eventInput)?.eventInput;
       const blocked = parts.map(x => x.blocked).filter((b): b is string => !!b);
       const alarm = parts.find(x => x.alarm)?.alarm;
       return { met: met && !blocked.length, key: relevant.map(x => x.key).join('&'), evidence: parts.map(x => `${x.met ? '✓' : '✗'} ${x.evidence}`).join(' · '),
-        ...(blocked.length ? { blocked: blocked.join(' · ') } : {}), ...(alarm ? { alarm } : {}) };
+        ...(eventInput ? { eventInput } : {}), ...(blocked.length ? { blocked: blocked.join(' · ') } : {}), ...(alarm ? { alarm } : {}) };
     }
     case 'not': {
       const inner = await evaluatePredicate(pred.of, probes, opts);
