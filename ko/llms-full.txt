@@ -6571,6 +6571,27 @@ PTY intelligence reaches stage two: elanous works inside Codex and Claude Code, 
 
 ---
 
+# 0.4.21
+
+Source: https://docs.elanous.ai/releases/0-4-21/
+
+## What you get
+
+- Desktop updates check sooner and ask before installing. You can review what’s new even if you skip a release, see the running app version, and get an estimated time while an update finishes.
+- Atelier can connect Codex to Studio, verify Studio image output and seat credits, and run the Studio workflow.
+- Mission runs can use Grok with a subscription login.
+- Computer-use recipes preserve repeated steps, so explicit sequences run as intended.
+
+## Feat
+
+## Fix
+
+## Security
+
+## Known issues
+
+---
+
 # 0.4.20
 
 Source: https://docs.elanous.ai/releases/0-4-20/
