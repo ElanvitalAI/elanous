@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-SLOTS-PREGATE-CAP-STUCK": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A recovered pregate lane can retry a frozen raise with verified runnable demand."
+    }
+  }
+}

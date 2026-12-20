@@ -73,7 +73,24 @@ per_tick_max: 5
 #                     the rest is kept as read-budget/not-probed (next tick).
 #   act_budget_sec  — the removes' share · remove_min_sec: a remove starts only with this much left on the act budget AND the tick
 #                     deadline (never a remove cut half-way by the tick's kill) · the rest is kept as act-budget (next tick).
+# GUARDIAN · eln elan knob set op-decide.worktree_sweep.enabled 0 "pause sweep"
+# 1 resumes. Limits can shed load within the existing recipe and removal safety bounds.
+ledger_ranges:
+  per_tick_max: [1, 5]
+  worktree_sweep.enabled: [0, 1]
+  worktree_sweep.per_tick_max: [1, 20]
+  worktree_sweep.unused_min: [360, 10080]
+  worktree_sweep.read_budget_sec: [1, 30]
+  worktree_sweep.act_budget_sec: [1, 60]
+  worktree_sweep.remove_min_sec: [20, 60]
+  tick.budget_sec: [2, 150]
+  tick.min_call_sec: [2, 60]
+  card_repeat_min: [60, 1440]
+  cover_retry_max: [1, 3]
+  digest.every_min: [15, 1440]
+  digest.max_rows: [1, 20]
 worktree_sweep:
+  enabled: 1
   unused_min: 360
   per_tick_max: 20
   read_budget_sec: 30

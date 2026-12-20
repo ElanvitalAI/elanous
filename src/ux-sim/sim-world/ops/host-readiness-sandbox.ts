@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
-import { parseReadinessPolicy, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
+import { loadReadinessPolicy, parseReadinessPolicy, type ReadinessPolicy } from '../../../kit/host-readiness/index.js';
 import type { SshPort } from '../../../kit/host-readiness/live.js';
 import { hostsFor, type RoutePurpose } from '../../../kit/resource-facts/route.js';
 import type { HostFact, ResourceFacts } from '../../../kit/resource-facts/types.js';
@@ -48,8 +48,12 @@ export function makeHost(root: string, name: string, env: (m: Machine) => NodeJS
   exe(join(m.stubs, 'tailscale'), 'exit 0');   // the tailnet daemon answers (not what this scene measures)
   const co = checkout(m.home, 'source/elanous-agent');
   if (opts.deps) {
-    cpSync(vendorPty, join(co, 'vendor', 'node-pty'), { recursive: true });
-    writeFileSync(join(co, 'package.json'), JSON.stringify({ name: 'sandbox-checkout', private: true, dependencies: { 'node-pty': 'file:./vendor/node-pty' } }));
+    const dependencies: Record<string, string> = {};
+    for (const name of loadReadinessPolicy().native) {
+      cpSync(join(REPO, 'node_modules', name), join(co, 'vendor', name), { recursive: true });
+      dependencies[name] = `file:./vendor/${name}`;
+    }
+    writeFileSync(join(co, 'package.json'), JSON.stringify({ name: 'sandbox-checkout', private: true, dependencies }));
     const r = spawnSync('bun', ['install'], { cwd: co, env: env(m), encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`sandbox lockfile: ${r.stderr}`);
     rmSync(join(co, 'node_modules'), { recursive: true, force: true });

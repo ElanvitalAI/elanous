@@ -46,7 +46,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     const local = async (): Promise<never> => { throw new Error('unexpected local dispatch'); };
     const result = await runFleetBatch({
-      goals: [{ goal: 'Build on spot' }], kind: 'child-harness', policy, hqHost: 'hq', hqIdentity: 'other',
+      bodyKinds: { deliverables: { report: true }, deliverableCompletion: {}, completions: [], codeCompletions: [] },
+      goals: [{ goal: 'Inspect checkout', deliverable: 'report' }], kind: 'child-harness', policy, hqHost: 'hq', hqIdentity: 'other',
       host: { hostname: 'coordinator', cpus: 1, load1: 1, totalRamMb: 32768, freeRamMb: 32768 },
       fleet: { spawn: local, stop: local, collect: local },
       remoteRoom: { slots: { 'spot-a': 1, 'spot-b': 1 }, skipped: [] },

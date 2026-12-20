@@ -20,7 +20,7 @@ const relayPolicy: RelayPolicy = {
   }])),
 };
 
-async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin') {
+export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'stuck' | 'prose' | 'dirty' | 'ship-retry' | 'ship-refused') {
   const cwd = join(root, 'work');
   mkdirSync(cwd, { recursive: true });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:first', ELANOUS_MISSION_RELAY_HOST: 'sim-spot' };
@@ -38,12 +38,23 @@ async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin') {
     agent: 'acp-hq-relay', cwd, prompt: 'Write a greeting.',
     outputPath: join(root, 'internal'), targetOutputPath: output,
   });
+  const facts: Record<string, unknown>[] = [];
+  const prompts: string[] = [];
   const seen: string[] = [];
   const shipments: Array<{ content: string; exactHead: boolean }> = [];
+  const shipRepos: unknown[] = [];
+  const shipRows: Record<string, unknown>[] = [];
+  const waits: number[] = [];
+  const commit = 'echo Hello > greeting.txt && test -s greeting.txt && git add greeting.txt && git -c user.name=Sim -c user.email=sim@example.invalid commit -qm greeting';
   const fetchRelay = (async (input, init) => {
     if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
     const request = JSON.parse(String(init?.body));
     if (String(input).endsWith('/ship-mission')) {
+      shipRepos.push(request.repo);
+      // RELAY-SHIP-STAGE-FAIL: HQ's worker step fails (the 12-21 fetch from the wrong repository) — once, or on every attempt
+      if (mode === 'ship-refused' || (mode === 'ship-retry' && shipRepos.length === 1)) {
+        return Response.json({ error: { code: 'shipment-worker-failed', detail: 'fetch: fatal: couldn\'t find remote ref' } }, { status: 502 });
+      }
       shipments.push({
         content: git('show', `${request.branch}:greeting.txt`),
         exactHead: request.expectedHead === git('rev-parse', request.branch),
@@ -53,9 +64,31 @@ async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin') {
     const backend: string = request.backend;
     seen.push(backend);
     let event: object = { type: 'text', delta: 'Plan only.' };
+    const last = request.messages.at(-1);
+    const nudged = last.role === 'user' && typeof last.content === 'string' && request.messages.length > 1;
+    if (nudged) prompts.push(last.content);
+    if (mode === 'blocked') event = { type: 'text', delta: 'RESULT: CELL blocked=missing input' };
+    if (mode === 'recover' || mode === 'stuck') {
+      if (seen.length === 1) event = { type: 'tool_call', id: 'inspect', name: 'RunShell', args: { command: 'git status' } };
+      else if (mode === 'recover' && nudged) event = { type: 'tool_call', id: 'commit', name: 'RunShell', args: { command: commit } };
+      else event = { type: 'text', delta: 'Here is the change.' };
+    }
+    // RELAY-MISSION-NO-COMMIT-NUDGE: the 12-21 shape — tools ran, then the code came back as prose. `prose` = after the nudge the
+    // brain writes the file with WriteFile and commits · `dirty` = it wrote the file but never committed (no nudge · shipLocal commits)
+    if (mode === 'prose') {
+      if (seen.length === 1) event = { type: 'tool_call', id: 'inspect', name: 'RunShell', args: { command: 'git status' } };
+      else if (nudged) event = { type: 'tool_call', id: 'write', name: 'WriteFile', args: { path: 'greeting.txt', content: 'Hello\n' } };
+      else if (last.role === 'user' && Array.isArray(last.content) && last.content[0]?.tool_use_id === 'write') {
+        event = { type: 'tool_call', id: 'commit', name: 'RunShell', args: { command: 'git add greeting.txt && git -c user.name=Sim -c user.email=sim@example.invalid commit -qm greeting' } };
+      } else event = { type: 'text', delta: 'Here is the code:\n```\nHello\n```' };
+    }
+    if (mode === 'dirty' || mode === 'ship-retry' || mode === 'ship-refused') {
+      event = seen.length === 1 ? { type: 'tool_call', id: 'write', name: 'WriteFile', args: { path: 'greeting.txt', content: 'Hello\n' } }
+        : { type: 'text', delta: 'Wrote greeting.txt.' };
+    }
     if (mode === 'ship' && backend === 'second') {
-      event = seen.length === 2
-        ? { type: 'tool_call', id: 'edit', name: 'RunShell', args: { command: 'echo Hello > greeting.txt' } }
+      event = seen.filter(id => id === backend).length === 1
+        ? { type: 'tool_call', id: 'edit', name: 'RunShell', args: { command: commit } }
         : { type: 'text', delta: 'Wrote the greeting.' };
     }
     if (mode === 'pin' && backend === 'first') {
@@ -67,13 +100,15 @@ async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin') {
   }) as typeof fetch;
   await runMissionOutWorker(root, record.missionId, undefined, {
     relay: {
-      env, relayPolicy, slotsDir: join(root, 'slots'),
-      relay: { url: () => 'http://hq.invalid', token: () => 'sim', fetch: fetchRelay },
+      env, relayPolicy, slotsDir: join(root, 'slots'), sleep: async ms => { waits.push(ms); },
+      relay: { url: () => 'http://hq.invalid', token: () => 'sim', fetch: fetchRelay,
+        log(event, data) { if (event === 'mission-final') facts.push(data); if (event === 'mission-ship') shipRows.push(data); } },
     },
   });
   const result = store.read(record.missionId);
   return {
-    seen, shipments, status: result?.status, error: result?.error,
+    missionId: record.missionId, facts, prompts, seen, shipments, status: result?.status, error: result?.error, shipRepos, shipRows, waits,
+    gitDir: git('rev-parse', '--path-format=absolute', '--git-common-dir'),
     receipt: result?.status === 'completed' ? readFileSync(output, 'utf8') : '',
   };
 }
@@ -117,10 +152,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ].map(([summary, expected]) => ({ expected, ...classifyEnvelope(summary!, policy) }));
 
     const checks = {
-      failoverShips: shipped.seen.join(',') === 'first,second,second' && shipped.status === 'completed'
+      failoverShips: [...new Set(shipped.seen)].join(',') === 'first,second' && shipped.status === 'completed'
         && shipped.shipments.length === 1 && shipped.shipments[0]?.content === 'Hello' && shipped.shipments[0]?.exactHead
         && shipped.receipt.includes('https://hq.invalid/pull/17'),
-      attemptsBounded: exhausted.seen.join(',') === 'first,second,third' && exhausted.status === 'failed'
+      attemptsBounded: [...new Set(exhausted.seen)].join(',') === 'first,second,third' && exhausted.status === 'failed'
         && exhausted.shipments.length === 0 && exhausted.error?.includes('no tool ran on this host'),
       pinnedAtTurnLimit: pinned.seen.length === 200 && pinned.seen.every(backend => backend === 'first')
         && pinned.status === 'failed' && pinned.shipments.length === 0 && pinned.error?.includes('max turns')

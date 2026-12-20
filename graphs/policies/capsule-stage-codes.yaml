@@ -4,6 +4,7 @@ known_open: []
 # Ordered by specificity. Explicit causes precede downstream symptoms.
 codes:
   S1:
+    place/spot-no-harvest: 'SPOT-DIRECT-BATCH-NO-HARVEST'
     place/conductor-off: 'conductor (off|disabled)'
     place/claim-freeze: 'claim[-_ ]freeze|claims frozen'
     place/brain-unresolved: 'unknown brain|no brain supplied|brain.*unresolved'
@@ -19,6 +20,7 @@ codes:
     host/fetch-lock: 'fetch lock|shallow\.lock|cannot lock ref'
     host/unreachable: 'not[- ]ready|unreachable or unavailable'
   S3:
+    launch/spot-refused: 'spot launch refused: (Error: )?(head-mismatch|invalid implement base)'
     launch/entrance-missing: 'ELANOUS_HARNESS_ENTRANCE missing'
     launch/env-dropped: 'env dropped'
     launch/universe-not-derived: 'universe not derived'

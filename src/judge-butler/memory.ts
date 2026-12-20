@@ -43,6 +43,10 @@ export interface Lesson { readonly at: string; readonly cell: string; readonly t
 export interface ButlerState extends RefusalState {
   /** cell → signed at (this version). */
   signed: Record<string, string>;
+  /** Rolling successful writes, including one-cell orders and previous board versions. */
+  signTimes?: number[];
+  /** Ordered writer interrupted between the checklist write and its checkpoint. */
+  pendingSign?: { cell: string; started: number; token?: { key: string; holder: string } };
   /** cells JUD reversed — never auto-signed again this version. */
   reversed: Record<string, string>;
   /** key → at (proposal · escalation · card keys already sent). */

@@ -27,7 +27,8 @@ export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot(), route?:
     const facts = rf.resourceFacts();
     // Review placement follows the review registry. Guardian rebalancing keeps its own route.
     const purpose = route ?? (rf.isRoutePurpose(policy.routePurpose) ? policy.routePurpose : null);
-    const names = purpose ? rf.hostsFor(purpose, { facts }) : [];
+    const names = purpose ? rf.hostsFor(purpose, { facts,
+      probe: host => ({ host, reachable: false, load1: null, ncpu: null, why: 'use recorded disk facts' }) }) : [];
     const catalog = (() => {
       try {
         const cap = require('../../res-graphs/capacity.js') as typeof import('../../res-graphs/capacity.js');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-ROUTE-BY-PR-SIZE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REVIEW-ROUTE-BY-PR-SIZE",
+      "reason": "Through the real self-review path, a PR too large for every weighted lane is reviewed by a usable larger-cap reviewer the mix left at weight 0 (never one blocked by a signal), and a PR too large for every usable reviewer ends in one split suggestion."
+    }
+  }
+}

@@ -3,6 +3,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runSimWorldPackInProcess } from '../kernel.js';
+import { loadCard } from '../../../loop-agent/card.js';
+import { fileAgentMemory } from '../../../loop-agent/memory.js';
+import type { AgentBody, AgentPorts } from '../../../loop-agent/runtime.js';
+import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
+import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
+import { buildWorkerCensus, loadCensusPolicy } from '../../../worker/census.js';
+import { loadWorkerProfilePolicy } from '../../../worker/profile.js';
 
 const packRoot = resolve(import.meta.dir, '../../worlds');
 const restartScene = 'SUP-WORKER-STALL-RESTART';
@@ -43,4 +50,51 @@ test('run-doctor recheck: a stalled worker that recovers before the act gets no 
 test('integrated registry persists exactly one orphan stop and excludes the exited child on restart', async () => {
   const id = 'GOAL-SUPERVISE-VIA-WORKER-REGISTRY-7-PROOF';
   await expectGreenScenes([id], shardExpect(id));
+}, sceneTimeoutMs);
+
+test('concurrent run-doctor ticks defer the second restart of the same stalled census worker', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'worker-registry-race-'));
+  const now = Date.parse('2026-12-04T00:00:00Z');
+  let clock = now - 20 * 60_000;
+  const store = new WorkerRegistryStore(':memory:', () => new Date(clock));
+  store.registerWorker({ id: 'worker-pane-1', kind: 'pane-agent', owner: 'HAND-1' });
+  store.setActualState('worker-pane-1', 'stalled');
+  clock = now;
+  const card = loadCard('run-doctor');
+  const body: AgentBody = { observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} };
+  const calls: string[] = [];
+  let release!: () => void;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const deps = {
+    census: async () => buildWorkerCensus({
+      hands: [{ seat: 'HAND-1', home: 'OP', state: 'working', stalled: true, since: now - 20 * 60_000, address: 'w1/t1/p1' }],
+      discovery: null,
+      registry: store.listWorkers().map(row => ({ ...row, stateSince: store.stateSince(row.id, row.actualState) })),
+      policy: loadWorkerProfilePolicy(), census: loadCensusPolicy(), now,
+    }),
+    doors: {
+      restart: async (id: string) => { calls.push(id); await blocked; },
+      stop: async () => { throw new Error('unexpected stop'); },
+      card: async () => { throw new Error('unexpected card'); },
+    },
+  };
+  const ports = (instance: string): AgentPorts => ({ memory: fileAgentMemory(join(root, instance), card.id, card.supervisor), post: () => null, beat: () => {} });
+  const a = ports('a'), b = ports('b');
+  const ticks = [supervisorTick(card, body, a, new Date(now), undefined, undefined, undefined, deps),
+    supervisorTick(card, body, b, new Date(now), undefined, undefined, undefined, deps)];
+  try {
+    // The first tick holds the restart door open; the concurrent tick defers instead of double-entering.
+    const deadline = Date.now() + 5_000;
+    while (calls.length < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(calls).toEqual(['HAND-1']);
+    await Promise.race(ticks); // the deferred tick settles while the door is still held
+    expect(calls).toEqual(['HAND-1']);
+    expect([a, b].filter(p => p.memory.cases().some(c => c.kind === 'act-deferred'))).toHaveLength(1);
+    expect([a, b].flatMap(p => p.memory.cases().filter(c => c.kind === 'act-failed'))).toHaveLength(0);
+  } finally {
+    release();
+    await Promise.allSettled(ticks);
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 }, sceneTimeoutMs);

@@ -18,7 +18,7 @@
 // sessionRegistry.spawn() and lifts the resulting PTY. Tests below
 // lock the wrapping contract.
 
-import { posixShellHint, requirePosixShell } from '../platform/default-shell.js';
+import { type ShellAdapterDeps, posixShellHint, requirePosixShell, terminalRuntimeEnv, windowsTerminalShell } from '../platform/default-shell.js';
 import type { TerminalSession, TerminalSessionRegistry } from '../terminal/session-registry.js';
 import { resolveTransport } from './transport.js';
 import type { ChannelBus } from './channel-bus.js';
@@ -38,6 +38,7 @@ import type {
 import { DEFAULT_CHARACTER, DEFAULT_PLACEMENT, DEFAULT_TRANSPORT } from './types.js';
 
 export interface TerminalRegistryDeps {
+  shellDeps?: ShellAdapterDeps;
   /** Existing session registry. T1 uses it for PTY lifecycle; T2+
    *  pulls placement/transition logic into matrix but keeps session
    *  registry around as legacy facade for backwards-compat. */
@@ -137,9 +138,10 @@ export class TerminalRegistry {
       const transport = spec.transport ?? DEFAULT_TRANSPORT;
       const character = spec.character ?? DEFAULT_CHARACTER;
       const needsLocalShell = transport.kind === 'local' && character.kind === 'shell' && !character.shell;
+      const desktop = needsLocalShell ? windowsTerminalShell(this.deps.shellDeps) : undefined;
       const resolved = resolveTransport(transport, {
         character,
-        defaultShell: needsLocalShell ? requirePosixShell('/bin/bash') : posixShellHint('/bin/bash'),
+        defaultShell: needsLocalShell ? desktop?.path ?? requirePosixShell('/bin/bash', this.deps.shellDeps) : posixShellHint('/bin/bash'),
       });
       const session = this.deps.sessionRegistry.spawn(
         {
@@ -147,10 +149,10 @@ export class TerminalRegistry {
           cwd: spec.cwd,
           command: spec.command,
           shell: resolved.shell,
-          shellArgs: resolved.args,
+          shellArgs: desktop?.args ?? resolved.args,
           kind: this.characterToLegacyKind(spec.character ?? DEFAULT_CHARACTER),
           agentBrand: this.characterToAgentBrand(spec.character ?? DEFAULT_CHARACTER),
-          env: { ...(spec.env ?? {}), ...resolved.env },
+          env: { ...(desktop?.kind === 'powershell' ? terminalRuntimeEnv(spec.env ?? {}, this.deps.shellDeps?.env) : spec.env), ...resolved.env },
         },
         { termCols: cols, termRows: rows },
       );

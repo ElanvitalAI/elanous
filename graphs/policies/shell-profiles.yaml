@@ -49,7 +49,7 @@ profiles:
 
 gitBash:
   executable: bash.exe
-  relativeToGitRoot: 'bin\bash.exe'
+  relativeToGitRoot: ['bin\bash.exe', 'usr\bin\bash.exe']
   locations:
     - { root: ProgramFiles, path: 'Git\bin\bash.exe' }
     - { root: LOCALAPPDATA, path: 'Programs\Git\bin\bash.exe' }

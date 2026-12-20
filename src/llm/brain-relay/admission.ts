@@ -14,6 +14,7 @@ export type AdmitResult = { ok: true; release: () => void; waitedMs: number; que
 
 export interface AdmissionDeps {
   now?: () => number;
+  reportQuota?: (payer: string, until: number) => void;
   /** mix.yaml pace factor of a payer now (0 = at cap) · null = unknown (never blocks) */
   payerFactor?: (payer: string) => number | null;
 }
@@ -29,11 +30,46 @@ export class RelayAdmission {
 
   constructor(private policy: RelayPolicy, private readonly deps: AdmissionDeps = {}) { this.now = deps.now ?? Date.now; }
 
-  setPolicy(p: RelayPolicy): void { this.policy = p; }
+  setPolicy(p: RelayPolicy): void {
+    this.policy = p;
+    for (const backend of this.queues.keys()) this.pump(backend);
+  }
+
+  private readonly refused = new Map<string, number>();
+  private readonly active = new Set<string>();
+
+  private saturated(backend: string, detail: string): AdmitResult {
+    this.refused.set(backend, (this.refused.get(backend) ?? 0) + 1);
+    return { ok: false, refusal: 'saturated', detail };
+  }
+
+  capacitySample() {
+    return this.snapshot().map(({ backend, running, max, coolingDownSec }) => {
+      const payer = this.policy.backends[backend]!.payer;
+      return { backend, payer, inUse: running, max, coolingDownSec, active: this.active.has(backend),
+        refusedSaturated: this.refused.get(backend) ?? 0, paceFactor: this.deps.payerFactor?.(payer) ?? null };
+    });
+  }
+
+  resetSample(): void {
+    this.refused.clear();
+    this.active.clear();
+    for (const [id, count] of this.running) if (count) this.active.add(id);
+  }
+
+  /** A completed provider notice exhausts the configured pool, including queued aliases. */
+  exhaust(backend: string, resetAt: string): void {
+    const payer = this.policy.backends[backend]?.payer;
+    const until = Date.parse(resetAt);
+    for (const b of Object.values(this.policy.backends)) {
+      if (payer && b.payer === payer) this.coolDown(b.id, 'Provider quota exhausted', until);
+    }
+    if (payer) this.deps.reportQuota?.(payer, until);
+  }
 
   /** A backend answered 429 / quota: refuse it for `cooldown_sec` (queued waiters are told now — they fall back, not wait). */
-  coolDown(backend: string, why: string): void {
-    this.coolUntil.set(backend, this.now() + this.policy.cooldownSec * 1000);
+  coolDown(backend: string, why: string, until = this.now() + this.policy.cooldownSec * 1000): void {
+    this.coolUntil.set(backend, Math.max(this.coolUntil.get(backend) ?? 0, until));
     const q = this.queues.get(backend) ?? [];
     this.queues.set(backend, []);
     for (const w of q) this.settle(w, { ok: false, refusal: 'cooling-down', detail: why });
@@ -57,12 +93,12 @@ export class RelayAdmission {
       return Promise.resolve({ ok: false, refusal: 'capsule-busy', detail: `capsule ${capsule} already holds ${this.policy.perCapsuleMax} relayed turn(s)` });
     const q = this.queues.get(backend) ?? [];
     if (q.length === 0 && (this.running.get(backend) ?? 0) < b.maxSessions) return Promise.resolve(this.grant(backend, capsule, null));
-    if (this.policy.queueWaitSec <= 0 || o.queue === false) return Promise.resolve({ ok: false, refusal: 'saturated', detail: `${backend} ${b.maxSessions}/${b.maxSessions} busy · no queue` });
+    if (this.policy.queueWaitSec <= 0 || o.queue === false) return Promise.resolve(this.saturated(backend, `${backend} ${b.maxSessions}/${b.maxSessions} busy · no queue`));
     return new Promise<AdmitResult>((resolve) => {
       const at = this.now();
       const w: Waiter = { capsule, resolve, at, timer: setTimeout(() => {
         this.drop(backend, w);
-        this.settle(w, { ok: false, refusal: 'saturated', detail: `${backend} stayed full for ${this.policy.queueWaitSec} s (queue)` });
+        this.settle(w, this.saturated(backend, `${backend} stayed full for ${this.policy.queueWaitSec} s (queue)`));
       }, this.policy.queueWaitSec * 1000) };
       (w.timer as { unref?: () => void }).unref?.();
       if (signal) {
@@ -96,6 +132,7 @@ export class RelayAdmission {
   }
 
   private grant(backend: string, capsule: string, queuedAt: number | null): AdmitResult {
+    this.active.add(backend);
     this.running.set(backend, (this.running.get(backend) ?? 0) + 1);
     this.perCapsule.set(capsule, (this.perCapsule.get(capsule) ?? 0) + 1);
     let released = false;

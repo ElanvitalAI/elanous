@@ -1,6 +1,6 @@
-import { interpretTailnetStatus, liveAvailabilityPolicy } from '../../../kit/resource-facts/availability.js';
+import { liveAvailabilityPolicy } from '../../../kit/resource-facts/availability.js';
 import { join } from 'node:path';
-import { runHostAvailabilityPulse } from '../../../kit/resource-facts/availability-pulse.js';
+import { type HqCheck, runHostAvailabilityPulse } from '../../../kit/resource-facts/availability-pulse.js';
 import type { HostProbe } from '../../../guardian-agent/hosts.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import { factGet } from '../../../kit/resource-facts/get.js';
@@ -22,15 +22,16 @@ export function netBlipWorld(root: string, record: (event: string, data: Record<
   const pool = () => (factGet(facts(), 'hosts.pregate', probe) as string[]).filter(h => TEST_POOL.includes(h)).sort();
   return {
     events, cards, pool, facts, probe,
-    pulse(minute: number, failed: readonly string[] = [], hqFailure: string | null = null,
-      options: { diskFreeMb?: number | null; ledgerPath?: string; hosts?: readonly string[] } = {}) {
+    pulse(minute: number, failed: readonly string[] = [], hqFailure: HqCheck = null,
+      options: { transientPeer?: (host: string) => boolean; probes?: HostProbe[]; checkHq?: (url: string) => HqCheck; diskFreeMb?: number | null; ledgerPath?: string; hosts?: readonly string[] } = {}) {
       now = new Date(Date.parse('2026-12-07T05:15:00Z') + minute * 60_000);
-      probes = (options.hosts ?? TEST_POOL).map(host => failed.includes(host)
+      probes = options.probes ?? (options.hosts ?? TEST_POOL).map(host => failed.includes(host)
         ? { host, reachable: false, load1: null, ncpu: null }
         : { host, reachable: true, load1: 2, ncpu: 8, diskFreeMb: options.diskFreeMb === undefined ? 50_000 : options.diskFreeMb });
       record('probe-batch', { minute, failed, hqFailure });
       runHostAvailabilityPulse(probes, now, root, {
-        checkHq: () => hqFailure,
+        transientPeer: options.transientPeer,
+        checkHq: options.checkHq ?? (() => hqFailure),
         poolSize: () => pool().length,
         publish: (event, data) => { events.push(event); record(event, data); },
         card: key => { cards.push(key); return cards.length; },
@@ -47,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     world.pulse(0);
     const skipped = TEST_POOL[0]!;
     world.pulse(1, [skipped]);
-    world.pulse(2, [skipped], interpretTailnetStatus({ status: 1, stdout: '' }).selfFailure);
+    world.pulse(2, [skipped], 'HQ DNS unavailable');
     const initial = world.pool();
     world.pulse(5, ['worker-a', 'worker-b'], 'HQ DNS unavailable');
     const held = world.pool();

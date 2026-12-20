@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-CAP-LAND-REREVIEW-DEADLOCK-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REVIEW-CAP-LAND-REREVIEW-DEADLOCK",
+      "reason": "The land-required head is admitted past the closed-r1 cap and cleared by a real review; removing the release leaves both doors blocked."
+    }
+  }
+}

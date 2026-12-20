@@ -638,19 +638,49 @@ export function collectLinuxProcCwdPaths(io: {
   return cwds;
 }
 
-/** Live busy entries (every process argv ⊕ every process cwd) — throws when a living cwd cannot be read (fail-closed). */
-export function defaultResolveBusyPaths(): readonly string[] {
+/** Guardian only. Inspect every process independently of ancestry and session.
+ * A denied cwd does not imply a denied fd table. Failure to enumerate proc itself still aborts. */
+export function guardianProcPaths(io = {
+  list: (dir: string): string[] => readdirSync(dir),
+  link: (file: string): string => readlinkSync(file),
+}): string[] {
+  const paths = new Set<string>();
+  const skipped = (err: unknown) => ['EACCES', 'EPERM', 'ENOENT', 'ESRCH'].includes((err as NodeJS.ErrnoException).code ?? '');
+  const inspect = (file: string) => {
+    try {
+      const target = io.link(file);
+      if (target.startsWith('/')) paths.add(target);
+    } catch (err) {
+      if (!skipped(err)) throw err;
+    }
+  };
+  for (const pid of io.list('/proc')) {
+    if (!/^\d+$/.test(pid)) continue;
+    const base = `/proc/${pid}`;
+    inspect(`${base}/cwd`);
+    let fds: string[];
+    try { fds = io.list(`${base}/fd`); } catch (err) {
+      if (skipped(err)) continue;
+      throw err;
+    }
+    for (const fd of fds) inspect(`${base}/fd/${fd}`);
+  }
+  return [...paths];
+}
+
+/** Strict cwd verification for general git hygiene. Guardian also checks accessible file descriptors. */
+export function defaultResolveBusyPaths(guardian = false): readonly string[] {
   const entries: string[] = [];
-  const psStdout = execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const psStdout = execFileSync('ps', ['-eo', 'args'], { maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   for (const line of psStdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (trimmed) entries.push(trimmed);
   }
   if (process.platform === 'linux') {
-    entries.push(...collectLinuxProcCwdPaths());
+    entries.push(...(guardian ? guardianProcPaths() : collectLinuxProcCwdPaths()));
   } else {
-    const lsofStdout = execFileSync('lsof', ['-w', '-d', 'cwd', '-Fn'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    for (const line of lsofStdout.split(/\r?\n/)) {
+    const lsofStdout = execFileSync('lsof', guardian ? ['-w', '-nP', '-Fn0'] : ['-w', '-d', 'cwd', '-Fn'], { maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    for (const line of lsofStdout.split(guardian ? /\0\n?/ : /\r?\n/)) {
       if (line.startsWith('n/')) entries.push(line.slice(1));
     }
   }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48546-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "After the result disappears, the settled head still suppresses a second review while intake reads the duplicate mtime."
+    },
+    "supervisors/GOAL-LAND-REPAIR-46561-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "GOAL-LAND-REPAIR-46561-PROOF-1: the p0 review-loop intake accepts a duplicate GREEN receipt for the same PR@head (since = its mtime) and never starts a second review of that head."
+    }
+  }
+}

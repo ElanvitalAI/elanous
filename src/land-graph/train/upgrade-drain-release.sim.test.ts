@@ -65,8 +65,9 @@ test('TRAIN-DRAIN-RELEASE · a draining serve gives back finished trains and due
   for (let i = 0; i < 200 && rows.filter((r) => r.event === 'train.take').length < 2; i++) await Bun.sleep(5);
   expect(rows.filter((r) => r.event === 'train.take').map((r) => r.prs)).toEqual([[1, 2], [3]]);
   upgradeAsked = true;
-  for (let i = 0; i < 200 && !released; i++) await Bun.sleep(5);
-  expect(released!.prs.sort()).toEqual([1, 2, 3]);
+  for (let i = 0; i < 200 && !updates.length; i++) await Bun.sleep(5);
+  expect(released).toBeNull();
+  expect(updates[0]!.prs.sort()).toEqual([1, 2, 3]);
   openFirst();
   // the [1,2] train ends · car 2 parks (backoff 50 ms) · the drain gives it back and drops the finished files while [3] still runs
   for (let i = 0; i < 400 && !rows.some((r) => r.event === 'train.drain-release'); i++) await Bun.sleep(5);
@@ -75,11 +76,13 @@ test('TRAIN-DRAIN-RELEASE · a draining serve gives back finished trains and due
   expect(lines[0]!.note).toContain('parked:');
   const live = updates.at(-1)!;
   expect(live.prs).toEqual([3]);
+  expect(live.identities).toEqual({ 3: { head } });
   expect(live.files).toEqual(['src/3.ts']);
   expect(rows.some((r) => r.event === 'train.drain-release' && (r.prs as number[]).includes(2))).toBe(true);
   openLast();
   await served;
   expect(restarted).toBe(true);
+  expect<TrainReservations | null>(released).toEqual({ files: [], prs: [] });
   // the exit requeue has nothing left to give back (car 2 went back once, during the drain)
   expect(lines.filter((q) => q.pr === 2)).toHaveLength(1);
 });

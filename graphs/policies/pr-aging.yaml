@@ -105,13 +105,13 @@ triage:
     inactive_prs_max: 0
     open_prs_max: 150
   # PR-TRIAGE-FLEET: reserve time for snapshot reads, the last governed write and incident reconciliation
-  # inside the 1200s recipe. A missing decision leaves the overlapping PR open.
+  # and the last admitted repair inside the triage run recipe. A missing decision leaves the overlapping PR open.
   fleet:
     run_budget_ms: 780000
     facts_timeout_ms: 180000
     decision_timeout_ms: 15000
     route_purpose: pregate              # kit/resource-facts route — a host with a clone (never the HQ host · no host literal)
-    remote_repo: '~/source/elanous'
+    retry_minutes: 15                   # failed facts only, before the next scheduled triage
     main_patch_id_days: 21
     agent_branch_prefixes: [OP/, op/, self-impl/, capsule/, fleet/, claude-op/, hand, HAND-, tc-h-, session/, elan-]
     agent_authors: [joosung80, app/elanous-automation-joosung80]

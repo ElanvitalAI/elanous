@@ -239,6 +239,7 @@ export interface ActRow {
 }
 export interface SuccessionRow { readonly class: string; readonly from: string; readonly to: string; readonly why: string; readonly argv: readonly string[]; rc?: number | null }
 export interface AuditRow {
+  readonly pipeline?: Pick<import('../stage-capacity/index.js').StageTable, 'at' | 'stages'> | null;
   readonly at: string; readonly window_min: number; readonly total: number;
   /** LANDING-AUDIT-CANDIDATES-ONLY: rows dropped before counting (not landing candidates) */
   readonly excluded?: Partial<Record<ExcludedWhy, number>>;

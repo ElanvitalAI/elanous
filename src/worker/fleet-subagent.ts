@@ -28,10 +28,11 @@ export function createSubagentFleetDriver(port: SubagentPort): FleetDriver {
   return {
     id: 'subagent',
 
-    async spawn(input, _policy, emit, fleetPolicy) {
+    async spawn(input, _policy, emit, fleetPolicy, onPid) {
       if (!input.goal) throw new Error('a subagent needs a goal');
       const label = input.cellId ?? input.goal.slice(0, 40);
       const run = port.spawn({ goal: buildWorkerBrief(input, resolveBriefPolicy(fleetPolicy)), label, owner: input.owner });
+      onPid?.(process.pid);
       const entry: { result: { ok: boolean; text: string } | null; done: Promise<unknown> } = { result: null, done: Promise.resolve() };
       entry.done = run.done.then((r) => r, (error: unknown) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
         .then((r) => {

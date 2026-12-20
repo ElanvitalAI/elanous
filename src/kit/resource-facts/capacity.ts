@@ -15,7 +15,8 @@
 import { readFileSync, statfsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { withOpsValues } from '../ops-values/reader.js';
 import { KNOB, knobOf, type KnobCarrier } from './cap-knobs.js';
 
 export interface CapacityPolicy {
@@ -38,7 +39,11 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
   };
   return { minFreeCores: n('min_free_cores'), maxLoadPerCpu: n('max_load_per_cpu'), maxFactAgeMin: n('max_fact_age_min'), minMemAvailGb: n('min_mem_avail_gb', true) };
 }
-export function loadCapacityPolicy(path = capacityPolicyPath()): CapacityPolicy { return parseCapacityPolicy(readFileSync(path, 'utf8')); }
+/** CAPACITY-OPS-VALUES: the fleet default with the ledger overlay (`eln ops-value set land-checks-remote.yaml#capacity.… `) · the
+ *  per-host GUARDIAN knobs (cap-knobs.ts) still win for their host. */
+export function loadCapacityPolicy(path = capacityPolicyPath(), opts: { stateRoot?: string } = {}): CapacityPolicy {
+  return parseCapacityPolicy(stringifyYaml(withOpsValues('land-checks-remote.yaml', parseYaml(readFileSync(path, 'utf8')), opts)));
+}
 
 export interface CapacityFact {
   readonly host: string; readonly ncpu?: number | null; readonly load1?: number | null; readonly loadAt?: string | null;

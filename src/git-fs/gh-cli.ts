@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import type { CanaryPublication } from '../kit/pr-steward/fleet-canary.js';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLedger, GH_DOOR_ENV, governGhRun, governGhRunAsync, governorWho, ledgerWho, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
@@ -161,7 +162,7 @@ function shouldRetry(args: string[], attempt: number, run: RawGhRun & { refused?
 }
 
 /** Where one gh child runs: cwd / env (GH_REPO) / timeout / binary (the land graph's LAND_GRAPH_GH test shim). */
-export interface GhRunOptions { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
+export interface GhRunOptions { canary?: CanaryPublication; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
 
 /** The governor of this process (kit/gh-governor · graphs/policies/gh-governor.yaml) · null = policy unreadable → pass-through. */
 export function liveGhGovernor(): GovernorDeps | null {
@@ -178,7 +179,7 @@ function doorEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
  *  create nothing: a route names the open PR of the cell (`open #N`) and its ledger row binds this branch to it as a proposal — the
  *  caller never mistakes another PR for its own (no URL on stdout: fleet ship / pr-manager would queue work on a head that is not that PR's). */
 function createGateAnswer(args: string[], author: { runtime: string | null; run: string | null; seat: string | null },
-  stateRoot: string | null, openPrs: readonly FingerprintPrInput[], cwd: string, env: NodeJS.ProcessEnv): GhCliResult | null {
+  stateRoot: string | null, openPrs: readonly FingerprintPrInput[], cwd: string, env: NodeJS.ProcessEnv, canary?: CanaryPublication): GhCliResult | null {
   // null = unreadable → planPrCreateGate refuses an agent's create (fail closed · review r2) · ELANOUS_PR_STEWARD_POLICY = another file (scenes)
   const policy = liveCreateGatePolicy(env.ELANOUS_PR_STEWARD_POLICY || undefined);
   // review r1: without `--head` gh opens the checkout's current branch — the gate judges (and records) that branch
@@ -188,7 +189,7 @@ function createGateAnswer(args: string[], author: { runtime: string | null; run:
     const b = r.status === 0 ? String(r.stdout ?? '').trim() : '';
     return b && b !== 'HEAD' ? b : null;
   })();
-  const d = planPrCreateGate({ args, openPrs, author, policy, env, currentBranch: branch });
+  const d = planPrCreateGate({ args, openPrs, author, policy, env, canary, currentBranch: branch });
   const row = stateRoot ? gateRowOf(args, d, author, new Date(), branch) : null;
   if (row && stateRoot) appendGateRow(stateRoot, policy, row);
   if (d.kind === 'pass') return null;
@@ -243,7 +244,7 @@ export function runGhCliWithResult(args: string[], opts: GhRunOptions = {}): GhC
   // PR-STEWARD-ELAN create gate (12-19): no cell id → refused · an open PR of the same cell → that PR, no new one (snapshot only).
   //   A test's fake gh (opts.bin) is not gated unless it asks (ELANOUS_PR_CREATE_GATE=on).
   if (isPrCreate && author && (!opts.bin || env.ELANOUS_PR_CREATE_GATE === 'on')) {
-    const gate = createGateAnswer(args, author, createStateRoot, cachedOpenPrs, opts.cwd ?? process.cwd(), env);
+    const gate = createGateAnswer(args, author, createStateRoot, cachedOpenPrs, opts.cwd ?? process.cwd(), env, opts.canary);
     if (gate) return gate;
   }
   const prAttribution = isPrCreate && author

@@ -406,7 +406,11 @@ function latestMust(history: readonly ChecklistHistory[], id: string): Checklist
 }
 
 export function listChecklist(v: string, root?: string): Checklist {
-  return decodeWriterHistory(decodeMustHistory(decodeClaimHistory(root === undefined ? store.list(v) : store.list(v, undefined, undefined, root))));
+  return decodeChecklist(root === undefined ? store.list(v) : store.list(v, undefined, undefined, root));
+}
+
+export function decodeChecklist(data: Checklist): Checklist {
+  return decodeWriterHistory(decodeMustHistory(decodeClaimHistory(data)));
 }
 
 // WORK-PULL-REACHES-ROSTER — the writer of a coordinator-held cell is an event, not a column (as `must`): the last

@@ -7,7 +7,9 @@
 import type { ShellAdapterDeps } from '../../platform/default-shell.js';
 import { scriptInvocation } from '../../plugin-hooks/shell-hook.js';
 import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import type { Command } from 'commander';
 import type { LLMMessage, LLMStreamEvent } from '../types.js';
 import type { LLMToolSpec } from '../tool-spec.js';
@@ -18,11 +20,69 @@ const RUN_SHELL: LLMToolSpec = {
   parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
 };
 
+// RELAY-MISSION-NO-COMMIT-NUDGE (12-21 01:5x: relay missions a0e69f9b · 44201a3b ran 13–33 RunShell turns, then ended on a turn that
+// wrote the code as prose — the only edit tool was one shell command, so a whole file meant one giant heredoc). A local codex mission
+// edits with apply_patch; a relay mission gets the same contract: file write and exact-replace edits that run HERE, in the checkout.
+const WRITE_FILE: LLMToolSpec = {
+  name: 'WriteFile',
+  description: 'Create or overwrite one file in the working checkout of this machine (path relative to the checkout).',
+  parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+};
+const EDIT_FILE: LLMToolSpec = {
+  name: 'EditFile',
+  description: 'Replace one exact, unique text span in a file of the working checkout of this machine (path relative to the checkout).',
+  parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
+};
+export const RELAY_MISSION_TOOLS: readonly LLMToolSpec[] = [RUN_SHELL, WRITE_FILE, EDIT_FILE];
+
+/** A WriteFile / EditFile call, run in `cwd`. The target stays inside the checkout (no absolute path · no `..` · no symlink out). */
+export function runFileTool(name: 'WriteFile' | 'EditFile', args: Record<string, unknown>, cwd: string): { exit: number; out: string } {
+  const path = typeof args.path === 'string' ? args.path : '';
+  if (!path || isAbsolute(path)) return { exit: 2, out: `${name}: path must be relative to the checkout` };
+  const root = realpathSync(cwd);
+  const target = resolve(root, path);
+  const within = (p: string, self: boolean) => { const r = relative(root, p); return (self && r === '') || (r !== '' && !r.startsWith('..') && !isAbsolute(r)); };
+  if (!within(target, false)) return { exit: 2, out: `${name}: ${path} is outside the checkout` };
+  try {
+    let base = dirname(target);
+    while (!existsSync(base)) base = dirname(base);
+    if (!within(realpathSync(base), true)) return { exit: 2, out: `${name}: ${path} leaves the checkout through a link` };
+    mkdirSync(dirname(target), { recursive: true });
+    let link = false;
+    try { link = lstatSync(target).isSymbolicLink(); } catch { /* a new file */ }
+    if (!within(realpathSync(dirname(target)), true) || (link && !within(realpathSync(target), false))) {
+      return { exit: 2, out: `${name}: ${path} leaves the checkout through a link` };
+    }
+    if (name === 'WriteFile') {
+      if (typeof args.content !== 'string') return { exit: 2, out: 'WriteFile: content must be a string' };
+      writeFileSync(target, args.content);
+      return { exit: 0, out: `wrote ${path} (${Buffer.byteLength(args.content)} bytes)` };
+    }
+    const from = typeof args.old_text === 'string' ? args.old_text : '';
+    const to = typeof args.new_text === 'string' ? args.new_text : null;
+    if (!from || to === null) return { exit: 2, out: 'EditFile: old_text (non-empty) and new_text are required' };
+    const text = readFileSync(target, 'utf8');
+    const at = text.indexOf(from);
+    if (at < 0) return { exit: 1, out: `EditFile: old_text not found in ${path}` };
+    if (text.indexOf(from, at + 1) >= 0) return { exit: 1, out: `EditFile: old_text occurs more than once in ${path} — include more context` };
+    writeFileSync(target, text.slice(0, at) + to + text.slice(at + from.length));
+    return { exit: 0, out: `edited ${path}` };
+  } catch (e) {
+    return { exit: 1, out: `${name}: ${String((e as Error)?.message ?? e).split('\n')[0]}` };
+  }
+}
+
 export interface TryResult { ok: boolean; turns: number; toolRuns: { command: string; host: string; cwd: string; exit: number | null; out: string }[]; answer: string; provider: string | null; ms: number; error?: string }
 
 /** One tool loop through a provider: every RunShell call executes here, in `cwd`. Pure over the provider and the runner. */
 export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?: Record<string, unknown>) => AsyncGenerator<LLMStreamEvent> }, prompt: string, cwd: string,
-  run: (command: string, cwd: string) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`, requireFirstTool = false): Promise<TryResult> {
+  run: (command: string, cwd: string) => { exit: number | null; out: string } | Promise<{ exit: number | null; out: string }> = runHere, maxTurns = 6, sessionId = `relay-try-${process.pid}`, requireFirstTool = false,
+  mission?: {
+    /** offer WriteFile / EditFile next to RunShell (the relay mission's edit contract) */
+    fileTools?: boolean;
+    onTurn(): void;
+    onText(answer: string, canContinue: boolean): { prompt?: string; error?: string; blocked?: boolean };
+  }): Promise<TryResult> {
   const started = Date.now();
   const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
   const toolRuns: TryResult['toolRuns'] = [];
@@ -30,10 +90,11 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
   /** the brain of every turn — the proof needs ALL of them on the relay, not only the last */
   const brains: (string | null)[] = [];
   for (let turn = 1; turn <= maxTurns; turn++) {
+    mission?.onTurn();
     resolved = null;
     const calls: { id: string; name: string; args: Record<string, unknown> }[] = [];
     let text = '';
-    for await (const e of provider.streamChat!(messages, { tools: [RUN_SHELL], ...(requireFirstTool && turn === 1 ? { toolChoice: 'required' } : {}), sessionId, onResolvedProvider: (p: string, m: string) => { resolved = `${p} ${m}`; } })) {
+    for await (const e of provider.streamChat!(messages, { tools: mission?.fileTools ? [...RELAY_MISSION_TOOLS] : [RUN_SHELL], ...(requireFirstTool && turn === 1 ? { toolChoice: 'required' } : {}), sessionId, onResolvedProvider: (p: string, m: string) => { resolved = `${p} ${m}`; } })) {
       if (e.type === 'text') text += e.delta;
       if (e.type === 'tool_call') calls.push({ id: e.id, name: e.name, args: e.args });
     }
@@ -41,12 +102,25 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
     if (!calls.length) {
       // the proof is «HQ's session thought every turn, a tool ran HERE»: any turn on a fallback brain, or no local tool run, is not it
       const off = brains.find(b => !(typeof b === 'string' && b.startsWith('acp:hq ')));
-      const error = off !== undefined ? `a turn's brain was ${off ?? 'unknown'} (not the HQ relay)` : toolRuns.length === 0 ? 'no tool ran on this host' : undefined;
+      const decision = off === undefined ? mission?.onText(text.trim(), turn < maxTurns) : undefined;
+      if (decision?.prompt) {
+        messages.push({ role: 'assistant', content: text }, { role: 'user', content: decision.prompt });
+        continue;
+      }
+      const error = off !== undefined ? `a turn's brain was ${off ?? 'unknown'} (not the HQ relay)` :
+        decision?.error ?? (!decision?.blocked && toolRuns.length === 0 ? 'no tool ran on this host' : undefined);
       return { ok: !error, turns: turn, toolRuns, answer: text.trim(), provider: resolved, ms: Date.now() - started, ...(error ? { error } : {}) };
     }
     messages.push({ role: 'assistant', content: [...(text ? [{ type: 'text' as const, text }] : []), ...calls.map(c => ({ type: 'tool_use' as const, id: c.id, name: c.name, input: c.args }))] });
     const results = [];
     for (const c of calls) {
+      const file = mission?.fileTools ? /(WriteFile|EditFile)$/.exec(c.name)?.[1] as 'WriteFile' | 'EditFile' | undefined : undefined;
+      if (file) {
+        const r = runFileTool(file, c.args, cwd);
+        toolRuns.push({ command: `${file} ${typeof c.args.path === 'string' ? c.args.path : ''}`, host: hostname().split('.')[0]!, cwd, exit: r.exit, out: r.out.slice(0, 400) });
+        results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: r.out, isError: r.exit !== 0 });
+        continue;
+      }
       const command = typeof c.args.command === 'string' ? c.args.command : '';
       if (!/RunShell$/.test(c.name) || !command) {
         results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: `unknown tool ${c.name}`, isError: true });
@@ -84,16 +158,25 @@ export function registerBrainRelayCommands(brain: Command): void {
     });
   relay.command('status').description('slots per backend on the relay (ELANOUS_BRAIN_RELAY_URL)').option('--json')
     .action(async (o: { json?: boolean }) => {
-      const url = process.env.ELANOUS_BRAIN_RELAY_URL?.trim();
+      // SPOT-RELAY-KIT: the env pin, else the kit's <state>/brain-relay/url — and the missing half is named (the readiness fact reads it)
+      const { relayUrlHere } = await import('./serve-facts.js');
+      const url = relayUrlHere();
       const { keyFromCacheOrEnv } = await import('../../config.js');
       const token = keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN');
-      if (!url || !token) { console.error('ELANOUS_BRAIN_RELAY_URL and the brain-relay token are needed'); process.exitCode = 2; return; }
+      if (!url) { console.error('relay: missing-url (no ELANOUS_BRAIN_RELAY_URL · no <state>/brain-relay/url)'); process.exitCode = 2; return; }
+      if (!token) { console.error('relay: no-token (eln secret lease brain-relay)'); process.exitCode = 3; return; }
       const r = await fetch(new URL('/v1/brain/relay/status', url), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) }).catch((e: unknown) => e as Error);
       if (r instanceof Error || !r.ok) { console.error(`relay status: ${r instanceof Error ? r.message : `HTTP ${r.status}`}`); process.exitCode = 1; return; }
-      const body = await r.json() as { enabled: boolean; order: string[]; slots: { backend: string; running: number; max: number; queued: number; coolingDownSec: number }[] };
+      const body = await r.json() as { version?: string; buildId?: string; startedAt?: string; enabled: boolean; order: string[]; slots: { backend: string; running: number; max: number; queued: number; coolingDownSec: number }[] };
       if (o.json) { console.log(JSON.stringify(body)); return; }
-      console.log(`relay ${body.enabled ? 'on' : 'OFF'} · order ${body.order.join(' → ')}`);
+      console.log(`relay ${body.enabled ? 'on' : 'OFF'} · ${body.version ?? '?'} (${body.buildId ?? '?'}) since ${body.startedAt ?? '?'} · order ${body.order.join(' → ')}`);
       for (const s of body.slots) console.log(`  ${s.backend.padEnd(8)} ${s.running}/${s.max} running · ${s.queued} queued${s.coolingDownSec ? ` · cooling ${s.coolingDownSec}s` : ''}`);
+    });
+  relay.command('set-url <url>').description('(spot kit) write <state>/brain-relay/url — the URL only; the token stays the brain-relay lease')
+    .action(async (url: string) => {
+      const { writeKitRelayUrl } = await import('./serve-facts.js');
+      if (!writeKitRelayUrl(url)) { console.error('relay: not an http(s) URL'); process.exitCode = 2; return; }
+      console.log('relay url written');
     });
   relay.command('try <backend>').description('(spot) one tool-using turn: brain = HQ\'s <backend> session, RunShell runs here in --cwd')
     .option('--cwd <dir>', 'the checkout the tool runs in', process.cwd())
@@ -127,14 +210,15 @@ export function registerBrainRelayCommands(brain: Command): void {
       console.log(lines.length ? lines.join('\n') : `no relayed turns in the last ${hours}h`);
     });
   relay.command('install').description('(HQ) run the relay as a resident launchd agent (KeepAlive) — the guardian baseline calls it on HQ with --hq')
+    .option('--drain', 'wait for in-flight sessions before replacing the relay')
     .option('--state-dir <dir>', 'the state dir the relay serves under (default: this process\'s)')
     .option('--hq', 'serve under the HQ state (~/.elanous-hqstate — where the HQ services and the fleet conductor run)')
-    .action(async (o: { stateDir?: string; hq?: boolean }) => {
+    .action(async (o: { stateDir?: string; hq?: boolean; drain?: boolean }) => {
       const { installRelayAgent } = await import('./install.js');
       const { elanousStateDir } = await import('../../instance/cli-bin.js');
       const { homedir } = await import('node:os');
       const stateDir = o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : elanousStateDir());
-      const r = installRelayAgent({ stateDir });
+      const r = installRelayAgent({ stateDir, drain: o.drain === true });
       (r.ok ? console.log : console.error)(r.detail);
       if (!r.ok) process.exitCode = 1;
     });
@@ -148,9 +232,9 @@ export function registerBrainRelayCommands(brain: Command): void {
     .option('--state-dir <dir>', 'the state dir the agent must serve')
     .option('--hq', 'the agent must serve the HQ state (~/.elanous-hqstate) — what `install --hq` writes')
     .action(async (o: { stateDir?: string; hq?: boolean }) => {
-      const { relayAgentResident } = await import('./install.js');
+      const { relayBaseline } = await import('./install.js');
       const { homedir } = await import('node:os');
-      const r = relayAgentResident({}, homedir(), o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : undefined));
+      const r = relayBaseline({}, homedir(), o.stateDir ?? (o.hq ? `${homedir()}/.elanous-hqstate` : undefined));
       console.log(`resident=${r.resident ? 'yes' : 'no'} · ${r.detail}`);
     });
   relay.command('close').description('(spot) end a capsule\'s parked turns on HQ now — name the capsule its turns used')

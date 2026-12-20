@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-JUDGE-BUTLER-SHARD-ELASTIC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 JUDGE-BUTLER-SHARD-ELASTIC",
+      "reason": "Decision shards resize, reclaim expired cells and fence late writers."
+    }
+  }
+}

@@ -12,6 +12,9 @@ import {
 } from './fleet-triage.js';
 import { prAgingPolicyPath } from './index.js';
 
+import { simWorldScenarios } from '../../ux-sim/sim-world/fleet/pr-triage-fleet-organ.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+
 const POL = parseFleetTriagePolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
 const CLOSE = ['green', 'done'];
 const NOW = new Date('2026-12-10T00:00:00Z');
@@ -141,3 +144,10 @@ describe('apply', () => {
     expect(parseJudgeVerdicts('nothing')).toEqual([]);
   });
 });
+
+for (const scene of simWorldScenarios) test(scene.id, async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'fleet-triage-'));
+  try {
+    expect(await scene.run({ universeRoot, recorder: { event() {} } } as unknown as SimWorldScenarioContext)).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+}, 30000);

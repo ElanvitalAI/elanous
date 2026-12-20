@@ -29,7 +29,7 @@ import { isHqWrite } from '../remote-hand/hq-ledger.js';
 export const HQ_QUERY_PATH = '/hq/q';
 export const HQ_QUERY_STATS_PATH = '/hq/q/stats';
 
-export type HqQueryName = 'work-next' | 'msg-list' | 'hq-tool';
+export type HqQueryName = 'side-ls' | 'checklist-status' | 'work-next' | 'msg-list' | 'hq-tool';
 
 /** HQ-CLI-RESIDENT — the two threads of the gate: `walk` = the work-next read model (a walk can take seconds) · `door` = msg list
  *  and the remote hands' ledger door (one ledger op each). A slow walk never holds a door call behind it. */
@@ -37,6 +37,10 @@ export type HqGateLane = 'walk' | 'door';
 export const laneOf = (q: { readonly query: HqQueryName }): HqGateLane => (q.query === 'work-next' ? 'walk' : 'door');
 
 export interface HqGatePolicy {
+  readonly tickMs: number;
+  readonly maxAgeMs: number;
+  readonly freshWaitMs: number;
+  readonly memoryBytes: number;
   readonly hostReadSeconds: number;
   readonly hostStaleSeconds: number;
   readonly cliStartsPerMinute: number;
@@ -53,12 +57,13 @@ export interface HqGatePolicy {
 
 /** The guard numbers when the YAML is unreadable — the same as hq-query-gate.yaml (never «no budget»). */
 export const FALLBACK_HQ_GATE_POLICY: HqGatePolicy = {
+  tickMs: 3000, maxAgeMs: 10000, freshWaitMs: 4000, memoryBytes: 64 << 20,
   hostReadSeconds: 30, hostStaleSeconds: 300, cliStartsPerMinute: 8, mailGatherMs: 150, mailWaitMs: 750,
   slowTtlMs: 60_000, ledgerMaxAgeMs: 30_000, queryTimeoutMs: 5_000, workerWedgeMs: 120_000,
-  queries: new Set(['work-next', 'msg-list', 'hq-tool']), hqToolRefuse: new Set(['msg_ask']),
+  queries: new Set(['work-next', 'msg-list', 'hq-tool', 'side-ls', 'checklist-status']), hqToolRefuse: new Set(['msg_ask']),
 };
 
-const QUERY_NAMES: readonly HqQueryName[] = ['work-next', 'msg-list', 'hq-tool'];
+const QUERY_NAMES: readonly HqQueryName[] = ['work-next', 'msg-list', 'hq-tool', 'side-ls', 'checklist-status'];
 
 function positive(raw: unknown, field: string): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) throw new Error(`hq-query-gate.yaml: ${field} must be a positive number`);
@@ -69,7 +74,7 @@ export function parseHqGatePolicy(text: string): HqGatePolicy {
   const raw = parseYaml(text) as Record<string, unknown> | null;
   if (!raw || typeof raw !== 'object') throw new Error('hq-query-gate.yaml: not a mapping');
   if (raw.version !== 1) throw new Error('hq-query-gate.yaml: version must be 1');
-  const queries = Array.isArray(raw.queries) ? raw.queries : [];
+  const queries = Array.isArray(raw.queries) ? raw.queries : QUERY_NAMES;
   for (const q of queries) if (!QUERY_NAMES.includes(q as HqQueryName)) throw new Error(`hq-query-gate.yaml: unknown query ${String(q)}`);
   const refuse = raw.hqToolRefuse === undefined ? [] : raw.hqToolRefuse;
   if (!Array.isArray(refuse) || refuse.some((r) => typeof r !== 'string' || !RUNTIME.test(r))) throw new Error('hq-query-gate.yaml: hqToolRefuse must be a list of runtime ids');
@@ -78,6 +83,10 @@ export function parseHqGatePolicy(text: string): HqGatePolicy {
     return Math.max(min, Math.min(max, Math.floor(positive(n, key))));
   };
   return {
+    tickMs: bounded('tickMs', 100, 60000),
+    maxAgeMs: bounded('maxAgeMs', 100, 300000),
+    freshWaitMs: bounded('freshWaitMs', 10, 30000),
+    memoryBytes: bounded('memoryBytes', 1024, 512 << 20),
     hostReadSeconds: bounded('hostReadSeconds', 1, 120),
     hostStaleSeconds: bounded('hostStaleSeconds', 1, 600),
     cliStartsPerMinute: bounded('cliStartsPerMinute', 1, 12),
@@ -85,7 +94,7 @@ export function parseHqGatePolicy(text: string): HqGatePolicy {
     mailWaitMs: bounded('mailWaitMs', 1, 1500),
     slowTtlMs: positive(raw.slowTtlSeconds, 'slowTtlSeconds') * 1000,
     ledgerMaxAgeMs: positive(raw.ledgerMaxAgeSeconds, 'ledgerMaxAgeSeconds') * 1000,
-    queryTimeoutMs: positive(raw.queryTimeoutMs, 'queryTimeoutMs'),
+    queryTimeoutMs: bounded('queryTimeoutMs', 10, 60000),
     workerWedgeMs: positive(raw.workerWedgeMs, 'workerWedgeMs'),
     queries: new Set(queries as HqQueryName[]),
     hqToolRefuse: new Set(refuse as string[]),
@@ -94,13 +103,13 @@ export function parseHqGatePolicy(text: string): HqGatePolicy {
 
 export const hqGatePolicyPath = (): string => join(import.meta.dir, 'hq-query-gate.yaml');
 
-let memo: { mtimeMs: number; policy: HqGatePolicy } | undefined;
+let memo: { path: string; mtimeMs: number; policy: HqGatePolicy } | undefined;
 export function liveHqGatePolicy(path: string = hqGatePolicyPath()): HqGatePolicy {
   try {
     const mtimeMs = statSync(path).mtimeMs;
-    if (memo?.mtimeMs === mtimeMs) return memo.policy;
+    if (memo?.path === path && memo.mtimeMs === mtimeMs) return memo.policy;
     const policy = parseHqGatePolicy(readFileSync(path, 'utf8'));
-    memo = { mtimeMs, policy };
+    memo = { path, mtimeMs, policy };
     return policy;
   } catch { return FALLBACK_HQ_GATE_POLICY; }
 }
@@ -115,7 +124,8 @@ export interface HqToolQuery {
   readonly query: 'hq-tool'; readonly seat: string; readonly host: string; readonly runtime: string; readonly argsB64: string;
   readonly surface?: string; readonly requestId?: string;
 }
-export type HqQuery = WorkNextQuery | MsgListQuery | HqToolQuery;
+export type ViewQuery = { query: 'side-ls' | 'checklist-status'; version?: string; json?: boolean; fresh?: boolean };
+export type HqQuery = ViewQuery | WorkNextQuery | MsgListQuery | HqToolQuery;
 
 const SEAT = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const VALUE = /^[A-Za-z0-9._:@/+-]{1,128}$/;
@@ -148,6 +158,12 @@ function flags(rest: readonly string[], withValue: ReadonlySet<string>, bare: Re
  */
 export function parseHqQuery(argv: readonly string[], seatRaw: string, policy: HqGatePolicy = FALLBACK_HQ_GATE_POLICY, hostRaw = ''): HqQuery | { refuse: string } {
   const [a0, a1, ...rest] = argv;
+  if (a0 === 'side' && a1 === 'ls' && rest.length === 1 && rest[0] === '--json' && policy.queries.has('side-ls'))
+    return { query: 'side-ls' };
+  if (a0 === 'release' && a1 === 'checklist' && rest[0] === 'status' && policy.queries.has('checklist-status')) {
+    const f = flags(rest.slice(1), new Set(['version']), new Set(['json']));
+    if (f) return { query: 'checklist-status', version: f.get('version') as string | undefined, json: f.has('json') };
+  }
   if (a0 === 'work' && a1 === 'hq-tool') {
     if (!policy.queries.has('hq-tool')) return { refuse: 'hq-tool is off (hq-query-gate.yaml queries)' };
     const [runtime, ...more] = rest;
@@ -200,6 +216,7 @@ let unshared = 0;
 export function hqQueryKey(q: HqQuery): string {
   if (q.query === 'work-next') return `work-next|${q.seat}|${q.json ? 1 : 0}|${q.version ?? ''}|${q.scope ?? ''}`;
   if (q.query === 'msg-list') return `msg-list|${q.argv.join(' ')}`;
+  if (q.query !== 'hq-tool') return JSON.stringify([q.query, q.version, q.json]);
   if (isHqWrite(q.runtime)) return `hq-tool|write|${++unshared}`;
   return `hq-tool|${q.seat}|${q.runtime}|${q.surface ?? ''}|${q.argsB64}`;
 }
@@ -208,7 +225,7 @@ export function hqQueryKey(q: HqQuery): string {
 
 /** What the read model gives back for one query. `needs-cli` = the CLI must run (a claim would be written). */
 export type HqAnswer =
-  | { readonly kind: 'answered'; readonly code: number; readonly stdout: string; readonly stderr: string; readonly ageMs: number; readonly source: string }
+  | { readonly kind: 'answered'; readonly code: number; readonly stdout: string; readonly stderr: string; readonly ageMs: number; readonly source: string; readonly offsets?: string; readonly asOf?: number }
   | { readonly kind: 'needs-cli'; readonly why: string; readonly ageMs: number };
 
 export interface HqGateStats {
@@ -305,14 +322,17 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
       if (state !== null && deps.stateRoot && !sameRoot(state, deps.stateRoot())) { s.refused++; return text(400, 'another universe: this gate answers its own state root only\n'); }
       const policy = policyOf();
       if (url.searchParams.has('mail')) return mail(url, policy);
-      const q = parseHqQuery(url.searchParams.getAll('a'), url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '');
-      if ('refuse' in q) { s.refused++; return text(400, `${q.refuse}\n`); }
-      const key = hqQueryKey(q);
+      const argv = url.searchParams.getAll('a');
+      const q = parseHqQuery(argv, url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '');
+      if ('refuse' in q) { s.refused++; return text(['work claim', 'decisions raise', 'release checklist'].includes(argv.slice(0, 2).join(' ')) ? 409 : 400, `${q.refuse}\n`); }
+      const fresh = (q.query === 'side-ls' || q.query === 'checklist-status') && url.searchParams.get('fresh') === '1';
+      if (fresh) q.fresh = true;
+      const key = fresh ? `fresh:${++unshared}` : hqQueryKey(q);
       let p = inflight.get(key);
       if (p) s.shared++;
       else {
         s.computed++;
-        p = deps.run(q, policy.queryTimeoutMs).finally(() => { inflight.delete(key); });
+        p = deps.run(q, fresh ? Math.min(policy.freshWaitMs, policy.queryTimeoutMs) : policy.queryTimeoutMs).finally(() => { inflight.delete(key); });
         inflight.set(key, p);
       }
       let a: HqAnswer;
@@ -328,6 +348,8 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
         'x-eln-stderr-b64': Buffer.from(a.stderr, 'utf8').toString('base64'),
         'x-eln-age-ms': String(Math.round(a.ageMs)),
         'x-eln-source': a.source,
+        'x-eln-as-of': String(a.asOf ?? Date.now() - a.ageMs),
+        'x-eln-source-offsets': a.offsets ?? '{}',
       });
     },
   };

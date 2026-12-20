@@ -1,6 +1,7 @@
 // `eln loop agent list` · `eln loop agent <id> card|status|tick|voice|memory|knowhow|lesson|level|policy` — the generic doors of
 // every LOOP-AGENT v2 agent (내부 문서 `LOOP-AGENT`). memory/knowhow/lesson also work for the bespoke agents
 // (judge-butler) because they share the home <stateRoot>/loop-agents/<id>/.
+import { stageLabel } from '../org/stage-label.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -118,8 +119,9 @@ async function agentVerb(id: string, verb: string, args: string[], o: AgentOpts)
       const vchain = rl.voiceRouteChain(null, vpick.steps, DEFAULT_LLM.routes);
       const lastVoice = mem.cases(200).filter(r => r.kind === 'voice').pop() as { extra?: { model?: unknown } } | undefined;
       const voiceLine = `voice ${vpick.override ? `agent.yaml ${vpick.override}` : 'policy'}${vpick.grade ? ` · grade ${vpick.grade}` : ''} · chain ${vchain.map(v => `${v.id}(${v.model})`).join(' → ') || 'role default'} · last used ${typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : '—'}`;
-      print({ ...k, voice: { override: vpick.override, grade: vpick.grade, chain: vchain.map(v => v.id), lastUsed: typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : null }, recent }, o.json, [`${c?.name ?? v3?.name ?? id} (${id}) · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${k.lastTickAt ?? '—'} · ticks ${s.ticks} · body ${hasBody(id) ? 'yes' : v3 ? `v3 ${v3.body} · L0 ${v3.supervisor}` : BESPOKE_AGENTS[id] ? `bespoke (${BESPOKE_AGENTS[id]})` : 'none'}`,
+      print({ ...k, voice: { override: vpick.override, grade: vpick.grade, chain: vchain.map(v => v.id), lastUsed: typeof lastVoice?.extra?.model === 'string' ? lastVoice.extra.model : null }, recent }, o.json, [`${stageLabel(id, c?.name ?? v3?.name ?? id)} (${id}) · level ${lvl.level} (by ${lvl.by} ${lvl.at}) · last tick ${k.lastTickAt ?? '—'} · ticks ${s.ticks} · body ${hasBody(id) ? 'yes' : v3 ? `v3 ${v3.body} · L0 ${stageLabel(v3.supervisor)}` : BESPOKE_AGENTS[id] ? `bespoke (${BESPOKE_AGENTS[id]})` : 'none'}`,
         kl.line,
+        ...(id === 'guardian' ? (await import('../kit/elan-ledger/knob.js')).frozenKnobLines(stateRoot, 'GUARDIAN', now) : []),
         voiceLine,
         `lessons active ${k.lessons.active} · candidate ${k.lessons.candidate} · knowhow ${k.knowhow.items} items v${k.knowhow.version}${pol.focus ? ` · focus «${pol.focus}»` : ''}${Object.keys(pol.values).length ? ` · policy ${JSON.stringify(pol.values)}` : ''}${pol.disabled.length ? ` · disabled ${pol.disabled.join(',')}` : ''}`,
         ...recent.map(r => `  ${formatKstStamp(r.at)} ${r.kind} ${r.subject} — ${r.why.slice(0, 110)}`)].join('\n'));
@@ -425,7 +427,7 @@ async function journalCmd(target: string | undefined, o: AgentOpts): Promise<voi
     const tot = { acted: sums.reduce((n, s) => n + s.acted, 0), failed: sums.reduce((n, s) => n + s.failed, 0), refused: sums.reduce((n, s) => n + s.refused, 0) };
     print({ since: new Date(sinceMs).toISOString(), until: now.toISOString(), total: tot, kpi, agents: sums }, o.json,
       [`감독 교정 일지 · ${new Date(sinceMs).toISOString().slice(0, 16)}Z~ · 행동 ${tot.acted} · 실패 ${tot.failed} · 거절 ${tot.refused} · ${kpi.line}`,
-        'agent\t행동\t실패\t거절\ttop', ...sums.map(s => `${s.agent}\t${s.acted}\t${s.failed}\t${s.refused}\t${j.topLine(s) || '-'}`),
+        'agent\t행동\t실패\t거절\ttop', ...sums.map(s => `${stageLabel(s.agent)}\t${s.acted}\t${s.failed}\t${s.refused}\t${j.topLine(s) || '-'}`),
         ...(sums.length ? [] : ['(일지 없음 — 아직 교정한 감독이 없다)'])].join('\n'));
     return;
   }
@@ -433,7 +435,7 @@ async function journalCmd(target: string | undefined, o: AgentOpts): Promise<voi
   const rows = j.readJournal(agentHome(stateRoot, target), sinceMs, now.getTime(), policy);
   const sum = j.summarize(target, rows, policy.top);
   print({ agent: target, since: new Date(sinceMs).toISOString(), summary: sum, rows }, o.json,
-    [`${target} 교정 일지 · ${new Date(sinceMs).toISOString().slice(0, 16)}Z~ · ${j.countsLine(sum)}${sum.top.length ? ` — ${j.topLine(sum)}` : ''}`,
+    [`${stageLabel(target)} 교정 일지 · ${new Date(sinceMs).toISOString().slice(0, 16)}Z~ · ${j.countsLine(sum)}${sum.top.length ? ` — ${j.topLine(sum)}` : ''}`,
       ...rows.map(r => `  ${r.at.slice(5, 16)} ${r.status}\t${r.action}:${r.target} — ${r.what.slice(0, 110)}${r.before || r.after ? ` · ${r.before ?? '?'} → ${r.after ?? '?'}` : ''}${r.undo ? ` · undo: ${r.undo.slice(0, 80)}` : ''}${r.evidence.length ? ` · ${r.evidence.slice(0, 3).join(' ')}` : ''}`),
       ...(rows.length ? [] : ['  (이 창에 교정 없음)'])].join('\n'));
 }
@@ -509,8 +511,8 @@ export function registerAgentCommands(loop: Command): void {
           const { listedAgents } = await import('./v3/listed.js');
           const v3 = listedAgents({ cardsRoot: (await import('./card.js')).cardsRoot(), stateRoot: liveStateRoot(), skip: new Set(cards.map(c => c.id)) });
           const bespoke = Object.fromEntries(Object.entries(BESPOKE_AGENTS).filter(([k]) => !v3.agents.some(a => a.id === k)));
-          print({ agents: [...rows, ...v3.agents], bespoke, errors: [...errors, ...v3.errors] }, o.json, ['id\tname\tL0\tlevel\tbody\tlast tick\tKPI', ...rows.map(r => `${r.id}\t${r.name}\t${r.supervisor}\t${r.level}\t${r.body ? 'yes' : BESPOKE_AGENTS[r.id] ? 'bespoke' : 'none'}\t${r.lastTickAt ?? '—'}\t${r.kpi}`),
-            ...v3.agents.map(a => `${a.id}\t${a.name}\t${a.supervisor}\t${a.level}\tv3 ${a.body}\t${a.lastTickAt ?? '—'}\t${a.kpi}`),
+          print({ agents: [...rows, ...v3.agents], bespoke, errors: [...errors, ...v3.errors] }, o.json, ['id\tname\tL0\tlevel\tbody\tlast tick\tKPI', ...rows.map(r => `${r.id}\t${stageLabel(r.id, r.name)}\t${stageLabel(r.supervisor)}\t${r.level}\t${r.body ? 'yes' : BESPOKE_AGENTS[r.id] ? 'bespoke' : 'none'}\t${r.lastTickAt ?? '—'}\t${r.kpi}`),
+            ...v3.agents.map(a => `${a.id}\t${stageLabel(a.id, a.name)}\t${stageLabel(a.supervisor)}\t${a.level}\tv3 ${a.body}\t${a.lastTickAt ?? '—'}\t${a.kpi}`),
             ...Object.entries(bespoke).map(([k, v]) => `${k}\t(bespoke)\t-\t-\t${v}`), ...[...errors, ...v3.errors].map(e => `⚠️ ${e}`)].join('\n'));
           return;
         }

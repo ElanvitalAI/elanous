@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse, stringify } from 'yaml';
+import { publishStateChange } from '../nexus/config/user-config.js';
 import { debug } from '../debug/log.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 
@@ -65,7 +66,7 @@ export class ProjectStore {
     try {
       writeFileSync(temp, stringify(item), { flag: 'wx', mode: 0o600 });
       // Link publishes a complete file without replacing an existing project.
-      linkSync(temp, target);
+      publishStateChange(dirname(this.dir), target, () => linkSync(temp, target));
     } finally {
       try { unlinkSync(temp); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

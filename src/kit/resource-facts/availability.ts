@@ -9,11 +9,13 @@
 //    `unhealthy` (out of every chooser: hostsFor · pickHost · filterRoutable); the first answered probe makes it healthy
 //    again. The tailnet presence check answers «offline» without an ssh round trip (replaces the ProxyCommand hack).
 //    Faces: observe = `unreachableSince` ⊕ note on the host's world row; judge = this pure step; heal = the next answer.
+import { spawnTailnetStatus } from '../tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { parse } from 'yaml';
+import { spotTailnetTag } from './spot-tailnet.js';
 
 export const hqNetworkStatePath = (root = effectiveInstanceRoot()): string =>
   join(root, 'loop-agents', 'guardian', 'hq-network.json');
@@ -33,6 +35,7 @@ export interface NetworkAvailabilityPolicy {
 }
 
 export interface AvailabilityPolicy {
+  readonly freshness?: { maxAgeMin: number; staleShare: number; noWriteMin: number; timeoutMs: number };
   readonly network?: NetworkAvailabilityPolicy;
   /** Minutes a host may stay unanswered before it is marked unavailable (0 = at once). */
   readonly unreachableAfterMin: number;
@@ -51,14 +54,28 @@ export function parseAvailabilityPolicy(text: string): AvailabilityPolicy {
     if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new Error(`host-availability policy: invalid availability.${key}`);
     return v;
   };
-  const base = { unreachableAfterMin: num('unreachable_after_min'), tailnetStatusTtlSec: num('tailnet_status_ttl_sec') };
+  const clamp = (key: string, min: number, max: number) => {
+    const value = a?.[key];
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Invalid availability.${key}`);
+    return Math.min(max, Math.max(min, value));
+  };
+  const base: AvailabilityPolicy = { unreachableAfterMin: num('unreachable_after_min'), tailnetStatusTtlSec: num('tailnet_status_ttl_sec') };
+  let freshness: AvailabilityPolicy['freshness'];
+  if (a?.facts_max_age_min !== undefined) {
+    try {
+      freshness = {
+        maxAgeMin: clamp('facts_max_age_min', 1, 1440), staleShare: clamp('facts_stale_share', 0, 1),
+        noWriteMin: clamp('facts_no_write_min', 1, 1440), timeoutMs: clamp('facts_probe_timeout_s', 1, 60) * 1000,
+      };
+    } catch { /* a malformed freshness setting must not disable the network hold */ }
+  }
   if (a?.common_failure_fraction === undefined && a?.max_degraded_min === undefined && a?.hq_probe_url === undefined) return base;
   const commonFailureFraction = num('common_failure_fraction');
   const hqProbeUrl = a?.hq_probe_url;
   if (commonFailureFraction <= 0.5 || commonFailureFraction > 1 || typeof hqProbeUrl !== 'string' || new URL(hqProbeUrl).protocol !== 'https:') {
     throw new Error('host-availability policy: invalid HQ network probe configuration');
   }
-  return { ...base, network: { commonFailureFraction, maxDegradedMin: num('max_degraded_min'), hqProbeUrl } };
+  return { ...base, ...(freshness ? { freshness } : {}), network: { commonFailureFraction, maxDegradedMin: num('max_degraded_min'), hqProbeUrl } };
 }
 
 /** Unreadable policy → the behaviour before the policy existed: unavailable at once, no tailnet cache. */
@@ -99,6 +116,8 @@ export function availabilityStep(prev: AvailabilityPrev | null, answered: boolea
 
 export interface TailnetPeer {
   readonly hostName: string; readonly dnsName: string; readonly ips: readonly string[]; readonly online: boolean;
+  readonly ephemeral?: boolean;
+  readonly tags?: readonly string[];
   /** GUARDIAN-HOST-HEAL: the peer's direct private (LAN) endpoint IP when tailscale reaches it directly (`CurAddr` 10/8 · 172.16/12 ·
    *  192.168/16) — the guardian's second path when tailnet TCP is blocked but the machine is up. null = relayed / public / none. */
   readonly directLanIp?: string | null;
@@ -114,16 +133,19 @@ export function directLanIpOf(curAddr: unknown): string | null {
 
 /** Pure: `tailscale status --json` → peers (Self excluded — this machine is probed locally). Malformed → []. */
 export function parseTailnetPeers(json: string): TailnetPeer[] {
-  try {
-    const doc = JSON.parse(json) as { Peer?: Record<string, { HostName?: unknown; DNSName?: unknown; TailscaleIPs?: unknown; Online?: unknown; CurAddr?: unknown }> };
-    return Object.values(doc.Peer ?? {}).map(p => ({
-      hostName: typeof p.HostName === 'string' ? p.HostName : '',
-      dnsName: typeof p.DNSName === 'string' ? p.DNSName.replace(/\.$/u, '') : '',
-      ips: Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs.filter((x): x is string => typeof x === 'string') : [],
-      online: p.Online === true,
-      directLanIp: directLanIpOf(p.CurAddr),
-    }));
-  } catch { return []; }
+  try { return peersOf(JSON.parse(json)); } catch { return []; }
+}
+
+function peersOf(doc: { Peer?: Record<string, { HostName?: unknown; DNSName?: unknown; TailscaleIPs?: unknown; Online?: unknown; CurAddr?: unknown; Ephemeral?: unknown; Tags?: unknown }> }): TailnetPeer[] {
+  return Object.values(doc.Peer ?? {}).map(p => ({
+    hostName: typeof p.HostName === 'string' ? p.HostName : '',
+    dnsName: typeof p.DNSName === 'string' ? p.DNSName.replace(/\.$/u, '') : '',
+    ips: Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs.filter((x): x is string => typeof x === 'string') : [],
+    online: p.Online === true,
+    ephemeral: p.Ephemeral === true,
+    tags: Array.isArray(p.Tags) ? p.Tags.filter((t): t is string => typeof t === 'string') : [],
+    directLanIp: directLanIpOf(p.CurAddr),
+  }));
 }
 
 /** Pure: the tailnet presence of an ssh target. `target` = the alias's resolved HostName (`ssh -G`), matched by tailnet IP,
@@ -143,40 +165,69 @@ export function tailnetPeerOf(alias: string, target: string | null, peers: reado
   return null;
 }
 
-export function interpretTailnetStatus(result: { status: number | null; stdout: string | null; error?: Error }): {
-  peers: TailnetPeer[]; selfFailure: string | null;
+export interface ProbeError { probe: string; reason: string; bytes: number }
+
+export function interpretTailnetStatus(result: { status: number | null; stdout: string | null; error?: Error; bytes?: number }): {
+  peers: TailnetPeer[]; probeError: ProbeError | null;
 } {
+  const bytes = result.bytes ?? Buffer.byteLength(result.stdout ?? '');
+  const failed = (reason: string) => ({ peers: [], probeError: { probe: 'tailnet-status', reason, bytes } });
   if (result.error || result.status !== 0) {
-    const reason = (result.error as NodeJS.ErrnoException | undefined)?.code ?? result.status ?? 'unknown';
-    return { peers: [], selfFailure: `HQ tailnet status failed (${reason})` };
+    return failed((result.error as NodeJS.ErrnoException | undefined)?.code ?? `exit ${result.status ?? 'unknown'}`);
   }
   try {
-    const json = result.stdout ?? '';
-    const status = JSON.parse(json) as { BackendState?: unknown; Self?: { Online?: boolean } };
-    if (typeof status?.BackendState !== 'string' || !status.BackendState) throw new Error('missing backend state');
-    const offline = status.BackendState !== 'Running' || status.Self?.Online === false;
-    return { peers: parseTailnetPeers(json), selfFailure: offline ? 'HQ tailnet is offline' : null };
-  } catch {
-    return { peers: [], selfFailure: 'HQ tailnet status is invalid' };
-  }
+    const status = JSON.parse(result.stdout ?? '');
+    if (typeof status?.BackendState !== 'string' || !status.BackendState ||
+        (status.Peer != null && (typeof status.Peer !== 'object' || Array.isArray(status.Peer)))) return failed('invalid status');
+    // Backend state is local metadata. HTTPS and host probes measure reachability.
+    return { peers: status.BackendState === 'Running' ? peersOf(status) : [], probeError: null };
+  } catch { return failed('invalid JSON'); }
 }
 
-let peersMemo: ({ at: number } & ReturnType<typeof interpretTailnetStatus>) | null = null;
+// Keep transient peers visible for SSH and host health, but outside the common failure fraction.
+export function readTailnetStatus(
+  previous: ReadonlySet<string> | undefined,
+  result: Parameters<typeof interpretTailnetStatus>[0] = spawnTailnetStatus({ timeout: 5_000 }),
+) {
+  const status = interpretTailnetStatus(result);
+  // Keep only exclusions across read errors. Presence still falls back to SSH.
+  if (status.probeError && previous) return { ...status, transient: previous };
+  const tag = spotTailnetTag();
+  const transient = new Set<string>();
+  for (const peer of status.peers) {
+    if (!peer.ephemeral && !(tag && peer.tags?.includes(tag))) continue;
+    for (const name of [peer.hostName, peer.dnsName, peer.dnsName.split('.')[0], ...peer.ips]) {
+      if (name) transient.add(name.toLowerCase());
+    }
+  }
+  return { ...status, transient };
+}
+
+let peersMemo: ({ at: number } & ReturnType<typeof readTailnetStatus>) | null = null;
 function tailnetStatus(policy: AvailabilityPolicy, nowMs: number) {
   if (!peersMemo || nowMs - peersMemo.at >= policy.tailnetStatusTtlSec * 1000) {
-    const result = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5_000 });
-    peersMemo = { at: nowMs, ...interpretTailnetStatus(result) };
+    peersMemo = { at: nowMs, ...readTailnetStatus(peersMemo?.transient) };
   }
   return peersMemo;
 }
 
-export function liveTailnetSelfFailure(): string | null {
-  return tailnetStatus(liveAvailabilityPolicy(), Date.now()).selfFailure;
+export function liveTailnetProbeError(): ProbeError | null {
+  return tailnetStatus(liveAvailabilityPolicy(), Date.now()).probeError;
+}
+export function liveTransientPeer(host: string): boolean {
+  const { transient } = tailnetStatus(liveAvailabilityPolicy(), Date.now());
+  return transient.has(host.toLowerCase()) || transient.has(targetMemo.get(host)?.toLowerCase() ?? '');
 }
 const targetMemo = new Map<string, string | null>();
 
 /** Live: is this ssh alias offline on the tailnet? One `tailscale status` per TTL, one `ssh -G` per alias. Never throws;
  *  no tailscale / no match → 'unknown'. */
+// Budgeted lease retries must not launch a second status or ssh -G subprocess.
+export function cachedTailnetPresence(alias: string): 'online' | 'offline' | 'unknown' {
+  if (!peersMemo || Date.now() - peersMemo.at >= liveAvailabilityPolicy().tailnetStatusTtlSec * 1000) return 'unknown';
+  return tailnetPresence(alias, targetMemo.get(alias) ?? null, peersMemo.peers);
+}
+
 export function liveTailnetPresence(alias: string, policy: AvailabilityPolicy = liveAvailabilityPolicy(), nowMs = Date.now()): 'online' | 'offline' | 'unknown' {
   try {
     const status = tailnetStatus(policy, nowMs);

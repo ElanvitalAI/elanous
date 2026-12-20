@@ -3,6 +3,7 @@
 // `brain-relay-resident` · on: self = HQ) senses «loaded ⊕ plist ⊕ the loaded job serves the HQ state (launchctl print)» (`resident --hq`) and runs `install --hq` when not — so whichever host holds HQ ends
 // up serving the relay, and a reboot brings it back. The plist pins the state dir of the process that installed it (the HQ state),
 // so the relay reads the same secret store (`brain-relay`) and writes its URL where the fleet conductor reads it.
+import { residentOps, type ResidentPorts } from './resident.js';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -48,7 +49,7 @@ export function renderRelayAgentPlist(s: RelayAgentSpec): string {
   ].join('\n');
 }
 
-export interface InstallPorts {
+export interface InstallPorts extends ResidentPorts {
   platform?: NodeJS.Platform;
   write?: (path: string, text: string) => void;
   remove?: (path: string) => void;
@@ -64,24 +65,44 @@ function defaultCliPath(): string {
 }
 
 /** Write the plist and (re)load it. darwin only — another platform answers why (no silent no-op). */
-export function installRelayAgent(o: { stateDir: string; home?: string; execPath?: string; cliPath?: string }, p: InstallPorts = {}): { ok: boolean; detail: string; plistPath?: string } {
+export function installRelayAgent(o: { stateDir: string; drain?: boolean; home?: string; execPath?: string; cliPath?: string }, p: InstallPorts = {}): { ok: boolean; detail: string; plistPath?: string } {
   if ((p.platform ?? process.platform) !== 'darwin') return { ok: false, detail: 'brain relay install: launchd (macOS) only — on Linux run `eln brain relay serve` under your service manager' };
   const spec = relayAgentSpec({ home: o.home ?? homedir(), stateDir: o.stateDir, execPath: o.execPath ?? process.execPath, cliPath: o.cliPath ?? defaultCliPath() });
-  const lc = p.launchctl ?? defaultLaunchctl;
+  const ops = residentOps(o.stateDir, p);
+  const lc = p.launchctl ?? ((args: string[]) => defaultLaunchctl(args, ops.policy.launchctl));
   const domain = `gui/${(p.uid ?? (() => process.getuid?.() ?? 0))()}`;
-  // a previous copy first: one that will not stop stays as it is (its plist untouched) and the install reports why
-  const out = lc(['bootout', `${domain}/${BRAIN_RELAY_LABEL}`]);
-  if (out.status !== 0 && stillLoaded(lc, domain)) return { ok: false, detail: `launchctl bootout of the running relay failed (left as it is): ${out.stderr.trim()}` };
-  const write = p.write ?? ((path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); });
-  const previous = (p.read ?? ((path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } }))(spec.plistPath);
-  write(spec.plistPath, renderRelayAgentPlist(spec));
-  if (!p.write) mkdirSync(dirname(spec.logPath), { recursive: true });
-  const boot = lc(['bootstrap', domain, spec.plistPath]);
-  if (boot.status === 0) return { ok: true, detail: `installed ${spec.plistPath} · loaded in ${domain} · log ${spec.logPath}`, plistPath: spec.plistPath };
-  // not loaded now: a plist stays on disk either way (the previous one restored, else the new one) so a reboot still starts the relay
-  // (RunAtLoad) · the baseline senses «not loaded» (`eln brain relay resident`), not the file, so it installs again on its next pass
-  if (previous !== null) write(spec.plistPath, previous);
-  return { ok: false, detail: `launchctl bootstrap failed (${previous !== null ? 'previous plist restored' : 'plist kept'} · the baseline retries): ${boot.stderr.trim()}`, plistPath: spec.plistPath };
+  try {
+    const oldPid = ops.probe()?.pid;
+    if (o.drain && (oldPid || existsSync(join(o.stateDir, 'brain-relay', 'url')))) ops.drain(oldPid);
+    // a previous copy first: one that will not stop stays as it is (its plist untouched) and the install reports why
+    const out = lc(['bootout', `${domain}/${BRAIN_RELAY_LABEL}`]);
+    if (out.status !== 0 && stillLoaded(lc, domain)) {
+      const detail = `launchctl bootout failed (plist untouched): ${out.stderr.trim()}`;
+      return ops.probe() ? { ok: false, detail } : ops.fail(detail);
+    }
+    const write = p.write ?? ((path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); });
+    const previous = (p.read ?? ((path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } }))(spec.plistPath);
+    write(spec.plistPath, renderRelayAgentPlist(spec));
+    if (!p.write) mkdirSync(dirname(spec.logPath), { recursive: true });
+    const bootstrap = () => lc(['bootstrap', domain, spec.plistPath]);
+    let boot = bootstrap();
+    for (let i = 1; i < ops.policy.attempts && boot.status !== 0 &&
+      (boot.status === 5 || /EIO|input\/output error/i.test(boot.stderr)); i++) {
+      ops.sleep(ops.policy.poll);
+      boot = bootstrap();
+    }
+    if (boot.status === 0 && !ops.verify(oldPid)) return ops.fail('Relay bootstrap succeeded but the new build did not answer on its port');
+    if (boot.status === 0) return { ok: true, detail: `installed ${spec.plistPath} · loaded in ${domain} · log ${spec.logPath}`, plistPath: spec.plistPath };
+    // not loaded now: a plist stays on disk either way (the previous one restored, else the new one) so a reboot still starts the relay
+    // (RunAtLoad) · the baseline senses «not loaded» (`eln brain relay resident`), not the file, so it installs again on its next pass
+    if (previous !== null) write(spec.plistPath, previous);
+    return ops.fail(`launchctl bootstrap failed (${previous !== null ? 'previous plist restored' : 'plist kept'} · the baseline retries): ${boot.stderr.trim()}`);
+  } catch (e) { return ops.fail(String(e)); }
+}
+
+export function relayBaseline(p: InstallPorts, home: string, stateDir?: string) {
+  const job = relayAgentResident(p, home, stateDir);
+  return job.resident && stateDir ? residentOps(stateDir, p).check() : job;
 }
 
 /** Is the relay agent loaded in launchd now (not only a plist on disk)? `launchctl print` answers 0 only for a loaded service. */
@@ -123,9 +144,9 @@ export function plistStateDir(plistText: string): string | null {
   return m[1]!.replaceAll('&apos;', "'").replaceAll('&quot;', '"').replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&').replace(/\/+$/u, '');
 }
 
-const defaultLaunchctl = (args: string[]) => {
+const defaultLaunchctl = (args: string[], timeout?: number) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return (require('./launchctl.js') as typeof import('./launchctl.js')).runLaunchctl(args);
+  return (require('./launchctl.js') as typeof import('./launchctl.js')).runLaunchctl(args, timeout);
 };
 /** After a failed bootout: is the agent still loaded? Asked of launchd itself (`launchctl print` rc 0 = loaded) — an error text is
  *  never taken to mean «not loaded». */

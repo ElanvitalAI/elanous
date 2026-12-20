@@ -5,6 +5,9 @@
 // walk ended a healthy thread every ~35 s and threw its shared context away (gcp1 12-04: 65 restarts · 579/1028 failed). Now the
 // thread reports `started` and only the running query's age counts; each request carries its deadline so a queued one whose
 // caller gave up is dropped by the thread.
+import { getElanousConfigDirOverride } from '../../elanous-config-dir.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { stateDirSourceForChild } from '../../instance/state-dir-source.js';
 import { Worker } from 'node:worker_threads';
 import type { HqAnswer, HqGatePolicy, HqQuery } from './index.js';
 import type { WorkerReply, WorkerRequest } from './worker.js';
@@ -44,7 +47,7 @@ export function createWorkerRunner(policy: () => HqGatePolicy, opts: { url?: URL
     if (worker && running && Date.now() - running.since > policy().workerWedgeMs) end('wedged');
     if (worker) return worker;
     // A copy of the env (never SHARE_ENV): a door call sets its seat in the thread's env only.
-    const w = new Worker(url, { env: { ...process.env } } as ConstructorParameters<typeof Worker>[1]);
+    const w = new Worker(url, { workerData: { config: getElanousConfigDirOverride() }, env: { ...process.env, ELANOUS_STATE_DIR: effectiveInstanceRoot(), ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(effectiveInstanceRoot()) } } as ConstructorParameters<typeof Worker>[1]);
     w.unref();
     w.on('message', (r: WorkerReply) => {
       if ('started' in r) { running = { id: r.id, since: Date.now() }; return; }

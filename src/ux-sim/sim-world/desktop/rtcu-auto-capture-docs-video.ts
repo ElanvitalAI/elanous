@@ -14,6 +14,11 @@ function checkOutput(root: string, dir: string) {
   assert(child && !isAbsolute(child) && !child.startsWith('..'));
 }
 
+// Compare receipt paths without changing the native paths used for file I/O.
+export function framePath(path: string | undefined) {
+  return path?.replaceAll('\\', '/');
+}
+
 export function blockedReplay(root: string, truncated = false, fallback?: string) {
   const frozen = fallback === 'none';
   const rows = fallback ? [{ id: 'install', result: 'timeout', ms: 2000, ...(frozen ? {} : { sha256 }) }] : [

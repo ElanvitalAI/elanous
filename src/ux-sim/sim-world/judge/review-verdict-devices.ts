@@ -70,7 +70,7 @@ export function harness(o: {
       // ⭐ headRepositoryOwner 는 **포크·타인 PR 판별**에 쓰인다(2026-07-30 · 리뷰 must-fix).
       //    기본값은 로컬 origin 소유자와 같게 둔다(= 내 PR). 포크 사례는 개별 테스트가 덮어쓴다.
       const full: Record<string, unknown> = {
-        title: 'PR 제목', body: '', headRefOid: HEAD_NORMAL, headRefName: 'feature/review', baseRefName: 'main',
+        title: 'PR 제목', body: '', isCrossRepository: false, headRefOid: HEAD_NORMAL, headRefName: 'feature/review', baseRefName: 'main',
         headRepositoryOwner: { login: o?.headOwner ?? 'joosung80' },
         // ⭐ **저장소 전체 식별자**로 비교한다 — owner 만 보면 같은 소유자의 다른 저장소를 통과시킨다.
         headRepository: { name: o?.headRepoName ?? 'elanous-agent' },

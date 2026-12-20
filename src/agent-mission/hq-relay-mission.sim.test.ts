@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Command } from 'commander';
 import { debug } from '../debug/log.js';
-import { mkdtempSync, readFileSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { symlinkSync, mkdtempSync, readFileSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMissionOutStore, registerMissionOutCommand, runMissionOutWorker } from './mission-out.js';
@@ -12,7 +12,7 @@ import { makeMissionShipper } from '../llm/brain-relay/mission-shipping.js';
 import { loadShipToHqPolicy } from '../worker/capsule-ship-to-hq.js';
 import { classifyEnvelope } from '../kit/fleet-conductor/index.js';
 import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
-import { prepareHqRelayMission, relayFailoverOrder, relayMissionWorkerEnv, runRelayMissionShell } from './hq-relay-mission.js';
+import { loadHqRelayMissionPolicy, prepareHqRelayMission, relayFailoverOrder, relayMissionWorkerEnv, runRelayMissionShell } from './hq-relay-mission.js';
 
 test('spot mission CLI accepts the HQ relay hand with no local agent CLI', async () => {
   const program = new Command();
@@ -61,6 +61,10 @@ test('a login-less spot edits and commits locally, then HQ receives the exact br
   const s = spot();
   const workerEnv = relayMissionWorkerEnv(s.env);
   expect(workerEnv).toEqual({ PATH: '/usr/bin:/bin', HOME: s.root, ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_TOKEN: 'relay-only', ELANOUS_MISSION_RELAY_HOST: 'fleet-alias' });
+  // Model a spot without installed agent CLIs even when the test host has them.
+  s.env.PATH = join(s.root, 'bin');
+  mkdirSync(s.env.PATH);
+  for (const tool of ['git', 'sh']) symlinkSync(Bun.which(tool)!, join(s.env.PATH, tool));
   let turns = 0;
   let closed = false;
   const command = [
@@ -68,6 +72,7 @@ test('a login-less spot edits and commits locally, then HQ receives the exact br
     'test -z "${OPENAI_API_KEY}${CLAUDE_CODE_OAUTH_TOKEN}${OPENROUTER_API_KEY}${GH_TOKEN}${ELANOUS_BRAIN_RELAY_TOKEN}${CUSTOM_PROVIDER_SECRET}"',
     'printf "hello spot\n" > greeting.txt',
     'test -s greeting.txt',
+    'git add greeting.txt && git -c user.email=t@spot.invalid -c user.name=Sim commit -qm edit',
   ].join(' && ');
   const fetchRelay = (async (input, init) => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer relay-only');
@@ -188,7 +193,7 @@ test('every backend answering with no tool fails with the first-class reason and
   const r = relayScript(s, () => ({ type: 'text', delta: 'no tools today' }));
   try {
     await r.run();
-    expect(r.seen.length).toBe(3);   // mission-hq-relay.yaml backend_attempts
+    expect(r.seen.length).toBe(3 + loadHqRelayMissionPolicy().nudges);   // mission-hq-relay.yaml backend_attempts
     expect(new Set(r.seen).size).toBe(3);
     const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
     expect(err).toContain('no tool ran on this host');
@@ -235,7 +240,7 @@ test('r3: a real worker with a middle pin and a disabled next backend skips it a
   const r = relayScript(s, () => ({ type: 'text', delta: 'plan only' }), relayPolicy);
   try {
     await r.run();
-    expect(r.seen).toEqual(['b', 'd', 'a']);
+    expect(r.seen).toEqual(['b', ...Array(loadHqRelayMissionPolicy().nudges).fill('b'), 'd', 'a']);
     expect(String((s.store.read(s.record.missionId) as { error?: string }).error)).toContain('(backends tried: b → d → a)');
   } finally { s.dispose(); }
 });
@@ -297,7 +302,10 @@ test('HQ accepts a fixed fleet worker and refuses unknown, HQ, retired and misma
       { host: 'hq-peer', state: 'active', hq: true },
       { host: 'retired-peer', state: 'retired', hq: false },
     ],
-    launch: async input => { launches.push(input); return { head, url }; },
+    launch: async input => {
+      launches.push(input);
+      return input.title === 'Refuse' ? { detail: 'fetch: fatal: couldn\'t find remote ref refs/heads/capsule/x' } : { head, url };
+    },
   });
   const handler = makeBrainRelayHandler({
     policy: () => policy, admission: new RelayAdmission(policy), token: () => 'relay-only',
@@ -322,6 +330,15 @@ test('HQ accepts a fixed fleet worker and refuses unknown, HQ, retired and misma
   expect(await (await submit(payload)).json()).toEqual({ head, url });
   expect(launches).toEqual([expect.objectContaining({ host: 'worker-one', expectedHead: head, branch: payload.branch })]);
   expect(audit.at(-1)).toMatchObject({ peer: '100.64.0.7', code: 'mission-shipped', ms: expect.any(Number) });
+  // RELAY-SHIP-STAGE-FAIL: the spot names its repository · HQ fetches from it · a failed step comes back with its reason
+  for (const repo of ['relative/repo', '/home/u/../etc', '/home/u/x;rm']) expect((await submit({ ...payload, repo })).status).toBe(400);
+  expect(launches).toHaveLength(1);
+  expect(await (await submit({ ...payload, repo: '/home/u/source/elanous-agent/.git' })).json()).toEqual({ head, url });
+  expect(launches.at(-1)).toMatchObject({ repo: '/home/u/source/elanous-agent/.git' });
+  const refused = await submit({ ...payload, title: 'Refuse' });
+  expect(refused.status).toBe(502);
+  expect(await refused.json()).toEqual({ error: { code: 'shipment-worker-failed', detail: 'fetch: fatal: couldn\'t find remote ref refs/heads/capsule/x' } });
+  expect(audit.at(-1)).toMatchObject({ code: 'shipment-worker-failed', detail: expect.stringContaining('fetch:') });
 });
 
 for (const scenario of ['cancel-before-shipment', 'cancel-during-shipment', 'lost-receipt'] as const) test(`shipment handles ${scenario}`, async () => {
@@ -346,7 +363,7 @@ for (const scenario of ['cancel-before-shipment', 'cancel-during-shipment', 'los
     const body = JSON.parse(String(init?.body));
     const event = body.messages.at(-1).content[0].type === 'tool_result'
       ? { type: 'text', delta: 'Edited and verified.' }
-      : { type: 'tool_call', id: 'tool', name: 'RunShell', args: { command: 'printf "verified\n" > greeting.txt' } };
+      : { type: 'tool_call', id: 'tool', name: 'RunShell', args: { command: 'printf "verified\n" > greeting.txt && git add greeting.txt && git -c user.email=t@spot.invalid -c user.name=Sim commit -qm edit' } };
     return new Response([JSON.stringify({ admitted: { ref: 'claude:sim' } }), JSON.stringify({ event }), JSON.stringify({ done: true })].join('\n'),
       { headers: { 'content-type': 'application/x-ndjson' } });
   }) as typeof fetch;

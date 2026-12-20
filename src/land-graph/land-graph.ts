@@ -86,6 +86,7 @@ import {
   type ReconcileMergedRepairCellsDeps,
   type ReconcileMergedRepairCellsResult,
 } from '../../scripts/release-loop/repair-pr-landed.js';
+import { ownRevertAdvice, ownRevertHeads, unmeasuredRevert } from '../kit/smart-merge/own-revert.js';
 import { ownOnlyRevert, ownRevertAcrossHeads } from './refusal-heal.js';
 import { CHURN_REFUSALS, isPriority, landOrder, orderBasis, readySinceMap } from './lane-order.js';
 import {
@@ -132,6 +133,8 @@ export function fleetProposalParent(pr: PrInfo): number | null {
 }
 
 export interface Receipt {
+  /** A conflicting GREEN is not a completed measurement for the finisher. */
+  disagreeingGreenHost?: string;
   dir: string; head: string; host: string; focused: string[]; rawDir: string;
   /** exit of the receipt's own `focused` step (pregate records it in steps[]); null when the receipt has no focused step. */
   focusedExit?: number | null;
@@ -297,7 +300,7 @@ export { isDocOnly } from './receipt-rules.js'; // one definition with the judge
 export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author' | 'JUD' | 'GUARDIAN' | 'OP'; fix: string } {
   const h = pr.head.slice(0, 12);
   switch (cls) {
-    case 'no-receipt': return { to: 'author', fix: `no pregate receipt for head ${h} — run \`pregate.py ${pr.number} --light\` on a host of \`eln world facts get hosts.pregate\`` };
+    case 'no-receipt': return { to: 'author', fix: extra || `no pregate receipt for head ${h} — run \`pregate.py ${pr.number} --light\` on a host of \`eln world facts get hosts.pregate\`` };
     case 'stale-head': return { to: 'author', fix: `receipt is for ${extra} but head is ${h} (pushed after pregate) — re-run \`pregate.py ${pr.number} --light\` for the current head` };
     case 'receipt-security-repair': return { to: 'GUARDIAN', fix: extra };
     case 'focused-unreadable': return { to: 'GUARDIAN', fix: `focused raw of the receipt is unreadable (host down / ssh fail${extra ? ` · ${extra}` : ''}) — re-run pregate or restore the host` };
@@ -324,7 +327,11 @@ export function fixFor(cls: RefusalClass, pr: PrInfo, extra = ''): { to: 'author
     // LAND-NO-SPIN (d): the review loop reviews it (no author hand) — the card tells the landing owner, who acts only if it stalls.
     case 'review-required': return { to: 'OP', fix: `review required (${extra}) — the review loop reviews this PR-own diff once (graphs/policies/review-mix.yaml picks terra | claude-acp); nothing to do unless it stalls (\`elanous self review ${pr.number}\`)` };
     case 'held': return { to: 'OP', fix: `held: ${extra} — \`eln land unhold ${pr.number}\` when cleared` };
-    case 'stale-base-revert': return { to: 'author', fix: `the merge result wipes out recent main commits (${extra}) — \`git fetch && git merge origin/main\`, keep their lines, push, re-run pregate` };
+    case 'stale-base-revert': {
+      const advice = ownRevertAdvice(pr.head, extra);
+      if (advice) return { to: 'author', fix: advice };
+      return { to: 'author', fix: `the merge result wipes out recent main commits (${extra}) — \`git fetch && git merge origin/main\`, keep their lines, push, re-run pregate` };
+    }
     case 'head-moved': return { to: 'author', fix: 'head moved during the land — the graph re-evaluates the new head after its pregate receipt' };
     case 'main-moved-overlap': return { to: 'OP', fix: 'another PR touching the same files landed this tick — re-preflight on the new main next tick' };
     case 'gh-error': return { to: 'OP', fix: `GitHub API error (${extra}) — retried next tick` };
@@ -445,6 +452,10 @@ export function decide(f: Facts): Decision {
   if (!f.receipt || f.receipt.head !== pr.head) {
     if (f.olderReceiptHead) return { action: 'refuse', cls: 'stale-head', why: `receipt ${f.olderReceiptHead.slice(0, 12)} ≠ head ${pr.head.slice(0, 12)}`, card: c('stale-head', f.olderReceiptHead.slice(0, 12)) };
     return { action: 'wait', cls: 'no-receipt', why: 'no same-head receipt', card: c('no-receipt') };
+  }
+  if (f.receipt.disagreeingGreenHost) {
+    const why = `Focused receipts disagree (GREEN on ${f.receipt.disagreeingGreenHost}, RED on ${f.receipt.host}). Re-run pregate covering the failed scope.`;
+    return { action: 'wait', cls: 'no-receipt', why, card: c('no-receipt', why) };
   }
   // RED-RECEIPT: a PREGATE-RED receipt counts only when its red steps are focused (+ baseline) and/or a tsc timeout.
   // AUTOPSY-LAND-PREGATE-RED + TA-LAND-LAND-PREGATE-RED: merge-main is a merge conflict (SMART-MERGE refresh, not author pregate-red),
@@ -1755,7 +1766,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // their durable book before choosing land candidates, then serialize landing
     // against every still-running job for that PR (including an older head).
     const finBook = d.finisher ? readBook(d.stateRoot) : null;
-    const finDeps: FinishDeps | null = d.finisher ? { stateRoot: d.stateRoot, ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); if (!r) return null; const rv = redVerdict(r); if (rv?.kind === 'launcher-infra' || rv?.kind === 'infra-only') return null; return { baseline: !!r.focusedBaseline, tscTimeout: !!rv?.tscTimeout }; } catch { return null; } } } : null;
+    const finDeps: FinishDeps | null = d.finisher ? { stateRoot: d.stateRoot, ...d.finisher, now: d.now, hasReceipt: (n, h) => { try { const r = d.receipt(n, h); if (!r || r.disagreeingGreenHost) return null; const rv = redVerdict(r); if (rv?.kind === 'launcher-infra' || rv?.kind === 'infra-only') return null; return { baseline: !!r.focusedBaseline, tscTimeout: !!rv?.tscTimeout }; } catch { return null; } } } : null;
     const currentPrs = new Map(prs.map(p => [p.number, p] as const));
     // ③ overlap record: the real files of every open PR whose cell has a record (fail-open · never changes a decision).
     const hot = (() => { try { return d.hotFiles && !d.dry ? d.hotFiles() : null; } catch { return null; } })();
@@ -1939,10 +1950,10 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
 
     // A missing promised blob says nothing about the PR. Keep the head eligible and
     // retry against a separate object store. Infrastructure alerts are not refusal incidents.
-    const checkRevert = (pr: PrInfo, limit: number) => {
+    const checkRevert = (pr: PrInfo, limit: number, fresh = false) => {
       const prior = rowsOf(pr.number).filter(x => x.head === pr.head && x.event === 'guard.unmeasured');
       try {
-        return d.staleRevert?.(pr, prior.length > 0) ?? { ok: true };
+        return d.staleRevert?.(pr, fresh || prior.length > 0) ?? { ok: true };
       } catch (e) {
         const error = String(e);
         // Conflict paths and stdout can themselves contain names such as lazy-fetch.ts.
@@ -1988,6 +1999,17 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       if (cls && after?.state !== 'MERGED') {
         if (after?.head && after.head !== pr.head && (cls === 'review-disposition' || cls === 'land-error')) cls = 'head-moved';
+        // The command checked a newer main. Re-run the tagged guard in a fresh repo before scheduling a refresh.
+        if (cls === 'stale-base-revert' && after?.head === pr.head) {
+          const sr = checkRevert(after, 200, true);
+          const unmeasured = !sr || (!sr.ok && guardErrorClass(sr.why ?? ''));
+          if (unmeasured || (sr && !sr.ok && ownOnlyRevert(sr.why))) {
+            const why = unmeasured ? unmeasuredRevert(res.text, pr.files) : sr?.why;
+            row({ pr: pr.number, head: pr.head, event: 'refused', cls, why, ctx: ctxNow });
+            sendCard(pr.number, pr.head, card(cls, pr, [why, unmeasured ? res.text : sr?.detail].filter(Boolean).join('\n'), d.cardSeat, d.org), cls);
+            return 'refused';
+          }
+        }
         const stop = res.text.split('\n').filter(l => /STOP|REFUSE/.test(l)).pop() ?? `rc=${res.rc}`;
         const firstFailure = res.text.split(/\r?\n/u).find(line => /^\s*RATCHET_TEST\s+\(fail\)/u.test(line));
         // TI-ATTRIBUTION: append the attribution marker so fixFor routes drift to the steward instead of the author.
@@ -2615,7 +2637,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           incReasons[dirtyReason] = (incReasons[dirtyReason] ?? 0) + 1;
         }
         receipt = d.receipt(pr.number, pr.head);
-        const focused = receipt && receipt.focused.length && !(receipt.grade === 'L0' && receipt.focusedExit == null) ? d.focused(receipt) : null;
+        const focused = receipt && !receipt.disagreeingGreenHost && receipt.focused.length && !(receipt.grade === 'L0' && receipt.focusedExit == null) ? d.focused(receipt) : null;
         const failing = !!focused && typeof focused === 'object' && ('swept' in focused ? focused.exit !== 0 : focused.fail > 0);
         baselineDiff = failing && d.baselineDiff ? d.baselineDiff(pr.number, pr.head) : null;
         const facts: Facts = {
@@ -2734,7 +2756,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           try { const v = d.terra!(pr.number, pr.head)?.verdict?.toLowerCase() ?? ''; return !TERRA_CLEAR.includes(v); } catch { return false; }
         })();
         const speculativePregate = depBlocked || secReviewPending;
-        const recoveryFocused = !infraRetry && (fk === 'pregate' || fk === 'pregate-retry') && receipt ? d.focused(receipt) : null;
+        const recoveryFocused = !receipt?.disagreeingGreenHost && !infraRetry && (fk === 'pregate' || fk === 'pregate-retry') && receipt ? d.focused(receipt) : null;
         const rawMissing = recoveryFocused === 'unreadable' || (!!recoveryFocused && typeof recoveryFocused === 'object' && 'swept' in recoveryFocused);
         cands.push({ pr, kind: fk, need: dec.cls === 'focused-unreadable' ? 'receipt' : receipt && !receipt.red ? 'baseline' : 'receipt',
           ...(rawMissing ? { rawMissing: true } : {}),
@@ -3056,6 +3078,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         if (!pr || proposals.has(pr.number) || pr.state !== 'OPEN' || pr.draft || pr.crossRepo || !pr.headRef || pr.head !== tr.trailingHead) continue;
         if (repairOff.has(pr.number) && !d.synthetic) continue;
         if (out.landed.includes(pr.number) || activeFinisherPrs.has(pr.number)) continue;
+        if (ownRevertHeads(rowsOf(pr.number), d.now().getTime()).has(`${pr.number}@${pr.head}`)) continue;
         if (cands.some(c => c.pr.number === pr.number && (c.kind === 'refresh' || c.kind === 'rebuild'))) continue;
         const ph = parentHeads([tr.leadHead]);
         cands.push({ pr, kind: 'refresh', need: 'receipt', ...(ph ? { parentHeads: ph } : {}) });

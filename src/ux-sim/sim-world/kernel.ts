@@ -269,8 +269,9 @@ export function runPackInSandbox(request: SimWorldPackRequest, stateRoot: string
   return new Promise((resolveRun, reject) => {
     const env = { ...process.env, ...(sandbox.env ?? {}), ...extraEnv };
     stripOperationalEnv(env);
-    const child = spawn(command, [...args, runner], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], detached: true,
-      env: { ...env, ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
+    const child = spawn(command, [...args, runner, `--sim-launcher-pid=${process.pid}`], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+      env: { ...env, ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
+      ELANOUS_SIM_WORLD_STATE_ROOT: stateRoot, ELANOUS_SIM_WORLD_OS_SANDBOXED: '1', ELANOUS_SIM_WORLD_KERNEL_REQUEST: JSON.stringify(request) } });
     armReapOnExit();
     const pid = child.pid;
     if (pid !== undefined) liveSandboxRunners.add(pid);

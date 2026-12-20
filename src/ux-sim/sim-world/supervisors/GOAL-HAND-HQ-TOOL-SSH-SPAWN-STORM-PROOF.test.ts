@@ -27,7 +27,7 @@ test('HAND-HQ-TOOL-SSH-SPAWN-STORM | six hands, one minute, outage and per-call 
     },
     run: async q => {
       if (q.query === 'hq-tool' && q.runtime === 'seat-mail-rest' && q.requestId) ids.add(q.requestId);
-      if (q.query === 'msg-list') throw Error('unexpected query');
+      if (q.query !== 'work-next' && q.query !== 'hq-tool') throw Error('unexpected query');
       const runtime = q.query === 'work-next' ? 'next' : q.runtime;
       reads.push(runtime);
       const result = ['account-pace', 'llm-state'].includes(runtime) ? runtime : q.seat;

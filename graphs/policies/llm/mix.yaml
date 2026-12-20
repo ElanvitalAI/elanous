@@ -156,6 +156,8 @@ mix:
 # (the spot share — HQ's own seats never pass through the relay). A payer at its cap (pace factor 0 above) is refused → the capsule
 # falls back to `fallback_provider` (the existing spot brain). Order = the capsule's brain first, then the next on refusal.
 hq_relay:
+  # Consecutive minute samples with refusals and unslowed pace, or no activity.
+  capacity: { window_min: 2, step: 2, min_factor: 1 }
   # HQ-RELAY-SESSIONS-AGY-FIRST: reserve 11 spot sessions across agy, codex, and claude;
   # grok is an additional subscription. Payer pace gates still protect HQ's windows.
   order: [agy, codex, claude, grok]

@@ -9,8 +9,8 @@
 // 세 얼굴: 관측 = the row live.ts writes (desired.jsonl ⊕ latest.json) / 판단 근거 = this fold over the policy / 수복과 인계 = the doctor's
 //   prescription (front red → stage owner) ⊕ the organs' self-breach levers ⊕ the council Rx rows.
 
-export type StageId = 'supply' | 'hands' | 'impl' | 'pregate' | 'review' | 'train' | 'land';
-export const STAGE_IDS: readonly StageId[] = ['supply', 'hands', 'impl', 'pregate', 'review', 'train', 'land'];
+export type StageId = 'supply' | 'hands' | 'impl' | 'pregate' | 'review' | 'train' | 'land' | 'judge' | 'rail-install';
+export const STAGE_IDS: readonly StageId[] = ['supply', 'hands', 'impl', 'pregate', 'review', 'judge', 'train', 'land', 'rail-install'];
 export type RateId = 'train_success' | 'review_pass' | 'pregate_green' | 'hand_pr_cycle_h';
 const RATE_IDS: readonly RateId[] = ['train_success', 'review_pass', 'pregate_green', 'hand_pr_cycle_h'];
 
@@ -22,6 +22,7 @@ export interface StageRule { readonly id: StageId; readonly label: string; reado
  *  lever cannot move a number an earlier stage starves — 12-18 sim: TRAIN-MANAGER pulled ~40× in 6 h on upstream reds) */
 export interface OrganKpiRule { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly fromStage?: StageId; readonly stage?: StageId; readonly violateAt?: number; readonly limit?: number }
 export interface StageCapacityPolicy {
+  readonly board: { loadLimit: number; railTarget: number; doors: Record<StageId, string> };
   readonly owner: string;
   readonly writer: string;
   readonly rates: { readonly windowH: number; readonly minSamples: number; readonly claimablePerWorkingHand: number; readonly claimableCapPerLiveHand: number } & Readonly<Record<RateId, RateRule>>;
@@ -117,6 +118,11 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
   const rq = (d.requests ?? {}) as Record<string, any>;
   const c = (d.council ?? {}) as Record<string, any>;
   const policy: StageCapacityPolicy = {
+    board: {
+      loadLimit: Math.min(1, num(d.board?.room_load_limit, 'board.room_load_limit', errors, true)),
+      railTarget: Math.min(Number.MAX_SAFE_INTEGER, num(d.board?.rail_installs_per_hour, 'board.rail_installs_per_hour', errors, true)),
+      doors: Object.fromEntries(STAGE_IDS.map(id => [id, str(d.board?.doors?.[id], 'board.doors.' + id, errors)])) as Record<StageId, string>,
+    },
     owner, writer, rates: rates as StageCapacityPolicy['rates'], sources, stages,
     onlyWhenLandBelowTarget: d.verdict?.only_when_land_below_target !== false, organs,
     reviewers: { deadAfterMin: num(rv.dead_after_min, 'reviewers.dead_after_min', errors, true), assignedWindowMin: num(rv.assigned_window_min, 'reviewers.assigned_window_min', errors, true) },
@@ -134,7 +140,12 @@ export function parseStageCapacityPolicy(raw: unknown, ownerOf: DomainOwner): { 
 }
 
 /** What the live gatherer measured (null = unmeasured · never a made-up 0). Per-hour = the last 60 min. */
+export interface FlowSample {
+  queue?: number | null; running?: number | null; room?: number | null; waits?: number[];
+  throughput?: number | null; hourlyTarget?: number; median?: number | null;
+}
 export interface StageReadings {
+  readonly flow?: Partial<Record<StageId, FlowSample>>;
   readonly claimable: number | null;
   readonly handsWorking: number | null;
   readonly handsLive: number | null;
@@ -177,6 +188,9 @@ export interface StageReadings {
 
 export interface Rate { readonly value: number; readonly source: 'measured' | 'default'; readonly raw: number | null; readonly samples: number | null; readonly clamped: boolean }
 export interface StageRow {
+  readonly running?: number | null; readonly room?: number | null; readonly overload?: number | null;
+  readonly waitP50Min?: number | null; readonly waitP90Min?: number | null;
+  readonly throughputPerHour?: number | null; readonly targetPerHour?: number; readonly lever?: string;
   readonly id: StageId; readonly label: string; readonly unit: string; readonly owner: string; readonly doctorStage: string; readonly action: string;
   readonly value: number | null; readonly target: number;
   /** throughput below target (null = unmeasured) */
@@ -236,7 +250,7 @@ const round1000 = (n: number) => Math.round(n * 1000) / 1000;
 
 /** The back-solved stage targets (대표 12-18 13:1x): train = L ÷ train success · review = train ÷ review pass · pregate GREEN = review
  *  (a GREEN is a review request) · submits = pregate ÷ GREEN rate · working hands = submits × hand PR cycle · claimable = hands × 2. */
-export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, Rate>>, p: StageCapacityPolicy, handsLive: number | null = null): Record<StageId, number> {
+export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, Rate>>, p: StageCapacityPolicy, handsLive: number | null = null) {
   const land = landTarget;
   const train = land / rates.train_success.value;
   const review = train / rates.review_pass.value;
@@ -251,7 +265,8 @@ export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, 
 
 const queueOf = (r: StageReadings, id: StageId): number | null => ({
   supply: r.handsLive !== null && r.handsWorking !== null ? Math.max(0, r.handsLive - r.handsWorking) : null,
-  hands: r.claimable, impl: r.handsWorking, pregate: r.pregateWaiting, review: r.reviewWaiting ?? null,
+  judge: r.flow?.judge?.queue ?? null, 'rail-install': r.flow?.['rail-install']?.queue ?? null,
+  hands: r.claimable, impl: r.flow?.impl?.queue ?? r.handsWorking, pregate: r.pregateWaiting, review: r.reviewWaiting ?? null,
   train: r.trainQueue ?? null, land: r.trainQueue ?? null,
 } as const)[id];
 const queueAgeOf = (r: StageReadings, id: StageId): number | null => (id === 'pregate' ? r.pregateOldestMin ?? null : id === 'review' ? r.reviewOldestMin ?? null : null);
@@ -263,6 +278,7 @@ const queueAgeOf = (r: StageReadings, id: StageId): number | null => (id === 'pr
 const trainLoadedPerHour = (r: StageReadings): number | null =>
   r.trainTakenPerHour === null ? r.landsPerHour : r.landsPerHour === null ? r.trainTakenPerHour : Math.max(r.trainTakenPerHour, r.landsPerHour);
 const valueOf = (r: StageReadings, id: StageId): number | null => ({
+  judge: r.flow?.judge?.throughput ?? null, 'rail-install': r.flow?.['rail-install']?.throughput ?? null,
   supply: r.claimable, hands: r.handsWorking, impl: r.submitsPerHour, pregate: r.pregateGreensPerHour,
   review: r.reviewResultsPerHour, train: trainLoadedPerHour(r), land: r.landsPerHour,
 } as const)[id];
@@ -291,7 +307,7 @@ function resourceBound(rule: string | undefined, r: StageReadings, life: StageTa
 /** One fold: readings → the stage table (the desired row). */
 export function foldStageTable(r: StageReadings, landTarget: number, p: StageCapacityPolicy, nowMs: number): StageTable {
   const rates = conversionRates(r, p);
-  const targets = stageTargets(landTarget, rates, p, r.handsLive);
+  const targets = { ...stageTargets(landTarget, rates, p, r.handsLive), judge: r.flow?.judge?.hourlyTarget ?? landTarget, 'rail-install': p.board.railTarget };
   const stages: StageRow[] = p.stages.map(s => {
     const value = valueOf(r, s.id);
     const target = targets[s.id];
@@ -305,23 +321,39 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
     const queueAgeMin = queueAgeOf(r, s.id);
     const aged = s.queue.ageMin !== undefined && queueAgeMin !== null && queueAgeMin >= s.queue.ageMin;
     const piled = queue === null ? null : queue >= s.queue.min && (queue >= queueNeed || aged);
-    const red = below === null ? null : !below ? false : piled;
-    const starved = below === true && piled === false;
+    const sample = r.flow?.[s.id];
+    const room = s.id === 'pregate' ? r.pregateRoom : sample?.room ?? null;
+    const running = sample?.running ?? null;
+    const waits = (sample?.waits ?? []).filter(x => Number.isFinite(x) && x >= 0).sort((a,b) => a-b);
+    const percentile = (q: number) => waits[Math.ceil(waits.length * q) - 1] ?? null;
+    const stock = s.id === 'supply' || s.id === 'hands';
+    const overload = s.id === 'pregate' && queue !== null && room !== null && (running !== null || queue > room * p.board.loadLimit)
+      ? Math.max(0, queue + (running ?? 0) - Math.floor(room * p.board.loadLimit)) : null;
+    const pressure = (overload ?? 0) > 0;
+    const unknownPressure = s.id === 'pregate' && overload === null;
+    const throughputRed = below === null ? null : below && piled;
+    const red = pressure || throughputRed === true ? true : unknownPressure ? null : throughputRed;
+    const starved = red === false && below === true && piled === false;
     const q = queue === null ? '대기 ?' : `대기 ${queue}${queue >= queueNeed ? '≥' : '<'}${queueNeed}${queueAgeMin !== null ? ` · 가장 오래 ${queueAgeMin}분` : ''}`;
     return { id: s.id, label: s.label, unit: s.unit, owner: s.owner, doctorStage: s.doctorStage, action: s.action, value, target, below,
+      running, room, overload, waitP50Min: sample?.median ?? percentile(.5), waitP90Min: percentile(.9),
+      throughputPerHour: stock ? sample?.throughput ?? null : value, targetPerHour: stock ? targets.impl : target, lever: p.board.doors[s.id],
       queue, queueNeed, queueAgeMin, red, starved, ...(unreachable ? { unreachable } : {}),
-      why: value === null ? `${s.label} 미측정` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit} · ${q}${starved ? ' (굶주림)' : ''}` };
+      why: pressure ? `Pregate queue ${queue} + running ${running ?? '?'} exceeds room ${room}` : unknownPressure && red === null ? 'Pregate pressure unmeasured' : value === null ? `${s.label} 미측정` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit} · ${q}${starved ? ' (굶주림)' : ''}` };
   });
   const land = stages.find(s => s.id === 'land')!;
   let verdict: StageTable['verdict'];
-  const unmeasured = stages.filter(s => s.value === null).map(s => s.id);
-  if (land.value === null) verdict = { state: 'unmeasured', front: null, unmeasured, line: '착지/h 미측정 — 판정 없음' };
+  const unmeasured = stages.filter(s => s.value === null || (s.id === 'pregate' && s.red === null)).map(s => s.id);
+  const pressure = stages.find(s => (s.overload ?? 0) > 0);
+  if (pressure) verdict = { state: 'front', front: pressure.id, unmeasured, line: pressure.why };
+  else if (land.value === null) verdict = { state: 'unmeasured', front: null, unmeasured, line: '착지/h 미측정 — 판정 없음' };
   else if (p.onlyWhenLandBelowTarget && !land.below) verdict = { state: 'clear', front: null, unmeasured, line: `착지 ${land.value}/h ≥ ${land.target} — 단계 판정 없음` };
   else {
     let held: StageId | null = null; let front: StageRow | null = null;
     // the front-most stage below its target with its queue piled (12-18 hole ⑧) · a below stage whose throughput or queue is unmeasured
     // in front of it holds the verdict · a starved stage (below · empty queue) is not red — its cause is upstream
     for (const s of stages) {
+      if ((s.id === 'judge' || s.id === 'rail-install') && !s.red) continue;
       if (s.value === null || s.red === null) { held ??= s.id; continue; }
       if (s.red) { front = s; break; }
     }
@@ -330,7 +362,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
     else if (held) verdict = { state: 'held', front: null, unmeasured, line: `쌓인 단계 없음 · 미측정 ${held} — 판정 보류` };
     else {
       // r1n Ⓑ: no below stage has a piled queue → the front-most below stage (the source of the starvation) is the front red
-      const i = stages.findIndex(x => x.below === true);
+      const i = stages.findIndex(x => x.below === true && x.id !== 'rail-install' && x.id !== 'judge');
       if (i >= 0) {
         const src = stages[i]!;
         stages[i] = { ...src, red: true, starved: false, why: `${src.why} · 쌓인 대기열 없음 → 가장 앞 미달` };
@@ -375,7 +407,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
   for (const s of stages) {
     // #48004 r1 edge: an unreachable target keeps its GUARDIAN resource request while lands are short even when every live hand works
     if (s.red !== true && !(s.unreachable && landShort)) continue;
-    const bound = resourceBound(p.requests.resourceBound[s.id], r, life, targets.hands);
+    const bound = s.overload ? s.why : resourceBound(p.requests.resourceBound[s.id], r, life, targets.hands);
     if (bound) requests.push({ to: p.requests.resourceTo, stage: s.id, kind: 'resource', why: `${s.why} · 자원 묶임: ${bound}` });
     if (s.id === 'supply') requests.push({ to: p.requests.demandTo, next: p.requests.demandNext, stage: s.id, kind: 'demand', why: `${s.why} — 지시→칸 수요 공급` });
   }
@@ -423,7 +455,7 @@ export function councilMinutes(t: StageTable, p: StageCapacityPolicy, nowMs: num
   for (const s of t.stages) {
     if (s.red !== true) continue;
     const front = t.verdict.front === s.id;
-    out.push({ key: `stage:${s.id}`, stage: s.id, owner: s.owner, next: [p.owner], cause: `${front ? '가장 앞 빨강 · ' : ''}${s.why}`, action: s.action, kpi: `stage_${s.id}_throughput`, verify: met(`stage_${s.id}`), due });
+    out.push({ key: `stage:${s.id}`, stage: s.id, owner: s.owner, next: [p.owner], cause: `${front ? 'Front red · ' : ''}${s.why}`, action: s.overload ? `Request pregate room via ${s.lever}` : s.action, kpi: `stage_${s.id}_throughput`, verify: met(`stage_${s.id}`), due });
   }
   for (const k of t.organs) {
     if (k.breached !== true) continue;
@@ -431,7 +463,7 @@ export function councilMinutes(t: StageTable, p: StageCapacityPolicy, nowMs: num
     out.push({ ...(subject.length ? { subject } : {}), key: `organ:${k.actor}:${k.kpi}`, stage: null, owner: k.actor, next: [p.owner], cause: `${k.actor} ${k.kpi} ${k.value} (목표 ${k.dir === 'at_least' ? '≥' : '≤'} ${k.target})`, action: `${k.kpi} 위반 — 자기 레버(self-breach-levers.yaml)를 당기고 결과를 원장에 남긴다`, kpi: k.kpi, verify: met(organMetKey(k.actor, k.kpi)), due });
   }
   for (const q of t.requests) {
-    out.push({ key: `request:${q.kind}:${q.stage}`, stage: q.stage, owner: q.to, next: q.next ? [q.next] : [p.owner], cause: q.why, action: q.kind === 'resource' ? `단계 목표 대비 자원 부족 — 호스트·구독 pace 증설(수호자 집행)` : `칸 수요 공급 — ${q.next ?? ''} 로 지시→칸`, kpi: `stage_${q.stage}_throughput`, verify: met(`stage_${q.stage}`), due });
+    out.push({ key: `request:${q.kind}:${q.stage}`, stage: q.stage, owner: q.to, next: q.next ? [q.next] : [p.owner], cause: q.why, action: q.kind === 'resource' ? 'Check available slots and expand capacity within policy' : `칸 수요 공급 — ${q.next ?? ''} 로 지시→칸`, kpi: `stage_${q.stage}_throughput`, verify: met(`stage_${q.stage}`), due });
   }
   return out;
 }
@@ -443,7 +475,7 @@ export const organMetKey = (actor: string, kpi: string) => `${actor.toLowerCase(
 export function metMap(t: StageTable): Record<string, number> {
   const out: Record<string, number> = {};
   // #48004 r1 edge: an unreachable target is not met (the resource request's verify must not pass without the resource)
-  for (const s of t.stages) if (s.below !== null) out[`stage_${s.id}`] = s.below || s.unreachable ? 0 : 1;
+  for (const s of t.stages) if (s.red !== null || s.below === true) out[`stage_${s.id}`] = s.red || s.below || s.unreachable ? 0 : 1;
   for (const k of t.organs) if (k.breached !== null) out[organMetKey(k.actor, k.kpi)] = k.breached ? 0 : 1;
   return out;
 }

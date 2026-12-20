@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OP-DECIDE-VALUES-IN-LEDGER": {
+      "expect": "green",
+      "reason": "CEO tick reads bounded Guardian values, defers excess inbox work and skips disabled sweeps.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

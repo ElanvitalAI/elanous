@@ -1147,7 +1147,10 @@ export const nativeToolCatalog: NativeToolCatalogEntry[] = [
     displayName: 'UpdatePlan',
     description: 'Progress checklist for multi-step tasks. Pending/InProgress/Completed with a single in_progress invariant.',
     promptSummary: '`update_plan` (checklist for 3+ step tasks; one in_progress at a time; update after each step, never batch)',
-    host: ['skill', 'tui'],
+    // TOOL-UPDATE-PLAN-NOT-CALLABLE — ACP claude names this mcp__elanous__UpdatePlan.
+    // listToolRuntimes('mcp') keeps only catalog host 'mcp', so without it tools/list
+    // omits the runtime and the call is «No such tool available».
+    host: ['skill', 'tui', 'mcp'],
     safety: ['debug'],
     supportsParallel: false,
     defaultEnabled: true,

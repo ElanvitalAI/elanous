@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CANARY-AFTER-RAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-20 FLEET-CANARY-AFTER-RAIL",
+      "reason": "All three spot probes launch with HQ harvest, fetching the missing install commit in isolation. A direct spot batch stops before SSH. Verified installs run three distinct canaries including spot; failures hold the fleet and three passes open it."
+    }
+  }
+}

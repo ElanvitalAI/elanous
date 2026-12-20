@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+# Includes the spot-only rail install and the direct batch refusal.
+scenarios:
+  - id: FLEET-CANARY-AFTER-RAIL
+    module: src/ux-sim/sim-world/fleet/fleet-canary-after-rail-scene.ts

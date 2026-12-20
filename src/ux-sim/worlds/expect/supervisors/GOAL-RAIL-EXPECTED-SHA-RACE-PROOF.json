@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-RAIL-EXPECTED-SHA-RACE-PROOF":{"expect":"green","greenSince":"2026-12-19","reason":"Rail accepts a descendant install and rejects older or missing identity."}}}

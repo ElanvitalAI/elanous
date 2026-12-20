@@ -1,3 +1,4 @@
+import { landingLog, lagMinutes } from './install-lag.js';
 import { countFeatureQueue } from './feature-queue.js';
 // kit/pipeline-check probes — the live readings (git · files · ssh only · no GitHub API). Every probe runs in parallel under the
 // policy's probe budget; a probe that throws, times out or finds no file leaves its measures null (unknown) and names the source in
@@ -56,6 +57,13 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   const unreadable: Record<string, string> = {};
   const src = (k: string): string => expand(p.sources.paths[k] ?? '', roots);
   const guard = <T>(name: string, fn: () => T, fb: T): T => { try { return fn(); } catch (e) { unreadable[name] = (e instanceof Error ? e.message : String(e)).slice(0, 160); return fb; } };
+  m.idle_hands = guard('idle_hands', () => {
+    const row = JSON.parse(readFileSync(join(roots.stateRoot, 'loop-agents', 'dsp', 'idle-hands.json'), 'utf8'));
+    const age = nowMs - Date.parse(row.at);
+    if (!(age >= 0 && age <= p.kpiLine.staleMin * 60_000 && Number.isSafeInteger(row.idle_hands) && row.idle_hands >= 0))
+      throw new Error('Stale or invalid hand-pool reading');
+    return row.idle_hands as number;
+  }, null);
   const gitMs = p.sources.gitTimeoutSec * 1000;
   const git = (args: string[]) => ports.exec(['git', '--git-dir', roots.gitDir, ...args], gitMs);
 
@@ -119,13 +127,16 @@ export async function collectFacts(p: PipelineCheckPolicy, roots: ProbeRoots, po
   const landsOf = (min: number) => git(['log', 'origin/main', '--first-parent', `--since=${new Date(nowMs - min * 60_000).toISOString()}`, '--format=%s'])
     .then(out => out === null ? null : new Set(out.split('\n').map(s => /\(#(\d+)\)\s*$/.exec(s)?.[1]).filter(Boolean)).size);
   const installed = guard('install_record', () => { const c = (JSON.parse(readFileSync(src('install_record'), 'utf8')) as { commit?: unknown }).commit; return typeof c === 'string' && /^[0-9a-f]{7,40}$/.test(c) ? c : null; }, null);
+  const lagLog = installed ? git(landingLog(installed)) : Promise.resolve(null);
   const sinceInstallP = installed ? git(['rev-list', '--count', '--first-parent', `${installed}..origin/main`]).then(o => (o === null ? null : Number(o.trim()))) : Promise.resolve(null);
 
   const budget = p.run.probeBudgetSec * 1000;
-  const [hostRows, branches, l30, l60, sinceInstall] = await Promise.all([
+  const [hostRows, branches, l30, l60, sinceInstall, pending] = await Promise.all([
     withTimeout(hostRowsP, budget, facts.map(h => ({ host: h.host, reachable: false, why: 'probe budget', loadPerCpu: h.loadPerCpu, batches: null, capsules: null, placed: placedHosts.has(h.host), held: heldHosts.has(h.host) }))),
-    withTimeout(branchesP, budget, null), withTimeout(landsOf(30), budget, null), withTimeout(landsOf(60), budget, null), withTimeout(sinceInstallP, budget, null),
+    withTimeout(branchesP, budget, null), withTimeout(landsOf(30), budget, null), withTimeout(landsOf(60), budget, null), withTimeout(sinceInstallP, budget, null), withTimeout(lagLog, budget, null),
   ]);
+  m.ops_install_lag_min = lagMinutes(pending, nowMs);
+  if (m.ops_install_lag_min === null) unreadable.ops_install_lag_min = 'Missing install or unreadable main history';
   const reachable = hostRows.filter(h => h.reachable);
   m.capsules = reachable.length ? reachable.reduce((n, h) => n + (h.capsules ?? 0), 0) : null;
   const idleHosts = reachable.filter(h => h.batches === 0 && !h.placed && !h.held && (h.loadPerCpu === null || h.loadPerCpu < p.hosts.loadPerCpuMax)).map(h => h.host);

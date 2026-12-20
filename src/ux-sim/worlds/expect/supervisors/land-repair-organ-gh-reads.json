@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-ORGAN-GH-READS-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-ORGAN-GH-READS",
+      "reason": "Local squash evidence and the snapshot plus exact head date resolve both refusals without API reads."
+    }
+  }
+}

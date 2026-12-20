@@ -78,6 +78,7 @@
               "vault-note",
               "release-story",
               "ops-upgrade",
+              "release-showcase",
               "version-dev-bump",
               "rla-release-autostart",
               "rla-train-worker-restart",

@@ -42,6 +42,9 @@ interface Opts {
   quotaRejectHost?: () => string | undefined;
   launchBarrier?: () => Promise<void>;
   stageSlots?: SpotDeps['stageSlots'];
+  relayRoom?: SpotDeps['relayRoom'];
+  placedBatches?: SpotDeps['placedBatches'];
+  deskRunning?: SpotDeps['deskRunning'];
   onDemandStartAllowed?: boolean;
   monthSpendUsd?: number;
   monthlyKrw?: number;
@@ -51,6 +54,8 @@ interface Opts {
   terminateRefused?: boolean;
   /** SPOT-IMPLEMENT-ROLE seams: the static-key lease door ⊕ a fleet batch output on the host (absent = no port) */
   lease?: SpotDeps['lease'];
+  /** SPOT-RELAY-KIT seam: the brain relay as a spot sees it (absent = no relay readiness check) */
+  relay?: SpotDeps['relay'];
   readBatch?: SpotDeps['readBatch'];
   /** the policy offers the scene keeps (default: r8g.2xlarge ⊕ gcp) */
   offerType?: string;
@@ -77,7 +82,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
     now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
-    stageSlots: o.stageSlots,
+    stageSlots: o.stageSlots, relayRoom: o.relayRoom, placedBatches: o.placedBatches, deskRunning: o.deskRunning,
     askOp: o.askOp, deskRows: o.deskRows,
     conductorDir: o.conductorDir, launchHosts: o.launchHosts,
     gateMinutes: () => o.gateMinutes ?? null,
@@ -86,6 +91,7 @@ export function spotWorld(universe: string, o: Opts = {}) {
     rosterSampleMin: () => 10,
     leases: () => [],
     ...(o.lease ? { lease: o.lease } : {}),
+    ...(o.relay ? { relay: o.relay } : {}),
     ...(o.readBatch ? { readBatch: o.readBatch } : {}),
     jev: jevFollowsRule,
     incident: { raise: (i) => { incidents.push(i.detail); return 'raised'; } },
@@ -137,9 +143,9 @@ export function spotWorld(universe: string, o: Opts = {}) {
     },
   });
   /** Walks one graph from its entry with the product node bodies; returns the node path. */
-  async function walk(name: 'guardian-spot-workers' | 'guardian-spot-watch'): Promise<string[]> {
+  async function walk(name: 'guardian-spot-workers' | 'guardian-spot-watch', d = deps()): Promise<string[]> {
     const g = graphOf(name); const path: string[] = []; const visits: Record<string, number> = {};
-    let node = g.entry_node; const d = deps();
+    let node = g.entry_node;
     while (!g.terminal_nodes.includes(node)) {
       const def = g.nodes.find(x => x.node_id === node)!;
       visits[node] = (visits[node] ?? 0) + 1;

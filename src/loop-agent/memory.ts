@@ -193,6 +193,8 @@ export interface AgentState {
   lastKpi: number | null;
   kpiOk: boolean | null;
   breachSince: string | null;
+  /** An explicit observation breach has already been announced during this incident. */
+  kpiBreachAnnounced?: boolean;
   kpiHistory: Array<{ at: string; v: number | null }>;
   /** `${action}:${target}` → last acted at. */
   acted: Record<string, string>;

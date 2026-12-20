@@ -1,3 +1,4 @@
+import { isStatusJson, spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -34,12 +35,14 @@ function currentPlatform(): MachineSetupPlatform {
 }
 
 function defaultRun(command: string, args: readonly string[], interactive = false): ProcessResult {
-  const result = spawnSync(command, [...args], {
-    encoding: 'utf8',
-    timeout: 30 * 60_000,
-    windowsHide: true,
-    stdio: interactive ? ['inherit', 'inherit', 'inherit'] : ['ignore', 'pipe', 'ignore'],
-  });
+  const result = isStatusJson(args)
+    ? spawnTailnetStatus({ binary: command })
+    : spawnSync(command, [...args], {
+        encoding: 'utf8',
+        timeout: 30 * 60_000,
+        windowsHide: true,
+        stdio: interactive ? ['inherit', 'inherit', 'inherit'] : ['ignore', 'pipe', 'ignore'],
+      });
   if (result.error) {
     const code = (result.error as NodeJS.ErrnoException).code;
     return { status: null, ...(code ? { errorCode: code } : {}) };

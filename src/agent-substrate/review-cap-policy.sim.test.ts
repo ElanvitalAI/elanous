@@ -71,3 +71,12 @@ test('late confirmation releases only the pinned sixth round and never a stale-r
   expect(decideReviewCapPolicy({ ...input, previousReviewCount: 6 }).allowed).toBe(false);
   expect(decideReviewCapPolicy({ ...input, loopBreaker: { reason: 'two-consecutive-stale-reopen-rounds', head: HEAD } }).allowed).toBe(false);
 });
+
+test('land rereview is exact-head and never bypasses other loop locks', () => {
+  const input = { pr: PR, head: HEAD, previousReviewCount: 6, opAllowlisted: false, landRereviewHead: HEAD };
+  expect(decideReviewCapPolicy(input)).toMatchObject({ allowed: true, releasePath: 'land-rereview' });
+  expect(decideReviewCapPolicy({ ...input, head: 'b'.repeat(40) })).toMatchObject({ allowed: false, blockedBy: 'r5-cap' });
+  expect(decideReviewCapPolicy({ ...input, loopBreaker: { reason: 'review-cap-exceeded', head: HEAD } })).toMatchObject({ allowed: true });
+  expect(decideReviewCapPolicy({ ...input, loopBreaker: { reason: 'two-consecutive-stale-reopen-rounds', head: HEAD } })).toMatchObject({ allowed: false });
+  expect(decideReviewCapPolicy({ ...input, loopBreaker: { reason: 'review-loop-lock-corrupt' } })).toMatchObject({ allowed: false });
+});

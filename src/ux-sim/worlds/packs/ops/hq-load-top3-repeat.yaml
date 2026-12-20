@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-LOAD-TOP3-REPEAT
+    module: src/ux-sim/sim-world/ops/hq-load-top3-repeat.ts

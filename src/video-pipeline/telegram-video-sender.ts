@@ -45,3 +45,15 @@ export function createTelegramVideoSender(options: TelegramVideoSenderOptions): 
     return String(payload.result.message_id);
   };
 }
+
+/** Only the operator's configured private chat. No group, caller-supplied destination or preview fetch. */
+export async function sendShowcaseLink(link: string, env: NodeJS.ProcessEnv = process.env, request: TelegramFetch = fetch) {
+  const { TELEGRAM_API_BASE: base, TELEGRAM_OP_BOT_TOKEN: token, TELEGRAM_OP_CHAT_ID: chat } = env;
+  if (!chat || !/^[1-9]\d*$/.test(chat) || !token || !base || new URL(base).protocol !== 'https:'
+    || new URL(link).protocol !== 'https:') throw new Error('Private delivery unavailable');
+  const response = await request(`${base.replace(/\/$/, '')}/bot${token}/sendMessage`, {
+    method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chat, text: link, protect_content: true, link_preview_options: { is_disabled: true } }),
+  });
+  if (!response.ok || (await response.json() as { ok?: boolean }).ok !== true) throw new Error('Private delivery failed');
+}

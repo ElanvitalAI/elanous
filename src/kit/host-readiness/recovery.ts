@@ -7,7 +7,7 @@ import { remeasureHost } from '../job-overrun/node.js';
 import { writeJsonAtomic } from '../job-overrun/live.js';
 import { stageSlotsNodeTick } from '../stage-slots/node.js';
 import { liveReadinessGate, loadReadinessPolicy } from './index.js';
-import { liveWriteRows, rowFor, sweepHostSync, sweepTargets } from './live.js';
+import { originTipEpoch, liveWriteRows, rowFor, sweepHostSync, sweepTargets } from './live.js';
 
 export interface RecoveryPorts {
   ssh: NonNullable<Parameters<typeof sweepHostSync>[2]>;
@@ -32,6 +32,7 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
     const lines: string[] = [];
     let evaluated = false;
     const facts = resourceFacts({ ledgerPath, fresh: true });
+    const tipEpoch = originTipEpoch(policy);
     for (const h of sweepTargets(facts.hosts.filter(f => hosts.includes(f.host)))) {
       const host = h.host;
       const age = now.getTime() - (last[host] ?? -Infinity);
@@ -40,7 +41,7 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
         continue;
       }
       const readiness = attempt(() => {
-        const result = sweepHostSync({ policy, done: liveReadinessGate().done, now: () => new Date() }, h, ports?.ssh);
+        const result = sweepHostSync({ policy, tipEpoch, done: liveReadinessGate().done, now: () => new Date() }, h, ports?.ssh);
         const row = rowFor(result, h);
         if (row) {
           const measured = h.registryHealthRevision === undefined ? row : { ...row, probeHealthRevision: h.registryHealthRevision };

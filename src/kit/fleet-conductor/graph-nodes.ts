@@ -24,6 +24,7 @@
 // 세 얼굴: 관측 = ledger.json (goals · batches · pregates) ⊕ events.jsonl ⊕ last.json / 판단 근거 = the policy ⊕ the board ⊕
 //          the envelopes ⊕ the pregate receipts / 수복과 인계 = a held lock → busy (no second conductor) · host down → next host ·
 //          an unknown failure → a card · a moved head → pregate again.
+import { sceneAuthorId } from '../elan-organ/scene-author-id.js';
 import { loadCapsuleStageCodes } from '../../worker/capsule-stage.js';
 import { capsulePushSetup } from '../../worker/capsule-pre-push.js';
 import { queueAgeMinutes } from '../stage-slots/index.js';
@@ -41,6 +42,7 @@ import { readBatchOutcome, readBatchScript } from './batch-read.js';
 import type { PregateRow } from './pregate-ledger.js';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
+import { withOpsValuesText } from '../ops-values/reader.js';
 import { dispatchPath, executionYield, preferredExecution, type ExecutionBatch, type ExecutionPath, type HostClass } from './execution-yield.js';
 import { missionDoorFor, relayPreparationFor, type MissionDoor, type MissionDoorDecision, type MissionLaunch, type RelayPreparation } from './mission-door.js';
 import { fleetBoards } from './release-line.js';
@@ -57,7 +59,9 @@ import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpoint
 import { hostPathAbsolute } from '../../worker/host-layout.js';
 import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 import { coreContract, liveCellAdd, loadGoalSizePolicy, planCoreEdgeSplit, type CoreEdgeSplitPolicy, type EdgeCell } from './core-edge-split.js';
-import { bulkHeld, launchIfOpen } from '../../worker/fleet-canary-ledger.js';
+import { supervise, type FleetDoors } from './fleet-lead.js';
+import { spawnElanousSync } from '../../instance/spawn-elanous.js';
+import { bulkHeld, launchCanary, launchIfOpen } from '../../worker/fleet-canary-ledger.js';
 import { liveClaimFreezePolicy } from '../work-pull/claim-freeze-live.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { droppedHeadOf, queueDropFile, queueDropReader } from '../../land-graph/train/queue-drop.js';
@@ -70,7 +74,7 @@ import { liveCellLeases } from '../cell-busy/leases-live.js';
 import { liftRosterRank, openPredecessors } from '../work-pull/roster-lift.js';
 import { batchSlots, loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import {
-  admitBoardCells, boardCandidateEligible, ineligibleWhy, rosterRowCmp, CONTRACTLESS_CELL_REASON, NEEDS_CONTRACT_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
+  admitBoardCells, boardCandidateEligible, ineligibleWhy, rosterRowCmp, CONTRACTLESS_CELL_REASON, NEEDS_CONTRACT_REASON, briefOf, capacityAskOf, featureWant, isRepairKind, kindOf, worldOf, mergeCapacityAsk, mixBatch, roomWhy, childResultOf, graphOpenedPrOf, fleetCheckoutScript, fleetMissionCheckoutScript, goalsWanted, mergeBoards, shellQuote, classifyEnvelope, infraFailureOf, repairPrOf, remoteHomePath, salvageRepairOf, fleetYield, evidenceDone, nextPregateHost, pregateRoom, pregateFactsFromResource, parseBatchOut, parseFleetConductorPolicyText, pickCandidates, sshArgvFor,
   pregateVerdict, routeCandidate, shipBranchOf, cellContractOf, shipGoalText, verifyGoal, writeGoal, type BoardItem, type Candidate, type ChildResult, type FleetConductorPolicy, type Route, goalTextContract, inheritedContract
 } from './index.js';
 
@@ -86,7 +90,8 @@ export const fleetConductorGraphPath = (repo = REPO): string => join(repo, 'grap
  *  came back «board-unreadable» and the conductor placed nothing for hours (12-04 · 0.4.5-dev d0bce3f). */
 /** What a batch that died before writing its output reads as: nothing ran on that host (slots 0) → placed again elsewhere. */
 export const DEAD_BATCH_OUT = '{"plan":{"slots":{"slots":0}},"envelopes":[],"dead":true}';
-export const loadFleetConductorPolicy = (path = fleetConductorPolicyPath()): FleetConductorPolicy => parseFleetConductorPolicyText(readFileSync(path, 'utf8'));
+/** CAPACITY-OPS-VALUES: write.concurrency · board.goals_per_tick_max · placement host lines · capacity.ask.max_extra carry the ledger overlay. */
+export const loadFleetConductorPolicy = (path = fleetConductorPolicyPath()): FleetConductorPolicy => parseFleetConductorPolicyText(withOpsValuesText('fleet-conductor.yaml', readFileSync(path, 'utf8')));
 
 // ── ports (live = ssh · gh door · board CLI · authoring door · resource facts · msg store; sim = fakes) ─────────────
 export interface BatchGoalRow { readonly parent?: string; readonly id: string; readonly goal: string; readonly files: readonly string[]; readonly cellId?: string;
@@ -106,6 +111,8 @@ type MissionRead =
   | { unreachable: string };
 
 export interface ConductorPorts extends ProposalSweepPorts {
+  mergedOnMain?(pr: number): boolean;
+  fleetLead?: FleetDoors;
   authorCap?(now: number): number | null;
   authorSignal?(row: Record<string, unknown>): boolean;
   missionAvailable?(host: string): MissionDoorDecision;
@@ -720,6 +727,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   // dropped or judged blind · one `board-unreadable-hold` row names them
   const unreadableBoards = reads.filter(r => !Array.isArray(r.items) || boardError(r.items) !== null).map(r => r.v);
   const unreadableHold: string[] = [];
+  if (d.ports.fleetLead) await supervise(d, l, roster.onBoard, d.ports.fleetLead);
   if (rp?.predecessorGate) for (const g of Object.values(l.goals)) {
     if (!['routed', 'written', 'verified'].includes(g.status) || g.askRunId) continue;
     const x = roster.onBoard.get(g.id);
@@ -784,7 +792,7 @@ export async function nodeRead(d: ConductorDeps): Promise<Out> {
   for (const g of rewrite) {
     if (g.askRunId) {
       // a harness ask brings its own goal text (no cell to take a contract from) — refused here, before a slot and a launch (terra r2)
-      g.status = 'failed'; g.why = 'ask goal has no complete ## CONTRACT — the launch lint refuses it · add the contract to the goal and ask again';
+      g.status = 'failed'; g.progressAt = d.now.toISOString(); g.why = 'ask goal has no complete ## CONTRACT — the launch lint refuses it · add the contract to the goal and ask again';
       try { appendRunLedgerEntry({ runId: g.askRunId, event: 'fleet-refused', data: { substrate: 'fleet', host: null, reason: g.why, next: 'add the contract and retry' } }, runLedgerDir(dirname(dirname(d.dir)))); }
       catch { /* the run ledger is the ask's observation — the refusal stands in the conductor ledger and its event */ }
       event(d, { kind: 'ask-refused', id: g.id, why: g.why });
@@ -1009,7 +1017,7 @@ function handToRepair(d: ConductorDeps, l: Ledger, g: GoalRow, pr: number, cls: 
   if (!cand) return false;
   const fresh = !l.goals[cand.id];
   if (fresh) l.goals[cand.id] = { ...cand, route: 'goal', why: `${cls} of ${g.id}`, status: 'routed', attempts: 0, at: d.now.toISOString(), triedHosts: [] };
-  g.cls = cls; g.status = 'failed'; g.pr = pr; g.why = `${cls} → ${cand.id}`;
+  g.cls = cls; g.status = 'failed'; g.progressAt = d.now.toISOString(); g.pr = pr; g.why = `${cls} → ${cand.id}`;
   event(d, { kind: 'salvage-repair', cell: g.id, cls, pr, repair: cand.id, fresh });
   return true;
 }
@@ -1022,7 +1030,7 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
   // goal — it was never a person's decision. Not bounded per tick: no host work follows.
   for (const { g, c } of carded.filter(({ g, c }) => c.action === 'next' && c.cls !== g.cls)) {
     event(d, { kind: 'recarded', cell: g.id, from: g.cls ?? null, cls: c.cls, status: 'failed' });
-    g.cls = c.cls; g.status = 'failed'; g.why = `${c.cls} — dropped (nothing left to do)`;
+    g.cls = c.cls; g.status = 'failed'; g.progressAt = d.now.toISOString(); g.why = `${c.cls} — dropped (nothing left to do)`;
   }
   // FLEET-SALVAGE-TO-REPAIR: a card whose work sits on an open PR becomes that PR's repair goal (not bounded per tick — the write
   // node bounds the brain turns, the place node the hosts)
@@ -1050,7 +1058,7 @@ function recardFixed(d: ConductorDeps, l: Ledger): string[] {
       const line = `[on-main → judge] ${c.cls}: main 이 이 칸을 이름한 #${pr}(후보 근거 · 미검증 — 이 goal 의 일인지 모름) — 판정 집사가 계약대로 서명 또는 거절 (지휘자 goal 종료 · done 아님)`;
       if (!d.ports.evidenceAdd?.(g.version, g.id, line)) { event(d, { kind: 'on-main-judge-unwritten', cell: g.id, pr }); continue; }
       event(d, { kind: 'on-main-judge', cell: g.id, cls: c.cls, pr });
-      g.cls = `${c.cls}:on-main`; g.status = 'failed'; g.pr = pr; g.why = `${c.cls} · on main #${pr} → judge`;
+      g.cls = `${c.cls}:on-main`; g.status = 'failed'; g.progressAt = d.now.toISOString(); g.pr = pr; g.why = `${c.cls} · on main #${pr} → judge`;
       judged.push(g.id);
     }
   }
@@ -1347,7 +1355,7 @@ export function nodePlace(d: ConductorDeps): Out {
   const unroutable = queue.filter(g => g.askRunId && (!g.askHost || !hosts.some(h => normalized(h) === normalized(g.askHost!) && d.ports.preemptible?.(h) !== true)));
   for (const g of unroutable) {
     const reason = `host ${g.askHost ?? '?'} is not available for fleet placement`;
-    g.status = 'failed';
+    g.status = 'failed'; g.progressAt = d.now.toISOString();
     g.why = `${reason} · check fleet host and retry`;
     appendRunLedgerEntry({ runId: g.askRunId!, event: 'fleet-refused', data: { substrate: 'fleet', host: g.askHost ?? null, reason, next: 'check fleet host and retry' } }, runLedgerDir(dirname(dirname(d.dir))));
   }
@@ -1592,7 +1600,7 @@ export function nodePlace(d: ConductorDeps): Out {
       for (const g of goals) {
         g.triedHosts = [...new Set([...g.triedHosts, host])];
         if (g.askRunId) {
-          g.status = 'failed';
+          g.status = 'failed'; g.progressAt = d.now.toISOString();
           g.why = `remote launch refused: ${r.detail} · check fleet host and retry`;
           appendRunLedgerEntry({ runId: g.askRunId, event: 'fleet-refused', data: { substrate: 'fleet', host, reason: r.detail, next: 'check fleet host and retry' } }, runLedgerDir(dirname(dirname(d.dir))));
         }
@@ -1647,7 +1655,7 @@ function recordOutput(l: Ledger, g: GoalRow, pr: number, head: string | null, re
 
 function queuePregate(d: ConductorDeps, l: Ledger, g: GoalRow, cr: ChildResult, queued: number[]): void {
   const pr = cr.pr!;
-  g.status = 'done'; g.pr = pr;
+  g.status = 'done'; g.progressAt = d.now.toISOString(); g.pr = pr;
   if (l.pregates[String(pr)]) return;
   l.pregates[String(pr)] = { pr, cell: cr.cell, world: cr.world, version: g.version, state: 'queued', tried: [], requeues: 0, at: d.now.toISOString() };
   queued.push(pr);
@@ -1927,7 +1935,7 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
   b.state = 'harvested'; b.finishedAt = d.now.toISOString(); harvested.push(b.id);
   g.summary = m.summary.slice(-600);
   if (rides) {
-    g.status = 'done'; g.pr = rides.pr;
+    g.status = 'done'; g.progressAt = d.now.toISOString(); g.pr = rides.pr;
     g.why = `linked: the mission's commit ${br.head.slice(0, 12)} rides open PR #${rides.pr} (${rides.via}) · no new PR`;
     const line = `${d.now.toISOString().slice(0, 16)}Z mission ${(b.missionId ?? b.id).slice(0, 8)} → linked to open pr:#${rides.pr} (head ${br.head.slice(0, 12)} · ${rides.via} · MISSION-HARVEST-OPEN-PR-DEDUP)`;
     let evidence = false;
@@ -1936,7 +1944,7 @@ function harvestAdopted(d: ConductorDeps, l: Ledger, b: BatchRow, harvested: str
     return;
   }
   if (v.verdict !== 'ship') {
-    g.status = 'done'; g.pr = null;
+    g.status = 'done'; g.progressAt = d.now.toISOString(); g.pr = null;
     g.why = v.verdict === 'no-change' ? 'no change: the mission left no commits on its branch'
       : `not opened: the mission's commit ${br.head.slice(0, 12)} is in main${v.main && v.main !== br.head ? ` as ${v.main.slice(0, 12)}` : ''}${v.pr ? ` (#${v.pr})` : ''} · ${v.via}`;
     event(d, { kind: `mission-harvest-${v.verdict}`, batch: b.id, goal, cell: a.cell,
@@ -2091,7 +2099,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
         if (view && cr?.pr && view.state === 'OPEN' && view.isDraft && view.branch === proposal.proposal && view.base === proposal.branch
           && !!cr.head && /^[0-9a-f]{7,40}$/i.test(cr.head) && view.head.startsWith(cr.head)) {
           (b.produced ??= {})[g.id] = `proposal:${cr.pr}:${proposal.pr}`;
-          g.status = 'done'; g.pr = cr.pr;
+          g.status = 'done'; g.progressAt = d.now.toISOString(); g.pr = cr.pr;
           proposal.proposalPr = cr.pr; proposal.commented = false;
           postProposalComment(d, proposal, baseline ?? '');
           event(d, { kind: 'foreign-pr-proposal', cell: g.id, pr: proposal.pr, proposalPr: cr.pr, commented: proposal.commented });
@@ -2182,7 +2190,7 @@ export function nodeAutopsy(d: ConductorDeps): Out {
     }
     else if (splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
     else if (c.action === 'retry' || c.action === 'human' || c.action === 'repair') { g.status = 'card'; g.why = `${c.cls}${c.action === 'retry' ? ' · retries spent' : ''}`; }
-    else g.status = 'failed';   // organ (the row above is the evidence) · next (take the next goal)
+    else { g.status = 'failed'; g.progressAt = d.now.toISOString(); }   // organ (the row above is the evidence) · next (take the next goal)
     decided[g.id] = `${c.cls}→${g.status}`;
   }
   saveLedger(d, l);
@@ -2210,10 +2218,14 @@ export function nodeCards(d: ConductorDeps): Out {
 // ── pregate ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 class PregateTickExpired extends Error {}
 
+/** FLEET-PREGATE-RED-REPAIR-CHECKLIST-ELAN: the board kind a pregate row's version names (pregate.repair_boards · first match) · null = unknown. */
+export const pregateBoardKind = (p: FleetConductorPolicy, version: string): string | null => p.pregate.repairBoards.find(b => b.version.test(version))?.kind ?? null;
+
 function routePregateRed(
-  d: ConductorDeps, r: PregateRow, lastLine: string, ioTimeout: () => number, checkBudget: () => void,
+  d: ConductorDeps, l: Ledger, r: PregateRow, lastLine: string, ioTimeout: () => number, checkBudget: () => void,
 ): void {
-  if (!d.ports.pregateRedEvidence || !d.ports.addPregateRepair || !r.host || r.repairCell) return;
+  const boardKind = r.version ? pregateBoardKind(d.policy, r.version) : 'checklist';
+  if (!d.ports.pregateRedEvidence || (boardKind === 'checklist' && !d.ports.addPregateRepair) || !r.host || r.repairCell) return;
   const ref = readPregateRed(lastLine);
   const evidence = ref && d.ports.pregateRedEvidence(r.pr, r.host, ref.path, ioTimeout());
   const kind = ref && evidence && classifyPregateRed(ref.digest, evidence.receipt, evidence.focused, r.pr, r.head);
@@ -2228,6 +2240,10 @@ function routePregateRed(
     return;
   }
 
+  if (d.ports.mergedOnMain?.(r.pr) && d.policy.pregate.doneStates.includes('MERGED')) {
+    r.state = 'merged';
+    return;
+  }
   const pr = d.ports.prView(r.pr, ioTimeout());
   if (!pr) return; // Read again next tick before registering work for this head.
   if (pr.state !== 'OPEN') {
@@ -2240,14 +2256,35 @@ function routePregateRed(
     return;
   }
 
+  // The board kind decides the writer: an elan version is no checklist board (`checklist add` refused it «체크리스트 판이 아니다: elan» every tick).
+  if (!boardKind) {
+    r.state = 'error'; r.why = `Pregate RED repair refused: unknown board kind for version «${r.version}»`;
+    event(d, { kind: 'pregate-red-repair-refused', pr: r.pr, head: r.head, version: r.version, why: r.why });
+    return;
+  }
   try {
     checkBudget();
+    if (boardKind === 'elan') {
+      const { idPrefix, priority } = loadRepairCellPolicy().cell;
+      const id = `${idPrefix}${r.pr}`;
+      const done = `Fix the sealed pregate failure on PR #${r.pr} and obtain a green pregate on its new head`;
+      const prior = l.goals[id];
+      if (!prior || ['failed', 'card', 'carded', 'done'].includes(prior.status)) {
+        l.goals[id] = { id, version: r.version!, kind: kindOf(id, d.policy), world: worldOf(id, d.policy), priority, title: `Repair pregate RED on PR #${r.pr}`, done,
+          route: 'goal', why: `Sealed RED at ${r.head} on ${r.host}`, status: 'routed', attempts: prior?.attempts ?? 0, at: d.now.toISOString(), triedHosts: [],
+          repairHead: r.head ?? undefined, contract: repairCellContract(id, r.pr, 'pregate-red', done) };
+      }
+      r.repairCell = id;
+      event(d, { kind: 'pregate-red-repair', pr: r.pr, head: r.head, cell: id, version: r.version, board: boardKind });
+      return;
+    }
     const boards = r.version ? [r.version] : d.ports.boards(0);
     const version = Array.isArray(boards) ? boards[0] : null;
     if (!version) throw new Error('No board available for pregate repair');
     const { idPrefix, priority, owner, dispatchKind } = loadRepairCellPolicy().cell;
     const id = `${idPrefix}${r.pr}`;
     const doneCriterion = `Fix the sealed pregate failure on PR #${r.pr} and obtain a green pregate on its new head`;
+    if (!d.ports.addPregateRepair) throw new Error('Pregate repair door unavailable');
     const repairVersion = d.ports.addPregateRepair(version, {
       id, title: `Repair pregate RED on PR #${r.pr}`, priority, owner, dispatchKind, doneCriterion,
       body: `Sealed RED at ${r.head} on ${r.host}. Receipt: ${ref.path}`,
@@ -2303,7 +2340,7 @@ export function nodePregate(d: ConductorDeps): Out {
   for (const [index, r] of polls.entries()) {
     if (clock() >= deadline) return partial([...polls.slice(index), ...queued()], r.pr);
     const repair = (lastLine: string) => {
-      try { routePregateRed(d, r, lastLine, ioTimeout, remainingTime); }
+      try { routePregateRed(d, l, r, lastLine, ioTimeout, remainingTime); }
       catch (e) {
         if (!(e instanceof PregateTickExpired)) throw e;
       }
@@ -2411,16 +2448,23 @@ export async function nodePass(d: ConductorDeps): Promise<Out> {
     if (!(r.cell && r.world && r.version)) return false;
     if (!boards.has(r.version)) boards.set(r.version, await readBoard(r.version));
     const item = boards.get(r.version)?.find(x => x.id === r.cell);
-    const next = item ? evidenceDone(item.doneCriterion ?? '', r.cell, r.world, r.pr, d.policy) : null;
-    if (item && next === null) return true;   // the board already names it
-    return next !== null && d.ports.boardSet(r.cell, r.version, next);
+    const next = item ? evidenceDone(item.doneCriterion ?? '', r.cell, r.world, r.pr, d.policy, cellContractOf(item)) : null;
+    if (!item || (next !== null && !d.ports.boardSet(r.cell, r.version, next))) return false;
+    if (!r.cell.startsWith('SCENE-AUTHOR-')) return true;
+    // Only the generated binding can name another cell. Never parse the quoted contract text.
+    const binding = /^judge-scene-author (\S+) (\S+)$/mu.exec(item.source ?? '');
+    if (!binding || sceneAuthorId(binding[1]!, binding[2]!) !== r.cell ||
+        cellContractOf(item)?.core[0]?.proof.ref !== binding[2]) return false;
+    return d.ports.evidenceAdd?.(r.version, binding[1]!, `Scene ${binding[2]} · pull/${r.pr}`) ?? false;
   };
   const merged: number[] = [];
   for (const r of Object.values(l.pregates).filter(x => x.state === 'pass' || x.state === 'merged')) {
     // FLEET-PREGATE-MERGED-IS-DONE: a merged PR is done — the cell's evidence line, no ready, no requeue
+    if (r.state !== 'merged' && d.policy.pregate.doneStates.includes('MERGED') && d.ports.mergedOnMain?.(r.pr)) r.state = 'merged';
     const view = r.state === 'merged' ? null : d.ports.prView(r.pr);
     if (r.state === 'merged' || (view && d.policy.pregate.doneStates.includes(view.state))) {
       const evidence = await evidenceFor(r);
+      if (!evidence && r.cell?.startsWith('SCENE-AUTHOR-')) { skipped[String(r.pr)] = 'Scene evidence pending — retry next tick'; continue; }
       r.state = 'handled'; r.why = 'merged'; merged.push(r.pr);
       event(d, { kind: 'merged-done', pr: r.pr, cell: r.cell, evidence });
       continue;
@@ -2431,7 +2475,7 @@ export async function nodePass(d: ConductorDeps): Promise<Out> {
     // stays «pass» and asks again each tick (#46668 r1 ②): the parent landed → picked up again on main (pregate again at its head —
     // the gate merges main — then ready ⊕ lane as any harvested PR) · the parent closed unmerged → left to a person · unread → next tick
     if (r.lane?.stackedOn) {
-      const up = d.ports.prView(r.lane.stackedOn);
+      const up = d.ports.mergedOnMain?.(r.lane.stackedOn) ? { state: 'MERGED' } : d.ports.prView(r.lane.stackedOn);
       const ps = !up ? 'unread' : d.policy.pregate.doneStates.includes(up.state) ? 'merged' : up.state === 'OPEN' ? 'open' : 'closed';
       if (ps === 'merged') {
         event(d, { kind: 'mission-harvest-unstacked', pr: r.pr, cell: r.cell, parent: r.lane.stackedOn });
@@ -2517,6 +2561,7 @@ export async function nodePass(d: ConductorDeps): Promise<Out> {
       }
     }
     const evidence = await evidenceFor(r);
+    if (!evidence && r.cell?.startsWith('SCENE-AUTHOR-')) { skipped[String(r.pr)] = 'Scene evidence pending — retry next tick'; continue; }
     // MISSION-AUTO-HARVEST: the GREEN head rides hq-lane by the cell priority with its receipt · the cell evidence names PR · head · receipt
     // #46668 r1 ①: a write that failed is retried on the next ticks (only the part still missing — a lane line written once is never
     // written again: the train may have taken it) · after pass_retry_max ticks the row is left to a person with the reason
@@ -2933,7 +2978,9 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
     const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
     return runGhCliWithResult(['api', '--method', 'PATCH', 'repos/{owner}/{repo}/pulls/' + pr, '-f', field], { cwd }).ok;
   };
+  const { mergedOnMain, gitAt } = require('../../land-graph/landed-local.js') as typeof import('../../land-graph/landed-local.js');
   const ports: ConductorPorts = {
+    mergedOnMain: mergedOnMain(stateRoot, gitAt(cwd)),
     prepareActivity: async () => {
       activity = undefined;
       try {
@@ -3012,7 +3059,7 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       const kc = require('../../res-graphs/kpi-capacity.js') as typeof import('../../res-graphs/kpi-capacity.js');
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { resRoot } = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
-      writeJson(kc.spotAskPath(resRoot(seatState)), { at: new Date().toISOString(), ...ask, by: 'DSP' });
+      writeJson(kc.spotAskPath(resRoot(seatState)), { at: new Date().toISOString(), ...ask, stage: 'impl', by: 'DSP' });
       return true;
     },
     boardList: async (version) => {
@@ -3375,6 +3422,19 @@ ${cmd}`, pl.readTimeoutSec).status === 0;
         : { error: `branch read: ${String(r.stderr || r.error || `exit ${r.status}`).trim().slice(-200)}` };
     },
     mainSubjects: (n) => liveMainSubjects(at(policy.ship.cwd), policy, n),
+    fleetLead: {
+      railDir: join(seatState, 'OP', 'rail'),
+      sinceInstall: sha => {
+        const n = policy.autopsy.onMainScan;
+        if (!liveMainSubjectsRead(cwd, policy, n)) return null;
+        const r = spawnSync('git', ['log', '--first-parent', '-n', String(n), '--format=%s', sha + '..' + CONDUCTOR_MAIN_REF],
+          { cwd, encoding: 'utf8', timeout: policy.ship.timeoutSec * 1000 });
+        return r.status === 0 ? r.stdout.split('\n') : null;
+      },
+      railNow: id => spawnElanousSync(['loop', 'trigger', 'emit', 'rail.now', '--data', 'actor=FLEET-LEAD', 'why=' + id, '--json'],
+        { stateDir: stateRoot, timeout: policy.ship.timeoutSec * 1000 }).status === 0,
+      canary: request => launchCanary(stateRoot, request),
+    },
     mainSubjectsRead: (n) => liveMainSubjectsRead(at(policy.ship.cwd), policy, n),
     missionInMain: (input) => liveMissionInMain(input, policy, at(policy.ship.cwd)),
     missionInPr: (input) => liveMissionInMain(input, policy, at(policy.ship.cwd)),

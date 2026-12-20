@@ -273,7 +273,7 @@ export async function liveElanImplementWorld(stateRoot: string, actor: string): 
 }
 
 /** The conductor's repair door as an Elan uses it (the same wiring the task Elans' code organ uses — elan-template-run overflowFleet). */
-export function liveRepairConductorFleet(stateRoot: string): import('../../worker/fleet.js').WorkerFleet {
+export function liveRepairConductorFleet(stateRoot: string) {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { conductorOverflowFleet } = require('../fleet-conductor/external-goal.js') as typeof import('../fleet-conductor/external-goal.js');
   // eslint-disable-next-line @typescript-eslint/no-require-imports

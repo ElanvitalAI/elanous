@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/REMOTE-CHILD-TEST-UNIVERSE-4": {
+      "expect": "green",
+      "reason": "Nine independent overflow launches execute the child and record startup across test, sim and prod parents",
+      "greenSince": "2026-12-07"
+    }
+  }
+}

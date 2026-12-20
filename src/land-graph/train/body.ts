@@ -144,6 +144,8 @@ export interface TrainPorts {
   /** Wait this long (live: a timer · sims: the virtual clock) — absent = a real timer. */
   wait?(ms: number): Promise<void>;
   /** Whether to defer the security review until after landing. */
+  deferredCheck?(car: Car, sha?: string): Promise<void>;
+  deferredFailure?(car: Car, detail: string): void;
   postLand?: () => boolean;
   review?(car: Car): Promise<ReviewResult>;
   /** A stacked-fix request to the car's author (a real security-4 defect). */
@@ -793,7 +795,21 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
           if (rep?.requested) out.sentBack.push({ pr: car.pr, why: `smart merge requested (stale base): ${rep.note}` });
           else { out.refused.push({ pr: car.pr, head: car.head, why: r.detail.slice(0, 300) }); failures.push({ car, kind: 'refused', why: r.detail.slice(0, 300) }); }
         }
-        ports.ledger({ event: r.landed ? 'train.landed' : r.held ? 'train.land-held' : 'train.land-refused', run: runTag, train: c.id, pr: car.pr, head: car.head, detail: r.detail.slice(0, 300), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) });
+        const deferred = car.receipt.startsWith('opwaiver-');
+        ports.ledger({ ...(deferred ? { pregate: 'post-land' } : {}), event: r.landed ? 'train.landed' : r.held ? 'train.land-held' : 'train.land-refused', run: runTag, train: c.id, pr: car.pr, head: car.head, detail: r.detail.slice(0, 300), ...(r.mergeSha ? { mergeSha: r.mergeSha } : {}) });
+        if (r.landed && deferred) {
+          const event = { event: 'train.post-pregate', pr: car.pr, head: car.head, mergeSha: r.mergeSha };
+          try {
+            if (!ports.deferredCheck) throw Error('Deferred check unavailable');
+            await ports.deferredCheck(car, r.mergeSha);
+            ports.ledger({ ...event, verdict: 'green' });
+          } catch (error) {
+            const detail = String(error).slice(-1800);
+            ports.ledger({ ...event, verdict: 'red', detail });
+            try { ports.deferredFailure!(car, detail); }
+            catch (e) { ports.ledger({ ...event, verdict: 'handoff-failed', detail: String(e) }); }
+          }
+        }
         if (r.guardInfra) {
           for (const later of c.cars.slice(index + 1)) out.sentBack.push({ pr: later.pr, why: 'land guard infrastructure failure — train stopped' });
           dropSpeculation('land guard infrastructure failure');

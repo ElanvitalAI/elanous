@@ -33,6 +33,7 @@ export function isResourceKnob(policy: PhasePolicy, owner: string, knob: string)
 export interface ExcludedSimKnob { readonly owner: string; readonly knob: string; readonly why: string }
 export interface PhasePolicy {
   readonly schema: string; readonly calibrator: string; readonly decider: string; readonly defaultPhase: string;
+  readonly expiryWarningMin: number;
   readonly phases: Readonly<Record<string, PhaseDef>>;
   readonly budgetCaps: readonly BudgetCapSource[];
   readonly observed: { readonly everyMin: number; readonly staleAfterMin: number; readonly divergeTicks: number };
@@ -100,6 +101,7 @@ export function parsePhasePolicy(doc: unknown): PhasePolicy {
     return { owner: addr(e.owner, `${at}.owner`), knob: e.knob as string, why: typeof e.why === 'string' ? e.why : '' };
   });
   return {
+    expiryWarningMin: num(d, 'expiry_warning_min', 'phase', 1),
     schema: PHASE_SCHEMA, calibrator: addr(d.calibrator, 'calibrator'), decider: addr(d.decider, 'decider'), defaultPhase, phases, budgetCaps,
     observed: { everyMin: num(o, 'every_min', 'observed', 1), staleAfterMin: num(o, 'stale_after_min', 'observed', 1), divergeTicks: num(o, 'diverge_ticks', 'observed', 1) },
     calibration: { everyMin: num(c, 'every_min', 'calibration', 1), gapBigPct: num(c, 'gap_big_pct', 'calibration'), effectWindowMin: num(c, 'effect_window_min', 'calibration', 1),
@@ -222,6 +224,9 @@ export interface IncidentRow extends RowBase { readonly type: 'incident'; readon
 export interface PhaseRequestRow extends RowBase { readonly type: 'phase-request'; readonly phase: string; readonly of: string; readonly cause: string; readonly decision: 'approved' | 'refused'; readonly desiredId: string | null }
 export interface ResolvedRow extends RowBase { readonly type: 'resolved'; readonly cause: string; readonly of: string | null }
 export interface RefusalRow extends RowBase { readonly type: 'refusal'; readonly decision: 'refused'; readonly request: Record<string, unknown>; readonly breaches: readonly { key: string; asked: number; cap: number; source: string }[] }
+export interface ExpiryWarningRow extends RowBase {
+  readonly type: 'expiry-warning'; readonly decision: 'expiring'; readonly of: string; readonly phase: string; readonly until: string;
+}
 export interface ExpiredRow extends RowBase { readonly type: 'expired'; readonly decision: 'expired'; readonly of: string; readonly phase: string }
 export interface KnobObs { readonly want: number; readonly actual: number; readonly base: number }
 export interface ObservedRow extends RowBase { readonly type: 'observed'; readonly actor: string; readonly phase: string; readonly desiredId: string | null; readonly knobs: Readonly<Record<string, KnobObs>>; readonly ok: boolean; readonly dissent?: string }
@@ -261,7 +266,7 @@ export interface ResourcePlanRow extends RowBase {
   readonly simCaps?: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, number>>>>>>;
 }
 export interface SignatureRow extends RowBase { readonly type: 'signature'; readonly of: string; readonly decision: 'approved' | 'refused' }
-export type PhaseRow = DesiredRow | RefusalRow | ExpiredRow | ObservedRow | CapacityRow | CalibrationRow | ProposalRow | JobRow | ResourcePlanRow | SignatureRow | IncidentRow | PhaseRequestRow | ResolvedRow | OpCardRow | EscalationRow | VerifyRow;
+export type PhaseRow = DesiredRow | RefusalRow | ExpiryWarningRow | ExpiredRow | ObservedRow | CapacityRow | CalibrationRow | ProposalRow | JobRow | ResourcePlanRow | SignatureRow | IncidentRow | PhaseRequestRow | ResolvedRow | OpCardRow | EscalationRow | VerifyRow;
 
 /** The newest resource plan GUARDIAN signed (approved) · its age · null = none. */
 export function signedResourcePlan(rows: readonly PhaseRow[]): ResourcePlanRow | null {

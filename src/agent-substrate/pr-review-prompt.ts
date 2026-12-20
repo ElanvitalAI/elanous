@@ -1,3 +1,4 @@
+import { functionExcerpt, partialSourceNotice } from './review-changed-functions.js';
 import { isAbsolute, resolve } from 'node:path';
 import promptPolicy from '../../graphs/policies/pr-review-prompt.yaml';
 import type { ReferencedFileReader } from '../self-implement/goal-file-reader.js';
@@ -323,7 +324,8 @@ export function diffSection(
 /** post-PR 리뷰 프롬프트 — critic(read-only) 계약. diff scope-guard 가 아니라 산출물 correctness/설계 검증.
  *  첫 줄 VERDICT 고정(결정론 파싱)·이후 MUST-FIX/SHOULD-FIX 섹션. */
 function referencedRepositoryPaths(prDiff: string): string[] {
-  const changed = [...prDiff.matchAll(/^diff --git a\/(.+?) b\//gm)].map((match) => match[1]!);
+  const changed = splitDiffByFile(prDiff).flatMap(chunk =>
+    reviewerContextDiffPath(chunk, 'b') ?? /^diff --git a\/.+? b\/(.+)$/m.exec(chunk)?.[1] ?? []);
   const mentioned = [...prDiff.matchAll(/(?<![\w/])(?:src|test|docs|scripts)\/[\w.@/-]+/g)].map((match) => match[0]!);
   return [...new Set([...changed, ...mentioned])];
 }
@@ -358,6 +360,7 @@ export function reviewerContextDiffPath(chunk: string, side: 'a' | 'b' = 'a'): s
 function budgetReviewerContextWithParts(
   items: readonly ReviewerContextItem[],
   maxChars: number,
+  prDiff?: string,
 ): { budget: ReviewerContextBudget; partsByItem: (string | undefined)[] } {
   const fullText = items.map((item) => `### ${item.label}\n${item.body}`).join('\n\n');
   if (items.length === 0) {
@@ -369,6 +372,15 @@ function budgetReviewerContextWithParts(
     const header = `### ${item.label}\n`;
     const fullItem = `${header}${item.body}`;
     if (fullItem.length <= budget) return fullItem;
+    if (prDiff && !item.image && budget > header.length + partialSourceNotice.length) {
+      const chunk = splitDiffByFile(prDiff).find(chunk => {
+        const path = reviewerContextDiffPath(chunk, 'b');
+        return path && contextMatchesDiffPath(item.label, new Set([path]));
+      });
+      const prefix = `${header}[${partialSourceNotice}]\n`;
+      const excerpt = chunk && functionExcerpt(item.label, item.body, chunk, budget - prefix.length);
+      if (excerpt) return prefix + excerpt;
+    }
     const markerFor = (omitted: number) => `\n... [${omitted} chars omitted from reviewer context item] ...`;
     let marker = markerFor(item.body.length);
     if (header.length + marker.length > budget) return undefined;
@@ -465,7 +477,7 @@ function reviewerContextSection(
     ? `## Reviewer-provided context (budget-truncated: ${budget.shownChars}/${budget.totalChars} chars shown, ${diffShownPercent(budget.shownChars, budget.totalChars)}%; ${itemStatus})`
     : `## Reviewer-provided context (${itemStatus})`;
   return ['', ...(budget.truncated ? [
-    '[NOTE] Reviewer context is incomplete because it exceeded the context budget. Do not infer that a file or implementation is missing from this excerpt. Mark claims requiring unseen context as unverified and request the missing evidence; only raise blockers supported by visible evidence.',
+    '[NOTE] Reviewer context is incomplete because it exceeded the context budget. Do not infer that a file or implementation is missing from this excerpt. Mark claims requiring unseen context as unverified and request the missing file or line range in the REQUIREMENTS section. Only raise blockers supported by visible evidence.',
   ] : []), heading, budget.text];
 }
 
@@ -483,24 +495,30 @@ export function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetR
   for (const path of paths.slice(0, REFERENCED_CONTEXT_MAX_FILES)) {
     const result = input.readReferencedFile(path);
     if (result.kind !== 'ok') continue;
-    count += 1;
-    const remaining = REFERENCED_CONTEXT_MAX_CHARS - chars;
-    if (remaining <= 0) break;
+    count += 1; // Successful reads include a file that could not fit in the prompt.
+    const remaining = REFERENCED_CONTEXT_MAX_CHARS - chars - (parts.length ? 2 : 0);
     const header = `### ${path}\n`;
-    let contents = result.contents.slice(0, Math.min(REFERENCED_CONTEXT_MAX_CHARS_PER_FILE, remaining - header.length));
-    let marker = contents.length < result.contents.length
-      ? `\n... [${result.contents.length - contents.length} chars omitted from referenced file] ...`
-      : '';
-    if (header.length + contents.length + marker.length > remaining) {
-      contents = result.contents.slice(0, Math.max(0, remaining - header.length - marker.length));
-      marker = `\n... [${result.contents.length - contents.length} chars omitted from referenced file] ...`;
+    const limit = Math.min(REFERENCED_CONTEXT_MAX_CHARS_PER_FILE, remaining - header.length);
+    let contents = result.contents;
+    if (contents.length > limit) {
+      const notice = `[${partialSourceNotice}]\n`;
+      if (limit <= notice.length) break;
+      const diff = splitDiffByFile(input.prDiff).find(chunk => reviewerContextDiffPath(chunk, 'b') === path);
+      const available = limit - notice.length;
+      const excerpt = diff && functionExcerpt(path, contents, diff, available);
+      if (excerpt) {
+        contents = notice + excerpt;
+      } else {
+        const marker = (n: number) => `\n... [${n} chars omitted from referenced file] ...`;
+        const take = available - marker(contents.length).length;
+        if (take <= 0) break;
+        contents = notice + contents.slice(0, take) + marker(contents.length - take);
+      }
     }
-    const part = `${header}${contents}${marker}`;
-    if (part.length > remaining) break;
-    parts.push(part);
-    chars += part.length;
+    chars += header.length + contents.length + (parts.length ? 2 : 0);
+    parts.push(header + contents);
   }
-  const omitted = paths.length - count;
+  const omitted = paths.length - parts.length;
   if (omitted > 0 && chars < REFERENCED_CONTEXT_MAX_CHARS) {
     parts.push(`... [${omitted} referenced file(s) not included within context budget] ...`);
   }
@@ -518,7 +536,8 @@ export function buildReviewPrompt(
   input: ReviewInput,
   budget: DiffBudgetResult = budgetedDiff(input.prDiff),
   referencedContext = '',
-  reviewerContextBudget = input.reviewerContext?.length ? budgetReviewerContext(input.reviewerContext) : undefined,
+  reviewerContextBudget = input.reviewerContext?.length
+    ? budgetReviewerContextWithParts(input.reviewerContext, REVIEWER_CONTEXT_MAX_CHARS, input.prDiff).budget : undefined,
 ): string {
   const securityOnly = isSecurityOnlyReview(input);
   const phaseIntent = capIntent(input.phaseIntent);

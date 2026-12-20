@@ -33,6 +33,7 @@
  * 판단 근거 = each row's result · why · resolved rules · receipt verdict / 수복과 인계 = the repair push (the land graph lands the new
  * head on its kept or focused receipt) · the rework case ladder (writer → coordinator → eln OP) · unrepairable = off the land line.
  */
+import { ownRevertHeads } from './own-revert.js';
 import { createHash } from 'node:crypto';
 import { debug } from '../../debug/log.js';
 import { checkConcurrentDefinitions, concurrentDefinitionCard } from './semantic-guard.js';
@@ -288,7 +289,7 @@ export interface RepairOutcome {
 }
 export const REPAIR_TRAILER = 'Repair-Lane: landing-heal';
 
-export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push'>,
+export function repairPr(req: Pick<SmartMergeRequest, 'repo' | 'pr' | 'head' | 'branch' | 'lockDir' | 'mainRef' | 'stillOpen' | 'gitFor' | 'handBusyCheck' | 'push' | 'onPushAttempt'>,
   policy: RepairPolicy, d: { exec: Exec; focused: Focused }, fast = false): RepairOutcome {
   const out: { receipt?: Receipt; red?: string; transient?: string } = {}; const touched: string[] = [];
   // REPAIR-DIRTY-WORKTREE-ISOLATE: the hand's tree is only READ (named in the why) — the refresh below never waits on it.
@@ -423,7 +424,7 @@ export function landExcludedDetail(stateRoot: string, prs: readonly { number: nu
 }
 
 export interface TargetPr { number: number; head: string; branch: string | null; draft?: boolean; crossRepo?: boolean; base?: string; createdAt?: string }
-export interface LandRow { at: string; pr: number; head: string; event: string; cls?: string; why?: string; result?: string; synthetic?: boolean; engineHash?: string }
+export interface LandRow { at: string; pr: number; head: string; event: string; action?: string; cls?: string; why?: string; result?: string; synthetic?: boolean; engineHash?: string }
 export interface TriageRow { pr: number; head: string; cls: string; why: string }
 /** ③ pre-sort class (cheap · `git merge-tree` without a worktree): a vanished · b mechanical (fast lane, no focused run) ·
  *  c semantic (straight to the writer's rework case — no repair slot) · d normal repair. */
@@ -488,6 +489,10 @@ export function selectTargets(o: {
   const done = new Set(o.repairRows.filter(r => r.result === 'repaired').map(r => `${r.pr}@${r.head}`));
   // A main merge cannot fix a ratchet refusal on this exact head. A new head may be considered again.
   const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight' && !/STOP preflight rc=2\b/.test(r.why ?? '')).map(r => `${r.pr}@${r.head}`));
+  // A main merge cannot change the author's diff. Leave the head with the land incident
+  // until the guard is re-judged (including a body-only correction) or a new head arrives.
+  // Do not write a rework row: it would block that same-head re-judgment.
+  const ownReverts = ownRevertHeads(o.landRows, o.nowMs);
   const all: Target[] = [];
   const fleetClaimed: FleetClaimedPr[] = [];
   const selectedPrs = new Set<number>();
@@ -499,7 +504,7 @@ export function selectTargets(o: {
     // graph then skipped. A draft takes no repair slot; marked ready, it is refused for churn and comes back here on that head.
     if (p.draft) continue;
     const k = `${p.number}@${p.head}`;
-    if (ex.has(k) || done.has(k) || ratchetRefused.has(k)) continue; // ratchetRefused: a main merge cannot fix a ratchet refusal on this exact head (supersedes-side fix, #41423)
+    if (ownReverts.has(k) || ex.has(k) || done.has(k) || ratchetRefused.has(k)) continue; // ratchetRefused: a main merge cannot fix a ratchet refusal on this exact head (supersedes-side fix, #41423)
     const churnRows = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && Date.parse(r.at) >= since &&
       ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')));
     const refusals = churnRows.length;

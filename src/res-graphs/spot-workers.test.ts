@@ -345,7 +345,7 @@ test('SPOT-JOIN-HQ-KEY: the actuator refuses a launch before any cloud call when
     spawnSync('mkdir', ['-p', bin]);
     for (const c of ['aws', 'gcloud', 'eln']) { writeFileSync(join(bin, c), `#!/bin/bash\necho "${c} $*" >> "${home}/calls.log"\n`); spawnSync('chmod', ['+x', join(bin, c)]); }
     const act = join(import.meta.dir, '..', '..', 'scripts', 'res', 'spot-actuator.sh');
-    const offer = (key: string) => JSON.stringify({ provider: 'aws', market: 'spot', region: 'ap-northeast-2', zone: 'ap-northeast-2a', type: 'm7g.2xlarge', imageFamily: 'golden-aws', sshKey: key, joinBucket: 'b' });
+    const offer = (key: string) => JSON.stringify({ provider: 'aws', market: 'spot', region: 'ap-northeast-2', zone: 'ap-northeast-2a', type: 'm7g.2xlarge', imageFamily: 'golden-aws', sshKey: key, joinBucket: 'b', joinKeySecret: 'SIM_KEY', tailnetTag: 'tag:sim' });
     const r = spawnSync('bash', [act, 'launch', 'spot-aws-test-k3y', offer(join(home, 'no-such-key'))], { encoding: 'utf8', env: { ...process.env, HOME: home } });
     expect(r.status).toBe(2);
     expect(r.stdout).toContain('missing');
@@ -362,11 +362,14 @@ test('SPOT-CATCHUP-TO-HQ: catch-up moves an old golden-image eln to the HQ commi
   const p = loadSpotPolicy();
   const sha = '91b5660089593eec2a6b5974ac8925f20f34b71c';
   expect(catchupArg(p, sha)).toMatchObject({ wantSha: sha, sourceDir: 'source/elanous-ready', aptPackages: ['ripgrep', 'zsh'] });
-  const { nativePackages, repoPaths } = catchupArg(p, null);
+  const { nativePackages, repoPaths, checkoutScript } = catchupArg(p, null);
+  expect(checkoutScript).toContain('git clone');
+  expect(repoPaths).toContain(loadFleetConductorPolicy().placement.remoteRepo.replace(/^~\//, ''));
   expect(nativePackages).toContain('node-pty@^1.1.0');
-  expect(catchupArg(p, null)).toEqual({ nativePackages, repoPaths, aptPackages: ['ripgrep', 'zsh'] });
-  expect(catchupArg(p, 'not-a-sha')).toEqual({ nativePackages, repoPaths, aptPackages: ['ripgrep', 'zsh'] });
-  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual({ nativePackages, repoPaths, aptPackages: ['ripgrep', 'zsh'] });
+  const checkOnly = { nativePackages, repoPaths, checkoutScript, aptPackages: ['ripgrep', 'zsh'] };
+  expect(catchupArg(p, null)).toEqual(checkOnly);
+  expect(catchupArg(p, 'not-a-sha')).toEqual(checkOnly);
+  expect(catchupArg({ ...p, onboard: { ...p.onboard, catchupSourceDir: null } }, sha)).toEqual(checkOnly);
   // the actuator: a worker already at the commit passes without touching the checkout; an older one runs the update, then must match
   const home = mkdtempSync(join(tmpdir(), 'spot-cu-'));
   try {

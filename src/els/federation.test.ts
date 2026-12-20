@@ -257,6 +257,7 @@ test('origin foreground kind survives the HTTP and federation listing', async ()
     const { fed } = federation({ hosts: [hostA], remote: { 'host-a': () => ({ status: origin.status, body: JSON.parse(origin.body) }) } });
     const listed = JSON.parse((await fed.list()).message);
     const pane = listed.panes.find((row: { host: string }) => row.host === 'host-a');
+    expect(pane.pid).toBe(42);
     expect([pane.seat, pane.kind, pane.activityState]).toEqual(['TC', 'codex', 'idle']);
   } finally { owner.stopAll(); }
 });

@@ -78,7 +78,20 @@ export function gateStageSlots(o: { actions?: string[]; verifyStage?: VerifyStag
     // hosts left the lane is host loss, not a structure fault — one `kept` row lifts it (the lost hosts named) and this tick's
     // up-step is recalculated on the lane without them (the normal knob row below).
     const lost = last ? lostLaneHosts(last, st.lane) : [];
-    if (last && lost.length) {
+    // A spot can rejoin without losing any of the original hosts. Only retry a measured
+    // host-bound freeze when live dispatch now has both work and room beyond the cap.
+    const before = last?.reading;
+    const priorRoom = before?.hostRoom;
+    const recovered = s === 'test' && last && !lost.length && o.verifyStage && before &&
+      priorRoom != null && before.capRoom != null && priorRoom <= before.capRoom
+      ? sample(s, st.prev) : null;
+    if (last && priorRoom != null && recovered && recovered.hostRoom != null && recovered.capRoom != null &&
+        recovered.hostRoom > recovered.capRoom && recovered.hostRoom > priorRoom &&
+        recovered.demand > recovered.capRoom && recovered.demand >= (o.elanPolicy.knob.stageMinValidDemand ?? 0)) {
+      rows.push({ ...last, id: `${o.elan}:${stageKnob(s)}:room-recovered:${o.now.toISOString()}`, from: st.prev, to: st.prev,
+        status: 'kept', at: o.now.toISOString(), reading: recovered,
+        why: `Pregate room recovered from ${priorRoom} to ${recovered.hostRoom} with ${recovered.demand} runnable jobs and ${recovered.capRoom} cap slots free` });
+    } else if (last && lost.length) {
       rows.push({ ...last, id: `${o.elan}:${stageKnob(s)}:host-loss:${o.now.toISOString()}`, from: st.prev, to: st.prev, status: 'kept', at: o.now.toISOString(),
         why: `host loss: ${lost.join(',')} left the lane after the ${last.at} freeze — recalculated without them (not a structure fault)` });
     } else if (last) {

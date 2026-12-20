@@ -108,17 +108,17 @@ describe('session picker modal', () => {
   test('onAccept delivers the selected session', () => {
     const registry = makeRegistry();
     const a = registry.spawn({ title: 'alpha', cwd: '/tmp/a' }, { termCols: 100, termRows: 30 });
-    let accepted: TerminalSession | null = null;
+    const capture: { accepted?: TerminalSession } = {};
     const m = createSessionPickerModal({
       registry,
       bounds: { row: 3, col: 2, width: 80, height: 12 },
       width: 80,
-      onAccept: (s) => { accepted = s; },
+      onAccept: (s) => { capture.accepted = s; },
     });
     m.accept();
     // No detach tests here — picker only selects, caller does the
     // attach.
-    expect(accepted?.id).toBe(a.id);
+    expect(capture.accepted?.id).toBe(a.id);
   });
 
   test('empty registry shows no items', () => {

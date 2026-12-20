@@ -3,16 +3,11 @@
 // S: the launchd wrapper seat-state/RES-INFRA/pool-gate.py (every 5 min) probed each Pod pool member (ⓐ registry name ⓑ image tag
 //    == pin ⓒ one real credential call) and rewrote harness.podPool from a literal member list — OP retired it 12-17 (it fought the
 //    guardian's single write door). kit/res-ops/pool-gate.ts kept only the decision rules: nothing probed, nothing ran, nothing wrote.
-// C: harness.podPool has ONE writer now (the guardian act door) and the write must be atomic against every config writer
-//    (#47535 r1f ①) — user-config/cas.ts compare-and-set under the shared `<config>.lock`.
-// A: one act door `harness-pod-pool-gate` (coordinator-authority organs.guardian): members = the CURRENT spec (no host literal) →
-//    the probe port per member (read-only: no rename, no image copy — repairs stay RES / TC) → the shared engine (evaluatePoolGate:
-//    credential cache · single-flight busy) → a RED member's cap → 0 (its cap remembered · only ever added) · a GREEN member at 0 =
-//    a restore PROPOSAL (row ⊕ one guardian card · #47623 r1d scope cut: no automatic restore) · an unmeasured member untouched ·
-//    never every member at 0 (the local member stays live, else no write) → the applied record durable first → CAS write → read back.
-// 세 얼굴: 관측 = acts.jsonl ⊕ undo/<…>-applied.json ⊕ pod-pool-gate-state.json (verdicts · remembered caps · cred cache) ⊕ the
-//   res-ops actor ledger row / 판단 근거 = the probes ⊕ res-ops-scripts-map.yaml pool_gate ⊕ guardian-levers.yaml / 수복과 인계 =
-//   `eln guardian lever-undo <undo>` (CAS back to `before` only while the spec is still `wrote`) · a CAS mismatch = refused act.
+// C: proposal memory survives failed writes. Only the shared config writer ledger proves a committed exclusion.
+// A: snapshot ownership before probing and compare it again under the config lock. Restore only measured GREEN members.
+// Observation: verdicts and applied records. Recovery: retry contention next tick, leave unowned zeros to the operator.
+import { randomUUID } from 'node:crypto';
+import { poolSnapshot, type GateCommit, type PoolSnapshot } from '../../user-config/pool-writer.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { actsPath } from './act-doors.js';
@@ -25,10 +20,8 @@ export type CapMemory = Readonly<Record<string, number | null>>;
 export const memberKey = (context: string, host: string | null): string => `${context}@${host ?? 'local'}`;
 export const memberName = (host: string | null): string => host ?? 'local';
 
-/** #47623 r1d scope cut (OP 사전 결정): the gate only TAKES OUT — a GREEN member at 0 is never turned back on here (four review rounds
- *  each found a new race in the automatic restore); it becomes a proposal (a row ⊕ one guardian first-class card) a person acts on.
- *  Pure: the next spec (RED live member → :0 · its cap remembered) ⊕ the restore proposals. */
-export function gateSpecPlan(spec: string, verdicts: Readonly<Record<string, MemberVerdict>>, memory: CapMemory):
+/** Historical memory is only a proposal hint. Owned caps come from the current write generation. */
+export function gateSpecPlan(spec: string, verdicts: Readonly<Record<string, MemberVerdict>>, memory: CapMemory, owned: CapMemory = {}):
   { readonly ok: true; readonly next: string; readonly memory: CapMemory; readonly proposals: readonly string[]; readonly why: string }
   | { readonly ok: false; readonly proposals: readonly string[]; readonly why: string } {
   const parts = parsePoolParts(spec);
@@ -36,6 +29,7 @@ export function gateSpecPlan(spec: string, verdicts: Readonly<Record<string, Mem
   const mem: Record<string, number | null> = { ...memory };
   const next = parts.map(p => ({ ...p }));
   const localCap = next.find(p => !p.host)?.cap;
+  const restored: string[] = [];
   const out: string[] = []; const proposals: string[] = [];
   for (const p of next) {
     const key = memberKey(p.context, p.host);
@@ -43,9 +37,13 @@ export function gateSpecPlan(spec: string, verdicts: Readonly<Record<string, Mem
     const live = p.cap === null || p.cap > 0;
     // #47623 r1e ②: only ever ADDED — an existing remembered cap is kept (never overwritten by a later, smaller live cap)
     if (v === 'red' && live) { if (!(key in mem)) mem[key] = p.cap; (p as { cap: number | null }).cap = 0; out.push(memberName(p.host)); }
-    else if (v === 'green' && !live && key in mem) proposals.push(`${memberName(p.host)} GREEN at :0 — restore to ${mem[key] === null ? 'the default cap' : `:${mem[key]}`} by hand (eln config set harness.podPool … --expect …) · auto-restore is off`);
+    else if (v === 'green' && !live && Object.hasOwn(owned, key)) {
+      p.cap = owned[key]!;
+      restored.push(memberName(p.host));
+    }
+    else if (v === 'green' && !live && key in mem) proposals.push(`${memberName(p.host)} GREEN at :0 — restore to ${mem[key] === null ? 'the default cap' : `:${mem[key]}`} by hand (eln config set harness.podPool … --expect …) · no confirmed guardian write`);
   }
-  if (!out.length) return { ok: false, proposals, why: 'no member to take out (RED live members only · unknown = untouched)' };
+  if (!out.length && !restored.length) return { ok: false, proposals, why: 'no member to take out (RED live members only · unknown = untouched)' };
   if (!next.some(p => p.cap === null || p.cap > 0)) {
     // never every member at 0: the local member (no ssh host) stays live at the cap IT had — only when this plan took it out
     const local = next.find(p => !p.host);
@@ -54,7 +52,7 @@ export function gateSpecPlan(spec: string, verdicts: Readonly<Record<string, Mem
     out.splice(out.indexOf('local'), 1);
     if (!out.length) return { ok: false, proposals, why: 'no change after keeping the local member live' };
   }
-  return { ok: true, next: poolSpecOf(next), memory: mem, proposals, why: `out ${out.join(',')}` };
+  return { ok: true, next: poolSpecOf(next), memory: mem, proposals, why: [out.length && `out ${out.join(',')}`, restored.length && `restored ${restored.join(',')}`].filter(Boolean).join(' · ') };
 }
 
 // ── probes (read-only) ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -115,7 +113,7 @@ export function probeMember(o: { readonly host: string | null; readonly spec: st
 // ── the lever ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface GateState {
-  /** remembered caps of the members the gate took to 0 — only ever ADDED (never cleared or overwritten by an undo · a person restores) */
+  /** remembered caps of the members the gate took to 0 — historical proposal hints only */
   readonly memory: CapMemory; readonly cred: Readonly<Record<string, PoolGateMemberState>>; readonly verdicts?: Readonly<Record<string, MemberVerdict>>; readonly at?: string;
   /** the write record: every spec the gate wrote (wrote ⊕ read-back recorded apart) — observation, never a restore key */
   readonly writes?: readonly { readonly at: string; readonly before: string; readonly wrote: string; readonly readbackMatch: boolean }[];
@@ -132,22 +130,26 @@ export interface PoolGatePorts {
   writeState(s: GateState): boolean;
   /** one guardian first-class card (the restore proposal) · true = posted */
   card(body: string): boolean;
+  ownership?(spec: string): PoolSnapshot;
   /** CAS under the shared config lock (user-config/cas) */
   /** wrote = the CAS changed the file · readbackMatch = the spec read back right after equals `next` (both recorded apart) */
-  casSpec(expected: string, next: string): { readonly wrote: boolean; readonly readbackMatch: boolean; readonly line: string };
+  casSpec(expected: string, next: string, gate?: GateCommit, undoGateId?: string): { readonly wrote: boolean; readonly readbackMatch: boolean; readonly line: string };
   credCacheMin: number;
 }
 
 export function podPoolGateLever(ports: PoolGatePorts, now: Date): GuardianLever {
+  let snapshot: PoolSnapshot | undefined;
   let before: string | null = null;
   let plan: { next: string; memory: CapMemory; why: string } | null = null;
   return {
     target: 'harness.podPool',
-    snapshot: () => { before = ports.readSpec(); return { 'harness.podPool': before }; },
+    snapshot: () => { before = ports.readSpec(); snapshot = before ? ports.ownership?.(before) : undefined; return { 'harness.podPool': before }; },
     pull: (ctx?: PullCtx) => {
       if (!before) return { ok: false, why: 'harness.podPool unset — nothing to gate' };
       const parts = parsePoolParts(before);
       if (!parts) return { ok: false, why: `harness.podPool «${before}» unreadable — act 0` };
+      if (new Set(parts.map(p => memberName(p.host))).size !== parts.length)
+        return { ok: false, why: 'ambiguous pool probe identity — act 0' };
       const st = ports.readState();
       const probes: PoolGateMemberProbe[] = [];
       for (const p of parts) {
@@ -159,23 +161,35 @@ export function podPoolGateLever(ports: PoolGatePorts, now: Date): GuardianLever
       const ev = ports.evaluate(probes, st.cred);
       if (!ev) return { ok: false, why: 'pool gate unmeasured (engine) — act 0' };
       const verdicts: Record<string, MemberVerdict> = {};
-      for (const p of parts) { const n = memberName(p.host); verdicts[n] = n in ev.green ? (ev.green[n] ? 'green' : 'red') : 'unknown'; }
+      for (const p of parts) { const n = memberName(p.host); verdicts[n] = Object.hasOwn(ev.green, n) ? (ev.green[n] ? 'green' : 'red') : 'unknown'; }
       const base = { cred: ev.cred, verdicts, at: now.toISOString(), writes: st.writes ?? [] };
-      const g = gateSpecPlan(before, verdicts, st.memory);
-      // restore proposals: one card per member at 0 (until it is live again) — the gate never turns a member back on
+      const owned = snapshot?.row?.writer === 'guardian' ? snapshot.row.caps : {};
+      const g = gateSpecPlan(before, verdicts, st.memory, owned);
+      // restore proposals: one card per member at 0 (until it is live again) without writer evidence
       const live = new Set(parts.filter(p => p.cap === null || p.cap > 0).map(p => memberName(p.host)));
       const proposed = new Set((st.proposed ?? []).filter(m => !live.has(m)));
-      for (const line of g.proposals) { const m = line.split(' ')[0]!; if (!proposed.has(m) && ports.card(`[GUARDIAN · Pod 풀 복구 제안] ${line}`)) proposed.add(m); }
+      for (const line of g.proposals) { const m = line.split(' ')[0]!; if (!proposed.has(m) && ports.card(`[GUARDIAN · Pod pool recovery proposal] ${line}`)) proposed.add(m); }
       if (!g.ok) {
         ports.writeState({ ...base, memory: st.memory, proposed: [...proposed] });
-        return { ok: false, why: `${Object.entries(verdicts).map(([k, v]) => `${k}=${v}`).join(' ')} · ${g.why}${g.proposals.length ? ` · 제안 ${g.proposals.length}` : ''}` };
+        return { ok: false, why: `${Object.entries(verdicts).map(([k, v]) => `${k}=${v}`).join(' ')} · ${g.why}${g.proposals.length ? ` · proposals ${g.proposals.length}` : ''}` };
       }
       plan = g;
-      if (!ctx || !ctx.record({ before, wrote: g.next })) return { ok: false, why: `${g.why} · undo record (applied) could not be written — act 0 (nothing changed)` };
+      // Carry only surviving exclusions. A new RED uses its actual pre-write
+      // cap, even when an earlier cycle remembered a different value.
+      const caps: Record<string, number | null> = {};
+      parsePoolParts(g.next)!.forEach((p, i) => {
+        if (p.cap !== 0) return;
+        const key = memberKey(p.context, p.host);
+        const cap = parts[i]!.cap;
+        if (cap !== 0) caps[key] = cap;
+        else if (Object.hasOwn(owned, key)) caps[key] = owned[key]!;
+      });
+      const gate = snapshot && { expected: snapshot, id: randomUUID(), caps };
+      if (!ctx || !ctx.record({ before, wrote: g.next, ...(gate && { gateId: gate.id }) })) return { ok: false, why: `${g.why} · undo record (applied) could not be written — act 0 (nothing changed)` };
       // the remembered caps are durable BEFORE the spec write and only ever grow — a crash anywhere keeps the cap of a member at 0
       const mem: Record<string, number | null> = { ...st.memory, ...g.memory };
       if (!ports.writeState({ ...base, memory: mem, proposed: [...proposed] })) return { ok: false, why: `${g.why} · remembered caps could not be saved — act 0 (nothing changed)` };
-      const w = ports.casSpec(before, g.next);
+      const w = ports.casSpec(before, g.next, gate);
       if (!w.wrote) return { ok: false, why: `${g.why} · not written: ${w.line}` };
       // #47623 r1e ③: the write record's save is checked — a missing record is named on the result (the spec write itself happened)
       const recorded = ports.writeState({ ...base, memory: mem, proposed: [...proposed], writes: [...(st.writes ?? []), { at: now.toISOString(), before, wrote: g.next, readbackMatch: w.readbackMatch }].slice(-50) });
@@ -188,9 +202,9 @@ export function podPoolGateLever(ports: PoolGatePorts, now: Date): GuardianLever
 /** The undo of a gate pull: CAS back to `before` only while the spec is still `wrote` (and the remembered caps back). */
 /** The undo of a gate pull: CAS back to `before` only while the spec is still `wrote` · the remembered caps are NEVER touched (they only
  *  grow — an undo that overwrote them could lose the cap of a member a later write took to 0 again). */
-export function undoPoolGate(ports: Pick<PoolGatePorts, 'casSpec'>, a: { before?: unknown; wrote?: unknown }): { readonly ok: boolean; readonly why: string } {
+export function undoPoolGate(ports: Pick<PoolGatePorts, 'casSpec'>, a: { before?: unknown; wrote?: unknown; gateId?: unknown }): { readonly ok: boolean; readonly why: string } {
   if (typeof a.before !== 'string' || typeof a.wrote !== 'string') return { ok: false, why: 'applied record has no before/wrote spec — not restored (OP)' };
-  const w = ports.casSpec(a.wrote, a.before);
+  const w = ports.casSpec(a.wrote, a.before, undefined, typeof a.gateId === 'string' ? a.gateId : '');
   if (!w.wrote) return { ok: false, why: `not restored: ${w.line}` };
   return { ok: true, why: `harness.podPool ${a.wrote} → ${a.before}${w.readbackMatch ? '' : ` · read back differs (${w.line})`}` };
 }
@@ -246,9 +260,10 @@ export function livePoolGatePorts(stateRoot: string, configPath: string): PoolGa
         return true;
       } catch { return false; }
     },
-    casSpec: (expected, next) => {
+    ownership: spec => poolSnapshot(configPath, spec),
+    casSpec: (expected, next, gate, undoGateId) => {
       const { casUserConfigPath } = require('../../user-config/cas.js') as typeof import('../../user-config/cas.js');
-      const r = casUserConfigPath({ path: configPath, key: 'harness.podPool', expected, next });
+      const r = casUserConfigPath({ path: configPath, key: 'harness.podPool', expected, next, gate, undoGateId });
       if (!r.ok) return { wrote: false, readbackMatch: false, line: r.line };
       const after = (readCfg()?.harness as { podPool?: unknown } | undefined)?.podPool;
       return after === next ? { wrote: true, readbackMatch: true, line: r.line } : { wrote: true, readbackMatch: false, line: `read back ${String(after)} after writing ${next}` };

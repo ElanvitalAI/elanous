@@ -116,9 +116,10 @@ export async function verifyLiaisonMerge48109(
     if (!tc.area.includes('목표 용량 주인 A')) failures.push('missing-48109:TC-capacity');
     if (!tc.area.includes('파이프라인 단계 회의 실행 의장')) failures.push('missing-48109:TC-chair');
     if (!tc.area.includes('하위 기관 고장 진단·수리 A')) failures.push('missing-48109:TC-repair');
-    if (!tc.area.includes('PR 재고 A')) failures.push('missing-48237:TC-pr-inventory-area');
+    const lead = map.actors.get('PR-LEAD');
+    if (!lead?.area.includes('PR 재고 단계 A')) failures.push('missing-48237:PR-LEAD-pr-inventory-area');
     for (const kpi of PR_INVENTORY_KPIS) {
-      if (!(kpi in tc.kpis)) failures.push(`missing-48237:TC-kpi-${kpi}`);
+      if (!(kpi in (lead?.kpis ?? {}))) failures.push(`missing-48237:PR-LEAD-kpi-${kpi}`);
     }
   }
   if (cos && !cos.area.includes('카운슬 서기')) {
@@ -133,7 +134,7 @@ export async function verifyLiaisonMerge48109(
 
   for (const kpi of PR_INVENTORY_KPIS) {
     const stage = map.kpiTree.stages.find((row) => row.kpi === kpi);
-    if (!stage || stage.owner !== 'TC') {
+    if (!stage || stage.owner !== 'PR-LEAD') {
       failures.push(`missing-48237:kpi-tree-${kpi}`);
     }
   }

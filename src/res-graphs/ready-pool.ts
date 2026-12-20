@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { withOpsValuesText } from '../kit/ops-values/reader.js';
 
 export type PoolUnitKind = 'pod' | 'vm' | 'host';
 export type PoolUnitState = 'cold' | 'warming' | 'ready' | 'leased' | 'draining';
@@ -214,7 +215,7 @@ export function parseReadyPoolPolicy(text: string): ReadyPoolPolicy {
 }
 
 export function loadReadyPoolPolicy(path = readyPoolPolicyPath()): ReadyPoolPolicy {
-  return parseReadyPoolPolicy(readFileSync(path, 'utf8'));
+  return parseReadyPoolPolicy(withOpsValuesText('ready-pool.yaml', readFileSync(path, 'utf8')));   // CAPACITY-OPS-VALUES overlay
 }
 
 /** Scrub any accidental secret-looking token patterns from reason/event strings. */

@@ -232,6 +232,8 @@ export interface NextTuiWakeupDeps {
   turnLifeLog?: (event: string, data: Record<string, unknown>) => void;
   /** 세션 파일 영속(재기동 복원). 하니스 자식(무인 런)은 받아도 쓰지 않는다 — 도구도 싣지 않는다. */
   persist?: WakeupPersistence;
+  /** POST-LAND-CORE-48337 ② — a passive TUI (seat-drive lease held by another tab) never binds the seat's wakeups.json. */
+  passive?: boolean;
   /** TURN-CAPSULE-EVENTS R1(C4) — 버스 원천 어댑터(schedule-wakeup.ts:219) 포워드. 없으면 옛길(스케줄러 자체 큐) 그대로. 생산 배선은 entry.ts 몫. */
   publishEvent?: WakeupSchedulerDeps['publishEvent'];
   /** WAKE-FOLD-IDEMPOTENT ③ — the next turn's inbox (a queued notice): past-due wakes busy-refused 10 min land here once. */
@@ -299,7 +301,7 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
   gate.port.attach(deps.requestYield);
   let heldWakeSeq = 0;
   // The owning TUI alone restores the seat file. A new chat must never rebind it to an empty session.
-  const owner = !env.ELANOUS_HARNESS_ROLE?.trim() && coordinatorWakeSeat(deps.seat);
+  const owner = !env.ELANOUS_HARNESS_ROLE?.trim() && deps.passive !== true && coordinatorWakeSeat(deps.seat);
   const seatStore = owner && deps.seatStateRoot
     ? createFileWakeupPersistence(join(deps.seatStateRoot, owner, 'wakeups.json')) : undefined;
   const schedulerGate = deps.holdScheduledWake && !seatStore ? {
@@ -322,6 +324,8 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
     ...(deps.publishEvent ? { publishEvent: deps.publishEvent } : {}),
     ...(deps.deliverQueued ? { deliverQueued: deps.deliverQueued } : {}),
     turnLifeLog,
+    // POST-LAND-CORE-48337 ① — a one-shot is spent only when the input loop took the turn the door parked for it
+    confirmStarted: (turnId: string, done: (started: boolean) => void) => awaitTurnStart(turnId, done),
     ...(seatStore ? { persist: seatStore, restoreDropAfterMs: Infinity }
       : deps.persist && !env.ELANOUS_HARNESS_ROLE?.trim() ? { persist: deps.persist } : {}),
   });
@@ -333,21 +337,22 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
     seatCapWaiters.delete(turnId);
     resolve(started);
   };
-  /** True once the input loop took the parked turn; a turn it never takes within the wait is withdrawn and reported false. */
-  const confirmTurnStarted = (turnId: string): Promise<boolean> => {
-    if (gate.pendingTurnId() !== turnId) return Promise.resolve(true);
+  /** `done(true)` once the input loop took the parked turn (synchronously when it is no longer parked) · a turn it never takes
+   *  within the wait is withdrawn and reported `done(false)`. */
+  const awaitTurnStart = (turnId: string, done: (started: boolean) => void): void => {
+    if (gate.pendingTurnId() !== turnId) { done(true); return; }
     // The wait uses the injected clock (a fake clock in tests), like the retro timer itself.
     const setT = deps.setTimer ?? ((fn: () => void, ms: number): WakeupTimerHandle => { const t = setTimeout(fn, ms); (t as { unref?: () => void }).unref?.(); return t; });
     const clearT = deps.clearTimer ?? ((handle: WakeupTimerHandle): void => clearTimeout(handle as ReturnType<typeof setTimeout>));
-    return new Promise<boolean>((resolve) => {
-      const timer = setT(() => {
-        seatCapWaiters.delete(turnId);
-        if (gate.pendingTurnId() === turnId) gate.withdrawPendingTurn(turnId);
-        resolve(false);
-      }, SEAT_CAP_START_WAIT_MS);
-      seatCapWaiters.set(turnId, (started) => { clearT(timer); resolve(started); });
-    });
+    const timer = setT(() => {
+      seatCapWaiters.delete(turnId);
+      if (gate.pendingTurnId() === turnId) gate.withdrawPendingTurn(turnId);
+      done(false);
+    }, SEAT_CAP_START_WAIT_MS);
+    seatCapWaiters.set(turnId, (started) => { clearT(timer); done(started); });
   };
+  /** True once the input loop took the parked turn; a turn it never takes within the wait is withdrawn and reported false. */
+  const confirmTurnStarted = (turnId: string): Promise<boolean> => new Promise<boolean>((resolve) => awaitTurnStart(turnId, resolve));
   const retro = deps.retro && deps.retro.intervalMin > 0 && !env.ELANOUS_HARNESS_ROLE?.trim()
     ? createSeatRetroScheduler({
       seat: deps.retro.seat, intervalMin: deps.retro.intervalMin, store: deps.retro.store,

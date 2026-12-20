@@ -1,24 +1,10 @@
-import { liveClaudeAccounts } from './claude-fuel.js';
-import { loadClaudeHandsPolicy } from '../claude-hands/index.js';
-import { pickClaudeAccount } from './index.js';
 // REVIEW-SUPPLY-ADAPTIVE scenes (대표 12-17 02:2x~02:5x): the review split follows each subscription's headroom ÷ hours to reset — rich ·
 // one side spent · all tight · all blocked (the review waits) · an account spent → the same provider's other account · a new login
 // joins on the next reading · grok in the split under its 70 % review cap · never GLM.
 import { describe, expect, test } from 'bun:test';
 import { adaptiveReviewPolicy, decideReviewer, loadReviewMixPolicy, parseReviewMixPolicy, type ClaudeAccountState, type ReviewSignals } from './index.js';
-import { adaptiveReviewMix, pickAccountByPace, reviewSupplyFrom, type AdaptiveConfig, type PaceFact } from './supply.js';
-
-const NOW = Date.UTC(2026, 11, 16, 17, 0);
-const H = 3_600_000;
-const config: AdaptiveConfig = { floorPercent: 5, ceilingPercent: 60, minHours: 1, unknownResetHours: 168, // 출처: #47055 review.yaml adaptive / scene value
-  supply: { terra: { pace: 'openai-codex' }, 'claude-acp': { pool: 'claude' }, 'gemini-acp': { pace: 'agy:Gemini Models' }, grok: { pace: 'grok', capPercent: 70 } } }; // 출처: #47055 review.yaml adaptive / scene value
-const base = { terra: 25, 'claude-acp': 25, 'gemini-acp': 25, grok: 25 };
-const pace = (id: string, used: number, cap: number, hours: number): PaceFact => ({ id, usedPercent: used, capPercent: cap, endMs: NOW + hours * H });
-const claude = (account: string, used: number, hours: number, verdict = 'ok') => ({ account, verdict, sevenDay: { used, resetsAt: NOW + hours * H } });
-const split = (rows: PaceFact[], pool: ReturnType<typeof claude>[], blocked = {}) => adaptiveReviewMix({ base, policy: config, now: NOW,
-  supply: reviewSupplyFrom({ config, reviewers: ['terra', 'claude-acp', 'gemini-acp', 'grok'], paceRows: rows, claude: { pool, stopAt: 0.8 }, blocked, now: NOW }) });
-const sum = (m: Record<string, number | undefined>) => Object.values(m).reduce<number>((a, b) => a + (b ?? 0), 0);
-const rich = [pace('openai-codex:default', 20, 100, 120), pace('openai-codex:team', 20, 100, 120), pace('agy:Gemini Models', 5, 95, 80), pace('grok:default', 20, 80, 40)];
+import { adaptiveReviewMix, pickAccountByPace, reviewSupplyFrom } from './supply.js';
+import { NOW, H, config, base, pace, claude, split, sum, rich } from '../../../test/fixtures/review-mix-supply-sim-fixtures.js';
 
 describe('REVIEW-SUPPLY-ADAPTIVE · the split follows the supply', () => {
   test('rich: every reviewer has a share · sums to 100 · ceiling 60 holds', () => {
@@ -102,90 +88,4 @@ describe('REVIEW-SUPPLY-ADAPTIVE · the split follows the supply', () => {
     expect(out.policy.mix['claude-acp']).toBeGreaterThan(0); // 출처: #47055 review.yaml adaptive / scene value
     expect(sum(out.policy.mix)).toBe(100);
   });
-});
-
-// REVIEW-AGY-CLAUDE (대표 12-17 02:2x «agy 안에서도 neon 과 claude 둘 다»): five reviewers · agy neon out → agy-claude still reviews.
-describe('REVIEW-AGY-CLAUDE · five reviewers', () => {
-  const config5: AdaptiveConfig = { ...config, supply: { ...config.supply, 'agy-claude': { pace: 'agy:Claude and GPT models' } } };
-  const base5 = { terra: 20, 'claude-acp': 20, 'gemini-acp': 20, 'agy-claude': 20, grok: 20 };
-  const split5 = (rows: PaceFact[], pool: ReturnType<typeof claude>[], blocked = {}) => adaptiveReviewMix({ base: base5, policy: config5, now: NOW,
-    supply: reviewSupplyFrom({ config: config5, reviewers: ['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok'], paceRows: rows, claude: { pool, stopAt: 0.8 }, blocked, now: NOW }) });
-  const rich5 = [...rich, pace('agy:Claude and GPT models', 10, 95, 80)];
-  test('rich: all five share · sum 100', () => {
-    const s = split5(rich5, [claude('default', 0.2, 150)]);
-    expect(sum(s.mix)).toBe(100);
-    for (const r of ['terra', 'claude-acp', 'gemini-acp', 'agy-claude', 'grok'] as const) expect(s.mix[r] ?? 0).toBeGreaterThan(0); // 출처: #47055 review.yaml adaptive / scene value
-  });
-  test('agy neon blocked → agy-claude (same login, its Claude group) absorbs · and the reverse', () => {
-    const neonOut = split5(rich5, [claude('default', 0.2, 150)], { 'gemini-acp': 'agy gemini weekly 100 %' });
-    expect(neonOut.mix['gemini-acp']).toBe(0);
-    expect(neonOut.mix['agy-claude'] ?? 0).toBeGreaterThan(0); // 출처: #47055 review.yaml adaptive / scene value
-    const claudeGroupOut = split5([...rich, pace('agy:Claude and GPT models', 95, 95, 80)], [claude('default', 0.2, 150)]);
-    expect(claudeGroupOut.mix['agy-claude'] ?? 0).toBe(0);
-    expect(claudeGroupOut.mix['gemini-acp']).toBeGreaterThan(0); // 출처: #47055 review.yaml adaptive / scene value
-  });
-  test('all five blocked → no reviewer (the review waits) · GLM never a member', () => {
-    const s = split5([pace('openai-codex:default', 100, 100, 10), pace('agy:Gemini Models', 95, 95, 10), pace('agy:Claude and GPT models', 95, 95, 10), pace('grok:default', 75, 80, 10)],
-      [claude('default', 1, 10, 'window rejected — skipped')]);
-    expect(sum(s.mix)).toBe(0);
-    expect(Object.keys(s.mix).some((k) => /glm/i.test(k))).toBe(false);
-  });
-  test('the shipped review row runs agy-claude over agy acp on the catalog Claude model · independence family = claude', () => {
-    const p = loadReviewMixPolicy();
-    expect(p.reviewers['agy-claude']).toMatchObject({ acpBackend: 'agy', channels: ['acp'] });
-    expect(p.independence?.reviewerFamily['agy-claude']).toBe('claude');
-    expect(p.adaptive?.supply['agy-claude']).toEqual({ pace: 'agy:Claude and GPT models' });
-  });
-});
-
-// #47076 r1/r1b m1 (OP 결정 12-17): an optional reviewer at weight 0 is left out of the output in every mode — reasons in diagnostics.
-describe('REVIEW-AGY-CLAUDE · old fixed column stays byte-identical', () => {
-  const fixed = { ...loadReviewMixPolicy(), adaptive: undefined, mix: { terra: 50, 'claude-acp': 0, 'gemini-acp': 50 }, whenBlocked: ['grok'] as const };
-  const sig: ReviewSignals = { codexLevel: 'L0', grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, claude: { account: 'default', home: '/h/.claude', looked: [], unmeasured: false } };
-  test('independence (author claude) · a failure streak on agy-claude → no agy-claude line', () => {
-    const ind = decideReviewer({ pr: 47301, policy: fixed, signals: sig, authorFamilies: ['claude'] });
-    expect(ind.line).not.toContain('agy-claude');
-    expect(Object.keys(ind.blocked)).not.toContain('agy-claude');
-    const streak = decideReviewer({ pr: 47301, policy: fixed, signals: { ...sig, failing: { 'agy-claude': 'failure-streak blocked' } } });
-    expect(streak.line).not.toContain('agy-claude');
-    expect(streak.fingerprint).not.toContain('agy-claude');
-  });
-  test('adaptive split, same rule: agy-claude at weight 0 → no line, the reason in diagnostics · fingerprints identical across modes', () => {
-    const adaptive = { ...loadReviewMixPolicy(), mix: { terra: 50, 'claude-acp': 0, 'gemini-acp': 50 }, whenBlocked: [] as const };
-    for (const p of [fixed, adaptive]) for (const extra of [{}, { authorFamilies: ['claude'] }]) {
-      const d = decideReviewer({ pr: 47301, policy: p, signals: sig, ...extra });
-      expect(d.line).not.toContain('agy-claude');
-      expect(Object.keys(d.blocked)).not.toContain('agy-claude');
-      expect(d.fingerprint).not.toContain('agy-claude');
-    }
-    const d = decideReviewer({ pr: 47301, policy: adaptive, signals: sig, authorFamilies: ['claude'] });
-    expect(d.diagnostics?.['agy-claude']).toContain('independence');
-    // an explicit 0 weight and an absent key give the same fingerprint (old output byte-identical)
-    const zero = decideReviewer({ pr: 47301, policy: { ...fixed, mix: { ...fixed.mix, 'agy-claude': 0 } }, signals: sig });
-    expect(zero.fingerprint).toBe(decideReviewer({ pr: 47301, policy: fixed, signals: sig }).fingerprint);
-    expect(zero.line).toBe(decideReviewer({ pr: 47301, policy: fixed, signals: sig }).line);
-  });
-});
-
-test('same logged-in identity across homes contributes one Claude pace', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const root = mkdtempSync(join(tmpdir(), 'supply-identity-'));
-  try {
-    const policy = loadReviewMixPolicy();
-    const hands = { ...loadClaudeHandsPolicy(), accounts: { default: { hands: false, review: true, resetHint: null }, other: { hands: false, review: true, resetHint: null } } };
-    const accounts = liveClaudeAccounts({ stateRoot: root, loggedIn: () => true, identity: () => ({ email: 'same@example.test', orgId: 'org' }), door: null,
-      probe: (account) => ({ account, at: NOW, overage: false, status: 'allowed', windows: { seven_day: { used: 0.3, resetsAt: NOW + 10 * H, status: 'allowed' } } }) }, policy, hands, NOW);
-    const picked = pickClaudeAccount({ accounts, fuel: hands.fuel, maxAgeMin: 60, now: NOW });
-    expect(picked.looked.find(x => x.account === 'other')?.verdict).toBe('same account as default');
-    const signals: ReviewSignals = { codexLevel: 'L0', grokUsable: true, weeklyUsableAt: () => true, geminiBlocked: null, claude: picked };
-    const supply = adaptiveReviewPolicy({ policy, signals, claudeAccounts: accounts, stopAt: 0.8, paceRows: [], now: NOW }).supply!;
-    const row = supply.rows.find(x => x.member === 'claude-acp')!;
-    // one account's 0.05/h × 100 × the member's base weight (the shipped column moves — REVIEW-MIX-DROP-GROK 12-18 지시 · #47894) · two homes counted = 10 × base
-    expect(row.base).toBe(policy.mix['claude-acp']);
-    expect(row.pace).toBe(5 * row.base);
-    expect(row.accounts.find(x => x.account === "default")?.pace).toBeCloseTo(0.05);
-    expect(row.accounts.find(x => x.account === 'other')?.why).toContain('same account as default');
-  } finally { rmSync(root, { recursive: true, force: true }); }
 });

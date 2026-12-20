@@ -81,7 +81,7 @@ function parseLog(stdout: string, into: Map<number, MainMerge>): number {
  *  (the reason goes to `warn` — never a silent null). */
 // 출처: #47923 — default window = graphs/policies/land-gh-reads.yaml main_log_max_commits
 export function readMainMergedIndex(git: GitRun, ref = 'origin/main', maxCommits = 20_000, warn: (why: string) => void = () => {}): MainMergedIndex | null {
-  const r = git(['log', '-n', String(maxCommits), ref, LOG_FORMAT]);
+  const r = git(['log', '--first-parent', '-n', String(maxCommits), ref, LOG_FORMAT]);
   if (r.status !== 0) { warn(`git log ${ref} unreadable: ${gitWhy(r)}`); return null; }
   const merges = new Map<number, MainMerge>();
   const oldestPr = parseLog(r.stdout ?? '', merges);
@@ -136,9 +136,9 @@ export function memoMainMergedIndex(git: GitRun, o: MainIndexOpts | string = {})
       // #47923 r1b must ①: a range longer than the window would be cut by -n and its oldest commits lost for good under the new
       // tip — count first; over the window (or uncountable) → the bounded full rebuild instead.
       const range = `${saved.tip}..${tip}`;
-      const cnt = git(['rev-list', '--count', range]);
+      const cnt = git(['rev-list', '--first-parent', '--count', range]);
       const count = cnt.status === 0 ? Number((cnt.stdout ?? '').trim()) : NaN;
-      const r = Number.isInteger(count) && count <= max ? git(['log', range, LOG_FORMAT]) : null;
+      const r = Number.isInteger(count) && count <= max ? git(['log', '--first-parent', range, LOG_FORMAT]) : null;
       if (r?.status === 0) {
         // must ②: the range's own newest commit per PR, then the saved (older) entries only where the range has none.
         const fresh = new Map<number, MainMerge>();
@@ -237,4 +237,14 @@ export function snapshotOpenNumbers(read: () => { readonly prs: ReadonlyArray<{ 
     const f = read();
     return f ? new Set(f.prs.map(p => p.number)) : null;
   };
+}
+
+/** Positive squash evidence only. A miss still needs the snapshot or a governed read. */
+export function mergedOnMain(stateRoot: string, git: GitRun) {
+  const policy = liveLandedReadPolicy();
+  const index = memoMainMergedIndex(git, {
+    file: mainMergedIndexPath(stateRoot), maxCommits: policy.mainLogMaxCommits,
+    retryAfterMs: policy.budgetWindowSec * 1000,
+  });
+  return (pr: number) => index()?.merges.has(pr) ?? false;
 }

@@ -158,6 +158,7 @@ export interface PulseDeps {
   /** GUARDIAN-FULL-ELAN swarm — start one child Elan of a template, detached (`eln elan run <template> --goal …`) · absent = the
    *  child is not started (the guardian's own TTL reclaim still runs on the lease). */
   spawnElan?(template: string, goal: string): { ok: boolean; line: string };
+  ledgerPolicy?: import('../kit/elan-ledger/index.js').ElanLedgerPolicy;
   /** GUARDIAN-FULL-ELAN input cut — the stage's cap a consumer reads now (kit/stage-slots live readers) · null = unknown. */
   stageCap?(stage: string): number | null;
   /** GUARDIAN-INPUT-CUT-LANE: the hosts the stage's lane opens now (stage-slots snapshot hostOrder) · null / absent = unknown (the
@@ -298,7 +299,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   const probes = d.probes();
   // LAND-LANE-ROOM-BY-CAPACITY (12-01 18:17): the probes reached last-pulse.json only — the world registry never got a load, so
   // every land lane host was «unmeasured → 1 slot» (cap 4 with 169 ready). Write them each pulse (changed rows only · never throws).
-  try { d.hostFacts?.(probes, (key, body) => d.post(key, l0, body)); } catch { /* the pulse still aggregates */ }
+  try { d.hostFacts?.(probes, (key, body) => d.post(key, key.startsWith('guardian-facts-stall:') ? 'OP' : l0, body)); } catch { /* the pulse still aggregates */ }
   try { d.hostHealth?.(probes, level !== 'off' && level !== 'shadow' ? (k, to, b) => d.post(k, to, b) : null); } catch { /* the pulse still aggregates */ }
   let world: WorldEntry[] = [...hostEntries(probes, at), ...supervisorEntries(d.supervisors(), d.now), ...annotateRoutes(accountEntries(d.fuelSnapshot(), nowMs, resetWakeMs()), routes), ...credentialEntries(creds, nowMs)];
   const changes = diffWorld(prev?.world ?? [], world, at);
@@ -567,9 +568,9 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       const knob = (name: string, from: number, to: number, range: readonly [number, number], queue: number): string | null => {
         try {
           const el = require('../kit/elan-ledger/index.js') as typeof import('../kit/elan-ledger/index.js');
-          const ep = el.loadElanLedgerPolicy(); const file = el.knobPath(d.stateRoot, 'GUARDIAN', ep);
+          const ep = d.ledgerPolicy ?? el.loadElanLedgerPolicy(); const file = el.knobPath(d.stateRoot, 'GUARDIAN', ep);
           const row = el.knobChange({ elan: 'GUARDIAN', knob: name, from, to, clamp: range, reason: why, verify_at: new Date(nowMs + (untilMs - nowMs) / 2).toISOString(),
-            revert_if: `${name.split('.')[2]}.queue > ${queue}` }, el.readKnobs(file), d.now);
+            revert_if: `${name.split('.')[2]}.queue > ${queue}` }, el.readKnobs(file), d.now, ep.knob.freezeTtlMin);
           el.appendKnob(file, [row]);
           return row.id;
         } catch (e) { refused.push(`${name} ${String(e instanceof Error ? e.message : e).slice(0, 80)}`); return null; }

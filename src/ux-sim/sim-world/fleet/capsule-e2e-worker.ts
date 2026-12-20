@@ -115,7 +115,7 @@ export async function worker(goal: BatchGoal) {
   // Use the worker's no-PR runtime for compiler faults so blocked draft preservation cannot publish failed work.
   const runtime = ['heap','G'].includes(fault!) ? 'graph-ship' : undefined;
   const { ref } = await driver.spawn({ owner: 'sim', goal: goal.goal,
-    params: { repo: process.cwd(), goalId: goal.id, runtime, repairPr: goal.pr, brainEnv } }, policy, () => {});
+    params: { repo: process.cwd(), base: goal.base, goalId: goal.id, runtime, repairPr: goal.pr, brainEnv } }, policy, () => {});
   if (fault === 'killed') await driver.stop(ref, 'worker connection closed');
   await driver.cleanup!(ref, policy);
   if (fault === 'killed') process.exit(255);

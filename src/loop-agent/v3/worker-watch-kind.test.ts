@@ -296,3 +296,69 @@ test('wrong kind and unreadable registry never invoke a contract door', async ()
   await expect(runWorkerWatch({ census: async () => ({ ...census(), sourceErrors: ['WorkerRegistryStore: unavailable'] }), now, target, doors })).rejects.toThrow('worker registry census unavailable');
   expect(calls).toEqual([]);
 });
+
+test('live restart lease contention is deferred by runtime without cooldown, streak or parking', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'worker-runtime-lease-'));
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  let started!: () => void;
+  const entered = new Promise<void>(r => { started = r; });
+  try {
+    const loaded = loadCard('run-doctor');
+    const card = { ...loaded, rights: { ...loaded.rights, cooldownMin: 5 } };
+    const posts: string[] = [];
+    const ports = (name: string): AgentPorts => ({ memory: fileAgentMemory(join(root, name), card.id, card.supervisor), post: (...args) => { posts.push(String(args[0])); return null; }, beat: () => {} });
+    const a = ports('a'), b = ports('b');
+    const key = 'retry-loop:worker:stalled';
+    const state = b.memory.readState();
+    state.failStreak = { [key]: { n: 2, since: new Date(now - 1000).toISOString(), last: 'previous failure' } };
+    b.memory.writeState(state);
+    let calls = 0;
+    const boundary = { now: () => new Date(now), restart: async () => { calls++; started(); await gate; return { ok: true, mode: 'migrate' as const, line: 'accepted' }; } };
+    const base = (): AgentBody => ({ observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} });
+    const target = { kind: ['pane-agent'], state: ['stalled'], after_min: 15, door: 'restart' as const, act: 'retry-loop' };
+    const body = (p: AgentPorts) => createWorkerWatchBody(base(), target, liveWorkerWatchDeps(card, p, root, async () => census(), boundary));
+    const first = tickAgent(card, body(a), a, new Date(now));
+    await entered;
+    try {
+      for (let i = 0; i < 3; i++) await tickAgent(card, body(b), b, new Date(now));
+      expect(calls).toBe(1);
+      const after = b.memory.readState();
+      expect(after.acted[key]).toBeUndefined();
+      expect(after.failStreak?.[key]).toEqual(state.failStreak[key]);
+      expect(b.memory.cases().filter(c => c.kind === 'act-deferred')).toHaveLength(3);
+      expect(b.memory.cases().filter(c => c.kind === 'act-failed' || c.kind === 'act-parked')).toHaveLength(0);
+      expect(posts.some(p => p.startsWith('act-parked:'))).toBe(false);
+    } finally { release(); await first; }
+    await tickAgent(card, body(b), b, new Date(now));
+    expect(calls).toBe(1);
+    expect(b.memory.cases().filter(c => c.kind === 'act-deferred')).toHaveLength(4);
+    expect(b.memory.readState().acted[key]).toBeUndefined();
+    expect(b.memory.readState().failStreak?.[key]).toEqual(state.failStreak[key]);
+  } finally { release(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('failed live restart stays quiet then runtime retries after lease expiry', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'worker-runtime-retry-'));
+  try {
+    const loaded = loadCard('run-doctor');
+    const card = { ...loaded, rights: { ...loaded.rights, cooldownMin: 0 } };
+    const ports: AgentPorts = { memory: fileAgentMemory(join(root, 'agent'), card.id, card.supervisor), post: () => null, beat: () => {} };
+    let clock = now, calls = 0;
+    const boundary = { now: () => new Date(clock), restart: async () => { calls++; return calls === 1 ? { ok: false, line: 'restart rejected' } : { ok: true, mode: 'migrate' as const, line: 'accepted' }; } };
+    const base: AgentBody = { observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} };
+    const body = createWorkerWatchBody(base, { kind: ['pane-agent'], state: ['stalled'], after_min: 15, door: 'restart', act: 'retry-loop' }, liveWorkerWatchDeps(card, ports, root, async () => census(), boundary));
+    const key = 'retry-loop:worker:stalled';
+    await tickAgent(card, body, ports, new Date(clock));
+    expect(ports.memory.readState().failStreak?.[key]?.n).toBe(1);
+    clock += 1000;
+    await tickAgent(card, body, ports, new Date(clock));
+    expect(calls).toBe(1);
+    expect(ports.memory.readState().failStreak?.[key]?.n).toBe(1);
+    expect(ports.memory.cases().filter(c => c.kind === 'act-deferred')).toHaveLength(1);
+    clock += 61_000;
+    await tickAgent(card, body, ports, new Date(clock));
+    expect(calls).toBe(2);
+    expect(ports.memory.readState().failStreak?.[key]).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

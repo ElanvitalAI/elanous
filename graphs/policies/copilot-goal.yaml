@@ -95,6 +95,8 @@ drive:
   # run leaves behind (12-04 mbp live: README.md and __pycache__/temps.cpython-312.pyc were both «artifacts»)
   # .elanous/ = the Elanous body's own per-folder debug logs (12-04 live gcp4: `eln agent` wrote .elanous/debug/*.log into the goal
   # folder and the receipt listed them as artifacts)
+  # The mission CLI updates log/latest symlinks while the maker runs. These are not deliverables.
+  body_root_ignore: ['log/']
   ignore: ['.git/', 'node_modules/', '.elanous-copilot/', '.elanous/', '.DS_Store', '__pycache__/']
 
 verify:

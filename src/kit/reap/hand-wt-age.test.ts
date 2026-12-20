@@ -337,6 +337,7 @@ describe('HAND-WT-ORPHAN-REAP r1c — real passes', () => {
       writeFileSync(join(c, 'launch.pid'), `${pid}\n`); writeFileSync(join(c, 'receipt.json'), '{"status":"running"}'); writeFileSync(join(c, 'result.md'), 'done');
       return c;
     };
+    git(h.repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     const done = capsule('fc-202612112035-1', 999999);
     const dirty = capsule('fc-202612112035-2', 999999); writeFileSync(join(dirty, 'tree', 'wip.ts'), 'x');
     const live = capsule('fc-202612112035-3', process.pid);

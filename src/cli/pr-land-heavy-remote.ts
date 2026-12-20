@@ -9,6 +9,7 @@ import { gateRemoteHostCap, realGateRemoteRunner, resolveGateRemoteSettings, run
 import { decideWarmReuse, type WarmReuseEvidenceByConsumer, type WarmReuseSwitchConfig } from '../task-orchestrator/surfaces/pod-warm-switch.js';
 import { buildLandWarmEvidence, type LandShadowSampleWindow } from './pr-land-pod-shadow-job.js';
 import { readWarmReuseEvidence, warmReuseEvidencePath, type WarmReuseEvidenceRow } from '../task-orchestrator/surfaces/warm-reuse-evidence.js';
+import { gatePlacement } from '../kit/gate-desk/placement.js';
 import { hostsFor } from '../kit/resource-facts/index.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
@@ -324,13 +325,15 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
   // An empty ledger list is honest unmeasured: there is no literal fallback.
   const ledgerHosts = fullGateHosts();
   if (!ledgerHosts.length) {
+    gatePlacement(now())({ kind: 'heavy-remote', purpose: 'full-gate', candidates: [] });
     return { ok: false, source: 'unmeasured', reason: 'no-full-gate-host', elapsedMs: 0, evidencePath: path };
   }
-  let selectedHost: PrLandHeavyHost = ledgerHosts[0]!;
-  const hosts: readonly PrLandHeavyHost[] = ledgerHosts.includes(settings.host)
+  let selectedHost: PrLandHeavyHost | undefined;
+  const fallback = ledgerHosts.includes(settings.host)
     ? [settings.host, ...ledgerHosts.filter((host) => host !== settings.host)]
     : ledgerHosts;
   wait: for (;;) {
+    const hosts = gatePlacement(now())({ kind: 'heavy-remote', purpose: 'full-gate', candidates: fallback.map(host => ({ host })) });
     for (const host of hosts) {
       selectedHost = host;
       try {
@@ -358,6 +361,7 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
     if (now() >= deadline) break;
   }
   const elapsedMs = Math.max(0, now() - started);
+  if (!selectedHost) return { ok: false, source: 'unmeasured', reason: 'gate-host-busy', elapsedMs, evidencePath: path };
   const observe = deps.observe ?? ((event: string, data: Record<string, unknown>) => debug.log('pr.land', event, data));
   const actualHost = outcome.kind === 'ran' ? outcome.host : undefined;
   const base = { pr: input.pr, head: input.head, main: input.main, host: actualHost ?? null, attemptedHost: selectedHost, elapsedMs };

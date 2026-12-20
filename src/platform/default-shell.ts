@@ -1,6 +1,8 @@
 import { accessSync, constants, existsSync, lstatSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { posix, win32 } from 'node:path';
+import { legacyPowerShell } from './win-powershell-child.cjs';
+import nativePack from '../../graphs/policies/desktop-win-native-fallback.yaml';
 import gitPack from '../../graphs/policies/bundled-git.yaml';
 import policy from '../../graphs/policies/shell-profiles.yaml';
 
@@ -46,8 +48,13 @@ function findGitBash(deps: PosixShellDeps, profile: ShellProfilesPolicy['gitBash
   const gitRoot = gitCore && win32.basename(gitCore).toLowerCase() === 'git-core'
     && win32.basename(win32.dirname(gitCore)).toLowerCase() === 'libexec'
     ? win32.dirname(win32.dirname(win32.dirname(gitCore))) : undefined;
-  const gitCandidate = gitRoot ? win32.join(gitRoot, profile.relativeToGitRoot) : undefined;
-  if (usable(gitCandidate)) return gitCandidate;
+  // git --exec-path ends in <Git>/{mingw64,usr}/libexec/git-core.
+  if (gitRoot) {
+    for (const relative of profile.relativeToGitRoot) {
+      const candidate = win32.join(gitRoot, relative);
+      if (usable(candidate)) return candidate;
+    }
+  }
   return installationPaths(win32, env, profile.locations).find(usable);
 }
 
@@ -95,7 +102,7 @@ interface ShellProfilesPolicy {
   windows: { interactive: InteractiveCandidate[]; script: ScriptCandidate[] };
   posix: { interactive: InteractiveCandidate[]; script: ScriptCandidate[] };
   profiles: Record<ShellKind, ShellProfile>;
-  gitBash: { executable: string; relativeToGitRoot: string; locations: InstallLocation[] };
+  gitBash: { executable: string; relativeToGitRoot: string[]; locations: InstallLocation[] };
 }
 
 export interface ShellAdapterDeps extends PosixShellDeps {
@@ -172,12 +179,12 @@ export function loadShellProfilesPolicy(value: unknown = policy): ShellProfilesP
     };
   }
   const gitBash = record(raw.gitBash, 'gitBash');
-  if (!token(gitBash.executable) || /[\\/:]/.test(gitBash.executable)
-      || !token(gitBash.relativeToGitRoot) || win32.parse(gitBash.relativeToGitRoot).root
-      || gitBash.relativeToGitRoot.split(/[\\/]/).includes('..')
-      || win32.basename(gitBash.relativeToGitRoot) !== gitBash.executable) {
+  if (!token(gitBash.executable) || /[\\/:]/.test(gitBash.executable)) {
     throw new InvalidShellProfilesPolicy('gitBash');
   }
+  const relativeToGitRoot = list(gitBash.relativeToGitRoot, (path): path is string =>
+    token(path) && !win32.parse(path).root && !path.split(/[\\/]/).includes('..')
+    && win32.basename(path) === gitBash.executable, 'gitBash.relativeToGitRoot');
   return {
     webterm: {
       login_shells: list(webterm.login_shells, token, 'webterm.login_shells'),
@@ -195,7 +202,7 @@ export function loadShellProfilesPolicy(value: unknown = policy): ShellProfilesP
     profiles,
     gitBash: {
       executable: gitBash.executable,
-      relativeToGitRoot: gitBash.relativeToGitRoot,
+      relativeToGitRoot,
       locations: locations(gitBash.locations, 'gitBash.locations'),
     },
   };
@@ -294,6 +301,37 @@ function shellLookup(deps: ShellAdapterDeps) {
   }
 
   return { windows, env, find, findScriptGitBash, selected, policy, exists };
+}
+
+/** Interactive desktop tabs only. Script callers still require a POSIX interpreter. */
+export function windowsTerminalShell(deps: ShellAdapterDeps = {}): UserShell | undefined {
+  if ((deps.platform ?? process.platform) !== 'win32') return;
+  const { env, selected, exists } = shellLookup(deps);
+  const configured = selected(deps.shellPath, true) ?? selected(env.SHELL, true);
+  if (configured) return { ...configured, args: webtermShellArgs(configured.path, 'win32') };
+  const bash = resolvePosixShell({ ...deps, existsSync: exists });
+  if (bash.found) return { path: bash.path, kind: 'bash', args: webtermShellArgs(bash.path, 'win32') };
+
+  const ps = legacyPowerShell(env);
+  if (!exists(ps)) return; // Webterm can still discover a nonstandard user shell.
+  const args = webtermShellArgs(ps, 'win32');
+  const notice = /^ko/i.test(env.LC_ALL || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale)
+    ? 'Git Bash 없음 — PowerShell 로 열었습니다 · 설치하려면 elanous doctor --add git-bash'
+    : 'Git Bash was not found — opened PowerShell. To install Git for Windows, run elanous doctor --add git-bash';
+  // The profile ends in -NoExit -Command <UTF-8 setup>. Only fixed text enters PowerShell.
+  args[args.length - 1] += "; Write-Host '" + notice + "'";
+  return { path: ps, kind: 'powershell', args };
+}
+
+/** Keep the freshly read user PATH and include the desktop shim and running Bun. */
+export function terminalRuntimeEnv(overlay: Record<string, string>, env: ShellEnv = process.env) {
+  const native = nativePack.desktop_win_native_fallback;
+  const dirs = [env.LOCALAPPDATA && win32.dirname(win32.join(env.LOCALAPPDATA, native.install_prefix, native.shim)),
+    process.platform === 'win32' && win32.dirname(process.execPath)].filter((dir): dir is string => !!dir && win32.isAbsolute(dir));
+  const key = (source: ShellEnv) => Object.keys(source).find(k => k.toLowerCase() === 'path');
+  const name = key(overlay) ?? key(env) ?? 'Path';
+  const current = overlay[name] ?? env[name] ?? '';
+  return { ...overlay, [name]: [...new Set([...dirs, ...current.split(';').filter(Boolean)])].join(';') };
 }
 
 /** Webterm starts POSIX login shells and keeps PowerShell interactive after its startup command. */

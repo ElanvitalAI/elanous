@@ -41,6 +41,7 @@ export interface InterRoundPolicy {
   readonly prescriptions: Readonly<Record<RoundVerdict, Prescription>>;
   /** REVIEW-DELTA-FROM-R2: a saved review of an older head makes every later model round a delta verdict (`delta_from_r2` ·
    *  absent/false = the old full-review doors · the revert switch). */
+  readonly headRetryMs: number;
   readonly deltaFromR2: boolean;
   /** REVIEW-MUSTFIX-INFLATION: the prior-must list of a delta round (`delta_prior` · absent = undefined = the old behaviour). */
   readonly deltaPrior?: DeltaPriorPolicy;
@@ -103,6 +104,7 @@ export function parseInterRoundPolicy(text: string): InterRoundPolicy {
     splitFiles: num(v.split_files, 'verdict.split_files'),
     splitNewRounds: num(v.split_new_rounds, 'verdict.split_new_rounds'),
     prescriptions,
+    headRetryMs: Math.min(5000, Math.max(0, Number(doc.head_retry_ms) || 0)),
     deltaFromR2: doc.delta_from_r2 === true,
     ...(doc.delta_prior ? { deltaPrior: {
       maxFindings: (() => { const n = num(doc.delta_prior.max_findings, 'delta_prior.max_findings');

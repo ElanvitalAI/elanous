@@ -1,5 +1,6 @@
 // BRAIN-SUPPLY-RECEIPT — the live port: seed = the env names a body's brain rides (workdir allowlist) · ping = ONE real call on that
 // brain that must reach a tool call (a text-only answer is not supply — 12-09: 89 capsule children answered text, called nothing).
+import { livePayerCurve } from '../resource-facts/llm-mix.js';
 import { debug } from '../../debug/log.js';
 import { catalogRoute, loadLlmCatalog, resolveCatalog, type LlmCatalog } from '../resource-facts/llm-catalog.js';
 import type { BrainEntry, BrainSupplyPort, PingResult } from './index.js';
@@ -51,7 +52,7 @@ export function resolveBrain(name: string, catalog: LlmCatalog = loadLlmCatalog(
   return { name, model: route.model, provider: route.provider, billing: route.billing, ...(route.account ? { account: route.account } : {}) };
 }
 
-export function liveBrainSupplyPort(): BrainSupplyPort {
+export function liveBrainSupplyPort(payerCurve = livePayerCurve): BrainSupplyPort {
   const catalog = loadLlmCatalog();
-  return { resolve: (name) => resolveBrain(name, catalog), seed: seedBrainEnv, ping: (brain, _env, timeoutMs) => pingBrainTool(brain, timeoutMs), now: () => Date.now() };
+  return { payerCurve, resolve: (name) => resolveBrain(name, catalog), seed: seedBrainEnv, ping: (brain, _env, timeoutMs) => pingBrainTool(brain, timeoutMs), now: () => Date.now() };
 }

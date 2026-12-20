@@ -55,6 +55,9 @@ function fakeStore(): { store: MsgStore; rows: Row[]; replies: Reply[]; receipts
       replies.push({ id, from: m.from, to: m.to, replyTo: m.replyTo ?? 0, refs: m.refs ?? [] });
       return { id };
     },
+    recordReceipts(inputs: Parameters<MsgStore['recordReceipts']>[0]) {
+      return inputs.map(input => store.recordReceipt(input));
+    },
     recordReceipt: (r: { messageId: number; state: string }): { recorded: boolean } => {
       receipts.push({ id: r.messageId, state: r.state });
       return { recorded: true };

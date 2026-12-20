@@ -36,9 +36,11 @@ export interface ReviewRoundsPolicy {
   readonly behindMergeStates: readonly string[];
   readonly closedStates: readonly string[];
   readonly envMarkers: readonly RegExp[];
+  readonly mostlyClosed: number;
+  readonly stallAfter: number;
   readonly directionBy: number;
   readonly directionChoices: readonly string[];
-  readonly notify: { readonly fallbackTo: string; readonly from: string };
+  readonly notify: { readonly directionTo: string; readonly stalledTo: string; readonly candidateTo: string; readonly fallbackTo: string; readonly from: string };
   readonly prerequisite: { readonly holdLabel: string; readonly proposalActor: string };
   readonly prescriptions: Readonly<Record<Course, Prescription>>;
   readonly ledger: string;
@@ -87,7 +89,10 @@ export function parseReviewRoundsPolicy(text: string): ReviewRoundsPolicy {
     behindMergeStates: strList(facts.behind_merge_states, 'facts.behind_merge_states'),
     closedStates: strList(facts.closed_states, 'facts.closed_states'),
     envMarkers, directionBy, directionChoices,
-    notify: { fallbackTo: str(notify, 'fallback_to', 'notify.'), from: str(notify, 'from', 'notify.') },
+    mostlyClosed: typeof rounds.mostly_closed === 'number' ? Math.min(1, Math.max(0, rounds.mostly_closed)) : fail('mostly_closed'),
+    stallAfter: Number.isSafeInteger(rounds.stall_after) ? Math.max(1, Number(rounds.stall_after)) : fail('stall_after'),
+    notify: { directionTo: str(notify, 'direction_to', 'notify.'), stalledTo: str(notify, 'stalled_to', 'notify.'),
+      candidateTo: str(notify, 'candidate_to', 'notify.'), fallbackTo: str(notify, 'fallback_to', 'notify.'), from: str(notify, 'from', 'notify.') },
     prerequisite: { holdLabel: str(pre, 'hold_label', 'prerequisite.'), proposalActor: str(pre, 'proposal_actor', 'prerequisite.') },
     prescriptions, ledger: str(p, 'ledger', ''),
   };
@@ -165,9 +170,14 @@ export function decideCourse(f: CourseFacts, p: ReviewRoundsPolicy): CourseDecis
 
 // ── ledger ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
+export interface DirectionFacts {
+  round: number; counts: number[]; delta: number; repeated: number; added: number; closedShare: number;
+  conflicting: boolean; security4: boolean; edges: number; candidate: boolean; recell: boolean;
+}
 export type RoundsLedgerRow =
+  | { at: string; kind: 'review-act'; pr: number; head: string; door: string; state: 'queued' | 'sent'; to: string; line: string; job?: string }
   | { at: string; kind: typeof COURSE_ROW; pr: number; head: string; course: Course; why: string; actor: string; door: string; dueMin: number; verify: string; unmet?: string[] }
-  | { at: string; kind: typeof DIRECTION_ROW; pr: number; choice: string; reason: string; by: string; head?: string }
+  | { at: string; kind: typeof DIRECTION_ROW; pr: number; choice: string; reason: string; by: string; head?: string; facts?: DirectionFacts }
   | { at: string; kind: typeof DIRECTION_REQUIRED_ROW; pr: number; head: string; round: number; owner: string; notified: boolean }
   | { at: string; kind: typeof PREREQUISITE_ROW; pr: number; head: string; unmet: string[]; actor: string; door: string; holdLabel: string; labeled: boolean | null };
 
@@ -211,6 +221,7 @@ export function directionRow(i: { pr: number; choice: string; reason: string; by
 export interface ReviewRoundsField {
   readonly v: 1;
   readonly round: number;
+  readonly merge?: MergeFact | null;
   readonly roundCap: number;
   readonly directionBy: number;
   readonly course: (CourseDecision & { readonly fresh: boolean; readonly decidedHead: string }) | null;

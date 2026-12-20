@@ -1,0 +1,8 @@
+# SIM-WORLD supervisors · WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO (judge #457623 scene supply):
+# the cell contract scene — same scenario as the ops pack, registered under the supervisors world
+# so `eln sim run supervisors/WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO` resolves.
+schema: 1
+world: supervisors
+scenarios:
+  - id: WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO
+    module: src/ux-sim/sim-world/supervisors/work-next-stale-pr-snapshot-claimable-zero.ts

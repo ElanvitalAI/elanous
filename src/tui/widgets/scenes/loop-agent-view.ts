@@ -2,6 +2,7 @@
 // src/loop-agent/v3/loop-view.ts · the terminal loop in src/tui/board-terminal.ts — the same split as the Release Board).
 // Header (address · name · space · L0 · level) · liveness («살아 있음» / «멈춤» / «틱 없음» / «꺼짐») with the tick age against its
 // own cadence · KPI · recent actions · unread to it · sent by it · lessons. Every line is at most `width` cells.
+import { stageLabel } from '../../../org/stage-label.js';
 import type { LoopViewSnapshot } from '../../../loop-agent/v3/loop-view.js';
 import type { ThreadRow } from '../../../loop-agent/v3/loop-tab-talk.js';
 import { foldHistory, historyWindow, topBlocker, type HistoryEntry, type HistoryScroll } from '../../../loop-agent/v3/loop-history.js';
@@ -68,28 +69,28 @@ export function renderLoopAgentView(s: LoopViewSnapshot, width: number, height: 
   const line = (text: string): string => fit(text, w);
   const head = (title: string): string => line(`── ${title} ${'─'.repeat(Math.max(0, w - cells(title) - 4))}`);
   const out: string[] = [
-    line(`${LIVENESS_GLYPH[s.liveness]} ${s.address} · ${one(s.name)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${s.l0} · level ${s.level}`),
-    line(`  ${LIVENESS_LABEL[s.liveness]} · 마지막 틱 ${age(s.ageMin)} · 주기 ${Math.round(s.cadenceMin)}분 · ${Math.round(s.staleAfterMin)}분 넘으면 멈춤 · 틱 ${s.ticks}${s.liveness === 'stalled' ? ` · → L0 ${s.l0} 확인` : ''}`),
+    line(`${LIVENESS_GLYPH[s.liveness]} ${stageLabel(s.address, `${s.address} · ${one(s.name)}`)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${stageLabel(s.l0)} · level ${s.level}`),
+    line(`  ${LIVENESS_LABEL[s.liveness]} · 마지막 틱 ${age(s.ageMin)} · 주기 ${Math.round(s.cadenceMin)}분 · ${Math.round(s.staleAfterMin)}분 넘으면 멈춤 · 틱 ${s.ticks}${s.liveness === 'stalled' ? ` · → L0 ${stageLabel(s.l0)} 확인` : ''}`),
     ...(s.refused ? [line(`  ⚠ agent.yaml 거부: ${one(s.refused)}`)] : []),
     ...(s.kpis.length ? s.kpis.map(k => line(`  KPI ${k.ok === false ? '✕' : k.ok ? '✓' : '?'} ${one(k.line)}`)) : [line('  KPI ? (from: 없음)')]),
   ];
   const sections: string[][] = [];
   if (talk) {
-    const who = (seat: string): string => SPEAKER_LABEL[seat] ?? seat;
+    const who = (seat: string): string => SPEAKER_LABEL[seat] ?? stageLabel(seat);
     // a request still unanswered says so (the agent answers on its next tick)
     const answered = new Set((talk.thread ?? []).filter(r => r.replyTo !== null).map(r => r.replyTo!));
-    sections.push([head(`대화 · ${s.address}`),
+    sections.push([head(`대화 · ${stageLabel(s.address)}`),
       ...(talk.thread === null ? [line('  (우편 원장을 읽지 못함)')] : talk.thread.length
         ? talk.thread.map(r => (r.from === s.address || r.replyTo !== null && r.to !== s.address
-          ? line(`  ${stamp(r.at)} ${s.address} → ${who(r.to)}: ${one(r.body)}`)
+          ? line(`  ${stamp(r.at)} ${stageLabel(s.address)} → ${who(r.to)}: ${one(r.body)}`)
           : line(`  ${stamp(r.at)} ${who(r.from)} › ${one(r.body)}${answered.has(r.id) ? '' : ' · (답 기다림)'}`)))
         : [line('  (대화 없음 — 아래 줄에 쓰고 Enter)')])]);
   }
   sections.push([head(`최근 행동 ${s.recent.length}`), ...(s.recent.length ? s.recent.map(r => line(`  ${stamp(r.at)} ${r.kind.padEnd(6)} ${one(r.subject)} — ${one(r.why)}`)) : [line('  (기록 없음)')])]);
   sections.push([head(`내 앞 우편 · 미읽음 ${s.unread ? s.unread.count : '모름'}`),
-    ...(s.unread === null ? [line('  (우편 원장을 읽지 못함)')] : s.unread.rows.length ? s.unread.rows.map(m => line(`  #${m.id} ${stamp(m.at)} ${m.peer} → ${s.address}${m.kind ? ` [${m.kind}]` : ''}: ${one(m.body)}`)) : [line('  (미읽음 없음)')])]);
+    ...(s.unread === null ? [line('  (우편 원장을 읽지 못함)')] : s.unread.rows.length ? s.unread.rows.map(m => line(`  #${m.id} ${stamp(m.at)} ${stageLabel(m.peer)} → ${stageLabel(s.address)}${m.kind ? ` [${m.kind}]` : ''}: ${one(m.body)}`)) : [line('  (미읽음 없음)')])]);
   sections.push([head('보낸 우편'),
-    ...(s.sent === null ? [line('  (우편 원장을 읽지 못함)')] : s.sent.length ? s.sent.map(m => line(`  #${m.id} ${stamp(m.at)} → ${m.peer}${m.kind ? ` [${m.kind}]` : ''}: ${one(m.body)}`)) : [line('  (보낸 우편 없음)')])]);
+    ...(s.sent === null ? [line('  (우편 원장을 읽지 못함)')] : s.sent.length ? s.sent.map(m => line(`  #${m.id} ${stamp(m.at)} → ${stageLabel(m.peer)}${m.kind ? ` [${m.kind}]` : ''}: ${one(m.body)}`)) : [line('  (보낸 우편 없음)')])]);
   sections.push([head(`교훈 · active ${s.lessons.active} · candidate ${s.lessons.candidate} · 노하우 ${s.knowhow ?? '?'}`),
     ...(s.lessons.rows.length ? s.lessons.rows.map(l => line(`  ${l.id} [${l.status}] ${one(l.text)}`)) : [line('  (교훈 없음)')])]);
   const foot = line(talk ? 'Enter 보내기 · Esc 지우기(빈 줄이면 나가기) · Ctrl-R 새로 읽기 · 답은 위 «대화»에 붙는다'
@@ -136,7 +137,7 @@ export function kpiChips(kpis: LoopViewSnapshot['kpis'], width: number): string[
 const nextTick = (s: LoopViewSnapshot): string => {
   if (s.liveness === 'off') return '꺼짐';
   if (s.liveness === 'never' || s.ageMin === null) return '틱 없음';
-  if (s.liveness === 'stalled') return `멈춤 · 마지막 틱 ${age(s.ageMin)} (${Math.round(s.staleAfterMin)}분 넘으면 멈춤) · → L0 ${s.l0} 확인`;
+  if (s.liveness === 'stalled') return `멈춤 · 마지막 틱 ${age(s.ageMin)} (${Math.round(s.staleAfterMin)}분 넘으면 멈춤) · → L0 ${stageLabel(s.l0)} 확인`;
   const left = Math.round(s.cadenceMin - s.ageMin);
   return left > 0 ? `${left}분 뒤` : '곧';
 };
@@ -145,8 +146,8 @@ const nextTick = (s: LoopViewSnapshot): string => {
 function elanHeader(s: LoopViewSnapshot, w: number, blocker: string | null, scale: string | null): string[] {
   const line = (t: string): string => fit(t, w);
   return [
-    line(`${LIVENESS_GLYPH[s.liveness]} ${s.address} · ${one(s.role || s.name)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} ${LIVENESS_BADGE[s.liveness]}`),
-    line(`  두뇌 ${s.brain ?? '기본'} · 다음 틱 ${nextTick(s)} · 우편 미답 ${s.unread ? s.unread.count : '모름'} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${s.l0} · level ${s.level}`),
+    line(`${LIVENESS_GLYPH[s.liveness]} ${stageLabel(s.address, `${s.address} · ${one(s.role || s.name)}`)}${s.address !== s.id.toUpperCase() ? ` (${s.id})` : ''} ${LIVENESS_BADGE[s.liveness]}`),
+    line(`  두뇌 ${s.brain ?? '기본'} · 다음 틱 ${nextTick(s)} · 우편 미답 ${s.unread ? s.unread.count : '모름'} · 공간 ${s.space}${s.spaceDeclared ? '' : ' (L0 기본)'} · L0 ${stageLabel(s.l0)} · level ${s.level}`),
     ...(s.refused ? [line(`  ⚠ agent.yaml 거부: ${one(s.refused)}`)] : []),
     ...kpiChips(s.kpis, w - 2).map(r => line(`  ${r}`)),
     line(blocker ? `  ${one(blocker)}` : '  ✓ 지금 막힘 없음'),
@@ -192,14 +193,14 @@ export function answerRows(body: string, width: number, expanded: boolean): stri
 export function talkPanel(s: LoopViewSnapshot, talk: LoopTalkView, width: number, height: number, expanded = false): string[] {
   const w = Math.max(20, width);
   const inner = w - 4;
-  const who = (seat: string): string => (seat === 'CROWN' ? '나' : SPEAKER_LABEL[seat] ?? seat);
+  const who = (seat: string): string => (seat === 'CROWN' ? '나' : SPEAKER_LABEL[seat] ?? stageLabel(seat));
   const rows = talk.thread ?? [];
   const answered = new Set(rows.filter(r => r.replyTo !== null).map(r => r.replyTo!));
   const crown = [...rows].reverse().find(r => r.crown);
   // the mail it got and sent (the snapshot's newest rows) as one-line cards in the same flow · a thread row is never repeated
   const inThread = new Set(rows.map(r => r.id));
-  const allCards = [...(s.unread?.rows ?? []).map(m => ({ id: m.id, at: m.at, peer: m.peer, text: `✉ ${m.peer} → ${s.address} #${m.id}${m.kind ? ` [${m.kind}]` : ''} · ${one(m.body)} · 미답` })),
-    ...(s.sent ?? []).map(m => ({ id: m.id, at: m.at, peer: m.peer, text: `✉ ${s.address} → ${m.peer} #${m.id}${m.kind ? ` [${m.kind}]` : ''} · ${one(m.body)}` }))]
+  const allCards = [...(s.unread?.rows ?? []).map(m => ({ id: m.id, at: m.at, peer: m.peer, text: `✉ ${stageLabel(m.peer)} → ${stageLabel(s.address)} #${m.id}${m.kind ? ` [${m.kind}]` : ''} · ${one(m.body)} · 미답` })),
+    ...(s.sent ?? []).map(m => ({ id: m.id, at: m.at, peer: m.peer, text: `✉ ${stageLabel(s.address)} → ${stageLabel(m.peer)} #${m.id}${m.kind ? ` [${m.kind}]` : ''} · ${one(m.body)}` }))]
     .filter(c => !inThread.has(c.id));
   // OP-ELAN-VIEW-FU: on an organ tab only the mail with its peers (OP · CLAUDE-OP · CROWN) is conversation; the rest is organ activity
   const peerSet = talk.peers ? new Set(talk.peers) : null;
@@ -212,7 +213,7 @@ export function talkPanel(s: LoopViewSnapshot, talk: LoopTalkView, width: number
       const mine = !(r.from === s.address || r.replyTo !== null && r.to !== s.address);
       if (mine) return [`  ${who(r.from)} · ${hhmm(r.at)} · #${r.id}${answered.has(r.id) ? '' : ' · 답 기다림'}`, ...wrap(one(r.body), w - 6).map(l => `    ${l}`)];
       const first = r.replyTo === null;
-      return [`  ${first ? `${s.address} 가 먼저` : s.address} → ${who(r.to)} · ${hhmm(r.at)} · #${r.id}`, ...answerRows(r.body, w, expanded)];
+      return [`  ${stageLabel(s.address)}${first ? ' 가 먼저' : ''} → ${who(r.to)} · ${hhmm(r.at)} · #${r.id}`, ...answerRows(r.body, w, expanded)];
     } })),
     ...cards.map(c => ({ id: c.id, at: atOf(c.at), draw: (): string[] => [`  ${c.text}`] })),
     ...(others.length ? [{ id: Math.max(...others.map(c => c.id)), at: Math.max(...others.map(c => atOf(c.at))), draw: (): string[] => [
@@ -236,7 +237,7 @@ export function talkPanel(s: LoopViewSnapshot, talk: LoopTalkView, width: number
   for (const c of TALK_QUICK) { if (cells(q) + 2 + cells(c) > w && q.trim()) { quick.push(q); q = ' '; } q += ` ${c} `; }
   quick.push(q);
   const tail = [...quick, ...box, ...(talk.note ? [`  ${one(talk.note)}`] : [])];
-  const top = [`● ${s.address} 와 대화 · 말 · 답 · 오간 우편`, ...(crown ? [`▲ 고정 · crown ${crown.crown} · ${one(crown.body)} · ${hhmm(crown.at)}`] : [])];
+  const top = [`● ${stageLabel(s.address)} 와 대화 · 말 · 답 · 오간 우편`, ...(crown ? [`▲ 고정 · crown ${crown.crown} · ${one(crown.body)} · ${hhmm(crown.at)}`] : [])];
   const room = Math.max(0, height - top.length - tail.length);
   const lines = [...top, ...thread.slice(Math.max(0, thread.length - room)), ...Array<string>(Math.max(0, room - thread.length)).fill(''), ...tail];
   return lines.slice(0, Math.max(1, height)).map(l => pad(l, w));

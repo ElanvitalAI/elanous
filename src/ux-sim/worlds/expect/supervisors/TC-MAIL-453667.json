@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-453667": {
+      "expect": "green",
+      "greenSince": "2026-12-20 TC-MAIL-453667",
+      "reason": "All seven verb receipts retain body identity and distinguish observed routes from missing or partial evidence."
+    }
+  }
+}

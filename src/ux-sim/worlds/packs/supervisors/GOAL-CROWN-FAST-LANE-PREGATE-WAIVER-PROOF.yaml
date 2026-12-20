@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CROWN-FAST-LANE-PREGATE-WAIVER-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-CROWN-FAST-LANE-PREGATE-WAIVER-PROOF.ts

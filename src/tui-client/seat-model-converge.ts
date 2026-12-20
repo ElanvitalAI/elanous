@@ -10,6 +10,7 @@
 //          수복과 인계 = cannot run (CLI missing · not signed in · no credential · unknown id) → keep the old model, report
 //          observed = old ⊕ note; retry at the next turn boundary, even without a new revision.
 //          Every ledger error is swallowed — a turn never fails here.
+import type { ReasoningLevel } from '../user-config/types.js';
 import { existsSync, rmSync } from 'node:fs';
 import { debug } from '../debug/log.js';
 import { worldDbPath, WorldStore } from '../nexus/world/store.js';
@@ -22,7 +23,7 @@ export interface SeatModelConvergeDeps {
   /** Instance root of the seat directive and the seat /model tier file (default effectiveInstanceRoot). */
   readonly instanceRoot?: string;
   /** Apply a selection to the session (default setSessionProvider). */
-  readonly select?: (sessionId: string, selection: { provider: string; model: string }) => void;
+  readonly select?: (sessionId: string, selection: { provider: string; model: string; reasoningLevel?: ReasoningLevel }) => void;
   /** What the session runs now (default: the session selection, else the user config). */
   readonly current?: (sessionId: string) => { readonly model?: string; readonly provider?: string };
   /** Why this host cannot run the choice, or null (default: CLI installed ⊕ signed in / provider credential present). */
@@ -38,6 +39,7 @@ export type SeatModelConvergeOutcome =
   | { readonly kind: 'refused'; readonly reason: string; readonly revision: number };
 
 /** sessionId → the ledger revision (rev@updatedAt) this session already handled. */
+const launchHolds = new Map<string, string>();
 const handled = new Map<string, string>();
 /** TUI-MODEL-SWITCH-EASY: sessionId → the seat-ledger model that replaced what the session ran (shown once to the person). */
 const replacedNotices = new Map<string, string>();
@@ -51,7 +53,7 @@ export function takeSeatModelNotice(sessionId: string): string | null {
 const revKey = (row: { revision: number; updatedAt: string }): string => `${row.revision}@${row.updatedAt}`;
 
 /** @internal test seam */
-export function _resetSeatModelConvergeForTest(): void { handled.clear(); replacedNotices.clear(); }
+export function _resetSeatModelConvergeForTest(): void { launchHolds.clear(); handled.clear(); replacedNotices.clear(); }
 
 function liveSeat(deps: SeatModelConvergeDeps): string | undefined {
   if (deps.seat !== undefined) return deps.seat ? deps.seat.toUpperCase() : undefined;
@@ -64,9 +66,10 @@ function instanceRootOf(deps: SeatModelConvergeDeps): string {
   return deps.instanceRoot ?? (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
 }
 
-function defaultSelect(sessionId: string, selection: { provider: string; model: string }): void {
+function defaultSelect(sessionId: string, selection: { provider: string; model: string; reasoningLevel?: ReasoningLevel }): void {
   const sp = require('./session-provider.js') as typeof import('./session-provider.js');
-  sp.setSessionProvider(sessionId, sp.parseSessionProvider(selection.provider, selection.model));
+  const parsed = sp.parseSessionProvider(selection.provider, selection.model);
+  sp.setSessionProvider(sessionId, selection.reasoningLevel ? { ...parsed, reasoningLevel: selection.reasoningLevel } : parsed);
 }
 
 function defaultCurrent(sessionId: string): { model?: string; provider?: string } {
@@ -127,12 +130,28 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
   let store: WorldStore | null = null;
   try {
     store = openStore(deps);
-    const desired = store?.getDesired(seat);
+    let desired = store?.getDesired(seat);
+    if (seat !== 'OP' && !desired?.model) return { kind: 'none' };
+    const directive = (require('../seat/model-by-difficulty.js') as typeof import('../seat/model-by-difficulty.js')).readSeatModelDirective(instanceRootOf(deps), seat);
+    let reasoningLevel: ReasoningLevel | undefined;
+    if (seat === 'OP' && launchHolds.get(sessionId) !== (desired ? revKey(desired) : 'none')
+        && (!directive || (desired && Date.parse(directive.at) <= Date.parse(desired.updatedAt)))) {
+      try {
+        const brain = require('../seat/op-seat-brain.js') as typeof import('../seat/op-seat-brain.js');
+        const result = brain.reconcileOpSeatBrain(stateRootOf(deps), desired, deps.now?.() ?? new Date());
+        if (result) {
+          store ??= openStore(deps);
+          desired = store?.getDesired(seat);
+          reasoningLevel = result.reasoningLevel;
+        }
+      } catch (error) {
+        debug.log('seat', 'seat.brain-failed', { sessionId, error: String(error).slice(0, 200) }, { level: 'warn' });
+      }
+    }
     if (!store || !desired?.model) return { kind: 'none' };
     const key = revKey(desired);
     if (handled.get(sessionId) === key) return { kind: 'unchanged' };
     // A seat directive written after this desired row (a DSP claim for a hand) is the newer choice — newest wins.
-    const directive = (require('../seat/model-by-difficulty.js') as typeof import('../seat/model-by-difficulty.js')).applicableSeatModelDirective(instanceRootOf(deps), seat);
     if (directive && Date.parse(directive.at) > Date.parse(desired.updatedAt)) {
       handled.set(sessionId, key);
       debug.log('seat', 'seat.model-desired-skipped', { seat, sessionId, revision: desired.revision, why: 'newer seat directive', directiveAt: directive.at });
@@ -143,13 +162,15 @@ export async function convergeSeatModelForSession(sessionId: string, deps: SeatM
     const reason = !choice
       ? `${desired.model} does not resolve in this install's LLM catalog`
       : await (deps.preflight ?? defaultPreflight)(choice).catch(() => null);
+    // Host detection can span a newer manual write. Leave that revision for the next boundary.
+    if (seat === 'OP' && store.getDesired(seat)?.revision !== desired.revision) return { kind: 'none' };
     if (!choice || reason) {
       const why = reason ?? 'unresolved';
       debug.log('seat', 'seat.model-desired-refused', { seat, sessionId, revision: desired.revision, model: desired.model, reason: why, kept: current.model ?? null }, { level: 'warn' });
       report(store, seat, current, why);
       return { kind: 'refused', reason: why, revision: desired.revision };
     }
-    (deps.select ?? defaultSelect)(sessionId, choice.selection);
+    (deps.select ?? defaultSelect)(sessionId, reasoningLevel ? { ...choice.selection, reasoningLevel } : choice.selection);
     handled.set(sessionId, key);
     clearTier(sessionId, seat, deps);
     // The person's /model choice is not silently swapped: the TUI shows who set the seat model (newest wins · 대표 12-14).
@@ -191,6 +212,7 @@ export function holdLaunchModel(sessionId: string, deps: SeatModelConvergeDeps =
   try {
     store = openStore(deps);
     const desired = store?.getDesired(seat);
+    if (seat === 'OP') launchHolds.set(sessionId, desired ? revKey(desired) : 'none');
     if (desired) handled.set(sessionId, revKey(desired));
   } catch { /* nothing to hold */ } finally { store?.close(); }
 }

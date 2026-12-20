@@ -50,14 +50,15 @@ export interface DoctorPolicy {
   failures_before_card: number;
   escalation?: {
     escalate_after_min: number;
-    /** Where an exhausted ladder asks (liaison-map OP) — never another daily notice to COS. */
+    /** Accountable owner at exhaustion. Mail follows the action door. */
     exhausted_request_owner: string;
+    no_door_owner: string;
     /** The owner's recorded action rows (`<state>/<ledger>`) — one row for the cause closes the exhausted case. */
     action_ledger: string;
     /** ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x «단계 주인 → TC(지렛대 발사) → OP 는 crown·예산·조직 사안만»): a rung whose owner is this
      *  address fires a TC lever first — one TC Rx row (stage-jam family) to the stage's sub-coordinator (tc_levers) — before its mail. */
     tc_owner?: string;
-    /** stage → the sub-coordinator ⊕ the rx-levers.yaml cause its lever answers (graphs/policies/rx-levers.yaml) · absent = mail only */
+    /** stage → the sub-coordinator ⊕ the rx-levers.yaml cause its lever answers (graphs/policies/rx-levers.yaml) · absent = structural alert */
     tc_levers?: Record<string, { actor: string; cause: string; causes?: Record<string, { actor: string; cause: string }> }>;
     /** cause_key → crown | budget | org — only these causes' exhausted ladder also asks OP (every other one stops at TC) */
     op_causes?: Record<string, string>;
@@ -328,6 +329,8 @@ export function capacityCandidate(facts: Facts): Candidate | null {
   const t = facts.capacity;
   if (!t || t.verdict.state !== 'front' || !t.verdict.front) return null;
   const row = t.stages.find(s => s.id === t.verdict.front);
+  if (row?.overload) return { stage: row.doctorStage, owner: row.owner, action: `Request room via ${row.lever}`,
+    cause_key: 'stage-capacity:pregate', metric: 'pregate_overload', bound: 0, below: false, score: 1, cause_reason: row.why };
   if (!row || row.value === null) return null;
   const chain = t.stages.map(s => `${s.id} ${s.value ?? '?'}/${s.target}${s.red ? '🔴' : ''}`).join(' → ');
   return { stage: row.doctorStage, owner: row.owner || null, action: row.action, cause_key: `stage-capacity:${row.id}`, metric: stageThroughputMetric(row.id),

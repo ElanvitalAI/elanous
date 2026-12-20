@@ -35,10 +35,12 @@ export type Prescription = RxRow & {
   readonly owner: string;
 };
 export interface CoordinatorObservation {
+  readonly railRequested?: boolean;
+  readonly conductor?: import('./pipeline-conductor.js').ConductorTick;
   readonly at: string; readonly agent: string; readonly organ: string | null; readonly seat: string | null;
   readonly outcome: 'ok' | 'breach' | 'unknown' | 'off';
   readonly why: string;
-  readonly kpi: { readonly seatCellsWaiting: number | null; readonly oldestCellWaitMin: number | null; readonly breaches: number | null };
+  readonly kpi: { readonly opsInstallLagMin?: number | null; readonly seatCellsWaiting: number | null; readonly oldestCellWaitMin: number | null; readonly breaches: number | null };
   readonly breaches: readonly string[];
   readonly captain: string | null;
   readonly membersDown: readonly string[];
@@ -238,6 +240,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
   /** OWNER-LIVENESS-GATE (B4): the liveness reader (the live runner passes liveOwnerLiveness · scenes inject) · absent / false = off */
   liveness?: import('../elan-ledger/owner-liveness.js').OwnerLiveness | false;
   /** TC-ACT-DOORS: the act port (tests inject · absent = the live cell door) · `false` = acts off (dry body) */
+  railProbe?: import('./rail-install.js').RailProbe;
   actPort?: import('./act-doors.js').ActPort | false;
   /** ELAN-BRAIN-RESULT-WIRING: the resident brain's pick for this node — the front red already prescribed on this head is re-issued once
    *  (a fresh row · fresh due) instead of waiting silently; no front red = the pick is answered with why (never dropped) */
@@ -312,12 +315,14 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     const subTicks = sw && stage ? (o.subTicks ? o.subTicks() : sw.subWatchInputs(stage.policy, (() => { const { loopBodyLive } = require('../mail-door/loop-liveness.js') as typeof import('../mail-door/loop-liveness.js'); const live = loopBodyLive({ stateRoot: o.stateRoot, now: () => now }); const marks = join(dirname(p), 'subcoord-events.json'); return (a: string) => sw.liveSubTick(o.stateRoot, a, now, live, { marks }); })())) : {};
     const subFacts: Record<string, number> = sw && stage ? sw.subWatchFacts(stage.policy, subTicks, stage.targets) : {};
     let halt = false;
+    // Once the doctor publishes a capacity table, do not also order a second stage from legacy metrics.
+    const tablePublished = spec.id === 'tc' && existsSyncFs(join(o.stateRoot, 'stage-capacity', 'latest.json'));
     if (stage) {
       // r1 m2: the wake line goes out on the live store of this state root when no port was given (never a silent Rx-only tick)
       const notifyPort = o.mail ?? liveOrganMail(defaultMsgStorePathOf(o.stateRoot));
       try {
         const inputs = stage.facts ? { ...stage, facts: { ...stage.facts, ...Object.fromEntries(Object.entries(subFacts).filter(([k]) => k.startsWith('organ_stalled:'))) } } : stage;
-        const sjo = sj.stageJamStep({ spec, stateRoot: o.stateRoot, now, rxFile: p, inputs, ownerOf, ledger: organLedgerPolicy(pol), mail: notifyPort });
+        const sjo = sj.stageJamStep({ tablePublished, spec, stateRoot: o.stateRoot, now, rxFile: p, inputs, ownerOf, ledger: organLedgerPolicy(pol), mail: notifyPort });
         obs = { ...obs, stageJam: sjo };
         if (sjo.result === 'runaway') { halt = true; obs = { ...obs, why: `${obs.why} · 🛑 stage runaway — this tick acts 0 (${sjo.why})` }; }
       } catch (e) { obs = { ...obs, why: `${obs.why} · stage-jam failed: ${e instanceof Error ? e.message : String(e)}` }; }
@@ -326,6 +331,14 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
         try { const r = sw.subWatchStep({ spec, now, rxFile: p, policy: stage.policy, ticks: subTicks, targets: stage.targets, ledger: organLedgerPolicy(pol), link: sj.liaisonLink(), mail: notifyPort }); if (r) obs = { ...obs, subcoords: r }; }
         catch (e) { obs = { ...obs, why: `${obs.why} · subcoord watch failed: ${e instanceof Error ? e.message : String(e)}` }; }
       }
+    }
+    if (spec.id === 'tc' && j.outcome !== 'off') {
+      try {
+        const { conductPipeline } = await import('./pipeline-conductor.js');
+        const conductor = conductPipeline(o.stateRoot, p, now, halt, o.mail ?? liveOrganMail(defaultMsgStorePathOf(o.stateRoot)),
+          o.proxyCard ?? ob.liveProxyCardPort(defaultMsgStorePathOf(o.stateRoot)));
+        obs = { ...obs, conductor };
+      } catch (e) { obs = { ...obs, outcome: 'unknown', why: `${obs.why} · conductor failed: ${String(e)}` }; }
     }
     // a split that opened no body = delegation failed → one card per unit to the card owner (once per unit · the row records it)
     const bound = new Set(tick.moves.filter(m => m.kind === 'bind' && m.slot).map(m => m.slot!));
@@ -369,7 +382,8 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     // TC-ELAN-ACT-ZERO: pre-ladder rows are read on the ladder (legacyLadderView · no rewrite) — the sweep hands them on like any row
     // (read failure → no re-reading: an unreadable source leaves the old rows on their stored clock)
     const view = self.pending ? legacyLadderView(spec, organLedgerPolicy(pol).rx.successionTail) : undefined;
-    const swept = j.outcome !== 'off' && !halt ? sweepRxFile(p, now, read, organLedgerPolicy(pol), undefined, view) : [];
+    const swept = j.outcome !== 'off' && !halt ? sweepRxFile(p, now, read, organLedgerPolicy(pol), undefined,
+      r => r.id.startsWith('tc:conductor:') ? null : view ? view(r) : r) : [];
     // TC-ELAN-ACT-ZERO: the ledger climb is the act (any front-red hand-off · even onto a legacy self rung) — the wake lines are apart:
     // every owed rung is (re)woken each tick until its keyed line is sent once (a failed send on the climb tick is retried, never lost)
     const climbed = swept.filter(x => x.to === 'handoff' && FRONT_RED_KPIS.has(x.row.kpi)).map(x => `${x.id} → ${x.row.actor}`);
@@ -386,7 +400,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
     const cap = assignCap(spec.id);
     // r1b m-a: the stage-jam and sub-coordinator rows have their own caps (tc-stage-jam.yaml per_stage_hour_max · per_hour_max ·
     // subcoords.per_tick_max) — they never spend the general prescription's hour
-    const ownCap = (id: string): boolean => [`${spec.id}:mail#`, `${spec.id}:slot-unbound:`, `${spec.id}:stage-jam:`, `${spec.id}:subcoord:`].some(x => id.startsWith(x));
+    const ownCap = (id: string): boolean => ['tc:conductor:', `${spec.id}:mail#`, `${spec.id}:slot-unbound:`, `${spec.id}:stage-jam:`, `${spec.id}:subcoord:`].some(x => id.startsWith(x));
     const lastHour = readRx(p).filter(r => now.getTime() - Date.parse(r.at) < 60 * MIN_MS && r.id.startsWith(`${spec.id}:`) && !ownCap(r.id)).length; // not-policy: «per hour» = 60 min
     if (halt) { if (j.prescription) obs = { ...obs, prescription: null }; }
     else if (j.prescription && cap !== null && lastHour >= cap) obs = { ...obs, prescription: null, why: `${obs.why} · prescription cap ${cap}/h reached` };
@@ -418,6 +432,14 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
       if (wrote) obs = { ...obs, prescribedNew: true };
       if (brain) obs = { ...obs, brainPick: brain };
     } else if (o.brainPick) obs = { ...obs, brainPick: { pick: `${o.brainPick.action}:${o.brainPick.target}`, row: null, why: j.outcome === 'breach' ? 'no front red unit' : `no breach (${j.outcome})` } };
+    if (spec.id === 'tc' && j.outcome !== 'off') {
+      try {
+        const { checkRailInstall } = await import('./rail-install.js');
+        const { liveCellActPort } = await import('./act-doors.js');
+        obs = checkRailInstall(obs, o.stateRoot, now, halt ? false : o.actPort ??
+          liveCellActPort({ stateRoot: o.stateRoot, seat: spec.id.toUpperCase(), timeoutSec: pol.route.goalCell.timeoutSec }), o.railProbe);
+      } catch (e) { obs = { ...obs, why: obs.why + ' · Rail check failed: ' + String(e) }; }
+    }
     // TC-ACT-DOORS A1: the organ drains its own machine-mail cells through its act door (capped · undo first · fail-open)
     if (j.outcome !== 'off' && o.actPort !== false && !halt) {
       try {

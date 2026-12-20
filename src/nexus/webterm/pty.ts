@@ -26,7 +26,7 @@
 //   → 3-스택 중 하나(nexus/webterm dup-fd) 제거·정체성(id/nickname/accessMode) 획득.
 //   (PWA/iOS 라이브 셸은 별개 스택 PreviewTerminal+ACP — 후속 P0b-2.)
 
-import { userShell, webtermShellArgs, type ShellAdapterDeps } from '../../platform/default-shell.js';
+import { terminalRuntimeEnv, windowsTerminalShell, userShell, webtermShellArgs, type ShellAdapterDeps } from '../../platform/default-shell.js';
 import { startPty as realStartPty, onPtyEvent as realOnPtyEvent } from '../../pty-shell/registry.js';
 import type { StartOpts, PtyHandle, PtyEvent } from '../../pty-shell/registry.js';
 
@@ -179,8 +179,10 @@ export function createRegistryBackend(
   opts: NodePtyBackendOpts = {},
   deps: RegistryBackendDeps = { startPty: realStartPty, onPtyEvent: realOnPtyEvent },
 ): PtyBackend {
+  const lookup = deps.shellDeps ?? (opts.shell === undefined ? { shellPath: readUserConfig().global.shellPath } : {});
+  const desktop = opts.shell === undefined ? windowsTerminalShell(lookup) : undefined;
   const selected = opts.shell === undefined
-    ? userShell(deps.shellDeps ?? { shellPath: readUserConfig().global.shellPath }, 'webterm')
+    ? desktop ?? userShell(lookup, 'webterm')
     : { path: opts.shell, args: opts.shellArgs ?? defaultShellArgsFor(opts.shell, deps.shellDeps?.platform) };
   const shell = selected.path;
   const args = [...(opts.shellArgs ?? selected.args)];
@@ -197,7 +199,8 @@ export function createRegistryBackend(
   const refresh = opts.env ? null : userPathRefresh(deps.userPath?.env ?? process.env, deps.userPath);
   const skippedLine = refresh ? skippedRelativeLine(refresh.skippedRelative) : null;
   if (skippedLine) debug.log('nexus.pty.user-path.relative-skipped', skippedLine, { level: 'warn' });
-  const env = opts.env ?? { TERM: term, COLORTERM: 'truecolor', ...refresh!.overlay };
+  const overlay = opts.env ?? { TERM: term, COLORTERM: 'truecolor', ...refresh!.overlay };
+  const env = desktop?.kind === 'powershell' ? terminalRuntimeEnv(overlay, lookup.env) : overlay;
 
   const handle = deps.startPty({ cmd: shell, args, workdir: cwd, env, cols, rows, term, kind: 'webterm', accessMode: 'write' });
   const id = handle.id;

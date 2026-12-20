@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48528-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-LAND-REPAIR-48528-PROOF",
+      "reason": "The worker retries an empty turn before the first new commit. The land tick rejects stale and failing receipts and admits the repaired head."
+    }
+  }
+}

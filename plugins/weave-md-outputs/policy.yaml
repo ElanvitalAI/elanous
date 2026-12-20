@@ -1,0 +1,10 @@
+render:
+  maxInputBytes: 131072
+  timeoutMs: 25000
+  webFile: index.html
+  pdfSource: document.typ
+  pdfFile: document.pdf
+publish:
+  timeoutMs: 10000
+  hostConfig: weave-md-outputs-publisher.yaml
+  dnsSuffix: .ts.net

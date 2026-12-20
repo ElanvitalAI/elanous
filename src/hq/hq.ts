@@ -1,5 +1,6 @@
 // HQ lease operations — CLI-facing glue over the pure decisions in ./lease.ts (HQ-HB · HQ-FENCE · 10-04).
 // Every outcome leaves one observation line (hq.lease / hq.fence) so the 12:00 drill is measurable from logs.
+import { spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -274,7 +275,7 @@ function resolve(deps: HqDeps = {}): Resolved {
 let dnsSuffix: string | null | undefined;
 function magicDnsSuffix(bin: string): string | undefined {
   if (dnsSuffix !== undefined) return dnsSuffix ?? undefined;
-  const r = spawnSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 10_000 });
+  const r = spawnTailnetStatus({ binary: bin });
   try { dnsSuffix = (JSON.parse(r.stdout || '{}') as { MagicDNSSuffix?: string }).MagicDNSSuffix?.replace(/\.$/, '') || null; } catch { dnsSuffix = null; }
   return dnsSuffix ?? undefined;
 }

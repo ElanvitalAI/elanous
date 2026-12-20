@@ -143,6 +143,10 @@ function eleven(ctx: SimWorldScenarioContext): SimWorldScenarioOutcome | null {
     requestCoreReview: ({ pr }: { pr: number }) => { if (pr <= 70010) return 'deduped' as const; asked.push(pr); return 'new' as const; },
     registryAt: () => null, submitScene: () => 'failed' as const, bundleRow: () => false,
   };
+  // The hourly guard and the injected review port observe the same eleven cells.
+  const home = join(root, 'loop-agents', 'judge-butler');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ queue: ports.queue() }));
   const t = selfBreachTick({ stateRoot: root, actor: 'JUDGE-BUTLER', now: at(0), flow: greens(2), levers: { 'landed-review-core-request': landedReviewCoreLever(ports) } });
   if (t.pulled[0]?.lever !== 'landed-review-core-request' || asked.join(',') !== '70011') return fail('ELEVEN: the 11th head asked (10 already in the ledger)', { t, asked });
   const undo = JSON.parse(readFileSync(t.pulled[0]!.undo!, 'utf8')) as { snapshot?: { coreReviewAsks?: Array<{ pr: number }> } };

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: VERB-REMEMBER-LIVE-CALLER
+    module: src/ux-sim/sim-world/supervisors/VERB-REMEMBER-LIVE-CALLER.ts

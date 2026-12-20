@@ -41,7 +41,7 @@ export function scene(root: string, flapDuringProbe = false) {
       return { status: 0, startMs: ms, endMs: ms, stderr: '', stdout: [
         'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
         'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'disk_free_kb=209715200', 'mem_total_kb=33554432',
-        'epoch=' + Math.round(ms / 1000),
+        'epoch=' + Math.round(ms / 1000), 'head_epoch=' + Math.round(ms / 1000),
       ].join('\n') };
     },
     snapshot(h) {

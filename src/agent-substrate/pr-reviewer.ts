@@ -9,6 +9,7 @@
 // ★ 소비자 — 미션(mission-critique re-export)·하니스(review-adapter)·CLI(elanous self review)·self-implementation.
 // 전부 순수(+ 주입 seam). I/O 없음(gh pr diff·streamLLM 은 호출측).
 
+import { changedFunctions, partialSourceNotice, splitSourceSpan } from './review-changed-functions.js';
 import { debug } from '../debug/log.js';
 import { safeLogText } from './review-log-text.js';
 import {
@@ -155,7 +156,9 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
       });
       // A tiny repair can carry a whole, much larger source. Enter the turn
       // planner even for a single diff so it can divide that source instead.
-      const splitSource = input.deltaReview && !splitPasses && !chunked && passes.length === 1;
+      const splitSource = !splitPasses && !chunked && passes.length === 1 && (input.deltaReview
+        || contextItems.some(item => !item.image && contextMatchesDiffPath(item.label, singlePaths)
+          && Buffer.byteLength(item.body) > Buffer.byteLength(input.prDiff)));
       if ((splitSource || passes.length > turns.length) && passes.length <= reviewMaxPasses()) {
         const reason = `input too large · ${inputBytes} bytes > ${cap} · split review`;
         try { debug.log('review.diff-plan', 'input-byte-split', { reason, passes: passes.length }); }
@@ -294,7 +297,7 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
         const passPrompt = buildReviewPrompt(passInput, passBudget, '', passContext[index]?.budget);
         const original = { passPrompt, passDiff, passInput };
         const cap = input.inputCapBytes;
-        if (!input.deltaReview || cap === undefined || Buffer.byteLength(passPrompt) <= cap
+        if (cap === undefined || Buffer.byteLength(passPrompt) <= cap
           || splitDiffByFile(passDiff).length > 1 || contextItems.some(item => item.optionalContextPack)) return [original];
         const items = passInput.reviewerContext ?? [];
         const source = items.find(item => !item.image && contextMatchesDiffPath(item.label, passPaths[index]!)
@@ -302,18 +305,28 @@ async function reviewWithPlan(input: ReviewInput, llmReview: Parameters<typeof r
         if (!source) return [original];
         // Keep the entire repair alongside each contiguous source slice. Rebuild
         // the prompt so the byte check also covers the slice notice and headers.
-        let slices = [source.body];
+        const functions = changedFunctions(source.label, source.body, passDiff);
+        let slices = [{ start: 0, end: source.body.length }];
         while (slices.length <= reviewMaxPasses()) {
-          const parts = slices.map((body, part) => {
+          const parts = slices.map(({ start, end }, part) => {
+            const body = source.body.slice(start, end);
             const context = items.map(item => item === source ? { ...item, body } : item);
-            const note = `input too large · split review · ${source.label} source ${part + 1}/${slices.length}; judge only visible evidence`;
+            const note = `input too large · split review · ${source.label} source ${part + 1}/${slices.length}; ${partialSourceNotice}`;
             const piece = { ...passInput, reviewerContext: context, evidenceNote: [note, passInput.evidenceNote].join('\n') };
             return { passDiff, passInput: piece,
               passPrompt: buildReviewPrompt(piece, passBudget, '', budgetContextWithDiffFiles(context, singlePaths).budget) };
           });
-          const next = slices.flatMap((body, part) => Buffer.byteLength(parts[part]!.passPrompt) > cap
-            ? bisectReviewDiff(body) : [body]);
-          if (next.length === slices.length) return parts;
+          const next = slices.flatMap((span, part) => {
+            if (Buffer.byteLength(parts[part]!.passPrompt) <= cap) return [span];
+            const [left] = bisectReviewDiff(source.body.slice(span.start, span.end));
+            return splitSourceSpan(span, span.start + left!.length, functions);
+          });
+          if (next.length === slices.length) {
+            const priority = (index: number) => Number(functions.some(fn =>
+              slices[index]!.start <= fn.start && fn.end <= slices[index]!.end));
+            return parts.map((turn, index) => ({ turn, index }))
+              .sort((a, b) => priority(b.index) - priority(a.index)).map(({ turn }) => turn);
+          }
           slices = next;
         }
         return [original];

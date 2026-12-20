@@ -37,8 +37,15 @@ export function classifyCapsuleStage(input: string | Detail): CapsuleCode {
   const { rules, owner_by_stage } = loadCapsuleStageCodes();
   const code = (stage: string, reason: string) => ({ stage, reason, owner: owner_by_stage[stage] ?? 'unclassified' });
   if (e.state === 'done') return code('S10', 'ok');
-  if (e.reason && e.reason !== 'ok' && rules.has(e.reason)) return code(rules.get(e.reason)!.stage, e.reason);
   const raw = [e.detail, e.summary, e.refusal, e.signal, e.reason].filter(Boolean).join(' ');
+  // A refused envelope may still carry a downstream code from an older worker.
+  if (e.state === 'refused' && (e.reason === 'pr/head-mismatch' || e.reason === 'harvest/receipt-unparsed')) {
+    for (const reason of ['place/spot-no-harvest', 'launch/spot-refused']) {
+      const rule = rules.get(reason);
+      if (rule?.match.test(raw)) return code(rule.stage, reason);
+    }
+  }
+  if (e.reason && e.reason !== 'ok' && rules.has(e.reason)) return code(rules.get(e.reason)!.stage, e.reason);
   const text = raw + ' ' + implementAbortClass(raw);
   for (const [reason, { stage, match }] of rules)
     if (reason !== 'ok' && (raw.includes(reason) || match.test(text))) return code(stage, reason);

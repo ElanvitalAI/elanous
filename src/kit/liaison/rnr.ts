@@ -11,6 +11,7 @@
 //
 // 세 얼굴: 관측 = `eln rnr show [영역|자리]` · `eln federation lint` 의 rnr-* 줄 / 판단 근거 = liaison-map.yaml rnr ⊕ org(federation.yaml ⊕
 //          org-map 기본값) ⊕ graphs/loop-agents kpis / 수복과 인계 = lint 빨강 → 그 YAML 한 줄을 고친다 · 비가역 결정은 decisionRoute 의 자리로.
+import { stageLabel } from '../../org/stage-label.js';
 import type { Actor, LiaisonMap } from './index.js';
 
 export type RnrKind = 'stage' | 'resource' | 'ops';
@@ -278,6 +279,7 @@ export function lintRnr(i: RnrLintInput): RnrFinding[] {
 // ── 책임 지도 한 장 (eln rnr show) ───────────────────────────────────────────────────────────────────────────────────
 
 const ROLE_KO = { A: 'A(책임)', R: 'R(실행)', D: 'D(결정)', C: 'C(협의)', I: 'I(알림)' } as const;
+const actorNames = (ids: readonly string[]) => ids.map(id => stageLabel(id));
 const dash = (xs: readonly string[]): string => (xs.length ? xs.join(' · ') : '—');
 
 function stageKpi(map: LiaisonMap, domain: string): string | null { return map.kpiTree.stages.find(s => s.stage === domain)?.kpi || null; }
@@ -340,15 +342,15 @@ function actorActionRightsLine(aOf: readonly RnrDomain[]): string {
 export function domainCard(map: LiaisonMap, id: string): string[] | null {
   const d = map.rnr.domains.get(id);
   if (!d) return null;
-  const evs = map.events.filter(e => e.domain === id).map(e => `${e.kind} → ${dash(e.subscribers)}`);
+  const evs = map.events.filter(e => e.domain === id).map(e => `${e.kind} → ${dash(actorNames(e.subscribers))}`);
   return [
     `R&R · ${d.id} (${d.kind === 'stage' ? '단계' : d.kind === 'ops' ? '운영' : '자원'})${d.note ? ` · ${d.note}` : ''}`,
-    `${ROLE_KO.A} ${dash(d.A)}${domainKpis(map, d).length ? ` · KPI ${domainKpis(map, d).join(' · ')}` : ''}`,
+    `${ROLE_KO.A} ${dash(actorNames(d.A))}${domainKpis(map, d).length ? ` · KPI ${domainKpis(map, d).join(' · ')}` : ''}`,
     `행동권(선언) ${formatActionRights(d.actionRights)}`,
-    `${ROLE_KO.R} ${dash(d.R)}`,
-    `${ROLE_KO.D} ${d.D.length ? d.D.map(r => `${r.decision} = ${r.by.join('/')}${r.irreversible ? '(비가역)' : ''}`).join(' · ') : '—'}`,
-    `${ROLE_KO.C} ${dash(d.C)}`,
-    `${ROLE_KO.I} ${dash(d.I)}`,
+    `${ROLE_KO.R} ${dash(actorNames(d.R))}`,
+    `${ROLE_KO.D} ${d.D.length ? d.D.map(r => `${r.decision} = ${actorNames(r.by).join('/')}${r.irreversible ? '(비가역)' : ''}`).join(' · ') : '—'}`,
+    `${ROLE_KO.C} ${dash(actorNames(d.C))}`,
+    `${ROLE_KO.I} ${dash(actorNames(d.I))}`,
     ...(d.rights.length ? [`행동권 ${d.rights.join(' · ')} (A 가 이 정책 키로 행동)`] : []),
     `사건 ${evs.length ? evs.join(' · ') : '—'}`,
   ];
@@ -362,7 +364,7 @@ export function actorCard(map: LiaisonMap, address: string): string[] | null {
   const ds = [...map.rnr.domains.values()];
   const aOf = ds.filter(d => d.A.includes(me));
   const head = actor
-    ? `책임 지도 · ${me} (${actor.kind} · ${actor.area}) · ${actor.answerable === false ? '답하지 않음' : `답함 SLA ${actor.slaMin}분`}${actor.up ? ` · 위 ${actor.up}` : ''}`
+    ? `책임 지도 · ${stageLabel(me)} (${actor.kind} · ${actor.area.replace(/^판정 집사 · /u, '').replace(' · 착지 몸(옛 착지 집사)', '')}) · ${actor.answerable === false ? '답하지 않음' : `답함 SLA ${actor.slaMin}분`}${actor.up ? ` · 위 ${stageLabel(actor.up)}` : ''}`
     : `책임 지도 · ${me} (묶음 · ${group})`;
   const kpi = aOf.flatMap(d => domainKpis(map, d).map(k => `${k}(${d.id})`));
   const recv = map.events.filter(e => e.owner === me || e.subscribers.includes(me)).map(e => `${e.kind}${e.owner === me ? '(주인)' : ''}`);
@@ -389,7 +391,7 @@ export function rnrCard(map: LiaisonMap, target?: string | null): string[] | nul
         : d.actionRights.nonExecuting
           ? `비실행(${d.actionRights.nonExecutingReason})`
           : `명령 ${d.actionRights.commands.length}·원장 ${d.actionRights.ledgers.length}·정책 ${d.actionRights.policies.length}`;
-      return `${d.id} — A ${dash(d.A)} · R ${dash(d.R)} · D ${d.D.length ? d.D.map(r => `${r.decision}=${r.by.join('/')}${r.irreversible ? '!' : ''}`).join(' ') : '—'} · 행동권 ${arTag}`;
+      return `${d.id} — A ${dash(actorNames(d.A))} · R ${dash(actorNames(d.R))} · D ${d.D.length ? d.D.map(r => `${r.decision}=${actorNames(r.by).join('/')}${r.irreversible ? '!' : ''}`).join(' ') : '—'} · 행동권 ${arTag}`;
     });
   }
   return domainCard(map, target) ?? actorCard(map, target);

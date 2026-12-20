@@ -4,6 +4,8 @@
 // State: <stateRoot>/cos/council/{state.json · rx.jsonl · minutes.jsonl · last-tick.json}.
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, appendFileSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { pipelineBoard, stageCapacityTick } from '../stage-capacity/live.js';
+import { closeAgenda, liveCouncilIo } from '../stage-capacity/council-node.js';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { seatStateRoot } from '../../loop-agent/bodies/run-lifecycle-shared.js';
@@ -133,7 +135,7 @@ interface Context {
   input?: { vars?: { stateRoot?: string; readingsFile?: string } };
   outputs: Record<string, Record<string, unknown> | undefined>;
 }
-interface Gathered { at: number; verdicts: SignalVerdict[]; table: StageRow[]; unreadable: string[] }
+interface Gathered { pipeline: ReturnType<typeof pipelineBoard>; at: number; verdicts: SignalVerdict[]; table: StageRow[]; unreadable: string[] }
 
 /** One meeting step. Every op reads the gather output (the table is measured once per meeting). */
 export async function runCouncilNode(context: Context, io: Io = liveIo, loaded = loadCouncil()) {
@@ -162,7 +164,13 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       }
       writeState(root, state);
       const front = frontRed(table);
-      return { outcome: 'ok', at: now, verdicts, table, unreadable, red_stages: table.filter(r => r.state === 'red').length,
+      let pipeline = pipelineBoard(root, now);
+      if (!pipeline) {
+        const { at, stages } = stageCapacityTick(root, now, liveCouncilIo.landTarget(), liveCouncilIo.doctorBase(root));
+        pipeline = { at, stages };
+      }
+      const reds = new Set([...table.filter(r => r.state === 'red'), ...(pipeline?.stages.filter(s => s.red) ?? [])].map(s => s.id));
+      return { outcome: 'ok', at: now, verdicts, table, pipeline, unreadable, red_stages: reds.size,
         front: front?.id ?? '', front_reds: front?.red.length ?? 0, tie: (front?.red.length ?? 0) >= 2 ? 1 : 0, line: minutesLine(table) };
     }
     const g = context.outputs.gather as unknown as Gathered | undefined;
@@ -186,7 +194,15 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
     }
     if (op === 'prescribe') {
       const front = frontRed(g.table);
-      if (!front) return { outcome: 'ok', opened: '', capacity_bound: false };
+      const due = new Date(g.at + policy.meeting.due_min * 60_000).toISOString();
+      const orders: Parameters<typeof closeAgenda>[4][number][] = (g.pipeline?.stages ?? []).filter(s => s.red).map(s => {
+        io.post(root, `council:stage:${s.id}@${g.pipeline!.at}`, s.owner, `${s.id}: ${s.why}. Use ${s.lever} by ${due}`, 'request');
+        return { stage: s.id, owner: s.owner, action: s.lever!, due };
+      });
+      for (const s of g.table.filter(s => s.state === 'red' && !orders.some(o => o.stage === s.id))) {
+        if (s.id !== front?.id) orders.push({ stage: s.id, action: 'no action', reason: !front ? 'No eligible signal for a prescription' : 'Address the first blocking signal before downstream symptoms' });
+      }
+      if (!front) return { outcome: 'ok', orders, opened: '', capacity_bound: false };
       const choice = String((context.outputs.cause as Record<string, unknown> | undefined)?.choice ?? 'front');
       const signalId = (choice === 'alternate' ? front.red[1] : undefined) ?? front.red[0]!;
       const doctor = readJsonSafe(join(root, 'loop-agents', 'bottleneck-doctor', 'state.json')) as { episodes?: { stage: string; state: string }[] } | null;
@@ -199,8 +215,11 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
         io.post(root, `council:rx:${opened.id}`, opened.owner,
           `[COS 파이프라인 회의 · 처방] 맨 앞 빨강 단계 = ${front.label} (${opened.signal})\n원인: ${opened.signal} 값 ${JSON.stringify(g.verdicts.find(v => v.id === opened.signal)?.values ?? [])}\n행동: ${opened.action}\n기한: ${opened.due} (다음 회의가 다시 잰다 · 안 줄면 ${policy.ladder.slice(1).join(' → ')})`, 'request');
       }
+      if (!orders.some(o => o.stage === front.id)) orders.push(opened
+        ? { stage: front.id, action: opened.action, owner: opened.owner, due: opened.due }
+        : { stage: front.id, action: 'no action', reason: folded || 'No eligible owner for this signal' });
       const sig = policy.signals.find(s => s.id === signalId);
-      return { outcome: 'ok', opened: opened?.id ?? '', folded: folded ?? '', signal: signalId, owner: front.owner ?? '', capacity_bound: !!sig?.capacity && !!(opened || folded) };
+      return { outcome: 'ok', orders, opened: opened?.id ?? '', folded: folded ?? '', signal: signalId, owner: front.owner ?? '', capacity_bound: !!sig?.capacity && !!(opened || folded) };
     }
     if (op === 'capacity') {
       return { outcome: 'ok', lines: context.input?.vars?.readingsFile ? ['sim: capacity door not called'] : io.capacity(root, new Date(g.at)) };
@@ -220,14 +239,16 @@ export async function runCouncilNode(context: Context, io: Io = liveIo, loaded =
       const prescribed = (typeof p.opened === 'string' && p.opened) ? p.opened
         : decision?.kind === 'decided' ? `chair:${decision.stage}:${decision.signal}` : '';
       const priorLine = priorResultLine(prior, openNow);
-      const row = { at: new Date(g.at).toISOString(), chair: ADDRESS, line: `${priorLine ? priorLine + ' | ' : ''}${minutesLine(g.table, decision)}`, table: g.table,
+      const coverage = closeAgenda(root, ADDRESS, new Date(g.at).toISOString(), g.pipeline, (p.orders ?? []) as Parameters<typeof closeAgenda>[4],
+        g.table.filter(s => s.state === 'red').map(s => s.id));
+      const row = { ...coverage, pipeline: g.pipeline, at: new Date(g.at).toISOString(), chair: ADDRESS, line: `${priorLine ? priorLine + ' | ' : ''}${minutesLine(g.table, decision)}`, table: g.table,
         unreadable: g.unreadable, prescribed, folded: p.folded ?? '', signal: (typeof p.signal === 'string' && p.signal) ? p.signal : decision?.signal ?? '',
         owner: (typeof p.owner === 'string' && p.owner) ? p.owner : decision?.owner ?? '',
         red, prior: priorLine, decision: decision?.line ?? '', decision_kind: decision?.kind ?? '',
         verified: context.outputs.review?.verified ?? [], stepped: (context.outputs.review?.cards as unknown[] | undefined)?.length ?? 0,
         capacity: context.outputs.capacity?.lines ?? null };
       append(join(home, 'minutes.jsonl'), row);
-      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: row.at, line: row.line, prescribed: row.prescribed, folded: row.folded, red, decision: row.decision }));
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ ...coverage, at: row.at, line: row.line, prescribed: row.prescribed, folded: row.folded, red, decision: row.decision }));
       return { outcome: 'ok', minutes: row.line, prescribed: row.prescribed, decision: row.decision, decision_kind: row.decision_kind };
     }
     throw new Error(`pipeline council: unknown operation ${op}`);

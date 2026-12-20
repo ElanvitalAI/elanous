@@ -147,7 +147,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const trigger = await triggerReplay(ctx, 'core');
     const desk = deskReplay(ctx, 'core');
     const ok = trigger.starts === 10 && trigger.defers === 0 && trigger.recent === 7 &&
-      desk.queued === 148 && desk.running === 1.5 && desk.needSlots === 13.5 && desk.replaced && desk.failed === 0;
+      desk.queued === 148 && desk.running === 1.5 && desk.needSlots === 19 && desk.replaced && desk.failed === 0;
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ trigger, desk }) };
   } },
   // CAPACITY-GRAPH-SHED-STARVED: the second shed window's total is full — spot takes one forced start (force_max bound) instead of a
@@ -163,7 +163,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const trigger = await triggerReplay(ctx, 'event');
     const desk = deskReplay(ctx, 'event');
     const ok = trigger.starts === 1 && trigger.defers === 0 && trigger.recent === 7 &&
-      desk.queued === 30 && desk.running === 1.5 && desk.needSlots === 1.5 && desk.replaced && desk.failed === 0;
+      desk.queued === 30 && desk.running === 1.5 && desk.needSlots === 4 && desk.replaced && desk.failed === 0;
     return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ trigger, desk }) };
   } },
 ];

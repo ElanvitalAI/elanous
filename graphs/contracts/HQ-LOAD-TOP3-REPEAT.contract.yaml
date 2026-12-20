@@ -1,0 +1,45 @@
+# HQ-LOAD-TOP3-REPEAT — cell door plan (graphs/policies/cell-door.yaml)
+goal: HQ-LOAD-TOP3-REPEAT
+core:
+  - id: C1
+    claim: 시험 우주에서 HQ 대표 부하를 반복 주입하면 상위 3 원인의 수리 전후 CPU 또는 load15가 원장에 남고, 수리 후 둘 중
+      하나가 18 이하이면 PASS
+    security4: none
+    proof:
+      kind: sim
+      ref: ops/HQ-LOAD-TOP3-REPEAT
+      status: new
+sim:
+  device: ops
+  status: exists
+edges:
+  - id: E1
+    case: 측정값 읽기 실패는 그 원인을 PASS로 기록하지 않는다
+    expect: pinned
+    proof:
+      kind: sim
+      ref: ops/HQ-LOAD-TOP3-REPEAT
+      status: new
+  - id: E2
+    case: 원장 쓰기 실패는 PASS로 기록되지 않는다
+    expect: pinned
+    proof:
+      kind: sim
+      ref: ops/HQ-LOAD-TOP3-REPEAT
+      status: new
+  - id: E3
+    case: 수리 후에도 cpu와 load15가 모두 18을 넘으면 PASS가 아니다
+    expect: pinned
+    proof:
+      kind: sim
+      ref: ops/HQ-LOAD-TOP3-REPEAT
+      status: new
+universe:
+  - id: U1
+    universe: test
+    event: 시험 우주 · 대표 부하 반복 주입 → 상위 3 원인 전후 측정
+    proof:
+      kind: synthetic
+      ref: eln sim run ops/HQ-LOAD-TOP3-REPEAT
+      status: exists
+contract: goal-contract@1

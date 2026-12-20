@@ -3,8 +3,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { runSelfReviewCliCommand } from '../../agent-substrate/self-review-cli.js';
+import { harness, OPTS, HEAD_A } from '../../agent-substrate/self-review-cli-test-fixture.js';
+import { writeReviewWaiver, loadReviewHoldPolicy } from '../../land-graph/review-hold.js';
 import {
-  COURSES, decideCourse, directionRow, loadReviewRoundsPolicy, planRound, readRoundsLedger, roundNumber, type CourseFacts, type RoundsLedgerRow,
+  COURSES, appendRoundsLedger, decideCourse, directionRow, loadReviewRoundsPolicy, planRound, readRoundsLedger, roundNumber, type CourseFacts, type RoundsLedgerRow,
 } from './index.js';
 import { observeReviewRounds, recordReviewDirection } from './live.js';
 
@@ -83,7 +86,7 @@ test('a failed mail is retried on the next observation; a provisional course wri
     up = true;
     expect(observeReviewRounds(o, p).wrote).toEqual(['review-direction-required']);
     expect(observeReviewRounds(o, p).wrote).toEqual([]);
-    expect(mails).toEqual(['TC']);
+    expect(mails).toEqual(['REVIEW-LOOP']);
     expect(readRoundsLedger(root, p).some(r => r.kind === 'review-triage-course')).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -98,8 +101,29 @@ test('observe writes each row once and mails the owner once per head', () => {
     // A gate round with no recorded course (the r1 row lost) decides and records it now.
     expect(observeReviewRounds(o, p).wrote).toEqual(['review-triage-course', 'review-direction-required']);
     expect(observeReviewRounds(o, p).wrote).toEqual([]);
-    expect(mails).toEqual(['TC']);
+    expect(mails).toEqual(['REVIEW-LOOP']);
     expect(recordReviewDirection(root, { pr: 7, choice: 'continue', reason: 'r', by: 'OP', now: new Date(0) }, p).ok).toBe(true);
     expect(readRoundsLedger(root, p).map(r => r.kind)).toEqual(['review-triage-course', 'review-direction-required', 'review-direction']);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('review entry sends PR decisions, including earlier-head waiver, to the reviewer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-decisions-'));
+  const old = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = root;
+  try {
+    appendRoundsLedger(root, p, { at: '2027-01-01T00:00:00Z', kind: 'review-direction', pr: 48459, choice: 'continue', reason: 'accepted without execution', by: 'OP' });
+    appendRoundsLedger(root, p, { at: '2027-01-01T00:00:00Z', kind: 'review-direction', pr: 48460, choice: 'continue', reason: 'other PR secret', by: 'OP' });
+    writeReviewWaiver(root, loadReviewHoldPolicy(), { pr: 48459, head: HEAD_A, by: 'OP', reason: 'runner evidence waived' });
+    const h = harness();
+    await runSelfReviewCliCommand(['48459'], { ...OPTS, json: true }, h.deps);
+    const input = h.reviewInputs[0];
+    expect(input?.reviewScopeContract).toContain('accepted without execution');
+    expect(input?.reviewScopeContract).toContain('runner evidence waived');
+    expect(input?.reviewScopeContract).toContain(HEAD_A);
+    expect(input?.reviewScopeContract).not.toContain('other PR secret');
+  } finally {
+    if (old === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = old;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

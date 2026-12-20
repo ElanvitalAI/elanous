@@ -1,3 +1,4 @@
+import { sendRx } from './rx-order.js';
 // Observation: source readings and prescription transitions. Decision: canonical targets, liaison and risk policies.
 // Recovery: owner delivery, later remeasurement and a COS handoff when a stage stays red.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -551,6 +552,8 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   if (review.parks) {
     sources.land = { ...(sources.land ?? source({})), dists: { ...(sources.land?.dists ?? {}), parks: review.parks } };
   }
+  const production = readJson<{ kpi?: { at?: string; review_production_zero?: number } }>(
+    join(root, 'loop-agents', 'review-loop', 'review-loop.json'))?.kpi;
   const waiting = probe('review_waiting', queue?.waiting ?? null, () => reviewWaitingOf(root, now, queue?.waiting ?? null, policy.max_fact_age_min));
   const testRunMaxAge = policy.checks.test_run_oldest_wait?.signal?.all[0]?.measure.freshness?.max_age_min ?? policy.max_fact_age_min;
   const capacity = probe('capacity_desk', null, () => readJson<ScaleTickReport>(join(deskRoot(root), 'last-scale.json')));
@@ -580,6 +583,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
       ready_binding: readyBinding({ idle_with_work: idle?.idleWithWork.length ?? null,
         claim_requests_unanswered: claimUnanswered }, policy, now),
       ...organAges,
+      review_production_zero: fresh(production?.at) ? production?.review_production_zero ?? null : null,
       review_tick_health: reviewHealth(waiting, gap, backoff, policy),
       review_held_prs: review.held, review_train_waiting: review.trainWaiting, review_waiting: waiting,
       review_tick_gap_min: gap, review_backoff_sec: backoff,
@@ -604,6 +608,7 @@ export async function observe(root: string, now: number, config: Config, io: Obs
   }));
   if (stageTable) {
     facts.capacity = stageTable;
+    facts.metrics.pregate_overload = stageTable.stages.find(s => s.id === 'pregate')?.overload ?? null;
     for (const row of stageTable.stages) facts.metrics[stageThroughputMetric(row.id)] = row.value;
   }
   const ineffective = probe<Facts['ineffective']>('prescription_follow_up', undefined, () => prescriptionFollowUps(root, facts, policy));
@@ -656,10 +661,11 @@ export function livePorts(root: string, now: number): Ports {
   const homeostasis = loadHomeostasisPolicy();
   const guardian = join(root, homeostasis.ledger);
   const commitments = new CommitmentLedger({ root: join(root, 'commitments'), now: () => new Date(now) });
-  const post = (key: string, to: string, body: string, intent: 'request' | 'info', priority?: number) => {
+  const receiver = (owner: string, policy = policyOf()) => liveReceiver(root, owner, policy, now);
+  const notify: Ports['notice'] = (key, to, body, note) => {
     mkdirSync(dirname(msgStoreOf(root)), { recursive: true });
     const store = openMsgStore(msgStoreOf(root));
-    try { return appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key], ...(priority === undefined ? {} : { priority }) })).mail; }
+    try { return appendOnce(store, key, () => ({ from: ADDRESS, to, body, ...note, intent: note?.intent ?? 'info', refs: [key, ...(note?.refs ?? [])] })).mail.to; }
     finally { store.close(); }
   };
   const writeOnce = (path: string, row: Record<string, unknown>, key: string) => {
@@ -688,13 +694,12 @@ export function livePorts(root: string, now: number): Ports {
     }
   };
   return {
-    prescribe(row) {
+    receiver,
+    prescribe(row, policy = policyOf()) {
       persist(row);
-      const { to, detour } = liveReceiver(root, row.owner, policyOf(), now);
-      const head = detour ? `[detour · ${detour} · stand-in for ${row.owner}]\n` : '';
-      const mail = post(`doctor:prescription:${row.id}`, to, `${head}${row.action}\nDue ${row.due_at}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
-      if (detour && mail.to === to) post(`doctor:detour:${row.id}`, 'COS', `Detour · ${row.cause_key} prescription for ${row.owner} went to ${to} — ${detour}`, 'info');
-      return mail.to;
+      if (!policy.escalation) throw new Error('Missing doctor escalation policy');
+      return sendRx(row, policy.escalation, { notice: notify, receiver: owner => receiver(owner, policy) },
+        `doctor:prescription:${row.id}`, row.due_at);
     },
     settle: persist,
     // ORG-SUPPLY-UNDER-TC (지시 12-18 13:3x): the TC rung's lever — one TC Rx row (stage-jam family · rx-levers.yaml) addressed to the
@@ -710,16 +715,12 @@ export function livePorts(root: string, now: number): Ports {
     succeed(row) {
       const p = policyOf();
       const to = p.stand_in ?? 'COS';
-      post(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, 'request', row.mail_priority);
-      post(`doctor:succession-note:${row.id}`, 'COS', `Succession · ${row.cause_key}: ${row.owner} missed the due ${row.due_at} → ${to}`, 'info');
+      notify(`doctor:succession:${row.id}`, to, `[succession · due ${row.due_at} passed · ${row.owner} did not close it]\n${row.action}\nVerify ${row.verify}\nCause ${row.cause_key}${row.cause_reason ? ` · ${row.cause_reason}` : ''}`, { intent: 'request', priority: row.mail_priority });
+      notify(`doctor:succession-note:${row.id}`, 'COS', `Succession · ${row.cause_key}: ${row.owner} missed the due ${row.due_at} → ${to}`, { intent: 'info' });
     },
     notice(key, to, body, note) {
       writeOnce(join(doctorHome(root), 'notices.jsonl'), { to, body, reason: to === 'ORG-SENSOR' ? 'ownerless' : key.split(':')[1] }, key);
-      const intent = note?.intent ?? 'info';
-      mkdirSync(dirname(msgStoreOf(root)), { recursive: true });
-      const store = openMsgStore(msgStoreOf(root));
-      try { appendOnce(store, key, () => ({ from: ADDRESS, to, body, intent, refs: [key], ...(note?.deadlineAt ? { deadlineAt: note.deadlineAt } : {}), ...(note?.doneWhen ? { doneWhen: note.doneWhen } : {}) })); }
-      finally { store.close(); }
+      return notify(key, to, body, note);
     },
   };
 }

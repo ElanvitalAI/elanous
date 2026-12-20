@@ -111,6 +111,18 @@ export function resolveVerb(catalog: VerbCatalog, name: string): VerbEntry | nul
   return catalog.verbs.find((v) => v.verb === n || v.aliases.includes(n)) ?? null;
 }
 
+/**
+ * CHILD-HARNESS-VERB-UNITS — the unit a verb runs ALONE (a hand tab · a child-harness body): its own unit, except `make`, whose
+ * generic unit needs an injected maker — standalone it runs the shipped document variant (verb-make-doc@1). Code making
+ * (make-code@1) is never a standalone verb: it rides the code runtime. null = not one of the catalog's verbs.
+ */
+export function standaloneVerbUnit(catalog: VerbCatalog, name: string): (VerbEnvelope & { readonly verb: string }) | null {
+  const entry = resolveVerb(catalog, name);
+  if (!entry) return null;
+  const unit = entry.verb === 'make' ? entry.variants.find((v) => v.call === 'verb-make-doc@1') : entry;
+  return unit ? { ...unit, verb: entry.verb } : null;
+}
+
 /** The unit calls the catalog knows (main ⊕ variants) — what an organ workflow may `call:`. */
 export function verbUnitCalls(catalog: VerbCatalog): string[] {
   return catalog.verbs.flatMap((v) => [v.call, ...v.variants.map((x) => x.call)]);

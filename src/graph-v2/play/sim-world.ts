@@ -75,6 +75,7 @@ export interface SimWorld {
 }
 
 export interface SimWorldInput {
+  readonly stateRoot?: string;
   readonly set: PlayAssumptionSet;
   readonly policy: WeavePlayPolicy;
   readonly clock: FakeClock;
@@ -215,7 +216,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   let registry: GraphCapabilityRegistry = emptyGraphCapabilityRegistry();
   const contracts = [...new Set([...policy.sim.boundaryContracts, ...input.contracts])].sort();
   // A screen-action node with no stub in the set replays its recorded brain through the real adapter (plan preview only).
-  const screen = screenActionProvider(input.screenRecordings ?? []);
+  const screen = screenActionProvider(input.screenRecordings ?? [], input.stateRoot);
   const screenAnswer = async (c: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
     if (stubFor(set, c.nodeId, SCREEN_ACTION_CONTRACT) || set.failFirst?.[c.nodeId] !== undefined || set.failFirst?.[SCREEN_ACTION_CONTRACT] !== undefined)
       return answer('capability', c, SCREEN_ACTION_CONTRACT, 'ok');

@@ -5,7 +5,8 @@
 // HQ-CLI-RESIDENT: each request carries its deadline — a query still queued when its caller already gave up (503 → CLI path)
 // is dropped, never computed for nobody · the thread says `started` when it begins one, so the wedge rule times the RUNNING
 // query, not the queue (worker-client).
-import { parentPort, isMainThread } from 'node:worker_threads';
+import { setElanousConfigDir } from '../../elanous-config-dir.js';
+import { parentPort, isMainThread, workerData } from 'node:worker_threads';
 import type { HqAnswer, HqQuery, HqToolQuery } from './index.js';
 
 export type WorkerRequest =
@@ -38,8 +39,10 @@ export async function runDoorQuery(q: HqToolQuery, env: NodeJS.ProcessEnv = proc
 }
 
 if (!isMainThread && parentPort) {
+  if (workerData?.config) setElanousConfigDir(workerData.config, 'flag');
   const port = parentPort;
   let model: ReturnType<typeof import('./read-model.js').liveReadModel> | undefined;
+  let viewStats: Record<string, number> | undefined;
   const door: DoorStats = { door: 0, dropped: 0 };
   const modelOf = (): NonNullable<typeof model> => {
     if (!model) {
@@ -51,9 +54,14 @@ if (!isMainThread && parentPort) {
   };
   const handle = async (req: WorkerRequest): Promise<WorkerReply> => {
     try {
-      if (req.op === 'stats') return { id: req.id, ok: true, stats: { ...(model ? model.stats() : {}), ...door } };
+      if (req.op === 'stats') return { id: req.id, ok: true, stats: { ...(model ? model.stats() : {}), ...door, ...viewStats } };
       if (req.deadline !== undefined && Date.now() > req.deadline) { door.dropped++; return { id: req.id, ok: false, error: 'dropped: the caller gave up before it started' }; }
       port.postMessage({ id: req.id, started: true } satisfies WorkerReply);
+      if (req.q.query === 'side-ls' || req.q.query === 'checklist-status') {
+        const { views } = await import('./views.js');
+        viewStats = views.stats;
+        return { id: req.id, ok: true, answer: await views.read(req.q) };
+      }
       if (req.q.query === 'hq-tool') { door.door++; return { id: req.id, ok: true, answer: await runDoorQuery(req.q) }; }
       return { id: req.id, ok: true, answer: modelOf().run(req.q) };
     } catch (e) {

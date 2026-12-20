@@ -75,7 +75,7 @@ export interface FleetDriverCollect {
 /** One worker family. Optional operations are the ones the policy may leave out; the fleet refuses before calling. */
 export interface FleetDriver {
   readonly id: string;
-  spawn(input: FleetSpawnInput, policy: FleetDriverPolicy, emit: (event: WorkerOwnEvent) => void, fleetPolicy?: WorkerFleetPolicy): Promise<FleetDriverSpawned>;
+  spawn(input: FleetSpawnInput, policy: FleetDriverPolicy, emit: (event: WorkerOwnEvent) => void, fleetPolicy?: WorkerFleetPolicy, onPid?: (pid: number) => void): Promise<FleetDriverSpawned>;
   send?(ref: string, envelope: MessageEnvelope): Promise<string>;
   steer?(ref: string, input: string): Promise<string>;
   /** `state` = the registry row's state now (a driver whose rows els writes reads its outcome from it). */
@@ -398,18 +398,34 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
         const claim = safeDoor(() => opts.door!.claim(request, brainId), { ok: true } as const);
         if (!claim.ok) return { ok: false, refused: `${target} spawn: ${claim.detail}`, selection };
       }
+      // The first start can precede registration. Later turns must never update a reused id.
+      let pid: number | undefined;
+      let registered: WorkerRow | undefined;
+      const onPid = (next: number) => {
+        if (!Number.isSafeInteger(next) || next <= 0) return;
+        pid = next;
+        const row = registered;
+        if (row) ledger(() => opts.store.recordWorkerPid(row.id, row.generation, next));
+      };
       let spawned: FleetDriverSpawned;
       try {
-        spawned = await driver.spawn(request, dp, emit, policy);
+        spawned = await driver.spawn(request, dp, emit, policy, onPid);
       } catch (error) {
         if (request.cellId && opts.door) safeDoor(() => opts.door!.release(request), undefined);
+        if (request.parent) ledger(() => {
+          const failed = opts.store.registerWorker({
+            id: `failed:${crypto.randomUUID()}`, kind: dp.contractKind, parent: request.parent,
+            owner: request.owner, goal: request.goal, capabilities: { driver: dp.id },
+          });
+          opts.store.setActualState(failed.id, 'failed');
+        });
         return { ok: false, refused: `${target} spawn: ${error instanceof Error ? error.message : String(error)}`, selection };
       }
       const existing = opts.store.getWorker(spawned.registryId);
       const adopted = spawned.adopt && existing !== undefined;
       if (!adopted) {
         try {
-          opts.store.registerWorker({
+          registered = opts.store.registerWorker({
             id: spawned.registryId,
             kind: dp.contractKind,
             ...(request.goal ? { goal: request.goal } : {}),
@@ -421,6 +437,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
             ...(spawned.paneId ? { paneId: spawned.paneId } : {}),
             bindings: dp.receives,
             capabilities: {
+              ...(pid ? { pid } : {}),
               operations: dp.operations,
               fleet: { driver: dp.id, ref: spawned.ref },
               ...(request.cellId ? { cellId: request.cellId } : {}),

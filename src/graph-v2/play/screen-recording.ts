@@ -103,7 +103,7 @@ export interface ScreenActionProvider {
 }
 
 /** The sim Play's answer for `computer-use.run@1` nodes (no stub in the set). */
-export function screenActionProvider(recordings: readonly ScreenRecording[]): ScreenActionProvider {
+export function screenActionProvider(recordings: readonly ScreenRecording[], stateRoot?: string): ScreenActionProvider {
   let inputs = 0;
   return {
     inputs: () => inputs,
@@ -122,7 +122,7 @@ export function screenActionProvider(recordings: readonly ScreenRecording[]): Sc
       if (problem) return { answer: 'stub', outputs: [card('refused', problem)],
         result: { ok: true, outcome: 'rejected', result: { outcome: 'rejected', badge: 'refused', reason: problem }, costUsd: 0 } };
       const brain = recordedBrainHost(rec);
-      const ran = await createComputerUseProvider(brain.host)(c);
+      const ran = await createComputerUseProvider({ ...brain.host, supervisor: { stateRoot } })(c);
       inputs += brain.seen.acts;
       const evidence = isObj(ran.evidence) ? ran.evidence : {};
       const lines = Array.isArray(evidence.lines) ? evidence.lines.filter((l): l is string => typeof l === 'string') : [];

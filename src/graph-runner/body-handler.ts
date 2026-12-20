@@ -33,6 +33,7 @@ export interface BodyHandlerPolicy {
   readonly timeoutMs: number;
   readonly outputInlineMaxBytes: number;
   readonly ignore: readonly string[];
+  readonly rootIgnore?: readonly string[];
 }
 
 export interface BodyDoorRequest {
@@ -105,7 +106,8 @@ export function parseBodyHandlerPolicy(text: string): BodyHandlerPolicy {
   if (typeof d.part_timeout_ms !== 'number' || typeof d.output_inline_max_bytes !== 'number')
     throw new Error('copilot-goal policy: drive.part_timeout_ms and drive.output_inline_max_bytes are numbers');
   const ignore = Array.isArray(d.ignore) ? d.ignore.map(String) : [];
-  return { bodies, timeoutMs: d.part_timeout_ms, outputInlineMaxBytes: d.output_inline_max_bytes, ignore };
+  const rootIgnore = Array.isArray(d.body_root_ignore) ? d.body_root_ignore.filter((v): v is string => typeof v === 'string' && /^[\w.-]+\/$/.test(v)) : [];
+  return { bodies, timeoutMs: d.part_timeout_ms, outputInlineMaxBytes: d.output_inline_max_bytes, ignore, rootIgnore };
 }
 
 export function loadBodyHandlerPolicy(): BodyHandlerPolicy {
@@ -205,7 +207,7 @@ export function liveFallbackWeights(): Record<string, number> | null {
 }
 
 type Snap = Map<string, string>;
-function snapshot(dir: string, ignore: readonly string[], skip: string): Snap {
+function snapshot(dir: string, { ignore, rootIgnore }: BodyHandlerPolicy, skip: string): Snap {
   // the copilot folder snapshot (bytes · sha256 · the policy's ignore list) — the same receipt rule copilot writes
   const out: Snap = new Map();
   const walk = (at: string, rel: string) => {
@@ -217,8 +219,10 @@ function snapshot(dir: string, ignore: readonly string[], skip: string): Snap {
       if (p === skip) continue;
       let st;
       try { st = statSync(p); } catch { continue; }
-      if (st.isDirectory()) { if (!ignore.includes(`${n}/`)) walk(p, r); }
-      else if (st.isFile() && !ignore.includes(n)) out.set(r, createHash('sha256').update(readFileSync(p)).digest('hex'));
+      if (st.isDirectory()) {
+        if (!rel && rootIgnore?.includes(`${n}/`)) continue;
+        if (!ignore.includes(`${n}/`)) walk(p, r);
+      } else if (st.isFile() && !ignore.includes(n)) out.set(r, createHash('sha256').update(readFileSync(p)).digest('hex'));
     }
   };
   walk(dir, '');
@@ -326,7 +330,7 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       if (row.bin && !installed(row.bin)) { tried.push({ body, ended: 'unavailable', why: tryReason(`${row.bin} is not on PATH`, c) }); continue; }
       // the body's output folder is part of its work (ELANOUS_ELAN_ARTIFACTS) — only the handoff tree itself is never re-collected
       const handoffTree = join(input.artifactsDir, c.handoff.dir.split('/')[0]!);
-      const before = snapshot(input.workdir, policy.ignore, handoffTree);
+      const before = snapshot(input.workdir, policy, handoffTree);
       const snapshotDir = incoming ? mkdtempSync(join(tmpdir(), 'body-handoff-')) : null;
       let r: BodyDoorResult;
       try {
@@ -353,7 +357,7 @@ export function createBodyHandler(deps: BodyHandlerDeps = {}): InProcessHandler 
       const ended = r.ended !== 'error' ? r.ended : probeReasonOf(c, r.text)?.class === 'rate-limit' ? 'rate-limit' : r.signedOut === true ? 'unavailable' : r.ended;
       tried.push(ended === 'ok' ? { body, ended } : { body, ended, why: tryReason(r.text, c) });
       if (ended === 'unavailable' || ended === 'rate-limit') continue;
-      const after = snapshot(input.workdir, policy.ignore, handoffTree);
+      const after = snapshot(input.workdir, policy, handoffTree);
       const decision = verdict || focusedTest ? r.text.trim() : null;
       if (ended === 'ok' && decision !== null) {
         if (decision !== 'PASS' && decision !== 'FAIL') {
@@ -423,6 +427,8 @@ const handoffBrief = (req: BodyDoorRequest): string => {
   const inn = Object.entries(req.env).map(([k, v]) => `${k}=${v}`).join(' ');
   // HETERO-ENVELOPE-FALLBACK: the output contract comes FIRST and says it holds even when the task asks for one file only
   return `Output contract (always applies, even when the task below says to write only one file): for each deliverable you write in the work folder, also write a top-level <id>.artifact.json envelope next to it. Use apiVersion "elanous/elan-artifact@1", id "<department>.<name>" (lowercase), kind (doc, sheet, image, 3d, video, page, audio or package), title, path relative to the work folder, producedBy with elan/template/role, version 1 and facts ({} if empty).
+
+Mission reply files and temporary output paths are transport only. Never create artifact envelopes for them.
 
 Task:
 ${req.goal}
@@ -498,15 +504,32 @@ const liveQuota = (body: string): 'usable' | 'exhausted' | 'unknown' => {
 
 /** subagent = an Agent inside this eln process — the same dispatchAgent the graph's map-reduce runs local shards with. It works in the
  *  node's folder (the brief names it) and writes its files and envelopes under ELANOUS_ELAN_ARTIFACTS like every body. */
-const subagentDoor: BodyDoor = async (req) => {
+type AgentDispatch = (args: Record<string, unknown>, opts: import('../skills/tools/agent.js').DispatchAgentOpts) => Promise<{ output: unknown }>;
+
+/** Only graph workers participate in the hand draw. Keep the inherited brain on other draws or a missing login. */
+export function graphSubagentDoor(dispatch: AgentDispatch, grok: import('../llm/types.js').LLMProvider,
+  weights: Readonly<Record<string, number>>, payerCurve: (payer: string) => number): BodyDoor {
+  return async req => {
+    try {
+      const { weightedPick } = await import('../kit/resource-facts/llm-mix.js');
+      const picked = weightedPick(weights, Object.keys(weights), `${req.runId}:${req.node}`);
+      const useGrok = picked === 'grok' && payerCurve('grok') > 0 && grok.available();
+      const r = await dispatch({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false },
+        { awaitResult: true, ...(useGrok ? { provider: grok } : {}), ...(req.signal ? { signal: req.signal } : {}) });
+      return { ended: 'ok', text: String(r.output ?? '') };
+    } catch (e) {
+      return { ended: 'error', text: e instanceof Error ? e.message : String(e) };
+    }
+  };
+}
+
+const subagentDoor: BodyDoor = async req => {
   const { dispatchAgent } = await import('../skills/tools/agent.js');
-  try {
-    const r = await dispatchAgent({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false },
-      { awaitResult: true, ...(req.signal ? { signal: req.signal } : {}) });
-    return { ended: 'ok', text: String(r.output ?? '') };
-  } catch (e) {
-    return { ended: 'error', text: e instanceof Error ? e.message : String(e) };
-  }
+  const { GrokProvider } = await import('../llm.js');
+  const { liveMixWeights, livePayerCurve } = await import('../kit/resource-facts/llm-mix.js');
+  const { testFakeLlmDefaultSelected } = await import('../ux-sim/fake-llm.js');
+  const weights = testFakeLlmDefaultSelected() ? {} : liveMixWeights('hand-medium') ?? {};
+  return graphSubagentDoor(dispatchAgent, GrokProvider, weights, livePayerCurve)(req);
 };
 
 export const liveDoors: Record<HeteroDoor, BodyDoor> = { mission: capGuardedMissionDoor(copilotDoor, liveQuota), native: copilotDoor, acp: acpDoor,

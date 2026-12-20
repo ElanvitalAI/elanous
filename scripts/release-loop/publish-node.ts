@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { showcaseFeatures } from '../../src/video-pipeline/showcase-features.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -160,6 +161,7 @@ export function runPublish(run: CommandRunner = runCommand, prodFreezeRoot?: str
   const registry = run('git', ['show', `${branch}:website/pages.json`]);
   if (doc.status !== 0 || registry.status !== 0) throw new Error(`docs branch missing notes or pages: ${branch}`);
   if (!doc.stdout.startsWith(`# ${version}\n`)) throw new Error('release notes version mismatch');
+  const features = showcaseFeatures(doc.stdout);
   const body = labelPrerelease(version, publicNotes(doc.stdout, JSON.parse(registry.stdout)));
   if (context.input.publishAt !== undefined) {
     const at = context.input.publishAt;
@@ -207,7 +209,7 @@ export function runPublish(run: CommandRunner = runCommand, prodFreezeRoot?: str
       throw new Error(`publish tag mismatch: expected v${version}, received ${tag}`);
     if (result?.published === true && (published.status !== 0 || result.ok !== true || !assetsKnown)) {
       const reason = !assetsKnown ? 'asset inventory was not reported' : result.error ?? (published.stderr.trim() || `exit=${String(published.status)}`);
-      return { outcome: 'partial' as const, verdict: 'fail' as const,
+      return { outcome: 'partial' as const, verdict: 'fail' as const, showcaseFeatures: features,
         summary: `release v${tag ?? version} was published but could not be fully verified: ${reason}`,
         ...(tag === undefined ? {} : { tag }),
         partialPublish: { ...(tag === undefined ? {} : { tag }), published: true, pendingAssets: [], pendingAssetsKnown: false,
@@ -236,8 +238,8 @@ export function runPublish(run: CommandRunner = runCommand, prodFreezeRoot?: str
     // assets (release created 13:16Z, assets 13:20Z, run ended 13:15Z) and verify failed on a missing installer.
     const repo = typeof result.publicRepo === 'string' ? result.publicRepo : '';
     const pending = waitForAssets(run, repo, `v${version}`, names, context.input.assetWaitSeconds);
-    if (pending.length) return { outcome: 'partial' as const, verdict: 'fail' as const, summary: `published v${version} but assets are still pending: ${pending.join(', ')}`, tag: `v${version}`, partialPublish: { tag: `v${version}`, published: true, pendingAssets: pending, pendingAssetsKnown: true, assetsVerified: false }, publishProcess: processEvidence };
-    return { outcome: 'ok' as const, verdict: 'pass' as const, summary: `published v${version} · ${names.length} assets downloadable`, tag: `v${version}`, publishProcess: processEvidence };
+    if (pending.length) return { outcome: 'partial' as const, verdict: 'fail' as const, showcaseFeatures: features, summary: `published v${version} but assets are still pending: ${pending.join(', ')}`, tag: `v${version}`, partialPublish: { tag: `v${version}`, published: true, pendingAssets: pending, pendingAssetsKnown: true, assetsVerified: false }, publishProcess: processEvidence };
+    return { outcome: 'ok' as const, verdict: 'pass' as const, summary: `published v${version} · ${names.length} assets downloadable`, showcaseFeatures: features, tag: `v${version}`, publishProcess: processEvidence };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 

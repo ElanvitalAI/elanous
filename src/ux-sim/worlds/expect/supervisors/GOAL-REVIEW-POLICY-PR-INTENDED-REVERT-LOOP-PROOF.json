@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-POLICY-PR-INTENDED-REVERT-LOOP-PROOF": {
+      "expect": "green",
+      "greenSince": "REVIEW-POLICY-PR-INTENDED-REVERT-LOOP",
+      "reason": "An own-only refusal reaches the writer once, skips mechanical refresh and permits a body-only correction on the same head."
+    }
+  }
+}

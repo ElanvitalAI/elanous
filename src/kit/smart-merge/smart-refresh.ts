@@ -280,6 +280,7 @@ export interface SmartRefreshInput {
   lockDir?: string;
   /** false = compute and guard, but do not push (dry run / sim). */
   push?: boolean;
+  onPushAttempt?: (newHead: string) => void;
   /** Re-checked right before the push; false → closed. */
   stillOpen?: () => boolean;
   /** Injected runner factory (sim: fault injection). */
@@ -511,6 +512,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
     const now = ls.stdout.trim().split(/\s+/)[0]?.toLowerCase() ?? '';
     if (ls.status !== 0) return { result: 'error', why: `ls-remote failed: ${ls.stderr.trim().slice(0, 120)} — nothing pushed` };
     if (now !== head) return { result: 'head-moved', why: `branch moved to ${now.slice(0, 12) || '?'} during the smart-merge — nothing pushed` };
+    o.onPushAttempt?.(newHead);
     const push = repo(['push', '-q', 'origin', `${newHead}:refs/heads/${o.branch}`]);
     // A plain push the remote refuses as non-fast-forward would need a force — never: that is a failure for the author.
     if (push.status !== 0) return /non-fast-forward|fetch first|rejected/i.test(push.stderr)

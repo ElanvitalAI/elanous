@@ -142,7 +142,12 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
         // enforces the health check even when the prior CLI predates this gate.
         'bun', `${checkout}/bin/elanous.mjs`, 'self-update', '--from', checkout, '--dev', '--restart'], 800_000);
       const installedSha = (await run(['eln', '--version'])).trim().split(/\s+/u).at(-1) || null;
-      return { ok: installedSha === sha, installedSha, ...(patchPath ? { patchPath } : {}), ...(installedSha === sha ? {} : { detail: 'installed SHA mismatch' }) };
+      // Verify ancestry in the host's checkout; a concurrent self-update may have advanced it.
+      let verified = installedSha === sha;
+      if (!verified && installedSha && /^[a-f0-9]{40}$/iu.test(installedSha)) {
+        verified = await run(['git', '-C', checkout, 'merge-base', '--is-ancestor', sha, installedSha]).then(() => true, () => false);
+      }
+      return { ok: verified, installedSha, ...(patchPath ? { patchPath } : {}), ...(verified ? {} : { detail: 'installed SHA mismatch' }) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const transport = error instanceof RailStepError && error.viaSsh && error.code === 255;

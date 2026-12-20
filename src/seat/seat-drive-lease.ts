@@ -293,3 +293,25 @@ export function seatPassiveBanner(seat: string, holder: SeatDriveHolder | null):
     : 'another TUI';
   return `⏸ Seat ${seat} is already driven by ${who} — this tab is passive (read-only: no autopilot, loops or seat mail). /seat takeover once that tab is gone · /seat takeover force to take it now`;
 }
+
+export function passiveIdleMs(path = POLICY_PATH): number {
+  return clampNum(parseYaml(readFileSync(path, 'utf8')).passive_idle_minutes, 'passive_idle_minutes', 1, 1440) * 60_000;
+}
+
+// The origin checks its own lease. Federation host aliases need not match the OS hostname.
+export function drivePane(seat: unknown, deps: SeatDriveDeps = {}): string | undefined {
+  if (typeof seat !== 'string' || !SEAT_RE.test(seat)) return;
+  try {
+    const h = readSeatDriveHolder(seatDriveLeasePath(deps.root ?? defaultRoot(), seat));
+    if (h?.nonce && h.host === hostname() && holderLive(h, h, (deps.now ?? Date.now)(),
+      deps.policy ?? (listingPolicy ??= readSeatDrivePolicy()), deps.processAlive)) return h.nonce;
+  } catch { /* unknown is not a positive holder assertion */ }
+}
+let listingPolicy: SeatDrivePolicy | undefined;
+
+type Tab = { seat?: unknown; state?: unknown; address?: unknown; driveHolder?: unknown; reach?: unknown; kind?: unknown };
+export function heldHand(seat: string, rows: readonly Tab[] | null, remoteOnly = false): string | undefined {
+  const live = rows?.filter(p => p.seat === seat && p.state !== 'exited' && p.address && (!remoteOnly || p.reach === 'up'));
+  const holder = live?.find(p => p.driveHolder === true) ?? live?.find(p => p.driveHolder === undefined && p.kind !== 'shell');
+  if (holder) return `Seat ${seat} is already running at ${holder.address}`;
+}

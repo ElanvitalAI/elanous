@@ -255,6 +255,24 @@ function items(db: Database, version: string): ChecklistItem[] {
       updatedAt: r.updated_at as string, updatedBy: r.updated_by as string };
   });
 }
+// Keep the append-only history cursor and the current assignments in the same SQLite snapshot.
+export type BoardCursor = { version: string; seq: number; history: ChecklistHistory[] };
+export function tailBoard(version: string, prev?: BoardCursor) {
+  validateVersion(version);
+  importJson(version);
+  const db = open();
+  try {
+    return readTransaction(db, () => {
+      const last = prev?.version === version ? prev : undefined;
+      const rows = db.query('SELECT * FROM events WHERE version = ? AND seq > ? ORDER BY seq').all(version, last?.seq ?? 0) as EventRow[];
+      const history = (last?.history ?? []).concat(rows.map(historyRow));
+      const cursor = { version, seq: rows.at(-1)?.seq ?? last?.seq ?? 0, history };
+      const data = { version, released: releasedVersion(), dev: devVersion(), items: items(db, version), history };
+      return { data, cursor, rowsRead: rows.length };
+    });
+  } finally { db.close(); }
+}
+
 function snapshot(db: Database, version: string, released: string, dev: string): Checklist {
   const rows = db.query('SELECT * FROM events WHERE version = ? ORDER BY seq').all(version) as EventRow[];
   return { version, released, dev, items: items(db, version), history: rows.map(historyRow) };

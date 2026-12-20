@@ -64,6 +64,7 @@ export function createHarnessSurfaceBus(): HarnessSurfaceBus {
 export interface SpawnHarnessWorkerOpts {
   readonly workerId: string;
   readonly kind: HarnessWorkerKind;
+  readonly pid?: number;
   readonly goal: string;
   readonly sessionId: string;
   readonly label?: string;
@@ -104,7 +105,8 @@ export function spawnHarnessWorker(opts: SpawnHarnessWorkerOpts): HarnessWorkerH
   const unifiedListeners = new Set<(outcome: WorkerCompletionOutcome, reason: string | null) => void>();
 
   if (opts.registry) {
-    if (!opts.registry.getWorker(opts.workerId)) {
+    const existing = opts.registry.getWorker(opts.workerId);
+    if (!existing || opts.kind === 'run-detached') {
       opts.registry.registerWorker({
         id: opts.workerId,
         kind: 'pane-agent',
@@ -112,8 +114,10 @@ export function spawnHarnessWorker(opts: SpawnHarnessWorkerOpts): HarnessWorkerH
         paneId: opts.workerId,
         ...(opts.owner ? { owner: opts.owner } : {}),
         ...(opts.host ? { host: opts.host } : {}),
+        capabilities: { pid: opts.kind === 'run-detached' ? opts.pid : process.pid },
         bindings: ['pty', 'els-control'],
       });
+      if (existing && existing.actualState !== 'working') opts.registry.setActualState(opts.workerId, 'working');
     }
   }
 

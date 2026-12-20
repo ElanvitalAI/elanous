@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/COEVO-WEAVE-RECIPE-GRAPH": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A signed screen recipe exports to a weave subgraph and back byte-identically, plays dry-run with input 0, and 5 edge scenarios write one repair row per failed edge into the recipe ledger under one run id."
+    }
+  }
+}

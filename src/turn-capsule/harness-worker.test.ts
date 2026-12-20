@@ -299,6 +299,7 @@ describe('HARNESS-AS-WORKER · goal-loop + run-detached + loop graph-call', () =
       );
       expect(res.output).toBe('hitl-approved');
       expect(registry.getWorker(runId)).toMatchObject({ kind: 'pane-agent', actualState: 'done' });
+      expect(JSON.parse(registry.getWorker(runId)!.capabilitiesJson!).pid).toBe(51001);
       const states = registry.eventsSince(0)
         .filter((e) => e.workerId === runId && e.type === 'state')
         .map((e) => `${e.fromState}->${e.toState}`);

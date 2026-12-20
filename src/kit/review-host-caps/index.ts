@@ -13,6 +13,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
+import { withOpsValues } from '../ops-values/reader.js';
 import { parseStageSlotsPolicy } from '../stage-slots/index.js';
 
 export interface ReviewHostCapsPolicy {
@@ -64,7 +65,7 @@ export function parseReviewHostCapsPolicy(doc: unknown, gateRange?: { readonly m
 }
 
 export function loadReviewHostCapsPolicy(file = REVIEW_HOST_CAPS_POLICY_FILE, gateFile = OFFICIAL_REVIEW_GATE_POLICY_FILE): ReviewHostCapsPolicy {
-  return parseReviewHostCapsPolicy(parse(readFileSync(file, 'utf8')), loadOfficialReviewCapRange(gateFile));
+  return parseReviewHostCapsPolicy(withOpsValues('review-host-caps.yaml', parse(readFileSync(file, 'utf8'))), loadOfficialReviewCapRange(gateFile));   // CAPACITY-OPS-VALUES overlay
 }
 
 /** One routable host as the plan sees it (null = not measured / not known — never guessed). */

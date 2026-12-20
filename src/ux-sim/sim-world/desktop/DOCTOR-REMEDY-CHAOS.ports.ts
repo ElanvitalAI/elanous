@@ -66,6 +66,9 @@ export interface RemedyPorts {
 }
 
 /** Wired ports. Empty on origin/main 12-18 — DOCTOR-REMEDY-CATALOG / NETWORK-PREFLIGHT-CHECK PRs fill these in. */
+import { verifyManifestPort, fetchPartPort, openOfflineKitPort } from '../../../../apps/desktop/src/doctor-remedy-ports.js';
+import { preflightPort } from '../../../cli/network-preflight-port.js';
+
 export function remedyPorts(): RemedyPorts {
-  return {};
+  return { verifyManifest: verifyManifestPort, fetchPart: fetchPartPort, openOfflineKit: openOfflineKitPort, preflight: preflightPort };
 }

@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { proveReviewCarry } from '../../cli/review-carry.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
-import { putReceiptRow } from '../receipt/index.js';
+import { putReceiptRow, readReceiptRows } from '../receipt/index.js';
 import { loadReceiptLedgerShape, receiptLedgerPath } from '../receipt/ledger-policy.js';
 import { compareIdentity, identityAt, loadReceiptIdentityPolicy, ownBase } from '../receipt-identity/index.js';
 import { SHA40 } from '../smart-merge/delta.js';
@@ -19,17 +19,17 @@ export function isPendingCarryAudit(row: object): boolean {
 
 const policies = resolve(import.meta.dir, '../../../graphs/policies');
 type Policy = {
-  kinds: Record<string, { paths: string[] | { from: string; key: string }; carry?: string }>;
+  kinds: Record<string, { paths: string[] | { from: string; key: string }; carry?: string; descendant_irrelevant?: boolean; rerun?: { limit: number; window_seconds: number } }>;
 };
 type Input = {
   repo: string; pr: number; oldHead: string; newHead: string; kind: string; policy?: Policy;
-  stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
+  check?: string; stateRoot?: string; waiverReason?: string; baseline?: boolean; recordedPatchId?: string;
 };
 type Evidence = {
-  sameOwnChange: 'patch-id' | 'own-lines' | 'clean-merge' | null;
+  sameOwnChange: 'patch-id' | 'own-lines' | 'clean-merge' | 'irrelevant-descendant' | null;
   mainFiles: string[]; overlap: string[];
 };
-type Decision = { verdict: 'carry' | 'rerun'; why: string; evidence: Evidence };
+type Decision = { verdict: 'carry' | 'rerun' | 'suppressed'; why: string; evidence: Evidence };
 
 function strings(value: unknown): string[] {
   if (!Array.isArray(value) || !value.length || !value.every(s => typeof s === 'string' && s.trim() === s && s)) {
@@ -69,14 +69,41 @@ export function deniesBaseline(reason: string): boolean {
   return mentions.test(r) && negation.test(r);
 }
 
+const ownDiff = 'own change differs or unproven';
+const suppressed = 'rerun-same-head-suppressed';
+export const winCheck = 'win-real-machine';
+
+function auditRow(root: string, pr: number, head: string, ref: string, odi: string, status: string, why: string, budget?: { limit: number; windowMs: number }) {
+  const shape = loadReceiptLedgerShape();
+  const audit = Object.freeze({ kind: 'carry', writer: 'receipt-carry', goal: null, pr, odi, head, ref, status, why });
+  pendingAudits.add(audit);
+  try { return putReceiptRow(receiptLedgerPath(root, shape), audit, shape, budget); }
+  finally { pendingAudits.delete(audit); }
+}
+
+function rerunKey(pr: number, head: string, check: string) {
+  return createHash('sha1').update(JSON.stringify(['win', pr, head, check])).digest('hex');
+}
+
+// Only a validated exact receipt can supply a machine verdict. Audit rows never grant admission.
+export function recordWinReplay(root: string, pr: number, head: string, check: string, result: string) {
+  const odi = rerunKey(pr, head, check);
+  const rows = readReceiptRows(receiptLedgerPath(root));
+  const request = rows.reverse().find(r => r?.kind === 'carry' && r.odi === odi && r.status === 'rerun');
+  if (!request || rows.some(r => r?.odi === odi && r.status === suppressed)) return;
+  auditRow(root, pr, head, String(request.ref), odi, suppressed, `${suppressed} · prior=${result} · ${request.why}`);
+}
+
 /** Audit rows never authorize a carry. */
 export function carryReceipt(input: Input): Decision {
   const { repo, pr, kind, oldHead, newHead } = input;
   const waiverReason = typeof input.waiverReason === 'string' ? input.waiverReason : undefined;
   const evidence: Evidence = { sameOwnChange: null, mainFiles: [], overlap: [] };
   let patchId = '';
+  let rerun: { limit: number; window_seconds: number } | undefined;
   function measure(): string | null {
     const policy: Policy = input.policy ?? parse(readFileSync(join(policies, 'receipt-carry.yaml'), 'utf8'));
+    rerun = policy.kinds.win?.rerun;
     const paths = pathsFor(policy, kind).map(pattern => new Glob(pattern));
     // Waiver reason is display-only (must be readable text), never a verdict input: authority = baseline === true ⊕ runner baseline row.
     if ('waiverReason' in input || 'baseline' in input) {
@@ -105,12 +132,25 @@ export function carryReceipt(input: Input): Decision {
     if (!a.ok || !b.ok || !a.files || !b.files) return 'own change unmeasured';
     if (input.recordedPatchId !== undefined && a.patchId !== input.recordedPatchId) return 'receipt patch mismatch';
     patchId = b.patchId;
+    // A real-machine result measures the Windows tree. A descendant may add
+    // unrelated PR files without invalidating that measurement, but never a
+    // waiver, an unmeasured diff, or a change to a relevant path.
+    const descendant = policy.kinds[kind]?.descendant_irrelevant === true &&
+      input.recordedPatchId !== undefined && !('waiverReason' in input) &&
+      git(['merge-base', '--is-ancestor', oldHead, newHead]).status === 0;
+    if (descendant) {
+      const delta = git(['diff', '--no-renames', '--name-only', '-z', oldHead, newHead]);
+      if (delta.status !== 0 || (delta.stdout && !delta.stdout.endsWith('\0')) || delta.stdout.includes('\uFFFD')) return 'head diff unmeasured';
+      if (delta.stdout.split('\0').filter(Boolean).some(file => paths.some(g => g.match(file)))) return ownDiff; // = an own change to a relevant path · keeps the per-head rerun suppression (#47932)
+      evidence.sameOwnChange = 'irrelevant-descendant';
+      return null;
+    }
     const match = compareIdentity(a, b, identity);
     if (match.same) evidence.sameOwnChange = match.via === 'patch-id' ? 'patch-id' : 'own-lines';
     else {
       const proof = proveReviewCarry(repo, oldHead, newHead);
       // Exclude review.md-only proofs and bind the proof to the exact measured main range.
-      if (!proof.ok || proof.oldBase !== before.mergeBase || proof.newBase !== after.mergeBase) return 'own change differs or unproven';
+      if (!proof.ok || proof.oldBase !== before.mergeBase || proof.newBase !== after.mergeBase) return ownDiff;
       evidence.sameOwnChange = 'clean-merge';
     }
     return null;
@@ -120,14 +160,22 @@ export function carryReceipt(input: Input): Decision {
   const verdict = failure ? 'rerun' : 'carry';
   const why = [kind, failure ?? evidence.sameOwnChange, waiverReason].filter(Boolean).join(' · ').replace(/[\r\n]+/g, ' ');
   try {
-    const shape = loadReceiptLedgerShape();
     const root = input.stateRoot ?? effectiveInstanceRoot();
-    // putReceiptRow de-duplicates by ODI/status. An audit event must survive repeated decisions on the same heads.
-    const odi = createHash('sha1').update(randomUUID()).digest('hex');
-    const audit = Object.freeze({ kind: 'carry', writer: 'receipt-carry', goal: null, pr, odi, head: newHead, ref: oldHead, status: verdict, why });
-    pendingAudits.add(audit);
-    try { putReceiptRow(receiptLedgerPath(root, shape), audit, shape); }
-    finally { pendingAudits.delete(audit); }
+    if (kind === 'win' && failure === ownDiff && rerun) {
+      const positive = (n: number) => Math.max(1, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(n) || 1));
+      const limit = positive(rerun.limit);
+      const windowMs = positive(rerun.window_seconds) * 1000;
+      const odi = rerunKey(pr, newHead, input.check ?? winCheck);
+      const outcome = auditRow(root, pr, newHead, oldHead, odi, verdict, why, { limit, windowMs });
+      if (outcome.twin) {
+        const cause = `${suppressed} · prior=rerun · ${outcome.id} · ${why}`;
+        auditRow(root, pr, newHead, oldHead, odi, suppressed, cause);
+        return { verdict: 'suppressed', why: cause, evidence };
+      }
+    } else {
+      // Other refusals still have a distinct audit per decision.
+      auditRow(root, pr, newHead, oldHead, createHash('sha1').update(randomUUID()).digest('hex'), verdict, why);
+    }
     if (verdict === 'carry') {
       const { appendLedger } = require('../../land-graph/land-graph.js') as typeof import('../../land-graph/land-graph.js');
       appendLedger(root, { at: new Date().toISOString(), mode: 'live', event: 'receipt.carried', pr, head: newHead,

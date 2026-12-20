@@ -65,6 +65,7 @@ async function runCarryoverCase(root: string, name: string, diffText: string): P
     return res;
   };
   h.deps.git = (args) => {
+    if (args[0] === 'ls-remote') return { status: 0, stdout: `${currentHead}\trefs/heads/feature/review\n`, stderr: '' };
     if (args.includes('rev-parse')) return { status: 0, stdout: '', stderr: '' };
     if (args.includes('diff') && args.includes(repaired) && args.includes(currentHead)) {
       return { status: 0, stdout: diffText, stderr: '' };

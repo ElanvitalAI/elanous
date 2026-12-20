@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/GOAL-WIN-RESOURCES-MISSING-CAPS-LIMITS-YAML-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-WIN-RESOURCES-MISSING-CAPS-LIMITS-YAML-PROOF",
+      "reason": "The packaged Windows reader loads the shipped limits and rejects an empty limits file."
+    }
+  }
+}

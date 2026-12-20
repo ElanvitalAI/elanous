@@ -24,6 +24,14 @@ writers: [GUARDIAN, OP, DIRECTOR, KING, TC, COS]   # DIRECTOR = the OP seat (SEA
 # Ranges are the clamp (refused outside · never silently cut). Source of each range = the reader's own parse bound ⊕ 대표 caps.
 # Scope (OP 12-18 r1d split): throughput keys only.
 keys:
+  stage-capacity.yaml#board.room_load_limit: { type: number, min: 0.1, max: 1, owner: TC }
+  stage-capacity.yaml#board.rail_installs_per_hour: { type: int, min: 1, max: 60, owner: GUARDIAN }
+  llm/mix.yaml#hq_relay.backends.*.max_sessions: { type: int, min: 0, max: 32, owner: GUARDIAN }
+  llm/mix.yaml#hq_relay.queue_wait_sec: { type: int, min: 0, max: 300, owner: GUARDIAN }
+  land-train.yaml#intake.workers:        { type: int, min: 1, max: 16, owner: GUARDIAN }
+  land-train.yaml#intake.repair_workers: { type: int, min: 0, max: 8,  owner: GUARDIAN }
+  land-train.yaml#train.max_cars:        { type: int, min: 1, max: 16, owner: GUARDIAN }
+  land-train.yaml#train.min_cars:        { type: int, min: 1, max: 16, owner: GUARDIAN }
   llm/accounts.yaml#providers.grok.weekly_cap_percent: { type: int, min: 1, max: 100, owner: GUARDIAN }
   # HAND-POOL-LEDGER-SCALE (burst-actuators.yaml hand_pool · reader src/kit/hand-pool-scale)
   burst-actuators.yaml#hand_pool.max_hands:                  { type: int,        min: 1, max: 200, owner: GUARDIAN }
@@ -56,6 +64,9 @@ keys:
   # WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN (work-pull.yaml new_claim_freeze · reader src/kit/work-pull/claim-freeze-live.ts · door `eln work freeze`)
   work-pull.yaml#new_claim_freeze.enabled:                   { type: bool,                       owner: OP }
 
+  work-pull.yaml#new_claim_freeze.release_open_pr_max:       { type: int, min: 0, owner: OP }
+  work-pull.yaml#new_claim_freeze.release_ticks:             { type: int, min: 1, owner: OP }
+
   # GUARDIAN-LOAD-ACT-BODY (host-load-relief.yaml · reader src/kit/host-load-relief/live.ts loadReliefPolicy) — the act line, its
   # sustain window, its hysteresis, the reap cap and the repair switch move by one GUARDIAN/OP row, not a PR · ranges = the parser's
   # bounds (recover < over is re-checked)
@@ -64,6 +75,94 @@ keys:
   host-load-relief.yaml#recover_load_per_cpu:                { type: number,     min: 0.1, max: 10, owner: GUARDIAN }
   host-load-relief.yaml#sustain_min:                         { type: int,        min: 1, max: 240, owner: GUARDIAN }
   host-load-relief.yaml#reap_per_tick_max:                   { type: int,        min: 1, max: 50,  owner: GUARDIAN }
+  # OP-SEAT-BRAIN-CHAIN (대표 12-19 06:5x «eln OP 두뇌 = claude opus 주축 → agy neon → codex sol» · reader src/kit/resource-facts/llm-pack-reader.ts
+  # readLlmPackRaw → llm-pack-lint opSeatBrainPick): the eln OP seat's brain order and the used share at which a step counts out.
+  # allowed = the roles.yaml aliases that name a catalog SUBSCRIPTION route (lint: llm-roles roles (op-seat).subscription).
+  # value = comma-separated subscription aliases (the door splits and checks them · the reader expands them back to the YAML list)
+  llm/roles.yaml#tiers.top.subscription.order:               { type: string,     min: 1, max: 6, allowed: [claude-acp, agy-neon, agy-claude, sol, terra, gemini-acp], owner: OP }
+  llm/roles.yaml#tiers.top.pace_out_at:                      { type: number,     min: 0.5, max: 1, owner: OP }
+  # FLEET-CANARY-ONE-PROBE (fleet-canary.yaml bulk_open · reader src/kit/pr-steward/fleet-canary.ts canaryPolicy) — how many and which
+  # canary probes open bulk placement after a rail · OP moves them by one row, not a PR (대표 12-21 01:4x)
+  fleet-canary.yaml#bulk_open.required:                      { type: int,        min: 1, max: 3,   owner: OP }
+  fleet-canary.yaml#bulk_open.gates.*:                       { type: bool,                       owner: OP }
+
+  # CAPACITY-OPS-VALUES (대표 12-21 01:5x «열차 동시성이 코드/YAML 숫자라 운영 값으로 못 바꾼 상황을 제일 싫어한다 · 용량 관련해서 수호자가
+  # DB 값만 바꿔서 해결 안 되는 것이 있는지 전수 · PR 조정이 아니라 DB 로 관리») — the capacity numbers that bound tonight's landing
+  # throughput, found by the 12-21 census (seat-state/OP/evidence/20261221/CAPACITY-LITERALS.md · P0 rows). The land-train four
+  # (intake.workers · repair_workers · max_cars · min_cars) ride their own cell. Ranges = each reader's own parse bound ⊕ a sane cap.
+  # tick-spawn.yaml (reader src/loops/tick-load.ts tickLoadPolicy) — ordinary think children per tick and each stage share
+  tick-spawn.yaml#max_children:                              { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  tick-spawn.yaml#max_children_ceiling:                      { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  tick-spawn.yaml#stage_shares.*.max_children:               { type: int,        min: 0, max: 64,  owner: GUARDIAN }   # 0 = the share admits no child (lane paused)
+  # hand-spawn.yaml host_cap (reader src/kit/hand-spawn/policy.ts loadHandSpawnPolicy · converge-tick) — hands one host takes
+  hand-spawn.yaml#host_cap.per_core:                         { type: number,     min: 0.1, max: 8, owner: GUARDIAN }
+  hand-spawn.yaml#host_cap.memory_share:                     { type: number,     min: 0.05, max: 0.95, owner: GUARDIAN }
+  hand-spawn.yaml#host_cap.max:                              { type: int,        min: 0, max: 128, owner: GUARDIAN }
+  # judge-butler-shards.yaml (reader src/kit/judge-queue/shards.ts shardPolicy) — decision workers per tick
+  judge-butler-shards.yaml#k_max:                            { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  judge-butler-shards.yaml#cells_per_shard:                  { type: int,        min: 1, max: 500, owner: GUARDIAN }
+  # land-checks-remote.yaml (readers src/kit/resource-facts/capacity.ts loadCapacityPolicy · src/land-graph/land-checks-remote.ts
+  # loadLandChecksPolicy) — when a remote check host counts as busy · the RAM a host keeps back from land checks
+  land-checks-remote.yaml#capacity.min_free_cores:           { type: number,     min: 0, max: 64,  owner: GUARDIAN }
+  land-checks-remote.yaml#capacity.max_load_per_cpu:         { type: number,     min: 0.1, max: 4, owner: GUARDIAN }
+  land-checks-remote.yaml#capacity.min_mem_avail_gb:         { type: number,     min: 0, max: 256, owner: GUARDIAN }
+  land-checks-remote.yaml#slots.mem_reserve_gb:              { type: number,     min: 0, max: 256, owner: GUARDIAN }
+  land-checks-remote.yaml#slots.mem_reserve_gate_spot_gb:    { type: number,     min: 0, max: 256, owner: GUARDIAN }
+  # stage-slots.yaml (readers src/kit/stage-slots/live.ts liveStageSlotsPolicy · review-host-caps gate range) — how fast a queue
+  # buys land/test slots · the unmeasured-host share · the pregate per-host slots · per-reviewer slots (floor · step_down · gh share already move by the stage-slots override ledger)
+  stage-slots.yaml#stages.land.wait_per_slot_up:             { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
+  stage-slots.yaml#stages.land.behind_target.wait_per_slot_up: { type: number,   min: 0.5, max: 50, owner: GUARDIAN }
+  stage-slots.yaml#stages.land.remote_lane.unmeasured_cpu_share: { type: number, min: 0.05, max: 1, owner: GUARDIAN }
+  stage-slots.yaml#stages.test.remote_lane.slots_per_host:   { type: int,        min: 1, max: 32,  owner: GUARDIAN }
+  stage-slots.yaml#stages.review.per_reviewer_slots:         { type: int,        min: 1, max: 16,  owner: GUARDIAN }
+  # guardian-spot-workers/fleet.yaml (module of guardian-spot-workers.yaml · reader src/res-graphs/spot-workers.ts parseSpotPolicy) —
+  # the spot fleet ceiling and one tick's launch step (budget pace · quota · idle retire still bound both)
+  guardian-spot-workers/fleet.yaml#fleet.max_workers:        { type: int,        min: 0, max: 60,  owner: GUARDIAN }
+  guardian-spot-workers/fleet.yaml#scale_up.step_max:        { type: int,        min: 1, max: 30,  owner: GUARDIAN }
+
+  # CAPACITY-OPS-VALUES PR 2 (P1 · review · gate · fleet · spot · burst · ready pool · stage capacity) — same rule: ranges = the reader's
+  # parse bound ⊕ a sane cap · the census rows in seat-state/OP/evidence/20261221/CAPACITY-LITERALS.md §2.
+  # stage-slots.yaml — the other stages' queue bars and steps (land's exact keys above win over these wildcards)
+  stage-slots.yaml#stages.*.wait_per_slot_up:                { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
+  stage-slots.yaml#stages.*.behind_target.wait_per_slot_up:  { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
+  stage-slots.yaml#stages.*.step_up:                         { type: int,        min: 1, max: 20,  owner: GUARDIAN }
+  stage-slots.yaml#stages.impl.ceiling:                      { type: int,        min: 1, max: 200, owner: GUARDIAN }
+  stage-slots.yaml#stages.release.ceiling:                   { type: int,        min: 1, max: 32,  owner: GUARDIAN }
+  stage-slots.yaml#stages.author.ceiling:                    { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  stage-slots.yaml#stages.impl.remote_lane.unmeasured_slots_per_host: { type: int, min: 1, max: 32, owner: GUARDIAN }
+  # review-host-caps.yaml (readers src/kit/review-host-caps loadReviewHostCapsPolicy · src/agent-substrate/review-placement.ts) —
+  # max_cap stays clamped by stage-slots review ceiling (pregate.py 1–8)
+  review-host-caps.yaml#bounds.max_cap:                      { type: int,        min: 1, max: 8,   owner: GUARDIAN }
+  review-host-caps.yaml#bounds.cores_per_slot:               { type: number,     min: 1, max: 32,  owner: GUARDIAN }
+  review-host-caps.yaml#bounds.ram_gib_per_slot:             { type: number,     min: 1, max: 128, owner: GUARDIAN }
+  review-host-caps.yaml#hosts_per_tick_max:                  { type: int,        min: 1, max: 32,  owner: GUARDIAN }
+  review-host-caps.yaml#placement.acp_local_slots.*:         { type: int,        min: 0, max: 32,  owner: GUARDIAN }
+  # pregate-host-spread.yaml (reader src/kit/resource-facts/host-spread.ts liveHostSpreadPolicy · memo keyed by the ledger rev)
+  pregate-host-spread.yaml#spread.cores_per_slot:            { type: number,     min: 1, max: 32,  owner: GUARDIAN }
+  pregate-host-spread.yaml#spread.local_headroom_max:        { type: number,     min: 0.1, max: 2, owner: GUARDIAN }
+  pregate-host-spread.yaml#spread.hard_load_max:             { type: number,     min: 0.1, max: 4, owner: GUARDIAN }
+  # gate-pool-elastic.yaml (reader src/res-graphs/gate-pool-elastic.ts) — a tier host's busy line
+  gate-pool-elastic.yaml#tiers.*.max_load_per_cpu:           { type: number,     min: 0.1, max: 4, owner: GUARDIAN }
+  # fleet-conductor.yaml (reader src/kit/fleet-conductor/graph-nodes.ts loadFleetConductorPolicy)
+  fleet-conductor.yaml#write.concurrency:                    { type: int,        min: 1, max: 64,  owner: TC }
+  fleet-conductor.yaml#board.goals_per_tick_max:             { type: int,        min: 1, max: 200, owner: TC }
+  fleet-conductor.yaml#placement.host_load_per_cpu_max:      { type: number,     min: 0.1, max: 4, owner: GUARDIAN }
+  fleet-conductor.yaml#placement.host_batches_max:           { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  fleet-conductor.yaml#capacity.ask.max_extra:               { type: int,        min: 0, max: 32,  owner: GUARDIAN }
+  # burst-actuators.yaml (reader src/loops/op-pulse-burst-actuate.ts liveBurstActuatorPolicy · memo keyed by the ledger rev)
+  burst-actuators.yaml#max_units_per_pulse:                  { type: int,        min: 1, max: 32,  owner: GUARDIAN }
+  burst-actuators.yaml#lanes.hands.remote_max:               { type: int,        min: 0, max: 128, owner: GUARDIAN }
+  # guardian-spot-workers.yaml root (reader src/res-graphs/spot-workers.ts parseSpotPolicy)
+  guardian-spot-workers.yaml#watch.concurrency:              { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  guardian-spot-workers.yaml#demand.slots_per_worker:        { type: int,        min: 1, max: 32,  owner: GUARDIAN }
+  guardian-spot-workers.yaml#demand.wait_per_slot_target:    { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
+  # ready-pool.yaml (reader src/res-graphs/ready-pool.ts loadReadyPoolPolicy) — the cost cap stays YAML (money)
+  ready-pool.yaml#pool.max_ready:                            { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  ready-pool.yaml#pool.target_burst_ready:                   { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  # stage-capacity.yaml (readers src/kit/stage-capacity/live.ts loadStageCapacity · loadStageCapacityLevers)
+  stage-capacity.yaml#rates.claimable_cap_per_live_hand:     { type: number,     min: 0.5, max: 20, owner: TC }
+  stage-capacity.yaml#levers.idle_claim_max_per_pull:        { type: int,        min: 1, max: 50,  owner: TC }
+  stage-capacity.yaml#levers.review_refire_max_per_pull:     { type: int,        min: 1, max: 50,  owner: TC }
 
 # Operating values that are NOT ledger-adjustable yet — the door refuses them by name (no grey zone): money keys need signed writes
 # and the remote cache path first (cell OPS-VALUES-MONEY-KEYS · same contract). Until then their YAML is canonical.

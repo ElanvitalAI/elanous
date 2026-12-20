@@ -18,9 +18,11 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const kinds = parseJobKinds(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
 
-test('shipped kinds: pregate-light, pr-facts, land-facts, e4-evidence, sim-scene, phase-dryrun, land-run, land-finisher, risk-dryrun, offload-run with their dedupe fields', () => {
-  expect([...kinds.kinds.keys()]).toEqual(['pregate-light', 'pr-facts', 'land-facts', 'e4-evidence', 'sim-scene', 'phase-dryrun', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
-  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pregate-light:true:lane', 'pr-facts:true:lane', 'land-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'phase-dryrun:false:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
+test('shipped kinds: pr-repair, review-repair, pregate-light, pr-facts, land-facts, e4-evidence, sim-scene, phase-dryrun, land-run, land-finisher, risk-dryrun, offload-run with their dedupe fields', () => {
+  expect([...kinds.kinds.keys()]).toEqual(['pr-repair', 'review-repair', 'pregate-light', 'pr-facts', 'land-facts', 'e4-evidence', 'sim-scene', 'phase-dryrun', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
+  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pr-repair:true:lane', 'review-repair:true:lane', 'pregate-light:true:lane', 'pr-facts:true:lane', 'land-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'phase-dryrun:false:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
+  expect(kinds.kinds.get('review-repair')!.dedupe).toEqual(['pr', 'head']);
+  expect(kinds.kinds.get('pr-repair')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('land-facts')!.dedupe).toEqual(['pr', 'head', 'fp']);
   expect(kinds.kinds.get('land-facts')!.lane).toBe('test-run');
   expect(kinds.kinds.get('land-facts')!.hostRegistry).toBe(true);

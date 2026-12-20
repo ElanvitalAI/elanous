@@ -17,6 +17,7 @@
 //   by itself (expiresAt) · a refused budget → one card to OP per lane per month · a host that failed to come up fails_max times →
 //   cooldown row (the next grant picks another host or refuses with the reason).
 import { parse as parseYaml } from 'yaml';
+import { onboardKindOf } from '../onboard-done/index.js';
 import { readinessBlocks, readinessCurrent, type liveReadinessGate } from '../host-readiness/index.js';
 import { registryBlock, healthBlock } from '../resource-facts/placement-health.js';
 import type { HostFact } from '../resource-facts/types.js';
@@ -113,13 +114,13 @@ const p50 = (xs: number[]): number | null => { if (!xs.length) return null; cons
 export function estMinutes(jobs: readonly Job[], kind: string, policy: CapacityPolicy): number {
   const runs = jobs.filter((j) => j.kind === kind && j.status === 'done' && j.startedAt && j.endedAt)
     .sort((a, b) => (a.endedAt ?? '').localeCompare(b.endedAt ?? '')).slice(-policy.estWindow)
-    .map((j) => (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / MIN).filter((m) => Number.isFinite(m) && m >= 0);
+    .map((j) => (Date.parse(j.endedAt!) - Date.parse(j.startedAt!)) / MIN).filter((m) => Number.isFinite(m) && m > 0);
   return p50(runs) ?? policy.estDefaultMin[kind] ?? 10; // not-policy: last resort when a kind has neither history nor a default row
 }
 
 /**
  * Desk tick (pure): per capability pool (tagged kinds needing the same host tags) and shared untagged lane pool, need =
- * ceil(Σ queued × est / target) − room − running. Over (need > 0) for scale_up_after_min →
+ * ceil(Σ uncovered queued slot-minutes / remaining window) − free room. Over (need > 0) for scale_up_after_min →
  * one scale-up of min(need, step_max_slots). Empty (no queued, no running) for scale_down_idle_min with held leases at least
  * min_lease_min old → one scale-down of those leases (≤ step_max_slots). Same lane: one request per cooldown_min · never while
  * one is unanswered and not expired. Cap-bound (a lane cap leaves no more room than the hosts already give: capRoom ≤ hostRoom)
@@ -127,7 +128,7 @@ export function estMinutes(jobs: readonly Job[], kind: string, policy: CapacityP
  * asks for more slots than the cap can still feed (capRoom − hostRoom). A queued tagged kind with no matching room
  * requests capable hosts immediately, subject to the same lane cap, pending-request and cooldown limits.
  */
-export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: CapacityPolicy; room: Readonly<Record<string, number>>; rows: readonly CapRow[]; state: ScaleState; nowMs: number; by?: string;
+export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: CapacityPolicy; room: Readonly<Record<string, number>>; rows: readonly CapRow[]; state: ScaleState; nowMs: number; by?: string; scaleSlotsMax?: number;
   /** Host room per lane before any lane cap (free host slots less desk runners). */ hostRoom?: Readonly<Record<string, number>>;
   /** Capability-filtered free slots by kind, before applying the shared lane cap. */
   kindHostRoom?: Readonly<Record<string, number>>;
@@ -137,6 +138,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
   /** DESK-ROOM-AVOID-HONEST: free slots per host per lane (dispatchLaneRoom.free) — room on a host every queued job avoids is not room. */
   laneHostFree?: Readonly<Record<string, Readonly<Record<string, number>>>> }): ScalePlan {
   const { policy, nowMs: now } = i;
+  const limit = Number.isFinite(i.scaleSlotsMax) ? Math.max(0, Math.floor(i.scaleSlotsMax!)) : Infinity;
   const windowMs = policy.runningWindowMin * MIN;
   const by = i.by ?? 'GATE-DESK';
   const roomRow = latestRoom(i.rows);
@@ -171,13 +173,17 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const key = pool ? `${lane}:${kindsIn.map((k) => k.id).join('+')}` : kind ? `${lane}:${kind.id}` : lane;
     const kindIds = new Set(kindsIn.map((k) => k.id));
     const queuedJobs: Job[] = [];
+    const active = new Map<string, number>();
     let activeSlots = 0;
     let occupiedSlotMs = 0;
     for (const job of i.jobs) {
       const kind = i.kinds.kinds.get(job.kind);
       if (!kind || !kindIds.has(kind.id)) continue;
       if (job.status === 'queued') queuedJobs.push(job);
-      if (job.status === 'running') activeSlots += kind.slots;
+      if (job.status === 'running') {
+        activeSlots += kind.slots;
+        active.set(kind.id, (active.get(kind.id) ?? 0) + 1);
+      }
       if (!job.startedAt || !job.endedAt) continue;
       const start = Math.max(now - windowMs, Date.parse(job.startedAt));
       const end = Math.min(now, Date.parse(job.endedAt));
@@ -186,10 +192,17 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const running = Math.max(activeSlots, occupiedSlotMs / windowMs);
     let load = 0; let estMax = 0; let targetMin = Infinity;
     for (const k of kindsIn) {
-      const q = queuedJobs.filter((j) => j.kind === k.id).length;
-      if (!q) continue;
+      const q = queuedJobs.filter((j) => j.kind === k.id);
+      if (!q.length) continue;
       const est = estMinutes(i.jobs, k.id, policy); const target = policy.targetWaitMin[k.id] ?? policy.scaleDownIdleMin;
-      load += (q * est * k.slots) / target; estMax = Math.max(estMax, est); targetMin = Math.min(targetMin, target);
+      // Past deadline, allow one run.
+      const age = q.reduce((max, j) => Math.max(max, (now - Date.parse(j.queuedAt)) / MIN || 0), 0);
+      const window = Math.max(Math.min(est, target), target - age);
+      // Busy slots are absent from free room. Credit only whole follow-up runs
+      // they can finish after the current run within this kind's remaining window.
+      const covered = (active.get(k.id) ?? 0) * Math.max(0, Math.floor(window / est) - 1);
+      load += (Math.max(0, q.length - covered) * est * k.slots) / window;
+      estMax = Math.max(estMax, est); targetMin = Math.min(targetMin, target);
     }
     const capLeft = i.capRoom?.[lane];
     // DESK-ROOM-AVOID-HONEST (12-16 15:57–16:05 KST: pregate «room 17 · need −17 → steady» while 3 p0 jobs waited «avoid-only-room»
@@ -212,10 +225,10 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const roomRaw = taggedRoom === undefined ? i.room[lane] ?? 0 : Math.min(taggedRoom, capLeft ?? Infinity);
     const room = Math.min(roomRaw, usable);
     const avoidedRoom = roomRaw - room;
-    const needSlots = Math.ceil(load) - room - running;
+    const needSlots = Math.min(limit, Math.ceil(load) - room);
     // Blocked only when capable hosts cannot cover the queue: none running, or need still > 0. Capable hosts already busy
     // with need ≤ 0 is a normal wait — it must not skip scale_up_after_min and buy a paid host.
-    const capabilityBlocked = !!kind?.requiredHostTag && queuedJobs.length > 0 && taggedRoom === 0 && (needSlots > 0 || running === 0);
+    const capabilityBlocked = limit > 0 && !!kind?.requiredHostTag && queuedJobs.length > 0 && taggedRoom === 0 && (needSlots > 0 || running === 0);
     const oldest = queuedJobs.reduce((m, j) => Math.max(m, (now - Date.parse(j.queuedAt)) / MIN), 0);
     const over = needSlots > 0; const empty = queuedJobs.length === 0 && running === 0;
     const laneIdle = empty && !kind && !i.jobs.some((j) =>
@@ -250,7 +263,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     if (kind && capabilityBlocked) {
       action = `${askKind}: blocked on capability ${kind.requiredHostTag} · ${reason.queued} queued`;
       if (!busy && cooled && !capBound) {
-        const slots = Math.min(Math.max(Math.min(...kindsIn.map((k) => k.slots)), Math.ceil(needSlots)), policy.stepMaxSlots, headroom ?? Infinity);
+        const slots = Math.min(Math.max(Math.min(...kindsIn.map((k) => k.slots)), Math.ceil(needSlots)), policy.stepMaxSlots, limit, headroom ?? Infinity);
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: 'scale-up', slots,
           jobKind: askKind, requiredHostTag: kind.requiredHostTag, excludedHostTag: kind.excludedHostTag, why: action });
       }
@@ -259,7 +272,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
       else if (busy) action = 'over · waiting answer';
       else if (!cooled) action = 'over · cooldown';
       else {
-        const slots = Math.min(Math.ceil(needSlots), policy.stepMaxSlots, headroom ?? Infinity);
+        const slots = Math.min(Math.ceil(needSlots), policy.stepMaxSlots, limit, headroom ?? Infinity);
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: 'scale-up', slots,
           ...(kind ? { jobKind: askKind, requiredHostTag: kind.requiredHostTag, excludedHostTag: kind.excludedHostTag } : {}),
           why: `대기 목표 초과 ${Math.round((now - m.overSince) / MIN)}분 지속 · 줄 ${reason.queued} · 예상 ${reason.estMin}분 · 목표 ${reason.targetMin}분 · room ${room} · 실행 ${running} → +${slots}` });
@@ -338,7 +351,8 @@ export function emptyPoolReason(req: Pick<RequestRow, 'lane' | 'requiredHostTag'
   const role = spots?.roles.get(req.lane);
   let ready = false;
   if (spots && role) for (const f of spots.hosts) {
-    if (!f.preemptible || f.source !== 'ledger' || !f.roles.some(r => r === role) || !matchesHostTags(req, f.tags)) continue;
+    const relay = spots.gate.done ? onboardKindOf(f, spots.gate.done).kind === 'relay' : f.preemptible;
+    if (!relay || !f.roles.some(r => r === role) || !matchesHostTags(req, f.tags)) continue;
     if (registryBlock(f, req.lane) || healthBlock(f)) continue;
     const block = readinessBlocks(f, req.lane, spots.gate.policy, spots.gate.done);
     if (!block) { ready = true; continue; }

@@ -31,8 +31,8 @@ const pick = (o: { zai?: 'open' | 'full' } = {}): P => (provider) => provider ==
 const draw = (order: string[], held: string | null = null): CapsuleDraw => ({ order, hostRefusal: () => held });
 
 describe('FLEET-CAPSULE-MIX — the shipped policy', () => {
-  test('placement.account.mix reads hand-medium among codex ⊕ zai · the brain env names', () => {
-    expect(acc.mix).toEqual({ use: 'hand-medium', payers: ['openai-codex', 'zai'], providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL', brainRole: 'hand-medium' });
+  test('placement.account.mix reads hand-medium among codex, zai and grok · the brain env names', () => {
+    expect(acc.mix).toEqual({ use: 'hand-medium', payers: ['openai-codex', 'zai', 'grok'], providerEnv: 'ELANOUS_LLM_PROVIDER', modelEnv: 'ELANOUS_LLM_MODEL', brainRole: 'hand-medium' });
     expect(acc.provider).toBe('openai-codex');
   });
 });
@@ -65,8 +65,8 @@ describe('FLEET-CAPSULE-MIX — scenes', () => {
     expect(accountPinFor(true, acc, pick(), draw(['zai']), { url: 'http://100.64.0.9:7841', backend: 'claude', why: 'up' }).env).toEqual({
       ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'hq:claude', ELANOUS_BRAIN_RELAY_URL: 'http://100.64.0.9:7841', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'z-ai/glm-5.3' });
   });
-  test('⑥ a payer outside mix.payers (grok) is skipped · no draw = the codex pin as before', () => {
-    expect(accountPinFor(false, acc, pick(), draw(['grok', 'zai']))).toMatchObject({ env: { ELANOUS_LLM_PROVIDER: 'glm' } });
+  test('⑥ a payer outside mix.payers (unlisted) is skipped · no draw = the codex pin as before', () => {
+    expect(accountPinFor(false, acc, pick(), draw(['unlisted', 'zai']))).toMatchObject({ env: { ELANOUS_LLM_PROVIDER: 'glm' } });
     expect(accountPinFor(false, acc, pick())).toEqual({ account: 'third', why: 'codex third 11%' });
   });
 });
@@ -106,7 +106,9 @@ describe('⑦ llm pick by payer — `--provider zai` reaches the GLM plan', () =
 
 describe('⑧ place → harvest: each capsule result on a mix-drawn brain reaches the host\'s brain door', () => {
   test('the batch carries the brain · a failed capsule reports its error · a codex batch reports nothing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'capsule-mix-place-'));
+    // Placement opens the launch hold database two levels above the conductor ledger.
+    const state = mkdtempSync(join(tmpdir(), 'capsule-mix-place-'));
+    const root = join(state, 'fleet', 'conductor');
     try {
       const NOW = new Date('2026-12-06T05:00:00Z');
       const goal = (id: string): GoalRow => ({ id, version: '0.4.7', kind: 'implement', world: 'fleet', priority: 'P0', title: id, done: `${id} works`,
@@ -133,6 +135,6 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
       reply = `batch\n${JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G-1', state: 'failed', summary: 'glm: 401 Unauthorized — no API key' }] })}`;
       nodeHarvest({ ...d, now: new Date(NOW.getTime() + 60_000) });
       expect(reports).toEqual([{ host: 'hand-a', brain: { route: 'glm', payer: 'zai' }, ok: false, error: 'glm: 401 Unauthorized — no API key' }]);
-    } finally { rmSync(root, { recursive: true, force: true }); }
+    } finally { rmSync(state, { recursive: true, force: true }); }
   });
 });

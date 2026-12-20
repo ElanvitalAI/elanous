@@ -1390,7 +1390,8 @@ export function resolveSpawnShape(o: StartOpts): {
   //    coding-agent-headless.)
   const hasArgs = (o.args?.length ?? 0) > 0;
   const cmdHasShellSyntax = /[ \t|&;<>$`(){}[\]"'\\*?]/.test(o.cmd);
-  const direct = hasArgs || !cmdHasShellSyntax;
+  // Webterm passes an executable even with zero arguments (e.g. a Windows cmd.exe path).
+  const direct = hasArgs || !cmdHasShellSyntax || (o.kind === 'webterm' && o.args !== undefined);
   const file = direct ? o.cmd : (o.shell ?? requirePosixShell());
   // Shell path: `o.cmd` is intentionally a shell LINE (keep it raw), but any
   // extra args are literal values — quote them so their boundaries survive.

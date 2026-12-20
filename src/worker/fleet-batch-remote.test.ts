@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkEmptyHost } from '../ux-sim/sim-world/supervisors/GOAL-REPAIR-48441-PROOF.js';
 import { PassThrough } from 'node:stream';
 import { loadFleetBatchPolicy, type BatchFleet } from './fleet-batch.js';
 import { runRemoteFleetCapsule } from './fleet-batch-remote.js';
@@ -42,4 +46,12 @@ test('worker consumes the stop frame and waits for capsule cleanup before replyi
   expect(completion.result?.outputPr).toBe('#123');
   expect(completion.cleanup?.removed).toEqual(['capsule']);
   expect(control.listenerCount('data')).toBe(0);
+});
+
+test('parallel ready calls share one checkout and re-probe the actual HEAD', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'batch-ready-'));
+  try {
+    const { verified, lanes, calls } = await checkEmptyHost(home);
+    expect({ verified, lanes, calls }).toEqual({ verified: true, lanes: [true, true], calls: 3 });
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

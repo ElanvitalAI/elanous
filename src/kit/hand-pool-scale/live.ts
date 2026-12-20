@@ -30,8 +30,8 @@ export const handPoolSnapshotPath = (stateRoot = elanousStateRoot()): string => 
 
 /** OPS-VALUES-LEDGER-DOORS: the YAML default with the ledger overlay on top (`eln ops-value set burst-actuators.yaml#hand_pool.…`) —
  *  max_hands · min_hands · step move without a PR (the money keys stay YAML until OPS-VALUES-MONEY-KEYS). */
-export function liveHandPoolScalePolicy(path = handPoolPolicyPath()): HandPoolScalePolicy {
-  return parseHandPoolScalePolicy(withOpsValues('burst-actuators.yaml', parse(readFileSync(path, 'utf8'))));
+export function liveHandPoolScalePolicy(path = handPoolPolicyPath(), stateRoot?: string): HandPoolScalePolicy {
+  return parseHandPoolScalePolicy(withOpsValues('burst-actuators.yaml', parse(readFileSync(path, 'utf8')), { stateRoot }));
 }
 
 /** The hands lane $/hand-hour (op-pulse.rhythm.yaml burst.lanes.hands — the one cost figure). */

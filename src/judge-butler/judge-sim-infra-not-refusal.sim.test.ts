@@ -20,6 +20,7 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 const tmp = (tag: string) => { const d = mkdtempSync(join(tmpdir(), `jsi-${tag}-`)); dirs.push(d); return d; };
 
 const H = '1234567890ab'.padEnd(40, 'c');
+const sourceAt = (_head: string, path: string) => readFileSync(resolve(import.meta.dir, '../..', path), 'utf8');
 const index = new Map([['RTU-CACHE-LRU', 'worker']]);
 const prs = [{ pr: 42529, head: H, scenes: [] }];
 const rec = (verdict: string, engine: 'legacy' | 'graph', seed: number) => ({ world: 'worker', scenario: 'RTU-CACHE-LRU', engine, seed, expected: 'green', actual: verdict === 'pass' ? 'pass' : verdict, verdict, diffFirstLine: null, observedReason: null, dir: 'd', wallMs: 1 });
@@ -28,7 +29,7 @@ const criterion = 'RTU-CACHE-LRU 시뮬 green';
 
 describe('the kit: an infra verdict is no measurement', () => {
   test('tonight\'s shape — infra-error on both engines, seed 1 → missing with infra (never «regression»)', () => {
-    const r = assessSimEvidence({ cellId: 'REMOTE-CHILD-TEST-UNIVERSE', criterion, e4Line: null, prs }, { summaries: [run(1, [rec('infra-error', 'legacy', 1), rec('infra-error', 'graph', 1)])], index });
+    const r = assessSimEvidence({ cellId: 'REMOTE-CHILD-TEST-UNIVERSE', criterion, e4Line: null, prs }, { summaries: [run(1, [rec('infra-error', 'legacy', 1), rec('infra-error', 'graph', 1)])], index, sourceAt });
     expect(r.need).toBe('missing');
     if (r.need !== 'missing') return;
     expect(r.why).toBe('시뮬 인프라 오류(측정 없음) — 장면 RTU-CACHE-LRU 인프라 오류 2 (infra-error@legacy·s1 infra-error@graph·s1) — 측정 없음 · 회귀 아님');
@@ -37,36 +38,36 @@ describe('the kit: an infra verdict is no measurement', () => {
   });
   test('a retry elsewhere that passes 5 seeds × 2 engines → met, the old infra records set aside', () => {
     const good = [1, 2, 3, 4, 5].map(s => run(s, [rec('pass', 'legacy', s), rec('pass', 'graph', s)]));
-    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [run(1, [rec('infra-error', 'legacy', 1), rec('infra-error', 'graph', 1)]), ...good], index });
+    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [run(1, [rec('infra-error', 'legacy', 1), rec('infra-error', 'graph', 1)]), ...good], index, sourceAt });
     expect(r.need).toBe('met');
   });
   test('a real regression next to an infra record stays a plain gap (no infra flag)', () => {
-    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [run(1, [rec('regression', 'legacy', 1), rec('infra-error', 'graph', 1)])], index });
+    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [run(1, [rec('regression', 'legacy', 1), rec('infra-error', 'graph', 1)])], index, sourceAt });
     expect(r.need === 'missing' && r.why).toBe('시뮬 영수 미충족 — 장면 RTU-CACHE-LRU regression 1 (regression@legacy·s1)');
     expect(r.need === 'missing' && r.infra).toBeUndefined();
   });
   test('a partial receipt: a real seed gap beside an UNRELATED infra record is refused (no infra flag)', () => {
     // seeds 1·2 pass on both engines, seed 3 infra on legacy only → 3 of 5 seeds even counting it: seeds 4·5 were never measured
     const rows = [run(1, [rec('pass', 'legacy', 1), rec('pass', 'graph', 1)]), run(2, [rec('pass', 'legacy', 2), rec('pass', 'graph', 2)]), run(3, [rec('infra-error', 'legacy', 3)])];
-    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: rows, index });
+    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: rows, index, sourceAt });
     expect(r.need === 'missing' && r.why).toBe('시뮬 영수 미충족 — 장면 RTU-CACHE-LRU 시드 2/5 · 인프라 오류 1 측정 없음(빈 자리 밖)');
     expect(r.need === 'missing' && r.infra).toBeUndefined();
   });
   test('a partial receipt whose ONLY missing seed is the infra one → infra (retry, not refusal)', () => {
     const rows = [1, 2, 3, 4].map(sd => run(sd, [rec('pass', 'legacy', sd), rec('pass', 'graph', sd)]));
-    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [...rows, run(5, [rec('infra-error', 'legacy', 5), rec('infra-error', 'graph', 5)])], index });
+    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [...rows, run(5, [rec('infra-error', 'legacy', 5), rec('infra-error', 'graph', 5)])], index, sourceAt });
     expect(r.need === 'missing' && r.why).toBe('시뮬 인프라 오류(측정 없음) — 장면 RTU-CACHE-LRU 시드 4/5 · 인프라 오류 2 측정 없음');
     expect(r.need === 'missing' && r.infra).toEqual({ scenes: ['RTU-CACHE-LRU'], records: 2 });
   });
   test('slot level: s1–4 pass on both engines, s5 infra on graph only → s5@legacy was never measured → refused', () => {
     const rows = [1, 2, 3, 4].map(sd => run(sd, [rec('pass', 'legacy', sd), rec('pass', 'graph', sd)]));
-    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [...rows, run(5, [rec('infra-error', 'graph', 5)])], index });
+    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [...rows, run(5, [rec('infra-error', 'graph', 5)])], index, sourceAt });
     expect(r.need === 'missing' && r.why).toBe('시뮬 영수 미충족 — 장면 RTU-CACHE-LRU 시드 4/5 · 인프라 오류 1 측정 없음(빈 자리 밖)');
     expect(r.need === 'missing' && r.infra).toBeUndefined();
   });
   test('slot level: s1–3 pass both, s4 legacy only, s5 infra on both → s4@graph is a real hole → refused', () => {
     const rows = [1, 2, 3].map(sd => run(sd, [rec('pass', 'legacy', sd), rec('pass', 'graph', sd)]));
-    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [...rows, run(4, [rec('pass', 'legacy', 4)]), run(5, [rec('infra-error', 'legacy', 5), rec('infra-error', 'graph', 5)])], index });
+    const r = assessSimEvidence({ cellId: 'C', criterion, e4Line: null, prs }, { summaries: [...rows, run(4, [rec('pass', 'legacy', 4)]), run(5, [rec('infra-error', 'legacy', 5), rec('infra-error', 'graph', 5)])], index, sourceAt });
     expect(r.need === 'missing' && r.why).toBe('시뮬 영수 미충족 — 장면 RTU-CACHE-LRU 시드 4/5 · 인프라 오류 2 측정 없음(빈 자리 밖)');
     expect(r.need === 'missing' && r.infra).toBeUndefined();
   });
@@ -91,7 +92,9 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     const prFacts = new Map<number, PrFacts>([[42529, fact]]);
     const mem = fileMemory(join(dir, 'mem'));
     const posted: Array<{ key: string; to: string; body: string }> = [];
+    const bodies: string[] = [];
     const desk: DeskPort = {
+      sceneBodies: () => bodies,
       submit: (kind, params) => { const r = submit(store, kinds, { kind, by: 'JUDGE-BUTLER', params }, nowMs); return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt }; },
       collect: () => collect(store, 'JUDGE-BUTLER'),
     };
@@ -100,6 +103,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
       sign: () => { throw new Error('must not sign'); },
       readCell: (id: string) => (id === cell.id ? { ...cell } : null),
       freshFacts: () => new Map(prFacts),
+      simSourceAt: sourceAt,
       simSummaries: () => [run(1, [rec('infra-error', 'legacy', 1), rec('infra-error', 'graph', 1)])],
       expireHolds: () => [], answerHand: () => null, escalateHand: () => null,
       post: (key: string, to: string, body: string) => { posted.push({ key, to, body }); return posted.length; },
@@ -142,6 +146,11 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
     const kindsSeen = readFileSync(join(mem.root, 'cases.jsonl'), 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { kind: string }).kind);
     expect(kindsSeen.filter(k => k === 'sign-refused' || k === 'door-block')).toEqual([]);
     expect(kindsSeen.filter(k => k === 'sim-infra-retry' || k === 'infra-card')).toEqual(['sim-infra-retry', 'sim-infra-retry', 'infra-card']);
+    bodies.push('replacement');
+    nowMs += 60_000;
+    const recovered = await runTick(view(), ports);
+    expect(recovered.signRefused).toEqual([]);
+    expect(store.read(first.job.key)).toMatchObject({ status: 'queued', params: { infra_retry: '1' } });
   });
 
   test('two scenes: one retry collected, the other still in flight → no card until BOTH results are in', async () => {
@@ -162,6 +171,7 @@ describe('the butler: retry on another host, then ONE infra card — no refusal,
       collect: () => collect(store, 'JUDGE-BUTLER'),
     };
     const ports = { memory: mem, merged: new Set([42529]), sign: () => { throw new Error('must not sign'); }, readCell: () => ({ ...cell }), freshFacts: () => new Map([[42529, fact]]),
+      simSourceAt: sourceAt,
       simSummaries: () => [infra2('RTU-CACHE-LRU'), infra2('RTU-DIRTY-PATCH')], expireHolds: () => [], answerHand: () => null, escalateHand: () => null,
       post: (key: string) => { posted.push(key); return posted.length; }, desk } as unknown as ButlerPorts;
     const view = (): ButlerView => ({ now: new Date(nowMs), version: '0.4.6', build: 'e'.repeat(40), cells: [{ ...cell }], prFacts: new Map([[42529, fact]]), holds: [], blocks: [], hands: [] });

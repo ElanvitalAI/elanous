@@ -25,7 +25,7 @@ import {
 } from './graph-run-msg-subscriptions.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { KNOWN_ISSUE_ROUTE } from './release-known-issue-waiver.js';
-import { resolveGraphCliVerifiedOwner } from './graph-cli-owner.js';
+import { resolveGraphCliVerifiedOwner, isRememberUnit, rememberIdentity, rememberUnit } from './graph-cli-owner.js';
 import { ApprovalPresentationUnavailableError, withCliAppBuildApprovalProvider } from './app-build/cli-publish-approval-provider.js';
 import { genericResumeApprovalRefusal, interruptedApprovalVisit, savedAppBuildApprovalResumeInput, savedAppBuildApprovalStartInput } from './app-build/cli-publish-approval-resume.js';
 import { graphTick, type GraphTickOptions, type GraphTickResult } from './graph-tick.js';
@@ -508,6 +508,17 @@ export function registerGraphCommands(program: Command, runsDeps: {
         process.exitCode = 1;
       }
     });
+  graph.command('lesson <key>')
+    .description('Recall approved receipt or postmortem lessons. Supply --text to propose a new lesson for human approval.')
+    .option('--text <lesson>', 'Lesson from the receipt or postmortem')
+    .option('--json', 'Print the full graph run')
+    .action((key: string, opts: { text?: string; json?: boolean }) => {
+      if (!key.trim()) throw new Error('A lesson key is required');
+      return runFile(rememberUnit, {
+        json: opts.json, input: JSON.stringify({ ask: opts.text, context: { key: key.trim(), recall: true, proposeLesson: opts.text !== undefined } }),
+      });
+    });
+
   graph.command('run <file>')
     .option('--dry-run', 'Walk the success path without executing commands')
     .option('--json', 'Print run state as JSON')
@@ -551,6 +562,10 @@ export function registerGraphCommands(program: Command, runsDeps: {
         const savedInput = saved?.input && typeof saved.input === 'object' && !Array.isArray(saved.input)
           ? saved.input as Record<string, unknown> : undefined;
         const verifiedOwnerId = opts.dryRun ? undefined : await resolveGraphCliVerifiedOwner(file, savedInput ?? input, runsDeps.ownerDeps);
+        const memoryIdentity = !opts.dryRun && isRememberUnit(file)
+          ? rememberIdentity(verifiedOwnerId, runsDeps.root ?? effectiveInstanceRoot()) : undefined;
+        if (memoryIdentity && opts.resume && (input || opts.useCurrentGraph))
+          throw new Error('Remember resumes only the saved lesson and graph snapshot');
         if (appBuildResume && !verifiedOwnerId) {
           // APP-BUILD-SESSION-REFRESH: name an expired/short session instead of the generic owner refusal.
           const [{ inspectTuiMemberSessionFile, tuiMemberSessionPath }, budget, { getElanousConfigDir }] = await Promise.all([
@@ -603,6 +618,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           ...(verifiedOwnerId ? { verifiedOwnerId } : {}),
           ...(approvalSignal ? { signal: approvalSignal } : {}),
           deps: { ...(runsDeps.root ? { root: runsDeps.root } : {}), capabilityProviders: approvalRegistry,
+            ...(memoryIdentity ? { memoryIdentity } : {}),
             callLLM: runsDeps.callLLM ?? (async (prompt: string) => {
               const { buildCliWorkflowDeps } = await import('../cli/workflow.js');
               return buildCliWorkflowDeps().callLLM({ prompt });
@@ -610,6 +626,10 @@ export function registerGraphCommands(program: Command, runsDeps: {
         emitGraphLoopEvent('stop', { graphId: state.graphId, runId: state.runId, status: state.status });
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
         else console.log(`${state.graphId} ${state.runId}: ${state.status} (${(state.plannedPath ?? state.path).join(' → ')}, executed: ${state.executed})${state.pending ? ` — ${state.pending.message}` : ''}`);
+        if (memoryIdentity && !opts.json) {
+          const output = [...state.nodes].reverse().map(n => lastJsonObject(n.output)).find(value => value?.result);
+          if (output) console.log(JSON.stringify(output.result));
+        }
         if (state.status !== 'done' && state.status !== 'awaiting-approval') process.exitCode = 1;
       } catch (error) {
         if (error instanceof GraphProviderInstallError) console.error(JSON.stringify(error.receipt));
@@ -899,7 +919,17 @@ export function registerGraphCommands(program: Command, runsDeps: {
           : readGraphRun(graphId, runId, runsDeps.root ?? effectiveInstanceRoot()).pending?.choices?.find(option => option.key === opts.choice);
         // An undeclared key falls through as 'approved' so decideGraphApproval refuses it with its own event.
         const decision = opts.reject || chosen?.default === true ? 'rejected' : 'approved';
-        const state = decideGraphApproval(graphId, runId, decision, opts.by, runsDeps.root,
+        let approver = opts.by;
+        const root = runsDeps.root ?? effectiveInstanceRoot();
+        const saved = readGraphRun(graphId, runId, root);
+        if (saved.pending?.memoryItemId && saved.graphPath && isRememberUnit(saved.graphPath)) {
+          const owner = await resolveGraphCliVerifiedOwner(rememberUnit, undefined, runsDeps.ownerDeps);
+          const identity = rememberIdentity(owner, root);
+          if (identity.memberId !== saved.memoryIdentity?.memberId || identity.universe !== saved.memoryIdentity.universe)
+            throw new Error('Only the verified lesson owner can decide this approval');
+          approver = identity.memberId;
+        }
+        const state = decideGraphApproval(graphId, runId, decision, approver, runsDeps.root,
           opts.outcome === undefined ? undefined : { nodeId: KNOWN_ISSUE_ROUTE.approval, visit: 1, outcome: opts.outcome }, opts.choice);
         if (releaseGraph) {
           await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
@@ -1091,6 +1121,9 @@ export function registerGraphCommands(program: Command, runsDeps: {
           ? saved.graphPath
           : opts.file ?? (saved.graphPath && existsSync(saved.graphPath) ? saved.graphPath : undefined) ?? findGraphFile(saved.graphId);
         if (!file) throw new Error(`graph file not found for ${saved.graphId}/${saved.runId}; provide --file`);
+        // Reverify the lesson owner after an interrupted or failed auto-resume.
+        if (saved.memoryIdentity && saved.graphPath && isRememberUnit(saved.graphPath))
+          return runFile(saved.graphPath, { ...opts, resume: saved.runId, from });
         const state = await runGraph(file, { resumeRunId: saved.runId, resumeGraphId: saved.graphId, fromNodeId: from,
           ...(opts.fromVisit ? { fromVisitId: opts.fromVisit } : {}),
           useCurrentGraph: opts.useCurrentGraph, deps: { root: runsDeps.root } });

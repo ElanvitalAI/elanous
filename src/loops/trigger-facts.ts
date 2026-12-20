@@ -7,10 +7,12 @@
  *   res.lease.absorb.live — the same fact for the host the registry tags role:release-absorb (HOSTS-FROM-REGISTRY-TAGS ·
  *                    a trigger names the role, never a host) · undefined when no host carries the tag
  * Time expressions («release.cutAt - 2h») resolve against these facts, so a trigger follows the release schedule
- * instead of a hard-coded wall clock. Pure reads; a missing source = the fact is undefined (never guessed).
+ * instead of a hard-coded wall clock. The live rail probe persists the start of an outage; a missing source = the fact is undefined (never guessed).
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { inspectLanding, landingFacts, mainHead, type Landing } from './rail-landing.js';
+import { landingPolicy } from './rail-landing-policy.js';
+import { withFileLockSync } from '../storage/file-lock.js';
 import { currentInstallInfo } from '../version/install-info.js';
 import { dirname, join } from 'node:path';
 import { dueReleaseCutEvents, hasReleaseRunForEvent } from '../release-loop/release-schedule.js';
@@ -115,7 +117,8 @@ export function railFacts(i: RailFactInputs, now = new Date(), root?: string): F
   const known = !!inst && !!main;
   const same = known && (main!.startsWith(inst!) || inst!.startsWith(main!)); // installed may be a short (7+) sha
   return {
-    ...(known && i.landing ? landingFacts(i.landing, now, root) : {}),
+    'rail.factsUnknown': !!inst && !main,
+    ...(known && i.landing ? landingFacts(i.landing, now, root, i.lastRailAt) : {}),
     'rail.installedSha': inst,
     'rail.mainSha': main,
     'rail.mainAhead': known ? !same : undefined,
@@ -134,11 +137,30 @@ export function liveRailInputs(seatState: string, info = currentInstallInfo()): 
   return out;
 }
 
+/** Keep the first failed observation across registry restarts. Recovery re-arms the clock. */
+export function railUnknownDueAt(root: string, unknown: boolean, now: Date): string | undefined {
+  const path = join(root, 'loops/rail-facts-unknown.json');
+  if (!unknown && !existsSync(path)) return;
+  mkdirSync(dirname(path), { recursive: true });
+  return withFileLockSync(path + '.lock', () => {
+    if (!unknown) {
+      rmSync(path, { force: true });
+      return;
+    }
+    const saved = readJson(path);
+    const since = typeof saved === 'number' && saved > 0 && saved <= +now ? saved : +now;
+    if (since !== saved) writeFileSync(path, JSON.stringify(since));
+    return new Date(since + landingPolicy().facts_unknown_min * 60_000).toISOString();
+  });
+}
+
 export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState), absorbHost: () => string | null = registryAbsorbHost): Facts {
   const res = resFacts(join(seatState, 'RES', 'graph-state'), now);
   let measured: Facts;
   try { measured = railFacts(rail, now, stateRoot); }
   catch { measured = {}; } // An unreadable landing ledger must not disable unrelated release and lease clocks.
+  try { measured['rail.unknownDueAt'] = railUnknownDueAt(stateRoot, !!measured['rail.factsUnknown'], now); }
+  catch { /* A clock storage fault must not discard measured facts. */ }
   return { ...releaseFacts(stateRoot, now), ...absentCutScheduleFacts(stateRoot, now), ...res, ...roleLeaseFacts(res, absorbHost()), ...measured };
 }
 

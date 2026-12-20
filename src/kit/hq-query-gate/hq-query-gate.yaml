@@ -20,7 +20,14 @@ queryTimeoutMs: 5000
 # every restart threw the shared context away (gate failed 579 of 1028); one walk for a seat with no work took 79 s under load 110.
 workerWedgeMs: 120000
 # Queries the gate answers. Claims (`work next` that would claim → 409) and every other command stay on the CLI path.
+# Poll socket snapshots and reconcile missed file notifications while a view is in use.
+tickMs: 3000
+maxAgeMs: 10000
+freshWaitMs: 4000
+memoryBytes: 67108864
 queries:
+  - side-ls
+  - checklist-status
   - work-next
   - msg-list
   - hq-tool

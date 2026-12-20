@@ -135,11 +135,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         room: row.metrics.pregate_desk_room, need: row.metrics.pregate_desk_need, held: row.metrics.review_held_prs,
         outcome: row.outcome, cause: row.cause, owner: row.rx?.owner, deadline: row.rx?.deadline_at,
         deliveredTo: row.rx?.delivered_to, retriedDelivery: retried.rx?.delivered_to,
+        replayGap: retried.no_act_door,
         action: typeof row.rx?.action === 'string' && row.rx.action.includes('Review holds the land door'),
         steadyReason: row.cause_reason?.includes('pregate 는 desk steady · 영향 작음') }, {
         pregate: 6, steady: 1, room: 1, need: -5, held: 20, outcome: 'prescribed', cause: 'review-hold',
         owner: 'REVIEW-LOOP', deadline: '2026-12-14T04:50:00.000Z',
-        deliveredTo: 'RUN-DOCTOR', retriedDelivery: 'RUN-DOCTOR', action: true, steadyReason: true,
+        deliveredTo: 'RUN-DOCTOR', retriedDelivery: 'RUN-DOCTOR',
+        replayGap: 'door owner REVIEW-LOOP stalled — review-hold', action: true, steadyReason: true,
       });
     },
   },

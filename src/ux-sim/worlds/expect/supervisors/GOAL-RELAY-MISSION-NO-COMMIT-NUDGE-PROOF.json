@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RELAY-MISSION-NO-COMMIT-NUDGE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A relay mission ships after a continuation, reports a blocker or exhausts its budget."
+    }
+  }
+}

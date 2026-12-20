@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-RESULT-LATE-OVERWRITE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REVIEW-RESULT-LATE-OVERWRITE",
+      "reason": "A late older PASS stays scoped. An open FAIL replaces a PASS in either start order and blocks landing even after another same-head PASS."
+    }
+  }
+}

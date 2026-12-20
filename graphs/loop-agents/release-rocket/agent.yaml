@@ -160,6 +160,3 @@ budget:
 levels:
   start: live
   values: [live, L1, shadow, off]
-
-# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
-space: SUP

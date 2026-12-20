@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-HOST-PICK-IGNORES-TSC-MEM": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Pregate skips memory-short hosts and requeues unmeasured compiler attempts elsewhere."
+    }
+  }
+}

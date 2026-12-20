@@ -74,6 +74,7 @@ export interface InstallerVerificationEvidence {
   readonly signature: 'valid';
   readonly timestamped: true;
   readonly publisherCn?: string;
+  readonly skippedResourceSigners?: readonly string[];
   readonly sha256: string;
 }
 
@@ -649,6 +650,7 @@ export function parseVerifiedEvidence(stdout: string, expectedPublisher: string)
         signature?: unknown;
         timestamped?: unknown;
         publisherCn?: unknown;
+        skippedResourceSigners?: unknown;
         sha256?: unknown;
       };
       if (parsed?.event !== 'windows.installer.verified') continue;
@@ -664,6 +666,9 @@ export function parseVerifiedEvidence(stdout: string, expectedPublisher: string)
             signature: 'valid',
             timestamped: true,
             sha256: parsed.sha256.toLowerCase(),
+            ...(Array.isArray(parsed.skippedResourceSigners)
+              && parsed.skippedResourceSigners.every(name => typeof name === 'string' && name.trim())
+              ? { skippedResourceSigners: parsed.skippedResourceSigners } : {}),
             ...(expectedPublisher && parsed.publisherCn === expectedPublisher ? { publisherCn: parsed.publisherCn } : {}),
           },
         };

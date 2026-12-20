@@ -469,6 +469,7 @@ test('RELEASE-BRANCH: the real release graph, failed at gate and resumed after -
       writeFileSync(copy, raw);
       seen.push({ nodeId: context.nodeId, commit: (context.outputs['cut-branch'] ?? context.outputs['version-release'])?.commit, context: copy, command: body });
       // gate-cutover-switch routes on legacy/audit, not the generic ok outcome.
+      if (context.nodeId === 'desktop-win-sign') return { exitCode: 0, stderr: '', stdout: JSON.stringify({ outcome: 'partial', signed: false }) };
       if (context.nodeId === 'gate-cutover-switch') return { exitCode: 0, stderr: '', stdout: '{"outcome":"legacy"}\n' };
       if (context.nodeId === failNode) return { exitCode: 1, stderr: '', stdout: '{"outcome":"fail"}\n' };
       return { exitCode: 0, stderr: '', stdout: '{"outcome":"ok","verdict":"pass"}\n' };
@@ -548,12 +549,12 @@ test('RELEASE-BRANCH: the real release graph, failed at gate and resumed after -
     const verifyAt = finalNodes.indexOf('verify');
     expect(verifyAt).toBeGreaterThan(finalNodes.indexOf('docs-land'));
     expect(verifyAt).toBeGreaterThan(finalNodes.indexOf('version-dev-bump'));
-    expect(finalNodes.at(-1)).toBe('ops-upgrade');
+    expect(finalNodes.at(-1)).toBe('release-showcase');
     expect(seen.map((item) => item.nodeId)).toContain('docs');
     expect(seen.map((item) => item.nodeId)).toContain('publish');
     // The final resumed tail includes the graph's publication and verification stages.
-    expect(resumed.state.path.slice(-14)).toEqual(['known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published',
-      'release-post-publish-join', 'verify', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'done']);
+    expect(resumed.state.path.slice(-19)).toEqual(['known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'traffic-npm-published',
+      'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'done']);
     // Shadow publication on the real resume path: the three post-approval visits must dispatch three
     // distinct commands. The injected runner never publishes anything outside this temporary test universe.
     expect(seen.filter((item) => ['publish', 'npm-publish', 'docs-land'].includes(item.nodeId)).map((item) => [item.nodeId, item.command]))

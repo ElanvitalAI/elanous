@@ -91,3 +91,10 @@ export function isRetrySafe(outcome: ActionOutcome): boolean {
 export function mustStop(outcome: ActionOutcome): boolean {
   return !outcome.recorded || outcome.status === 'applied-unknown';
 }
+
+/** UIA must observe the expected change on the bound window. Uncertain delivery stops the host. */
+export function recheckUia(invoked: boolean, observed: unknown, expected: string) {
+  return invoked && observed === expected
+    ? { applied: true }
+    : { applied: false, started: true, reason: 'UIA did not confirm the expected window change' };
+}

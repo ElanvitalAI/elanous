@@ -194,7 +194,7 @@ export class AgentWorkerBridge {
       ...(input.budget ? { budget: input.budget } : {}),
       isolation: input.isolation ?? (isBackground ? 'isolated-session' : 'inline-isolated'),
       role: 'child',
-      ...(this.seat ? { capabilities: { parentSeat: this.seat } } : {}),
+      capabilities: { pid: process.pid, ...(this.seat ? { parentSeat: this.seat } : {}) },
       desiredState: 'working',
       ...(paneId ? { paneId } : {}),
       eventId,

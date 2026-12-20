@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { debug } from '../../debug/log.js';
-import { activeReservations, liveReservations, type HostReservation } from './availability.js';
+import { activeReservations, liveAvailabilityPolicy, liveReservations, type HostReservation } from './availability.js';
 import { llmPackView } from './llm-pack.js';
 import { readinessRowOf } from '../host-readiness/index.js';
 import { DEFAULT_ACCOUNT_NAMES, DEFAULT_CAPS, DEFAULT_EXPIRIES, DEFAULT_HOSTS, DEFAULT_RETRY_HOSTS, DEFAULT_REVIEW, DEFAULT_LLM, DEFAULT_WARM_POOL_QUOTAS } from './defaults.js';
@@ -105,8 +105,36 @@ export function sanitizePolicy(raw: PolicyFile | null, warnings: string[]): Poli
 
 type MutableHost = { -readonly [K in keyof HostFact]: HostFact[K] };
 
+// The guardian lease writes host or vm rows. Registry ownership does not determine measurement time.
+function loadMaxAgeMs(): number {
+  const freshness = liveAvailabilityPolicy().freshness;
+  return freshness ? freshness.maxAgeMin * 60_000 : -1; // no valid freshness policy → unmeasured
+}
+
+function mergeLoad(row: MutableHost, actor: ActorLike, now: number, maxAge: number): void {
+  const load = num(actor.meta.load1);
+  if (load === null) return;
+  const stamp = actor.meta.loadAt ?? actor.meta.factsAt;
+  const at = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
+  const invalid = !Number.isFinite(at) || at > now || load < 0;
+  if (invalid || now - at > maxAge) {
+    const reason = invalid ? 'invalid-source' : 'stale-source';
+    row.loadIssues = [...(row.loadIssues ?? []), `${reason} ${actor.id}`];
+    row.load1 ??= null;
+    return;
+  }
+  const previous = row.loadAt ? Date.parse(row.loadAt) : -Infinity;
+  // Same instant, conflicting readings → use the more conservative load.
+  if (at > previous || (at === previous && load > (row.load1 ?? -Infinity))) {
+    row.load1 = load;
+    row.loadAt = new Date(at).toISOString();
+  }
+}
+
 /** Pure: the three layers → facts. */
 export function resolveFacts(input: ResolveInput): ResourceFacts {
+  const now = input.now ?? new Date();
+  const maxAge = loadMaxAgeMs();
   const warnings = [...(input.warnings ?? [])];
   const sources = new Set<FactSource>();
   const defaultsUsed: string[] = [];
@@ -168,6 +196,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const name = a.host ?? a.id.replace(/^(host|vm):/u, '');
     if (!name) continue;
     const prev = hosts.get(name) ?? { host: name, roles: [], paid: a.kind === 'vm', paidApproved: false, hq: false, health: 'unknown' as HostHealth, priority: 50, ncpu: null, note: null, source: 'ledger' as FactSource };
+    mergeLoad(prev, a, now.getTime(), maxAge);
     const m = a.meta;
     const roles = strList(m.roles)?.filter(isRole);
     if (rowActor.get(name) === a) {
@@ -195,7 +224,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(num(m.ncpu) !== null ? { ncpu: num(m.ncpu) } : {}),
       ...(num(m.diskFreeMb) !== null ? { diskFreeMb: num(m.diskFreeMb) } : {}),
       // LAND-SLOTS-NO-FIXED-BOUNDS: the guardian's measured load (hosts.ts writeHostFacts) — the land lane's room per host.
-      ...(num(m.load1) !== null ? { load1: num(m.load1), loadAt: typeof m.factsAt === 'string' ? m.factsAt : null } : {}),
+      ...(rowActor.get(name) === a && typeof m.factsAt === 'string' ? { factsAt: m.factsAt } : {}),
       ...(num(m.memAvailGb) !== null ? { memAvailGb: num(m.memAvailGb) } : {}),
       ...(typeof m.preemptible === 'boolean' ? { preemptible: m.preemptible } : {}),
       ...(m.bootPush === 'ok' || m.bootPush === 'missing' || m.bootPush === 'unprobed' ? { bootPush: m.bootPush } : {}),
@@ -289,7 +318,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
   // ── HOSTS-FROM-REGISTRY-TAGS: effective tags · registry health (stronger exclusion wins) · retired hosts leave `hosts` ──
   const schema = input.tagSchema !== undefined ? input.tagSchema : tryHostTagSchema();
   const active: HostFact[] = []; const retired: HostFact[] = [];
-  const reserved = activeReservations(input.reservations ?? [], input.now ?? new Date());
+  const reserved = activeReservations(input.reservations ?? [], now);
   for (const h of [...hosts.values()].sort((x, y) => x.priority - y.priority || x.host.localeCompare(y.host))) {
     const state = regState.get(h.host) ?? 'active';
     const explicit = regHealth.get(h.host) ?? null;
@@ -300,7 +329,10 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const held = reserved.find(r => r.host === h.host.toLowerCase());
     if (held && HEALTH_RANK.reserved > HEALTH_RANK[health]) { health = 'reserved'; note = `reservation: ${held.reason}${held.device ? ` (${held.device})` : ''}`; }
     const g = guardianFields.get(h.host);
-    const f: HostFact = { ...h, health, note, tags: effectiveTags(declaredTags.get(h.host) ?? [], h.roles, schema), state,
+    // Effective tags already include legacy guardian roles and schema implications.
+    const tags = effectiveTags(declaredTags.get(h.host) ?? [], h.roles, schema);
+    const roles = tags.filter(tag => tag.startsWith('role:')).map(tag => tag.slice('role:'.length)).filter(isRole);
+    const f: HostFact = { ...h, health, note, tags, roles, state,
       registryHealth: registryHealthOf(explicit, health, schema), ...(g ? { guardian: g } : {}) };
     (state === 'active' ? active : retired).push(f);
   }
@@ -316,7 +348,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     accounts, accountNames, review, llm, caps: caps as Caps, expiries,
     retryHosts: retry ?? DEFAULT_RETRY_HOSTS,
     creditAccounts,
-    resolvedAt: (input.now ?? new Date()).toISOString(),
+    resolvedAt: now.toISOString(),
     sources: [...sources], warnings,
   };
 }
@@ -350,7 +382,7 @@ export function readWorldActors(ledgerPath?: string, now = new Date()): { actors
   }
 }
 
-let cache: { key: string; at: number; facts: ResourceFacts } | null = null;
+let cache: { key: string; at: number; expires: number; facts: ResourceFacts } | null = null;
 const warned = new Set<string>();
 
 /** The facts now (cached FACTS_TTL_MS per policy/ledger path). Never throws. */
@@ -358,7 +390,7 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   const now = opts.now ?? new Date();
   const pfile = opts.policyFile ?? policyPath();
   const key = `${pfile}|${opts.ledgerPath ?? process.env.RESOURCE_FACTS_LEDGER ?? ''}`;
-  if (!opts.fresh && cache && cache.key === key && now.getTime() - cache.at < FACTS_TTL_MS && now.getTime() >= cache.at) return cache.facts;
+  if (!opts.fresh && cache && cache.key === key && now.getTime() < cache.expires && now.getTime() >= cache.at) return cache.facts;
   let facts: ResourceFacts;
   try {
     const p = readPolicyFile(pfile);
@@ -372,7 +404,13 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
     warned.add(msg);
     try { debug.log('resource-facts', 'fallback', { warning: msg, policy: pfile }, { level: 'warn' }); } catch { /* observation must not break callers */ }
   }
-  cache = { key, at: now.getTime(), facts };
+  // A cached reading must not outlive its inclusive freshness window.
+  let expires = now.getTime() + FACTS_TTL_MS;
+  const maxAge = loadMaxAgeMs();
+  for (const row of [...facts.hosts, ...(facts.retiredHosts ?? [])]) {
+    if (row.loadAt) expires = Math.min(expires, Date.parse(row.loadAt) + maxAge + 1);
+  }
+  cache = { key, at: now.getTime(), expires, facts };
   return facts;
 }
 

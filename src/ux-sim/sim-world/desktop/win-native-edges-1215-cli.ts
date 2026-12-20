@@ -102,7 +102,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const winCalls: string[][] = [];
       assert.equal(await runNodeInstall(winCheck.install!, {
         platform: 'win32',
-        env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Program Files\\Git\\bin' },
+        env: { ...process.env, NODE_ENV: 'test', ProgramFiles: 'C:\\Program Files', PATH: 'C:\\Program Files\\Git\\bin' },
         existsSync: file => file === gitBash,
         gitExecPath: () => undefined,
         spawn: recordSpawn(winCalls),
@@ -113,16 +113,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const bundledSh = 'C:\\App\\resources\\mingit\\usr\\bin\\sh.exe';
       const winBundledCalls: string[][] = [];
-      assert.equal(await runNodeInstall(winCheck.install!, {
+      const blocked = await runNodeInstall(winCheck.install!, {
         platform: 'win32',
         env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Windows', ELANOUS_BUNDLED_GIT_DIR: 'C:\\App\\resources\\mingit' },
         existsSync: file => file === bundledSh,
         gitExecPath: () => undefined,
         spawn: recordSpawn(winBundledCalls),
-      }), 0);
-      assert.deepEqual(winBundledCalls, [
-        [bundledSh, '-c', 'winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements'],
-      ]);
+      });
+      assert.ok(blocked && typeof blocked === 'object' && blocked.reason === 'needs-sh');
+      assert.deepEqual(winBundledCalls, []);
 
       const darwinCheck = await checkNodeLts({
         platform: 'darwin',

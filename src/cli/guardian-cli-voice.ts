@@ -70,17 +70,17 @@ export async function guardianOwnInbox(liveIn?: Live): Promise<import('../loop-a
       const { liveCapacityDoorPolicy, liveCapacityDoorPorts } = await import('../kit/capacity-door/live.js');
       const policy = liveCapacityDoorPolicy();
       const { readPulseSnapshot, renderWorld } = await import('../guardian-agent/world.js');
-      return (m: import('../loop-agent/runtime.js').VoiceMessage) => {
+      return async (m: import('../loop-agent/runtime.js').VoiceMessage) => {
         const now = new Date();
         const ports = liveCapacityDoorPorts(policy, { now, extraStatus: () => { const s = readPulseSnapshot(stateRoot()); return s ? [`pulse ${s.at.slice(11, 16)}Z`, ...renderWorld(s.world).split('\n')] : ['pulse 없음']; } });
-        try { return capacityDoor({ id: m.id, from: m.from, body: m.rawBody ?? m.body, at: m.at, refs: m.refs ?? [] }, policy, ports, now); } catch { return null; }
+        return capacityDoor({ ...m, body: m.rawBody ?? m.body }, policy, ports, now);
       };
     } catch { return null; }
   })();
   try {
     return await liveOwnInboxPass(GUARDIAN_ID, { stateRoot: stateRoot(), now: new Date(), fallback: { address: 'GUARDIAN', l0: GUARDIAN_SUPERVISOR }, l0: GUARDIAN_SUPERVISOR,
       voice: async (m) => {
-        const a = door?.(m);
+        const a = await door?.(m);
         if (a) return { reply: a.reply, refs: [...a.refs], folded: false };
         if (!live) { live = (await import('../guardian-agent/live.js')).guardianLive(); built = true; }
         return voiceOnce(live, { id: m.id, from: m.from, body: m.body, at: m.at, channel: m.channel });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OP-ELAN-IDLE-HAND-AUDIT": {
+      "expect": "green",
+      "greenSince": "2026-12-21 OP-ELAN-IDLE-HAND-AUDIT",
+      "reason": "The OP organ's flow audit runs on every CEO tick: lands under the phase target for 60 min orders TC once with the top refusals; idle hands over 5 for 20 min order DSP, at 30 min TC plus OP's stand-in claim-for door once (op-elan-fallback); a high-leverage merge missing from the HQ install for 20 min orders TC and emits rail.now once; a healthy flow sends nothing."
+    }
+  }
+}

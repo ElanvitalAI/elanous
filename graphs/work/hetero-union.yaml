@@ -1,5 +1,6 @@
 # HETERO-M3-COMPOSITION-1: implement, review, verify, supervise, and record one receipt.
 # Input: ask, context.workdir, context.focused_test, context.receipt_ledger.
+# Optional input: context.cell identifies the board cell for the receipt.
 graph_id: hetero-union
 version: 1
 entry_node: make
@@ -49,6 +50,8 @@ nodes:
       ledgerPath: '$input.context.receipt_ledger'
       status: PASS
       details:
+        cell: '$input.context.cell?'
+        runId: '$make.result.runId'
         make: '$make.result'
         review: '$review.result'
         verify: '$verify.result'

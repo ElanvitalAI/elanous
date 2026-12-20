@@ -20,6 +20,7 @@ import {
   type RemoteUniversePolicy, type UniverseCapture,
 } from '../../../worker/remote-universe.js';
 import { createLiveSubagentOverflow, runRemoteWithRedispatch, type SshRun } from '../../../worker/subagent-overflow.js';
+import { collectChild } from '../../../worker/subagent-overflow-ssh.js';
 import { loadSubagentScaleOutPolicy, type SubagentEnvelope } from '../../../worker/subagent-scale-out.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
@@ -44,7 +45,7 @@ export function simPolicy(github: string, over: { maxEntries?: number } = {}): R
 }
 
 /** One world: GitHub (bare) · the parent's tree (a clone) · worker homes, each with ~/fleet-repo cloned now. */
-export function universeWorld(workers: readonly string[] = ['worker-a', 'worker-b']) {
+export function universeWorld(workers: readonly string[] = ['worker-a', 'worker-b'], agentEntry?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'rtu-sim-'));
   const github = join(dir, 'github.git');
   const tree = join(dir, 'parent');
@@ -53,6 +54,12 @@ export function universeWorld(workers: readonly string[] = ['worker-a', 'worker-
   git(dir, 'clone', '--quiet', github, tree);
   git(tree, 'checkout', '--quiet', '-B', 'main');
   writeFileSync(join(tree, 'app.txt'), 'v1\n');
+  if (agentEntry) {
+    const binDir = join(tree, 'bin');
+    mkdirSync(binDir);
+    writeFileSync(join(binDir, 'elanous.mjs'), agentEntry);
+    git(tree, 'add', 'bin');
+  }
   git(tree, 'add', 'app.txt');
   git(tree, 'commit', '--quiet', '-m', 'c1');
   git(tree, 'push', '--quiet', 'origin', 'main');
@@ -83,24 +90,19 @@ except BlockingIOError:
   const transport: RemoteUniverseTransport[] = [];
   const offline = new Set<string>();
   const calls: { host: string; command: string; stdin: string | null }[] = [];
-  const ssh: SshRun = (host, command, stdin) => {
+  const ssh: SshRun = (host, command, stdin, opts) => {
     calls.push({ host, command, stdin });
     if (offline.has(host) || !homes[host]) {
       transport.push('offline');
       return Promise.resolve({ code: 255, stdout: '', stderr: `ssh: connect to host ${host}: Connection refused` });
     }
-    if (command !== REMOTE_UNIVERSE_COMMAND) throw new Error('Expected the remote-universe launcher');
-    return new Promise((res, rej) => {
-      const env = cleanEnv(homes[host]!);
-      env.PATH = `${bin}:${env.PATH}`;
-      const child = spawn('bash', ['-s'], { cwd: homes[host], env, stdio: ['pipe', 'pipe', 'pipe'] });
-      transport.push('launcher');
-      let out = '', err = '';
-      child.stdout.on('data', (b: Buffer) => { out += b.toString('utf8'); });
-      child.stderr.on('data', (b: Buffer) => { err += b.toString('utf8'); });
-      child.on('error', rej);
-      child.on('close', (code) => res({ code, stdout: out, stderr: err }));
-      child.stdin.end(stdin ?? '');
+    const launcher = command === REMOTE_UNIVERSE_COMMAND;
+    const env = cleanEnv(homes[host]!);
+    env.PATH = `${bin}:${env.PATH}`;
+    const child = spawn('bash', launcher ? ['-s'] : ['-c', command], { cwd: homes[host], env, stdio: ['pipe', 'pipe', 'pipe'] });
+    transport.push(launcher ? 'launcher' : 'direct');
+    return collectChild(child, stdin, {
+      timeoutMs: opts.timeoutMs, capBytes: 16 * 1024 * 1024, controlStdin: opts.controlStdin, stop: opts.signal,
     });
   };
   const capture = (kind: 'test' | 'sim' | 'prod' = 'test'): UniverseCapture => {

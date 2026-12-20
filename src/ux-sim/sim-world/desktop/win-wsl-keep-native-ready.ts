@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { Command } from 'commander';
 import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
 import type { OnboardingReport } from '../../../cli/doctor-onboarding.js';
@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           exists: path => existsSync(path.replaceAll('\\', '/')),
           run(cmd, args) {
             if (cmd === 'where' && versions.has(args[0]!) && existsSync(exe(args[0]!))) return { code: 0, stdout: exe(args[0]!) };
-            if (cmd === 'powershell' && args.at(-1)?.includes('Get-AppxPackage')) return { code: 0, stdout: '1.2.3.4' };
+            if (win32.basename(cmd).toLowerCase() === 'powershell.exe' && args.at(-1)?.includes('Get-AppxPackage')) return { code: 0, stdout: '1.2.3.4' };
             const file = cmd.replaceAll('\\', '/');
             if (file.startsWith(bin.replaceAll('\\', '/')) && args[0] === '--version') return { code: 0, stdout: readFileSync(file, 'utf8') };
             return null;

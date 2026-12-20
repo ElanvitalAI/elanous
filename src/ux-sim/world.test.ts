@@ -928,7 +928,15 @@ test.skipIf(process.platform !== 'linux')('Linux refuses to run a world when nei
     const world = await createWorld(worldPath);
     try {
       await withPath(root, async () => {
-        await expect(runWorldScenario(world, scenarioPath)).rejects.toThrow('requires a usable Linux unshare -rn or bwrap --unshare-net');
+        // Default Linux runs can fall back to the in-process guard. Strict callers must refuse.
+        const previous = process.env.ELANOUS_SIM_REQUIRE_OS_SANDBOX;
+        process.env.ELANOUS_SIM_REQUIRE_OS_SANDBOX = '1';
+        try {
+          await expect(runWorldScenario(world, scenarioPath)).rejects.toThrow('requires a usable Linux unshare -rn or bwrap --unshare-net');
+        } finally {
+          if (previous === undefined) delete process.env.ELANOUS_SIM_REQUIRE_OS_SANDBOX;
+          else process.env.ELANOUS_SIM_REQUIRE_OS_SANDBOX = previous;
+        }
       });
     } finally { await destroyWorld(world); }
   });

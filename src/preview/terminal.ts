@@ -23,7 +23,7 @@ import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { Terminal } from '@xterm/headless';
 import type { IBufferCell } from '@xterm/headless';
-import { requirePosixShell } from '../platform/default-shell.js';
+import { requirePosixShell, terminalRuntimeEnv, windowsTerminalShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { buildPtyEnv } from '../agent/identity-env.js';
 import { getCapturedEnv } from '../shell-env-bootstrap.js';
 import { debug } from '../debug/log.js';
@@ -178,6 +178,7 @@ export function defaultShellArgsFor(shell: string): string[] {
 
 /** ★ P0b-2 registry 주입 seam(테스트) — 기본=실제 registry. mock.module(전역오염) 대신 DI. */
 export interface PreviewRegistryDeps {
+  shellDeps?: ShellAdapterDeps;
   startPty: (opts: StartOpts) => PtyHandle;
   onPtyEvent: (cb: (ev: PtyEvent) => void) => () => void;
   unregisterPty: (id: string) => boolean;
@@ -268,7 +269,10 @@ export class PreviewTerminal {
 
   start(): void {
     if (this.alive) return;
-    const shell = this.opts.shell || requirePosixShell('/bin/bash');
+    const lookup = this.registryDeps.shellDeps;
+    const desktop = !this.opts.shell && !this.opts.isolatedEnv && !this.opts.shellArgs?.length
+      ? windowsTerminalShell(lookup) : undefined;
+    const shell = this.opts.shell || desktop?.path || requirePosixShell('/bin/bash', lookup);
     // Inherit host's $TERM by default. claude code (and many other
     // modern TUIs) gate alt-screen / fullscreen UI on terminfo
     // capabilities — when we hardcoded `xterm-256color`, claude in
@@ -317,7 +321,7 @@ export class PreviewTerminal {
     // captured 는 CLAUDE_CODE_NO_FLICKER 기본값 판정에만 참조한다(합성은 아래 각 경로에서).
     const capturedForDefaults = getCapturedEnv();
     const childEnv: Record<string, string> = {
-      ...overlay,
+      ...(desktop?.kind === 'powershell' ? terminalRuntimeEnv(overlay, lookup?.env) : overlay),
       TERM: term,
       COLORTERM: 'truecolor',
       CLAUDE_CODE_NO_FLICKER:
@@ -338,11 +342,11 @@ export class PreviewTerminal {
     // powershell login semantics differ. Unknown `shell` names (custom
     // shims, remote-shell binaries) also keep `[]` so we don't pass
     // `-l -i` to something that doesn't understand it.
-    const args = this.opts.shellArgs
-      ? [...this.opts.shellArgs]
-      : defaultShellArgsFor(shell);
+    const args = desktop?.args ?? (this.opts.shellArgs ? [...this.opts.shellArgs] : defaultShellArgsFor(shell));
     if (this.opts.isolatedEnv && this.opts.useRegistry) throw new Error('isolated shell environment requires direct PTY spawn');
-    if (this.opts.useRegistry) {
+    // ConPTY has no /dev/fd master to duplicate. Reuse the registry's Windows adapter and exit events.
+    const windows = (lookup?.platform ?? process.platform) === 'win32';
+    if (this.opts.useRegistry || (windows && !this.opts.isolatedEnv)) {
       // ★ P0b-2 (기본 off) — 공유 registry 버스로 spawn(자체 dup-fd 없음). term(terminfo name)은 childEnv.TERM
       //   으로 자식에 전달되고, registry startPty 의 term 은 allowlist 제약이 있어 생략(기본 xterm-256color·
       //   PreviewTerminal 자체 에뮬레이터가 렌더 담당이라 무관). 출력 구독/exit 배선은 아래 pump 분기에서.

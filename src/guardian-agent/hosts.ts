@@ -25,7 +25,7 @@ import { ps51Argv } from '../kit/win-ps/ps51.js';
 export const PAID_HOSTS = ['aws1', 'aws2', 'gcp1', 'gcp2', 'gcp3'] as const;
 // Headroom (load per core) = the guardian policy host_load_per_cpu_max (graphs/loop-agents/guardian/agent.yaml · def.ts gp()).
 
-export interface HostProbe { readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
+export interface HostProbe { readonly factsOnly?: boolean; readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
   /** HOST-CAPACITY-ORDER: free RAM (GB · Linux MemAvailable · macOS free+inactive+speculative pages) · absent = unread */
   readonly memAvailGb?: number | null;
   /** Available bytes on the home filesystem, in MiB; null means measurement failed. */
@@ -57,7 +57,7 @@ export function pickHost(probes: readonly HostProbe[], opts: { allowPaid?: boole
 }
 
 const short = (h: string) => h.split('.')[0]!.toLowerCase();
-export type ProbeDeps = { ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string };
+export type ProbeDeps = { timeoutMs?: number; ssh?: typeof spawnSync; tailnetPresence?: (host: string) => string };
 
 function decodeOutput(bytes: Buffer): string | null {
   for (const encoding of ['utf-8', 'euc-kr']) {
@@ -70,15 +70,16 @@ function decodeOutput(bytes: Buffer): string | null {
 /** Live probe: this machine directly (OS hostname or its HQ identity), a tailnet-offline host without ssh (CLOUD-HQ-FORMAL ·
  *  replaces the ssh ProxyCommand hack), others over one ssh (BatchMode · 10 s). Never throws. */
 export function probeHost(host: string, deps: ProbeDeps & { windows?: boolean } = {}): HostProbe {
+  const deadline = deps.timeoutMs === undefined ? null : Date.now() + deps.timeoutMs;
   let me = short(hostname());
   try { me = (require('../hq/hq.js') as typeof import('../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
   if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30), diskFreeMb: localDiskFreeMb() };
   try {
-    const { liveTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
-    if ((deps.tailnetPresence ?? liveTailnetPresence)(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
+    const { liveTailnetPresence, cachedTailnetPresence } = require('../kit/resource-facts/availability.js') as typeof import('../kit/resource-facts/availability.js');
+    if ((deps.tailnetPresence ?? (deadline === null ? liveTailnetPresence : cachedTailnetPresence))(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
   } catch { /* no tailnet view → the ssh probe decides */ }
   const run = (argv: string[]) => {
-    const result = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, ...argv], { timeout: 10_000 });
+    const result = (deps.ssh ?? spawnSync)('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, ...argv], { timeout: deadline === null ? 10_000 : Math.max(1, deadline - Date.now()) });
     const status = result.status ?? null;
     const stdout = String(result.stdout ?? '');
     const raw = Buffer.from(result.stderr?.length ? result.stderr : result.stdout ?? '');
@@ -205,8 +206,11 @@ export function leasesByHost(events: readonly ResourceLedgerEvent[]): Record<str
 /** Pure: the world-actor events the 임대관 appends for this pulse's probes (changed rows only). */
 export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly Pick<WorldActor, 'id' | 'meta'>[], leases: Readonly<Record<string, number>>, now: Date, by = 'loop:guardian/lease', policy: AvailabilityPolicy = liveAvailabilityPolicy(), recovered = false): WorldActorEvent[] {
   const at = now.toISOString();
-  return probes.flatMap(p => {
-    const id = `${isPaid(p.host) ? 'vm' : 'host'}:${p.host}`;
+  return probes.flatMap<WorldActorEvent>(p => {
+    // Match the registry owner (host wins over vm), including cloud rows outside legacy defaults.
+    const kind = actors.some(a => a.id === `host:${p.host}`) ? 'host'
+      : actors.some(a => a.id === `vm:${p.host}`) || (p.paid ?? isPaid(p.host)) ? 'vm' : 'host';
+    const id = `${kind}:${p.host}`;
     const meta = actors.find(a => a.id === id)?.meta;
     const prev = prevFacts(meta);
     // HAND-WORKTREE-AGE-HYGIENE: a host whose disk stayed under hand_wt_age.hold after the hand tree pass is reserved (out of
@@ -226,8 +230,15 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const writeCapacity = capacityChanged(meta, capacity, at, by);
     // An observed probe used to append a world-actor row every pulse (hosts.ts observed ⇒ always write). Same facts and a
     // fresh heartbeat write nothing; a material change or a keepalive past FACTS_REFRESH_MS still writes one row.
+    if (p.factsOnly) {
+      if (!p.reachable || p.load1 === null || !p.ncpu) return [];
+      const { load1, ncpu, leases, factsAt, memAvailGb, diskFreeMb } = next;
+      return [{ event: 'world-actor' as const, at, by, actor: { id, kind, mode: 'owner' as const, host: p.host,
+        meta: { load1, ncpu, leases, factsAt, memAvailGb, diskFreeMb,
+          ...(capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}) } } }];
+    }
     if (!factsChanged(prev, next) && !writeCapacity) return [];
-    return [{ event: 'world-actor' as const, at, by, actor: { id, kind: isPaid(p.host) ? 'vm' as const : 'host' as const, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(writeCapacity && capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}), ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
+    return [{ event: 'world-actor' as const, at, by, actor: { id, kind, mode: 'owner' as const, registered: true, host: p.host, meta: { ...next, ...(writeCapacity && capacity ? { capacity, lastHeartbeatAt: at, lastHeartbeatSource: by } : {}), ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}), ...(next.healthNote ? {} : { healthNote: null }), ...(next.unreachableSince ? {} : { unreachableSince: null }) } } }];
   });
 }
 
@@ -252,7 +263,7 @@ export function writeHostFacts(probes: readonly HostProbe[], now = new Date(), p
     });
     if (!locked) throw new Error('host facts ledger write refused');
     if (rows.length) { try { debug.log('guardian.lease', 'host-facts-written', { rows: rows.length, unhealthy: rows.filter((r): r is WorldActorEvent => r.event === 'world-actor' && r.actor.meta?.health === 'unhealthy').map(r => r.actor.host).join(',') }); } catch { /* observe only */ } }
-    return rows.length;
+    return rows.filter(r => r.event === 'world-actor' && r.actor.meta?.factsAt !== undefined).length;
   } catch (e) {
     try { debug.log('guardian.lease', 'host-facts-write-failed', { error: (e as Error).message.slice(0, 200) }, { level: 'warn' }); } catch { /* observe only */ }
     if (recovered) throw e;

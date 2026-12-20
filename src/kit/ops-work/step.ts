@@ -7,10 +7,10 @@
 //      run: <셸 한 줄>          · timeout_ms · cwd · ok_rc(기본 [0]) · partial_rc(→ outcome partial)
 //                               · lock: <name>(이 노드의 run 만 잠금 안 · 바쁘면 정책 lock_wait_ms 대기 → rc 75 HOLD)
 //      env: OPS_RUN_DIR(이 런의 노드 사이 값 전달 폴더) · OPS_VISIT(이 노드의 이 런 안 몇 번째 실행인지 · 1부터)
-//      builtin: lock-acquire | lock-release | incident | done | rail-park   (name · key · owner · severity · detail · policy)
+//      builtin: lock-acquire | lock-release | incident | done | checked | rail-park   (name · key · owner · severity · detail · policy)
 //    그래프 input 값은 셸 문자열에 넣지 않는다 — 머리 ops.inputs 의 꼴(ops-work.yaml step.input_patterns)로 검사한 뒤 OPS_IN_<KEY> 환경 변수로만.
 //    머리 ops.rights.nodes[<node>] 가 있으면 행위자(ELANOUS_ACTOR → ELANOUS_TRACK)가 그 목록에 없을 때 실행하지 않는다(outcome denied).
-//    결과 = 마지막 줄 {"outcome": ok|fail|partial|denied, rc, …} · 원장 = {stateRoot}/ops-graphs/<graph>.jsonl 한 행(stdout/stderr 꼬리 · rc · 시간).
+//    결과 = 마지막 줄 {"outcome": ok|fail|partial|up-to-date|resume|denied, rc, …} · 원장 = {stateRoot}/ops-graphs/<graph>.jsonl 한 행(stdout/stderr 꼬리 · rc · 시간).
 //
 // 세 얼굴: 관측 = 원장 행 ⊕ 그래프 런 상태(러너가 전문 보관) / 판단 근거 = 노드 input ⊕ 머리 ops ⊕ ops-work.yaml /
 //   수복과 인계 = 실패 outcome → 그래프 간선(사건 노드 → 감독자 ARG 또는 주인 카드) · 잠금은 pid 가 죽었거나 오래되면 넘겨받는다.
@@ -21,7 +21,7 @@ import { parse } from 'yaml';
 import { childFailureLine, childFailureWhy } from '../../graph-runner/failure-reason.js';
 import { loadOpsWorkPolicy, readOpsHeader, type OpsHeader, type OpsWorkPolicy } from './index.js';
 
-export type StepOutcome = 'ok' | 'fail' | 'partial' | 'denied';
+export type StepOutcome = 'ok' | 'fail' | 'partial' | 'denied' | 'up-to-date' | 'resume';
 export interface StepResult { readonly outcome: StepOutcome; readonly rc: number | null; readonly [k: string]: unknown }
 
 /** What one shell run returned — the port the tests replace (fake world) and live spawns. */
@@ -164,6 +164,10 @@ function ledgerRow(deps: StepDeps, ctx: StepContext, row: Record<string, unknown
   try {
     const dir = expandVars(deps.policy.step.ledgerDir, deps.vars);
     mkdirSync(dir, { recursive: true });
+    if (ctx.input.recovery_key) {
+      row = { ...row, recoveryKey: ctx.input.recovery_key };
+      if (row.event === 'incident') row.blocker = failedNodes(ctx.outputs ?? {}).at(-1)?.split('(')[0];
+    }
     appendFileSync(join(dir, `${ctx.graphId}.jsonl`), `${JSON.stringify({ at: deps.now().toISOString(), graphId: ctx.graphId, runId: ctx.runId, nodeId: ctx.nodeId, ...row })}\n`);
   } catch { /* the graph run state still holds the node output — the ledger row is the summary */ }
 }
@@ -242,12 +246,14 @@ function runScratch(deps: StepDeps, ctx: StepContext): { dir: string; visit: num
 }
 const defaultPidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-/** Node ids whose recorded output says it did not succeed (outcome ≠ ok) — `node(outcome rc)`. */
+/** Ops steps carry rc. Named decision choices and unit exits are routing data, not failed commands. */
 export function failedNodes(outputs: Record<string, unknown>): string[] {
   const out: string[] = [];
   for (const [id, raw] of Object.entries(outputs)) {
     let o: Record<string, unknown> = rec(raw);
     if (typeof raw === 'string') { const line = raw.trim().split('\n').at(-1) ?? ''; try { o = rec(JSON.parse(line)); } catch { o = {}; } }
+    const routed = o.choice === o.outcome || ('result' in o && 'evidence' in o);
+    if (routed && !['fail', 'failed', 'error', 'denied', 'partial'].includes(String(o.outcome))) continue;
     if (typeof o.outcome === 'string' && o.outcome !== 'ok') out.push(`${id}(${o.outcome}${o.rc !== undefined ? ` rc=${String(o.rc)}` : ''})${typeof o.why === 'string' && o.why ? `: ${o.why}` : ''}`);
   }
   return out;
@@ -301,7 +307,7 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
     let r: StepResult;
     if (builtin === 'lock-acquire') r = lockAcquire(deps, ctx, String(n.name));
     else if (builtin === 'lock-release') r = lockRelease(deps, ctx, String(n.name));
-    else if (builtin === 'done') {
+    else if (builtin === 'done' || builtin === 'checked') {
       const dir = expandVars(deps.policy.step.ledgerDir, deps.vars);
       mkdirSync(dir, { recursive: true });
       // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB ③: `attach: { name: <json file> | { path, run_scoped: true } }` copies each readable JSON value
@@ -320,8 +326,8 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
         else attached[name] = value;
       }
       const row = { runId: ctx.runId, at: deps.now().toISOString(), ...(Object.keys(attached).length ? { attached } : {}) };
-      writeFileSync(join(dir, `${ctx.graphId}.done`), `${JSON.stringify(row)}\n`);
-      r = { outcome: 'ok', rc: 0, event: 'done', ...(Object.keys(attached).length ? { attached } : {}) };
+      writeFileSync(join(dir, `${ctx.graphId}.${builtin}`), `${JSON.stringify(row)}\n`);
+      r = { outcome: 'ok', rc: 0, event: builtin, ...(Object.keys(attached).length ? { attached } : {}) };
     } else if (builtin === 'incident') {
       const key = `${String(n.key ?? `${ctx.graphId}-failed`)}:${ctx.runId}`;
       const owner = String(n.owner ?? deps.header?.owner ?? 'OP').toUpperCase();
@@ -391,13 +397,17 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   }
   let res: ShellResult;
   try {
+    if (ctx.input.recovery_key) ledgerRow(deps, ctx, { outcome: 'running' });
     res = await deps.shell(expandVars(n.run, deps.vars), { ...(typeof n.cwd === 'string' ? { cwd: expandVars(n.cwd, deps.vars) } : {}), env, timeoutMs });
   } finally {
     if (lockName) lockRelease(deps, ctx, lockName);
   }
   const okRc = Array.isArray(n.ok_rc) ? n.ok_rc as number[] : [0];
   const partialRc = Array.isArray(n.partial_rc) ? n.partial_rc as number[] : [];
-  const outcome: StepOutcome = res.timedOut ? 'fail' : res.rc !== null && okRc.includes(res.rc) ? 'ok' : res.rc !== null && partialRc.includes(res.rc) ? 'partial' : 'fail';
+  const outcome: StepOutcome = res.timedOut ? 'fail'
+    : typeof n.up_to_date_rc === 'number' && res.rc === n.up_to_date_rc
+      ? n.resume_on_receipt === true && /(?:^|\n)rail-request=rail-[a-z0-9-]+\s*$/.test(res.stdout) ? 'resume' : 'up-to-date'
+    : res.rc !== null && okRc.includes(res.rc) ? 'ok' : res.rc !== null && partialRc.includes(res.rc) ? 'partial' : 'fail';
   const max = deps.policy.step.outputTailBytes;
   let guardMeta: Record<string, unknown> = {};
   if (guard) {
@@ -439,7 +449,7 @@ export async function runOpsStep(ctx: StepContext, doc: Record<string, unknown>,
   // FED-OBSERVE-TRIGGER-FAIL: a child that said nothing (a signal death with empty output — fed snapshot TERMed by its own hard
   // deadline) still gets a why: «killed by SIGTERM» / «timed out · …» / «exit N» (childFailureWhy never returns '') — before,
   // the run read «snapshot: outcome fail (no reason given)».
-  const why = outcome === 'ok' ? '' : childFailureLine(res) || childFailureWhy({ rc: res.rc, signal: res.signal ?? null, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr, max: 300 });
+  const why = outcome === 'ok' || outcome === 'up-to-date' || outcome === 'resume' ? '' : childFailureLine(res) || childFailureWhy({ rc: res.rc, signal: res.signal ?? null, timedOut: res.timedOut, stdout: res.stdout, stderr: res.stderr, max: 300 });
   return { ...r, stdoutTail: tail(res.stdout, 2000), ...(why ? { why, stderrTail: tail(res.stderr, max) } : {}) };
 }
 

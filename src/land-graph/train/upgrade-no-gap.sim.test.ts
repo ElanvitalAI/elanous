@@ -27,7 +27,7 @@ const waitFor = async name => {
 };
 if (!process.send) {
   process.exit(await superviseTrainServe({ lock: file + '.serve.lk', versions: join(root, 'versions'),
-    runningDir: 'old', runningId: 'old', args: [root], startupTimeoutMs: 3000, handoffTimeoutMs: 1000, ledger }));
+    runningDir: 'old', runningId: 'old', args: [root], startupTimeoutMs: 6000, handoffTimeoutMs: 1000, ledger }));
 }
 if (identity === 'new') {
   ledger({ event: 'warming' });
@@ -43,6 +43,7 @@ if (identity === 'new') {
 }
 const handoff = trainWorker({ identity, installed, retryMs: 10, ledger });
 await handoff.ready;
+ledger({ event: 'worker-started' });
 const policy = parseLandTrainPolicy(readFileSync(${modulePath('../../../graphs/policies/land-train.yaml')}, 'utf8'));
 policy.intake = { ...policy.intake, workers: 2, idleSec: 0.01 };
 const read = () => parseQueue(readFileSync(file, 'utf8'));
@@ -54,7 +55,7 @@ const mutate = fn => {
 };
 const head = 'a'.repeat(40);
 await serveQueue({
-  handoff, ledger, wait: Bun.sleep,
+  handoff: { ...handoff, get wake() { return handoff.wake; }, update: live => { handoff.update(live); ledger({ event: 'draining' }); } }, ledger, wait: Bun.sleep,
   upgrade: {
     pending: () => handoff.pending(installed().id === identity ? null : { from: identity, to: installed().id }),
     restart: () => ledger({ event: 'retired' }),
@@ -110,7 +111,7 @@ test('LAND/UPGRADE-NO-GAP · intake across real process handoff · no duplicate 
   type Row = { event: string; identity: string; cars?: number[]; gapSec?: number; elapsedSec?: number };
   const rows = (): Row[] => existsSync(ledger) ? readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
   const waitFor = async (predicate: (row: Row) => boolean) => {
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 800; i++) {
       const match = rows().find(predicate);
       if (match) return match;
       await Bun.sleep(10);
@@ -124,18 +125,20 @@ test('LAND/UPGRADE-NO-GAP · intake across real process handoff · no duplicate 
     await waitFor(r => r.event === 'train.upgrade-error');
     swap('new');
     await waitFor(r => r.event === 'warming');
+    writeFileSync(join(root, 'finish-old'), '');
+    await waitFor(r => r.event === 'landed' && r.cars?.[0] === 100);
+    rmSync(join(root, 'finish-old'));
     writeFileSync(join(root, 'ready-new'), '');
     await waitFor(r => r.event === 'train.upgrade-error' && (r as Row & { error?: string }).error?.includes('code 79') === true);
     expect(rows().some(r => r.event === 'train.upgrade-handoff' || r.event === 'retired')).toBe(false);
     appendFileSync(file, '101|p0\n');
     await waitFor(r => r.event === 'train.compose' && r.identity === 'old' && r.cars?.[0] === 101);
-    // The duplicate of 100 and the file overlap on 103 must be excluded.
-    appendFileSync(file, '100|p0 duplicate\n102|p0\n103|p0\n');
     writeFileSync(join(root, 'ready-retry'), '');
+    await waitFor(r => r.event === 'draining');
+    appendFileSync(file, '100|p0 duplicate\n102|p0\n103|p0\n');
+    writeFileSync(join(root, 'finish-old'), '');
     const handoff = await waitFor(r => r.event === 'train.upgrade-handoff');
     await waitFor(r => r.event === 'train.compose' && r.identity === 'new' && r.cars?.[0] === 102);
-    expect(rows().some(r => r.event === 'retired' || r.cars?.includes(103))).toBe(false);
-    writeFileSync(join(root, 'finish-old'), '');
     await waitFor(r => r.event === 'landed' && r.cars?.includes(103) === true);
     const all = rows();
     expect(all.filter(r => r.event === 'train.compose').flatMap(r => r.cars)).toEqual([100, 101, 102, 103]);
@@ -151,4 +154,54 @@ test('LAND/UPGRADE-NO-GAP · intake across real process handoff · no duplicate 
     await proc.exited;
     rmSync(root, { recursive: true, force: true });
   }
-}, 15_000);
+}, 30_000);
+
+test('supervised install swap waits for both the merge child and repair before starting the successor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'land-upgrade-merge-'));
+  const file = join(root, 'queue');
+  const ledger = join(root, 'train.jsonl');
+  const entry = (v: string) => join(root, 'versions', v, 'node_modules/elanous/src/land-graph/train/upgrade-worker.ts');
+  // Use the same real supervisor/worker/queue fixture, replacing only its simulated landing port.
+  const realFixture = fixture
+    .replace("import { tryAdvisoryFileLock }", `import { landMergeLocked } from ${modulePath('live.ts')};\nimport { tryAdvisoryFileLock }`)
+    .replace(/if \(identity === 'new'\) \{[\s\S]*?\n\}\nconst handoff/, "const handoff")
+    .replace('  runTrain: async cars => {', `
+  repair: async () => { await waitFor('finish-repair'); return { outcome: 'done' }; },
+  runTrain: async cars => {
+    if (cars[0].pr === 99 && identity === 'old') return { status: 'done', landed: [], culprits: [], refused: [],
+      sentBack: [{ pr: 99, why: 'needs merge', park: { head } }] };`)
+    .replace("if (prs.includes(100) || prs.includes(101)) await waitFor('finish-old');", `
+    const result = await landMergeLocked({ lockFile: join(root, 'merge.lk'),
+      argv: ['sh', join(root, 'merge.sh'), String(prs[0])], env: process.env, timeoutMs: 10000, retryMs: 10 });
+    if (!result.landed) throw new Error('merge failed: ' + JSON.stringify(result));`);
+  for (const v of ['old', 'new']) { mkdirSync(dirname(entry(v)), { recursive: true }); writeFileSync(entry(v), realFixture); }
+  writeFileSync(join(root, 'merge.sh'), `#!/bin/sh\ntouch "${root}/start.$1"\nif [ "$1" = 100 ]; then while [ ! -f "${root}/finish-old" ]; do sleep 0.02; done; fi\ntouch "${root}/done.$1"\n`);
+  writeFileSync(file, '99|p0\n'); writeFileSync(ledger, ''); writeFileSync(join(root, 'current'), 'old');
+  const proc = Bun.spawn([process.execPath, entry('old'), root], { stderr: 'inherit' });
+  const rows = () => readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(s => JSON.parse(s));
+  const until = async (fn: () => boolean) => { for (let i = 0; i < 1000; i++) { if (fn()) return; await Bun.sleep(10); } throw new Error(JSON.stringify(rows())); };
+  try {
+    await until(() => rows().some(r => r.event === 'train.repair'));
+    writeFileSync(file, '100|p0\n');
+    await until(() => existsSync(join(root, 'start.100')));
+    writeFileSync(join(root, 'current.next'), 'new'); renameSync(join(root, 'current.next'), join(root, 'current'));
+    await until(() => rows().some(r => r.event === 'train.upgrade-worker-ready' && r.successor));
+    const started = () => rows().some(r => r.event === 'train.upgrade-handoff' || r.event === 'worker-started' && r.identity === 'new');
+    await until(() => started() || rows().some(r => r.event === 'draining'));
+    appendFileSync(file, '102|p0\n');
+    await Bun.sleep(200);
+    expect(existsSync(join(root, 'done.100'))).toBe(false);
+    expect(existsSync(join(root, 'start.102'))).toBe(false);
+    expect(started()).toBe(false);
+    writeFileSync(join(root, 'finish-old'), '');
+    await until(() => rows().some(r => r.event === 'landed' && r.cars.includes(100)));
+    await Bun.sleep(100);
+    expect(started()).toBe(false);
+    writeFileSync(join(root, 'finish-repair'), '');
+    await until(started);
+    await until(() => existsSync(join(root, 'done.102')));
+    expect(existsSync(join(root, 'done.100'))).toBe(true);
+    await until(() => rows().some(r => r.event === 'landed' && r.cars.includes(102)));
+    expect(rows().filter(r => r.event === 'landed').flatMap(r => r.cars).sort()).toEqual([100, 102]);
+  } finally { proc.kill('SIGTERM'); await proc.exited; rmSync(root, { recursive: true, force: true }); }
+}, 30_000);

@@ -34,6 +34,7 @@ test('REVIEW-DELTA-LOCAL-DIFF: the delta comes from local git when the compare d
   };
   const gitCalls: string[] = [];
   h.deps.git = (args) => {
+    if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
     gitCalls.push(args.join(' '));
     if (args.includes('rev-parse')) return { status: 0, stdout: '', stderr: '' };
     if (args.includes('diff') && args.includes(HEAD_NORMAL) && args.includes(HEAD_B)) return { status: 0, stdout: 'diff --git a/src/x.ts b/src/x.ts\n+change\n', stderr: '' };
@@ -77,6 +78,7 @@ test('automatic delta baseline — ' + scenario, async () => {
     return gh(args, timeout);
   };
   h.deps.git = args => {
+    if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_NORMAL}\trefs/heads/feature/review\n`, stderr: '' };
     calls.push(args.join(' '));
     if (args.includes('rev-parse')) return { status: 0, stdout: '', stderr: '' };
     if (args.includes('diff') && args.includes(expected) && args.includes(HEAD_NORMAL))

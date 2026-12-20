@@ -1,3 +1,4 @@
+branch_prefix: canary/
 min_spot: 1
 file: .fleet-canary/probe.txt
 pass: { stage: S10, reason: ok }
@@ -5,3 +6,11 @@ goals:
   - { kind: implement, task: Create the probe file. }
   - { kind: repair, task: Replace the pending marker in the probe file. }
   - { kind: repair, task: Correct the pending marker in the probe file. }
+# FLEET-CANARY-ONE-PROBE (대표 12-21 01:1x «카나리 3회 너무 많아요 · 1번 성공이면 시작»): the bulk-open rule. Operating values — the YAML is
+# only the default; OP moves them by one ledger row (`eln ops-value set fleet-canary.yaml#bulk_open.required 2 --by OP --why …`), never a PR.
+# gates.pN = probe N (goals order) decides bulk placement · false = observe (runs · incident · autopsy mail, never holds).
+# required = how many gating probes must reach pass (≤ gating count). OP decision open without a pass = `eln rail canary-open`.
+bulk_open:
+  required: 1
+  gates: { p1: true, p2: false, p3: false }
+blocking_prefixes: [FLEET-, RAIL-CANARY-, RAIL-GRAPH-, CANARY-, SPOT-GUARD-]

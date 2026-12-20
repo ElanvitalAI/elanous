@@ -1,5 +1,7 @@
 # Talk input maps to declared mail doors. Unmapped instructions go to the Elan's supervisor.
-instruction: '(?:^(?:지시\s|(?:please\s+)?(?:run|deploy|delete|release|restart|publish|remove|stop|start|assign|check|show|set|increase|requeue|update|create|send|change|rotate)\b)|(?:해\s*줘|하세요|하라|해라|시켜|늘려|줄여|켜|꺼|올려|내려|반납해|삭제해|배포해|발행해|재시작해|재배치해|정리해)[.!]?$)'
+# Only recognized questions enter the voice path. Unknown intent stays held.
+question: '^(?:what|where|when|who|why|how)\s+(?:is|are|was|were|do|does|did|can|will|has|have)\s+\S|(?:[?？]|어때요?|인가요|나요|습니까|어디야|뭐야|어떻게 돼)$'
+instruction: '(?:^(?:지시\s|(?:please\s+)?(?:run|deploy|delete|release|restart|publish|remove|stop|start|assign|check|show|set|increase|requeue|update|create|send|change|rotate)\b)|(?:해\s*줘|주세요|하세요|하라|해라|시켜|늘려|줄여|켜|꺼|올려|내려|반납해|삭제해|배포해|발행해|재시작해|재배치해|정리해)[.!?？]?$)'
 aliases:
   # r2 must-1: a request for the status in any phrasing (알려줘 · 말해줘 · 보여줘 · 확인해줘 · bare) reaches the read-only status door —
   # never the voice as a question

@@ -2,7 +2,7 @@
 // Kept out of entry.ts so the decision is testable without a TTY.
 import { detectSeat } from '../seat/seat-boot-preamble.js';
 import {
-  acquireSeatDrive, currentSeatDriver, defaultProcessAlive, inboxBeatHolder, isSameDriver, isSuccessor, readSeatDriveHolder, releaseSeatDrive, seatDriveLeasePath, seatPassiveBanner,
+  heldHand, passiveIdleMs, acquireSeatDrive, currentSeatDriver, defaultProcessAlive, inboxBeatHolder, isSameDriver, isSuccessor, readSeatDriveHolder, releaseSeatDrive, seatDriveLeasePath, seatPassiveBanner,
   SEAT_PASSIVE_ENV, startSeatDriveBeat, type SeatDriveDeps, type SeatDriveDecision, type SeatDriveHolder, type SeatDriver,
 } from '../seat/seat-drive-lease.js';
 
@@ -121,4 +121,28 @@ export function runSeatSlash(boot: SeatDriveBoot, args: readonly string[], deps:
       : `seat ${seat}: still driven by ${decision.holder?.nonce ? `els pane ${decision.holder.nonce}` : 'another TUI'} (pid ${decision.holder?.pid ?? '?'}, alive) — close that tab first, or /seat takeover force`], restart: false };
   }
   return { lines: [`seat ${seat}: lease taken (${decision.took}) — restarting this tab as the driver`], restart: true };
+}
+
+/** The wrapper and direct eln converge here, before session creation or child warmup. */
+export async function refuseDuplicateHand(boot: SeatDriveBoot, deps: SeatDriveDeps = {},
+  list = async () => (await import('../els/federation-client.js')).federationPaneRows()) {
+  const { seat, decision, me } = boot;
+  if (!seat || !(await import('../seat/hand-model-enforce.js')).isHandSeat(seat)) return;
+  if (boot.passive) {
+    if (me.restarted) return; // lost lease: allow the old tab to drain
+    const h = decision?.holder;
+    return `Seat ${seat} is already held at ${h ? `${h.host} ${h.nonce ?? 'pid ' + h.pid}` : 'a busy lease'}`;
+  }
+  const held = heldHand(seat, await list(), true);
+  if (held && decision?.mode === 'owner') releaseSeatDrive(seat, me, deps);
+  return held;
+}
+
+export function passiveTimer(quit: () => void, schedule = setTimeout, cancel = clearTimeout) {
+  const ms = passiveIdleMs();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => { if (timer) cancel(timer); timer = undefined; };
+  const turn = (busy: boolean) => { stop(); if (!busy) timer = schedule(quit, ms); };
+  turn(false);
+  return { turn, stop, ms };
 }

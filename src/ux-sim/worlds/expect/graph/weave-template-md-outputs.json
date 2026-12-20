@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-TEMPLATE-MD-OUTPUTS": {
+      "expect": "green",
+      "greenSince": "2026-12-12 WEAVE-TEMPLATE-MD-OUTPUTS",
+      "reason": "Installed S16 passes five checks, renders PDF and HTML, publishes through a synthetic transport and pauses when publication is unprovided."
+    }
+  }
+}

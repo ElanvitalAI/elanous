@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-RECEIPT-CARRY-WIN-RERUN-LOOP-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-RECEIPT-CARRY-WIN-RERUN-LOOP-PROOF.ts }

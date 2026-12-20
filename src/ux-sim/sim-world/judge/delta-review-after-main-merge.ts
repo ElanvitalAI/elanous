@@ -69,12 +69,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         if (args[1] === 'diff') return { status: 0, stdout: fullDiff, stderr: '' };
         const fields = (args[args.indexOf('--json') + 1] ?? '').split(',');
-        const all: Record<string, unknown> = { title: 'Review fixture', body: '', headRefOid: head, headRefName: 'feature',
+        const all: Record<string, unknown> = { title: 'Review fixture', body: '', headRefOid: head, isCrossRepository: false, headRefName: 'feature',
           baseRefName: 'main', baseRefOid: main, headRepositoryOwner: { login: 'fixture' },
           headRepository: { name: 'fixture' }, url: `https://github.com/fixture/fixture/pull/${pr}` };
         return { status: 0, stdout: JSON.stringify(Object.fromEntries(fields.filter(f => f in all).map(f => [f, all[f]]))), stderr: '' };
       },
       git(args) {
+        if (args[0] === 'ls-remote') return { status: 0, stdout: `${head}\trefs/heads/feature\n`, stderr: '' };
         const out = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
         return { status: out.status, stdout: out.stdout, stderr: out.stderr };
       },

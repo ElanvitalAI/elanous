@@ -1,6 +1,6 @@
 // WORK-CLAIM-FREEZE-UNTIL-PR-CLEAN — live side: the policy (work-pull.yaml new_claim_freeze ⊕ the ops-value ledger overlay) and
 // `eln work freeze on|off|status` (a thin wrapper over the ONE ops-value door — every write is one audited ledger row).
-// Release is manual (`eln work freeze off`); the auto-release (open PRs ≤ N · roster restore) is cell WORK-CLAIM-FREEZE-AUTO-RELEASE.
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -28,16 +28,15 @@ export async function runWorkFreezeCli(action: string, opts: { by?: string; why?
   const by = (opts.by ?? process.env.ELANOUS_TRACK ?? 'OP').trim().toUpperCase();
   const fail = (m: string): number => { console.error(`work freeze ${action}: ${m}`); return 2; };
   if (action === 'on' || action === 'off') {
-    const { setOpsValue, unsetOpsValue } = await import('../ops-values/live.js');
-    const r = action === 'on'
-      ? await setOpsValue({ key: FREEZE_KEY.enabled, value: 'true', by, why: opts.why ?? 'work freeze on — new cell claims stop, PR repair only (CLI)' })
-      : await unsetOpsValue(FREEZE_KEY.enabled, by, opts.why ?? 'work freeze off (CLI)');
-    if (!r.ok) return fail(r.error ?? 'refused');
+    const { changeClaimFreeze } = await import('./claim-freeze-release.js');
+    try {
+      await changeClaimFreeze(elanousStateRoot(), action, by, opts.why);
+    } catch (e) { return fail(String(e)); }
   } else if (action !== 'status') return fail('expects on | off | status');
   const p = liveClaimFreezePolicy();
-  if (opts.json) log(JSON.stringify({ enabled: p.enabled, repairLanes: p.repairLanes, adoptDraftPrs: p.adoptDraftPrs }));
+  if (opts.json) log(JSON.stringify(p));
   else log(p.enabled
-    ? `work freeze ON — new cells not claimed · PR repair only (own WIP/PR · ${p.repairLanes.join(',')} · ownerless PR adoption${p.adoptDraftPrs ? ' incl. drafts' : ''}) · release: eln work freeze off`
+    ? `work freeze ON — new cells not claimed · PR repair only (own WIP/PR · ${p.repairLanes.join(',')} · ownerless PR adoption${p.adoptDraftPrs ? ' incl. drafts' : ''}) · release: ${p.release ? `≤ ${p.release.max} open PRs for ${p.release.ticks} ticks or ` : ''}eln work freeze off`
     : 'work freeze OFF — normal pull');
   return 0;
 }

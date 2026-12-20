@@ -1,0 +1,49 @@
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+import { withOpsValues } from '../ops-values/reader.js';
+
+type Template = { kind: 'implement' | 'repair'; task: string };
+// FLEET-CANARY-ONE-PROBE: the bulk-open rule (bulk_open.required · bulk_open.gates.pN) is an operating value — YAML default with the
+// ops-value ledger overlay on top (`eln ops-value set fleet-canary.yaml#bulk_open.required …`). gates = goal indexes that decide.
+export function canaryPolicy(source?: string) {
+  const raw = parse(source ?? readFileSync(new URL('../../../graphs/policies/fleet-canary.yaml', import.meta.url), 'utf8'));
+  const p = (source === undefined ? withOpsValues('fleet-canary.yaml', raw) : raw) as typeof raw;
+  const goals: Template[] = p.goals.slice(0, 3);
+  const gates = goals.map((_, i) => i).filter(i => p.bulk_open?.gates?.['p' + (i + 1)] === true);
+  const required = p.bulk_open?.required;
+  if (goals.map(g => g.kind).join() !== 'implement,repair,repair' || goals.some(g => !g.task?.trim()) ||
+      !Number.isInteger(required) || required < 1 || required > gates.length ||
+      typeof p.file !== 'string' || !/^\.fleet-canary\/[a-z0-9-]+\.txt$/.test(p.file) ||
+      typeof p.branch_prefix !== 'string' || !/^canary\/(?:[a-z0-9-]+\/)?$/.test(p.branch_prefix) ||
+      p.pass.stage !== 'S10' || p.pass.reason !== 'ok') throw Error('Invalid fleet canary policy');
+  return { goals, gates, required: required as number, file: p.file as string, prefix: p.branch_prefix as string, pass: p.pass,
+    minSpot: Math.min(goals.length, Math.max(1, Math.trunc(p.min_spot) || 1)) };
+}
+
+// Private HQ publish context. CLI flags, titles and environment variables cannot supply it.
+export interface CanaryPublication {
+  installSha: string;
+  head: string;
+  remote: string;
+  base: string;
+  git: (args: string[]) => string;
+}
+
+export function verifiedCanaryDraft(args: readonly string[], publication: CanaryPublication): boolean {
+  try {
+    const { installSha, head, remote, base, git } = publication;
+    if (![installSha, head].every(s => /^[a-f0-9]{40}$/.test(s))) return false;
+    const { goals, file, prefix } = canaryPolicy();
+    const branch = args[6];
+    const goal = goals.find((_, i) => branch === prefix + installSha.slice(0, 12) + '-' + (i + 1));
+    // Exact option layout excludes duplicate heads, repo overrides and --draft=false.
+    if (!goal || args.length !== 11 || args.slice(0, 6).join(' ') !== 'pr create --draft --base ' + base + ' --head' ||
+        args[7] !== '--title' || args[9] !== '--body') return false;
+    const ref = 'refs/heads/' + branch;
+    if (git(['ls-remote','--heads',remote,ref]) !== head + '\t' + ref) return false;
+    // NUL delimiters and no rename detection keep every path visible, including deletions.
+    const paths = git(['diff','--no-renames','--name-only','-z',installSha,head,'--']).split('\0').sort();
+    const expected = goal.kind === 'repair' ? ['', file, file + '.test.js'] : ['', file];
+    return paths.length === expected.length && paths.every((path, i) => path === expected[i]);
+  } catch { return false; }
+}

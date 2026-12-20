@@ -42,7 +42,7 @@ for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
       const exits: (number | null)[] = [];
       const hosts = mode === 'local' || unknown ? [] : ['body-a', 'body-b', 'body-c'];
       const policy = { ...loadReviewPlacementPolicy(), remoteCwd: root, remoteEntry: entry, remoteConfigDir: root + '/remote',
-        sshConnectTimeoutSec: 2, loopBodyLimitSec: stalled || mode === 'timeout' ? 10 : 8 };
+        sshConnectTimeoutSec: 2, loopBodyLimitSec: stalled ? 10 : watchdog / 1000 };
       const row = { pr, headCommit: head, currentHeadCommit: head, reviewed: true, verdict: 'fail', mustFix: ['synthetic finding'] };
       const name = `pr-${pr}-${head.slice(0, 12)}.json`;
       let publication: Buffer | undefined;
@@ -118,7 +118,7 @@ exec "${process.execPath}" "${root}/save.ts"
       const start = deps.start(pr, head, reviewer, log);
       if (!start.ok) throw new Error(start.why);
       const code = await done;
-      const refused = mode === 'exhausted' || unknown || stalled;
+      const refused = mode === 'local' || mode === 'exhausted' || unknown || stalled;
       if (retained) {
         expect(readReviewResultView(dir, pr, head)?.verdict).toBe('fail');
         expect(code).toBe(EX_TEMPFAIL);
@@ -139,7 +139,7 @@ exec "${process.execPath}" "${root}/save.ts"
         }
         expect(Math.max(...waitEnds)).toBeLessThanOrEqual(firstTick! + policy.loopBodyLimitSec * 1000);
       }
-      expect(seen).toEqual(unknown ? [] : mode === 'local' ? ['origin'] : mode === 'remote' || mode === 'relay' ? ['body-a'] : ['body-a', 'body-b']);
+      expect(seen).toEqual(unknown || mode === 'local' ? [] : mode === 'remote' || mode === 'relay' ? ['body-a'] : ['body-a', 'body-b']);
       expect(failures).toEqual(refused ? seen : seen.slice(0, -1));
       if (refused) {
         expect(readReviewResultView(dir, pr, head)).toBeNull();

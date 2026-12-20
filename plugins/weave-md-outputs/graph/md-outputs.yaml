@@ -1,0 +1,41 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: weave-md-outputs
+  version: 1.0.0
+  layer: unit
+  purpose: Render original Markdown with a cover to PDF and web, then publish web to tailnet
+allow: { capabilities: [document, app-publish] }
+policy: { hitl: [approve-publish, publisher-needed] }
+entry: render
+nodes:
+  - id: render
+    type: capability
+    requires: document.render@1
+    with: { markdown: "$input.markdown", title: "$input.title" }
+  # app-publish is an external effect: a person approves every publication (lintWeaveHumanDoors · weave-captain-supervision.yaml).
+  - id: approve-publish
+    type: hitl
+    hitl:
+      options:
+        - { key: y, exit: approved }
+        - { key: N, exit: rejected, default: true }
+    with: { approval: "PDF와 웹 산출물을 확인했습니까? 승인하면 웹 산출물을 tailnet 에 게시합니다." }
+  - id: publish
+    type: app-publish
+    requires: document.publish@1
+    with: { web: "$render.result.web", visibility: tailnet }
+  - id: publisher-needed
+    type: hitl
+    why: Tailnet publication did not complete
+    hitl:
+      options:
+        - { key: y, exit: approved }
+        - { key: N, exit: rejected, default: true }
+    with: { approval: "게시를 완료하지 못했습니다. PDF와 웹 산출물을 확인하고 tailnet 공급자를 준비한 뒤 새 실행을 시작해 주세요." }
+edges:
+  - { from: render, on: outcome, map: { ok: approve-publish, done: approve-publish, failed: failed } }
+  - { from: approve-publish, on: outcome, map: { approved: publish, rejected: done } }
+  - { from: publish, on: outcome, map: { ok: done, done: done, failed: publisher-needed } }
+  - { from: publisher-needed, on: outcome, map: { approved: failed, rejected: failed } }
+terminal: [done, failed]
+observe: { categories: [graph.run, graph.unit, document.render, document.publish] }

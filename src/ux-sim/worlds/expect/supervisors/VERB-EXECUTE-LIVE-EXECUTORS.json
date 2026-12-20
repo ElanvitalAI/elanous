@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VERB-EXECUTE-LIVE-EXECUTORS": {
+      "expect": "green",
+      "greenSince": "2026-12-20 VERB-EXECUTE-LIVE-EXECUTORS",
+      "reason": "The production execute verb revives a retired trigger and its recorded undo restores the row."
+    }
+  }
+}

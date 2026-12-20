@@ -2,6 +2,8 @@
 // LTS from the official index (never a number in code), compares the machine's `node`, and names a one-step official install.
 // elanous's own brain path does not need Node (it runs on elanous's runtime); the tools around it do (vendor installers, MCP servers).
 // The minimum and the index URL live in graphs/policies/subscription-sign-in.yaml (`node:`).
+import { detectLocale } from '../expression/locale.js';
+import { windowsInstallShell } from '../platform/win-cli-shell.js';
 import type { ShellAdapterDeps } from '../platform/default-shell.js';
 import { scriptInvocation } from '../plugin-hooks/shell-hook.js';
 import { spawn, spawnSync } from 'node:child_process';
@@ -115,7 +117,14 @@ export function nodeInstallResultLine(command: string, code: InstallExit): strin
 
 /** Run the install attached to the terminal (it may ask for the admin password once). */
 export function runNodeInstall(command: string, deps: ShellAdapterDeps & { spawn?: typeof spawn } = {}): Promise<InstallExit> {
-  const shell = scriptInvocation(command, deps, 'bash');
+  const windows = windowsInstallShell(deps);
+  if (windows && !windows.found) {
+    const error = detectLocale({ ...process.env, ...deps.env }) === 'ko'
+      ? 'needs-sh: Git for Windows의 Git Bash가 필요합니다.'
+      : 'needs-sh: Git Bash from Git for Windows is required.';
+    return Promise.resolve({ exit: 127, reason: windows.reason, error });
+  }
+  const shell = windows ? { ...windows, args: [...windows.args, command] } : scriptInvocation(command, deps, 'bash');
   if (!shell.found) return Promise.resolve({ exit: 127, reason: shell.reason, error: shell.error });
   return new Promise((resolve) => {
     const child = (deps.spawn ?? spawn)(shell.path, shell.args, { stdio: 'inherit' });

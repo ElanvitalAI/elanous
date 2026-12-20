@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-WIN-TERMINAL-SHELL-NEEDS-GIT-BASH-PROOF":{"expect":"green","greenSince":"2026-12-20","reason":"Windows interactive terminal and optional Git Bash installation through doctor."}}}

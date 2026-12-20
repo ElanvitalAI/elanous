@@ -53,6 +53,11 @@ order:
   reserve_markers: ['[예비 ']
   # Never offered to a hand (finish it through its open PR).
   never_markers: ['[WIP 잔류 ']
+  # Exact fixture IDs or a whole placeholder criterion. Keep real paths and prose claimable.
+  fixture_markers:
+    ids: [P-1]
+    bare_file_suffixes: ['.test.ts']
+    done: ['bun test x.test.ts', 'bun test x.test.ts passes']
 
 # 작업 시작 시 PR 없으면 Claude OP가 draft PR 먼저: 본문에 `칸: CELL-ID` 한 줄을 명시한다.
 # 최근 갱신된 open PR(draft 포함)의 명시 칸은 같은 lease 창 동안 pull 제외한다.
@@ -179,7 +184,7 @@ stimulus:
 # S: 413 open PRs (target ≤ 150) while `eln work next` kept claiming new roster cells — no switch.
 # A: the values below are the YAML defaults; `enabled` moves only through the ledger (`eln work freeze on|off|status` — a thin wrapper
 # over `eln ops-value set|unset work-pull.yaml#new_claim_freeze.enabled` · graphs/policies/ops-values.yaml registers it).
-# Reader: src/kit/work-pull/claim-freeze*.ts. Release is manual (`eln work freeze off`) — auto-release = cell WORK-CLAIM-FREEZE-AUTO-RELEASE.
+# Reader: src/kit/work-pull/claim-freeze*.ts. DSP restores the freeze-time roster after consecutive clean ticks. Manual override: eln work freeze off.
 # enabled          on = `work next` claims no new cell: own WIP / own open PR continue as before (above the freeze), and the only
 #                  claims are PR repair work — repair_lanes cells and cells whose open PR has no live writer (adopt the PR), through
 #                  the pool's own guards (judge lanes · requires · seat areas · leases · busy) · none = «동결 중 · PR 수리 일 없음» + reasons.
@@ -187,5 +192,7 @@ stimulus:
 # adopt_draft_prs  an ownerless DRAFT PR (author hold over · no live writer) is adoptable too · false = ready PRs only.
 new_claim_freeze:
   enabled: false
+  release_open_pr_max: 120
+  release_ticks: 2
   repair_lanes: ['LAND-REPAIR-*']
   adopt_draft_prs: true

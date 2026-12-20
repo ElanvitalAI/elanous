@@ -11,6 +11,7 @@
 // The single exit to OS input is NativeInputBackend.apply. The Windows (SendInput ⊕ UIA) and macOS
 // (CGEvent ⊕ AX) backends ship with RTCU-NATIVE-INPUT-ENGINE; execution modes stay closed in the adapter until
 // RTCU-NATIVE-SCREEN-LEDGER lands. A backend must not inject real input for a dry-run session.
+import type { NativeHandDeps } from '../../../apps/desktop/src/computer-use-engine.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import type { ComputerUseHost } from './computer-use.js';
 import { afterApply, afterAttempt, cancelled, mustStop, type ActionOutcome } from './computer-use-action-outcome.js';
@@ -65,6 +66,8 @@ export interface NativeHostOptions {
   policy: ComputerUseHost['policy'];
   brain: (request: Fields, signal: AbortSignal) => Promise<NativeBrainSession>;
   backend?: NativeInputBackend;
+  /** Raw Windows input always goes through the desktop permission and execution gates. */
+  windows?: Pick<NativeHandDeps, 'spawnWin' | 'winPermissions' | 'executionParts' | 'record'>;
   ledger?: ScreenLedgerWriter;
   supervisor?: ComputerUseHost['supervisor'];
   timeoutSignal?: ComputerUseHost['timeoutSignal'];
@@ -78,7 +81,7 @@ const record = (value: unknown): value is Fields => !!value && typeof value === 
 const firstWord = (line: string) => (line.trim().split(/\s+/)[0] ?? '').toLowerCase();
 
 export function createNativeComputerUseHost(options: NativeHostOptions): ComputerUseHost {
-  const { backend, ledger, gateway } = options;
+  const { backend: raw, ledger, gateway } = options;
   const now = options.now ?? Date.now;
   return {
     gateway,
@@ -88,13 +91,26 @@ export function createNativeComputerUseHost(options: NativeHostOptions): Compute
     ...(options.transport && { transport: options.transport }),
     async bind(request, signal) {
       // Fail closed before the brain binds: no input layer or no screen ledger means no session at all.
-      if (!backend || typeof backend.apply !== 'function') throw new NativeHostUnavailable('native input backend missing');
+      if (!raw || typeof raw.apply !== 'function') throw new NativeHostUnavailable('native input backend missing');
       if (!ledger || typeof ledger.append !== 'function') throw new NativeHostUnavailable('screen ledger missing');
       const policy = loadSupervisorPolicy(options.supervisor?.policyFile);
       const inputVerbs = new Set([...policy.action_verbs, ...policy.scope_verbs]);
       const ackVerbs = new Set(policy.confirm_verbs);
       const mode = record(request.data) && typeof request.data.mode === 'string' ? request.data.mode : '';
       const { execute: _brainExecute, ...brain } = await options.brain(request, signal);
+      let backend = raw;
+      let disposeHand: (() => Promise<void>) | undefined;
+      if (raw.platform === 'win32') {
+        try {
+          const { launchNativeHand } = await import('../../../apps/desktop/src/computer-use-engine.js');
+          const hand = await launchNativeHand('win32', null, undefined, { ...options.windows, winBackend: raw });
+          backend = hand.backend;
+          disposeHand = () => hand.helper.dispose();
+        } catch (error) {
+          await brain.close();
+          throw error;
+        }
+      }
       let closed = false;
       // An outcome the ledger did not record stops the session: every later command is refused without input.
       let stopped = false;
@@ -176,7 +192,7 @@ export function createNativeComputerUseHost(options: NativeHostOptions): Compute
         async close() {
           closed = true;
           await Promise.allSettled([...pending]);
-          await brain.close();
+          try { await brain.close(); } finally { await disposeHand?.(); }
         },
       };
     },

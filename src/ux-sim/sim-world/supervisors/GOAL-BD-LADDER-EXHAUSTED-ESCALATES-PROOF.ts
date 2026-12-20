@@ -1,9 +1,9 @@
 // BD-LADDER-EXHAUSTED-ESCALATES — the scene.
 // U1: ready_to_claim_per_hour bound with claim_requests_unanswered 12, past rung 4. One request reaches the
-// liaison-map primary_kpi owner (BRD) and OP; the next tick adds no mail; recovery closes the open item.
-// E1: a cause with no primary_kpi owner goes to OP alone and names the gap; the owner's backed-up mailbox is
+// supply door owner (BRD); the next tick adds no mail; recovery closes the open item.
+// E1: a cause with no primary_kpi owner goes to REVIEW-LOOP alone and names the gap; the owner's backed-up mailbox is
 // named in the escalation; an owner action row closes the item.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { cycle, doctorHome, verify, type Episode } from '../../../kit/bottleneck-doctor/cycle.js';
 import { MINUTE, type Candidate, type Draft, type Facts } from '../../../kit/bottleneck-doctor/index.js';
@@ -37,10 +37,10 @@ function seed(root: string, metric: string, cause: string): { episode: Episode; 
   return { episode, candidate, draft: { ...candidate, owner: 'COS', due_at: episode.due_at, verify: episode.verify } };
 }
 
-function mail(root: string): { dest: string; intent: string; deadline: string | null; done: string | null; body: string }[] {
+function mail(root: string): { dest: string; refs: string; intent: string; deadline: string | null; done: string | null; body: string }[] {
   const store = openMsgStore(msgStoreOf(root));
   try {
-    return store.db.query("SELECT recipient AS dest, intent, deadline_at AS deadline, done_when AS done, body FROM msg_messages WHERE sender = 'BOTTLENECK-DOCTOR' ORDER BY id").all() as { dest: string; intent: string; deadline: string | null; done: string | null; body: string }[];
+    return store.db.query("SELECT recipient AS dest, refs_json AS refs, intent, deadline_at AS deadline, done_when AS done, body FROM msg_messages WHERE sender = 'BOTTLENECK-DOCTOR' ORDER BY id").all() as { dest: string; refs: string; intent: string; deadline: string | null; done: string | null; body: string }[];
   } finally { store.close(); }
 }
 
@@ -76,8 +76,8 @@ async function readyCase(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
   };
   ctx.recorder.event('ladder-exhausted-ready', actual);
   const age = config.policy.escalation!.escalate_after_min + 1;
-  const expected = { outcome: 'ladder-exhausted', to: ['BRD', 'OP'], intents: ['request'], deadline: true, done: true,
-    next: 'ladder-exhausted', mailAfter: 2, age, phase: true, closed: 'verified', openAfter: [] };
+  const expected = { outcome: 'ladder-exhausted', to: ['BRD'], intents: ['request'], deadline: true, done: true,
+    next: 'ladder-exhausted', mailAfter: 1, age, phase: true, closed: 'verified', openAfter: [] };
   const phaseOk = typeof line === 'string' && line.includes(`사다리 소진 ${age}분`);
   return JSON.stringify({ ...actual, phase: phaseOk }) === JSON.stringify({ ...expected, phase: true })
     ? { ok: true } : fail('the exhausted ready_to_claim case did not escalate once and close', { ...actual, phaseOk, line });
@@ -94,16 +94,16 @@ async function gapCase(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
     store.db.query('UPDATE msg_messages SET created_at = ? WHERE recipient = ?').run(new Date(at - (owner.sla_min + 25) * MINUTE).toISOString(), owner.address);
   } finally { store.close(); }
   const first = cycle(root, facts(at, { ready_to_claim_per_hour: 9, claim_requests_unanswered: 12 }), candidate, draft, config.policy, livePorts(root, at));
-  const sent = mail(root).filter(row => row.dest === 'BRD' || row.dest === 'OP');
+  const sent = mail(root);
   const brd = sent.find(row => row.dest === 'BRD');
   mkdirSync(dirname(join(root, config.policy.escalation!.action_ledger)), { recursive: true });
   writeFileSync(join(root, config.policy.escalation!.action_ledger), JSON.stringify({ at: new Date(at).toISOString(), cause: 'ready_to_claim_per_hour', action: 'refilled the ready queue' }) + '\n');
   verify(root, facts(at + 2 * MINUTE, { ready_to_claim_per_hour: 9, claim_requests_unanswered: 12 }), config.policy, livePorts(root, at + 2 * MINUTE));
   const state = JSON.parse(readFileSync(join(doctorHome(root), 'state.json'), 'utf8')) as { episodes: { state: string }[] };
   const actual = { outcome: first.outcome, to: sent.map(row => row.dest).sort(), sla: brd?.body.includes(String(owner.sla_min)) ?? false,
-    backed: brd?.body.includes('backed up') ?? false, closed: state.episodes[0]?.state ?? null, mailAfter: mail(root).filter(row => row.dest === 'BRD' || row.dest === 'OP').length };
+    backed: brd?.body.includes('backed up') ?? false, closed: state.episodes[0]?.state ?? null, mailAfter: mail(root).length };
   ctx.recorder.event('ladder-exhausted-gap', actual);
-  const expected = { outcome: 'ladder-exhausted', to: ['BRD', 'OP'], sla: true, backed: true, closed: 'verified', mailAfter: 2 };
+  const expected = { outcome: 'ladder-exhausted', to: ['BRD'], sla: true, backed: true, closed: 'verified', mailAfter: 1 };
   return JSON.stringify(actual) === JSON.stringify(expected) ? { ok: true }
     : fail('the backed-up owner was not named, or the action row did not close the case', actual);
 }
@@ -111,19 +111,24 @@ async function gapCase(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
 async function noOwner(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = ctx.universeRoot;
   const { candidate, draft } = seed(root, 'review_held_prs', 'review-hold');
+  // Isolate the missing KPI mapping from a stalled order receiver.
+  const tick = join(root, 'loop-agents', config.policy.receivers!['REVIEW-LOOP']!.tick);
+  mkdirSync(dirname(tick), { recursive: true });
+  writeFileSync(tick, '{}');
+  utimesSync(tick, new Date(at), new Date(at));
   const first = cycle(root, facts(at, { review_held_prs: 27 }), candidate, draft, config.policy, livePorts(root, at));
   const sent = mail(root);
   cycle(root, facts(at + MINUTE, { review_held_prs: 27 }), candidate, draft, config.policy, livePorts(root, at + MINUTE));
   const actual = { outcome: first.outcome, to: sent.map(row => row.dest), gap: sent[0]?.body.includes('no primary_kpi owner') ?? false,
-    intent: sent[0]?.intent ?? null, after: mail(root).length };
+    order: JSON.parse(sent[0]?.refs ?? '[]').includes('act:reviewer-swap'), intent: sent[0]?.intent ?? null, after: mail(root).length };
   ctx.recorder.event('ladder-exhausted-no-owner', actual);
-  const expected = { outcome: 'ladder-exhausted', to: ['OP'], gap: true, intent: 'request', after: 1 };
+  const expected = { outcome: 'ladder-exhausted', to: ['REVIEW-LOOP'], gap: true, order: true, intent: 'request', after: 1 };
   return JSON.stringify(actual) === JSON.stringify(expected) ? { ok: true }
-    : fail('a cause without a primary_kpi owner did not escalate to OP alone once', actual);
+    : fail('a cause without a primary_kpi owner did not escalate to REVIEW-LOOP alone once', actual);
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF', title: 'An exhausted ready_to_claim ladder requests BRD and OP once, then closes on recovery', run: readyCase },
+  { id: 'GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF', title: 'An exhausted ready_to_claim ladder requests BRD once, then closes on recovery', run: readyCase },
   { id: 'GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-EDGE', title: 'A backed-up KPI owner is named in the escalation and an action row closes the case', run: gapCase },
-  { id: 'GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-NO-OWNER', title: 'A cause with no primary_kpi owner escalates to OP alone and names the gap', run: noOwner },
+  { id: 'GOAL-BD-LADDER-EXHAUSTED-ESCALATES-PROOF-NO-OWNER', title: 'A cause with no primary_kpi owner escalates to REVIEW-LOOP alone and names the gap', run: noOwner },
 ];

@@ -39,6 +39,11 @@ rights:
     - restart-hand
     - provider-repair
     - release-lease
+    - run-retry-other-host
+    - run-relaunch
+    - run-cancel-stale
+    - run-reassign
+    - run-escalate
   never_auto:
     - 작성자 코드·PR 수정
     - 같은 head 두 번째 재실행

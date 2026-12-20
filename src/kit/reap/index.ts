@@ -64,6 +64,7 @@ export interface ReapReceipt {
 
 const tmpDirPattern = String.raw`(?:\/private)?\/(?:tmp|var\/tmp|var\/folders)\/`;
 const testUniversePatterns: ReadonlyArray<{ readonly name: string; readonly re: RegExp }> = [
+  { name: 'sim-world-runner', re: /(?:^|[\s/])scripts\/sim-world-runner\.ts(?:\s|$)/u },
   { name: 'test-state-dir', re: /--test-state-dir\b/u },
   { name: 'tmp-state-root', re: new RegExp(String.raw`--(?:state-root|config-dir)[ =]${tmpDirPattern}`, 'u') },
   { name: 'els-test-tree', re: /cx[\w-]*-els-[\w.-]*\//u },
@@ -119,7 +120,10 @@ export function planReap(
   for (const p of procs) {
     const shape = testUniverseShape(p.command);
     if (!shape || p.ageMs < orphanMinAgeMs) continue;
-    const orphan = p.ppid === 1 || !alive.has(p.ppid);
+    // A live Linux subreaper can adopt a runner. Track the original launcher across
+    // sandbox monitors, which may themselves be legitimate intermediate parents.
+    const launcher = shape === 'sim-world-runner' && /sim-world-runner\.ts\s+--sim-launcher-pid=(\d+)\b/u.exec(p.command);
+    const orphan = p.ppid === 1 || !alive.has(p.ppid) || (launcher && !alive.has(Number(launcher[1])));
     if (orphan) push(p, `orphan ${shape} ${Math.round(p.ageMs / 3_600_000)}h`); // 출처: 내부 문서 `RFC-ONE-RUNTIME`
   }
   return out;

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/APP-RESTORE-VERSION":{"expect":"green","greenSince":"2026-12-20","reason":"Synthetic version history exercises the real non-destructive restore entry point."}}}

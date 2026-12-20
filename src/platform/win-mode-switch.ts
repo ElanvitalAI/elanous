@@ -19,7 +19,7 @@ import { prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { seatsFile, deviceSeatsFile, adoptSeat, readSeats, type SeatEntry } from '../kit/compute-grant/client.js';
 import { userConfigPath, secretsPath } from '../nexus/config/paths.js';
-import { readUserConfig, patchUserConfig } from '../nexus/config/user-config.js';
+import { readUserConfig, importWindowsConfig } from '../nexus/config/user-config.js';
 import { dpapiBackupSnapshot, readSecretsFileRaw } from '../nexus/config/secrets/file-backend.js';
 import { importSecretBatchAsync } from '../nexus/config/secrets/index.js';
 import { encryptSecretBundle, decryptSecretBundle } from '../nexus/config/secrets/transfer.js';
@@ -43,10 +43,25 @@ function stateFiles() {
     ...projectFiles(dir).map(name => join(dir, name))].filter(existsSync);
 }
 
+// Vault writes replace the file. Compare local file identity and timestamps
+// against the import receipt without sending secret material across hosts.
+function vaultStamp() {
+  try {
+    const stat = statSync(secretsPath(), { bigint: true });
+    return [stat.ino, stat.mtimeNs, stat.ctimeNs].join('/');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    throw error;
+  }
+}
+
 function stateStamp() {
-  const { stateGeneration: generation } = readUserConfig({ strict: true });
+  const { stateGeneration: generation, wslBaseline } = readUserConfig({ strict: true });
   const files = [...stateFiles(), secretsPath()].filter(existsSync);
-  return { generation: typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0 ? generation : undefined,
+  const baseline = wslBaseline as { generation?: number; vault: string; concurrent: boolean } | undefined;
+  const changed = !!baseline && (baseline.concurrent || baseline.vault !== vaultStamp()
+    || (generation !== undefined && generation !== baseline.generation));
+  return { changed, generation: typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0 ? generation : undefined,
     mtime: files.reduce((latest, file) => Math.max(latest, statSync(file).mtimeMs), 0) };
 }
 
@@ -54,6 +69,7 @@ type Stamp = ReturnType<typeof stateStamp>;
 
 function newer(wsl: Stamp, windows: Stamp) {
   requireMatch(Number.isFinite(wsl.mtime) && Number.isFinite(windows.mtime));
+  if (wsl.changed) return true;
   return wsl.generation !== undefined && windows.generation !== undefined
     ? wsl.generation > windows.generation : wsl.mtime > windows.mtime;
 }
@@ -144,6 +160,7 @@ function checkProject(store: ProjectStore, project: Project, repeat = false) {
 }
 
 export async function receiveWindowsState(input: string) {
+  const before = stateStamp();
   const { key, bundle } = JSON.parse(input);
   const payload = await decryptSecretBundle(bundle, key);
   const state: ReturnType<typeof sourceState> & { repeat?: boolean; overwrite?: boolean; stamp: Stamp } = JSON.parse(payload.secrets.repeatState ?? payload.secrets.state!);
@@ -175,9 +192,14 @@ export async function receiveWindowsState(input: string) {
   const backup = repeat || stateFiles().length ? backupWslState() : undefined;
   // Archive and replace under the same vault lock. A newly occupied backup ID aborts the batch.
   if (Object.keys(changes).length) requireMatch((await importSecretBatchAsync(changes, repeat, conflicts)).imported);
+  const importedVault = vaultStamp();
   const restored = readSecretsFileRaw().secrets;
   requireMatch(Object.entries({ ...vault, ...changes }).every(([id, value]) => restored[id] === value));
-  for (const seat of seats) if (!existing.some(s => isDeepStrictEqual(s, seat))) await adoptSeat(seat, path);
+  let expectedGeneration = before.generation ?? 0;
+  for (const seat of seats) if (!existing.some(s => isDeepStrictEqual(s, seat))) {
+    await adoptSeat(seat, path);
+    expectedGeneration++;
+  }
   for (const project of projects) {
     const previous = checkProject(store, project, repeat);
     if (isDeepStrictEqual(previous, project)) continue;
@@ -197,13 +219,10 @@ export async function receiveWindowsState(input: string) {
     requireMatch(checkProject(store, project));
   }
   // Preserve settings the kit created on the destination, including WSL-only keys.
-  patchUserConfig(cfg => {
-    const global = { ...cfg.global, ...settings.global };
-    const tabs = { ...cfg.tabs, ...settings.tabs };
-    Object.assign(cfg, settings, { global, tabs });
-  });
+  const imported = importWindowsConfig(settings, expectedGeneration, importedVault);
   const saved = readUserConfig({ strict: true });
-  requireMatch(isDeepStrictEqual({ ...saved, ...settings, global: { ...saved.global, ...settings.global },
+  requireMatch(isDeepStrictEqual({ ...saved, ...settings, stateGeneration: imported.stateGeneration,
+    wslBaseline: imported.wslBaseline, global: { ...saved.global, ...settings.global },
     tabs: { ...saved.tabs, ...settings.tabs } }, saved));
   const adopted = readSeats(path);
   requireMatch(seats.every(seat => adopted.some(s => isDeepStrictEqual(s, seat))));

@@ -13,6 +13,7 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { verifiedCanaryDraft, type CanaryPublication } from './fleet-canary.js';
 import { extractPrCreatePayload, prWorkFingerprint, type FingerprintPrInput } from '../pr-aging/dup-supersede.js';
 
 export interface CreateGatePolicy {
@@ -69,11 +70,17 @@ export type CreateGateDecision =
 export function planPrCreateGate(input: {
   args: readonly string[]; openPrs: readonly FingerprintPrInput[]; author: GateAuthor; policy: CreateGatePolicy | null; env?: NodeJS.ProcessEnv;
   /** the checkout's current branch — the head gh uses when the args carry no `--head` (review r1) */
+  canary?: CanaryPublication;
   currentBranch?: string | null;
 }): CreateGateDecision {
   const { args, policy } = input;
   if (args[0] !== 'pr' || args[1] !== 'create') return { kind: 'pass', why: 'not a pr create' };
   if ((input.env ?? process.env).ELANOUS_PR_CREATE_GATE === 'off') return { kind: 'pass', why: 'create gate off (env)' };
+  if (input.canary && policy?.enabled) {
+    return verifiedCanaryDraft(args, input.canary)
+      ? { kind: 'pass', why: 'verified fleet canary draft' }
+      : { kind: 'refuse', why: 'unverified fleet canary draft or unexpected paths' };
+  }
   if (isHumanAuthor(input.author)) return { kind: 'pass', why: 'human branch exempt' };
   // review r2: an unreadable policy is not «off» — an agent's create is refused until the file reads again (fail closed)
   if (!policy) return { kind: 'refuse', why: 'graphs/policies/pr-steward.yaml unreadable — the create gate fails closed (set create_gate.enabled: false to turn it off)' };

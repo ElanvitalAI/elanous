@@ -63,7 +63,7 @@ describe('BroadcastBus', () => {
     matrix.joinGroup(b.id, 'deploy');
 
     const result = bus.broadcastBytes('deploy', 'ls\r');
-    expect(result.delivered.sort()).toEqual([a.id, b.id].sort());
+    expect([...result.delivered].sort()).toEqual([a.id, b.id].sort());
     // pty.write got called once per member.
     const allWrites = [...writeLogs.values()].flat();
     expect(allWrites.filter(w => w === 'ls\r').length).toBe(2);

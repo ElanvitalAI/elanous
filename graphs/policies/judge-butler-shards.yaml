@@ -1,0 +1,4 @@
+# Decision workers per tick. Each keeps the existing assessment concurrency policy.
+cells_per_shard: 20
+k_max: 8
+lease_minutes: 10

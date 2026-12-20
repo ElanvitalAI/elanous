@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OP-PHASE-ACCEL-LONG-HOLD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 OP-PHASE-ACCEL-LONG-HOLD",
+      "reason": "A 60-day hold survives, longer holds cap at 1700 hours, and OP receives one warning before expiry."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HAND-CLI-VERSION-GATE-AND-SPAWN-KPI-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-HAND-CLI-VERSION-GATE-AND-SPAWN-KPI-PROOF (this PR)",
+      "reason": "The real spawn door serializes unseen CLI builds and TC receives persistent zero-hand violations."
+    }
+  }
+}

@@ -104,15 +104,15 @@ describe('RAIL-REGULAR-DOWNGRADE · an older main target never installs over a n
   });
 });
 
-describe('RAIL-REGULAR-DOWNGRADE · the rail graph reads rc 3 as a normal refusal (no incident · no retry)', () => {
-  test('install partial_rc [RAIL_OLD_TARGET_RC] → partial → done-mark (never the incident node)', () => {
+describe('RAIL-REGULAR-DOWNGRADE · the rail graph reads rc 3 as a retryable refusal', () => {
+  test('install partial_rc [RAIL_OLD_TARGET_RC] → partial → unlock-fail', () => {
     const { parse } = require('yaml') as typeof import('yaml');
     const { readFileSync } = require('node:fs') as typeof import('node:fs');
     const g = parse(readFileSync(join(import.meta.dir, '..', '..', 'graphs', 'ops', 'rail.yaml'), 'utf8')) as {
       nodes: Array<{ node_id: string; input?: { partial_rc?: number[]; ok_rc?: number[] } }>; edges: Array<{ from: string; map: Record<string, string> }> };
     const install = g.nodes.find(n => n.node_id === 'install')!;
-    expect(install.input?.partial_rc).toEqual([RAIL_OLD_TARGET_RC]);
+    expect(install.input?.partial_rc).toContain(RAIL_OLD_TARGET_RC);
     expect(install.input?.ok_rc ?? [0]).not.toContain(RAIL_OLD_TARGET_RC);
-    expect(g.edges.find(e => e.from === 'install')!.map.partial).toBe('done-mark');
+    expect(g.edges.find(e => e.from === 'install')!.map.partial).toBe('unlock-fail');
   });
 });

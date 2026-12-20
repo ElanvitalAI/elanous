@@ -12,6 +12,8 @@ export function createPrFactsPort(d: {
   desk: () => { store: DeskStore; kinds: JobKinds };
   by: string;
   prefetchMax: number;
+  /** The active generation owns the expensive diff until its receipt arrives. */
+  pending?(pr: number): void;
   log: (outcome: string, row: { pr: number; head: string; old: string | null }) => void;
   /** Test seam: the atomic key-list write (temp + rename). */
   writeKeys?: (file: string, text: string) => void;
@@ -148,8 +150,12 @@ export function createPrFactsPort(d: {
           mine.set(String(pr), new Set([...(mine.get(String(pr)) ?? []), key]));
           if (prefetch) prefetched++;
           const out = submit(store, kinds, { kind: kind.id, by: d.by, params: existing?.status === 'done' ? { ...params, regate } : params }, now);
+          if (out.job.status === 'queued' || out.job.status === 'running') d.pending?.(pr);
           supersede(store, String(pr), listed, out.job.key, now);
+        } else if (existing.status === 'running') {
+          d.pending?.(pr);
         } else if (existing.status === 'queued') {
+          d.pending?.(pr);
           // Already queued (listed by the reserve above): supersede again — idempotent — so older inputs' cancels catch up.
           const listed = readList(store, String(pr));
           supersede(store, String(pr), listed, key, now);

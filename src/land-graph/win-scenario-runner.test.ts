@@ -1,4 +1,4 @@
-import { blockedReplay, captureReplay } from '../ux-sim/sim-world/desktop/rtcu-auto-capture-docs-video.js';
+import { blockedReplay, captureReplay, framePath } from '../ux-sim/sim-world/desktop/rtcu-auto-capture-docs-video.js';
 import { expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { registerWinReceiptCommands } from '../cli/land-graph-cli.js';
@@ -251,7 +251,7 @@ test('a truncated timeout retains the flushed prefix across a step without a tic
       complete: false, reason: 'recording-truncated',
     });
     expect(readFileSync(join(dir, 'frames/00003.png'), 'utf8')).toBe('frame');
-    expect(result.lastFrame).toEndWith('/no-wsl.png');
+    expect(framePath(result.lastFrame)).toEndWith('/no-wsl.png');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -262,7 +262,7 @@ test('first-step timeout keeps the verified last frame and only known snapshot s
       const result = await runScenario(blockedReplay(root, false, source));
       expect(result.reason).toBe('timeout');
       if (source === 'none') expect(result.lastFrame).toBeUndefined();
-      else expect(result.lastFrame).toEndWith('/install.png');
+      else expect(framePath(result.lastFrame)).toEndWith('/install.png');
       const dir = dirname(join(root, winPolicy().receipt_dir, result.log!));
       const timeline = JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8'));
       expect(timeline.complete).toBe(false);

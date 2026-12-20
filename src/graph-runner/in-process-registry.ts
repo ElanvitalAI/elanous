@@ -1,6 +1,6 @@
 import { classifyInProcessHandlerError, InProcessHandlerEngineError, type HandlerErrorClassification } from './in-process-handler-faults.js';
 import type { GraphEvent } from './graph-events.js';
-import type { HandlerMemoryRequest } from './graph-memory-port.js';
+import type { HandlerMemoryRequest, PortMemoryRow } from './graph-memory-port.js';
 import { kitMailRouteHandler } from './kit-mail-route-handler.js';
 import { kitHostPickHandler } from './kit-host-pick-handler.js';
 import { kitReapSimulationHandler } from './kit-reap-simulation-handler.js';
@@ -25,6 +25,10 @@ import { verbOnHandTabHandler } from './verb-on-hand-tab.js';
 
 /** A run-scoped registry keeps in-process graph effects out of YAML and shell recipes. */
 export interface InProcessHandlerContext {
+  /** Runner-selected instance. Never take an operational state root from graph input. */
+  readonly stateRoot?: string;
+  /** Persist the recovery instructions before issuing an irreversible or uncertain command. */
+  readonly beforeEffect?: (recovery: EffectRecovery) => void;
   readonly graphId: string;
   readonly runId: string;
   readonly nodeId: string;
@@ -34,6 +38,7 @@ export interface InProcessHandlerContext {
   readonly secrets?: Readonly<Record<string, string>>;
   /** Contract identifiers lowered from graph-v2 node requires. */
   readonly requires?: `${string}.${string}@${number}`;
+  readonly memory?: readonly PortMemoryRow[];
   readonly input: unknown;
   /** Original run input retained when `input` is narrowed to a capability request. */
   readonly graphInput?: unknown;
@@ -73,6 +78,12 @@ export interface InProcessHandlerContext {
   readonly reportProgress?: (progress: GraphNodeProgress) => Promise<void>;
   /** GRAPH-KGS-PACK-RUNNER-BINDING-FU: allowed/fresh KGS pack cards and selection/exclusion provenance for this node. */
   readonly kgsPacks?: KgsPackNodeContext;
+}
+
+export interface EffectRecovery {
+  readonly result: unknown;
+  readonly evidence: Readonly<Record<string, unknown>>;
+  readonly undo: unknown;
 }
 
 export interface InProcessHandlerResult {
@@ -197,6 +208,7 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'ta-decide': taDecideHandler,
     'ta-make': taMakeHandler,
     'classify-failure': classifyFailureHandler,
+    'rail-canary': async ctx => (await import('../worker/rail-canary-nodes.js')).liveRailCanaryNode(ctx),
     // ELAN-ORGAN-AGGREGATE — graphs/units/aggregate.yaml (the organ captain's merge ⊕ consistency checks)
     'organ-aggregate': organAggregateHandler,
     // WEAVE-ORGAN-NODE — a weave node `call: organ:<id>@^1` (runner/organ-unit.ts · the live organ driver over boundary units)

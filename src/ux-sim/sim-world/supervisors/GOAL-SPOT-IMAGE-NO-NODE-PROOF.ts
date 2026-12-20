@@ -15,7 +15,7 @@ export function spotNodeProof(root: string) {
     const key = join(home, 'key'), host = 'spot-sim-node';
     writeFileSync(key, 'fixture'); writeFileSync(key + '.pub', 'fixture');
     const stub = (name: string, body: string) => writeFileSync(join(home, name), '#!/bin/bash\n' + body + '\n', { mode: 0o755 });
-    stub('eln', 'echo TAILSCALE_AUTHKEY=fixture');
+    stub('eln', `echo "export $4='fixture'"`);
     stub('aws', `case "$2" in
       cp) cat >/dev/null ;;
       presign) echo fixture ;;

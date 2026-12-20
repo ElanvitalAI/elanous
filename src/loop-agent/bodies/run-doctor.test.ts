@@ -80,7 +80,7 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
       ['hands_idle_with_work', 'at_most', 'hand-stall-kpi.json', 'handsIdleWithWork'],
       ['deputy_takeover_min', 'at_most', undefined, undefined],
     ]);
-    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'probe-zombie', 'quarantine-zombie', 'restart-hand', 'provider-repair', 'release-lease']);
+    expect(c.rights.actions).toEqual(['diagnose', 'retry-other-host', 'overlap-notice', 'retry-loop', 'card-loop-owner', 'safe-approve', 'retarget-hand', 'deadline-card', 'escalate-stall', 'probe-zombie', 'quarantine-zombie', 'restart-hand', 'provider-repair', 'release-lease', 'run-retry-other-host', 'run-relaunch', 'run-cancel-stale', 'run-reassign', 'run-escalate']);
   });
   test('knowhow seed parses', () => {
     const t = readFileSync(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor/knowhow.md'), 'utf8');

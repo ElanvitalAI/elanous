@@ -14,6 +14,7 @@
  * 받는 쪽 집행(만료 → 시끄러운 오류)은 `static-lease-consumer.ts` ⊕ `src/config.ts` 키 캐시 해석기.
  * 새 상주 프로세스 0 — 갱신은 한 번(`--renew`) 또는 끝나는 until 고리(`--renew --until`)뿐.
  */
+import { spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -273,7 +274,7 @@ function readWslGuest(configDir: string, host: string): WslGuest | undefined {
 }
 
 function defaultTailnetStatus(): unknown {
-  const r = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 10_000 });
+  const r = spawnTailnetStatus();
   return r.status === 0 ? r.stdout : null;
 }
 

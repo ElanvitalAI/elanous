@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OP-DECIDE-VALUES-IN-LEDGER
+    module: src/ux-sim/sim-world/ops/op-decide-values-in-ledger.ts

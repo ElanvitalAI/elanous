@@ -18,9 +18,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const enqueue = (pr: number) => submit(store, kinds, {
       kind: 'pregate-light', by: 'SIM', params: { pr: String(pr), head: 'a'.repeat(40) },
     }, start - 20 * minute).job;
-    // Synthetic 5.5-minute history outside the occupancy window reproduces the observed +26.
+    // Synthetic 5.5-minute history and 31 overdue jobs reproduce the observed +26.
     store.write({ ...enqueue(57), status: 'done', startedAt: '2026-12-18T08:14:00Z', endedAt: '2026-12-18T08:19:30Z' });
-    for (let pr = 1; pr <= 56; pr++) enqueue(pr);
+    for (let pr = 1; pr <= 31; pr++) enqueue(pr);
 
     const ledger = capacityLedgerPath(root);
     const leases: LeaseFact[] = [];
@@ -28,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const grants: number[] = [];
     let extra: Array<{ host: string; free: number }> = [];
     const tick = (m: number) => {
-      const report = liveScaleTick(root, { nowMs: start + m * minute }, {
+      const report = liveScaleTick(root, { scaleSlotsMax: 27, nowMs: start + m * minute }, {
         room: lane => lane === 'pregate' ? [{ host: 'base', free: 5 }, ...extra] : [], laneCap: () => null,
       });
       const lane = report.lanes.find(l => l.lane === 'pregate' && !l.jobKind)!;
@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { report, lane };
     };
     const first = tick(0);
-    if (first.lane.queued !== 56 || first.lane.room !== 5 || first.lane.needSlots !== 26 ||
+    if (first.lane.queued !== 31 || first.lane.room !== 5 || first.lane.needSlots !== 26 ||
         first.lane.action !== 'over' || first.report.requested.length) return { ok: false, diff: JSON.stringify(first) };
 
     // Keep the workload constant. Only active leases can remove the shortfall.

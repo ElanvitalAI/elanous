@@ -134,7 +134,7 @@ describe('HAND-SPAWN-CLI pure parts', () => {
       models: { luna: { runtime: 'codex', hands: 'luna', name: { prefix: 'HAND-L', pad: 1 } } },
       memory_mb: { codex: 200, claude: 500, eln: 350, agy: 300 },
       // 출처: 내부 문서 `WORKER-UNIFY` — a sim host-cap row (HAND-SPAWN-CLI), not the live numbers
-      host_cap: { per_core: 1.0, memory_share: 0.5, max: 24, match: ['HAND-*'], hosts: { small: { max: 2 } } },
+      host_cap: { gate_reserve: live.hostCap.gateReserve, facts_max_age_min: live.hostCap.maxAgeMs / 60_000, breach_min: live.hostCap.breachMs / 60_000, per_core: 1.0, memory_share: 0.5, max: 24, match: ['HAND-*'], hosts: { small: { max: 2 } } },
       space: 'HND',
       runtimes: {
         codex: { strip_env: ['OPENAI_API_KEY'], pin: { version: '0.173.0', bin: 'p/{version}/codex' }, homes: { mirror: 'm', default: 'd', named: 'n/{account}' }, args: [], seat_home: { dir: '.ch', links: ['auth.json'] } },

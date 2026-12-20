@@ -7,7 +7,7 @@ import type { ResearchEdgeDecisionRegistry } from '../research/edge-decision.js'
 import type { WorkflowDeps } from '../workflow-runtime/types.js';
 import type { GrowthDecisionDeps, GrowthProposer, GrowthRecipeEffect } from './graph-grow.js';
 import type { DecisionEntry } from '../decisions/decision-ledger.js';
-import type { InProcessHandlerRegistry } from './in-process-registry.js';
+import type { EffectRecovery, InProcessHandlerRegistry } from './in-process-registry.js';
 import type { GraphCapabilityProviders } from './capabilities.js';
 import type { LoopRelationsRegistryContext } from './loop-relations.js';
 import type { AppBuildArgPlan } from './app-build/arg-repair-adapter.js';
@@ -77,7 +77,7 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   /** Dry-run path with each fan-out branch's planned writes expanded before its join. */
   plannedPath?: string[];
   /** startedAt/endedAt (ISO) and seconds are written when the node runs; ledgers before GRAPH-NODE-TIMES (0.2.19) have none. */
-  nodes: Array<{ nodeId: string; kind?: string; shellBranch?: boolean; executionId?: string; /** K5 unit child launch key, copied from currentNode. */ launchKey?: string; ok: boolean; exit: number | null; executed: boolean; output?: unknown; error?: string; reason?: string;
+  nodes: Array<{ nodeId: string; kind?: string; shellBranch?: boolean; executionId?: string; /** K5 unit child launch key, copied from currentNode. */ launchKey?: string; effectRecovery?: EffectRecovery; ok: boolean; exit: number | null; executed: boolean; output?: unknown; error?: string; reason?: string;
     /** Safe destination selected before output redaction; preserves resume routing without storing the outcome value. */
     resumeNextNode?: string;
     /** Legacy destination field written by the previous secret-binding revision. */
@@ -92,7 +92,7 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   /** The node now running and when it started; cleared when its record is written. */
   currentNode?: { nodeId: string; executionId?: string; startedAt: string;
     /** K5 launch key of a unit child, written before the child launches so a crash-resume re-attaches instead of relaunching. */
-    launchKey?: string };
+    launchKey?: string; effectRecovery?: EffectRecovery };
   input?: unknown;
   /** Trusted caller identity pinned on the first memory-enabled run and checked on every resume. */
   memoryIdentity?: GraphMemoryIdentity;

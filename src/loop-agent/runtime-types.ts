@@ -15,6 +15,8 @@ export interface Observation {
   readonly partial?: true;
   /** The KPI value now (null = unknown — never read as 0). */
   readonly kpi: number | null;
+  /** A measured violation independent of the numeric queue depth. */
+  readonly kpiBreach?: string;
   readonly subjects: readonly Subject[];
   readonly facts: readonly string[];
   /** One observation line appended to the tick KPI summary. */
@@ -57,7 +59,7 @@ export interface AgentBody {
   /** Actions whose planner and executor enforce a separate slot budget. Card rights still apply. */
   readonly slotLimitedActions?: ReadonlySet<string>;
   /** Observe actual tick outcomes after the rights gate, including shadow and deferred actions. */
-  onTickEnd?(ctx: BodyCtx, acted: readonly string[]): void;
+  onTickEnd?(ctx: BodyCtx, acted: readonly string[]): void | Promise<void>;
   /** A policy exclusion keeps a historical readback out of this tick without changing its ledger state. */
   skipReadback?(rb: Readback): boolean;
   /** LOOP-AGENT-V3-CLOSED-LOOP: did the receipt an earlier action expected arrive? true = met · false = not yet · null = unknown. */
@@ -70,6 +72,7 @@ export interface AgentBody {
 /** `opts.exclude` (DSP-VOICE-REFUSAL-LOOP): `provider/model` ids not to ask this turn — the one retry after a refusal. */
 export interface VoiceLlm { complete(system: string, user: string, opts?: { readonly exclude?: readonly string[] }): Promise<{ text: string; model: string; trail?: readonly string[]; runtime?: string }> }
 export interface AgentPorts {
+  readonly verbWatchRoot?: string;
   readonly memory: AgentMemory;
   writeFrozen?(): boolean;
   /** Durable mail, deduped by key (null = already sent). */
@@ -109,6 +112,7 @@ export interface ActSteps {
 }
 
 export interface TickReport extends Partial<CardCounts> {
+  verbWatch?: { ok: true; met: boolean; outcome: string; runId: string; graphId: string } | { ok: false; error: string };
   readonly phaseMs?: Readonly<Record<string, number>>;
   readonly partial?: true;
   readonly budget?: { readonly phases: Record<string, number>; readonly deferred: readonly string[]; readonly actSteps?: ActSteps };

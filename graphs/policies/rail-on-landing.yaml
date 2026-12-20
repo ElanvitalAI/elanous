@@ -2,6 +2,7 @@ version: 1
 owner: GUARDIAN
 debounce_min: 25
 lag_card_min: 60
+facts_unknown_min: 10
 ops_paths:
   - 'src/{fleet,land-graph,land-guard,land-train,gate,gates,guardian,hand,dsp,loops,els}/**'
   - 'src/worker/fleet*.ts'
@@ -25,3 +26,15 @@ council:
   members: [OP, GUARDIAN, TC, TRAIN-MANAGER]
   deadline_min: 15
   default: install
+spacing_min: 60
+install_slo_min: 20
+handoff: OP
+# Until departure scores ship, each matching red stage contributes one point.
+leverage_threshold: 0
+leverage_paths:
+  claim: ['**/{dsp*,dispatch*,stage-owner*,claim*,tick-spawn,trigger-registry}.*', '**/{dsp,dispatch,stage-owner,hand}/**']
+  pregate: ['**/{gate*,pregate*,*-gate}.*', '**/{gate,gates,gate-desk,pregate}/**']
+  rail: ['**/{rail*,*-rail}.*', '**/{rail,rail-watch}/**']
+  canary: ['**/*canary*.*', '**/{rail-canary,fleet-canary}/**']
+  land: ['**/{land-train*,train-manager*}.*', '**/{land-train,train-manager}/**']
+step_tail: 256

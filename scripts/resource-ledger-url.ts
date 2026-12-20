@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnTailnetStatus } from '../src/kit/tailnet-status.js';
 import { isIP } from 'node:net';
 
 const RESOURCE_LEDGER_PATH = '/v1/resource-ledger/pools';
@@ -16,9 +16,7 @@ function isLoopback(hostname: string): boolean {
 
 function localTailnetAddresses(): string[] {
   try {
-    const output = execFileSync('tailscale', ['status', '--json'], {
-      encoding: 'utf8', timeout: 1_000, stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    const output = spawnTailnetStatus({ timeout: 1_000 }).stdout;
     const status = JSON.parse(output) as {
       Self?: { TailscaleIPs?: unknown };
       Peer?: Record<string, { TailscaleIPs?: unknown }>;

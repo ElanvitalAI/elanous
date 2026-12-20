@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REVIEW-IGNORES-OP-DECISION-LEDGER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Direction and prior-head waiver reach the actual reviewer prompt; the decided finding is not re-raised."
+    }
+  }
+}

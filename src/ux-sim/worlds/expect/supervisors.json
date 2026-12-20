@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-JUDGE-SCENE-AUTHOR-SUPPLY-PROOF": {"expect":"green","greenSince":"JUDGE-SCENE-AUTHOR-SUPPLY","reason":"A refused contract produces one capped board implementation. The landed module gets a desk request and only a passing receipt signs."},
     "supervisors/ELAN-MEMORY-RECALL-FIRST": {"expect":"green", "greenSince":"ELAN-MEMORY-RECALL-FIRST-1", "reason":"real recallForSignature over a recordMemory ledger with shipped immune.yaml: empty → miss · verified success then same signature on a new target → hit auto with success rate and last success · same antigen other cause → partial · other zone → miss · b-memory/treg-rule/hitl-answer rows, failure-only memory, memory idle past idle_dormant_d (control inside the window hits) and same cause in another zone → miss"},
     "supervisors/ELAN-MEMORY-WRITE-HOOK": {"expect":"green", "greenSince":"ELAN-MEMORY-WRITE-HOOK-1", "reason":"matching synthetic event writes a lesson and lowers reinjection MTTR; non-v2 and non-closed inputs retain main behavior"},
     "supervisors/AGY-HQ-HOME": {"expect":"green", "greenSince":"AGY-HQ-HOME", "reason":"Vendor install reaches human OAuth, then verified ACP supply reopens review"},

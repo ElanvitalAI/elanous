@@ -40,7 +40,7 @@ function worktree(): string {
 }
 
 /** gh: the anchors view misses `missAnchors` times · compare answers `compare` · the PR head is HEAD_B. Git: `remote get-url`
- *  runs for real in the worktree, the delta diff is answered locally, ls-remote misses `missHeads` times. */
+ *  runs for real in the worktree, the delta diff is answered locally, the PR metadata can miss after compare. */
 function deps(o: { wt: string; missAnchors: number; missHeadsAfterCompare?: number; compare?: 'ahead' | 'diverged' | 'fail'; anchorsAnswer?: string; anchorsAnswerTimes?: number }) {
   const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [], requirements: ['DELTA-FINDING 1: FIXED'] } });
   const base = h.deps.gh;
@@ -49,7 +49,7 @@ function deps(o: { wt: string; missAnchors: number; missHeadsAfterCompare?: numb
   let headMisses = 0; // armed at the compare: the next head read is the one the delta pins and --save requires
   let armed = false;
   h.deps.gh = (args, timeoutMs) => {
-    if (args[0] === 'pr' && args[1] === 'view' && (args[args.indexOf('--json') + 1] ?? '').includes('headRepository')) {
+    if (args[0] === 'pr' && args[1] === 'view' && (args[args.indexOf('--json') + 1] ?? '').includes('baseRefOid')) {
       seen.anchors += 1;
       if (anchorMisses > 0) { anchorMisses -= 1; return { status: 1, stdout: '', stderr: 'GraphQL: API rate limit exceeded' }; }
       if (o.anchorsAnswer !== undefined && (o.anchorsAnswerTimes === undefined || seen.anchors <= o.anchorsAnswerTimes)) return { status: 0, stdout: o.anchorsAnswer, stderr: '' };
@@ -79,7 +79,7 @@ function deps(o: { wt: string; missAnchors: number; missHeadsAfterCompare?: numb
       const r = spawnSync('git', args, { cwd: o.wt, encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     }
-    if (args.includes('ls-remote')) return { status: 2, stdout: '', stderr: 'fatal: unable to access' }; // the network door misses → gh
+    if (args[0] === 'ls-remote') return { status: 0, stdout: `${HEAD_B}\trefs/heads/feature/review\n`, stderr: '' };
     if (args.includes('rev-parse')) return { status: 0, stdout: '', stderr: '' };
     if (args.includes('diff') && args.includes(HEAD_NORMAL) && args.includes(HEAD_B)) return { status: 0, stdout: 'diff --git a/src/x.ts b/src/x.ts\n+change\n', stderr: '' };
     return { status: 1, stdout: '', stderr: 'not in this fixture' };

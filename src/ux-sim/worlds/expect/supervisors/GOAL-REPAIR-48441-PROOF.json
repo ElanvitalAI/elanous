@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48441-PROOF": {
+      "expect": "green",
+      "reason": "Concurrent lanes share a verified checkout, batch dispatch completes and spot catchup creates the same HEAD.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

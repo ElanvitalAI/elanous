@@ -39,8 +39,9 @@ async function invokeBrain(prompt: string): Promise<{ text: string; provider: st
   const { getUserConfig } = await import('../user-config.js');
   const config = getUserConfig();
   const provider = await llm.getProviderForConfigAsync(config, config.llm.model);
-  let actualProvider = provider.name;
-  let actualModel = config.llm.model ?? '';
+  // Only the resolved route can attest to the provider and model that answered.
+  let actualProvider = '';
+  let actualModel = '';
   const text = await llm.streamLLM([{ role: 'user', content: prompt }], () => {}, {
     provider, preferExplicitProvider: true, ...(config.llm.model ? { model: config.llm.model } : {}),
     onResolvedProvider: (p, m) => { actualProvider = p; actualModel = m; },

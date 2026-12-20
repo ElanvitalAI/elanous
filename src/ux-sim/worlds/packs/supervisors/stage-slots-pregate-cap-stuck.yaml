@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STAGE-SLOTS-PREGATE-CAP-STUCK
+    module: src/ux-sim/sim-world/supervisors/stage-slots-pregate-cap-stuck.ts

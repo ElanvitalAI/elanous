@@ -10,8 +10,9 @@ import { shellQuote } from '../els/runtime-adapters/common.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { createHandFleetDriver, handExitScreenReason } from '../worker/fleet-hand.js';
 import { loadWorkerFleetPolicy } from '../worker/fleet.js';
+import { verbProvenance } from './verb-provenance.js';
 import { lastJsonObject } from './runner-primitives.js';
-import { checkVerbPayload, resolveVerb, shippedVerbCatalog } from './verb-catalog.js';
+import { checkVerbPayload, resolveVerb, shippedVerbCatalog, standaloneVerbUnit } from './verb-catalog.js';
 import type { PaneStatus } from '../els/pane-status.js';
 import type { GraphRunState } from './runner-types.js';
 import type { InProcessHandler, InProcessHandlerResult } from './in-process-registry.js';
@@ -58,7 +59,7 @@ export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: str
     const entry = catalog && resolveVerb(catalog, verb);
     if (!catalog || !entry) return fail('The verb must resolve in the shipped catalog');
     // The generic make unit needs an injected maker. The document variant has a standalone recipe.
-    const unit = entry.verb === 'make' ? entry.variants.find(variant => variant.call === 'verb-make-doc@1') : entry;
+    const unit = standaloneVerbUnit(catalog, entry.verb);
     if (!unit) return fail('The standalone make unit could not be resolved');
     const inputs: Record<string, unknown> = { ask, context, prior };
     const payload = Object.fromEntries(unit.inputs.map(field => [field, inputs[field]]));
@@ -87,6 +88,7 @@ export function createVerbOnHandTabHandler(ports: VerbOnHandTabPorts, root?: str
       ...(error ? { error } : {}),
       ...(value ? { result: value.result, undo: value.undo } : {}),
       evidence: { verb: entry.verb, runtime, pane, childRunId: expectedRunId, reason,
+        ...verbProvenance('hand-tab', pane, value?.evidence),
         ...(startupExit ? { startupExit } : {}),
         ...(screenReason ? { screenReason } : {}),
         ...(value ? { unitEvidence: value.evidence } : {}) },

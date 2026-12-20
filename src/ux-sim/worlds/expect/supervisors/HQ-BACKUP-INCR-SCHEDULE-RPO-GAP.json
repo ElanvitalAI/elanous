@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-BACKUP-INCR-SCHEDULE-RPO-GAP": {
+      "expect": "green",
+      "reason": "Every incr gap — full→first incr · incr-to-incr · last incr→next full — stays under incr_min 300, and the triggers carry the policy crons (one source).",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

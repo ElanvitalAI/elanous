@@ -21,6 +21,7 @@ export function checkUniqueSeat(core: { list(): ElsResult }, seat: string, cwd: 
   if (listed.exitCode !== 0) return listed;
   const panes = (JSON.parse(listed.message) as { panes: { seat: string | null; state: string; ptyId: string; pane: string; address: string }[] }).panes;
   const existing = panes.filter(p => p.seat === seat && p.state !== 'exited' && p.ptyId && p.pane);
+  if (existing.length && /^HAND[-_]/i.test(seat)) return { exitCode: 1, message: `Seat ${seat} is already running at ${existing[0]!.address}` };
   if (existing.length > 1) return { exitCode: 1, message: `els seat: multiple live tabs for ${seat}; choose one explicitly` };
   if (existing.length === 1) return { exitCode: 0, message: JSON.stringify({ pane: existing[0]!.pane, address: existing[0]!.address, existing: true }) };
 }

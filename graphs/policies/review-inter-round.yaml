@@ -26,6 +26,7 @@ from_round: 2
 #    (the prior must list is assessed · repeats are not new findings) · the review row says `deltaAssessment: 'full-diff'` ⊕ why.
 #    false = the old behaviour (the revert switch). Reader: src/agent-substrate/self-review-cli.ts (the review door) only.
 delta_from_r2: true
+head_retry_ms: 250
 
 # REVIEW-MUSTFIX-INFLATION (0.4.13 P0 · owner REVIEW-LOOP · OP 12-12): the prior-must list a delta round assesses.
 # S: a delta round asks the reviewer to judge every prior must (`DELTA-FINDING <n>: FIXED|OPEN`).

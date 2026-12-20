@@ -29,6 +29,7 @@ function build(w: World): { roots: ProbeRoots; ports: ProbePorts; dir: string } 
   const base = mkdtempSync(join(tmpdir(), 'pipeline-check-'));
   const stateRoot = join(base, 'state'); const seatState = join(base, 'seat'); const home = join(base, 'home');
   const mk = (p: string) => { mkdirSync(p, { recursive: true }); return p; };
+  writeFileSync(join(mk(join(stateRoot, 'loop-agents', 'dsp')), 'idle-hands.json'), JSON.stringify({ at: iso(1), idle_hands: 0 }));
   const conductor = mk(join(stateRoot, 'loop-agents', 'fleet-conductor'));
   const goals: Record<string, unknown> = {};
   for (let i = 0; i < (w.queue ?? 20); i += 1) goals[`G-${i}`] = { status: 'verified' };
@@ -72,6 +73,7 @@ function build(w: World): { roots: ProbeRoots; ports: ProbePorts; dir: string } 
       }
       if (a.includes('ls-remote')) return Array.from({ length: 20 }, (_, i) => `sha\trefs/heads/OP/b${i}`).join('\n');
       if (a.includes('rev-list')) return String(w.sinceInstall ?? 3);
+      if (a.includes('--format=%ct')) return [iso(10), iso(30)].map(t => Date.parse(t) / 1000).join('\n');
       if (a.includes('log')) {
         const n = a.includes(new Date(NOW.getTime() - 30 * 60_000).toISOString()) ? Math.floor(lands / 2) : lands;
         return Array.from({ length: n }, (_, i) => `[OP] fix: x (#${42000 + i})`).join('\n');
@@ -126,6 +128,7 @@ describe('pipeline check — sim scenes', () => {
 
   test('rail stuck (landed since install ≥ min and last rail failed) → rail → RELEASE-ROCKET', async () => {
     const { r } = await scene({ railFailed: true, sinceInstall: 40 });
+    expect(r.row?.measures.ops_install_lag_min).toBe(30);
     expect(r.row?.measures.rail_stale).toBe(1);
     expect(r.row?.bottleneck).toBe('rail');
     expect(r.row?.owner).toBe('RELEASE-ROCKET');

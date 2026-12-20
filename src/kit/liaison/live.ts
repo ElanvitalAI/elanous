@@ -1,3 +1,4 @@
+import { installLag } from '../pipeline-check/install-lag.js';
 // kit/liaison live ports — LIAISON-MAP (B)·(C): the pulse's throughput run writes the ONE situation file every turn reads, and
 // turns its «land graph landed 0 · PRs ready» constraint into the land-stall incident (opened while it holds · resolved when it
 // clears) so the liaison-map subscribers hear it. Fail-open everywhere: a broken read leaves the previous file / no incident.
@@ -149,6 +150,11 @@ export function writeSituation(
     const nowMs = Date.parse(tp.now);
     let readyToClaimPerH: number | null = null;
     let blockResolveP50Min: number | null = null;
+    let fleetGoalsDonePerHour: number | null = null;
+    try {
+      const tick = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'fleet-lead', 'last-tick.json'), 'utf8'));
+      if (typeof tick.fleet_goals_done_per_hour === 'number' && nowMs - tick.at < 3_600_000) fleetGoalsDonePerHour = tick.fleet_goals_done_per_hour;
+    } catch { /* no current fleet observation */ }
     let fleetGoalsToPrRatio: number | null = null;
     const version = tp.supplyVersion?.version ?? tp.version;
     try { if (version) {
@@ -177,7 +183,7 @@ export function writeSituation(
       const inv = require('../pr-aging/inventory.js') as typeof import('../pr-aging/inventory.js');
       inventory = inv.readInventoryMeasures(join(stateRoot, 'land-graph', 'pr-triage.json'), Number.isFinite(nowMs) ? nowMs : Date.now());
     } catch { /* unread → unmeasured */ }
-    const s = { readyToClaimPerH, blockResolveP50Min, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
+    const s = { opsInstallLagMin: installLag(nowMs), readyToClaimPerH, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs),
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,
       handSwitch, handSwitchP50: handSwitch?.p50Min ?? null, repairLane, hqStandby, maintenance, ...res, ...(aExecutionKpi !== undefined ? { aExecutionKpi } : {}) };
     mkdirSync(dir, { recursive: true });

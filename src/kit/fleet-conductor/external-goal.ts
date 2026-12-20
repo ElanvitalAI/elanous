@@ -89,13 +89,15 @@ export function liveRepairRowFor(
 export function repairGoalForHead(
   goals: Readonly<Record<string, RepairRowLike>>, pr: number, head: string, prefix: string, progress?: RepairProgressWindow,
 ): RepairRowLike | undefined {
-  return liveRepairRowFor(goals, pr, prefix, progress) ?? legacyRepairRows(goals, pr).find(g => {
-    if (g.status !== 'placed') return false;
+  const live = liveRepairRowFor(goals, pr, prefix, progress);
+  const matches = (g: RepairRowLike) => {
     const unit = landRepairUnitOf(g.title ?? '') ?? landRepairUnitOf(g.goal ?? '');
     const legacyHead = g.id.match(/-PR-\d+-([0-9A-F]{7,40})-/u)?.[1]?.toLowerCase();
     const recordedHead = g.repairHead ?? (unit?.pr === pr ? unit.head : legacyHead);
-    return recordedHead !== undefined && (head.startsWith(recordedHead) || recordedHead.startsWith(head));
-  });
+    return !!recordedHead && (head.startsWith(recordedHead) || recordedHead.startsWith(head));
+  };
+  if (live) return matches(live) ? live : undefined;
+  return legacyRepairRows(goals, pr).find(g => g.status === 'placed' && matches(g));
 }
 
 /** Board claim and progress facts from the current checklist snapshot. */
@@ -120,7 +122,8 @@ export function existingLandRepair(
       return time >= claimed && time >= since && time <= now;
     })) return id;
   }
-  return repairGoalForHead(goals, pr, head, prefix, progress)?.id;
+  // Formation respects PR ownership even for older rows without a recorded head.
+  return (liveRepairRowFor(goals, pr, prefix, progress) ?? repairGoalForHead(goals, pr, head, prefix, progress))?.id;
 }
 
 /** ELAN-REPAIR-GOAL-CONTRACT-MISSING (terra r1): a live legacy Elan row for `pr` WITHOUT a contract would be rewritten and refused
@@ -188,7 +191,7 @@ export function goalOutcome(row: { status: string; pr?: number | null; why?: str
 }
 
 /** A WorkerFleet over the conductor ledger — only spawn · collect · stop · steer are meaningful (the capsule lives on another host). */
-export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet {
+export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet & { enqueue(req: FleetSpawnRequest): FleetSpawnResult } {
   const now = o.now ?? (() => new Date());
   const runId = o.runId ?? `elan-overflow-${process.pid}`;
   const mine = new Set<string>();
@@ -200,7 +203,8 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
   const unsupported = (what: string): FleetOpResult => ({ ok: false, refused: `${what}: the capsule runs on a conductor host` });
   return {
     policy: o.policy,
-    async spawn(req: FleetSpawnRequest): Promise<FleetSpawnResult> {
+    async spawn(req) { return this.enqueue(req); },
+    enqueue(req: FleetSpawnRequest): FleetSpawnResult {
       const elan = String((req.params as Record<string, unknown> | undefined)?.elan ?? req.owner ?? 'elan');
       const text = req.goal ?? '';
       const unit = text.split('\n')[0]!.slice(0, 40);
@@ -215,7 +219,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       const delegated = typeof params?.delegatedByRecipe === 'string' ? params.delegatedByRecipe : null;
       const why = delegated ? `elan ${elan} delegated by recipe ${delegated}` : `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`;
       const current = now();
-      const w = withConductorLock(o.dir, runId, current, o.staleMin, (l): { state: string; id: string; joined: boolean; attempt?: number } => {
+      const w = withConductorLock(o.dir, runId, current, o.staleMin, (l): { state: string; id: string; joined: boolean; attempt?: number; refused?: string } => {
         const prior = l.goals[id];
         const join = (g: Row): void => { g.joiners = [...new Set([...(g.joiners ?? []), elan])]; };
         if (!repairUnit && prior && !SETTLED.includes(prior.status)) { join(prior); return { state: 'kept', id, joined: true }; }
@@ -228,6 +232,9 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
             join(row);
             return { state: `kept (${twin.id} repairs #${repairUnit.pr})`, id: twin.id, joined: true, attempt: row.previousRepairs?.length };
           }
+          // Keep the current owner intact. The desk retries after it settles or stalls.
+          const owner = liveRepairRowFor(l.goals, repairUnit.pr, repair.prefix, progress);
+          if (owner) return { state: 'busy', id, joined: false, refused: `busy: ${owner.id} does not cover head ${repairUnit.head}` };
           const contract = repair.contract(id, repairUnit.pr, repairUnit.cls);
           const superseded = `superseded by a new attempt for ${id} — no conductor progress within the repair window`;
           for (const row of legacyRepairRows(l.goals, repairUnit.pr)) {
@@ -242,6 +249,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
           }] : [];
           l.goals[id] = { id, version: goal.version, kind: repair.kind, world: goal.world, priority: goal.priority, title: goal.title, done, route: 'goal',
             why: `${why} · repair of #${repairUnit.pr} (${repairUnit.cls})`, status: 'routed', attempts: prior?.attempts ?? 0, at: current.toISOString(), triedHosts: [],
+            ...(typeof params?.deskHost === 'string' ? { deskHost: params.deskHost } : {}),
             repairHead: repairUnit.head, contract, previousRepairs };
           return { state: 'queued', id, joined: false, attempt: previousRepairs.length };
         }
@@ -260,6 +268,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
         return { state: 'queued', id, joined: false };
       });
       if (!w.ok) return { ok: false, refused: `busy: ${w.busy}`, selection: null };
+      if (w.value.refused) return { ok: false, refused: w.value.refused, selection: null };
       // a joined goal has another owner: this Elan's worker id is its own (stop must not cancel the owner's goal)
       const handle = `conductor:${w.value.id}${w.value.attempt ? `@${w.value.attempt}` : ''}`;
       const workerId = w.value.joined ? `${handle}#${elan}` : handle;

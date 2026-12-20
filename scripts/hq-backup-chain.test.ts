@@ -29,6 +29,20 @@ describe('policy', () => {
     const rec = policy.destinations.find((d) => d.enabled)!;
     expect(rec.kinds).toEqual(['full', 'incr', 'tail']);
   });
+  test('every gap — full→first incr · incr-to-incr · last incr→next full — stays under incr_min (HQ-BACKUP-INCR-SCHEDULE-RPO-GAP)', () => {
+    const cronMin = (cron: string) => {
+      const [m, h] = cron.split(' ');
+      return h.split(',').map((x) => Number(x) * 60 + Number(m)).sort((a, b) => a - b);
+    };
+    const full = cronMin(policy.schedule.fullCron)[0];
+    const incr = cronMin(policy.schedule.incrCron);
+    const day = 24 * 60;
+    const wrap = (a: number, b: number) => (b > a ? b - a : b + day - a);
+    const gaps = [wrap(full, incr[0])];
+    for (let i = 1; i < incr.length; i++) gaps.push(incr[i] - incr[i - 1]);
+    gaps.push(wrap(incr[incr.length - 1], full)); // the last incr → the next day's full
+    for (const g of gaps) expect(g).toBeLessThan(policy.rpo.incrMin); // 출처: cell HQ-BACKUP-INCR-SCHEDULE-RPO-GAP (340분 공백 제거)
+  });
   test('triggers carry the policy crons (one source) and run the chain from the reference tree as GUARDIAN', () => {
     const cron = (name: string, arg: string) => {
       const y = Bun.YAML.parse(readFileSync(join(REPO, `graphs/triggers/hq-backup-chain-${name}.yaml`), 'utf8')) as any;

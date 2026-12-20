@@ -57,6 +57,7 @@ export interface MinimalPty {
 
 /** Per-session process boundary for ConPTY fixtures. Production uses Bun.spawn. */
 export type BunPtySpawn = (argv: string[], options: {
+  windowsHide?: boolean;
   terminal: { cols: number; rows: number; name: string; data(t: unknown, chunk: Uint8Array): void };
   cwd?: string;
   env?: Record<string, string>;
@@ -201,6 +202,7 @@ export function bunSpawnPty(file: string, args: string[], opts: BunSpawnPtyOpts 
 
   const spawn = opts.bunSpawnForTesting ?? (B.spawn as BunPtySpawn);
   const proc = spawn([file, ...args], {
+    windowsHide: true, // ConPTY owns the visible terminal. Suppress a second console window.
     terminal: {
       cols: opts.cols ?? 80,
       rows: opts.rows ?? 24,

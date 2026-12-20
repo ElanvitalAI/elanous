@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-48736-PROOF": {
+      "expect": "green",
+      "reason": "Push preflight blocks an added host and refuses an unavailable merge base.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

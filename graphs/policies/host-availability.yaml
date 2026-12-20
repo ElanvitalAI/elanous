@@ -16,6 +16,10 @@ reservations:
     expires_at: null
 
 availability:
+  facts_max_age_min: 15
+  facts_stale_share: 0.7
+  facts_no_write_min: 15
+  facts_probe_timeout_s: 10
   # Silence this long before a host is out — one network blip never drops a host; a dark office is out within this window.
   unreachable_after_min: 10
   # One `tailscale status --json` read reused across the pulse's probes (an offline peer answers without an ssh timeout).

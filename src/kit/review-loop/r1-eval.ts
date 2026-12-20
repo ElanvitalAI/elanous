@@ -231,17 +231,17 @@ export function isLateFindingConfirmation(row: Record<string, unknown>): boolean
 export interface SavedRow { readonly file: string; readonly head: string; readonly at: string; readonly row: Record<string, unknown> }
 
 /** The PR's saved review rows (review-results · one per head, the latest result of a head wins) oldest first. */
-export function readPrReviewRows(pr: number | string, root: string): SavedRow[] {
+export function readPrReviewRows(pr: number | string, root: string, files?: string[]): SavedRow[] {
   const dir = join(root, 'review-results');
   let names: string[];
-  try { names = readdirSync(dir); } catch { return []; }
+  try { names = files ?? readdirSync(dir); } catch { return []; }
   const byHead = new Map<string, SavedRow>();
   for (const name of names) {
     // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE: a scoped review (scoped-<kind>-<PR>-<head12>.json) is never the head's round row (nor its r1).
     if (!name.endsWith('.json') || !name.includes(`-${pr}-`) || name.startsWith('triage-') || name.startsWith('cap-override-') || name.startsWith('scoped-')) continue;
     let row: Record<string, unknown>;
     try { row = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Record<string, unknown>; } catch { continue; }
-    if (String(row.pr) !== String(pr) || row.reviewed !== true || typeof row.headCommit !== 'string' || typeof row.verdict !== 'string') continue;
+    if (!row || String(row.pr) !== String(pr) || row.reviewed !== true || typeof row.headCommit !== 'string' || typeof row.verdict !== 'string') continue;
     // LAND-GATE-WAIVER-NOT-REVIEW-WAIVER C1: an OP waiver file (the landing door's gate stamp) is never a round row of its head.
     if (isLandGateWaiver(name, row)) continue;
     const head = row.headCommit.toLowerCase();

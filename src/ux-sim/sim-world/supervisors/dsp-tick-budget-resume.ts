@@ -23,8 +23,8 @@ const POLICIES = { tick_wall_budget_sec: 210, tick_tail_reserve_sec: 10, tick_fi
 const head = (n: number): string => n.toString(16).padStart(40, '0');
 const declares = (id: string): PrCellBinding => ({ declared: [id], title: [], branch: [], pipeline: [], selfDeclared: true, evidence: [] });
 
-export function judgeWorld(o: { cells: number; delayedCases?: boolean; seed?: number }) {
-  const root = mkdtempSync(join(tmpdir(), 'judge-presign-'));
+export function judgeWorld(o: { cells: number; root?: string; delayedCases?: boolean; seed?: number }) {
+  const root = o.root ?? mkdtempSync(join(tmpdir(), 'judge-presign-'));
   const cells = new Map<string, CellIn>(); const facts = new Map<number, PrFacts>(); const factsByCell = new Map<string, PrFacts>();
   for (let i = 1; i <= o.cells; i++) {
     const id = `PS-${i}`; const pr = 43800 + i + (o.seed ?? 0) * o.cells; const h = head(i); // 출처: #43868 synthetic PR numbers for the scene
@@ -82,7 +82,7 @@ export function judgeWorld(o: { cells: number; delayedCases?: boolean; seed?: nu
     await judgeButlerTickWith(io)({ stateRoot: root });
     return JSON.parse(readFileSync(join(butlerHome(root), 'last-tick.json'), 'utf8')) as { at: string; partial?: boolean; signed: string[]; budget: { tickSec: number; phases: Record<string, number> } };
   };
-  return { root, tick, dispose: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, tick, ports, cells, now: () => now, advance(ms: number) { now += ms; }, dispose: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 

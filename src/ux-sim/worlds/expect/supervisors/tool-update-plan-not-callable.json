@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TOOL-UPDATE-PLAN-NOT-CALLABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "update_plan host includes mcp, so tools/list names it and tools/call stores the plan. Dropping mcp from host hides the call (the live «No such tool available» failure)."
+    }
+  }
+}

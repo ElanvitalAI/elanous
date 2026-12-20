@@ -211,3 +211,25 @@ test('CEO tick reports the first observed stop cause for both R&R organs', async
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('op-mandate ledger_ranges excludes inputs.kpi_tree.fresh_min while allowing active fresh_min overrides', () => {
+  const base = loadMandate();
+  expect(base.ledger_ranges?.['inputs.kpi_tree.fresh_min']).toBeUndefined();
+  expect(base.ledger_ranges?.['inputs.hq_health.fresh_min']).toEqual([5, 60]);
+  const overridden = loadMandate(undefined, [
+    {
+      kind: 'knob', id: 'GUARDIAN:op-mandate.inputs.kpi_tree.fresh_min:2026-12-19T00:00:00Z',
+      elan: 'GUARDIAN', knob: 'op-mandate.inputs.kpi_tree.fresh_min', from: 60, to: 15, clamp: [15, 120],
+      at: '2026-12-19T00:00:00Z', reason: 'test', status: 'kept', verify_at: '2026-12-19T00:00:00Z',
+      revert_if: '', why: 'test', clamped: false,
+    },
+    {
+      kind: 'knob', id: 'GUARDIAN:op-mandate.inputs.hq_health.fresh_min:2026-12-19T00:00:00Z',
+      elan: 'GUARDIAN', knob: 'op-mandate.inputs.hq_health.fresh_min', from: 15, to: 30, clamp: [5, 60],
+      at: '2026-12-19T00:00:00Z', reason: 'test', status: 'kept', verify_at: '2026-12-19T00:00:00Z',
+      revert_if: '', why: 'test', clamped: false,
+    },
+  ]);
+  expect(overridden.inputs.kpi_tree?.fresh_min).toBe(base.inputs.kpi_tree?.fresh_min);
+  expect(overridden.inputs.hq_health?.fresh_min).toBe(30);
+});

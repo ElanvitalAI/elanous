@@ -14,7 +14,7 @@ const NOW = Date.parse('2026-12-18T04:00:00.000Z');
 
 const base = (o: Partial<StageReadings> = {}): StageReadings => ({
   claimable: 200, handsWorking: 20, handsLive: 22, idleWithWork: 0, submitsPerHour: 60, pregateGreensPerHour: 40, pregateRedsPerHour: 10,
-  pregateWaiting: 2, pregateRoom: 3, reviewRequestsPerHour: 40, reviewResultsPerHour: 40, trainTakenPerHour: 35, landsPerHour: 32,
+  flow: { pregate: { running: 0 } }, pregateWaiting: 2, pregateRoom: 3, reviewRequestsPerHour: 40, reviewResultsPerHour: 40, trainTakenPerHour: 35, landsPerHour: 32,
   window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, submits: 360, handsWorkingMean: 18 },
   reviewers: [{ reviewer: 'terra', assigned: 5, lastResultAt: NOW - 5 * 60_000 }], ...o,
 });
@@ -91,7 +91,7 @@ describe('front red', () => {
   test('a stage before the would-be front unmeasured → held (never a guess)', () => {
     const t = foldStageTable(base({ landsPerHour: 7, claimable: null, submitsPerHour: 0 }), 30, policy, NOW);
     expect(t.verdict).toMatchObject({ state: 'held', front: null });
-    expect(t.verdict.unmeasured).toEqual(['supply']);
+    expect(t.verdict.unmeasured).toEqual(['supply', 'judge', 'rail-install']);
   });
 });
 

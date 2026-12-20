@@ -1,7 +1,7 @@
 import type { RemoteRunOutcome } from '../../../worker/subagent-overflow.js';
 import type { SimWorldRecorder } from '../types.js';
 
-export type RemoteUniverseTransport = 'launcher' | 'offline';
+export type RemoteUniverseTransport = 'launcher' | 'direct' | 'offline';
 
 interface RemoteUniverseEvidence {
   'rtu-same-sha': { head: string; output: string; lines: string[]; stateRoots: string[]; transport: RemoteUniverseTransport[] };

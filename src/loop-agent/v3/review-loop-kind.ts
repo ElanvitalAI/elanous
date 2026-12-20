@@ -102,6 +102,7 @@ function reviewTickLimit(env: BodyEnv): { count: number; source: string } {
 }
 
 export interface ReviewLoopDeps {
+  production?(now: number, minutes: number): ReviewProduction | null;
   nowMs?(): number;
   sameIdentity?(pr: number, oldHead: string, newHead: string, verdict?: string, repo?: string): boolean;
   identityKey?(pr: number, head: string, repo?: string): string | null;
@@ -117,6 +118,7 @@ export interface ReviewLoopDeps {
   judgeRequests?(): ReviewWait[];
   /** P0 GREEN intake receipts waiting for their first review of this head. */
   p0GreenWaits?(): ReviewWait[];
+  directRounds?(now: Date): Promise<number>;
   proactiveGreenWaits?(nowMs: number): ReviewWait[];
   /** TRAIN-REVIEW-SELF-DISPATCH: the land train's requests in the review ledger (kit/review-loop trainRequestWaits) · absent = none. */
   trainRequests?(nowMs: number, maxAgeMin: number): ReviewWait[];
@@ -155,6 +157,7 @@ export interface ReviewLoopDeps {
 export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveReviewLoopDeps(env)): AgentBody {
   const home = agentHome(env.stateRoot, env.card.id);
   const nowMs = deps.nowMs ?? Date.now;
+  let directionsDue = false;
   let actionLimit = 0;
   let attempted = 0;
   let wall: TickBudget<string[]> = tickBudget('budget_sec', {});
@@ -190,6 +193,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
   const observe = async (ctx: Pick<BodyCtx, 'now'> & Partial<Pick<BodyCtx, 'state'>>): Promise<ElanObservation> => {
     const startedMs = nowMs();
     steps = [];
+    directionsDue = false;
     slotReclaimPlan = null;
     const limit = reviewTickLimit(env);
     actionLimit = limit.count;
@@ -280,6 +284,10 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       if (s === 'running' || s === 'stalled') deps.heartbeat(run.token);
     }
     const overloaded = overloadedNow(st, policy, ctx.now);
+    const minutes = Math.max(1, Math.min(60, Math.floor(pn('production_window_min'))));
+    const production = deps.production?.(ctx.now.getTime(), minutes);
+    const breach = production?.review_production_zero
+      ? `Review production zero · pregate supply depleted · 0 results/h and 0 GREEN receipts/h over ${minutes} min` : undefined;
     const free = deps.freeSlots(false);
     for (const w of waits) resultOf(w.pr, w.head);
     const badResult = waits.filter(w => unreadableResults.has(runKey(w.pr, w.head)));
@@ -387,7 +395,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     const reviewWaiting = baseWaiting + deferredStarts.length;
     // REVIEW-WAIT-COUNT-MISMATCH: the ONE wait split the guardian's stage signal reads (supply = reviewable · blocked = held by this loop)
     const split = reviewWaitSplit(plan, [...deferredWaits, ...deferredStarts, ...badResult, ...unread]);
-    const kpi = { review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
+    const kpi = { ...production, review_waiting: reviewWaiting, review_dead_rows: deadWaiting, review_stuck: stuckWaiting, running, cap: free === null ? null : free + running, at: ctx.now.toISOString(), split };
     // REVIEW-LOOP-OBSERVE-NO-LOST-UPDATE (12-09 measured: observe ran 20–38 min, then wrote back the WHOLE state it read at its start —
     // the runs another tick had recorded in between (10 reviews started 09:36) vanished, their slots stayed held by a dead pid, and
     // nothing could settle or release them). Observe writes only what it decided (KPI · new incidents · retry resets) onto a fresh read.
@@ -428,6 +436,8 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       ...badResult.map(w => ({ id: runKey(w.pr, w.head), kind: 'hold', summary: `리뷰 결과 읽기 실패 → 정리·재리뷰 보류` })),
     ];
     const choices: PlannedAction[] = steps.map(s => ({ action: s.action, target: s.target, why: s.why }));
+    directionsDue = !!deps.directRounds && existsSync(join(env.stateRoot, 'review-results'));
+    if (directionsDue) choices.splice(startMin, 0, direction);
     const organChoices: PlannedAction[] = [];
     for (const w of overCapWaits) {
       if (steps.some(s => s.action === 'over-cap-note' && s.pr === w.pr && s.head === w.head)) continue;
@@ -541,9 +551,11 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
       declined,
     };
     const obs: ElanObservation = {
-      kpi: reviewWaiting, subjects, elan, phaseMs,
+      kpi: production === null && !reviewWaiting ? null : reviewWaiting, subjects, elan, phaseMs,
+      ...(breach ? { kpiBreach: breach } : {}),
       facts: [
         `review-required ${waits.length}${waits.some(w => w.scope) ? ` (판정 집사 보안 판정 ${waits.filter(w => w.scope).length})` : ''}${trainWaits.length ? ` (착지 열차 요청 ${trainWaits.length})` : ''} · 진행 ${running} · 빈 슬롯 ${free ?? '모름'} · 대기 ${reviewWaiting}${stuckWaiting ? ` · 새 diff·사람 대기 ${stuckWaiting}` : ''} · 재시도 소진 ${deadWaiting}${overloaded.size ? ` · 과부하 제외 ${[...overloaded].join(',')}` : ''}`,
+        ...(breach ? [breach] : production === null ? ['Review production unavailable · check review-results and pregate GREEN access'] : []),
         ...(greenError ? [`GREEN 선제 요청 보류 · 다음 틱 재시도: ${greenError}`] : []),
         ...(green.length ? [`GREEN 선제 후보 ${waits.filter(w => w.proactive).length} · 슬롯·리뷰어 확인 후 요청`] : []),
         ...Array.from(queueFailures, ([w, why]) => `#${w.pr} 리뷰 큐 등록 실패 · 다음 틱 재시도: ${why.slice(0, 160)}`).slice(0, 3),
@@ -559,8 +571,11 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     return obs;
   };
 
+  const direction = { action: 'review-direction', target: 'open', why: 'Check open review rounds and retry queued decisions' };
   const plan: AgentBody['plan'] = (): PlannedAction[] => [
-    ...steps.map(s => ({ action: s.action, target: s.target, why: s.why })),
+    ...steps.slice(0, startMin).map(s => ({ action: s.action, target: s.target, why: s.why })),
+    ...(directionsDue ? [direction] : []),
+    ...steps.slice(startMin).map(s => ({ action: s.action, target: s.target, why: s.why })),
     ...(slotReclaimPlan ? [slotReclaimPlan] : []),
   ];
   const stepOf = <A extends Step['action']>(action: A, target: string): Extract<Step, { action: A }> | undefined =>
@@ -615,6 +630,13 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     return true;
   };
   const actions: HandlerTable<typeof REVIEW_HANDLERS> = {
+    'review-direction': {
+      describe: 'Decide open review rounds and follow up stalled repairs',
+      async run(target, ctx) {
+        if (!deps.directRounds || target !== direction.target) return { ok: false, line: 'No open review snapshot' };
+        return { ok: true, line: `Review direction rows written: ${await deps.directRounds(ctx.now)}` };
+      },
+    },
     review: {
       describe: '리뷰 슬롯 하나를 잡고 혼합 정책이 고른 리뷰어로 `eln self review <PR> --json` 을 띄운다(분리 실행 · 결과 = review-results/pr-<PR>-<head12>.json · 착지 그래프가 읽는다 · 슬롯/계정 막힘 시 스톨 반납 및 복구 요청)',
       run: (target, ctx): ActionResult => {
@@ -954,7 +976,45 @@ export function writeTriageFile(dir: string, pr: number, head: string, row: Verd
   } catch { return false; }
 }
 
+interface ReviewProduction {
+  review_results_per_hour: number;
+  pregate_greens_per_hour: number;
+  review_production_zero: number;
+}
+
+// Use the same receipt clock as GREEN intake. Filter by time before parsing historical files.
+function readProduction(results: string, green: string, now: number, minutes: number): ReviewProduction | null {
+  const recent = (at: number) => at > now - minutes * 60_000 && at <= now;
+  let reviews = 0;
+  let receipts = 0;
+  try {
+    for (const name of readdirSync(results)) {
+      const match = /^pr-(\d+)-([a-f0-9]{12})\.json$/i.exec(name);
+      if (!match) continue;
+      const file = join(results, name);
+      if (!recent(statSync(file).mtimeMs)) continue;
+      let row;
+      try { row = JSON.parse(readFileSync(file, 'utf8')); }
+      catch (error) { if (error instanceof SyntaxError) continue; throw error; }
+      if (row?.reviewed === true && row.invalid !== true && typeof row.verdict === 'string'
+        && typeof row.headCommit === 'string' && row.headCommit.startsWith(match[2])) reviews++;
+    }
+    for (const name of readdirSync(green)) {
+      const match = /^(\d+)-[a-f0-9]{12}-[\w.-]+$/i.exec(name);
+      if (!match) continue;
+      const dir = join(green, name);
+      const file = statSync(join(dir, 'receipt.json'), { throwIfNoEntry: false });
+      if (!file || !recent(file.mtimeMs)) continue;
+      const receipt = greenReceiptIn(dir, Number(match[1]));
+      if (receipt && recent(receipt.at)) receipts++;
+    }
+  } catch { return null; } // Missing or unreadable evidence cannot prove a drought.
+  return { review_results_per_hour: reviews * 60 / minutes, pregate_greens_per_hour: receipts * 60 / minutes,
+    review_production_zero: Number(reviews === 0 && receipts === 0) };
+}
+
 export interface ReviewLoopLiveIo {
+  resultsDir?: string;
   greenDir?: string;
   now?: () => number;
   slotRoot?: string;
@@ -1008,7 +1068,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
     const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');
     return resolveLandRepo({ defaultRoot: HQ_REPO_DIR });
   }
-  const resultsDir = () => join(getElanousConfigDir(), 'review-results');
+  const resultsDir = () => io.resultsDir ?? join(getElanousConfigDir(), 'review-results');
   const pidAlive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; } };
   const root = io.slotRoot ?? process.env.ELANOUS_REVIEW_SLOT_ROOT ?? join(homedir(), 'elanous-hq/seat-state/OP/review-acp-slots');
   const ledgerDeps = { root, stateRoot: env.stateRoot, capOverride: io.reviewCap, now: io.now ?? Date.now, host: hostname(), pid: process.pid, pidAlive };
@@ -1039,6 +1099,7 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           : identity.same(oldHead, newHead).same;
       } catch { return false; }
     },
+    production: (now, minutes) => readProduction(resultsDir(), io.greenDir ?? liveGreenDir(seatStateRoot()), now, minutes),
     landRows() {
       const p = join(env.stateRoot, 'land-graph', 'ledger.jsonl');
       try {
@@ -1096,6 +1157,16 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
         const rows = parseQueue(readFileSync(landTrainQueuePath(env.stateRoot), 'utf8'));
         return new Set(rows.filter(row => /^p0\b/u.test(row.note)).map(row => row.pr));
       } catch { return null; }
+    },
+    async directRounds(now) {
+      const snapshot = readOpenPrSnapshotFile(env.stateRoot, { slug: resolveRepo().slug });
+      const ttl = liveGhGovernorPolicy()?.snapshot.ttlSec;
+      if (!snapshot || !ttl || snapshot.fetchedAt > +now || +now - snapshot.fetchedAt > ttl * 1000)
+        throw new Error('Open PR snapshot missing or stale');
+      const { directReviewRounds } = await import('../../kit/review-rounds/directions.js');
+      const { repairPorts } = await import('../../kit/gate-desk/review-repair.js');
+      return directReviewRounds(env.stateRoot, snapshot.prs, now, { ...repairPorts(env.stateRoot, now),
+        post: (to, body, key) => { if (this.post(key, to, body, 'request') === false) throw new Error('Delivery failed'); } });
     },
     proactiveGreenWaits(nowMs) {
       const snapshot = readOpenPrSnapshotFile(env.stateRoot, { slug: resolveRepo().slug });

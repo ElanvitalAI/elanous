@@ -65,7 +65,7 @@ import { capsulePregateAfterDone, type CapsulePregateOutcome } from './capsule-p
 import { screenTail } from './fleet-hand.js';
 import { readArtifactEnvelopes } from '../kit/elan-organ/artifact.js';
 import { loadHeteroBodyContract, parseHandoffReference, type HeteroBodyContract, type HandoffReference } from '../kit/hetero-body/contract.js';
-import { fillWorkGraphArgv, judgeBodyEnd, parseWorkGraphRunEnd, pickWorkGraph, workGraphId, workGraphInput, writeBodyHandoff } from './child-work-graph.js';
+import { fillWorkGraphArgv, judgeBodyEnd, parseWorkGraphRunEnd, pickWorkGraph, verbUnitInput, workGraphId, workGraphInput, writeBodyHandoff, writeVerbUnitReceipt, type VerbUnitPick } from './child-work-graph.js';
 import {
   elanWorkdirBody, elanWorkdirRefusalLine, loadElanWorkdirPolicy, materializeElanWorkdir,
   resolveCurrentElanWorkdir, sweepElanAutopsy, validateElanWorkdirContract, withContractEln,
@@ -218,6 +218,8 @@ export interface ChildHarnessDriverOptions {
   readonly heteroContract?: HeteroBodyContract;
   /** completion → its default composition when graphs/work/<completion>.yaml is missing — default: task-hand DEFAULT_HANDS. */
   readonly workGraphFallback?: (completion: string) => string | null;
+  /** CHILD-HARNESS-VERB-UNITS: verb → its standalone unit — default: the shipped verb catalog (graphs/units/verbs/verbs.yaml). */
+  readonly verbUnitOf?: (verb: string) => VerbUnitPick | null;
   /** SPOT-SHIP-VIA-HQ policy — default: read from graphs/policies/worker-fleet.yaml · null = never ship mode. */
   readonly shipToHqPolicy?: ShipToHqPolicy | null;
   /** SPOT-WORK-CHECKPOINT-TO-HQ: the checkpoint policy of a ship-mode capsule — default: graphs/policies/spot-checkpoint.yaml · null = off */
@@ -272,7 +274,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
   return {
     id: 'child-harness',
 
-    async spawn(input, policy: FleetDriverPolicy, emit, fleetPolicy) {
+    async spawn(input, policy: FleetDriverPolicy, emit, fleetPolicy, onPid) {
       const params = input.params ?? {};
       const paramRepo = typeof params.repo === 'string' && isAbsolute(params.repo) ? params.repo : null;
       if (!input.goal) throw new Error('a child harness needs a goal');
@@ -318,14 +320,23 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
       // completion's work graph (params.completion wins over the deliverable kind · a missing file → the completion's default composition)
       const hetero = doneArtifact === 'envelope' ? (options.heteroContract ?? loadHeteroBodyContract()) : null;
       let workGraph: string | null = null;
+      let verbUnit: VerbUnitPick | null = null;
+      const verbParam = typeof params.verb === 'string' && params.verb ? params.verb : null;
+      if (verbParam && !(hetero && runtime === hetero.workGraph.runtime)) throw new Error(`verb ${verbParam} needs the plain work-graph runtime, not ${runtime}`);
       if (hetero && runtime === hetero.workGraph.runtime) {
         const fallbackOf = options.workGraphFallback ?? await (async () => {
           const { DEFAULT_HANDS } = await import('../task-agent/task-hand.js');
           return (completion: string) => (DEFAULT_HANDS as Record<string, { composition: string } | undefined>)[completion]?.composition ?? null;
         })();
-        const pick = pickWorkGraph(hetero, { completion: typeof params.completion === 'string' ? params.completion : null, deliverable: kind }, codeRoot, fallbackOf);
+        const verbUnitOf = options.verbUnitOf ?? await (async () => {
+          const { shippedVerbCatalog, standaloneVerbUnit } = await import('../graph-runner/verb-catalog.js');
+          return (verb: string) => { const { catalog } = shippedVerbCatalog(); return catalog ? standaloneVerbUnit(catalog, verb) : null; };
+        })();
+        const pick = pickWorkGraph(hetero, { completion: typeof params.completion === 'string' ? params.completion : null, deliverable: kind, verb: verbParam },
+          codeRoot, fallbackOf, existsSync, verbUnitOf);
         if (!pick.ok) throw new Error(pick.refused);
         workGraph = pick.path;
+        verbUnit = pick.verb ?? null;
       }
       const runGraphFile = workGraph ?? engineSettings.graph;
       // the graph engine judges its end by the graph's own terminals — read before anything starts (no graph = refused spawn)
@@ -398,7 +409,8 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         const handoffIn = typeof params.handoffIn === 'string' && params.handoffIn ? params.handoffIn : null;
         template = withContractEln(body, workGraph
           ? fillWorkGraphArgv(argv, isAbsolute(workGraph) ? workGraph : join(codeRoot, workGraph),
-            workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn, handoffRef: parseHandoffReference(params.handoffRef) }))
+            ((all) => (verbUnit ? verbUnitInput(all, verbUnit.inputs) : all))(
+              workGraphInput(goalText, { workdir: worktree, artifacts: body.body!.artifactsDir, goalFile: goalPath, handoffIn, handoffRef: parseHandoffReference(params.handoffRef) })))
           : fillGraphRuntimeArgv(argv, goalPath));
         // the launch stamp: the child's run ledger names the fleet-batch door and this capsule (run-origin row)
         env = { ...body.env, ...(repair ? { ELANOUS_REPAIR_PR: String(repair.pr) } : {}),
@@ -428,6 +440,8 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           if (typeof v === 'string' && v.trim()) env[k] = v; else delete env[k];
         }
       }
+      const registryId = `capsule:${id}`;
+      env.ELANOUS_PARENT_WORKER_ID = registryId;
       if (typeof params.askRunId === 'string' && params.askRunId.trim()) {
         env.ELANOUS_PARENT_RUN_ID = params.askRunId;
         if (typeof params.seat === 'string' && params.seat.trim()) env.ELANOUS_HARNESS_SEAT = params.seat;
@@ -503,14 +517,25 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
           if (turnNo === 1) firstStart.reject(e);
           throw e;
         }
-        if (turnNo === 1) firstStart.resolve();
         capsule.current = child;
+        // Each continuation and repair replaces the process under the same worker id.
+        child.once('spawn', () => {
+          if (child.pid) onPid?.(child.pid);
+          if (turnNo === 1) firstStart.resolve();
+        });
         let out = '';
         child.stdout?.on('data', (d: Buffer) => { out += d.toString(); capsule.out += d.toString(); });
         child.stderr?.on('data', (d: Buffer) => { emit({ kind: 'output', stream: 'stderr', text: d.toString() }); });
         const exit = await new Promise<{ exitCode: number | null; exitSignal: NodeJS.Signals | null }>((resolveExit) => {
-          child.once('error', () => resolveExit({ exitCode: null, exitSignal: null }));
-          child.once('close', (code, signal) => resolveExit({ exitCode: code, exitSignal: signal ?? null }));
+          child.once('error', (error) => {
+            if (turnNo === 1) firstStart.reject(error);
+            resolveExit({ exitCode: null, exitSignal: null });
+          });
+          child.once('close', (code, signal) => {
+            // Some host adapters only report completion.
+            if (turnNo === 1) firstStart.resolve();
+            resolveExit({ exitCode: code, exitSignal: signal ?? null });
+          });
         });
         capsule.current = null;
         return { out, exitCode: exit.exitCode, exitSignal: exit.exitSignal };
@@ -571,7 +596,15 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
             }
           } catch { /* ledger persistence never changes capsule outcome */ }
         }
-        const rawJudged = judgeGraphRunEnd(end, ran.exitCode, terminals!, capsule.stopReason, kinds);
+        let rawJudged = judgeGraphRunEnd(end, ran.exitCode, terminals!, capsule.stopReason, kinds);
+        // CHILD-HARNESS-VERB-UNITS: a done verb unit files its ledger answer as the body's envelope · no answer = blocked, even when
+        // another envelope sits in the artifacts dir (the verb's own result is the deliverable)
+        if (verbUnit && rawJudged.state === 'done') {
+          const filed = end.graphRunId ? writeVerbUnitReceipt({ bodyId: id, artifactsDir: body.body!.artifactsDir, stateRoot: body.stateRoot, graphId, graphRunId: end.graphRunId, verb: verbUnit.verb }) : null;
+          const line = `verb ${verbUnit.verb} ${filed ? `result ${filed}` : 'left no result in its run ledger'}`;
+          emit({ kind: 'output', stream: 'stdout', text: `child harness ${line}\n` });
+          if (!filed) rawJudged = { ...rawJudged, state: 'blocked', reason: `${rawJudged.reason} · ${line}` };
+        }
         const judged = end.stage === null && ran.exitCode === null && ran.exitSignal && capsule.stopReason === null
           ? { ...rawJudged, reason: `graph run printed no terminal (exit ${ran.exitSignal})` }
           : rawJudged;
@@ -773,7 +806,7 @@ export function createChildHarnessFleetDriver(host: ChildHarnessHost = realChild
         emit({ kind: 'result', ok: end.state === 'done', summary: end.state === 'done' ? end.reply : childHarnessIncompleteSummary(end) });
       });
       capsules.set(id, capsule);
-      return { ref: id, registryId: `capsule:${id}`, adopt: false };
+      return { ref: id, registryId, adopt: false };
     },
 
     async collect(id, policy) {

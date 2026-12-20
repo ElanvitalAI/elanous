@@ -13,7 +13,7 @@ loop:
   managed_by: trigger-registry
   description: >-
     Every 10 min, LLM 0: reads the decided hand count (op-phase knob GUARDIAN.hands_desired · -1 = no decision = no move), counts
-    the live hand panes, spawns the missing ones through the hand-spawn kit (host fewest-hands first · model by llm/mix.yaml
+    the live hand panes, spawns the missing ones through the hand-spawn kit (non-gate then lowest load/core first · model by llm/mix.yaml
     weights) or stops idle managed hands at the turn boundary, at most converge.step_max moves per tick, and writes
     {stateRoot}/loop-agents/guardian/hand-converge.json for guardian KPI hands_gap.
   owner: OP

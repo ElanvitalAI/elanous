@@ -33,6 +33,9 @@ import {
   isCrownProtectedInboxMail,
   isReplyDutyRequest,
   replyDutyUnableLine,
+  replyAddresses,
+  retainedKinds,
+  INBOX_KIND_ALLOWED,
   viaAlias,
   inboxIdPage,
   inboxPageFrom,
@@ -145,12 +148,13 @@ export function backlogRows(store: MsgStore, addresses: readonly string[], nowMs
       CASE WHEN EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender IN (${marks})) THEN 1 ELSE 0 END AS answered,
       CASE WHEN m.refs_json LIKE '%"block:%' THEN 1 ELSE 0 END AS hand
     FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks}) AND m.id > ?
+      AND ${INBOX_KIND_ALLOWED}
       -- past the door's window, or already answered by the agent (its body replied — a tab that answered has read it)
       AND (m.created_at < ? OR EXISTS (SELECT 1 FROM msg_messages r2 WHERE r2.reply_to = m.id AND r2.sender IN (${marks})))
       AND (m.refs_json IS NULL OR m.refs_json NOT LIKE '%"door-tier:%')
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     ORDER BY m.id ASC LIMIT ?`)
-    .all(...addresses, ...(page ? [JSON.stringify(page.ids)] : []), ...addresses, ...addresses, afterId, new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), ...addresses, max)
+    .all(...addresses, ...(page ? [JSON.stringify(page.ids)] : []), ...addresses, ...addresses, afterId, retainedKinds(addresses), new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), ...addresses, max)
     .map(r => { const x = r as { id: number; recipient: string; sender: string; question: number; answered: number; hand: number }; return { id: x.id, recipient: x.recipient, sender: x.sender, question: x.question === 1, answered: x.answered === 1, hand: x.hand === 1 }; });
 }
 
@@ -159,7 +163,7 @@ export function backlogRows(store: MsgStore, addresses: readonly string[], nowMs
 export function foldOwnBacklog(d: FoldDeps): FoldReport {
   const run = `${d.now.toISOString().replace(/[-:]/gu, '').slice(0, 13)}-${up(d.address).toLowerCase()}`;
   const out: FoldReport = { run, scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 };
-  const addresses = [...new Set([d.address, ...(d.aliases ?? [])].map(up))];
+  const addresses = replyAddresses(d.address, d.aliases);
   if (!tickHasTime()) return { ...out, deferred: true };
   let cursor = readInboxCursor(d.cursorFile) ?? 0;
   let rows: ReturnType<typeof backlogRows> = [];
@@ -184,7 +188,7 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
   const seen = (id: number, recipient: string): boolean => {
     try {
       d.store.recordReceipt({ messageId: id, recipient, state: 'delivered', source: 'loop-agent', reason });
-      return recordInboxSeen(d.store, id, recipient, { reason });
+      return recordInboxSeen(d.store, id, recipient, { reason, now: d.now });
     } catch { return false; }
   };
   const bySender = new Map<string, number[]>();
@@ -277,10 +281,10 @@ export function undoBacklogFold(store: MsgStore, run: string): { receipts: numbe
   const rows = store.db.query(`SELECT DISTINCT message_id AS id, recipient FROM msg_receipts WHERE source = 'loop-agent' AND reason = ?`).all(reason) as Array<{ id: number; recipient: string }>;
   let acks = 0;
   for (const r of rows) {
-    const other = store.db.query(`SELECT 1 FROM msg_receipts WHERE message_id = ? AND recipient = ? AND state IN ('seen','accepted','rejected','done') AND NOT (source = 'loop-agent' AND reason = ?) LIMIT 1`).get(r.id, r.recipient, reason);
+    const other = store.db.query(`SELECT 1 FROM msg_receipts WHERE message_id = ? AND recipient = ? AND state IN ('seen','accepted','rejected','done') AND NOT (source = 'loop-agent' AND (reason = ? OR reason LIKE ?)) LIMIT 1`).get(r.id, r.recipient, reason, `${reason}:%`);
     if (!other) acks += store.db.query(`DELETE FROM msg_message_acks WHERE message_id = ? AND recipient = ? AND status = 'acked'`).run(r.id, r.recipient).changes;
   }
-  const receipts = store.db.query(`DELETE FROM msg_receipts WHERE source = 'loop-agent' AND reason = ?`).run(reason).changes;
+  const receipts = store.db.query(`DELETE FROM msg_receipts WHERE source = 'loop-agent' AND (reason = ? OR reason LIKE ?)`).run(reason, `${reason}:%`).changes;
   const notes = (store.db.query(`SELECT id FROM msg_messages WHERE refs_json LIKE ?`).all(`%"own-inbox-fold:${run}"%`) as Array<{ id: number }>).map(r => r.id);
   return { receipts, acks, notes };
 }
@@ -457,7 +461,7 @@ export async function runOwnInboxPass(d: OwnInboxPassDeps): Promise<OwnInboxPass
   const disposeMode = d.noFold || d.answerOnly ? 'off' : (d.disposeMode ?? 'auto');
   if (disposeMode !== 'off' && tickHasTime()) {
     try {
-      const addresses = [...new Set([d.address, ...(d.aliases ?? [])].map(up))];
+      const addresses = replyAddresses(d.address, d.aliases);
       const policy = readInboxDispositionPolicy();
       const bounded = Number.isFinite(tickTimeoutMs(Infinity));
       const cursorFile = d.disposeLedgerFile ? `${d.disposeLedgerFile}.cursor` : undefined;

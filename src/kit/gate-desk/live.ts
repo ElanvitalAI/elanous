@@ -1,6 +1,7 @@
 // kit/gate-desk live — the desk's IO: the kinds file, the guardian's room, the detached runner, and the executors
 // (pregate-light · e4-evidence · sim-scene). Every heavy run goes to a remote host the desk picked from the guardian's room
 // (gate-remote checkout · isolated test universe) — the HQ host only pushes the commit and reads the result (no local tests).
+import { judgeFleet } from './judge-fleet.js';
 import { greenPregateSteps, loadReceiptDeltaPolicy, type PregateDeltaLink } from '../../cli/receipt-delta.js';
 import { selectPregateDelta } from '../../cli/receipt-cli.js';
 import type { SpawnSyncReturns } from 'node:child_process';
@@ -37,8 +38,12 @@ function observeHostLive(o: { host: string; signal: 'push' | 'ssh'; ok: boolean;
   const ob = require('../host-liveness/observations.js') as typeof import('../host-liveness/observations.js');
   ob.recordHostObservations([ob.hostObservation({ ...o, source: 'gate-desk', by: 'gate-desk' })]);
 }
+import { gatePlacement } from './placement.js';
 import { deskRoot } from './paths.js';
 import { pregateKpiRow, type PregateKpiReceipt, type PregateKpiRow } from './index.js';
+import { loadCapacityPolicy as loadHostCapacity, type CapacityFact } from '../resource-facts/capacity.js';
+import { loadTscRadiusPolicy } from '../tsc-radius/live.js';
+import { effectiveReserveGb } from '../tsc-radius/slot-ledger.js';
 import { hostRoom, type LaneHost } from '../stage-slots/index.js';
 import { KNOB, resolveKnob, type KnobCarrier } from '../resource-facts/cap-knobs.js';
 export { deskRoot } from './paths.js';
@@ -59,10 +64,31 @@ export function recordDeskMailCase(stateRoot: string, address: string, id: numbe
   }
 }
 
-function roomWithFacts(room: readonly RoomHost[], nowMs: number): RoomHost[] {
+// The radius is unknown until checkout. Budget the ordinary affected tsc, including
+// fallback from tsgo. The remote ledger still decides admission for wider programs.
+export function pregateTscRoom(room: readonly RoomHost[], facts: ReadonlyMap<string, CapacityFact>, nowMs: number, store?: DeskStore): RoomHost[] {
+  const { slots } = loadTscRadiusPolicy();
+  const maxAgeMs = loadHostCapacity().maxFactAgeMin * 60_000;
+  return room.map(h => {
+    const fact = facts.get(h.host.toLowerCase());
+    const availableGb = fact?.memAvailGb;
+    const age = nowMs - Date.parse(fact?.loadAt ?? '');
+    if (!(age >= 0 && age <= maxAgeMs) || availableGb == null || !Number.isFinite(availableGb) || availableGb < 0) return h;
+    const total = (fact?.guardian?.capacity as { memGb?: unknown } | undefined)?.memGb;
+    // Without a measured total, keep the full reserve.
+    const reserveGb = typeof total === 'number' && Number.isFinite(total) && total > 0 && total >= availableGb
+      ? effectiveReserveGb({ totalGb: total, availableGb }, slots) : slots.memReserveGb;
+    const tscSlots = Math.max(0, Math.floor((availableGb - reserveGb) / slots.gb.affected));
+    if (!tscSlots) store?.event({ ev: 'pregate-tsc-memory-short', host: h.host, availableGb, reserveGb, needGb: slots.gb.affected });
+    return { ...h, tscSlots };
+  });
+}
+
+function roomWithFacts(room: readonly RoomHost[], nowMs: number, lane?: string, store?: DeskStore): RoomHost[] {
   const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
   const byHost = new Map(rf.resourceFacts({ now: new Date(nowMs) }).hosts.map((f) => [f.host.toLowerCase(), f] as const));
-  return room.map((h) => {
+  const rows = lane === 'pregate' ? pregateTscRoom(room, byHost, nowMs, store) : room;
+  return rows.map((h) => {
     const f = byHost.get(h.host.toLowerCase());
     return f ? { ...h, hq: f.hq, fleet: f.roles.includes('hand'), roles: f.roles, tags: f.tags } : { ...h, tags: undefined };
   });
@@ -102,7 +128,7 @@ export function liveRoom(lane: string, nowMs = Date.now(), stateRoot?: string, s
     // GATE-DESK 2b: active hosts the guardian leased for this lane (room row) that the stage-slots room does not list yet
     const known = new Set(laneHosts.map((h) => h.host));
     const leased = leasedRoom(latestRoom(readCapRows(capacityLedgerPath(stateRoot ?? effectiveStateRoot()))), lane, known);
-    return roomWithFacts([...base, ...leased], nowMs);
+    return roomWithFacts([...base, ...leased], nowMs, lane, store);
   } catch { return []; }
 }
 const effectiveStateRoot = (): string => (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
@@ -120,6 +146,7 @@ function readLiveTestSlots(nowMs: number, stateRoot: string): { cap: number; hos
 export function liveDispatchRoom(stateRoot: string, nowMs: number, store?: DeskStore) {
   const testSlots = readLiveTestSlots(nowMs, stateRoot);
   return {
+    place: gatePlacement(nowMs, store ?? liveDeskStore(stateRoot)),
     room: (lane: string) => liveRoom(lane, nowMs, stateRoot, store),
     laneCap: (lane: string) => lane === 'pregate' ? testSlots?.cap ?? null : null,
     laneHostOrder: (lane: string) => lane === 'pregate' ? testSlots?.hostOrder ?? null : null,
@@ -203,7 +230,7 @@ export function liveSameHeadGreen(): (pr: number, head: string) => SameHeadRecei
 
 /** PREGATE-STALE-HEAD-AUTOCANCEL: the shared open-PR snapshot (gh-governor · file only, no GitHub call) as desk facts · older than
  *  the governor's snapshot.stale_max_sec, or unreadable → null (the desk cancels nothing). `target` defaults to the land repo. */
-export function liveDeskPrHeads(stateRoot: string, nowMs: number, target?: { slug: string | null }): PrHeadFacts | null {
+export function liveDeskPrHeads(stateRoot: string, nowMs: number, target?: { slug: string | null }, accept?: (p: import('../gh-governor/open-pr-snapshot.js').OpenPrRecord) => boolean): PrHeadFacts | null {
   try {
     const g = require('../gh-governor/index.js') as typeof import('../gh-governor/index.js');
     const snap = require('../gh-governor/open-pr-snapshot.js') as typeof import('../gh-governor/open-pr-snapshot.js');
@@ -213,7 +240,7 @@ export function liveDeskPrHeads(stateRoot: string, nowMs: number, target?: { slu
     const f = snap.readOpenPrSnapshotFile(stateRoot, { slug });
     if (!f || f.fetchedAt > nowMs || nowMs - f.fetchedAt > pol.snapshot.staleMaxSec * 1000) return null; // not-policy: unit conversion
     const heads = new Map<number, string | null>();
-    for (const p of f.prs) if (Number.isInteger(p.number)) heads.set(p.number, typeof p.headRefOid === 'string' && /^[a-f0-9]{40}$/iu.test(p.headRefOid) ? p.headRefOid : null);
+    for (const p of f.prs) if (Number.isInteger(p.number) && (!accept || accept(p))) heads.set(p.number, typeof p.headRefOid === 'string' && /^[a-f0-9]{40}$/iu.test(p.headRefOid) ? p.headRefOid : null);
     for (const k of f.skipped ?? []) if (!heads.has(k.number)) heads.set(k.number, null);
     return { fetchedAtMs: f.fetchedAt, heads };
   } catch { return null; }
@@ -235,7 +262,7 @@ export function liveSubmitAsk(store: DeskStore, kinds: JobKinds, stateRoot: stri
   return { answered, submitted, staleCancelled };
 }
 
-function deskRegistryHosts(nowMs: number): ReadonlySet<string> {
+export function deskRegistryHosts(nowMs: number): ReadonlySet<string> {
   try {
     const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
     const schema = rf.loadHostTagSchema();
@@ -260,14 +287,16 @@ export function liveDispatch(stateRoot: string, nowMs = Date.now(), boundary?: {
   const unmeasured = overrun ? overrun.unmeasuredHosts(stateRoot, nowMs) : new Set<string>();
   const held = (job: Job): string | null => phase.held(job) ?? (overrun ? overrun.heldCellReason(stateRoot, job.params.cell, nowMs) : null);
   const measuredRoom = (rows: readonly RoomHost[]): readonly RoomHost[] => (unmeasured.size ? rows.filter((h) => !unmeasured.has(h.host)) : rows);
+  const room = (lane: string) => measuredRoom(boundary ? roomWithFacts(boundary.room(lane), nowMs) : capacity.room(lane));
+  const registry = deskRegistryHosts(nowMs);
   const report = dispatchOnce(store, kinds, {
     rosterRoot: stateRoot,
     nowMs, runnerHost: hostname(), observeHost: observeHostLive, held,
     alive: (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } },
     kill: (pid) => { process.kill(pid, 'SIGTERM'); },
     ...capacity,
-    room: (lane: string) => measuredRoom(boundary ? roomWithFacts(boundary.room(lane), nowMs) : capacity.room(lane)),
-    registryHosts: () => deskRegistryHosts(nowMs),
+    room, registryHosts: () => registry,
+    judgeFleet: () => judgeFleet(stateRoot, nowMs, room, registry),
     poll: boundary?.launch ?? ((job) => liveLaunch(job)),
     launch: boundary?.launch ?? ((job) => liveLaunch(job)),
     answered: (job) => answeredBySameHead(job, liveSameHeadGreen(), kinds.kinds.get(job.kind)?.reaskTokens ?? []),
@@ -391,7 +420,7 @@ export function liveLaunch(job: Job, spawnFn: typeof spawnElanous = spawnElanous
 /** OP-PHASE (구독 확장): the desk pass follows the phase — kind order = job-kinds.yaml priority + the GATE-DESK phase knob
  *  prio_shift_<kind> (agent.yaml phase: · lower = earlier) · RECOVERY holds the queued jobs of the cause (a job kind named in
  *  recovery.kinds · or a job whose cell / pr param is the cause's). Fail-open: no ledger / any error = the yaml order, nothing held. */
-export function liveDeskPhase(stateRoot: string, nowMs = Date.now()): { kinds(k: JobKinds): JobKinds; held(job: Job): string | null } {
+export function liveDeskPhase(stateRoot: string, nowMs = Date.now()): { scaleSlotsMax?: number; kinds(k: JobKinds): JobKinds; held(job: Job): string | null } {
   if (process.env.ELANOUS_PHASE_OFF === '1') return { kinds: (k) => k, held: () => null };
   try {
     const op = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
@@ -399,6 +428,7 @@ export function liveDeskPhase(stateRoot: string, nowMs = Date.now()): { kinds(k:
     const hold = op.liveRecoveryHold(stateRoot, nowMs);
     const { recoveryCovers } = require('../op-phase/index.js') as typeof import('../op-phase/index.js');
     return {
+      scaleSlotsMax: pol.scale_slots_max,
       kinds: (k) => deskKindsShifted(k, pol),
       held: (job) => {
         if (!hold) return null;
@@ -420,13 +450,13 @@ export function deskKindsShifted(k: JobKinds, policies: Readonly<Record<string, 
 }
 
 // ── executors ──────────────────────────────────────────────────────────────────────────────────────────────────────
-export type ExecOutcome = (JobResult & { failed?: boolean }) | { busy: string };
+export type ExecOutcome = (JobResult & { failed?: boolean; receipt?: Record<string, unknown> }) | { busy: string };
 const tail = (s: string, n = 600) => s.trim().slice(-n);
 const receiptPathOf = (stateRoot: string, key: string) => join(deskRoot(stateRoot), 'receipts', key, 'receipt.json');
 const writeReceipt = (path: string, body: unknown) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(body, null, 1)); };
 
 /** The evidence door's «reached no registered test host» refusal (release-checklist-read-cli dispatchChecklistEvidence). */
-export const E4_NO_HOST_REACHED = /등록 시험 호스트 어디에도 닿지 않았다/u;
+export const E4_NO_HOST_REACHED = /Reserved test host unavailable|등록 시험 호스트 어디에도 닿지 않았다/u;
 /** Pure: the why of an e4 run that printed no receipt — «infra …» when it reached no test host (nothing measured), else no receipt. */
 export function e4NoReceiptWhy(out: string, status: number | null): string {
   return E4_NO_HOST_REACHED.test(out) ? `infra no test host reached (exit ${status ?? 'signal'})` : `no receipt (exit ${status ?? 'signal'})`;
@@ -436,7 +466,8 @@ export function e4NoReceiptWhy(out: string, status: number | null): string {
 function execE4(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
   const { cell, version } = job.params;
   if (!cell || !version) return { rc: null, why: 'params cell · version required', failed: true };
-  const r = spawnElanousSync(['release', 'checklist', 'evidence', 'run', cell, '--version', version, '--host', job.host ?? '', '--json'],
+  const reservation = JSON.stringify({ root: deskRoot(stateRoot), key: job.key, attempt: job.attempt });
+  const r = spawnElanousSync(['release', 'checklist', 'evidence', 'run', cell, '--version', version, '--host', job.host ?? '', '--desk-reserved', reservation, '--json'],
     { encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, ELANOUS_TRACK: job.by } }) as SpawnSyncReturns<string>;
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   if (r.error && /ETIMEDOUT|timed out/u.test(String(r.error))) return { rc: null, why: `timeout ${Math.round(timeoutMs / 60_000)}m`, outTail: tail(out), failed: true };
@@ -445,15 +476,13 @@ function execE4(job: Job, stateRoot: string, timeoutMs: number): ExecOutcome {
   // SPOT-USERNS-JOB-MIRROR-ACCESS-FAIL: «no test host reached» = nothing measured (push-failed · busy · unreachable) — an infra outcome
   // (isInfraOutcome «infra …»), so the desk re-queues it elsewhere without burning an attempt instead of failing the cell's E4
   if (!parsed) return { rc: null, why: e4NoReceiptWhy(out, r.status), outTail: tail(out), failed: true };
-  const path = receiptPathOf(stateRoot, job.key);
-  writeReceipt(path, { kind: job.kind, key: job.key, attempt: job.attempt, params: job.params, ...parsed });
-  return { rc: typeof parsed.rc === 'number' ? parsed.rc : (r.status ?? null), outTail: tail(out, 300), receiptPath: path };
+  return { rc: typeof parsed.rc === 'number' ? parsed.rc : (r.status ?? null), outTail: tail(out, 300), receipt: parsed };
 }
 
 const shq = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 /** sim-scene: runNamedScene (every seed · build must carry #pr@head) with each seed run on the job's remote host at the
  *  build commit; the summary comes back to the local sim-evidence root so the judge reads it like before. */
-function execScene(job: Job, timeoutMs: number): ExecOutcome {
+function execScene(job: Job, timeoutMs: number, publish: Array<() => void>): ExecOutcome {
   const { world, scene, pr, head } = job.params;
   if (!world || !scene || !pr || !head || !job.host) return { rc: null, why: 'params world · scene · pr · head and a host required', failed: true };
   const se = require('../requirement-judge/sim-evidence.js') as typeof import('../requirement-judge/sim-evidence.js');
@@ -474,15 +503,21 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
   const installPwa = remoteInstallPwa(loadJobKinds(), job.kind); // DESK-SCENE-INSTALL-PWA
   // E4-SCENE-DESKTOP-DEPS: the packages this scene declares, read at the build on the first run — after fetchHead brought a PR head in
   const sp = require('../../ux-sim/sim-world/scene-packages.js') as typeof import('../../ux-sim/sim-world/scene-packages.js');
+  let transport: string | undefined;
   let busy: string | null = null;
   const passing = new Map<string, string>();
   const failing = new Map<string, string>(); // JUDGE-SCENE-FAIL-REASON: bound summaries of seeds that ran and did not pass
+  const staged = new Map<string, string>();
+  const moved = new Set<string>();
   const res = sr.runNamedScene({
-    policy, git, runRoot, buildSha, exists: scoped ? () => false : existsSync,
+    policy, git, runRoot, buildSha, exists: p => staged.has(p) || (!scoped && !moved.has(dirname(p)) && existsSync(p)),
     fetchHead: (n) => { git(['fetch', '-q', 'origin', `pull/${n}/head`]); },
     read: (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } },
-    moveAside: (from, to) => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, existsSync(to) ? `${to}.${Date.now()}` : to); },
-    ...(scoped ? {} : { write: (p: string, text: string) => { writeFileSync(p, text); } }),
+    moveAside: (from, to) => {
+      moved.add(from);
+      publish.push(() => { mkdirSync(dirname(to), { recursive: true }); renameSync(from, existsSync(to) ? `${to}.${Date.now()}` : to); });
+    },
+    ...(scoped ? {} : { write: (p: string, text: string) => { staged.set(p, text); } }),
     run: sp.withScenePackages((args) => git(args), buildSha, `${world}/${scene}`, (argv, installPackages) => {
       const runId = argv.includes('--run-id') ? argv[argv.indexOf('--run-id') + 1] ?? '' : '';
       const args = argv.filter((a) => !a.startsWith('--test')).map(shq).join(' ');
@@ -496,7 +531,10 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
       const left = Math.max(30_000, deadline - Date.now()); // not-policy: floor of one remote call
       const o = gr.runOnRemote({ repo: HQ_REPO_DIR, host: job.host!, mirror: settings.mirror, commit: buildSha ?? undefined, argv: ['sh', '-c', script], hostCap: gr.gateRemoteHostCap(settings, job.host!), timeoutMs: left, installPwa, ...(installPackages.length ? { installPackages } : {}) });
       if (o.kind === 'busy') { busy = `host ${job.host} busy (${o.occupied ?? '?'} slots)`; return { rc: 98, out: busy }; }
-      if (o.kind === 'infra') return { rc: 1, out: `infra ${o.reason}${o.stage ? ` @${o.stage}` : ''}` };
+      if (o.kind === 'infra') {
+        transport = `infra ${o.reason}${o.stage ? ` @${o.stage}` : ''}`;
+        return { rc: 1, out: transport };
+      }
       const stdout = o.stdout.toString('utf8');
       const m = /__GATE_DESK_SUMMARY_BEGIN__\n([\s\S]*?)\n?__GATE_DESK_SUMMARY_END__/u.exec(stdout);
       const summary = m?.[1]?.trim();
@@ -513,25 +551,18 @@ function execScene(job: Job, timeoutMs: number): ExecOutcome {
         passing.set(runId, summary!);
         return { rc: 0, out: '' };
       }
-      if (runId && summary) { const dir = join(runRoot, 'sim-world', runId); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'summary.json'), summary); }
+      if (runId && summary) staged.set(join(runRoot, 'sim-world', runId, 'summary.json'), summary);
       return { rc: o.rc, out: `${stdout.replace(m?.[0] ?? '', '')}${o.stderr.toString('utf8')}` };
     }, (why) => ({ rc: 1, out: why })),
   }, world, scene, Number(pr), head);
   if (busy) return { busy };
-  if (scoped && res.rc === 0) {
-    if (passing.size !== policy.minSeeds) return { rc: 1, why: 'sim receipt did not cover all required seeds' };
-    for (const [runId, summary] of passing) {
-      const dir = join(runRoot, 'sim-world', runId);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'summary.json'), summary);
-    }
-    return { rc: 0, simHead: head, outTail: tail(res.out, 400) };
-  }
-  if (scoped) for (const [runId, summary] of failing) {
-    const dir = join(runRoot, 'sim-world', runId);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'summary.json'), summary);
-  }
+  if (transport) return { rc: null, why: transport, failed: true };
+  if (scoped && res.rc === 0 && passing.size !== policy.minSeeds) return { rc: 1, why: 'sim receipt did not cover all required seeds' };
+  for (const [id, summary] of res.rc === 0 ? passing : failing) staged.set(join(runRoot, 'sim-world', id, 'summary.json'), summary);
+  publish.push(() => {
+    for (const [path, text] of staged) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); }
+  });
+  if (scoped && res.rc === 0) return { rc: 0, simHead: head, outTail: tail(res.out, 400) };
   return { rc: res.rc, outTail: tail(res.out, 400) };
 }
 
@@ -679,7 +710,7 @@ export function pregateUnmeasuredWhy(
     const raw = changedTscRaw ?? '';
     if (/\berror TS\d+/u.test(raw)) return null;
     if (step.signal) return `changed-tsc killed (${step.signal}) before any TS diagnostic`;
-    const refused = /TSC_SLOT refused [^\n]*reason=no-free-slot[^\n]*/u.exec(raw);
+    const refused = /TSC_SLOT refused [^\n]*reason=(?:no-free-slot|never-fits)\b[^\n]*/u.exec(raw);
     return refused ? `changed-tsc unmeasured: ${refused[0].slice(0, 160)}` : null;
   }
   if (failure === 'ratchet') {
@@ -1398,6 +1429,24 @@ function execLandFacts(job: Job, stateRoot: string, timeoutMs: number): ExecOutc
   }));
 }
 
+// The detached desk runner only deposits a repair goal. The conductor owns placement and the branch.
+function routeRepair(job: Job, root: string, now: number): ExecOutcome {
+  const { security4Hits } = require('../../judge-butler/done-when.js') as typeof import('../../judge-butler/done-when.js');
+  const { landRepairUnitGoal } = require('../elan-organ/form-source.js') as typeof import('../elan-organ/form-source.js');
+  const { liveRepairConductorFleet } = require('../elan-implement/live.js') as typeof import('../elan-implement/live.js');
+  const { head, branch } = job.params;
+  const pr = Number(job.params.pr);
+  const snapshot = liveDeskPrHeads(root, now, undefined, p => p.headRefName === branch && p.baseRefName === 'main'
+    && !p.isCrossRepository && !!p.files?.length && !security4Hits(p.files.map(f => f.path)).length
+    && !p.labels?.some(l => /security|sec-?4/i.test(l.name)));
+  if (!snapshot) return { busy: 'Waiting for an open PR snapshot' };
+  if (!head || !branch || snapshot.heads.get(pr) !== head || job.by !== 'PR-LEAD')
+    return { rc: 1, failed: true, why: 'Repair head, branch or review scope changed' };
+  const goal = landRepairUnitGoal(pr, head, 'land-repair', 'Repair this PR on its existing branch');
+  const result = liveRepairConductorFleet(root).enqueue({ goal, owner: job.by, target: 'conductor' });
+  return result.ok ? { rc: 0, why: result.workerId } : { busy: result.refused };
+}
+
 export interface RunJobOnceOpts {
   /** JOB-RUN-ATTEMPT-FENCE: the attempt the desk launched this runner for (`eln job run --attempt`). */
   readonly expectedAttempt?: number;
@@ -1438,13 +1487,15 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
   const landBin = opts.landBin ?? join(repoRoot(), 'bin', 'elanous.mjs');
   const scratch = kind.workspace === 'scratch' ? openJobScratch(store, key, opts.landBin ? { hqRoot: stateRoot } : {}) : null;
   let collected: RemoteHandle | undefined;
+  const publish: Array<() => void> = [];
   let out: ReturnType<typeof runPrFactsJob> | Pending;
   try {
     out = job.kind === 'pregate-light' ? (opts.execPregateLight ?? execPregateLight)(job, stateRoot, timeoutMs, opts.pregateBoundary, nowMs, handle => { collected = handle; })
+      : job.kind === 'pr-repair' ? routeRepair(job, stateRoot, nowMs())
       : job.kind === 'pr-facts' ? execPrFacts(job, timeoutMs, nowMs)
       : job.kind === 'land-facts' ? execLandFacts(job, stateRoot, timeoutMs)
       : job.kind === 'e4-evidence' ? execE4(job, stateRoot, timeoutMs)
-      : job.kind === 'sim-scene' ? execScene(job, timeoutMs)
+      : job.kind === 'sim-scene' ? execScene(job, timeoutMs, publish)
       : job.kind === 'land-run' ? execLand(job, stateRoot, timeoutMs, kind.staggerSec, landBin)
       : job.kind === 'land-finisher' ? execLandFinisher(job, stateRoot, timeoutMs, landBin)
       : job.kind === 'risk-dryrun' ? execRiskDryrun(job, stateRoot, timeoutMs)
@@ -1516,12 +1567,13 @@ export function runJobOnce(stateRoot: string, key: string, nowMs: () => number =
       });
     }
   }
-  if (!out.receiptPath && !out.failed) {
+  const { receipt, ...result } = out;
+  const done = finish(store, key, job.attempt, result, nowMs(), result.receiptPath || result.failed ? undefined : () => {
+    for (const commit of publish) commit();
     const path = receiptPathOf(stateRoot, key);
-    writeReceipt(path, { kind: job.kind, key, attempt: job.attempt, params: job.params, host: job.host, rc: out.rc, outTail: out.outTail ?? '' });
-    out = { ...out, receiptPath: path };
-  }
-  const done = finish(store, key, job.attempt, out, nowMs());
+    writeReceipt(path, { kind: job.kind, key, attempt: job.attempt, params: job.params, host: job.host, rc: result.rc, outTail: result.outTail ?? '', ...receipt });
+    return path;
+  });
   if (collected && done?.remoteRun?.id === collected.id && (done.status === 'done' || done.status === 'failed')) {
     if (!markCollected(collected)) store.event({ ev: 'remote-ack-lost', key, id: collected.id });
   }
@@ -1635,7 +1687,7 @@ export function deskCapacityLine(last: Pick<ScaleTickReport, 'at' | 'lanes'> & {
   return `desk ${last.at} (${age}${tick})${progressNote ? ` · ${progressNote}` : ''}: ${last.lanes.map((l) => `${l.lane} 줄 ${l.queued} · room ${l.room} · 실행 ${l.running} · 임대 ${l.held} · need ${l.needSlots} → ${l.action}`).join(' | ')}`;
 }
 /** The gate-desk loop agent's main tick (node kind gate-desk.scale): demand → request rows only — never a lease, never a run. */
-export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number } = {},
+export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudgetSec?: number; scaleSlotsMax?: number } = {},
   boundary?: { room(lane: string): readonly RoomHost[]; laneCap(lane: string): number | null }): ScaleTickReport {
   const t0 = Date.now(); const now = o.nowMs ?? t0;
   // r1: an earlier tick that never finished (killed at the watchdog · threw) → one diagnostic row naming its step, before this tick
@@ -1660,7 +1712,8 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   enter('jobs');
   try {
   // same kinds as dispatch (the phase may change a kind's slots / lane) — else the «one room» drifts apart again
-  const kinds = liveDeskPhase(stateRoot, now).kinds(loadJobKinds()); const policy = loadCapacityPolicy();
+  const phase = liveDeskPhase(stateRoot, now);
+  const kinds = phase.kinds(loadJobKinds()); const policy = loadCapacityPolicy();
   // same running set as dispatch after its reap: a running job whose runner on this host is gone holds no slot
   const runnerHost = hostname();
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -1695,7 +1748,7 @@ export function liveScaleTick(stateRoot: string, o: { nowMs?: number; tickBudget
   const statePath = join(deskRoot(stateRoot), 'scale-state.json');
   let state: ScaleState = { lanes: {} };
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) as ScaleState; } catch { /* first tick */ }
-  const plan = planScale({ jobs, kinds, policy, room, hostRoom, kindHostRoom, kindHostFree, capRoom, laneHostFree, rows, state, nowMs: now });
+  const plan = planScale({ scaleSlotsMax: o.scaleSlotsMax ?? phase.scaleSlotsMax, jobs, kinds, policy, room, hostRoom, kindHostRoom, kindHostFree, capRoom, laneHostFree, rows, state, nowMs: now });
   appendCapRows(stateRoot, plan.requests);
   atomicJson(statePath, plan.state);
   const report: ScaleTickReport = { at: new Date(now).toISOString(), lanes: plan.lanes, requested: plan.requests.map((r) => ({ id: r.id, kind: r.kind, lane: r.lane, slots: r.slots })),
@@ -1814,7 +1867,7 @@ export function liveGuardianCapacity(stateRoot: string, nowMs = Date.now()): Cap
   const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
   const readiness = require('../host-readiness/index.js') as typeof import('../host-readiness/index.js');
   const spots = unanswered(rows).some(r => r.kind === 'scale-up')
-    ? { roles, hosts: rf.resourceFacts({ now: new Date(nowMs) }).hosts, gate: readiness.liveReadinessGate(nowMs) }
+    ? { roles, hosts: rf.resourceFacts({ now: new Date(nowMs), fresh: true }).hosts, gate: readiness.liveReadinessGate(nowMs) }
     : undefined;
   const decision = decideCapacity({ rows, policy, nowMs, candidates, paidHostCounts, spots, failures, planCapSlots,
     leases: leases.map((l) => ({ id: l.id, host: l.host, state: l.state, at: l.stoppedAt ?? l.startedAt ?? l.requestedAt, endsAt: l.endsAt ?? null })),

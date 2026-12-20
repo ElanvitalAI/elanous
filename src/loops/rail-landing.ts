@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+import { readJsonlTail } from '../kit/qa-ledger/ledger-live.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import { landingPolicy, policies } from './rail-landing-policy.js';
 import type { Facts } from './trigger-facts.js';
@@ -13,15 +15,20 @@ function git(repo: string, ...args: string[]) {
 }
 
 export function mainHead(repo: string) {
-  const refs = git(repo, 'for-each-ref', '--format=%(objectname)', 'refs/heads/main', 'refs/remotes/origin/main').trim().split('\n');
-  const [local, remote] = refs;
-  if (!remote || local === remote) return local;
-  const base = git(repo, 'merge-base', local!, remote).trim();
-  if (base !== local && base !== remote) throw new Error('Divergent main refs');
-  return base === local ? remote : local;
+  // Verify the fetched commit independently. A single enumerated ref could be either side.
+  const remote = git(repo, 'rev-parse', '--verify', 'refs/remotes/origin/main^{commit}').trim();
+  try {
+    const local = git(repo, 'rev-parse', '--verify', 'refs/heads/main^{commit}').trim();
+    if (local !== remote) git(repo, 'merge-base', '--is-ancestor', remote, local);
+    return local;
+  } catch {
+    // Missing objects and disconnected shallow histories cannot prove a fast-forward.
+    return remote;
+  }
 }
 
 export interface Landing {
+  candidates?: { sha: string; at: number; stages: string[] }[];
   pair: string; batch: string; shas: string[]; oldest: number; due: number; risks: string[]; docs: boolean;
 }
 let cache: { key: string; value: Landing } | undefined;
@@ -38,7 +45,9 @@ export function inspectLanding(repo: string, installed: string, main: string): L
     const matchers = patterns.map(x => new Bun.Glob(x));
     return (path: string) => matchers.some(g => g.match(path));
   };
-  const excluded = globs(p.excluded), ops = globs(p.ops_paths);
+  const stages = Object.entries(p.leverage_paths).map(([id, paths]) => ({ id, matches: globs(paths) }));
+  const candidates: Landing['candidates'] = [];
+  const excluded = globs(p.excluded), ops = globs([...p.ops_paths, ...Object.values(p.leverage_paths).flat()]);
   const { parseSecurity4Policy, security4Hits } = require('../judge-butler/done-when.js') as typeof import('../judge-butler/done-when.js');
   const security = parseSecurity4Policy(table);
   const irreversible = globs(p.risky.irreversible), migration = globs(p.risky['data-migration']);
@@ -57,33 +66,79 @@ export function inspectLanding(repo: string, installed: string, main: string): L
       if (!header) continue;
       if (!files.some(f => { const path = f.replace(/^\n/, ''); return path && !excluded(path) && (ops(path) || risk(path)); })) continue;
       const [sha, time] = header.split(' ');
+      const touched = stages.filter(s => files.some(f => {
+        const path = f.replace(/^\n/, '');
+        return !excluded(path) && s.matches(path);
+      })).map(s => s.id);
+      if (touched.length) candidates.push({ sha: sha!, at: Number(time) * 1000, stages: touched });
       shas.push(sha!); times.push(Number(time) * 1000);
     }
     if (!times.length) throw new Error('Missing operations landing time');
   }
   const pair = base + '..' + main;
-  const value = { pair, batch: shas.length ? base + '..' + shas[0] : pair, shas, risks,
-    docs: paths.length > 0 && !runtime.length, oldest: Math.min(...times), due: Math.max(...times) + p.debounce_min * minute };
+  // Continuous arrivals must not postpone a decision past the lag alarm.
+  const oldest = Math.min(...times);
+  const due = Math.min(Math.max(...times) + p.debounce_min * minute, oldest + p.lag_card_min * minute);
+  const value = { candidates, pair, batch: shas.length ? base + '..' + shas[0] : pair, shas, risks,
+    docs: paths.length > 0 && !runtime.length, oldest, due };
   cache = { key, value };
   return value;
 }
 
 export const receipts = (root: string) => join(root, 'loops/rail-on-condition.jsonl');
 export const decisions = (root: string) => join(root, 'loops/rail-on-landing.jsonl');
-function rows(path: string): { batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }[] {
+interface Receipt { authorized?: boolean; at: string; urgent?: string; recovery?: string; batch: string; pair: string; decision?: string; card?: string; lag?: boolean; delivered?: boolean }
+function rows(path: string): Receipt[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s));
 }
 export function verdict(root: string, l: Landing) {
   return rows(decisions(root)).find(r => r.batch === l.batch)?.decision;
 }
-export function landingFacts(l: Landing, now: Date, root?: string): Facts {
+// The installed..main range drops a watched SHA as soon as HQ installs it or a descendant.
+function leverage(root: string, l: Landing, history: Receipt[], p: ReturnType<typeof landingPolicy>) {
+  if (!l.candidates?.length) return;
+  const minutes = readJsonlTail<{ table?: { id: string; state: string }[] }>(join(root, 'cos/council/minutes.jsonl'), 2).at(-1);
+  const red = new Set(minutes?.table?.filter(r => r.state === 'red').map(r => r.id));
+  const { bulkHeld } = require('../worker/fleet-canary-ledger.js') as typeof import('../worker/fleet-canary-ledger.js');
+  if (bulkHeld(root)) red.add('canary');
+  const { projectRail, readRailRows } = require('../kit/stage-ledger/rail.js') as typeof import('../kit/stage-ledger/rail.js');
+  const outcome = projectRail(readRailRows(root)).lastByKind.rail?.outcome;
+  if (outcome === 'failed' || outcome === 'refused') red.add('rail');
+  const handedOff = new Set(history.filter(r => r.recovery === 'handoff').map(r => r.urgent));
+  const watched = new Set(history.map(r => r.urgent));
+  return [...l.candidates].reverse().find(c => !handedOff.has(c.sha) &&
+    (watched.has(c.sha) || c.stages.filter(id => red.has(id)).length > p.leverage_threshold));
+}
+
+export const railWhy = (sha: string, retry: boolean) => 'leverage ' + (retry ? 'retry ' : '') + sha;
+function recoveryFacts(root: string, urgent: { sha: string; at: number }, history: Receipt[], now: number, slo: number): Facts {
+  const watched = history.filter(r => r.urgent === urgent.sha);
+  if (now < urgent.at + slo) return {};
+  const retry = watched.find(r => r.recovery === 'retry');
+  type Step = { recoveryKey: string; builtin?: string; nodeId: string; outcome: string; blocker?: string };
+  const why = railWhy(urgent.sha, !!retry);
+  const steps = readJsonlTail<Step>(join(root, 'ops-graphs/rail.jsonl'), landingPolicy().step_tail)
+    .filter(s => s.recoveryKey === why && !s.nodeId.startsWith('unlock-'));
+  const last = steps.at(-1);
+  const failed = last && ['fail', 'error', 'partial', 'denied'].includes(last.outcome);
+  if (retry && !failed && !last?.blocker && now < Date.parse(retry.at) + slo) return {};
+  return { 'rail.recoveryDue': true, 'rail.recovery': retry ? 'handoff' : 'retry',
+    'rail.blocker': last?.blocker ?? (last?.builtin === 'checked' ? 'install' : last?.nodeId ?? 'lock') };
+}
+
+export function landingFacts(l: Landing, now: Date, root?: string, lastAt?: string | null): Facts {
   const ahead = !!l.shas.length;
   const lag = ahead ? Math.floor((+now - l.oldest) / minute) : 0;
   const facts: Facts = { 'rail.opsAhead': ahead, 'rail.opsDueAt': ahead ? new Date(l.due).toISOString() : undefined,
     'rail.opsLagMin': lag, 'rail.risky': !!l.risks.length };
   if (!root) return facts;
   const history = rows(receipts(root));
+  const p = landingPolicy();
+  const last = Date.parse(lastAt ?? '');
+  const urgent = leverage(root, l, history, p);
+  if (ahead) facts['rail.opsDueAt'] = new Date(urgent ? urgent.at :
+    Math.max(l.due, Number.isFinite(last) ? last + p.spacing_min * minute : l.due)).toISOString();
   const card = history.find(r => r.batch === l.batch && r.card)?.card;
   const decided = verdict(root, l);
   const undelivered = decided && decided !== 'reject' && decided !== 'skipped-docs-only'
@@ -94,6 +149,64 @@ export function landingFacts(l: Landing, now: Date, root?: string): Facts {
     const entry = new DecisionLedger({ stateDir: root }).show(card);
     pending = entry.status !== 'open' || +now >= Date.parse(entry.dueAt!);
   }
-  return { ...facts, 'rail.edge': l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : ''), 'rail.installPending': (pending || !!undelivered) && ahead,
-    'rail.docsOnly': pending && l.docs, 'rail.lagDue': ahead && lag >= landingPolicy().lag_card_min && !history.some(r => r.pair === l.pair && r.lag) };
+  // Keep the prior authorization's deadline even if a newer batch is still awaiting council.
+  const recovery = urgent && history.some(r => r.urgent === urgent.sha && r.delivered && r.authorized)
+    ? recoveryFacts(root, urgent, history, +now, p.install_slo_min * minute) : {};
+  const edge = l.pair + '/' + (card ?? 'initial') + (undelivered ? '/deliver' : '');
+  const reported = history.some(r => (r.batch === l.batch && r.urgent) || (r.pair === l.pair && r.lag));
+  return { ...facts, ...recovery, 'rail.urgent': urgent?.sha, 'rail.edge': edge + (recovery['rail.recovery'] ?? ''),
+    'rail.installPending': (pending || !!undelivered) && ahead, 'rail.docsOnly': pending && l.docs,
+    'rail.lagDue': ahead && !reported && lag >= p.lag_card_min };
+}
+
+export function landingRefusalOwner(): string {
+  try { return landingPolicy().owner; }
+  catch {
+    // The landing policy itself may be unreadable. Ask the supervising graph's owner.
+    return parse(readFileSync(join(policies, '../triggers/rail-on-condition.yaml'), 'utf8')).loop.owner;
+  }
+}
+
+export class LandingDecisionRefusal extends Error {
+  override name = 'LandingDecisionRefusal';
+  constructor(readonly base: string, main: string, reason: string) {
+    super(`LandingDecisionRefusal: ${reason} for ${base}..${main}. Check rail-on-condition and rail-on-landing.jsonl.`);
+  }
+}
+
+/** A decision authorizes its measured base and head only. Order by main, never by receipt time.
+ * A later landing (even a risky one) cannot invalidate or extend an already approved prefix. */
+export function decidedMain(root: string, repo: string, installed: string, main: string): string {
+  if (!/^[a-f0-9]{7,40}$/i.test(installed)) throw new Error('Unknown installed SHA');
+  const base = git(repo, 'rev-parse', '--verify', installed).trim();
+  git(repo, 'merge-base', '--is-ancestor', base, main);
+  if (base === main) return base;
+  let history: ReturnType<typeof rows>;
+  try { history = rows(decisions(root)); }
+  catch { throw new LandingDecisionRefusal(base, main, 'unreadable landing ledger'); }
+  const byHead = new Map<string, { batch: string; decision: string }>();
+  let heldBatch: string | undefined;
+  for (const row of history) {
+    if (typeof row?.pair !== 'string' || typeof row.batch !== 'string'
+      || !row.pair.startsWith(base + '..') || !row.batch.startsWith(base + '..')) continue;
+    if (!['auto', 'council-approve', 'council-timeout-default', 'reject', 'skipped-docs-only'].includes(row.decision ?? '')) continue;
+    byHead.set(row.pair.slice(base.length + 2), { batch: row.batch, decision: row.decision! });
+  }
+  if (!byHead.size) throw new LandingDecisionRefusal(base, main, 'missing landing decision');
+  try {
+    for (const sha of git(repo, 'rev-list', '--first-parent', base + '..' + main).trim().split('\n')) {
+      const receipt = byHead.get(sha);
+      if (!receipt) continue;
+      const range = inspectLanding(repo, base, sha);
+      if (range.batch !== receipt.batch) continue;
+      if (receipt.decision === 'reject' || receipt.decision === 'skipped-docs-only') {
+        if (receipt.decision === 'reject' || range.docs) heldBatch ??= range.batch;
+        continue;
+      }
+      if (!range.risks.length || receipt.decision !== 'auto') return sha;
+    }
+    // A hold for an earlier batch cannot hide a missing decision on new operations.
+    if (heldBatch && inspectLanding(repo, base, main).batch === heldBatch) return base;
+  } catch { throw new LandingDecisionRefusal(base, main, 'unmeasured landing range'); }
+  throw new LandingDecisionRefusal(base, main, 'no valid landing decision');
 }

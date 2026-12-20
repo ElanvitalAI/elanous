@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TC-PIPELINE-CONDUCTOR-PROOF": {
+      "expect": "green",
+      "greenSince": "TC-PIPELINE-CONDUCTOR",
+      "reason": "TC orders the front stage, verifies throughput and escalates once."
+    },
+    "supervisors/GOAL-TC-CONDUCTOR-UNMEASURED-HOLD-PROOF": {
+      "expect": "green",
+      "greenSince": "TC-CONDUCTOR-UNMEASURED-HOLD",
+      "reason": "Missing upstream measurements and measured downstream deficits receive separate orders."
+    }
+  }
+}

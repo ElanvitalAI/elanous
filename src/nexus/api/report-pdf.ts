@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DaemonToolSurface } from '../../boot/daemon-tools/types.js';
+import { reportTypst, NON_PRINTING } from '../../kit/elan-organ/report-typst.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import { effectiveStateRoot } from '../../instance/resolve.js';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
@@ -22,8 +23,6 @@ const REPORT_SPEC: LLMToolSpec = {
     properties: { title: { type: 'string' }, markdown: { type: 'string' } },
   },
 };
-
-const NON_PRINTING = /[\p{Cf}\u0000-\u0008\u000b-\u001f\u007f]/gu;
 
 interface ReportPdfSessionLedger {
   schema: 1;
@@ -133,28 +132,6 @@ function isUnsafeReportText(input: string): boolean {
   return redactSecretText(text) !== text || CREDENTIAL_MARKER.test(text) || INTERNAL_PATH.test(text);
 }
 
-
-function typstString(value: string): string {
-  return JSON.stringify(value.replace(NON_PRINTING, ''));
-}
-
-function reportTypst(title: string, markdown: string): string {
-  const blocks = markdown.split(/\r?\n/).map((line) => {
-    if (!line.trim()) return '';
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (heading) return `#heading(level: ${heading[1]!.length}, ${typstString(heading[2]!)})`;
-    const bullet = /^\s*[-*+]\s+(.+)$/.exec(line);
-    if (bullet) return `#list(${typstString(bullet[1]!)})`;
-    return `#block(${typstString(line)})`;
-  });
-  return [
-    '#set page(paper: "a4", margin: 24mm)',
-    '#set text(font: ("NanumGothic", "Nanum Gothic", "Apple SD Gothic Neo", "Noto Sans CJK KR", "DejaVu Sans"), size: 11pt)',
-    `#align(center + horizon, text(size: 26pt, weight: "bold", ${typstString(title)}))`,
-    '#pagebreak()',
-    ...blocks,
-  ].join('\n');
-}
 
 async function publishReport(
   title: string,

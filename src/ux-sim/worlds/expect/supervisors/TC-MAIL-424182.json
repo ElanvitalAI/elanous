@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424182": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-424182",
+      "reason": "COS reminder preserves the evidence and done or blocked boundary."
+    }
+  }
+}

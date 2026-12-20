@@ -20,13 +20,6 @@ difficulty:
 
 # The worker kind a ready cell goes to (DSP), in order: the first kind with an idle worker gets it (kit/dispatch · kinds are
 # declared in graphs/policies/dispatch.yaml workers.kinds · the per-kind mix weights stay there, rewritten from attribution).
-# 대표 12-01 08:0x: hard ⊕ medium P0 → Claude Code hands (HAND-CC · claude-hand) · medium ⊕ easy → agy hands (Gemini · about half the
-# price · HAND-AGY · agy-hand) · the rest → GLM hand tabs (eln · hand-tab / remote-hand) · codex hands get no new cell until the
-# codex default window resets (12-02 16:00 KST) · eln GLM hands shrink (they come after agy in every row).
-# OR-HANDS-FIRST-CLASS (대표 12-01 17:0x «open router 로 적극 glm, gemini neon 등 사용» ⊕ «동시 구현·랜딩·리뷰·게이트 슬롯 최대치» ⊕
-# «지금처럼 codex 구독이 없을 때에는 적극 사용해도 괜찮습니다»): while codex is out (the codex-hand pause row below), the eln hand
-# tabs (OpenRouter Gemini neon ⊕ GLM) take cells right after Claude on hard and FIRST on medium / easy — the idle eln hands pick up
-# work at once. Revert when the codex-hand pause row is deleted or expires: back to the agy-first rows (git history · #this PR).
 runtimes:
   tiers:
     hard: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
@@ -38,38 +31,16 @@ runtimes:
     medium: [claude-hand, hand-tab, remote-hand, agy-hand, codex-hand]
   # A paused kind gets no new cell until `until` (its open cells finish). Expired rows are ignored (no edit needed at reset).
   pause: []
-    # HAND-ACTIVE-POOL (대표 12-01 11:3x ⊕ 11:4x 정정): codex hands stay closed past the reset (codex 3 accounts 100% · terra = OP
-    # only). Claude Code ⊕ agy hands are the MAIN hands (subscriptions with headroom — use them on purpose). Reopen = delete the row.
-    # (대표 12-03 21:5x «codex 손 정지 지금 풀기» — 12-01 정지는 구독 여유가 없어서였다 · 지금 codex 3계정 주간 0~1%)
 
-# HAND-ACTIVE-POOL (대표 12-01 11:3x «grok 구독으로 개발 2 탭 · GLM 2 탭» ⊕ 11:4x «Claude Code·agy 는 손 탭으로 · 지금 메인»):
-# the eln hand tabs (hand-tab / remote-hand) that take new cells = exactly `size`, each pinned to one model by `/model <alias>`
-# (no relaunch · models.<id> = how many run that model · sums to size). Claude Code ⊕ agy hands are NOT counted here — they are
-# the main hands, paced by their own fuel (claude_code.fuel · accounts.yaml agy). Every other eln hand tab (terra · luna · glm
-# plan · any other model): DSP assigns 0 new cells · its open cell finishes to PR ready ⊕ receipt · the tab stays open, idle.
-# grok = weekly subscription (accounts.yaml grok · 4% used at 12-01 11:3x) · or-glm = OpenRouter credits (budget/floor there).
-# OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): 4 → 12 — the idle eln hand tabs (HAND-01·02·03·04·06·11·12·14·15·16 at 17:0x) all take
-# cells, most of them on OpenRouter (credits · accounts.yaml openrouter daily budget/floor) · grok keeps its 2 subscription tabs.
-# LLM-COST-DOWN (대표 12-01 22:5x «OR 과소비 · neon 줄이고 glm · 구현 luna·glm flash» ⊕ 23:1x «glm 구독과 grok 구독 그리고 luna
-# openrouter 로 분산»): the 12 tabs run the zai GLM plan (glm-flash · glm) ⊕ grok subscription · one OpenRouter GLM flash tab ·
-# or-hydrogen (was or-neon) only on the coordinator seats (roles.yaml seat tier), never a hand tab.
-# LLM-SUBSCRIPTION-PACING (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기 · 난이도 낮은 건 luna»): the codex subscription is
-# back (3 accounts · 12-02~12-09) — terra 4 · luna 2 tabs join; uses.yaml terra.hands_when: subscription allows it while codex is
-# open · the three accounts even out by the llm-accounts route (lowest pace first) and mix.yaml paces them (~14 %/day each).
-# HANDS-POOL-DYNAMIC (대표 12-03 17:5x «손 풀은 다이나믹하게 · 기존 풀을 승계해야» ⊕ 16:5x «CC 구독 넉넉 · 문제없이 사용» ⊕ 17:3x «코덱스
-# 구독이 다 놀고 있다»): this block is the LIMIT, not the live pool. The live pool is computed every hand-pool tick by GUARDIAN
-# (supply owner · kit/resource-facts/active-pool-dynamic.ts) from live facts — a brain whose subscription is out gets 0 · a paid
-# brain gets 0 unless `paid: allow` · size = min(size, live hand panes, Σ open caps) — and persisted under the state root
-# (<state>/loop-agents/guardian/active-pool.json) so a rail / install never resets it; DSP reads that record (clamped to these
-# limits) and falls back to these limits only when no record exists yet. size = max seats · models = per-brain caps (Σ ≥ size,
-# so the seats of an exhausted subscription shift to the others). ACP claude:/agy: hands are paced by their own window
-# (worker-fleet.yaml profile.brains own-window) and never count here. The mix is GUARDIAN's ⊕ eln OP's to tune.
-# HANDS-POOL-44 (대표 12-03 22:46 «codex 구독이 많이 남았으니 손을 많이 늘려서»): codex weekly 1% → limit 30 → 44 · terra 16 → 28 ·
-# grok 2 → 4. GUARDIAN still zeroes a brain whose subscription is out (glm 100% today) — the limit only lifts the ceiling.
+# CEO 12-17 equal subscription routes, 12-06 window pace, 12-10 generous agy use. Guardian assigns
+# seats each converge tick by account fuel and mix.yaml pace. Credits require exhausted subscriptions
+# and paid: allow. An ops-value models map with --why limits the mix until unset or expired.
 active_pool:
+  paced: true
+  acp: [gemini-acp, claude-acp]
   size: 44
-  models: { terra: 28, luna: 12, glm-flash: 2, glm: 2, grok: 4 }
-  spread: per-host   # the two of each model sit on different hosts when there are two
+  models: {}
+  spread: per-host
   others: no-new-cell
   paid: off          # a credits-billed brain (OpenRouter) gets 0 live seats unless `allow`
 
@@ -96,25 +67,6 @@ models:
   # `or-neon` ran google/gemini-4-hydrogen — renamed to the model it runs. `or-neon` stays a deprecated alias in the catalog
   # (catalog.yaml or-hydrogen.deprecated_aliases) so an old ledger / directive name still resolves.
   or-hydrogen: { route: or-hydrogen }
-# HAND-MODEL-MIX (대표 11-30 08:0x «손탭은 glm · glm flash 까지 섞어 모델을 다양하게 · codex 구독을 아껴야 · 난이도별로 배정»):
-# easy = flash first and never codex · medium = glm before codex · hard = glm before luna. Codex is the last resort.
-# TERRA-OP-ONLY (대표 12-01 11:3x «eln OP 빼고는 terra 사용을 안 하도록» · codex 3계정 100%): no tier names terra — terra is the OP
-# seat's model only (uses.yaml op-seat · lint: terra outside op-seat = error). The model row stays declared for that one seat.
-# HAND-ACTIVE-POOL (대표 12-01 11:3x ⊕ 11:4x): the eln hand tabs run grok and or-glm only (hard/medium: Claude Code · agy hands go
-# first by runtimes.tiers above, then these tabs: grok → or-glm · easy: agy hands, then or-glm).
-# OR-HANDS-FIRST-CLASS (대표 12-01 17:0x): hard = Gemini neon first (the strongest OpenRouter model · Claude Code hands still go first by
-# runtimes.tiers) · medium / easy = GLM first (cheap) · grok last = the subscription the walk falls back to when OpenRouter's daily
-# budget or floor stops credits (uses.yaml implement walks credits-by-balance first while codex is out).
-# ROLE-MODEL-TIERS-MIX (대표 12-01 18:0x «역할별 모델 등급 · 믹스» → «일단 시작»): the tier → model order is no longer written here — it
-# is derived from roles.yaml (hand-hard · hand-medium · hand-easy) for the live codex subscription phase (order ⊕ fallback, kept to
-# the models above). No subscription (now · LLM-COST-DOWN 대표 12-01 22:5x): hard = glm → grok → or-glm → or-hydrogen · medium = glm ⊕
-# glm-flash → grok → or-glm · easy = glm-flash → glm → grok → or-glm-flash · subscription back: terra joins hard / medium
-# (`eln llm policy show` prints both).
-# codex 보호 (OP 11-30 · 대표 «codex 구독을 아껴야» ⊕ 11-20 «크레딧 무서워 멈추지 말 것 · OR 적극»): in these tiers the models
-# these payers bill come last — every other model of the tier gets both steps first (OpenRouter credits before codex headroom).
-# LLM-SUBSCRIPTION-PACING (대표 12-02 17:2x «protect_subscription 은 페이스 규칙과 충돌하지 않게»): a protected payer whose window burns
-# slower than unless_pace_below (mix.yaml pace · best account) is NOT put last — an under-used codex window gets used. A live
-# mix.yaml hand row replaces this rule altogether (the pace factors keep codex from running out early).
 protect_subscription: { payers: [openai-codex], tiers: [easy, medium], unless_pace_below: 1.0 }
 
 # Claude Code hands (CLAUDE-SUBSCRIPTION-HANDS · 대표 11-30 06:5x). Accounts and homes = accounts.yaml claude (one table).
@@ -150,8 +102,6 @@ claude_code:
     pace_band: 0.25
     sample_min_gap_min: 30
     sample_max_age_min: 90
-  # CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x): max 4 → 0 · start 1 → 0 — no Claude Code hand is paced up (the `eln policy override
-  # claude skip` never reached kit/claude-hands). Revert = the Claude weekly reset (12-18) AND 대표 approval → max 4 · start 1.
   scale:
     min: 0
     max: 0

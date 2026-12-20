@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SMALLFIX-1219-48042-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-SMALLFIX-1219-48042-PROOF",
+      "reason": "PR #48042 smallfix repair proof: absorbed #48212 (eca8a685f081) on hand103/doctor-remedy-chaos, verified DOCTOR-REMEDY-CHAOS battery, doctor-remedy-ports-validation, and updates unit tests."
+    }
+  }
+}

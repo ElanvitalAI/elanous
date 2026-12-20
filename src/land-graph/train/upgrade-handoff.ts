@@ -3,9 +3,11 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import type { UpgradePending } from '../../kit/serve-upgrade-watch/index.js';
+import { remainingReservations, type BoardingIdentity, type BoardingVerdicts } from './boarding-verdict.js';
 import type { QueueLine } from './queue.js';
 
 export interface TrainReservations {
+  identities?: Record<number, BoardingIdentity>;
   files: string[];
   prs: number[];
 }
@@ -59,7 +61,7 @@ export function liveReservations(transfer: HandoffId & { reserved: TrainReservat
 export type TrainMergeLockResult<T> = { ok: true; value: T } | { ok: false; reason: 'deadline' | 'aborted' };
 
 /** Serialize landing across workers using the same kernel lock as the other landing lanes. */
-export async function withTrainMergeLock<T>(file: string, run: () => Promise<T>, options: {
+export async function withTrainMergeLock<T>(file: string, run: (lockFd: number) => Promise<T>, options: {
   retryMs: number; timeoutMs: number; signal?: AbortSignal;
   now?: () => number; sleep?: (ms: number) => Promise<void>;
 }): Promise<TrainMergeLockResult<T>> {
@@ -75,7 +77,7 @@ export async function withTrainMergeLock<T>(file: string, run: () => Promise<T>,
         unlock();
         return { ok: false, reason: 'deadline' };
       }
-      try { return { ok: true, value: await run() }; } finally { unlock(); }
+      try { return { ok: true, value: await run(unlock.fd) }; } finally { unlock(); }
     }
     const remaining = deadline - now();
     if (remaining <= 0) return { ok: false, reason: 'deadline' };
@@ -168,11 +170,11 @@ export async function superviseTrainServe(o: {
           return;
         }
         o.ledger({ event: 'train.upgrade-worker-ready', identity, successor: Boolean(upgrade) });
+        clearTimeout(timer); // Ready workers may wait through a long merge or repair before the offer.
         if (upgrade) {
           readyUpgrade = upgrade;
           send(active, { kind: 'retire', upgrade });
         } else {
-          clearTimeout(timer);
           active = child;
           warming = undefined;
           send(child, { kind: 'start' });
@@ -254,7 +256,13 @@ export async function superviseTrainServe(o: {
   }
 }
 
+export interface WorkerChannel {
+  send(message: FromWorker): void;
+  listen(receive: (message: ToWorker) => void): void;
+}
+
 export function trainWorker(o: {
+  channel?: WorkerChannel;
   identity: string;
   installed: () => { id: string; versionDir: string } | undefined;
   retryMs: number;
@@ -269,15 +277,22 @@ export function trainWorker(o: {
   let transfer: Transfer | undefined;
   let outgoing: Transfer | undefined;
   let finishOffer: ((accepted: boolean) => void) | undefined;
+  let verdicts: BoardingVerdicts | undefined;
   let firstIntake = false;
   let firstCompose = false;
-  const send = (message: FromWorker) => process.send!(message);
+  const channel: WorkerChannel = o.channel ?? {
+    send: message => process.send!(message),
+    listen(receive) {
+      process.on('message', value => receive(value as ToWorker));
+      process.once('disconnect', () => process.exit(1));
+    },
+  };
+  const send = (message: FromWorker) => channel.send(message);
   let wakeRetirement!: () => void;
   const newWake = () => new Promise<void>(resolve => { wakeRetirement = resolve; });
   let wake = newWake();
   const ready = new Promise<void>(resolve => {
-    process.on('message', (value: unknown) => {
-      const message = value as ToWorker;
+    channel.listen(message => {
       if (message.kind === 'start') {
         transfer = message.transfer;
         reserved = transfer?.reserved ?? emptyReservations();
@@ -300,15 +315,15 @@ export function trainWorker(o: {
         retryAt = Date.now() + o.retryMs;
       }
     });
-    process.once('disconnect', () => process.exit(1));
     send({ kind: 'ready', identity: o.identity });
   });
 
   return {
     ready, get wake() { return wake; },
     reserve: (): TrainReservations => {
-      if (!o.reserveFile || !transfer || (!reserved.files.length && !reserved.prs.length)) return reserved;
-      return liveReservations({ ...transfer, reserved }, o.reserveFile);
+      const current = remainingReservations(reserved, verdicts);
+      if (!o.reserveFile || !transfer || (!current.files.length && !current.prs.length)) return current;
+      return liveReservations({ ...transfer, reserved: current }, o.reserveFile);
     },
     /** Retiring: what this worker still holds (a finished train · a car given back to the queue leaves it). */
     update(live: TrainReservations): void {
@@ -344,7 +359,7 @@ export function trainWorker(o: {
       if (!outgoing) return;
       const { from, to, releasedAt, reserved } = outgoing;
       o.ledger({ event: 'train.upgrade-restart', from, to, drainSec: (Date.now() - releasedAt) / 1000,
-        inFlightPrs: reserved.prs, ...extra });
+        ...extra, inFlightPrs: remainingReservations(reserved, verdicts).prs });
     },
     composed() {
       if (!transfer || firstCompose) return;
@@ -358,11 +373,12 @@ export function trainWorker(o: {
     scanEnd() {
       send({ kind: 'scan-end' });
     },
-    intake() {
+    intake(read?: BoardingVerdicts) {
+      verdicts = read;
       if (!transfer || firstIntake) return;
       firstIntake = true;
       const { from, to, releasedAt, reserved: old } = transfer;
-      o.ledger({ event: 'train.upgrade-handoff', from, to, releasedAt, gapSec: Math.max(0, Date.now() - releasedAt) / 1000, inFlightPrs: old.prs });
+      o.ledger({ event: 'train.upgrade-handoff', from, to, releasedAt, gapSec: Math.max(0, Date.now() - releasedAt) / 1000, inFlightPrs: remainingReservations(old, verdicts).prs });
     },
   };
 }

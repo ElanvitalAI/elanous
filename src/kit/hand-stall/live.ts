@@ -7,6 +7,8 @@
 // WORKER-UNIFY: hands = the census. Which hands exist (seat · pane address · host) and which hosts did not answer come from
 //   ONE liveWorkerCensus() call (src/worker/census.ts) — the same set DSP and GUARDIAN read, VM hands bound only as seat-registry
 //   rows included. Each hand's status/activity facts come from the census' own pane listing (census.panes), looked up by address.
+import { parseAddress } from '../../els/address.js';
+import { paneSeatOf } from '../../seat/hand-pool-live.js';
 import { zombieSince } from '../stall-elan/zombie.js';
 import { zombieObservations } from '../stall-elan/zombie-live.js';
 import { handsUnknown, type WorkerCensus } from '../../worker/census.js';
@@ -41,6 +43,7 @@ export interface HandStallLive {
 
 /** A hand the run doctor reads: a census hand with a live pane ⊕ that pane's row from the listing (status · activity facts). */
 export interface HandStallCandidate {
+  readonly duplicateTabs: number;
   readonly seat: string;
   readonly address: string;
   readonly host?: string;
@@ -57,19 +60,27 @@ export interface HandStallCandidate {
 export function handStallCandidates(
   census: Pick<WorkerCensus, 'profiles' | 'unobserved' | 'sourceErrors'>,
   rows: readonly Readonly<Record<string, unknown>>[] | null,
+  conflicts = new Map<string, readonly string[]>(),
 ): { candidates: HandStallCandidate[] | null; unobserved: { seat: string; host: string }[] | null } {
   if (rows === null || handsUnknown(census)) return { candidates: null, unobserved: null };
   const byAddress = new Map<string, Readonly<Record<string, unknown>>>();
   for (const r of rows) if (typeof r.address === 'string' && r.address) byAddress.set(r.address, r);
   const candidates: HandStallCandidate[] = [];
   for (const p of census.profiles) {
-    if (p.body !== 'hand' || !p.address) continue;
-    const row = byAddress.get(p.address);
+    if (p.body !== 'hand') continue;
+    const tabs = [...byAddress.values()].filter(r => r.state !== 'exited' && (r.address === p.address || paneSeatOf(r) === up(p.id)));
+    const owners = tabs.filter(r => r.driveHolder === true);
+    const seat = up(p.id);
+    if (owners.length > 1) conflicts.set(seat, owners.map(r => String(r.address)));
+    if (owners.length === 1) conflicts.delete(seat);
+    if (conflicts.has(seat)) continue; // No fallback to the registry until a single holder is observed.
+    const row = owners.length === 1 ? owners[0] : (p.address && byAddress.get(p.address)) || tabs[0];
     if (!row) continue; // not in this listing — no facts to classify from (the next tick reads it)
-    const host = p.host ?? (typeof row.host === 'string' && row.host ? row.host : undefined);
-    candidates.push({ seat: up(p.id), address: p.address, ...(host ? { host } : {}), row });
+    const host = typeof row.host === 'string' && row.host ? row.host : p.host;
+    candidates.push({ seat: up(p.id), duplicateTabs: Math.max(0, tabs.length - 1), address: String(row.address), ...(host ? { host } : {}),
+      row });
   }
-  return { candidates: candidates.sort((a, b) => a.seat.localeCompare(b.seat)), unobserved: census.unobserved.map(u => ({ seat: up(u.seat), host: u.host })) };
+  return { candidates: candidates.sort((a, b) => a.seat.localeCompare(b.seat)), unobserved: census.unobserved.filter(u => !conflicts.has(up(u.seat))).map(u => ({ seat: up(u.seat), host: u.host })) };
 }
 
 async function mapLimit<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -100,7 +111,7 @@ export async function pendingApprovals(nowMs: number, lookbackMin: number): Prom
 }
 
 /** The live hand views — WORKER-UNIFY: the hands are the census' (one liveWorkerCensus call), never a second pool read. */
-export async function liveHandStall(input: { now?: number; lookbackMin: number; readConcurrency?: number; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> }): Promise<HandStallLive> {
+export async function liveHandStall(input: { conflicts?: Map<string, readonly string[]>; now?: number; lookbackMin: number; readConcurrency?: number; readScreens?: (addresses: readonly string[], concurrency: number) => Promise<ReadonlyMap<string, string | null>> }): Promise<HandStallLive> {
   const now = input.now ?? Date.now();
   const approvals = await pendingApprovals(now, input.lookbackMin);
   let picked: ReturnType<typeof handStallCandidates> = { candidates: null, unobserved: null };
@@ -109,10 +120,12 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
     const { liveWorkerCensus } = await import('../../worker/census.js');
     cli = await import('../../els/federation-client.js');
     const census = await liveWorkerCensus({ now });
-    picked = handStallCandidates(census, census.panes ?? null);   // the census' own listing — one read per tick
+    picked = handStallCandidates(census, census.panes ?? null, input.conflicts);   // the census' own listing — one read per tick
   } catch { picked = { candidates: null, unobserved: null }; }
   if (picked.candidates === null || cli === null) return { views: null, approvals, unobserved: picked.unobserved };
   const candidates = picked.candidates;
+  try { reconcileHandHolders(candidates); }
+  catch (e) { console.error('Hand holder reconciliation failed', e); }
   const els = cli;
   const hands = new Map<string, NonNullable<HandView['hand']>>();
   try {
@@ -214,7 +227,7 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
   try {
     const concurrency = input.readConcurrency ?? 4;
     const screens = await input.readScreens?.(candidates.map(c => c.address), concurrency);
-    await mapLimit(candidates, concurrency, async ({ row, seat, address, host }) => {
+    await mapLimit(candidates, concurrency, async ({ row, seat, address, host, duplicateTabs }) => {
       const status = row.status && typeof row.status === 'object' ? row.status as { state?: unknown; reason?: unknown; detail?: unknown; since?: unknown } : undefined;
       const screen = screens ? screens.get(address) ?? null : await els.federationReadScreen(address).catch(() => null);
       const hand = hands.get(seat); const block = blocks.get(seat); const approval = approvals.get(seat);
@@ -263,7 +276,7 @@ export async function liveHandStall(input: { now?: number; lookbackMin: number; 
           withoutCellMin: zombie.policy.workingWithoutCellMin, unackedMin: zombiePolicy.unackedMin, claimed: claimedBySeat.has(seat) })
         : undefined;
       const reported = zombie?.pool.get(seat);
-      views.push({
+      views.push({ duplicateTabs,
         seat, address, ...(host ? { host } : {}),
         ...(onset === undefined ? {} : { zombieSince: onset }),
         ...(zombie?.quarantined.has(seat) ? { quarantined: true } : {}),
@@ -341,4 +354,16 @@ export function blockSignalsBySeat(
     if (!prev || prev.sinceMs < at) out.set(up(b.by), { cell: b.cell, on: up(b.decisionOwner ?? b.on), ...(b.kind ? { kind: b.kind } : {}), sinceMs: at });
   }
   return out;
+}
+
+export function reconcileHandHolders(candidates: readonly HandStallCandidate[], seatStateRoot?: string) {
+  const holders = new Map<string, { host: string; target: string }>();
+  for (const { seat, row, address } of candidates) {
+    if (row.driveHolder !== true || row.state === 'exited') continue;
+    const a = parseAddress(address);
+    if (a) holders.set(seat, { host: row.reach === 'local' ? 'local' : a.host, target: `els:${a.ws}/${a.tab}/${a.pane}` });
+  }
+  if (!holders.size) return;
+  const { syncSeatRegistryFromEls } = require('../../loops/msg-wake.js') as typeof import('../../loops/msg-wake.js');
+  return syncSeatRegistryFromEls([], new Set(), seatStateRoot ? { seatStateRoot } : {}, holders);
 }

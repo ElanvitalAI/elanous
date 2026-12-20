@@ -93,6 +93,16 @@ tools:
       darwin: ['/Applications/Antigravity.app']
     download: 'https://antigravity.google/download'
     human: 'download from antigravity.google/download · first run: accept the terms (optional data sharing off) · sign in with a personal Google account'
+  - id: git-bash
+    label: Git Bash
+    platforms: [win32]
+    optional: true
+    additive_when: winget
+    additive_human: 'Optional — install Git for Windows with elanous doctor --add git-bash'
+    additive_human_ko: '선택 — Git for Windows 설치: elanous doctor --add git-bash'
+    install:
+      win32: 'winget install --id Git.Git --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity'
+    download: 'https://gitforwindows.org/'
   # PowerShell 7 (대표 12-10 22:3x · UAC-ZERO-RESEARCH-1210 §8): in the default onboarding, never an administrator step, never blocking.
   # 1) winget → the MSIX (user scope · Windows updates it · Windows Terminal profile) 2) winget missing or failing → the ZIP of the
   # latest release into %LOCALAPPDATA%\Programs\PowerShell\7 + the user PATH 3) both fail → Windows PowerShell 5.1 keeps working

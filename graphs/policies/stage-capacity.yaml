@@ -50,12 +50,18 @@ sources:
 #   · train·land = 열차 큐. 쌓임 = queue ≥ min ∧ (queue ≥ ratio × 기준 ∨ 가장 오래된 대기 ≥ age_min) · 기준 = 그 단계 목표(hands 는 claimable
 #   목표 = 평소 버퍼) · Source(ratio 0.25 · age 30): 15분치 목표 물량 또는 반 시간 넘게 기다린 첫 줄 = 12-18 실측 리뷰 대기 108 · pregate 대기 ≥ 30 꼴
 # domain = liaison-map rnr 영역(그 A 가 단계 주인 · 그 단계 처리량을 주 KPI 로 읽는 기관) · doctor_stage = 병목 의사의 단계 이름(cos-capacity.yaml doctor.order).
+board:
+  room_load_limit: 1
+  rail_installs_per_hour: 1
+  doors: { supply: brd-ready-refill, hands: dsp-reassign, impl: assigner-relaunch, review: reviewer-swap, pregate: gate-room-request, judge: yellow-green-sign, train: land-repair-lane, land: land-repair-lane, rail-install: rail-now }
+
 stages:
   - { id: supply,  label: 칸 공급(claimable),   unit: 칸,   domain: 공급,      queue: { min: 3, ratio: 0 }, doctor_stage: supply, action: 'claimable 칸을 일하는 손 목표 × 2 까지 채운다(분해 · 선행 풀기 · 다음 판 당겨오기) — 지시→칸 수요는 COS→BRD' }
   - { id: hands,   label: 일하는 손,           unit: 손,   domain: 배정,      queue: { min: 1, ratio: 1, of: supply }, doctor_stage: supply, action: '노는 손에 준비 칸을 대신 잡아 준다(claim-for) — 손이 모자라면 수호자에게 용량 요청 행' }
   - { id: impl,    label: 구현(pregate 제출/h), unit: PR/h, domain: 구현-공급, queue: { min: 1, ratio: 0.8, of: hands }, doctor_stage: impl,   action: '일하는 손의 산출(pregate 제출)이 목표 미달 — 손별 마지막 push·제출을 읽고 멈춘 손은 RUN-DOCTOR, 칸 없는 손은 재배정' }
   - { id: pregate, label: pregate GREEN/h,     unit: PR/h, domain: pregate,   queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: test,   action: 'GREEN/h 미달 — 대기·room 을 읽고 room 이 묶음이면 수호자 증설 요청 행 · RED 상위 사유는 작성자에게' }
   - { id: review,  label: 리뷰 처리/h,         unit: PR/h, domain: 리뷰,      queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: review, action: '리뷰 처리/h 미달 — 0건 리뷰어 교체(reviewer-swap) · 리뷰어 용량(구독 pace)은 수호자 요청 행' }
+  - { id: judge, label: Judge, unit: cells/h, domain: 판정, queue: { min: 1, ratio: 0.25 }, doctor_stage: judge, action: 'Check missing evidence and re-request eligible signatures' }
   - { id: train,   label: 열차 적재/h,         unit: PR/h, domain: 착지,      queue: { min: 3, ratio: 0.25 }, doctor_stage: land,   action: '적재/h 미달 — green intake 건너뜀 사유 상위를 읽고 막힌 차를 수리 레인으로' }
   - { id: land,    label: 착지/h,              unit: PR/h, domain: 착지,      queue: { min: 3, ratio: 0.25 }, doctor_stage: land,   action: '착지/h 미달 — 거절 사유 상위 1위를 그 시간 안에 수리(순서 핀 · 수리 레인)' }
 
@@ -63,6 +69,8 @@ stages:
 # 비면 «굶주림»(starved · 빨강 아님 — 원인은 그 앞 단계). 판정이 갈리는 단계(처리량 미달)의 처리량·대기열이 미측정이면 판정 보류
 # (미측정 = 초록도 빨강도 아님 · 표에 이름이 남는다). 쌓인 대기열이 있는 미달 단계가 하나도 없으면 가장 앞의 미달 단계(굶주림의 원천)가
 # 가장 앞 빨강이다(r1n Ⓑ · 12-18 OP 결정).
+  - { id: rail-install, label: Rail install, unit: installs/h, domain: 파이프라인 공급, queue: { min: 1, ratio: 0 }, doctor_stage: rail-install, action: 'Check stalled install receipts and retry the approved rail' }
+
 verdict:
   only_when_land_below_target: true
 
@@ -134,6 +142,6 @@ council:
   # 참석 = 의장(owner_domain A) ⊕ 단계·기관 KPI·요청 주인 전부(liaison-map 에서 풀림) ⊕ also(영역 A) — 12-18 기준 OP·TC·BRD·DSP·RUN-DOCTOR·
   # TRAIN-MANAGER·REVIEW-LOOP·GATE-DESK·GUARDIAN·COS
   also_domains: [연락]               # OP
-  agenda: [stage_table, front_red, organ_kpis, capacity_requests]
+  agenda: [stage_table, every_red_order_or_reason, front_red, organ_kpis, capacity_requests]
   due_min: 120                  # 회의 Rx 의 기한 = 다음 회의(검증 창)
   table_max_age_min: 15         # 의사 표가 이보다 오래면 회의가 직접 다시 잰다

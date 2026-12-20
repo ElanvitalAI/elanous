@@ -76,7 +76,7 @@ function readReviewUse(uses: Obj, dir: string, errors: string[]): Obj {
 }
 
 /** Read the base files and resolve any referenced policy. present false = no pack at all (every file missing) · errors = a file missing, unreadable or not YAML. */
-export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: LlmPackRaw | null; errors: string[] } {
+export function readLlmPackRaw(dir = llmPackDir(), opts: { stateRoot?: string; now?: Date } = {}): { present: boolean; raw: LlmPackRaw | null; errors: string[] } {
   const got = LLM_PACK_FILES.map(f => [f, readOne(llmPackFile(f, dir))] as const);
   if (got.every(([, r]) => !r.present)) return { present: false, raw: null, errors: [`llm policy pack missing (${dir})`] };
   const errors: string[] = [];
@@ -90,7 +90,7 @@ export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: Llm
   else if (roles.present && roles.raw?.version !== 1) errors.push(`${join(dir, `${LLM_PACK_ROLES_FILE}.yaml`)}: version must be 1`);
   if (errors.length) return { present: true, raw: null, errors };
   const by = Object.fromEntries(got.map(([f, r]) => [f, r.raw!])) as Record<string, Obj>;
-  const accounts = withOpsValues('llm/accounts.yaml', by.accounts!) as Obj;
+  const accounts = withOpsValues('llm/accounts.yaml', by.accounts!, opts) as Obj;
   const uses = readReviewUse(by.uses!, dir, errors);
   // Review's grok ceiling is the same live account ceiling, not a second policy copy.
   const providers = accounts.providers as any;
@@ -102,10 +102,12 @@ export function readLlmPackRaw(dir = llmPackDir()): { present: boolean; raw: Llm
     review.blocked.grok.weekly_cap_percent = providers.grok.weekly_cap_percent;
   }
   // OPS-VALUES-LEDGER-DOORS: hands.yaml active_pool.size · models read the ledger overlay (`eln ops-value set llm/hands.yaml#…`).
-  const handsDoc = withOpsValues('llm/hands.yaml', by.hands!) as Obj;   // never throws (no ledger = the YAML as written)
+  const handsDoc = withOpsValues('llm/hands.yaml', by.hands!, opts) as Obj;   // never throws (no ledger = the YAML as written)
   const hands = expandCatalogRoutes(handsDoc, llmPackFile('hands', dir), () => loadLlmCatalog(packCatalogFile(dir)), errors);
   if (errors.length) return { present: true, raw: null, errors };
-  return { present: true, raw: { accounts, uses, hands, ...(roles.raw ? { roles: roles.raw } : {}) }, errors: [] };
+  // OP-SEAT-BRAIN-CHAIN: roles.yaml tiers.top (the eln OP seat's brain order) reads the ledger overlay too.
+  const rolesDoc = roles.raw ? withOpsValues('llm/roles.yaml', roles.raw, opts) as Obj : null;
+  return { present: true, raw: { accounts, uses, hands, ...(rolesDoc ? { roles: rolesDoc } : {}) }, errors: [] };
 }
 
 /** The catalog the pack resolves through: env LLM_CATALOG_FILE · else a catalog.yaml beside the pack (a scratch copy) · else the repo's. */

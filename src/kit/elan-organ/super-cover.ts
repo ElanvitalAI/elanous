@@ -19,6 +19,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { OwedRx } from './rx-actor.js';
+import { judgeDemand, type judgeCap } from './judge-caps.js';
 import type { FlowRead, SelfAuthority, SelfLever } from './self-breach-act.js';
 import { selfBreachLogPath } from './lever-pulls.js';
 
@@ -85,7 +86,7 @@ export function loadSuperCoverPolicy(path = SUPER_COVER_POLICY_PATH): SuperCover
 }
 
 /** A sub lever the super may pull: its id ⊕ the sub's authority decision ⊕ the body (null = not wired). */
-export interface SubLever { readonly id: string; readonly authority: SelfAuthority | null; readonly lever: SelfLever | null }
+export interface SubLever { readonly decision?: string; readonly id: string; readonly authority: SelfAuthority | null; readonly lever: SelfLever | null }
 /** The facts and doors one super's cover step reads — the live ports read the real ledgers; scenes inject. */
 export interface CoverPorts {
   /** liaison `up:` children of the super (the one relation source) */
@@ -106,7 +107,7 @@ export interface CoverPorts {
    *  door ⊕ the TC-row hook ⊕ a super's cover · #47630 r1 must 1) and every refusal (own-breach ⊕ TC-row hook · r1 must 2) */
   subLeverHour(sub: string, lever: string, nowMs: number): { refused: string | null; pulls: number };
   /** #47630 r1 must 1: a super's pull of a sub lever is recorded where the sub's doors count it (the shared lever log) */
-  notePull(sub: string, lever: string, row: { readonly at: string; readonly by: string; readonly ref: string; readonly ok: boolean; readonly why: string }): void;
+  notePull(sub: string, lever: string, row: { readonly budget?: ReturnType<typeof judgeCap>; readonly at: string; readonly by: string; readonly ref: string; readonly ok: boolean; readonly why: string }): void;
   /** the registry re-fire of the sub's loop */
   relaunch(sub: string, reason: string, now: Date): { ok: boolean; why: string };
   /** a direct (super-owned) lever body · null = not wired */
@@ -174,6 +175,7 @@ export function superCoverTick(o: { readonly stateRoot: string; readonly super: 
     closed: [] as Array<{ case: string; by: 'sub' | 'super' | 'card' }>, unmeasured: [] as string[], deferred: 0, incident: null as string | null };
   const rule = o.policy.supers[sup];
   if (!rule) return out;
+  let demand: ReturnType<typeof judgeDemand> | undefined;
   const p = selfBreachLogPath(o.stateRoot, sup);
   let rows: CoverRow[];
   try { rows = readCoverRows(p); } catch (e) { out.incident = `${(e instanceof Error ? e.message : String(e)).slice(0, 200)} — cover 0 until the line is repaired`; return out; }
@@ -311,10 +313,12 @@ export function superCoverTick(o: { readonly stateRoot: string; readonly super: 
         if (!sl.lever) { log('cover-skipped', step, sl.id, `not wired in ${e.sub}'s body`); continue; }
         const h = o.ports.subLeverHour(e.sub, sl.id, nowMs);
         if (h.refused) { log('cover-skipped', step, sl.id, `${e.sub} was refused this hour: ${h.refused.slice(0, 160)}`); continue; }
-        if (sl.authority.perHourMax !== null && h.pulls >= sl.authority.perHourMax) { log('cover-skipped', step, sl.id, `cap ${sl.authority.perHourMax}/h reached`); continue; }
+        const budget = sl.authority.guards && (demand ??= judgeDemand(o.stateRoot))(sl.decision ?? sl.id, sl.authority.guards, h.pulls);
+        const cap = budget?.cap ?? sl.authority.perHourMax;
+        if (cap !== null && h.pulls >= cap) { log('cover-skipped', step, sl.id, `cap ${cap}/h reached`); continue; }
         // r1b must 2 (OP 12-18): the pull is written into the sub's shared usage BEFORE it happens — a usage write that fails = act 0
         // (a pull the shared cap cannot see is never made) · a pull that then fails stays counted (conservative: never a free cap)
-        try { o.ports.notePull(e.sub, sl.id, { at, by: sup, ref: `cover:${sup}:${e.key}`, ok: true, why: 'reserved by the super cover before the pull' }); }
+        try { o.ports.notePull(e.sub, sl.id, { budget, at, by: sup, ref: `cover:${sup}:${e.key}`, ok: true, why: 'reserved by the super cover before the pull' }); }
         catch (x) { log('cover-failed', step, sl.id, `shared usage write failed — not pulled: ${(x instanceof Error ? x.message : String(x)).slice(0, 160)}`); continue; }
         let undo: string | undefined;
         try {
@@ -328,7 +332,7 @@ export function superCoverTick(o: { readonly stateRoot: string; readonly super: 
         log(r.ok ? 'cover-pulled' : 'cover-failed', step, sl.id, r.why, undo);
         // a failed pull is the sub's refusal memory too (its doors and the next cover read it) — best effort: the reserved row above
         // already counts the attempt, so a lost failure note frees nothing
-        if (!r.ok) { try { o.ports.notePull(e.sub, sl.id, { at, by: sup, ref: `cover:${sup}:${e.key}`, ok: false, why: r.why }); } catch { /* counted already */ } }
+        if (!r.ok) { try { o.ports.notePull(e.sub, sl.id, { budget, at, by: sup, ref: `cover:${sup}:${e.key}`, ok: false, why: r.why }); } catch { /* counted already */ } }
         if (r.ok) { acted = true; break; }
       }
     }
@@ -398,7 +402,7 @@ export function liveCoverPorts(stateRoot: string, now: Date, options?: HealLever
       return ids.map(({ id, authority }) => {
         let lever: SelfLever | null = null;
         try { lever = sb.SELF_LEVER_BODIES[id]?.(stateRoot, sub.toUpperCase()) ?? (rxBodies[id] ? sb.fromRxLever(rxBodies[id]!) : null); } catch { lever = null; }
-        return { id, authority: sb.loadSelfAuthority('tc', authority), lever };
+        return { id, decision: authority, authority: sb.loadSelfAuthority('tc', authority), lever };
       });
     },
     subLeverHour: liveSubLeverHour(stateRoot),
@@ -472,7 +476,7 @@ export function liveNotePull(stateRoot: string): CoverPorts['notePull'] {
     const { leverLogPath } = require('./lever-pulls.js') as typeof import('./lever-pulls.js');
     const f = leverLogPath(stateRoot, sub);
     mkdirSync(dirname(f), { recursive: true });
-    appendFileSync(f, `${JSON.stringify({ at: row.at, rx: row.ref, lever, result: row.ok ? 'pulled' : 'failed', why: row.why.slice(0, 400), by: row.by })}\n`);
+    appendFileSync(f, `${JSON.stringify({ at: row.at, rx: row.ref, lever, budget: row.budget, result: row.ok ? 'pulled' : 'failed', why: row.why.slice(0, 400), by: row.by })}\n`);
   };
 }
 

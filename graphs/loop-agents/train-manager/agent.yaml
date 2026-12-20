@@ -88,6 +88,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # command is a GATE-DESK land-run job (graphs/policies/job-kinds.yaml) collected by the next tick. Past this budget the tick submits
   # no new land (deferred · next tick) — well inside the land-graph recipe's run_timeout (1800 s) and the rail canary's land-tick-age.
   tick_budget_sec: 600
+  verb_watch: 1  # Watch this supervisor's completion against tick_budget_sec.
   # LAND-TICK-INFLIGHT-SERIAL-HOLD (12-07 실측: decide 1,817 s · 19 lands deferred · no decision row for 46 min): past this the decide
   # pass re-measures no PR (parked · next tick · cache kept) and in-flight lands are never re-measured — the tick ends, the 2-min
   # cooldown fires again, decision rows keep flowing (done-when: gap between ledger decision rows ≤ 5 min).
@@ -198,10 +199,6 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
 # pins — it never runs the land body (one land tick at a time · the tick lock). Old address LAND-STEWARD → TRAIN-MANAGER.
 supervises:
   - { graph: land-graph, kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next] }   # KPI-OWNERS: land-steward's four KPIs — one owner
-  # PR-TRIAGE (대표 11-29 21:4x): the PR triage graph (graphs/triggers/pr-triage.yaml) — every open PR into one class and its action.
-  # KPI values = land-graph/pr-triage.json `kpi` · maxima = graphs/policies/pr-aging.yaml triage.kpi (green_draft_prs_max 0 ·
-  # inactive_prs_max 0 · open_prs_max) · a breach is the graph's own trigger to act (ready · pregate · incident · close).
-  - { graph: pr-triage, kpis: [green_draft_prs, inactive_prs, open_prs] }
   # REVIEW-WAIVER-OWN-TICK (대표 12-06): the review waiver's own tick and its stale watch — one KPI: the last waiver decision's age.
   - { graph: review-waiver, kpis: [review_waiver_decision_age_min] }
   - { graph: review-waiver-stale-absent, kpis: [review_waiver_decision_age_min] }

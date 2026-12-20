@@ -22,7 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       appendKnob(path, [knobChange({
         elan, knob: 'retry_budget', from, to, clamp: [1, 8], reason: 'rx-42',
         verify_at: at(minute + 1).toISOString(), revert_if: 'failure_rate >= 5',
-      }, readKnobs(path), at(minute))]);
+      }, readKnobs(path), at(minute), policy.knob.freezeTtlMin)]);
     }
     function tick(minute: number, rate: number) {
       const result = sweepKnobs(readKnobs(file), at(minute), k => k === 'failure_rate' ? rate : null, policy, () => 'OP');

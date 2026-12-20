@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: VERB-EXECUTE-LIVE-EXECUTORS, module: src/ux-sim/sim-world/supervisors/VERB-EXECUTE-LIVE-EXECUTORS.ts }

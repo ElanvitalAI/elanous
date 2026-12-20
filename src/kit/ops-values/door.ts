@@ -14,9 +14,38 @@ type WholeFileCheck = (doc: unknown) => void;
 /** Per-file whole-policy check (cross-key rules the reader enforces · e.g. min_hands ≤ max_hands) — loaded before the write
  *  transaction so validation and the write run synchronously under one lock. Throws on an invalid document. */
 async function wholeFileCheck(file: string): Promise<WholeFileCheck> {
-  if (file === 'burst-actuators.yaml') { const m = await import('../hand-pool-scale/index.js'); return doc => { m.parseHandPoolScalePolicy(doc); }; }
+  if (file === 'burst-actuators.yaml') {
+    const m = await import('../hand-pool-scale/index.js'); const b = await import('../../loops/op-pulse-burst-actuate.js'); const { stringify } = await import('yaml');
+    return doc => { m.parseHandPoolScalePolicy(doc); b.parseBurstActuatorPolicy(stringify(doc)); };
+  }
   if (file === 'llm/mix.yaml') { const m = await import('../resource-facts/llm-mix.js'); return doc => { const r = m.parseMix(doc, file); if (r.errors.length) throw new Error(r.errors.join(' · ')); }; }
   if (file === 'llm/hands.yaml') { const p = await import('../resource-facts/llm-pack.js'); return doc => { p.activePoolOf({ accounts: {}, uses: {}, hands: doc as Record<string, unknown> }); }; }
+  // CAPACITY-OPS-VALUES: each capacity file's own strict parser (or its cross-key rule) — a value that would break the reader is refused
+  if (file === 'stage-slots.yaml') { const m = await import('../stage-slots/policy.js'); return doc => { m.parseStageSlotsPolicy(doc); }; }
+  if (file === 'hand-spawn.yaml') { const m = await import('../hand-spawn/policy.js'); return doc => { m.parseHandSpawnPolicy(doc); }; }
+  if (file === 'land-checks-remote.yaml') {
+    const { stringify } = await import('yaml');
+    const c = await import('../resource-facts/capacity.js'); const l = await import('../../land-graph/land-checks-remote.js');
+    return doc => { const t = stringify(doc); c.parseCapacityPolicy(t); l.parseLandChecksPolicy(t); };
+  }
+  // CAPACITY-OPS-VALUES PR 2 — text parsers get the re-serialised document
+  const text = async (): Promise<(d: unknown) => string> => { const { stringify } = await import('yaml'); return d => stringify(d); };
+  if (file === 'review-host-caps.yaml') {
+    const c = await import('../review-host-caps/index.js'); const r = await import('../../agent-substrate/review-placement.js');
+    return doc => { c.parseReviewHostCapsPolicy(doc); r.parseReviewPlacementPolicy(doc); };
+  }
+  if (file === 'pregate-host-spread.yaml') { const m = await import('../resource-facts/host-spread.js'); const t = await text(); return doc => { m.parseHostSpreadPolicy(t(doc)); }; }
+  if (file === 'gate-pool-elastic.yaml') { const m = await import('../../res-graphs/gate-pool-elastic.js'); const t = await text(); return doc => { m.parseGatePoolElasticPolicy(t(doc)); }; }
+  if (file === 'fleet-conductor.yaml') { const m = await import('../fleet-conductor/index.js'); const t = await text(); return doc => { m.parseFleetConductorPolicyText(t(doc)); }; }
+  if (file === 'ready-pool.yaml') { const m = await import('../../res-graphs/ready-pool.js'); const t = await text(); return doc => { m.parseReadyPoolPolicy(t(doc)); }; }
+  if (file === 'tick-spawn.yaml') return doc => {
+    const d = (doc ?? {}) as Record<string, unknown>;
+    if (typeof d.max_children === 'number' && typeof d.max_children_ceiling === 'number' && d.max_children_ceiling < d.max_children) throw new Error(`max_children_ceiling ${d.max_children_ceiling} < max_children ${d.max_children}`);
+  };
+  if (file === 'guardian-spot-workers/fleet.yaml') return doc => {
+    const f = ((doc ?? {}) as { fleet?: { min_workers?: unknown; max_workers?: unknown } }).fleet ?? {};
+    if (typeof f.min_workers === 'number' && typeof f.max_workers === 'number' && f.max_workers < f.min_workers) throw new Error(`fleet.max_workers ${f.max_workers} < fleet.min_workers ${f.min_workers}`);
+  };
   return () => {};
 }
 
@@ -31,9 +60,22 @@ function transitionError(reg: OpsRegistry, file: string, doc: unknown, rows: rea
   return null;
 }
 
-export interface WriteIn { readonly key: string; readonly value: string | OpsValue; readonly by: string; readonly why: string; readonly untilMs?: number | null }
+export interface WriteIn { readonly expected?: number; readonly key: string; readonly value: string | OpsValue; readonly by: string; readonly why: string; readonly untilMs?: number | null; readonly ref?: string | null }
+
+/** OPS-VALUE-AUDIT-WHY: the crown / decision id a write cites — `--ref` first, else the first `crown-…` / `dec-…` / `decision-…` id in the reason. */
+export function auditRefOf(why: string, ref?: string | null): string | null {
+  const r = ref?.trim();
+  if (r) return r;
+  return /\b((?:crown|decision|dec)-[A-Za-z0-9][\w.:-]*)/u.exec(why)?.[1] ?? null;
+}
 export interface WriteOut { readonly ok: boolean; readonly error?: string; readonly rev?: number; readonly prev?: OpsValue | null; readonly yamlDefault?: unknown; readonly value?: OpsValue }
-export interface DoorDeps { readonly stateRoot?: string; readonly root?: string; readonly now?: Date }
+export interface DoorDeps {
+  readonly stateRoot?: string; readonly root?: string; readonly now?: Date;
+  readonly expectedRev?: number;
+  readonly expectedKeyRev?: number;
+  /** Persist dependent state before the set becomes visible. Throw to roll back the ledger transaction. */
+  readonly beforeSetCommit?: (rev: number) => void;
+}
 
 function yamlDoc(root: string, file: string): unknown {
   return parse(readFileSync(join(policiesDir(root), file), 'utf8'));
@@ -44,15 +86,15 @@ function yamlDoc(root: string, file: string): unknown {
 export async function setOpsValue(w: WriteIn, deps: DoorDeps = {}): Promise<WriteOut> { return writeDoor('set', w, deps); }
 
 /** `eln ops-value unset` — back to the YAML default, under the same checks (the remaining values must still parse · audited). */
-export async function unsetOpsValue(key: string, by: string, why: string, deps: DoorDeps = {}): Promise<WriteOut> {
-  return writeDoor('unset', { key, value: '', by, why }, deps);
+export async function unsetOpsValue(key: string, by: string, why: string, deps: DoorDeps = {}, ref?: string | null): Promise<WriteOut> {
+  return writeDoor('unset', { key, value: '', by, why, ref }, deps);
 }
 
 async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promise<WriteOut> {
   const root = deps.root ?? repoRoot(); const stateRoot = deps.stateRoot ?? elanousStateRoot(); const now = deps.now ?? new Date();
   const { reg, error } = loadOpsRegistry(opsRegistryPath(root));
   if (!reg) return { ok: false, error: `ops-values registry: ${error}` };
-  const by = w.by.trim().toUpperCase(); const why = w.why.trim();
+  const by = w.by.trim().toUpperCase(); const why = (w.why ?? '').trim(); const ref = auditRefOf(why, w.ref);
   const rule = ruleFor(reg, w.key); const sp = splitKey(w.key);
   const check = rule ? await wholeFileCheck(rule.file) : () => {};
   let doc: unknown; let docError: string | null = null;
@@ -60,31 +102,42 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
   const store = OpsValueStore.open(stateRoot)!;
   try {
     const out = store.atomic((): WriteOut => {
-      const refuse = (e: string, v: unknown): WriteOut => { store.reject(w.key, v, by || '-', why || '-', `${op}: ${e}`, now.toISOString()); return { ok: false, error: e }; };
+      const refuse = (e: string, v: unknown): WriteOut => { store.reject(w.key, v, by || '-', why || '-', `${op}: ${e}`, now.toISOString(), { ref }); return { ok: false, error: e }; };
       if (reg.deferred[w.key] !== undefined) return refuse(`${w.key} is not ledger-adjustable yet (${reg.deferred[w.key]}) — its YAML stays canonical`, w.value);
       if (!rule || !sp) return refuse(`${w.key} is not a registered operating value (graphs/policies/ops-values.yaml keys) — a rule change is a PR`, w.value);
       if (!reg.writers.includes(by)) return refuse(`--by ${by || '(none)'} may not write operating values (writers: ${reg.writers.join(' · ')})`, w.value);
       if (!why) return refuse('--why is required (the CEO line or the reason)', w.value);
       if (docError) return refuse(docError, w.value);
       const live = store.current().filter(r => r.key !== w.key && rowLive(r, now.getTime()));
-      const prev = store.get(w.key)?.value ?? null;
+      const current = store.get(w.key);
+      if (deps.expectedKeyRev !== undefined && (current?.rev ?? 0) !== deps.expectedKeyRev)
+        return refuse(`${w.key} changed since observation`, w.value);
+      if (deps.expectedRev !== undefined && current?.rev !== deps.expectedRev) return refuse('operating value changed during write', w.value);
+      const prevRow = current; const prev = prevRow?.value ?? null;
+      // OPS-VALUE-AUDIT-WHY: «before» = the value readers saw — an expired ledger row no longer applies (the YAML default did)
+      const yamlNow = (rule && sp ? getPath(doc, sp.path) ?? null : null) as OpsValue | null;
+      const before = (prevRow && rowLive(prevRow, now.getTime()) ? prevRow.value : yamlNow) as OpsValue | null;
       if (op === 'unset') {
         if (prev === null) return refuse(`${w.key} has no ledger value (already the YAML default)`, null);
         const bad = transitionError(reg, rule.file, doc, live, now.getTime(), check);
         if (bad) return refuse(bad, null);
-        return { ok: true, rev: store.unset(w.key, by, why, now.toISOString())!, prev };
+        return { ok: true, rev: store.unset(w.key, by, why, now.toISOString(), { before, after: yamlNow, ref })!, prev };
       }
       if (w.untilMs !== undefined && w.untilMs !== null && w.untilMs <= now.getTime()) return refuse('--until is in the past', w.value);
       let value: OpsValue;
       try { value = typeof w.value === 'string' ? parseValueText(rule, w.value) : w.value; } catch (e) { return refuse(e instanceof Error ? e.message : String(e), w.value); }
       const yamlDefault = getPath(doc, sp.path);
+      if (w.expected !== undefined && w.expected !== (current && rowLive(current, now.getTime()) ? current.value : yamlDefault))
+        return refuse('operating value changed during request', value);
       const bad = checkValue(rule, w.key, value, yamlDefault);
       if (bad) return refuse(bad, value);
       const until = w.untilMs ? new Date(w.untilMs).toISOString() : null;
       const candidate: OpsValueRow = { key: w.key, value, rev: 0, by, why, until, setAt: now.toISOString() };
       const badT = transitionError(reg, rule.file, doc, [...live, candidate], now.getTime(), check);
       if (badT) return refuse(badT, value);
-      return { ok: true, rev: store.set(w.key, value, by, why, until, now.toISOString()), prev, yamlDefault, value };
+      const rev = store.set(w.key, value, by, why, until, now.toISOString(), { before, after: value, ref });
+      deps.beforeSetCommit?.(rev);
+      return { ok: true, rev, prev, yamlDefault, value };
     });
     if (out.ok) { try { writeCacheFile(stateRoot, buildCache(store.current(), store.rev(), now)); } catch { /* derived: `show` reports it · `sync` rebuilds */ } }
     invalidateOpsValues();

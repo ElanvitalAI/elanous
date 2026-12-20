@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-STATE-GENERATION-BUMP": {
+      "expect": "green",
+      "greenSince": "2026-12-18 WIN-WSL-STATE-GENERATION-BUMP",
+      "reason": "Real writes advance the generation across concurrent writers. Re-upgrade uses generations before timestamps and preserves legacy fallback."
+    }
+  }
+}

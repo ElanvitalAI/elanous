@@ -1,3 +1,4 @@
+import { healthyRailHandlers } from '../../../kit/ops-work/rail-fixture.js';
 // RAIL-GCP1-RC-NONZERO: two regular ticks through the shipped rail graph.
 // Only the shell boundary is synthetic; the graph runner, step adapter, ledger,
 // incident detail, lock, and done marker are the real product paths.
@@ -28,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         stdout: node === 'install' ? 'installed=synthetic-sha\n' : `${node} ok\n`,
         stderr: tick === 1 && node === 'update-all' ? 'operator seat unavailable\n' : '', timedOut: false };
     };
-    const deps = { root, runBash: async (_body: string, options: { env?: NodeJS.ProcessEnv }) => {
+    const deps = { root, inProcessHandlers: healthyRailHandlers, runBash: async (_body: string, options: { env?: NodeJS.ProcessEnv }) => {
       const env = { ...process.env, ...options.env, ELANOUS_ACTOR: 'cron:rail-regular-2h' };
       const { ctx: step, doc } = readStepContext(env);
       const result = await runOpsStep(step, doc, { shell, policy: loadOpsWorkPolicy(), header: readOpsHeader(doc).header,

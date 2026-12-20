@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-OP-PHASE-ACCEL-LONG-HOLD-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-OP-PHASE-ACCEL-LONG-HOLD-PROOF.ts }

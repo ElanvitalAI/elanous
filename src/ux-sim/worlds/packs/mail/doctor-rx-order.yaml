@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: DOCTOR-RX-OPEN-73H-LADDER-EXHAUSTED
+    module: src/ux-sim/sim-world/mail/doctor-rx-order.ts

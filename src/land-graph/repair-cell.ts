@@ -16,6 +16,7 @@
  *          reported and retried next tick (idempotent on the id).
  * Policy values live in graphs/loop-agents/land-steward/repair-cell.yaml (YAML-SYSTEM).
  */
+import { ownRevertAdvice } from '../kit/smart-merge/own-revert.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -135,7 +136,10 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
     const deadEnd = dead.length ? dead.map(j => `${j.kind} ${j.state}: ${(j.why ?? '').slice(0, 200)}`).join(' · ')
       : r.rework ? `repair lane rework verdict (${r.cls}) · the author is the only repairer` : `no finisher kind for ${r.cls}`;
     const h12 = pr.head.slice(0, 12);
-    const claim = repairClaimOf(p, pr.number, r.cls);
+    const advice = r.cls === 'stale-base-revert' ? ownRevertAdvice(pr.head, r.why) : null;
+    const claim = advice
+      ? `#${pr.number}: declare confirmed intentional removals in the PR body on the same head (${h12}) or restore missing lines and push. The stale-base-revert guard must pass.`
+      : repairClaimOf(p, pr.number, r.cls);
     const body = [
       `PR: #${pr.number} «${pr.title.trim()}»`,
       `branch: ${pr.headRef ?? '?'} · head: ${h12} · author: ${pr.author || '?'}`,
@@ -144,15 +148,15 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
       // each finding byte for byte between its own markers (no indent, no trim, no cut)
       ...(r.mustFix?.length ? [`must-fix (review of ${h12}) — ${r.mustFix.length} finding(s), verbatim:`, ...r.mustFix.flatMap((m, i) => [`<<< must-fix ${i + 1}`, m, `>>> must-fix ${i + 1}`])] : []),
       `finisher: ${deadEnd}`,
-      `prescription: ${rx}`,
-      `next: check out ${pr.headRef ?? `pull/${pr.number}/head`}, fix, push → pregate light → gh pr ready · the land graph lands it`,
+      `prescription: ${advice ?? rx}`,
+      advice ? 'next: verify the head and intent before editing the PR body. The land graph rechecks the same head.' : `next: check out ${pr.headRef ?? `pull/${pr.number}/head`}, fix, push → pregate light → gh pr ready · the land graph lands it`,
       `Auto-registered by the land steward (LAND-REPAIR-CELL-AUTO): the finisher path is exhausted for this head.`,
     ].join('\n');
     out.push({
       pr: pr.number, kind: 'add', id, deadEnd,
       input: { id, title: `land repair #${pr.number}: ${r.cls} — ${pr.title.trim()}`.slice(0, 160), owner: p.cell.owner, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
         doneCriterion: claim ?? `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}`,
-        contract: repairCellContract(id, pr.number, r.cls, claim, originalOf?.(pr) ?? originalContractIn(pr.body)) },
+        contract: repairCellContract(id, pr.number, r.cls, claim, originalOf?.(pr) ?? originalContractIn(pr.body), !!advice) },
     });
   }
   return out;
@@ -177,11 +181,11 @@ function originalContractIn(body: string | undefined): GoalContract | undefined 
   return 'value' in parsed && !missingContractBlocks(parsed.value).length ? parsed.value : undefined;
 }
 
-export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null, original?: GoalContract): GoalContract {
+export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null, original?: GoalContract, ownRevert = false): GoalContract {
   return planCellNew({
     id, sceneId: `GOAL-${id}-PROOF`, bindGoal: false, original, universeUsesScene: true,
     claims: [claim ?? `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`],
-    edges: [`The merged head of #${pr} still conflicts or turns red on main's new definitions`],
+    edges: [ownRevert ? `An undeclared removal on #${pr} still fails the guard` : `The merged head of #${pr} still conflicts or turns red on main's new definitions`],
     universeEvent: `A land tick reads #${pr}'s repaired head with a green same-head receipt`,
   }, loadCellDoorPolicy()).contract;
 }

@@ -66,7 +66,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let loaded = false;
     const printOut = ['gui/501/com.elanous.brain-relay = {', '\tstate = running', '\tinherited environment = {', `\t\tHOME => ${home}`, '\t}',
       '\tenvironment = {', `\t\tHOME => ${home}`, `\t\tELANOUS_STATE_DIR => ${hqState}`, `\t\tELANOUS_CONFIG_DIR => ${hqState}`, '\t}', '}'].join('\n');
+    const { relayBuild } = await import('../../../llm/brain-relay/resident.js');
     const ports = {
+      probe: () => loaded ? { ...relayBuild(), pid: process.pid, busy: false, startedAt: new Date().toISOString() } : null,
       platform: 'darwin' as NodeJS.Platform,
       uid: () => 501,
       launchctl: (args: string[]): { status: number | null; stderr: string; stdout?: string } => {

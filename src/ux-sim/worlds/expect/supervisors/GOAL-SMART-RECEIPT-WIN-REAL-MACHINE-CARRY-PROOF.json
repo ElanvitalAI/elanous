@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SMART-RECEIPT-WIN-REAL-MACHINE-CARRY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 SMART-RECEIPT-WIN-REAL-MACHINE-CARRY",
+      "reason": "Real Windows receipts carry over docs-only descendants but require a rerun after Windows changes; another PR cannot borrow them."
+    }
+  }
+}

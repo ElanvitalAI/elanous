@@ -14,6 +14,7 @@ export interface PullPolicy {
   readonly coordinatorDepths: readonly number[];
   readonly priorities: readonly string[];
   readonly reserveMarkers: readonly string[];
+  readonly fixtureMarkers?: { ids: readonly string[]; done: readonly string[]; bareFileSuffixes: readonly string[] };
   readonly neverMarkers: readonly string[];
   readonly writerLeaseMin: number;
   readonly absentOwnerGraceMin?: number;
@@ -166,10 +167,13 @@ export function parsePullPolicy(text: string): PullPolicy {
   const intervalMs = seconds(knockRaw, 'interval_s', KNOCK_DEFAULT.intervalMs, 1);
   const knock: KnockPolicy = { intervalMs, emptyBackoffMaxMs: seconds(knockRaw, 'empty_backoff_max_s', intervalMs, 1) };
   if (knock.emptyBackoffMaxMs < knock.intervalMs) throw new Error('work-pull policy: knock.empty_backoff_max_s must be ≥ knock.interval_s');
+  const markers = order.fixture_markers as Record<string, unknown> | undefined;
+  const literals = (key: string) => [...new Set(strings(markers?.[key] ?? [], 'order.fixture_markers.' + key).map(s => s.trim()))];
   const ownership = parseOwnershipPolicy(raw.ownership);
   return {
     coordinatorDepths: depths as number[],
     ...(roster ? { roster } : {}),
+    ...(markers ? { fixtureMarkers: { ids: literals('ids'), done: literals('done'), bareFileSuffixes: literals('bare_file_suffixes') } } : {}),
     priorities: strings(order.priorities, 'order.priorities'),
     reserveMarkers: order.reserve_markers === undefined ? [] : strings(order.reserve_markers, 'order.reserve_markers'),
     neverMarkers: order.never_markers === undefined ? [] : strings(order.never_markers, 'order.never_markers'),

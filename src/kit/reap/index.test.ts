@@ -150,3 +150,14 @@ test.each([1, 2, 3])('guardian source worktree reap pack passes seed %i', async 
   });
   expect({ ok: result.ok, pass: result.counts.pass }).toEqual({ ok: true, pass: 1 });
 }, 30_000);
+
+test('supervisors reap adopted runners and enforce the wall cap when ps stalls', async () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'runner-reap-'));
+  temps.push(stateRoot);
+  const result = await runSimWorlds({
+    worldId: 'supervisors', seed: 1, engine: 'graph', only: 'GOAL-REPAIR-48530-PROOF',
+    stateRoot, runId: 'runner-reap', expectBaseFile: null,
+  });
+  expect(result.counts.pass).toBe(1);
+  expect(result.ok).toBe(true);
+}, 30_000);

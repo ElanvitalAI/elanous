@@ -14,6 +14,7 @@ import { hostname } from 'node:os';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.js';
 import { debug } from '../../debug/log.js';
 import { BRAIN_RELAY_PATH } from './server.js';
+import { relayUrlHere } from './serve-facts.js';
 import { parseHqRelayRef, REVIEW_RELAY_CAPSULE_PREFIX } from './policy.js';
 
 export const HQ_RELAY_PROVIDER_NAME = 'acp:hq';
@@ -128,7 +129,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
   const d = { ...deps, fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => (deps.fetch ?? globalThis.fetch)(input, init)) as typeof fetch };
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((event, data, level) => debug.log('brain.relay', event, data, { level }));
-  const url = () => (deps.url ?? (() => process.env.ELANOUS_BRAIN_RELAY_URL?.trim()))();
+  const url = () => (deps.url ?? relayUrlHere)();
   const token = () => (deps.token ?? (() => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { keyFromCacheOrEnv } = require('../../config.js') as typeof import('../../config.js');
@@ -136,6 +137,8 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
   }))();
   const capsuleBase = deps.capsuleBase ?? defaultCapsuleBase;
   const fallback = deps.fallback ?? defaultFallback;
+  // Router instances are cached. Scope the sticky decision to the capsule that saw the notice.
+  let exhausted: { capsule: string; url: string; failure: RelayFailure } | undefined;
   const downForMs = deps.downForMs ?? 60_000;
 
   async function* streamChat(messages: LLMMessage[], opts: LLMOpts = {}): AsyncGenerator<LLMStreamEvent, void, unknown> {
@@ -148,6 +151,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     let failure: RelayFailure | null = null;
     let retried = false;
     if (!u || !t) failure = new RelayFailure('not-configured', false, 0, !u ? 'ELANOUS_BRAIN_RELAY_URL is not set' : 'no brain-relay token (eln secret lease brain-relay)');
+    else if (exhausted?.capsule === capsule && exhausted.url === u) failure = exhausted.failure;
     else if ((relayDownUntil.get(u) ?? 0) > now()) failure = new RelayFailure('relay-down', false, 0, `skipped ${Math.ceil(((relayDownUntil.get(u) ?? 0) - now()) / 1000)} s more after an unreachable try`);
     else {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -165,6 +169,10 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
         } catch (e) {
           if (opts.signal?.aborted) throw e;
           failure = e instanceof RelayFailure ? e : new RelayFailure('client-error', false, 0, String((e as Error)?.message ?? e).slice(0, 120));
+          if (!pinned && failure.code === 'quota') {
+            exhausted = { capsule, url: u, failure };
+            break;
+          }
           if (failure.code === 'unreachable') relayDownUntil.set(u, now() + downForMs);
           // An admission refusal leaves a review waiting for placement to retry.
           if (!failure.retryable || attempt === 1 || failure.code === 'unreachable' ||
@@ -180,6 +188,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     }
     const fb = await fallback().catch(() => null);
     log('fallback', { backend, capsule, code: failure?.code ?? 'unknown', detail: failure?.message.slice(0, 200), retried, to: fb ? `${fb.provider.name} ${fb.model}` : null, ms: now() - started }, 'warn');
+    if (!fb && failure?.code === 'quota') throw new RelayFailure('quota', false, 429, 'brain-call-failed (quota) · no fallback brain');
     if (!fb) throw failure ?? new RelayFailure('unknown', false, 0);
     opts.onResolvedProvider?.(fb.provider.name, fb.model);
     if (!fb.provider.streamChat) { for await (const delta of fb.provider.chat(messages, { ...opts, model: fb.model })) yield { type: 'text', delta }; return; }
@@ -199,7 +208,7 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
  *  The capsule id must be the one its turns used: `capsuleBase` (ELANOUS_BRAIN_RELAY_CAPSULE, else host-pid of THAT process) and the
  *  conversation's sessionId. Returns how many parked turns HQ ended · null = not sent (no relay configured · unreachable). */
 export async function closeHqRelaySession(deps: RelayClientDeps = {}, sessionId?: string): Promise<number | null> {
-  const u = (deps.url ?? (() => process.env.ELANOUS_BRAIN_RELAY_URL?.trim()))();
+  const u = (deps.url ?? relayUrlHere)();
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const t = (deps.token ?? (() => (require('../../config.js') as typeof import('../../config.js')).keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN')))();
   if (!u || !t) return null;

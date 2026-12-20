@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COEVO-WIN-RECIPE-LAYER-DOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-20 COEVO-WIN-RECIPE-LAYER-DOWN",
+      "reason": "Only approved signed API replay reaches the Windows gate. The screen ledger and reaction bench distinguish UIA confirmation from ignored input."
+    }
+  }
+}

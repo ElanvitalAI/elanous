@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-ROUND-CAP-IGNORES-OP-WAIVER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 ROUND-CAP-IGNORES-OP-WAIVER",
+      "reason": "Only an admitted OP core stamp releases the cap across a main merge. An own change, plain stamp, hold or failed judgement keeps it closed."
+    }
+  }
+}

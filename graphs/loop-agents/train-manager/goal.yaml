@@ -74,6 +74,7 @@ policies:
   retro_every_h: 6
   cost_act: 0
   tick_budget_sec: 600
+  verb_watch: 1
   decide_budget_sec: 180
   decide_main_log_window: 1000
   think_heartbeat_min: 30

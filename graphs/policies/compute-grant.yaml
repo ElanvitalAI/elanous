@@ -3,6 +3,11 @@
 # v1 = person to person (대표 12-06 20:0x) — the relay runs on the sharer's own machine. No space, no members server.
 version: 1
 
+# Local, ephemeral Special code rehearsal. Never inherits the public relay overlay.
+rehearsal:
+  bind: 127.0.0.1
+  ttl_minutes: 30
+
 desktop_hint:
   pointer_cache_ms: 60000
   record_min_interval_ms: 60000

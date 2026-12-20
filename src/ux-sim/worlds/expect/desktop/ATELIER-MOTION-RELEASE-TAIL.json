@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-MOTION-RELEASE-TAIL": {
+      "expect": "green",
+      "greenSince": "ATELIER-MOTION-RELEASE-TAIL",
+      "reason": "One private OP delivery after publication. Empty notes, failed rendering and exhausted budget skip delivery."
+    }
+  }
+}

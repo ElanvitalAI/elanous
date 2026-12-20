@@ -1,3 +1,4 @@
+# A latest exact-head land decision requiring FAIL-HISTORY-CORE-REREVIEW admits one unreviewed head past a closed-r1 cap; the land review remains authoritative.
 # REVIEW-TRIAGE-AT-HAND-DOOR (0.4.16 P0 · owner REVIEW-LOOP · 대표 12-14 18:5x «5라운드까지 갈 이유가 없다 · 1라운드로 트리아지가 안 됐나»
 # · 19:0x «매 라운드 나눌 필요 없다 — 1라운드에서 평가하고 한 번만» · «엣지는 우주 합성 이벤트·시뮬 월드로 구현하거나 확인» · 19:1x «과한
 # 엣지 지적은 리젝도 하면서» · 18:5x «보안은 사후»). Reader: src/kit/review-loop/r1-eval.ts (one reader) · used by the hand's review door

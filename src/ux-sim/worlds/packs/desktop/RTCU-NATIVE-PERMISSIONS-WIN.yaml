@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: RTCU-NATIVE-PERMISSIONS-WIN
+    module: src/ux-sim/sim-world/desktop/rtcu-native-permissions-win.ts

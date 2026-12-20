@@ -2,7 +2,7 @@
 // parents of 128 open fleet proposals) · merged is detected from local git «(#N)» · a merged PR's facts are read from GitHub once.
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -170,7 +170,7 @@ describe('real-size repo (#47923 r1 must: the main log is > 1 MiB → default sp
   test('persisted + incremental: a later run reads only <savedTip>..<tip> · a failure warns (never a silent null)', () => {
     const root = tmp(); const file = mainMergedIndexPath(root);
     const ranges: string[] = [];
-    const spy: GitRun = args => { if (args[0] === 'log') ranges.push(args[1] === '-n' ? args[3]! : args[1]!); return git(args); };
+    const spy: GitRun = args => { if (args[0] === 'log') { const a = args.filter(x => x !== '--first-parent'); ranges.push(a[1] === '-n' ? a[3]! : a[1]!); }; return git(args); };
     // 출처: #47923 — proof-scene fixture value (graphs/policies/land-gh-reads.yaml shape)
     expect(memoMainMergedIndex(spy, { ref: 'main', maxCommits: 20_000, file })()!.merges.size).toBe(20_000);
     spawnSync('git', ['-C', repo, 'commit', '-q', '--allow-empty', '-m', 'fix: late (#99999)'], { env });
@@ -248,4 +248,19 @@ test('an unreadable git (non-repo cwd) is spawned once per retry window and warn
   t = 300_000;
   idx();
   expect(spawns).toBe(2);
+});
+
+test('main index reads first-parent squashes only — a branch commit ending (#n) inside a merge is not PR #n merged', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'landed-first-parent-'));
+  try {
+    const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+    const g = (...a: string[]) => spawnSync('git', ['-C', repo, ...a], { env, encoding: 'utf8' });
+    g('init', '-q', '-b', 'main'); g('commit', '-q', '--allow-empty', '-m', 'base (#1)');
+    g('checkout', '-q', '-b', 'side'); g('commit', '-q', '--allow-empty', '-m', 'inner work (#42)');
+    g('checkout', '-q', 'main'); g('merge', '-q', '--no-ff', '-m', 'land side (#2)', 'side');
+    const git: GitRun = args => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const idx = readMainMergedIndex(git, 'main')!;
+    expect(idx.merges.has(2)).toBe(true);
+    expect(idx.merges.has(42)).toBe(false);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });

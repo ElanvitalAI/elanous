@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = registry row host ⊕ `els ls` remote panes ⊕ the first-turn readback (work-next row of the seat on HQ) ·
 //          판단 근거 = burst-actuators.yaml lanes.hands placement · 수복과 인계 = a hand without a first turn is closed and
 //          quarantined by the same pool rule (closer = `els pane close <host:address>`).
+import { spawnTailnetStatus } from '../tailnet-status.js';
 import { createHash } from 'node:crypto';
 import { liveHqMailPolicy } from './hq-mail-policy.js';
 import { hostGateLines } from './host-gate.js';
@@ -400,7 +401,7 @@ export function liveGateDomain(): string | undefined {
     if (pinned) return GATE_DOMAIN.test(pinned) ? pinned : undefined;
   } catch { /* fall through to tailscale */ }
   for (const bin of ['tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']) {
-    const r = spawnSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 10_000 });
+    const r = spawnTailnetStatus({ binary: bin });
     if (r.status !== 0) continue;
     try {
       const d = (JSON.parse(r.stdout || '{}') as { MagicDNSSuffix?: string }).MagicDNSSuffix?.replace(/\.$/, '');

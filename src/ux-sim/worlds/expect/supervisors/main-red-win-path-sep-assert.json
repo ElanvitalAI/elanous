@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-WIN-PATH-SEP-ASSERT-PROOF": { "expect": "green", "reason": "Native and Windows paths identify the same captured frames, including a missing snapshot.", "greenSince": "MAIN-RED-WIN-PATH-SEP-ASSERT" }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-REPAIR-45718-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REPAIR-45718",
+      "reason": "Failed commits recover one linked prescription, unknown instructions are refused, and the cardless tick replies before automatic work"
+    }
+  }
+}

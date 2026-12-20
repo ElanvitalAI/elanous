@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: VERB-WATCH-LIVE-CALLER
+    module: src/ux-sim/sim-world/supervisors/verb-watch-live-caller.ts

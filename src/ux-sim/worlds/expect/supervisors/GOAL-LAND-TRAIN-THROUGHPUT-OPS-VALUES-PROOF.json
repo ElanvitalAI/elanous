@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-TRAIN-THROUGHPUT-OPS-VALUES-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A second train boards with the new cap while the first is still running. Rejected writes preserve the last limits."
+    }
+  }
+}

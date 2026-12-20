@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHeteroBodyContract } from '../kit/hetero-body/contract.js';
-import { bodyArtifactFiles, fillWorkGraphArgv, judgeBodyEnd, normalizeEnvelopePaths, parseWorkGraphRunEnd, pickWorkGraph, receiveHandoff, workGraphInput, writeBodyHandoff } from './child-work-graph.js';
+import { bodyArtifactFiles, fillWorkGraphArgv, judgeBodyEnd, normalizeEnvelopePaths, parseWorkGraphRunEnd, pickWorkGraph, receiveHandoff, verbUnitInput, workGraphInput, writeBodyHandoff, writeVerbUnitReceipt } from './child-work-graph.js';
 
 const c = loadHeteroBodyContract();
 
@@ -17,6 +17,34 @@ test('pick: completion wins · missing file falls back to the default compositio
     .toEqual({ ok: true, completion: 'content', path: 'graphs/work/run-research.yaml', fellBackFrom: 'graphs/work/content.yaml' });
   expect(pickWorkGraph(c, { completion: 'code-pr' }, '/r', fb, () => true).ok).toBe(false);
   expect(pickWorkGraph(c, { deliverable: 'hologram' }, '/r', fb, () => true).ok).toBe(false);
+});
+
+// CHILD-HARNESS-VERB-UNITS
+test('pick: a verb walks its one unit · with a completion, unknown or missing it is refused', () => {
+  const unit = { verb: 'research', path: '/r/graphs/units/verbs/research.yaml', inputs: ['ask'] };
+  const of = (v: string) => (v === 'research' ? unit : null);
+  expect(pickWorkGraph(c, { verb: 'research', deliverable: 'document' }, '/r', () => null, () => true, of))
+    .toEqual({ ok: true, completion: 'verb:research', path: unit.path, fellBackFrom: null, verb: unit });
+  expect(pickWorkGraph(c, { verb: 'research', completion: 'content' }, '/r', () => null, () => true, of)).toMatchObject({ ok: false });
+  expect(pickWorkGraph(c, { verb: 'dance' }, '/r', () => null, () => true, of)).toMatchObject({ ok: false });
+  expect(pickWorkGraph(c, { verb: 'research' }, '/r', () => null, () => false, of)).toMatchObject({ ok: false });
+  expect(JSON.parse(verbUnitInput(JSON.stringify({ ask: 'q', context: {}, prior: {} }), ['ask']))).toEqual({ ask: 'q' });
+});
+
+test('verb receipt: the last node answer with a result is filed with its envelope · none → nothing', () => {
+  const root = mkdtempSync(join(tmpdir(), 'verb-receipt-'));
+  try {
+    mkdirSync(join(root, 'state', 'graph-runs', 'verb-execute'), { recursive: true });
+    writeFileSync(join(root, 'state', 'graph-runs', 'verb-execute', 'r1.json'), JSON.stringify({ nodes: [
+      { nodeId: 'execute', ok: true, output: '{"outcome":"done","result":{"changed":true},"evidence":{"cli":"x"},"undo":{"argv":["a"]}}' },
+      { nodeId: 'done', ok: true },
+    ] }));
+    const art = join(root, 'art');
+    expect(writeVerbUnitReceipt({ bodyId: 'worker', artifactsDir: art, stateRoot: join(root, 'state'), graphId: 'verb-execute', graphRunId: 'r1', verb: 'execute' })).toBe('verb.execute.json');
+    expect(JSON.parse(readFileSync(join(art, 'verb.execute.json'), 'utf8'))).toMatchObject({ verb: 'execute', runId: 'r1', node: 'execute', body: { kind: 'child-harness', id: 'worker' }, actualBrain: null, result: { changed: true }, undo: { argv: ['a'] } });
+    expect(JSON.parse(readFileSync(join(art, 'verb.execute.artifact.json'), 'utf8'))).toMatchObject({ id: 'verb.execute', path: 'verb.execute.json' });
+    expect(writeVerbUnitReceipt({ bodyId: 'worker', artifactsDir: art, stateRoot: join(root, 'state'), graphId: 'verb-execute', graphRunId: 'nope', verb: 'execute' })).toBeNull();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('argv: {work_graph} and {work_input} filled · no {work_input} slot is refused', () => {

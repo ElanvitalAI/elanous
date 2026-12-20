@@ -80,6 +80,10 @@ export function registerGuardianCommands(loop: Command): void {
         try {
           const r = runResidentPulse(d);
           phase.finish();
+          try {
+            const { relayCapacityTick } = await import('../llm/brain-relay/capacity.js');
+            Object.assign(r, { relayCapacity: await relayCapacityTick() });
+          } catch (e) { Object.assign(r, { relayCapacity: { error: String(e) } }); }
           // GUARDIAN-TO-ELAN: the judge organ — one brain-grade turn per new fire (kit/fire judgeFires · picks only from the declared
           // table · no step left = blocked → the next pulse cards the first-class owner; rung 1 already ran)
           try {

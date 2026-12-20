@@ -1,57 +1,14 @@
 import { Glob } from 'bun';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { parse } from 'yaml';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { winPolicy } from './win-real-machine-policy.js';
+export { winPolicy } from './win-real-machine-policy.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
-import { carryReceipt, runnerBaseline } from '../kit/receipt-carry/index.js';
+import { carryReceipt, recordWinReplay, runnerBaseline, winCheck } from '../kit/receipt-carry/index.js';
 import { gitAt } from '../git-fs/smart-run.js';
 import { ownBase, loadReceiptIdentityPolicy } from '../kit/receipt-identity/index.js';
 import { SHA40 } from '../kit/smart-merge/delta.js';
-
-const source = resolve(import.meta.dir, '../../graphs/policies/land-win-real-machine.yaml');
-type Policy = {
-  enabled: boolean; carry: 'receipt-carry'; receipt_dir: string; actor: string; public_hosts: string[];
-  reason_max: number; windows_paths: string[]; exclude: string[];
-};
-function stamp(file: string) {
-  const stat = statSync(file);
-  return [stat.ino, stat.mtimeMs, stat.size].join('/');
-}
-
-let cached: { source: string; stamps: Map<string, string>; policy: Policy };
-export function winPolicy(file = source): Policy {
-  if (cached?.source === file && Array.from(cached.stamps).every(([path, prior]) => stamp(path) === prior)) {
-    return cached.policy;
-  }
-  const stamps = new Map<string, string>();
-  function read(path: string) {
-    stamps.set(path, stamp(path));
-    return parse(readFileSync(path, 'utf8'));
-  }
-  const { runner_file, scenario_file, ...gate } = read(file);
-  function section(key: 'runner' | 'scenario', name: unknown) {
-    if (key in gate || typeof name !== 'string' || !/^[\w-]+\.yaml$/.test(name)) {
-      throw new Error(`Invalid Windows policy reference: ${key}`);
-    }
-    const part = read(join(dirname(file), name));
-    const value = part?.[key];
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(part).length !== 1) {
-      throw new Error(`Expected only ${key} in ${name}`);
-    }
-    return value;
-  }
-  const policy = { ...gate, runner: section('runner', runner_file), scenario: section('scenario', scenario_file) };
-  if (typeof policy.enabled !== 'boolean' || policy.carry !== 'receipt-carry' ||
-      typeof policy.receipt_dir !== 'string' || !/^[\w-]+(?:\/[\w-]+)*$/.test(policy.receipt_dir) || !policy.actor ||
-      !Number.isSafeInteger(policy.reason_max) || policy.reason_max <= 0 ||
-      ![policy.windows_paths, policy.exclude, policy.public_hosts].every(a =>
-        Array.isArray(a) && a.length && a.every(s => typeof s === 'string' && s.length))) {
-    throw new Error('land-win-real-machine.yaml');
-  }
-  cached = { source: file, stamps, policy };
-  return policy;
-}
 
 type WinInput = { pr: number; head: string } & (
   | { result: 'pass' | 'fail'; host: string; summary: string; log?: string; arch?: 'arm64' | 'x86_64' }
@@ -147,13 +104,22 @@ export function winStore(root: string, patch: (head: string) => string | null, p
         const base = repo && ownBase(gitAt(repo), exact.head, loadReceiptIdentityPolicy());
         if (!base || !base.ok || !runnerBaseline(root, pr.number, exact.head, base.mergeBase)) return 'missing';
       }
-      if (exact) return result(exact);
+      const check = pr.check ?? winCheck;
+      if (exact) {
+        const verdict = result(exact);
+        if (verdict !== 'missing' && rows.some(row => row.head !== pr.head)) {
+          try { recordWinReplay(root, pr.number, pr.head, check, exact.result); }
+          catch { /* A failed audit cannot invalidate an exact receipt and requeue the machine. */ }
+        }
+        return verdict;
+      }
       if (!repo || policy.carry !== 'receipt-carry') return 'missing';
       // A newer refusal or unreadable result must never expose a superseded PASS.
+      // The shared carry policy also measures irrelevant descendant changes for real-machine rows.
       const row = rows[0];
       if (!row) return 'missing';
       const decision = carryReceipt({ repo, stateRoot: root, pr: pr.number, oldHead: row.head, newHead: pr.head,
-        kind: 'win', ...(row.result === 'waived' ? { waiverReason: row.reason, baseline: row.baseline } : { recordedPatchId: row.patchId }) });
+        kind: 'win', check, ...(row.result === 'waived' ? { waiverReason: row.reason, baseline: row.baseline } : { recordedPatchId: row.patchId }) });
       return decision.verdict === 'carry' ? result(row) : 'missing';
     } catch { return 'missing'; }
   }

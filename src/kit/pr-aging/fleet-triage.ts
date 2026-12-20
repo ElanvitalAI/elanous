@@ -21,9 +21,10 @@
 // train · stack · keep/hold · GREEN · non-agent branch/author · cell moved · fresh head) are never overridden · no facts host →
 // no closes this run (never a local heavy git run).
 import { parse } from 'yaml';
+import { checkoutScript } from '../host-readiness/index.js';
 
 export interface FleetTriagePolicy {
-  readonly routePurpose: string; readonly remoteRepo: string; readonly mainPatchIdDays: number;
+  readonly routePurpose: string; readonly retryMinutes: number; readonly mainPatchIdDays: number;
   readonly agentBranchPrefixes: readonly string[]; readonly agentAuthors: readonly string[];
   readonly protectTouchedHours: number; readonly protectCellMovedHours: number; readonly ridingTrainHours: number;
   readonly judgeIdleHours: number; readonly closePerRun: number;
@@ -57,7 +58,7 @@ export function parseFleetTriagePolicy(text: string): FleetTriagePolicy & {
   const at = 'triage.fleet.'; const aj = 'triage.fleet.judge.';
   return {
     runBudgetMs: num(f, at, 'run_budget_ms', 1), factsTimeoutMs: num(f, at, 'facts_timeout_ms', 1), decisionTimeoutMs: num(f, at, 'decision_timeout_ms', 1),
-    routePurpose: str(f, at, 'route_purpose'), remoteRepo: str(f, at, 'remote_repo'), mainPatchIdDays: num(f, at, 'main_patch_id_days', 1),
+    routePurpose: str(f, at, 'route_purpose'), retryMinutes: Math.max(1, Math.min(num(f, at, 'retry_minutes'), num(f, at, 'every_hours', 1) * 60)), mainPatchIdDays: num(f, at, 'main_patch_id_days', 1),
     agentBranchPrefixes: names('agent_branch_prefixes'), agentAuthors: names('agent_authors'),
     protectTouchedHours: num(f, at, 'protect_touched_hours'), protectCellMovedHours: num(f, at, 'protect_cell_moved_hours'),
     ridingTrainHours: num(f, at, 'riding_train_hours'), judgeIdleHours: num(f, at, 'judge_idle_hours', 1), closePerRun: num(f, at, 'close_per_run'),
@@ -91,15 +92,17 @@ const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** One `bash -c` command: fetch main + every PR head into refs/prtriage/*, then one `F` line per PR (tab separated). Read-only
  *  for the working tree (refs only). `repo` may start with `~/`. Runs on the routed host (its login shell may not be bash). */
-export function fleetFactsCommand(repo: string, prs: readonly number[], mainPatchIdDays: number): string {
+export function fleetFactsCommand(repo: string | readonly string[], prs: readonly number[], mainPatchIdDays: number): string {
   return `bash -c ${shq(fleetFactsScript(repo, prs, mainPatchIdDays))}`;
 }
-function fleetFactsScript(repo: string, prs: readonly number[], mainPatchIdDays: number): string {
+function fleetFactsScript(repo: string | readonly string[], prs: readonly number[], mainPatchIdDays: number): string {
   const nums = [...new Set(prs.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
-  const dir = repo.startsWith('~/') ? `"$HOME"/${shq(repo.slice(2))}` : shq(repo);
+  const enter = typeof repo === 'string'
+    ? `cd ${repo.startsWith('~/') ? `"$HOME"/${shq(repo.slice(2))}` : shq(repo)} || exit 3`
+    : `${checkoutScript(repo)}; [ -n "$R" ] && cd "$R" || exit 3`;
   const specs = ['+refs/heads/main:refs/prtriage/main', ...nums.map(n => `+refs/pull/${n}/head:refs/prtriage/${n}`)];
   return [
-    'set -u', `cd ${dir} || exit 3`,
+    'set -u', enter,
     // Clear the cached PR refs before retrying individually. A failed fetch leaves its old destination intact.
     `git fetch -q --no-tags origin ${specs.join(' ')} 2>/dev/null || {`,
     `  git fetch -q --no-tags origin ${specs[0]} || exit 4;`,
@@ -145,6 +148,8 @@ export interface FleetPr {
   readonly cell: { readonly id: string; readonly status: string; readonly movedHours: number | null } | null | undefined;
   readonly queued: boolean; readonly ridingTrain: boolean; readonly stackParent: boolean;
   readonly landRepairOpen?: boolean;
+  readonly leasedBy?: string;
+  readonly crossRepo?: boolean;
 }
 export type FleetClass = 'in-main' | 'dup-patch' | 'judge' | 'none';
 export interface FleetRow {
@@ -157,6 +162,7 @@ export interface FleetRow {
 /** Hard protections hold every class; soft ones hold judgement classes (a fact class is not a judgement). */
 export function fleetProtections(p: FleetPr, pol: FleetTriagePolicy, closeCellStatuses: readonly string[]): { hard: string[]; soft: string[] } {
   const hard: string[] = [];
+  if (p.leasedBy) hard.push('Active writer lease');
   if (p.queued) hard.push('hq-lane queue');
   if (p.ridingTrain) hard.push('riding the land train');
   if (p.stackParent) hard.push('stack parent');

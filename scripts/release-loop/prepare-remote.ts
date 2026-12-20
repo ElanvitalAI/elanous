@@ -16,7 +16,7 @@
 //          수복과 인계 = 다음 호스트 → 인프라 소진 시 OP 경보 후 HQ 실행.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export type Exec = (cmd: string, args: string[], input?: string) => { status: number | null; stdout: string; stderr: string };
@@ -28,8 +28,10 @@ const sh: Exec = (cmd, args, input) => {
 const SSH = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+function hqUser(): string | undefined { try { return userInfo().username; } catch { return undefined; } }
+
 /** The remote half: mirror freshness → a detached checkout of the cut → `release prepare` into a scratch dir. Pure text. */
-export function remotePrepareScript(o: { mirror: string; sha: string; version: string; redactionsB64?: string }): string {
+export function remotePrepareScript(o: { mirror: string; sha: string; version: string; redactionsB64?: string; leakHomeUser?: string }): string {
   if (!/^[0-9a-f]{40}$/u.test(o.sha)) throw new Error(`prepare-remote: cut must be a 40-hex commit: ${o.sha}`);
   if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(o.version)) throw new Error(`prepare-remote: not a version: ${o.version}`);
   const m = o.mirror.startsWith('~/') ? `"$HOME/${o.mirror.slice(2)}"` : q(o.mirror);
@@ -46,6 +48,9 @@ export function remotePrepareScript(o: { mirror: string; sha: string; version: s
     'echo "PREPARE_REMOTE_DIR=$D"',
     // the HQ's private redaction table travels with the run (0.4.10 live test: two gate hosts still had a 10-26 table → the export
     // refused «private redaction would change code identifiers») — written 0600 into the scratch dir, removed with it
+    // the leak check's `absolute-home-path` marker is the EXPORTER's (HQ) home, not the build host's — on an ubuntu host it
+    // otherwise bites test fixtures that spell ~/… (0.4.22 prepare: 97 false hits on every linux host)
+    ...(o.leakHomeUser && /^[A-Za-z0-9._-]+$/u.test(o.leakHomeUser) ? [`export ELANOUS_LEAK_HOME_USER=${q(o.leakHomeUser)}`] : []),
     ...(o.redactionsB64 ? [`(umask 077; printf '%s' ${q(o.redactionsB64)} | base64 --decode > "$D/export-redactions.tsv")`, 'export ELANOUS_EXPORT_REDACTIONS="$D/export-redactions.tsv"'] : []),
     'git -C "$M" worktree add -q --detach "$D/src" "$S"',
     'cd "$D/src" && bun install --frozen-lockfile >/dev/null',
@@ -76,7 +81,7 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
     throw new Error(`${o.out} holds another prepare (${String(m.sourceCommit).slice(0, 12)}) — move it aside`);
   }
   const attempts: Attempt[] = [];
-  const script = remotePrepareScript({ mirror: o.mirror, sha: o.sha, version: o.version, ...(o.redactions ? { redactionsB64: Buffer.from(o.redactions).toString('base64') } : {}) });
+  const script = remotePrepareScript({ mirror: o.mirror, sha: o.sha, version: o.version, leakHomeUser: process.env.ELANOUS_LEAK_HOME_USER?.trim() || hqUser(), ...(o.redactions ? { redactionsB64: Buffer.from(o.redactions).toString('base64') } : {}) });
   for (const host of o.hosts) {
     // freshness: the host mirror has no forge access (0.4.10: «correct access rights» on two gate hosts) — the HQ pushes the cut as a
     // content-addressed gate ref (the same ref the gate desk uses · idempotent); the remote half then checks it is really there.

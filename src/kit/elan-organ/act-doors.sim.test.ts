@@ -39,8 +39,8 @@ function ledger(cells: readonly { id: string; title: string; status?: string }[]
 }
 
 describe('TC-ACT-DOORS', () => {
-  test('SHIPPED: tc act doors = mail-drain ⊕ close (undo ⊕ machine verify) · ux/mk have none', () => {
-    expect(loadActDoors('tc').map(d => [d.id, d.perHourMax, d.verify])).toEqual([['mail-drain', 100, 'kpi:tc_mail_cells_yellow<=20'], ['close', 20, 'probe:door-ran:close#<cell>']]);
+  test('SHIPPED: tc act doors = rail-now ⊕ mail-drain ⊕ close (undo ⊕ machine verify) · ux/mk have none', () => {
+    expect(loadActDoors('tc').map(d => [d.id, d.perHourMax, d.verify])).toEqual([['rail-now', 1, 'kpi:ops_install_lag_min<=0'], ['mail-drain', 100, 'kpi:tc_mail_cells_yellow<=20'], ['close', 20, 'probe:door-ran:close#<cell>']]);
     expect([loadActDoors('ux'), loadActDoors('mk')]).toEqual([[], []]);
   });
 

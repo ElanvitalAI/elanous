@@ -2,13 +2,16 @@
 // registry. Reconcile: 본다 → 정상화(사다리) → 다시 본다 → resolved, else escalated (one card) — never «seen» only.
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm } from '../runtime.js';
 import { readCases } from '../../kit/case-ledger/index.js';
-import { createBody, type RunDoctorDeps } from './run-doctor.js';
+import { fileDeskStore, submit } from '../../kit/gate-desk/index.js';
+import { loadJobKinds } from '../../kit/gate-desk/live.js';
+import { readActs, actsPath } from '../../kit/elan-organ/act-doors.js';
+import { liveDeps, createBody, type RunDoctorDeps } from './run-doctor.js';
 import type { LoopExceptionDeps, LoopFault, LoopScan } from './loop-exceptions.js';
 
 const T0 = Date.parse('2026-11-27T13:30:00Z');
@@ -42,6 +45,70 @@ function world(o: { failing: boolean; reason: string; railAtMin: number | null; 
 }
 
 const cases = (root: string) => readCases(root, 'loop-exception');
+
+function deskWorld() {
+  const w = world({ failing: true, reason: 'same failure', railAtMin: null, failedAtMin: 0 });
+  const store = fileDeskStore(join(w.root, 'desk'), () => T0);
+  const kinds = loadJobKinds();
+  const live = liveDeps(w.root);
+  const head = 'a'.repeat(40);
+  const desk = () => ({ store, kinds, prs: [{ number: 1, headRefOid: head, files: [{ path: 'src/work.ts' }] }] });
+  const deps: RunDoctorDeps = { ...w.deps, desk, diagnoses: live.diagnoses, writeDiagnosis: live.writeDiagnosis,
+    retries: live.retries, recordRetry: live.recordRetry };
+  const tick = (m: number) => tickAgent(w.card, createBody({ card: w.card, stateRoot: w.root }, deps), w.ports, at(m));
+  const red = { id: 'timeout', head, pr: 1, host: hostname(), at: T0, stage: 'changed-tsc', exit: 124, failure: null, mode: 'light', focused: [] };
+  return { ...w, store, kinds, deps, tick, red };
+}
+
+test('expired runner holds its attempt until exit, then permits reassignment', async () => {
+  const { store, kinds, tick, red, card } = deskWorld();
+  const ask = { kind: 'pregate-light', by: card.address, params: { pr: String(red.pr), head: red.head } };
+  const { job } = submit(store, kinds, ask, T0);
+  const child = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)']);
+  try {
+    store.write({ ...job, status: 'running', runner: { host: hostname(), pid: child.pid } });
+    await tick(90);
+    expect(submit(store, kinds, ask, at(90).getTime()).job.status).toBe('running');
+  } finally { child.kill(); await child.exited; }
+  await tick(91);
+  expect(store.read(job.key)?.status).toBe('cancelled');
+  expect(submit(store, kinds, ask, at(91).getTime()).job.attempt).toBe(job.attempt + 1);
+});
+
+test('desk retry leaves one diagnosis with the infra classification and prescription', async () => {
+  const { deps, red, tick } = deskWorld();
+  deps.redGates = () => [red];
+  await tick(6);
+  expect(deps.retries()).toHaveLength(1);
+  expect(deps.diagnoses()).toMatchObject([{ id: 'red:timeout', cls: `changed-tsc-timeout@${red.host}`, kind: 'infra', rx: expect.stringContaining('다른 호스트') }]);
+});
+
+test('inflight is a wait and resumes on the next tick', async () => {
+  const { deps, red, tick, root, card } = deskWorld();
+  deps.redGates = () => [red];
+  deps.inflight = () => true;
+  await tick(6);
+  expect(deps.retries()).toHaveLength(0);
+  deps.inflight = () => false;
+  await tick(7);
+  expect(deps.retries()).toHaveLength(1);
+  expect(readActs(actsPath(root, card.id)).filter(r => r.door === 'run-retry-other-host').map(r => r.ok)).toEqual([true]);
+});
+
+test('desk relaunch respects normalization attempts and repeated deputy deadlines for the same failure', async () => {
+  const w = deskWorld();
+  await w.tick(6); w.settle(7);
+  await w.tick(37); w.settle(38);
+  await w.tick(68);
+  expect(cases(w.root)[0]?.state).toBe('escalated');
+  expect(w.retries).toHaveLength(2);
+  await w.tick(70); w.settle(71);
+  await w.tick(100);
+  expect(w.retries).toHaveLength(3);
+  await w.tick(130);
+  expect(w.retries).toHaveLength(4);
+  expect(w.posts).toHaveLength(1);
+});
 
 describe('run-doctor loop lane (LOOP-EXCEPTION-WATCH · reconcile)', () => {
   test('restart casualty (failed 3 min after a rail) → one registry retry → normal again → case resolved · no card', async () => {

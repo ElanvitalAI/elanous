@@ -6,6 +6,7 @@
 // the itms-services:// install URL for the currently-published artifact
 // so the user can paste it into iPad Safari from anywhere on the tailnet.
 
+import { spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -173,7 +174,7 @@ export async function runDistLink(opts: { readMetaFn?: typeof readDistMeta; tail
  *  and returns this node's MagicDNSName (without trailing dot). Returns
  *  null when tailscale isn't installed / running / shared. */
 async function resolveTailnetHost(): Promise<string | null> {
-  const proc = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', env: tailscaleExecEnv() });
+  const proc = spawnTailnetStatus({ env: tailscaleExecEnv() });
   if (proc.status !== 0) return null;
   try {
     const data = JSON.parse(proc.stdout) as { Self?: { DNSName?: string } };

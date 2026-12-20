@@ -130,7 +130,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
   fleetCmd
     .command('batch')
     .description('Run N goals in parallel as child-harness capsules — slots from host RAM/CPU (worker-fleet.yaml batch:) · goals sharing a file run in one serial lane · every capsule cleaned')
-    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?, deliverable?, completion?, contract?} (pr = the open PR the goal repairs on its own branch · deliverable/completion = what the goal makes · none = code) or one goal per line («-» = stdin)')
+    .requiredOption('--goals-file <file>', 'Goals: a JSON array of {goal, files?, id?, cell?, pr?, deliverable?, completion?, verb?, contract?} (pr = the open PR the goal repairs on its own branch · deliverable/completion = what the goal makes · verb = one verb unit as the whole work · none = code) or one goal per line («-» = stdin)')
     .option('--kind <driver>', 'Fleet driver', 'child-harness')
     .option('--graph <path>', 'Graph declaration for a hand batch')
     .option('--hand-backend <id>', 'Configured ACP backend for the shared hand node')
@@ -170,7 +170,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
           principlesDoor('launch', { subject: 'goal', id, evidenceTags: [], contract, goalText: goal.goal, targetPaths: goal.files, repoRoot: repo });
           if ('error' in contract) throw new Error(contract.error);
           // GOAL-LINT-TEST-FILE: whichever generator wrote it, a code goal with no declared *.test.* file never launches
-          const gap = goal.deliverable ? null : testFileGap(goal.goal, goal.files ?? []);
+          const gap = goal.deliverable || goal.verb ? null : testFileGap(goal.goal, goal.files ?? []);
           if (gap) throw new Error(`goal lint (test-file): ${gap}`);
         } catch (e) {
           refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: e instanceof Error ? e.message : String(e), left: [] });
@@ -238,13 +238,13 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       const llmSlots = opts.llmSlots !== undefined && /^\d+$/.test(opts.llmSlots) ? Number(opts.llmSlots) : null;
       // ELAN-WORKDIR-CONTRACT: one run contract for the whole batch (universe · eln · env from this process, never PATH)
       const wd = await import('../worker/workdir-contract.js');
-      const { loadWorkerFleetPolicy } = await import('../worker/fleet.js');
+      const { loadWorkerFleetPolicy, workerFleetPolicyPath } = await import('../worker/fleet.js');
       const wpolicy = wd.loadElanWorkdirPolicy();
       const ch = loadWorkerFleetPolicy().drivers['child-harness'];
       const contract = wd.resolveCurrentElanWorkdir({ run: `batch-${process.pid}-${Date.now().toString(36)}`, repo,
         worktreeRoot: ch?.workspaceDir ?? null, salvageRoot: ch?.salvageDir ?? null }, wpolicy);
       // FLEET-BATCH-GOAL-DELIVERABLE: the kinds a goal may name (a goal naming none stays a code body)
-      const bodyKinds = goals.some((g) => g.deliverable || g.completion) ? await batch.loadBatchBodyKinds() : null;
+      const bodyKinds = goals.some((g) => g.deliverable || g.completion || g.verb) ? await batch.loadBatchBodyKinds() : null;
       const onHq = hqIdentity === 'hq';
       const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
         && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
@@ -269,7 +269,11 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const { liveAccountGate } = await import('../worker/fleet-pool-live.js');
         accountGate = { payer, ...liveAccountGate(loadFleetPoolPolicy())(payer) };
       }
-      const common = { remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
+      // Both SSH entry points launch a local batch. A direct goals file has no HQ collector.
+      const { isShipMode, loadShipToHqPolicy } = await import('../worker/capsule-ship-to-hq.js');
+      const conductorBatch = process.env.FLEET_BATCH_WORK && opts.goalsFile === resolve(process.env.FLEET_BATCH_WORK, 'goals.json');
+      const dispatchedForHarvest = opts.kind === 'child-harness' && !!(receipt || conductorBatch) && isShipMode(loadShipToHqPolicy(workerFleetPolicyPath()), process.env);
+      const common = { dispatchedForHarvest, remoteRoom, eligibleRemoteHosts, startVersionRoot, goals, kind: opts.kind, host, policy, llmSlots, hqHost, hqIdentity, byHost, accountGate,
         ...(opts.kind === 'child-harness' ? { wallclockDeadlineAtMs: batchStartedAtMs + policy.goalTimeoutMin * 60_000 } : {}),
         params: { repo, ...(opts.graph ? { graph: resolve(opts.graph) } : {}) }, bodyKinds,
         ...(opts.kind === 'child-harness' ? { workdir: { contract, policy: wpolicy } } : {}) };
@@ -438,21 +442,21 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; difficulty?: string; priority?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; deliverable?: string; completion?: string; verb?: string; base?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; difficulty?: string; priority?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
+      const o = x as { goal: string; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: unknown; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
         if (typeof v === 'string' && v.trim()) return v.trim();
         throw new Error(`goals file: ${field} must be a non-empty string (goal: ${o.goal.slice(0, 60)})`);
       };
-      const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion'); const brain = word(o.brain, 'brain');
+      const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion'); const verb = word(o.verb, 'verb'); const brain = word(o.brain, 'brain');
       for (const [name, value] of [['base', o.base], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
         if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
       }
@@ -468,7 +472,7 @@ export function parseGoalsText(text: string): { goal: string; files?: string[]; 
         ...(Array.isArray(o.avoidHosts) ? ((hs) => (hs.length ? { avoidHosts: hs } : {}))(o.avoidHosts.filter((h): h is string => typeof h === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h))) : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
         ...(o.indivisible === true ? { indivisible: true } : {}),
-        ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(brain ? { brain } : {}),
+        ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(verb ? { verb } : {}), ...(brain ? { brain } : {}),
         ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
         ...(typeof o.correlation === 'string' ? { correlation: o.correlation } : {}), ...(typeof o.askRunId === 'string' ? { askRunId: o.askRunId } : {}) }];
     });

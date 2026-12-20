@@ -19,6 +19,8 @@ export interface OpsKeyRule {
   readonly min?: number;
   readonly max?: number;
   readonly sum?: number;
+  /** string keys that name a comma-separated list: each member must be one of these */
+  readonly allowed?: readonly string[];
   readonly owner?: string;
 }
 export interface OpsRegistry {
@@ -57,7 +59,9 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
       if (typeof r[k] !== 'number' || !Number.isFinite(r[k])) throw new Error(`ops-values.yaml: keys.${pattern}.${k} must be a number`);
       return r[k] as number;
     };
-    const rule: OpsKeyRule = { pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min: num('min'), max: num('max'), sum: num('sum'), owner: typeof r.owner === 'string' ? r.owner : undefined };
+    const allowed = Array.isArray(r.allowed) ? r.allowed.filter((x): x is string => typeof x === 'string' && !!x) : undefined;
+    if (r.allowed !== undefined && !allowed?.length) throw new Error(`ops-values.yaml: keys.${pattern}.allowed must list strings`);
+    const rule: OpsKeyRule = { pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min: num('min'), max: num('max'), sum: num('sum'), ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined };
     if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) throw new Error(`ops-values.yaml: keys.${pattern} min above max`);
     keys.push(rule);
   }
@@ -124,7 +128,15 @@ export function checkValue(rule: OpsKeyRule, key: string, value: unknown, yamlDe
       if (typeof value !== 'number' || !Number.isFinite(value)) return `${key} must be a number`;
       return range(value, key);
     case 'bool': return typeof value === 'boolean' ? null : `${key} must be true | false`;
-    case 'string': return typeof value === 'string' && value.length > 0 ? null : `${key} must be a non-empty string`;
+    case 'string': {
+      if (typeof value !== 'string' || value.length === 0) return `${key} must be a non-empty string`;
+      if (!rule.allowed) return null;
+      const members = value.split(',').map(s => s.trim()).filter(Boolean);
+      if ((rule.min !== undefined && members.length < rule.min) || (rule.max !== undefined && members.length > rule.max)) return `${key}: ${members.length} members outside [${rule.min ?? 0}, ${rule.max ?? '∞'}] — refused`;
+      if (new Set(members).size !== members.length) return `${key}: repeated member — refused`;
+      const bad = members.find(m => !rule.allowed!.includes(m));
+      return bad ? `${key}: ${bad} is not in [${rule.allowed.join(' · ')}] — refused` : null;
+    }
     default: {
       if (!isObj(value)) return `${key} must be a map`;
       let total = 0;

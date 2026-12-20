@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-VERB-UNITS": {
+      "expect": "green",
+      "reason": "A batch goal naming a verb runs that one verb unit (research, make-doc, verify, execute) as a plain child-harness body to done and hands over its result; unknown verbs and verb-plus-completion are refused before spawn; a rework exit is not done.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

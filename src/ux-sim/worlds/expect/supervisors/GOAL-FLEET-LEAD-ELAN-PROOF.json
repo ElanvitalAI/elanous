@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-LEAD-ELAN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 FLEET-LEAD-ELAN",
+      "reason": "A landed repair drives rail and verified probes. Failed and expired probes hold bulk and escalate."
+    }
+  }
+}

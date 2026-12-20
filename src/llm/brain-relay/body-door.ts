@@ -130,7 +130,7 @@ function livePorts(): BodyDoorPorts {
     advertisedUrl: () => {
       let text: string | null = null;
       try { text = readFileSync(facts.relayUrlFile(), 'utf8'); } catch { text = null; }
-      return facts.readRelayUrl(text, (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } }).url;
+      return facts.readRelayUrl(text, (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } }).url ?? facts.readKitRelayUrl(text);
     },
     hasToken: () => !!keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'),
   };

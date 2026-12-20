@@ -12,6 +12,7 @@ import {
   getDefaultPaneFactory,
 } from '../../src/panes/factory';
 import type { PreviewTerminal, TerminalEvent } from '../../src/preview/terminal';
+import type { FrameChunk, PaneEvent, RawChunk } from '../../src/panes/tap';
 import type { PaneRef } from '../../src/panes/types';
 
 interface FakePT {
@@ -135,7 +136,7 @@ describe('WebTerminalPane · taps', () => {
     const pty = fakePty();
     const pane = new WebTerminalPane(ref, buildOpts(pty));
     const seen: { bytes: string; ts: number }[] = [];
-    const off = pane.addTap('raw', (c) => seen.push(c as { bytes: string; ts: number }));
+    const off = pane.addTap('raw', (c: RawChunk) => seen.push(c));
     pty.emit('hello');
     pty.emit('world');
     expect(seen).toHaveLength(2);
@@ -155,7 +156,7 @@ describe('WebTerminalPane · taps', () => {
       onUnmount: () => {},
     });
     const events: unknown[] = [];
-    const off = pane.addTap('event', (e) => events.push(e));
+    const off = pane.addTap('event', (e: PaneEvent) => events.push(e));
     pty.emitEvent({ kind: 'cursor', row: 3, col: 7 });
     pty.emitEvent({ kind: 'resize', cols: 100, rows: 30 });
     pty.emitEvent({ kind: 'title', title: 'shell' });
@@ -175,7 +176,7 @@ describe('WebTerminalPane · taps', () => {
     });
     pane.render({ row: 0, col: 0, width: 80, height: 24 });
     const frames: { mime: string; bytes: string }[] = [];
-    const off = pane.addTap('frame', (f) => frames.push(f as { mime: string; bytes: string }), {
+    const off = pane.addTap('frame', (f: FrameChunk) => frames.push(f), {
       throttleMs: 20,
     });
     await new Promise((r) => setTimeout(r, 60));

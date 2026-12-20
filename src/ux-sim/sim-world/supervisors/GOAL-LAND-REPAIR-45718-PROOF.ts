@@ -37,6 +37,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const lastTick = (id: string) => JSON.parse(readFileSync(join(root, 'loop-agents', id, 'last-tick.json'), 'utf8'));
     let prList = 0;
     const printed: string[] = [];
+    const openInbox = () => {
+      const store = open();
+      return { store, close: () => store.close() };
+    };
     const base: Partial<CoordinatorTickPorts> = {
       stateRoot: root, now,
       agentPorts: async (card) => ({ memory: fileAgentMemory(root, card.id, card.supervisor),
@@ -45,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       loadBody: async (_id, env) => createTrainManagerBody(env, { readLedger: () => readLedger(root), listPrs: async () => { prList += 1; return []; }, policy: () => null, post: () => null }),
       nodeRunners: () => ({ 'risk-report.respond': async () => 'ok' as const }),
       replacedTab: () => null,
-      inboxPass: (id, o) => liveOwnInboxPass(id, { ...o, openStore: () => { const s = open(); return { store: s, close: () => s.close() }; } }),
+      inboxPass: (id, o) => liveOwnInboxPass(id, { ...o, openStore: openInbox }),
       flushSpeakers: async () => {},
       staleSec: () => undefined,
       mail: () => {},
@@ -86,15 +90,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!thrown || !('level' in thrown) || thrown.error || !('level' in keep)) return fail('an inbox failure must not turn the tick into a failure (best-effort mail)', { thrown, keep });
 
     // ② listed v3 door (bottleneck-doctor has agent.yaml only)
-    say('BOTTLENECK-DOCTOR', '병목 어디야?');
-    const calls: Array<{ max?: number }> = [];
-    const listed = await tick('bottleneck-doctor', { ...base, loadCard: () => null,
+    const doctor = 'BOTTLENECK-DOCTOR';
+    auto(doctor);
+    const questionId = say(doctor, '병목 어디야?');
+    let automatic = 0;
+    const inboxAgents: string[] = [];
+    const listed = await tick('bottleneck-doctor', {
+      ...base,
+      loadCard: () => null,
+      talkStore: open,
+      inboxPass: (id, options) => liveOwnInboxPass(id, {
+        ...options,
+        openStore: () => {
+          inboxAgents.push(id);
+          return openInbox();
+        },
+      }),
       listedVoice: () => async () => ({ reply: '부하 정상', refs: [], folded: false }),
-      inboxPass: async (_id, o) => { calls.push({ ...(o.max !== undefined ? { max: o.max } : {}) }); return { answered: 1 } as never; } });
+      listedRunners: { 'bottleneck-doctor.diagnose': async () => { automatic++; throw new Error('unexpected automatic turn'); } } });
     const listedDisk = lastTick('bottleneck-doctor');
-    ctx.recorder.event('listed.talk-first', { listed, listedDisk, calls });
-    if (listed?.talk !== 'served' || listedDisk.talk !== 'served' || 'nodes' in listedDisk) return fail('listed door: the talk mail must take the tick before the agent.yaml walk', { listed, listedDisk });
-    if (calls.length !== 1 || calls[0]!.max !== 1) return fail('listed door: exactly one inbox turn (max 1) answers the person', calls);
+    const mail = open();
+    try {
+      const answers = mail.list('CROWN', 0, 50).filter(m => m.from === doctor && m.replyTo === questionId);
+      ctx.recorder.event('listed.talk-first', { listed, listedDisk, automatic, answers: answers.length });
+      if (inboxAgents.length !== 1 || inboxAgents[0] !== 'bottleneck-doctor')
+        return fail('listed door: the live inbox pass must open the isolated mailbox once', { inboxAgents, questionId, answers });
+      if (answers.length !== 1 || !answers[0]?.body.includes('부하 정상') || mail.list('OP', 0, 50).some(m => m.from === doctor))
+        return fail('listed door: only the human mail gets a linked answer', { questionId, answers });
+      if (automatic || listed?.talk !== 'served' || listedDisk.talk !== 'served' || listedDisk.automatic !== 'deferred' || 'nodes' in listedDisk)
+        return fail('listed door: automatic body must not run', { automatic, listed, listedDisk });
+    } finally { mail.close(); }
     return { ok: true };
   },
 }];

@@ -16,6 +16,7 @@
 //   `kpis` · `supervises` ⊕ graph `supervisors:` (nothing hardcoded — the top set is derived) / 수복과 인계 = an unowned detector
 //   is refused at register · an unowned KPI or a second owner is a lint failure in src/kit/supervisor-index/owners.test.ts on the
 //   shipped tree; the ratio is the auditor's fact line (its owner judge-butler reads it).
+import { stageLabel } from '../../org/stage-label.js';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -139,7 +140,7 @@ function detectorFiles(repoRoot: string, agents: readonly AgentDecl[]): string[]
  *  steward-mail → «COS(steward-mail)») · else the id. Ids stay the key (JSON · lint) — this is display only. */
 export function ownerLabels(agents: readonly Pick<AgentDecl, 'id' | 'address'>[]): (id: string) => string {
   const byId = new Map(agents.map(a => [a.id, a.address]));
-  return (id: string) => { const a = byId.get(id); return a && a !== id.toUpperCase() ? `${a}(${id})` : id; };
+  return (id: string) => { const a = byId.get(id); return stageLabel(a ?? id, a && a !== id.toUpperCase() ? `${a}(${id})` : id); };
 }
 
 /** KPI and detector accountability over the repo tree (structural · no state read). */
@@ -235,5 +236,5 @@ export function ownersLine(a: Pick<Accountability, 'unownedKpis' | 'unownedDetec
  * kinds · «-» = no explicit policy owner). Pure; the CLI passes both tables.
  */
 export function leverOwnerRows(levers: Readonly<Record<string, { readonly id: string; readonly owner: string }>>, blockerOwners: Readonly<Partial<Record<string, string>>>): string[] {
-  return Object.entries(levers).map(([kind, l]) => `lever\t${kind}\t${l.id}\t${l.owner}\t${blockerOwners[kind] ?? '-'}`);
+  return Object.entries(levers).map(([kind, l]) => `lever\t${kind}\t${l.id}\t${stageLabel(l.owner)}\t${stageLabel(blockerOwners[kind] ?? '-')}`);
 }

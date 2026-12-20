@@ -16,6 +16,7 @@
 //   undo/<lever>-<at>.json / 판단 근거 = self-breach-levers.yaml ⊕ coordinator-authority.yaml (owner · per_hour_max · undo) ⊕ the
 //   flow KPI against its target in force / 수복과 인계 = the undo file (the lever's snapshot before the act) · an unverified pull frees
 //   the next lever after its settle window · no lever → Rx row (tc organ ledger) TC → COS → OP.
+import { judgeGuards, judgeDemand, type judgeCap } from './judge-caps.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -37,7 +38,9 @@ export function loadSelfAuthority(organ: string, id: string, path = AUTHORITY_PA
   const doc = parse(readFileSync(path, 'utf8')) as { organs?: Record<string, { decisions?: Record<string, { owner?: unknown; per_hour_max?: unknown; undo?: unknown }> }> };
   const d = doc.organs?.[organ]?.decisions?.[id];
   if (!d || typeof d.owner !== 'string') return null;
-  return { owner: d.owner.toUpperCase(), perHourMax: typeof d.per_hour_max === 'number' && d.per_hour_max >= 0 ? d.per_hour_max : null, undo: typeof d.undo === 'string' ? d.undo : null };
+  const cap = typeof d.per_hour_max === 'number' && Number.isFinite(d.per_hour_max) && d.per_hour_max >= 0 ? d.per_hour_max : null;
+  const guards = judgeGuards(d);
+  return { owner: d.owner.toUpperCase(), guards, perHourMax: guards?.floor ?? cap, undo: typeof d.undo === 'string' ? d.undo : null };
 }
 
 export interface SelfLeverRule { readonly lever: string; readonly authority: string; readonly settleMin: number }
@@ -107,7 +110,7 @@ export interface SelfLever {
 }
 
 export type SelfRowResult = 'intent' | 'pulled' | 'failed' | 'skipped' | 'verified' | 'unverified' | 'escalated' | 'held' | 'unfit';
-export interface SelfRow { readonly at: string; readonly actor: string; readonly kpi: string; readonly result: SelfRowResult; readonly lever?: string; readonly value?: number | null; readonly target?: number; readonly why?: string; readonly undo?: string; readonly ref?: string;
+export interface SelfRow { readonly budget?: ReturnType<typeof judgeCap>; readonly at: string; readonly actor: string; readonly kpi: string; readonly result: SelfRowResult; readonly lever?: string; readonly value?: number | null; readonly target?: number; readonly why?: string; readonly undo?: string; readonly ref?: string;
   /** the inputs a pull or refusal ran on (flow target in force | the lever inputKey) — a changed input lifts «refused this hour» */
   readonly input?: string }
 export interface SelfBreachResult {
@@ -188,6 +191,7 @@ export function selfBreachTick(o: {
   }
   if (!mainRed && breached(flow) !== true) return out;
   // ② the levers in order
+  let demand: ReturnType<typeof judgeDemand> | undefined;
   const auth = o.authority ?? loadSelfAuthority;
   const hour = rows.filter(r => nowMs - Date.parse(r.at) < HOUR_MS && Date.parse(r.at) <= nowMs);
   const skip = (lever: string, why: string) => { out.skipped.push({ lever, why }); };
@@ -211,7 +215,12 @@ export function selfBreachTick(o: {
     const refused = hour.filter(r => r.lever === l.lever && r.result === 'failed').at(-1);
     if (refused && (refused.input === undefined || refused.input === input)) { skip(l.lever, `refused this hour (${refused.at.slice(11, 16)}Z: ${(refused.why ?? '').slice(0, 140)})`); continue; }
     const pulls = hour.filter(r => r.lever === l.lever && r.result === 'pulled').length + other.count;
-    if (a.perHourMax !== null && pulls >= a.perHourMax) { skip(l.lever, `cap ${a.perHourMax}/h reached`); continue; }
+    const budget = a.guards && (demand ??= judgeDemand(o.stateRoot))(l.authority, a.guards, pulls);
+    const cap = budget?.cap ?? a.perHourMax;
+    if (cap !== null && pulls >= cap) {
+      if (budget) append(p, { at, actor, kpi: flow.kpi, result: 'skipped', lever: l.lever, budget });
+      skip(l.lever, `cap ${cap}/h reached`); continue;
+    }
     // the undo first: the lever's own snapshot of what it may change (written 'wx' — never overwrites) before any act
     let undo: string | null = null;
     try {
@@ -224,10 +233,10 @@ export function selfBreachTick(o: {
       const row: SelfRow = { at, actor, kpi: flow.kpi, result: 'failed', lever: l.lever, value: flow.value, target: flow.target, why, input };
       append(p, row); rows.push(row); hour.push(row); out.failed.push({ lever: l.lever, why }); continue;
     }
-    append(p, { at, actor, kpi: flow.kpi, result: 'intent', lever: l.lever, value: flow.value, target: flow.target, undo });
+    append(p, { at, actor, kpi: flow.kpi, result: 'intent', budget, lever: l.lever, value: flow.value, target: flow.target, undo });
     let res: { ok: boolean; why: string };
     try { res = fn.pull({ now: o.now, flow, actor }); } catch (e) { res = { ok: false, why: `lever threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
-    const row: SelfRow = { at, actor, kpi: flow.kpi, result: res.ok ? 'pulled' : 'failed', lever: l.lever, value: flow.value, target: flow.target, why: res.why, undo, input };
+    const row: SelfRow = { at, actor, kpi: flow.kpi, budget, result: res.ok ? 'pulled' : 'failed', lever: l.lever, value: flow.value, target: flow.target, why: res.why, undo, input };
     append(p, row); rows.push(row); hour.push(row);
     if (res.ok) { out.pulled.push({ lever: l.lever, why: res.why, undo }); break; }
     out.failed.push({ lever: l.lever, why: res.why });
@@ -334,6 +343,7 @@ export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, acto
   // JUDGE-BUTLER-ACT-BODY: core re-review (REVIEW-LOOP) · scene job (gate desk) · receipt re-request (DSP) · one defect row (TC)
   'landed-review-core-request': (stateRoot) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).landedReviewCoreLever(judgePorts(stateRoot)),
   'judge-scene-request': (stateRoot) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).judgeSceneRequestLever(judgePorts(stateRoot)),
+  'judge-scene-author': root => (require('./judge-scene-author.js') as typeof import('./judge-scene-author.js')).judgeSceneAuthorLever(root),
   'judge-defect-bundle': (stateRoot) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).judgeDefectBundleLever(judgePorts(stateRoot)),
   // TRAIN-MANAGER-STACK-REBIND-LEVER: a stacked PR over a merged-not-retargeted · closed · stalled base → own commits onto main
   'land-stack-rebind': (stateRoot) => {

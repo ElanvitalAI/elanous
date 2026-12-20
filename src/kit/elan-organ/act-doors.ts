@@ -20,10 +20,11 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
+import { judgeGuards } from './judge-caps.js';
 const AUTHORITY = join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml');
 const HOUR_MS = 3_600_000; // not-policy: «per hour» = 60 min
 
-export interface ActDoor { readonly id: string; readonly door: string; readonly perHourMax: number; readonly undo: string; readonly verify: string }
+export interface ActDoor { readonly ceiling?: number; readonly id: string; readonly door: string; readonly perHourMax: number; readonly undo: string; readonly verify: string }
 export interface ActItem { readonly id: string; readonly why: string; /** the board coordinate the undo needs (r1 m3) */ readonly version?: string }
 export interface ActPort {
   /** run the door on one item · true = done · throws / false = not done (the row keeps the reason) · { ok, detail } = the door's own
@@ -35,26 +36,34 @@ export interface ActRow { readonly kind: 'act'; readonly organ: string; readonly
   readonly transient?: true }
 
 /** The organ's act doors (mode: act) from coordinator-authority.yaml · a door without undo or a machine verify is refused (never act). */
-export function loadActDoors(organ: string, path = AUTHORITY): ActDoor[] {
+export function loadActDoors(organ: string, path = AUTHORITY, scope = organ, demand?: number): ActDoor[] {
   const { parse } = require('yaml') as typeof import('yaml');
   const doc = parse(readFileSync(path, 'utf8')) as { organs?: Record<string, { decisions?: Record<string, Record<string, unknown>> }> };
   const out: ActDoor[] = [];
-  for (const [id, d] of Object.entries(doc.organs?.[organ]?.decisions ?? {})) {
+  for (const [id, d] of Object.entries(doc.organs?.[scope]?.decisions ?? {})) {
     if (d.mode !== 'act') continue;
-    const per = d.per_hour_max; const undo = d.undo; const verify = d.verify; const door = d.door;
+    if (scope !== organ && d.owner !== organ) continue;
+    const guard = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+    const ceiling = d.owner === 'RUN-DOCTOR' ? guard(d.per_hour_ceiling) : undefined;
+    const per = ceiling === undefined ? judgeGuards(d)?.floor ?? d.per_hour_max : Math.min(ceiling, guard(d.per_hour_floor)); const undo = d.undo; const verify = d.verify; const door = d.door;
     if (typeof per !== 'number' || !(per >= 0) || typeof undo !== 'string' || !undo || typeof verify !== 'string' || !/^(?:probe:[a-z][a-z0-9-]*:\S|kpi:[A-Za-z_][\w.:-]*\s*(?:<=|>=|==|<|>)\s*-?\d|[A-Za-z_][\w.]*\s*(?:<=|>=|==|<|>|\smeasured))/u.test(verify) || typeof door !== 'string' || !door.trim())
       throw new Error(`coordinator-authority.yaml organs.${organ}.decisions.${id}: an act door needs door · per_hour_max · undo · a machine verify`);
     // TRAIN-MANAGER-ACT-BODY: organs.<organ>.decisions also holds the act doors its sub-coordinators own (self-breach levers ·
     // owner TRAIN-MANAGER / JUDGE-BUTLER) — validated here alike, but the organ runs only the doors it owns itself
     if (typeof d.owner === 'string' && d.owner.toUpperCase() !== organ.toUpperCase()) continue;
-    out.push({ id, door, perHourMax: per, undo, verify });
+    let cap = per;
+    if (demand !== undefined) {
+      if (!Number.isSafeInteger(d.floor) || !Number.isFinite(d.per_fail) || !Number.isSafeInteger(per)) throw new Error(`Invalid demand cap for ${id}`);
+      cap = Math.min(per, Math.max(0, Number(d.floor), Math.ceil(demand * Number(d.per_fail))));
+    }
+    out.push({ id, door, perHourMax: cap, undo, verify, ...(ceiling === undefined ? {} : { ceiling }) });
   }
   return out;
 }
 
 export const actsPath = (stateRoot: string, organ: string): string => join(stateRoot, 'elan', 'organs', organ, 'acts.jsonl');
 /** The act ledger · absent = none · a torn / corrupt line = throw (r1 should: an unreadable ledger never frees the hourly room). */
-const readActs = (p: string): ActRow[] => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as ActRow) : []);
+export const readActs = (p: string): ActRow[] => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as ActRow) : []);
 // r1c m2: an OS advisory lock (flock · the kernel drops it when the holder dies) — no owner file, no reclaim, nothing to race. The lock
 // file is never unlinked (a replacement inode would let two holders lock different files). Same helper shape as auth/setup-link-tokens.
 type Flock = (fd: number, op: number) => number;
@@ -89,7 +98,8 @@ export function runActDoor(o: { readonly stateRoot: string; readonly organ: stri
 const itemKey = (id: string, version: string | undefined): string => `${id}@${version ?? ''}`;
 function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: ActRow[]; capped: number; undoFile: string | null; remembered?: number; breaker?: true } {
   const since = o.now.getTime() - HOUR_MS;
-  const hour = readActs(p).filter(r => r.door === o.door.id && Date.parse(r.at) >= since);
+  const ledger = readActs(p);
+  const hour = ledger.filter(r => r.door === o.door.id && Date.parse(r.at) >= since);
   const used = hour.filter(r => r.ok).length;
   // REFUSAL-MEMORY: the hour's refusals — an item refused this hour waits for the next (a row without its version names the id on
   // every board) · a door that refused per_hour_max items this hour is broken for the hour (breaker · the rows carry the reason)
@@ -100,7 +110,7 @@ function runLocked(o: Parameters<typeof runActDoor>[0], p: string): { acted: Act
   const refusedKeys = new Set(sticky.map(r => itemKey(r.item, r.version)));
   const refusedIds = new Set(sticky.filter(r => r.version === undefined).map(r => r.item));
   // one (id, version) once per call — a duplicate in the batch is never a second attempt after a refusal (r1 must)
-  const seen = new Set<string>();
+  const seen = new Set(o.door.ceiling === undefined ? [] : ledger.filter(r => r.ok && r.door === o.door.id).map(r => itemKey(r.item, r.version)));
   const fresh = o.items.filter(i => { const k = itemKey(i.id, i.version); if (seen.has(k) || refusedKeys.has(k) || refusedIds.has(i.id)) return false; seen.add(k); return true; });
   const remembered = o.items.length - fresh.length;
   const room = Math.max(0, Math.min(o.door.perHourMax - used, o.door.perHourMax - refused.length));
@@ -149,17 +159,19 @@ export function mailDrainItems(cells: readonly { readonly id: string; readonly t
   return out;
 }
 
-/** The live cell port: the cell door (`eln release checklist set`) — close = status done with the reason as evidence (undo = yellow). */
-export function liveCellActPort(o: { readonly seat: string; readonly timeoutSec: number }): ActPort {
+/** The live port: TC rail requests and the cell door (`eln release checklist set`) — close = status done with the reason as evidence (undo = yellow). */
+export function liveCellActPort(o: { readonly stateRoot?: string; readonly seat: string; readonly timeoutSec: number }): ActPort {
   return {
     run(door, item) {
-      if (door !== 'mail-drain' && door !== 'close') throw new Error(`no live port for door ${door}`);
+      if (door !== 'mail-drain' && door !== 'close' && !(door === 'rail-now' && o.seat === 'TC' && o.stateRoot)) throw new Error(`no live port for door ${door}`);
       const version = item.version;
       if (!version) return false;
       // the one door for a child elanous (spawnElanous · universe stamp ratchet) — never a bare `eln` spawn
       const { spawnElanousSync } = require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js');
-      const r = spawnElanousSync(['release', 'checklist', 'set', item.id, '--version', version, '--status', 'done', '--evidence', `[${o.seat} act ${door}] ${item.why}`.slice(0, 900)],
-        { env: { ...process.env, ELANOUS_TRACK: o.seat }, timeout: o.timeoutSec * 1000, encoding: 'utf8' }); // not-policy: unit conversion
+      const r = spawnElanousSync(door === 'rail-now'
+        ? ['loop', 'trigger', 'emit', 'rail.now', '--state-root', o.stateRoot!, '--data', 'actor=' + o.seat, 'why=' + item.why, '--json']
+        : ['release', 'checklist', 'set', item.id, '--version', version, '--status', 'done', '--evidence', `[${o.seat} act ${door}] ${item.why}`.slice(0, 900)],
+        { stateDir: o.stateRoot, env: { ...process.env, ELANOUS_TRACK: o.seat }, timeout: o.timeoutSec * 1000, encoding: 'utf8' }); // not-policy: unit conversion
       // REFUSAL-MEMORY: the door's own last stderr line rides on the act row (was «door refused» with no reason · 12-17 2,798 rows)
       if (r.status === 0) return true;
       const err = `${r.stderr ?? ''}`.split('\n').map(l => l.trim()).filter(Boolean);

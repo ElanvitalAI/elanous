@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { win32 } from 'node:path';
+import { loadShellProfilesPolicy } from '../platform/default-shell.js';
 import { EventEmitter } from 'node:events';
 import type { spawn } from 'node:child_process';
 import { checkNodeLts, nodeInstallCommand, runNodeInstall } from './doctor-node-lts.js';
@@ -17,7 +19,7 @@ function fakeSpawn(calls: string[][]) {
   }) as unknown as typeof spawn;
 }
 
-test('doctor checkNodeLts + runNodeInstall produces literal install argv on win32 (Git Bash, bundled sh, needs-sh)', async () => {
+test('doctor checkNodeLts + runNodeInstall produces literal install argv on win32 (Git Bash only, needs-sh)', async () => {
   const check = await checkNodeLts({
     platform: 'win32',
     fetchIndex: async () => ltsIndex,
@@ -35,7 +37,7 @@ test('doctor checkNodeLts + runNodeInstall produces literal install argv on win3
   const calls: string[][] = [];
   expect(await runNodeInstall(check.install!, {
     platform: 'win32',
-    env: { ...process.env, NODE_ENV: 'test', PATH: 'C:\\Program Files\\Git\\bin' },
+    env: { ...process.env, NODE_ENV: 'test', ProgramFiles: 'C:\\Program Files', PATH: 'C:\\Program Files\\Git\\bin' },
     existsSync: file => file === gitBash,
     gitExecPath: () => undefined,
     spawn: fakeSpawn(calls),
@@ -52,10 +54,8 @@ test('doctor checkNodeLts + runNodeInstall produces literal install argv on win3
     existsSync: file => file === bundledSh,
     gitExecPath: () => undefined,
     spawn: fakeSpawn(bundledCalls),
-  })).toBe(0);
-  expect(bundledCalls).toEqual([
-    [bundledSh, '-c', 'winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements'],
-  ]);
+  })).toMatchObject({ reason: 'needs-sh' });
+  expect(bundledCalls).toEqual([]);
 
   const missingCalls: string[][] = [];
   expect(await runNodeInstall(check.install!, {
@@ -67,7 +67,7 @@ test('doctor checkNodeLts + runNodeInstall produces literal install argv on win3
   })).toEqual({
     exit: 127,
     reason: 'needs-sh',
-    error: 'needs-sh: Git for Windows or bundled sh is required.',
+    error: 'needs-sh: Git Bash from Git for Windows is required.',
   });
   expect(missingCalls).toEqual([]);
 });
@@ -108,4 +108,15 @@ test('doctor checkNodeLts + runNodeInstall produces literal install argv on darw
   expect(linuxCalls).toEqual([
     ['bash', '-c', 'curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt-get install -y nodejs'],
   ]);
+});
+
+test('doctor rejects an unrelated PATH bash even when explicitly named', async () => {
+  const calls: string[][] = [];
+  const other = win32.join(win32.sep, loadShellProfilesPolicy().gitBash.executable);
+  const result = await runNodeInstall('install', {
+    platform: 'win32', env: { PATH: win32.dirname(other), ELANOUS_GIT_BASH_PATH: other },
+    gitExecPath: () => undefined, existsSync: path => path === other, spawn: fakeSpawn(calls),
+  });
+  expect(calls).toEqual([]);
+  expect(result).toMatchObject({ reason: 'needs-sh' });
 });

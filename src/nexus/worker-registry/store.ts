@@ -195,6 +195,7 @@ export class WorkerRegistryStore {
               capabilities_json, desired_state, actual_state, pane_id, event_id, created_at, updated_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?)
               ON CONFLICT(id) DO UPDATE SET generation = excluded.generation,
+                capabilities_json = json_remove(workers.capabilities_json, '$.pid'),
                 created_at = excluded.created_at, updated_at = excluded.updated_at`)
       .run(input.id, input.kind, input.goal ?? null, input.command ?? null, input.host ?? null,
         input.parent ?? null, input.fanout ?? null, input.owner ?? null, input.budget ?? null,
@@ -211,6 +212,11 @@ export class WorkerRegistryStore {
             })
           : null,
         input.desiredState ?? null, input.paneId ?? null, input.eventId ?? null, at, at);
+    // Same-owner re-registration preserves other capabilities, but not an old process identity.
+    const pid = input.capabilities?.pid;
+    if (existing && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) {
+      this.recordWorkerPid(input.id, generation, pid);
+    }
     const row = this.getWorker(input.id)!;
     this.appendEventInTransaction({ workerId: input.id, type: 'registered', paneId: row.paneId, eventId: row.eventId });
     return row;
@@ -226,6 +232,11 @@ export class WorkerRegistryStore {
       this.appendEventInTransaction({ workerId: worker.id, type: 'output', paneId, eventId });
       return worker.id;
     });
+  }
+
+  recordWorkerPid(id: string, generation: number, pid: number): void {
+    this.db.query("UPDATE workers SET capabilities_json = json_set(coalesce(capabilities_json, '{}'), '$.pid', ?) WHERE id = ? AND generation = ?")
+      .run(pid, id, generation);
   }
 
   getWorker(id: string): WorkerRow | undefined {
@@ -328,10 +339,11 @@ export class WorkerRegistryStore {
   }
 
   /** STALL-DOOR-CROSS-PROCESS-2 — a remote requester leaves one pending row. The owner process acks it. */
-  enqueueRemoteStop(id: string, who: string, reason: string): { readonly state: 'pending' | 'stopped'; readonly createdAt: string } | null {
+  enqueueRemoteStop(id: string, who: string, reason: string, guard?: (row: WorkerRow) => boolean): { readonly state: 'pending' | 'stopped'; readonly createdAt: string } | null {
     return this.atomic(() => {
       const row = this.getWorker(id);
       if (!row || row.actualState === 'done' || row.actualState === 'failed') return null;
+      if (guard && !guard(row)) return null;
       const existing = this.db.query('SELECT state, created_at AS createdAt FROM worker_stop_requests WHERE worker_id = ?')
         .get(id) as { state: 'pending' | 'stopped'; createdAt: string } | null;
       if (existing) return existing;
@@ -579,6 +591,13 @@ export class WorkerRegistryStore {
     };
     this.pending!.push(event);
     return event;
+  }
+
+  /** Mission output and tool events can advance while actual_state remains working. */
+  lastActivity(id: string, since: string): string | null {
+    const hit = this.db.query(`SELECT at FROM worker_watch WHERE worker_id = ? AND at >= ?
+      AND type IN ('tool', 'output', 'result') ORDER BY seq DESC LIMIT 1`).get(id, since) as { at: string } | null;
+    return hit?.at ?? null;
   }
 
   /** WORKER-UNIFY-STALL-DOOR-ONE — has this worker ever recorded a watch event of this type (indexed by worker_id). */

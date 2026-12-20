@@ -24,11 +24,12 @@ export interface MissionWorkerEventRecord {
 
 export type MissionWorkerRegistryPort = Pick<
   WorkerRegistryStore,
-  'registerWorker' | 'setActualState' | 'appendEvent' | 'getWorker'
+  'registerWorker' | 'recordWorkerPid' | 'setActualState' | 'appendEvent' | 'getWorker'
 >;
 
 export interface MissionWorkerRegistryBinding {
   readonly workerId: string;
+  readonly parent?: string;
   readonly goal?: string;
   readonly paneId?: string;
   readonly owner?: string;
@@ -323,26 +324,36 @@ export function resolveMissionLiveWorkerView(
 export function createMissionWorkerRegistrySink(
   registry: MissionWorkerRegistryPort,
   binding: MissionWorkerRegistryBinding,
-): { readonly ensureRegistered: () => void; readonly sink: MissionWorkerEventSink } {
-  let registered = false;
+): { readonly recordPid: (pid: number) => void; readonly ensureRegistered: () => void; readonly sink: MissionWorkerEventSink } {
+  let generation: number | undefined;
   let lastState: WorkerState = 'working';
   const ensureRegistered = (): void => {
-    if (registered) return;
+    if (generation !== undefined) return;
     const existing = registry.getWorker(binding.workerId);
     if (!existing) {
-      registry.registerWorker({
+      generation = registry.registerWorker({
+        ...(binding.parent ? { parent: binding.parent } : {}),
         id: binding.workerId,
         kind: binding.kind ?? 'pane-agent',
         ...(binding.goal ? { goal: binding.goal } : {}),
         ...(binding.paneId ? { paneId: binding.paneId } : {}),
         ...(binding.owner ? { owner: binding.owner } : {}),
         bindings: binding.bindings ?? ['pty'],
-      });
+      }).generation;
       lastState = 'working';
     } else {
+      generation = existing.generation;
       lastState = existing.actualState;
     }
-    registered = true;
+  };
+  const recordPid = (pid: number) => {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    try {
+      ensureRegistered();
+      if (generation !== undefined) registry.recordWorkerPid(binding.workerId, generation, pid);
+    } catch (error) {
+      debug.log('agent-mission', 'worker-pid-write-failed', { workerId: binding.workerId, error: String(error) });
+    }
   };
 
   const sink: MissionWorkerEventSink = (event) => {
@@ -363,5 +374,5 @@ export function createMissionWorkerRegistrySink(
     }
   };
 
-  return { ensureRegistered, sink };
+  return { ensureRegistered, recordPid, sink };
 }

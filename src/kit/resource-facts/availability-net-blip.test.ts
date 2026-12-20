@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { netBlipWorld, TEST_POOL } from '../../ux-sim/sim-world/machine-infra/availability-net-blip.js';
 import { hqNetworkDegraded, interpretTailnetStatus, liveAvailabilityPolicy } from './availability.js';
+import { statusBufferBytes } from '../tailnet-status.js';
+import { checkHqNetwork } from './availability-pulse.js';
 import { filterRoutable, pickHost } from './route.js';
 
 function withWorld(run: (world: ReturnType<typeof netBlipWorld>, root: string) => void) {
@@ -58,11 +60,11 @@ test.each([
   { status: null, stdout: null, error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }) },
   { status: 0, stdout: '{' },
   { status: 0, stdout: '{}' },
-])('unusable tailnet status opens the HQ hold despite successful host probes (%j)', result => withWorld((world, root) => {
+])('unusable tailnet status leaves HQ available with successful host probes (%j)', result => withWorld((world, root) => {
   world.pulse(0);
-  world.pulse(1, [], interpretTailnetStatus(result).selfFailure);
-  expect(world.events).toEqual(['hq-network-degraded']);
-  expect(hqNetworkDegraded(root)).toBe(true);
+  world.pulse(1, [], interpretTailnetStatus(result).probeError);
+  expect(world.events).toEqual(['hq-network-probe-error']);
+  expect(hqNetworkDegraded(root)).toBe(false);
 }));
 
 test('a failed disk probe retains cached disk, and an actual zero replaces it', () => withWorld(world => {
@@ -128,4 +130,18 @@ test('a host skipped during HQ recovery gets a fresh grace period on its next fa
   expect(world.pool()).toContain(skipped);
   world.pulse(firstFailure + grace, [skipped]);
   expect(world.pool()).not.toContain(skipped);
+}));
+
+test('status buffer applies both safety bounds and rejects invalid policy values', () => {
+  expect(statusBufferBytes(-1)).toBe(4 * 1024 ** 2);
+  expect(statusBufferBytes(NaN)).toBe(statusBufferBytes(-1));
+  expect(statusBufferBytes(24)).toBe(24 * 1024 ** 2);
+  expect(statusBufferBytes(999)).toBe(128 * 1024 ** 2);
+});
+
+test('an independent HTTPS failure still opens a hold and records the status error', () => withWorld((world, root) => {
+  const error = interpretTailnetStatus({ status: 0, stdout: '{' }).probeError;
+  world.pulse(0, [], null, { checkHq: url => checkHqNetwork(url, error, () => ({ status: 7 })) });
+  expect(world.events).toEqual(['hq-network-probe-error', 'hq-network-degraded']);
+  expect(hqNetworkDegraded(root)).toBe(true);
 }));

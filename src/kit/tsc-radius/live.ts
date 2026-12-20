@@ -2,7 +2,7 @@
 // (os.totalmem/freemem where it does not exist), pid liveness. The policy is graphs/policies/tsc-radius.yaml.
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { freemem, homedir, totalmem } from 'node:os';
+import { freemem, homedir, hostname, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { acquireSlot, parseTscRadiusPolicy, pickCompiler, releaseSlot, type Compiler, SLOT_KINDS, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
 
@@ -89,6 +89,21 @@ export function hostMemory(meminfo = '/proc/meminfo', platform: NodeJS.Platform 
   return { totalGb: (deps.totalmem ?? totalmem)() / 1073741824, availableGb: (darwin ?? (deps.freemem ?? freemem)()) / 1073741824 };
 }
 
+// The remote account may have no world view. Never borrow another host's
+// reading or a stale sample. The local reading, including zero, remains a safety ceiling.
+export function slotMemory(local: HostMemory, host = hostname().split('.')[0]!, now = Date.now()): HostMemory {
+  try {
+    const { resourceFacts } = require('../resource-facts/facts.js') as typeof import('../resource-facts/facts.js');
+    const { loadCapacityPolicy } = require('../resource-facts/capacity.js') as typeof import('../resource-facts/capacity.js');
+    const f = resourceFacts({ now: new Date(now) }).hosts.find(h => h.host === host);
+    const age = now - Date.parse(f?.loadAt ?? '');
+    if (f?.memAvailGb != null && f.memAvailGb >= 0 && age >= 0 && age <= loadCapacityPolicy().maxFactAgeMin * 60_000) {
+      return { ...local, availableGb: Math.min(local.availableGb, local.totalGb, f.memAvailGb) };
+    }
+  } catch { /* isolated worker: local measurement only */ }
+  return local;
+}
+
 export function pidAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }
   catch (cause) { return (cause as NodeJS.ErrnoException).code === 'EPERM'; }
@@ -123,7 +138,7 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
     alive: pidAlive,
     identity: pidIdentity,
     retainOnOwnerDeath: true,
-    memory: () => hostMemory(),
+    memory: () => slotMemory(hostMemory()),
     lock() {
       try {
         const fd = openSync(lockFile, 'wx');

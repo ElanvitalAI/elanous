@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COEVO-WEAVE-LEDGER-TO-NODE
+    module: src/ux-sim/sim-world/desktop/COEVO-WEAVE-LEDGER-TO-NODE.ts

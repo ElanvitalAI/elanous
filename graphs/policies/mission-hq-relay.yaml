@@ -6,6 +6,8 @@ max_concurrent_shipments: 2
 # stopped at 48 turns («max turns» · 7 carded) — a few minutes of work, far inside mission_deadline_min (fleet-conductor.yaml 90).
 # Codex finished in 16–21 turns. The turn bound is a runaway guard, not the work budget: the mission deadline is.
 max_turns: 200
+# Shared across backend attempts, within the turn limit.
+max_no_commit_nudges: 2
 # A backend that answered without running any tool on this host (12-11: agy 25 of 25 first turns · «no tool ran on this host») left
 # the checkout untouched — the mission moves to the next enabled backend of mix.yaml hq_relay.order, at most this many backends.
 backend_attempts: 3
@@ -14,3 +16,8 @@ response_diagnostic_max_words: 64
 response_diagnostic_words: [i, cannot, can, could, not, no, unable, use, using, tool, tools, command, commands, execute, run, call, available, unavailable, access, permission, denied, request, need, required, to, the, a, an, is, are, was, were, do, does, did, have, has, will, would, please, first, then, must, and, or, for, this, that, in, on, by, with, through, server, mcp, function, functions]
 tool_timeout_sec: 120
 ship_timeout_sec: 600
+# RELAY-SHIP-STAGE-FAIL (12-21 02:xx: 5 shipments «shipment-worker-failed» · 10 PRs then opened by hand): a refusal HQ ANSWERED with
+# 429 / 5xx (busy · its fetch/push/pr step failed) is retried this many times in all, waiting ship_retry_sec × attempt between them.
+# A 4xx shape/peer refusal is never retried. HQ's step and reason ride back as `detail` and land in the mission's error.
+ship_attempts: 3
+ship_retry_sec: 20

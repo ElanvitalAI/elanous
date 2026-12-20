@@ -3,10 +3,13 @@
 //   1. Non-empty action (context.action or ask) is required.
 //   2. Explicit non-empty compensation/rollback plan (`context.undo`) is required BEFORE any effect.
 //   3. Operations marked `requiresApproval: true` without `approvedBy` pause on `needs-human` before executing.
-//   4. Executes only through explicitly injected operational executors (or explicit dryRun planning) — never raw shell.
+//   4. Executes only through catalogued or explicitly injected executors (or explicit dryRun planning) — never raw shell.
+import { liveExecutors } from './ta-live-executors.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerResult } from './in-process-registry.js';
 
 export interface ExecuteActionRequest {
+  readonly stateRoot?: string;
+  readonly beforeEffect?: InProcessHandlerContext['beforeEffect'];
   readonly action: string;
   readonly ask: string;
   readonly params: Readonly<Record<string, unknown>>;
@@ -125,6 +128,8 @@ export function createTaExecuteHandler(deps: TaExecuteHandlerDeps = {}): InProce
 
     try {
       const res = await executor({
+        stateRoot: context.stateRoot,
+        beforeEffect: context.beforeEffect,
         action,
         ask,
         params,
@@ -175,4 +180,4 @@ export function createTaExecuteHandler(deps: TaExecuteHandlerDeps = {}): InProce
 }
 
 /** Default production `handler:ta-execute` registered in `in-process-registry.ts`. */
-export const taExecuteHandler: InProcessHandler = createTaExecuteHandler();
+export const taExecuteHandler: InProcessHandler = createTaExecuteHandler({ executors: liveExecutors });

@@ -24,12 +24,13 @@ function rig(ctx: SimWorldScenarioContext, name: string, slots?: number, hot = f
   let time = Date.parse('2026-12-14T00:00:00Z');
   const now = () => new Date(time);
   if (slots !== undefined) {
-    const file = knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy());
+    const ledgerPolicy = loadElanLedgerPolicy();
+    const file = knobPath(stateRoot, 'GUARDIAN', ledgerPolicy);
     // A legacy/wider writer range deliberately exercises the consumer's narrower YAML clamp.
     appendKnob(file, [knobChange({
       elan: 'GUARDIAN', knob: 'trigger.landing_critical_slots', from: 1, to: slots, clamp: [-10, 10],
       reason: 'sim-waiver-cap', verify_at: new Date(time + WINDOW_MS).toISOString(), revert_if: 'waiting > 0',
-    }, [], now())]);
+    }, [], now(), ledgerPolicy.knob.freezeTtlMin)]);
   }
   const db = openTriggerRegistry(stateRoot);
   let pid = 0;

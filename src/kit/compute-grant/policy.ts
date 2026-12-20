@@ -108,6 +108,7 @@ export interface GrantPolicy {
   desktopHint: { pointerCacheMs: number; recordMinIntervalMs: number; criticalMinConfig: string | null };
   runpodServerlessHost?: { endpoint: string; usdPerHour: number };
   recovery?: { windowMs: number; maxAttempts: number; pollLeaseMs: number };
+  rehearsal?: { bind: string; ttlMinutes: number };
   relay: { bind: string; port: number; publicBase: string | null; maxBodyBytes: number;
     redeemFailPerDevicePerMin: number; redeemFailPerPeerPerMin: number;
     /** 1-release alias of redeemFailPerPeerPerMin (kept for existing callers and host overlays). */
@@ -273,6 +274,10 @@ export function parseGrantPolicy(
         pollLeaseMs: positiveInt(rec.poll_lease_ms, 'recover.poll_lease_ms'),
       };
     })(),
+    rehearsal: r.rehearsal ? {
+      bind: str(r.rehearsal.bind) ?? '',
+      ttlMinutes: Math.min(60, positiveInt(r.rehearsal.ttl_minutes, 'rehearsal.ttl_minutes')),
+    } : undefined,
     relay: {
       bind: str(relay.bind) ?? '127.0.0.1',
       port: num(relay.port, 7461, 1),

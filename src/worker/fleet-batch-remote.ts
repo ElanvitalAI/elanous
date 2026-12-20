@@ -285,7 +285,10 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
       else notReady.set(host, first.code === 43 ? 'host/workrepo-mismatch' : first.code === 41 ? 'host/workrepo-missing' : first.code === 42 ? 'host/shell-env-missing' : 'host/unreachable');
       return first.code === 0;
     }
-    const policy = loadFleetConductorPolicy();
+    const policy = seams.policy ?? loadFleetConductorPolicy();
+    if (policy.placement.remoteRepo !== (seams.repoDir ?? repoDir)) {
+      throw new BatchCheckoutError('fleet checkout: checkout path mismatch');
+    }
     const prepared = await run(fleetCheckoutScript(policy), policy.placement.launchTimeoutSec * 1000);
     if (prepared.code !== 0) {
       // Only the conductor's diagnostic is safe to relay. Git stderr may include credentials.
@@ -299,6 +302,7 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
   }
 
   return {
+    harvestAtHq: dispatch.harvestAtHq,
     leaseMs,
     notReadyReason: host => notReady.get(host),
     ready(host, signal) {
@@ -316,9 +320,24 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
       const read = seams.readPr ?? realChildHarnessHost.prHead!;
       const env: Record<string, string> = {};
       let target: Awaited<ReturnType<typeof sendRepairBundle>> | undefined;
-      if (policy) {
-        try {
-          if (dispatch.implementBase && workerHeads.get(host) !== dispatch.implementBase) throw Error('head-mismatch');
+      try {
+        const base = dispatch.implementBase;
+        if (base) {
+          if (!/^[a-f0-9]{40}$/.test(base)) throw Error('invalid implement base');
+          if (workerHeads.get(host) !== base) {
+            const script = `${enterRepo} || exit 43\ngit fetch -q --no-tags --no-write-fetch-head origin ${base} || exit 84`;
+            const fetch = await collectChild(ssh(host, script, signal), null, {
+              timeoutMs: (policy ?? loadFleetConductorPolicy()).placement.launchTimeoutSec * 1000, capBytes: 64 * 1024,
+            });
+            // Never relay Git diagnostics, which can include credentials.
+            if (fetch.code === 43) throw Error('host/workrepo-mismatch');
+            if (fetch.code === 84) throw Error('head-mismatch');
+            if (fetch.code !== 0) throw Error('host/unreachable');
+          }
+          // The child harness adds its own detached worktree at goal.base. Never move the shared HEAD.
+          payload.base = base;
+        }
+        if (policy) {
           const pin = (seams.pin ?? liveCapsulePin)(policy, host, preemptible);
           if (!pin.env && (preemptible || !pin.account)) throw new Error(pin.why);
           delete payload.brainEnv;
@@ -333,10 +352,10 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
           }
           Object.assign(env, capsuleLaunchEnv(policy, pin, !!target || !!dispatch.harvestAtHq));
           if (Object.keys(env).some(key => !/^ELANOUS_[A-Z0-9_]+$/.test(key))) throw new Error('unsafe capsule environment');
-        } catch (error) {
-          return { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'refused',
-            left: [], summary: `spot launch refused: ${String(error).split('\n')[0]}` } };
         }
+      } catch (error) {
+        return { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'refused',
+          left: [], summary: `spot launch refused: ${String(error).split('\n')[0]}` } };
       }
       const lease = randomUUID();
       const dispatchEnv = [...Object.entries(env).map(([key, value]) => `${key}=${shellQuote(value)}`), `${batchDispatchEnv.dispatched}=1`, `${batchDispatchEnv.lease}=${lease}`,
@@ -348,7 +367,6 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
         `${enterRepo} || exit 1`,
         `IFS= read -r -t ${leaseTtlS} goal || exit 255`,
         'set -m',
-        ...(dispatch.implementBase ? [`test "$(git rev-parse HEAD)" = ${shellQuote(dispatch.implementBase)} || exit 1`] : []),
         // This worker owns the attempt even if its measured room disappears after placement.
         `${dispatchEnv} eln fleet batch --goals-file - --json <<< "$goal" &`,
         'batch=$!',

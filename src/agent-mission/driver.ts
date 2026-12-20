@@ -223,6 +223,7 @@ export interface AgentMissionDeps extends MissionCommandDeps {
   workerRegistry?: MissionWorkerRegistryPort;
   /** Explicit worker id when projecting into `workerRegistry` (defaults to the mission runId). */
   workerId?: string;
+  parentWorkerId?: string;
 }
 
 const DEFAULT_OMNI = `${process.env.HOME}/.claude/skills/omni-crawl/scripts/main.ts`;
@@ -980,6 +981,26 @@ function repoFingerprints(repo: string, workdir: string, paths: readonly string[
 
 /** Abort owns the PTY tree even while the control brain or an external tool is awaiting. */
 export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMissionDeps = {}): Promise<AgentMissionResult> {
+  const parentWorkerId = deps.parentWorkerId ?? process.env.ELANOUS_PARENT_WORKER_ID?.trim();
+  if (!parentWorkerId || deps.contextEventRun || spec.signal?.aborted) return runMissionWithRegistry(spec, deps);
+
+  // Fleet children run in another process. Use its configured Nexus registry and own only that connection.
+  let owned: import('../nexus/worker-registry/store.js').WorkerRegistryStore | undefined;
+  if (!deps.workerRegistry) {
+    try {
+      const { nexusRootDir } = await import('../nexus/paths.js');
+      const { WorkerRegistryStore } = await import('../nexus/worker-registry/store.js');
+      owned = new WorkerRegistryStore(join(nexusRootDir(), 'worker-registry.sqlite'));
+    } catch (error) {
+      debug.log('agent-mission', 'worker-registry-open-failed', { parentWorkerId, error: String(error) });
+    }
+  }
+  try {
+    return await runMissionWithRegistry(spec, { ...deps, parentWorkerId, workerRegistry: deps.workerRegistry ?? owned });
+  } finally { owned?.close(); }
+}
+
+async function runMissionWithRegistry(spec: AgentMissionSpec, deps: AgentMissionDeps): Promise<AgentMissionResult> {
   if (spec.signal?.aborted) {
     debug.log('agent-mission', 'aborted', { workdir: spec.workdir, pids: [], reason: 'aborted' });
     return { ok: false, reason: 'aborted', worktree: spec.workdir ?? '', branch: spec.workdir ? null : spec.branch ?? null,
@@ -1032,6 +1053,7 @@ export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMission
   const registryBridge = contextOwner && deps.workerRegistry
     ? createMissionWorkerRegistrySink(deps.workerRegistry, {
       workerId: missionWorkerId,
+      parent: deps.parentWorkerId,
       kind: 'pane-agent',
       goal: spec.mission.split(/\r?\n/, 1)[0],
       paneId: spec.branch ? `mission-${spec.branch}` : missionWorkerId,
@@ -1101,7 +1123,17 @@ export async function runAgentMission(spec: AgentMissionSpec, deps: AgentMission
     }, onControlPending: (pending) => {
       controlSettled = false;
       controlPending = pending.then(() => { controlSettled = true; }, () => { controlSettled = true; });
-    }, awaitMission: (pending) => Promise.race([pending, aborted]), isMissionAborted: () => cancelled, onPtyStarted: (h, stop) => { handle = h; stopPty = stop; deps.onPtyStarted?.(h, stop); if (signal?.aborted) abort(); }, onHeadlessStarted: (pid, kill) => { childPid = pid; killChild = kill; deps.onHeadlessStarted?.(pid, kill); if (signal?.aborted) abort(); } }, startedAt, initialFiles);
+    }, awaitMission: (pending) => Promise.race([pending, aborted]), isMissionAborted: () => cancelled, onPtyStarted: (h, stop) => {
+      handle = h; stopPty = stop;
+      if (h.pid) registryBridge?.recordPid(h.pid);
+      deps.onPtyStarted?.(h, stop);
+      if (signal?.aborted) abort();
+    }, onHeadlessStarted: (pid, kill) => {
+      childPid = pid; killChild = kill;
+      registryBridge?.recordPid(pid);
+      deps.onHeadlessStarted?.(pid, kill);
+      if (signal?.aborted) abort();
+    } }, startedAt, initialFiles);
     if (signal) {
       try { result = await Promise.race([body, aborted]); }
       catch (error) {

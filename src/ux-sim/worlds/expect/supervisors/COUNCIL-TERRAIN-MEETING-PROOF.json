@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-TERRAIN-MEETING-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-18 COORD-COUNCIL-TERRAIN-SIM",
+      "reason": "The COS council is replayed at utterance level: the agenda is the overdue Rx, the first short stage and the terrain's red stages; every recorded utterance@1 carries a measured number and a numberless one is refused; the first short stage (pregate) is prescribed at GATE-DESK's door with GUARDIAN supplying; PR (no owner) is noted; the scene and utterance rows read back to the same meeting. E3: the 12-15 22:08 Rx re-dued 23 times as unmeasured by the shipped reviewRx (OLD) is summoned to COS after one judgement window and to OP as a card at 23 h (NEW), over seeds 1..3."
+    }
+  }
+}

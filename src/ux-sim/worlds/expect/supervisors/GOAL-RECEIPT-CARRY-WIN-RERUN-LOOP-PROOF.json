@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RECEIPT-CARRY-WIN-RERUN-LOOP-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "A changed Windows head requests one rerun and reuses the exact result across restarts."
+    }
+  }
+}

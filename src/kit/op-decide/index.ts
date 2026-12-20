@@ -4,13 +4,15 @@
 // S: 12-17 315 of 794 OP organ prescriptions went to CLAUDE-OP (no reader) — the organ diagnosed and deferred instead of deciding.
 // 세 얼굴: 관측 = decisions.jsonl rows / 판단 근거 = graphs/policies/op-decide.yaml ⊕ op-mandate.yaml / 수복과 인계 = undo per row ·
 //   critical → Director card · digest mail every digest.every_min.
+import { applyOpKnobs, type OpRanges } from '../op-decide/knobs.js';
+import type { KnobRow } from '../elan-ledger/index.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 export const OP_DECIDE_PATH = join(import.meta.dir, '../../../graphs/policies/op-decide.yaml');
 
-export interface OpDecidePolicy {
+export interface OpDecidePolicy extends OpRanges {
   readonly self: string;
   readonly critical: { readonly tags: readonly string[]; readonly crown_read: readonly string[]; readonly crown_match: string; readonly money_vars: readonly string[] };
   readonly acts: Readonly<Record<string, { readonly door: string | null; readonly undo: string; readonly cell?: string }>>;
@@ -19,7 +21,7 @@ export interface OpDecidePolicy {
   readonly per_tick_max: number;
   readonly card_repeat_min: number;
   readonly cover_retry_max: number;
-  readonly worktree_sweep: { readonly unused_min: number; readonly per_tick_max: number; readonly read_budget_sec: number; readonly act_budget_sec: number; readonly remove_min_sec: number };
+  readonly worktree_sweep: { readonly enabled: number; readonly unused_min: number; readonly per_tick_max: number; readonly read_budget_sec: number; readonly act_budget_sec: number; readonly remove_min_sec: number };
   /** OP-CEO-TICK-TIMEOUT-1218: one deadline for every blocking call of an op-ceo-tick (op-mandate/live tickCalls) */
   readonly tick: { readonly budget_sec: number; readonly min_call_sec: number };
   readonly digest: { readonly every_min: number; readonly max_rows: number };
@@ -27,7 +29,7 @@ export interface OpDecidePolicy {
   readonly doors: Readonly<Record<string, readonly string[]>>;
 }
 
-export function loadOpDecide(path = OP_DECIDE_PATH): OpDecidePolicy {
+export function loadOpDecide(path = OP_DECIDE_PATH, rows: readonly KnobRow[] = []): OpDecidePolicy {
   const p = parseYaml(readFileSync(path, 'utf8')) as OpDecidePolicy & { schema?: string };
   const errors: string[] = [];
   if (p?.schema !== 'op-decide@1') errors.push('schema: op-decide@1');
@@ -39,6 +41,7 @@ export function loadOpDecide(path = OP_DECIDE_PATH): OpDecidePolicy {
   if (!(p?.per_tick_max > 0) || !(p?.digest?.every_min > 0) || !(p?.worktree_sweep?.unused_min > 0) || !(p?.card_repeat_min > 0) || !(p?.cover_retry_max > 0)) errors.push('per_tick_max · card_repeat_min · cover_retry_max · digest.every_min · worktree_sweep.unused_min > 0');
   if (!(p?.worktree_sweep?.read_budget_sec > 0) || !(p?.worktree_sweep?.act_budget_sec > 0) || !(p?.worktree_sweep?.remove_min_sec > 0) || !(p?.tick?.budget_sec > 0) || !(p?.tick?.min_call_sec > 0)) errors.push('worktree_sweep.read_budget_sec · act_budget_sec · remove_min_sec · tick.budget_sec · tick.min_call_sec > 0 (OP-CEO-TICK-TIMEOUT-1218 — the tick must end inside the recipe timeout)');
   if (errors.length) throw new Error(`op-decide.yaml: ${errors.join(' · ')}`);
+  applyOpKnobs('op-decide', p, rows);
   return p;
 }
 

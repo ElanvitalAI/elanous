@@ -38,7 +38,7 @@ test('universe: OP «게이트 슬롯 2 늘려» → GUARDIAN answers in its tic
       const now = new Date(clock);
       const ports = liveCapacityDoorPorts(policy, { ledger, now, extraStatus: () => ['pulse 03:00Z'] });
       return answerOwnInbox({ address: 'GUARDIAN', store, l0: 'OP', now, voice: async (m) => {
-        const a = capacityDoor({ id: m.id, from: m.from, body: m.rawBody ?? m.body, at: m.at, refs: m.refs ?? [] }, policy, ports, now);
+        const a = await capacityDoor({ id: m.id, from: m.from, body: m.rawBody ?? m.body, at: m.at, refs: m.refs ?? [] }, policy, ports, now);
         if (!a) { llm += 1; throw new Error('voice (LLM) reached'); }
         return { reply: a.reply, refs: [...a.refs], folded: false };
       } });
@@ -52,11 +52,11 @@ test('universe: OP «게이트 슬롯 2 늘려» → GUARDIAN answers in its tic
     expect(r1).toEqual({ read: 1, answered: 1, seen: 1, bus: [], failed: [] });
     expect(llm).toBe(0);
     expect(Date.parse(reply.at) - T0).toBe(60000);
-    expect(reply.body).toBe(`[수호자 · 증설] 게이트 슬롯 +2 → gate-a (1→3) · 임대 guardian:capacity-door-msg-${ask} (~07:00Z) · 풀 편입 gate/fg-1 · 답 60초 (SLA 5분) · 영수 capacity-door:msg:${ask}`);
+    expect(reply.body).toBe(`[GUARDIAN] gate-slot +2 → gate-a (1→3) · lease guardian:capacity-door-msg-${ask} (~07:00Z) · pool gate/fg-1 · 60s (SLA 5m) · capacity-door:msg:${ask}`);
     expect([lease.state, lease.request.host, lease.request.consumer, lease.request.purpose, lease.request.requestedBy]).toEqual(['active', 'gate-a', 'gate-pool', 'gate-slot+2', 'OP']);
     expect(activeResourcePools(events)[0]!.members.map(m => [m.host, m.count])).toEqual([['gate-a', 3]]);
     expect(rows).toEqual([{ source: 'res-tab', actor: 'guardian.capacity-door', action: 'gate-slot+2', host: 'gate-a', decision: 'allow',
-      rule: `capacity-door:granted lease=guardian:capacity-door-msg-${ask} pool=gate/fg-1 1->3`, policyVersion: 'guardian-capacity-door@1', ref: `capacity-door:msg:${ask}` }]);
+      rule: `capacity-door:granted lease=guardian:capacity-door-msg-${ask} pool=gate/fg-1 1->3`, policyVersion: 'guardian-capacity-door@2', ref: `capacity-door:msg:${ask}` }]);
 
     const q = store.post({ from: 'TC', to: 'GUARDIAN', kind: 'question', body: '머신 현황' }).id;
     const r2 = await tick(60);
@@ -68,8 +68,8 @@ test('universe: OP «게이트 슬롯 2 늘려» → GUARDIAN answers in its tic
     // a crash between admission and reply: the same mail through the door again, and the same lease admitted again
     const now = new Date(T0 + 120_000);
     const ports = liveCapacityDoorPorts(policy, { ledger, now });
-    const again = capacityDoor({ id: ask, from: 'OP', body: '게이트 슬롯 2 늘려', at: new Date(T0).toISOString() }, policy, ports, now)!;
-    const readmit = ports.admit({ host: 'gate-a', n: 2, leaseId: `guardian:capacity-door-msg-${ask}` });
+    const again = (await capacityDoor({ id: ask, from: 'OP', body: '게이트 슬롯 2 늘려', at: new Date(T0).toISOString() }, policy, ports, now))!;
+    const readmit = await ports.admit({ pool: policy.pools[0]!, host: 'gate-a', n: 2, leaseId: `guardian:capacity-door-msg-${ask}` });
     const after = readResourceLedger(ledger);
     log('universe-retry', { again: again.outcome, readmit, pool: activeResourcePools(after)[0]!.members, allowRows: after.filter(e => e.event === 'res-decision' && e.row.decision === 'allow' && e.row.action !== 'status').length });
     expect(again.outcome).toBe('replayed');

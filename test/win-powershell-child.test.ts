@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitAt } from '../src/git-fs/smart-run.js';
 import { spawnWindowsPowerShell, windowsPowerShellEnv } from '../src/platform/win-powershell-child.cjs';
+import { pwshRuntimeExe, pwshRuntimeLock } from '../src/platform/win-pwsh-runtime.js';
 import { buildOnboardingReport } from '../src/cli/doctor-onboarding.js';
 
 test('doctor isolates the legacy Appx probe from a pwsh parent', () => {
@@ -166,20 +167,25 @@ test('legacy path aliases are removed without mutating pwsh or unrelated variabl
 });
 
 test('child prefers the verified private runtime, then verified system 7, then isolated 5.1', () => {
-  const parent = { ProgramFiles: 'D:\\Program Files', SystemRoot: 'D:\\Win', PSModulePath: 'parent' };
+  const parent = { LOCALAPPDATA: 'E:\\Local', ProgramFiles: 'D:\\Program Files', SystemRoot: 'D:\\Win', PSModulePath: 'parent' };
   const system = 'D:\\Program Files\\PowerShell\\7\\pwsh.exe';
-  const runtime = 'E:\\Elanous\\pwsh.exe';
+  const lock = pwshRuntimeLock();
+  const runtime = pwshRuntimeExe(parent, lock)!;
   const seen: string[] = [];
   const launch = (path: string, valid: string) => spawnWindowsPowerShell(
     (file, _, env) => [file, env.PSModulePath], 'Get-Date', parent, undefined, {
-      runtime: path, probe(file, args) {
+      fs: {
+        readFileSync: () => JSON.stringify({ schema: 1, version: lock.version, arch: 'x64', zipSha256: valid === runtime ? lock.arch.x64.sha256 : undefined }),
+        existsSync: file => file === path,
+      },
+      probe(file, args) {
         seen.push(file);
         expect(args).toEqual(['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()']);
         return { status: 0, stdout: file === valid ? '7.5.3\r\n' : '6.2.0' };
       },
     });
   expect(launch(runtime, runtime)).toEqual([runtime, 'parent']);
-  expect(seen).toEqual([runtime]);
+  expect(seen).toEqual([]);
   expect(launch('', system)).toEqual([system, 'parent']);
   expect(launch(runtime, system)).toEqual([system, 'parent']);
   expect(launch('', '')).toEqual(['D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', undefined]);

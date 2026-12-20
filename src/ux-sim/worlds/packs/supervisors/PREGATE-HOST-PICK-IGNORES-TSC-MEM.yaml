@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PREGATE-HOST-PICK-IGNORES-TSC-MEM
+    module: src/ux-sim/sim-world/supervisors/PREGATE-HOST-PICK-IGNORES-TSC-MEM.ts
+fixture:
+  hosts: [cpu-rich, exact-fit, spare]

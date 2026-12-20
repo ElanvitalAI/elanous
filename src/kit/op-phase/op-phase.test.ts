@@ -90,7 +90,7 @@ describe('shipped policy and phase blocks', () => {
   test('budget caps come from the human files', () => {
     const caps = liveCaps(livePhasePolicy());
     expect(caps.or_usd_day!.value).toBe(300); // 출처: 내부 문서 `OP-PHASE` §6
-    expect(caps.vm_krw_month!.value).toBe(3000000); // 출처: 내부 문서 `OP-PHASE` §6
+    expect(caps.vm_krw_month!.value).toBe(4200000); // 출처: graphs/policies/res-budget.yaml monthly_cap_krw (CEO 12-19)
     expect(caps.hands_usd_day!.value).toBe(1200); // 출처: burst-actuators.yaml hand_pool.budget_usd_per_day · 대표 12-10 21:0x 상향
   });
 });
@@ -119,10 +119,10 @@ describe('NORMAL → ACCEL → budget refusal → until passes → NORMAL', () =
     expect(rows().filter(r => r.type === 'expired').length).toBe(1); // once
     expect(liveFastFromPhase(root, T0 + 122 * MIN)).toBeNull(); // 출처: 내부 문서 `OP-PHASE` §6
   });
-  test('until is cut at the phase max (ACCEL 8 h)', () => { // 출처: 내부 문서 `OP-PHASE` §6
-    const r = set('ACCEL', { untilMs: T0 + 24 * 60 * MIN }); // 출처: 내부 문서 `OP-PHASE` §6
+  test('until is cut at the phase max (ACCEL 1700 h)', () => { // 출처: 내부 문서 `OP-PHASE` §6
+    const r = set('ACCEL', { untilMs: T0 + 1701 * 60 * MIN }); // 출처: 내부 문서 `OP-PHASE` §6
     expect(r.ok && r.clamped).toBe(true);
-    expect(r.ok && r.row.until).toBe(iso(480));
+    expect(r.ok && r.row.until).toBe(iso(1700 * 60));
   });
 });
 
@@ -304,7 +304,7 @@ describe('RECOVERY — the emergency path (pre-approved · skips COS)', () => {
     expect(resolveRecovery(root, 'tsc-oom-gate-a', 'RUN-DOCTOR', 'gate-a tsc 메모리 상한 올림', new Date(T0 + 12 * MIN))).toBe('수습 해제 12분 → NORMAL'); // 출처: 내부 문서 `OP-PHASE` §6
     const n = liveActive(root, T0 + 13 * MIN).active; // 출처: 내부 문서 `OP-PHASE` §6
     expect([n.phase, n.recovery]).toEqual(['NORMAL', null]);
-    expect(rows().map(x => x.type)).toEqual(['incident', 'phase-request', 'desired', 'incident', 'resolved', 'desired']);
+    expect(rows().map(x => x.type)).toEqual(['incident', 'phase-request', 'desired', 'expiry-warning', 'op-card', 'incident', 'resolved', 'desired']);
   });
   test('the window ends by itself → NORMAL with a retro line', () => {
     requestRecovery(root, { cause: 'gh-rate', count: 4, hands: [], owner: 'GUARDIAN', kinds: [] }, new Date(T0));

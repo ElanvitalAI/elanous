@@ -34,7 +34,7 @@ identity:
 # (money · security · irreversible) → one L0 card. `also` = this agent's own rows, added on top (never narrower).
 rights: { profile: coordinator }
 supervisor:
-  duty: escalation-parent
+  liaison: up
 canary:
   pack: rail-canary   # graphs/policies/rail-canary.yaml — probes · fail_if · rollback / restart / undo doors · suspects repo
 # v2 card fields that live only here — graphs/loop-agents/rail-canary/goal.yaml is GENERATED from this file
@@ -163,6 +163,3 @@ levels:
   # detect and act in one place. This agent says so (lint trigger-retired-live-agent).
   start: off
   values: [live, L1, shadow, off]
-
-# LOOP-AGENT-SPACE (대표 12-01 10:5x «DSP·COS 는 OP 스페이스 · 나머지 루프는 SUP»)
-space: SUP

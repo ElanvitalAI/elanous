@@ -922,6 +922,11 @@ describe('prepare-remote', () => {
     expect(withTable).toContain('export ELANOUS_EXPORT_REDACTIONS="$D/export-redactions.tsv"');
     expect(withTable).toContain('umask 077');
     expect(withTable.indexOf('ELANOUS_EXPORT_REDACTIONS')).toBeLessThan(withTable.indexOf('release prepare'));
+    // the leak check bites the EXPORTER's (HQ) home, never the build host's own /home/ubuntu fixtures (0.4.22: 97 false hits)
+    const withUser = remotePrepareScript({ mirror: '~/m', sha: CUT, version: '0.4.11', leakHomeUser: 'joosung' });
+    expect(withUser).toContain("export ELANOUS_LEAK_HOME_USER='joosung'");
+    expect(withUser.indexOf('ELANOUS_LEAK_HOME_USER')).toBeLessThan(withUser.indexOf('release prepare'));
+    expect(remotePrepareScript({ mirror: '~/m', sha: CUT, version: '0.4.11', leakHomeUser: 'a;rm -rf /' })).not.toContain('ELANOUS_LEAK_HOME_USER');
   });
 
   test('the prepare step runs prepare-remote before the critpath dry-run and waits for the pushed cut', () => {

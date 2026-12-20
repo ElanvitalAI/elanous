@@ -868,6 +868,7 @@ export function runGitCli(args: string[]): void {
       || gitCommandCwd(ownership.args);
     const { runPushRatchetPreflight } = createRequire(import.meta.url)('./ratchet-preflight.js') as typeof import('./ratchet-preflight.js');
     const preflight = runPushRatchetPreflight(repoRoot);
+    if (preflight.warning) stderrChunks.push(Buffer.from(preflight.warning + "\n"));
     if (!preflight.ok) {
       pushRatchetBlocked = true;
       pushRatchetNotice = preflight.message ?? 'push refused by ratchet-preflight';

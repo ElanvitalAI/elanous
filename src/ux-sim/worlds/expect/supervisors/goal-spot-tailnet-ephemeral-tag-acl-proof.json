@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-TAILNET-EPHEMERAL-TAG-ACL-PROOF": {
+      "expect": "green",
+      "reason": "AWS and GCP use the spot identity. Offline workers cannot freeze HQ routing.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

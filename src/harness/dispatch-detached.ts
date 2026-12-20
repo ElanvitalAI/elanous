@@ -191,6 +191,7 @@ export function dispatchRunDevHarnessDetached(
       workerHandle = spawnHarnessWorker({
         workerId: runId,
         kind: 'run-detached',
+        pid: child.pid,
         goal: spaceId || spaceKind,
         sessionId: o.sessionId ?? runId,
         label: spaceId || `detached:${runId}`,

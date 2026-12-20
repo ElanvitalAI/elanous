@@ -12,7 +12,8 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { debug } from '../../debug/log.js';
 import { getDefaultLogStore } from '../../mss/logging/log-store.js';
 import { installId } from '../../error-report/report.js';
-import { appendAuditSafe } from '../audit-ledger/index.js';
+import { isIPv4 } from 'node:net';
+import { appendAudit, appendAuditSafe } from '../audit-ledger/index.js';
 import { GrantFiles } from './files.js';
 import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, untilLocal, type SeatEntry } from './client.js';
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
@@ -486,7 +487,7 @@ function issueOptions(command: Command) {
 }
 
 // Keep the descriptor from exclusive creation through the write. A collision must roll back issuance too.
-function issuePrivate(store: GrantStore, o: IssueOptions, policy: GrantPolicy, make: () => { grant: GrantRow; code: string | null }) {
+function issuePrivate(store: GrantStore, o: IssueOptions, policy: GrantPolicy, make: () => { grant: GrantRow; code: string | null }, root = effectiveInstanceRoot()) {
   const created: string[] = [];
   function save(path: string, data: string | Buffer) {
     const fd = openSync(path, 'wx', 0o600);
@@ -501,7 +502,7 @@ function issuePrivate(store: GrantStore, o: IssueOptions, policy: GrantPolicy, m
     return store.db.transaction(() => {
       const { grant, code } = make();
       if (!code) return { grant, delivery: null };
-      const codes = join(dirname(grantDbPath()), 'codes');
+      const codes = join(dirname(grantDbPath(root)), 'codes');
       // Default path: one fresh file per issue (a second share on the same grant must not collide) · an explicit --code-out stays exclusive.
       let codeFile = o.codeOut ? resolve(o.codeOut) : join(codes, grant.id + '.txt');
       const qrFile = o.qrPng ? resolve(o.qrPng) : undefined;
@@ -559,6 +560,51 @@ function reportIssue(result: ReturnType<typeof issuePrivate>, o: IssueOptions, s
   for (const path of sheets ?? []) out(`sheet ${path}`);
 }
 
+/** A private test universe. No production store, provider adapters, vault reads or public relay settings. */
+export function startGrantRehearsal(root: string, policy = loadGrantPolicy(), options: IssueOptions = {},
+  listen: (opts: Parameters<typeof serveGrantRelay>[0]) => Pick<ReturnType<typeof serveGrantRelay>, 'port' | 'stop'> = serveGrantRelay) {
+  const config = policy.rehearsal;
+  if (!config || !isIPv4(config.bind) || !config.bind.startsWith('127.')) {
+    throw new Error('Rehearsal requires an IPv4 loopback address in compute-grant.yaml');
+  }
+  const store = new GrantStore(':memory:');
+  const audit = (row: object) => appendAudit(grantAuditPath(root), 'compute-grant.audit.v1',
+    { ...row, rehearsal: true }, { mode: 0o600 });
+  const relay = makeGrantRelay({
+    store, policy: () => policy, adapters: {}, keyFor: async () => null,
+    peer: req => req.headers.get('x-eln-peer'), record: audit,
+  });
+  const server = listen({ relay, hostname: config.bind, port: 0, trustedProxies: [] });
+  let closed = false;
+  const stop = () => {
+    if (closed) return;
+    closed = true;
+    void server.stop(true);
+    store.close();
+  };
+  try {
+    const ttl = config.ttlMinutes * 60_000;
+    const until = new Date(Date.now() + ttl).toISOString();
+    const base = `http://${config.bind}:${server.port}`;
+    const result = issuePrivate(store, { ...options, base }, policy, () => {
+      const grant = store.createGrant({
+        label: 'Internal rehearsal', provider: 'rehearsal', secretRef: '', allow: [],
+        budgetMicros: 0, perSeatMicros: 0, expiresAt: until,
+        runsPerHour: policy.defaults.runsPerSeatPerHour, concurrent: policy.defaults.concurrentPerSeat,
+      });
+      return { grant, code: store.share(grant.id, 1, until).code };
+    }, root);
+    try {
+      audit({ event: 'issue', grant: result.grant.id, outcome: 'ok', until });
+    } catch (error) {
+      unlinkSync(result.delivery!.codeFile);
+      throw error;
+    }
+    const timer = setTimeout(stop, ttl);
+    return { result, until, close() { clearTimeout(timer); stop(); } };
+  } catch (error) { stop(); throw error; }
+}
+
 export function registerGrantVersions(g: Command, open = openStore, write: (line: string) => void = out, get?: FeedFetch) {
   g.command('versions [grant]').description('Desktop versions and stable feed status by seat').option('--json')
     .action(async (grant: string | undefined, options) => {
@@ -576,6 +622,16 @@ export function registerGrantCommands(program: Command): void {
 
   registerRunpodGpuCommands(g);
   registerGrantVersions(g);
+
+  issueOptions(g.command('rehearse'))
+    .description('Start a temporary local relay. Paste the full link into Special code on this computer. No paid credit.')
+    .action((options: IssueOptions) => {
+      const { result, until, close } = startGrantRehearsal(effectiveInstanceRoot(), loadGrantPolicy(), options);
+      process.once('SIGTERM', close);
+      process.once('SIGINT', close);
+      reportIssue(result, options, 1, until);
+      if (!options.json) out('Paste the full link from the file into Special code on this computer. Keep this terminal open.');
+    });
 
   g.command('deploy')
     .description('Install a public HTTPS grant relay on an SSH service host')

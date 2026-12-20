@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GROK-BRAIN-IN-CAPSULE-SUBAGENT": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GROK-BRAIN-IN-CAPSULE-SUBAGENT",
+      "reason": "A Grok draw supplies a native capsule and graph subagent. A closed usage window prevents both the tool ping and the subagent override. Live fleet implement run grok-r3-4912a51f-b3e1-49a2-b608-97bc498088b9 on d9cbabbfd used Grok, read the random probe and recorded completion with update_goal."
+    }
+  }
+}

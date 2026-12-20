@@ -1398,7 +1398,7 @@ exec "$ELANOUS_SIM_REAL_GIT" "$@"
     const trailerMsg = (summary: string) =>
       `${summary}\n\nSeat: OPC\nRuntime: eln\nModel: none\nRun: ratchet-preflight-test\nHost: test-host`;
 
-    // 1) Hardcoded host in src/ (caught by host-literals-new + resource-facts-literals)
+    // 1) Register the fixture host independently of the machine running the test.
     const hostFixture = createTempGitRepo({
       branch: 'feat/bad-host',
       commits: [{
@@ -1407,7 +1407,10 @@ exec "$ELANOUS_SIM_REAL_GIT" "$@"
       }],
     });
     try {
-      const blocked = asText(runGitCliInProcess(hostFixture.repo, ['push', 'origin', 'refs/heads/feat/bad-host:refs/heads/feat/bad-host']));
+      const policy = join(hostFixture.root, 'policy.json');
+      writeFileSync(policy, JSON.stringify({ hosts: { mba: {} } }));
+      const blocked = asText(runGitCliInProcess(hostFixture.repo, ['push', 'origin', 'refs/heads/feat/bad-host:refs/heads/feat/bad-host'],
+        undefined, { RESOURCE_FACTS_POLICY: policy }));
       expect(blocked.status).toBe(1);
       expect(blocked.stderr).toContain('push ratchet-preflight refused');
       expect(blocked.stderr).toContain('[host]');

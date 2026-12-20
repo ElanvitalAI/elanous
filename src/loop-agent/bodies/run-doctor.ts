@@ -1,12 +1,13 @@
 import { budget, tickHasTime, tickRead, tickTimeoutMs, withTickBudget, TickBudgetExpired } from '../../kit/tick-clock/index.js';
+import { doctorDesk, doctorDoors, repairQueue, type DoctorDesk } from '../../kit/elan-organ/run-repair.js';
 import { postedMsgRef } from '../posted-ref.js';
 // run-doctor (런 닥터 · L0 TC) — LOOP-AGENT v2 body. Stage 2 of the run lifecycle (detect → diagnose → autopsy).
 //
 // 세 얼굴:
 //   관측 = RED pregates (RES evidence/PREGATE-RED/<pr>-<head12>-<host>/SUMMARY.json · last stage = the failed stage ·
 //          red.tar receipt.json `failure` ⊕ last step exit, 124 = timeout) ⊕ failed TA/graph runs (run-ledger stop /
-//          run-status failed). KPI re_success_ratio = of the PRs whose first RED in the last 24h is ≥ 1h old, the share
-//          that later got a PREGATE-GREEN (null when either evidence lane cannot be read; no RED = 1).
+//          run-status failed). KPI re_success_ratio = of PRs with a settled RED in the window or still open, the share
+//          that later got a PREGATE-GREEN (null for incomplete census or evidence; no RED = 1).
 //   판단 근거 = LANDING-KNOWHOW L5 (기반 RED → 다른 호스트) · L7 (main 도 실패 = 기존 간섭) · L9 (규칙 RED = 작성자) ·
 //          OPS-RULES 11-27 ④ (기준선 실패는 착지 차단 아님) — encoded in `diagnoseRed`. The old run-doctor supervisor
 //          definition (src/supervision/definitions/run-doctor.supervisor.yaml: diagnose ⊕ propose-repair on run.failed /
@@ -38,7 +39,7 @@ import { DEPUTY_PREFIX, deputyDue, escalatedPeer } from '../../kit/case-ledger/e
 import { questionIncidentKey, questionVerdict, repromptIncidentKey, repromptVerdict, type HandQuestion, type HandReprompt, type InFlightWork } from '../../kit/stuck-hands/index.js';
 import { routeDecisionLive } from '../../kit/decision-routing/index.js';
 import { alertRow, appendHotRow, doctorAlerts, hotRecords, readHotRows, type HotRow, type OverlapAlert } from '../../kit/feature-overlap/hot-record.js';
-import { approvalVerdict, classifyHand, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, idleNudgeKey, nextIdleNudge, stallStep, retargetTextFor, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
+import { approvalVerdict, classifyHand, duplicateTabReading, deadlineCardBody, handStallSummary, readHandStallPolicy, stallCardKey, stallMarkKey, idleNudgeKey, nextIdleNudge, stallStep, retargetTextFor, type ApprovalRequest, type HandStall, type HandStallPolicy, type HandView } from '../../kit/hand-stall/index.js';
 import {
   evaluateDoctorCoachingAndRecovery,
   type CoachKnowledge,
@@ -81,6 +82,7 @@ const RED_PENDING = 'pending:red-receipts';
 const RED_FACTS = 'red:receipt-facts';
 const STALL_PENDING = 'pending:stall-screens';
 export interface RunDoctorDeps {
+  desk?(): DoctorDesk;
   pipeline?(now: Date): PipelineReading | null;
   monotonicNow?(): number;
   readHandScreen?(address: string): Promise<string | null>;
@@ -130,6 +132,8 @@ export interface RunDoctorDeps {
    *  policy · the approval door (OP receipt on the seat TUI's request mail — never keys) · the deadline card post · the ledger.
    *  Absent = lane off. */
   handStall?: {
+    holderConflicts?: ReadonlyMap<string, readonly string[]>;
+    duplicates?(): string[];
     policy(): HandStallPolicy;
     views(now: Date, readScreens?: ReadHandScreens): Promise<readonly HandView[] | null>;
     recheck(req: ApprovalRequest): Promise<{ ok: boolean; why: string }>;
@@ -209,6 +213,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
   const fs = require('node:fs') as typeof import('node:fs');
   const append = (p: string, row: unknown): void => { fs.mkdirSync(home, { recursive: true }); fs.appendFileSync(p, `${JSON.stringify(row)}\n`); };
   /** WORKER-UNIFY: census.unobserved from the latest liveHandStall read (handStall.views fills it · elan.unobserved reads it). */
+  const holderConflicts = new Map<string, readonly string[]>();
   let handStallUnobserved: readonly { readonly seat: string; readonly host: string }[] | null = null;
   type ReceiptFacts = { exit: number | null; failure: string | null; focused: string[] };
   const missingReceipt: ReceiptFacts = { exit: null, failure: null, focused: [] };
@@ -315,16 +320,8 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       } catch { /* fail-soft: the diagnosis card is already in our own ledger */ }
     },
     retries: () => readJsonlFile<RetryRow>(retryPath),
-    retry(g, host) {
-      if (g.pr === null) return { ok: false, line: `${g.id}: PR 번호 없는 영수(head 입력) — 재실행은 작성자 몫` };
-      try {
-        const argv = [String(g.pr), '--host', host, ...(g.mode === 'light' ? ['--light'] : []), ...g.focused.flatMap(f => ['--focused', f])];
-        const { spawn } = require('node:child_process') as typeof import('node:child_process');
-        const child = spawn(join(seat, 'RES', 'tools', 'pregate'), argv, { detached: true, stdio: 'ignore' });
-        child.unref();
-        return child.pid ? { ok: true, pid: child.pid, line: `pregate ${g.pr} --host ${host} 재실행 pid ${child.pid}` } : { ok: false, line: 'spawn 이 pid 를 주지 않음' };
-      } catch (e) { return { ok: false, line: `재실행 실패 — ${e instanceof Error ? e.message : String(e)}` }; }
-    },
+    desk: () => doctorDesk(stateRoot),
+    retry: () => ({ ok: false, line: 'Use the authorized gate desk retry' }),
     recordRetry: r => append(retryPath, r),
     // the owner card goes through the runtime's post port (dedupe · from = this agent's seat), built lazily
     async readHandScreen(paneAddress) {
@@ -382,11 +379,18 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
       const policy = (): HandStallPolicy => (policyCache ??= readHandStallPolicy());
       return {
         policy,
+        holderConflicts,
+        duplicates() {
+          try {
+            const snap = JSON.parse(fs.readFileSync(join(stateRoot, 'loop-agents', 'guardian', 'hand-converge.json'), 'utf8'));
+            return (snap.duplicates ?? []).map((line: string) => `GUARDIAN ${snap.at} · ${line}`);
+          } catch { return []; }
+        },
         async views(now, readScreens) {
           handStallUnobserved = null;
           try {
             const live = await import('../../kit/hand-stall/live.js');
-            const r = await live.liveHandStall({ now: now.getTime(), lookbackMin: policy().safe.lookbackMin, readScreens });
+            const r = await live.liveHandStall({ conflicts: holderConflicts, now: now.getTime(), lookbackMin: policy().safe.lookbackMin, readScreens });
             handStallUnobserved = r.unobserved; // WORKER-UNIFY: the same census read gives the host-down rows (elan.unobserved)
             return r.views;
           } catch { return null; }
@@ -503,6 +507,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   const makeBudget = (key: string, startedMs = clock()) => budget(key, { [key]: pn(key) }, { clock, startedMs });
   const observedReds = new WeakMap<BodyCtx['state'], Map<string, RedGate>>();
   const stallScreenPath = join(agentHome(env.stateRoot, env.card.id), 'stall-screen-batch.json');
+  const queue = repairQueue(env.stateRoot, deps);
   const plans = new WeakMap<BodyCtx, ReturnType<typeof select>>();
   // the last observation's loop exceptions (an action only touches what observe just saw)
   let loops = new Map<string, LoopFault>(); let liveFaults = new Set<string>(); let railAt: number | null = null; let cases: Case[] = [];
@@ -512,6 +517,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
   let stalls = new Map<string, HandStall>();
   /** RUN-DOCTOR-FULL-ELAN — the last observation's Elan rows (seat → row) ⊕ the facet the resident organs read. */
   let elanRows = new Map<string, ElanHandRow>(); let elanFacet: ElanObservation['elan'] | undefined;
+  let duplicateTabs: number | null = null;
   let elanKpis: { handsStalledMin: number; stallToResolveP50: number; handsIdleWithWork: number } | null = null;
   const elanPolicy = (): StallElanPolicy | null => {
     try { return { demandMin: pn('stall_demand_min'), releaseAfterMin: pn('stall_release_after_min'), providerRepeat: pn('provider_error_repeat'), choiceHandsMax: pn('brain_choice_hands_max') }; }
@@ -623,9 +629,13 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       return screens;
     };
   };
+  let censusComplete = true;
   const observeStalls = async (ctx: BodyCtx, facts: string[]): Promise<Subject[]> => {
+    duplicateTabs = null;
     stalls = new Map(); elanRows = new Map(); elanFacet = undefined; elanKpis = null;
+    censusComplete = !deps.handStall;
     if (!deps.handStall) return [];
+    facts.push(...(deps.handStall.duplicates?.() ?? []));
     let views: readonly HandView[] | null = null; let policy: HandStallPolicy;
     try { policy = deps.handStall.policy(); } catch (e) { facts.push(`hand-stall.yaml 읽기 실패 — ${String(e).slice(0, 80)}`); return []; }
     const carried = new Set<string>();
@@ -636,7 +646,14 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       return [];
     }
     const nowMs = ctx.now.getTime();
+    duplicateTabs = views.reduce((n, v) => n + (v.duplicateTabs ?? 0), 0);
+    for (const [seat, addresses] of deps.handStall.holderConflicts ?? []) {
+      facts.push(`Investigate ${seat} drive holder conflict · routing paused · ${addresses.join(', ')}`);
+      duplicateTabs += addresses.length - 1;
+    }
+    facts.push(`duplicate_hand_tabs=${duplicateTabs}`);
     const deferredScreens = new Set((ctx.state?.marks?.[STALL_PENDING] ?? '').split('\n').filter(Boolean));
+    censusComplete = !deferredScreens.size;
     const all = views.filter(v => !v.quarantined).map(v => classifyHand(v, nowMs, policy)).filter((s): s is HandStall => s !== null);
     const sum = handStallSummary(all, policy);
     const waiting = all.filter(s => s.kind !== 'working' && (s.kind !== 'idle' || s.hasWork === true));
@@ -688,6 +705,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       // a hand whose host listed no pane (census «unobserved»): not idle, not gone — host down for the ladder
       let down: readonly { seat: string; host: string; heldCells?: readonly string[] }[] | null = null;
       try { down = deps.elan?.unobserved ? await deps.elan.unobserved(ctx.now) : []; } catch { down = null; }
+      censusComplete &&= down?.length === 0;
       if (down === null) facts.push('엘란 발견 — 워커 센서스 패널 목록 읽기 실패(호스트 다운 판정 모름)');
       for (const d of down ?? []) {
         const seat = d.seat.toUpperCase();
@@ -710,7 +728,14 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       elanFacet = stallElanFacet(rows, ep, { name: 'stalled_hands_over_10m', target: pn('stalled_hands_over_10m_max'), dir: 'at_most' });
       let prev: ResolveState = EMPTY_RESOLVE;
       try { prev = marks['elan:resolve'] ? JSON.parse(marks['elan:resolve']) as ResolveState : EMPTY_RESOLVE; } catch { prev = EMPTY_RESOLVE; }
-      const tr = trackResolve(prev, rows.filter(r => r.elanKind !== 'zombie-working' || !marks[elanMark(stalls.get(`stall:${r.seat}`)!, 'release-lease-succeeded')]).map(r => ({ key: `${r.seat}:${r.elanKind}:${r.sinceMs}`, sinceMs: r.sinceMs })), nowMs, pn('stall_resolve_window_h'));
+      const live = rows.filter(r => r.elanKind !== 'zombie-working' || !marks[elanMark(stalls.get(`stall:${r.seat}`)!, 'release-lease-succeeded')]).map(r => ({ key: `${r.seat}:${r.elanKind}:${r.sinceMs}`, sinceMs: r.sinceMs }));
+      // Disappearing from a listing is not evidence of recovery.
+      const working = new Set(all.filter(s => s.kind === 'working').map(s => s.seat));
+      const current = new Set(live.map(r => r.key));
+      for (const [key, sinceMs] of Object.entries(prev.open)) {
+        if (!current.has(key) && !working.has(key.split(':')[0]!)) live.push({ key, sinceMs });
+      }
+      const tr = trackResolve(prev, live, nowMs, pn('stall_resolve_window_h'));
       if (!deferredScreens.size) marks['elan:resolve'] = JSON.stringify(tr.next);
       elanKpis = stallKpis(rows, tr.p50);
       over10 = elanFacet.demand;
@@ -851,7 +876,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const epNow = elanPolicy();
     if (epNow) {
       const baseChoices = elanFacet?.choices ?? [];
-      const diagExec = selection.executable.filter(p => (p.action === 'card-loop-owner' || p.action === 'retry-loop' || p.action === 'diagnose' || p.action === 'retry-other-host' || p.action === 'overlap-notice') && !baseChoices.some(c => c.action === p.action && c.target === p.target));
+      const diagExec = selection.executable.filter(p => (doctorDoors.has(p.action) || p.action === 'card-loop-owner' || p.action === 'retry-loop' || p.action === 'diagnose' || p.action === 'retry-other-host' || p.action === 'overlap-notice') && !baseChoices.some(c => c.action === p.action && c.target === p.target));
       const mergedChoices = [...baseChoices, ...diagExec];
       const diagOrgan: PlannedAction[] = [...(elanFacet?.organChoices ?? [])];
       for (const p of diagExec) {
@@ -893,6 +918,9 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const reasons = [...new Set(selection.skipped.map(s => s.reason))].sort();
     const facts = reasons.map(reason => `skipped ${reason}`);
     if (selection.warning) facts.push(selection.warning);
+    const awaiting = Object.keys(JSON.parse(ctx.state.marks?.['doctor:open'] ?? '{}')).length;
+    if (awaiting) facts.push(`Missions awaiting termination evidence: ${awaiting}`);
+    if (!censusComplete) facts.push('Recovery ratio unknown because the worker census is incomplete.');
     const withSelection: ElanObservation = { ...out, ...(elanFacet ? { elan: elanFacet } : {}), facts: [...facts, ...out.facts] };
     return epNow ? elanContract(withSelection, ctx) : withSelection;
   };
@@ -907,6 +935,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       { name: 'stalled_hands_over_10m', value: elanFacet?.demand ?? null, ok: ok(elanFacet?.demand ?? null, pn('stalled_hands_over_10m_max'), 'at_most'), source: stallSrc },
       { name: 'hands_stalled_min', value: k?.handsStalledMin ?? null, ok: ok(k?.handsStalledMin ?? null, pn('hands_stalled_min_max'), 'at_most'), source: stallSrc },
       { name: 'stall_to_resolve_p50', value: k?.stallToResolveP50 ?? null, ok: ok(k?.stallToResolveP50 ?? null, pn('stall_to_resolve_p50_max'), 'at_most'), source: stallSrc },
+      duplicateTabReading(duplicateTabs),
       { name: 'hands_idle_with_work', value: k?.handsIdleWithWork ?? null, ok: ok(k?.handsIdleWithWork ?? null, pn('hands_idle_with_work_max'), 'at_most'), source: stallSrc },
     ];
     // why no organ can act (named by the body): every rung already ran for the waiting hands → the self-check / brain's turn
@@ -949,12 +978,16 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     observedReds.set(ctx.state, new Map((reds ?? []).map(g => [`red:${g.id}`, g])));
     let kpi: number | null = null;
     if (reds && greens && !deferred.length) {
-      // ratio: per PR, its first RED in the window, settled ≥ settle_min
-      const first = new Map<number, number>();
+      // Keep the first unresolved RED even after it leaves the receipt window.
+      const first = new Map<number, number>(JSON.parse(marks['doctor:open-red'] ?? '[]'));
       for (const g of reds) if (g.pr !== null && (!first.has(g.pr) || first.get(g.pr)! > g.at)) first.set(g.pr, g.at);
+      const unresolved = new Map([...first].filter(([pr, at]) => (greens.get(pr) ?? 0) <= at));
+      for (const g of reds) if (g.pr !== null && g.at > (greens.get(g.pr) ?? 0))
+        unresolved.set(g.pr, Math.min(g.at, unresolved.get(g.pr) ?? g.at));
+      marks['doctor:open-red'] = JSON.stringify([...unresolved]);
       const settled = [...first].filter(([, at]) => nowMs - at >= pn('settle_min') * 60_000);
       const recovered = settled.filter(([pr, at]) => (greens.get(pr) ?? 0) > at).length;
-      kpi = settled.length ? Math.round((recovered / settled.length) * 100) / 100 : 1;
+      kpi = !censusComplete ? null : settled.length ? Math.round((recovered / settled.length) * 100) / 100 : 1;
       facts.push(`RED ${reds.length}(PR ${first.size}) · 재성공 ${recovered}/${settled.length} (창 ${pn('window_h')}h · 1h 지난 것)`);
     } else if (!reds || !greens) facts.push(`pregate 증거 읽기 실패(${reds ? '' : 'RED '}${greens ? '' : 'GREEN'}) — 모름`);
     capsuleOutage = null;
@@ -1067,7 +1100,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     let hosts: readonly string[] | undefined;
     let warning: string | undefined = readWarn;
     const hasOrgan = (candidate: PlannedAction) => {
-      if (candidate.action !== 'retry-other-host') return true;
+      if (deps.desk || candidate.action !== 'retry-other-host') return true;
       const gate = reds?.get(candidate.target);
       if (!gate) return false;
       if (!hosts && !warning) {
@@ -1119,7 +1152,8 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     const retryTargets = new Set(retry.executable.filter(p => p.action === 'retry-other-host').map(p => p.target));
     const rest = executableActions(cards.filter(p => p.action !== 'diagnose' || !retryTargets.has(p.target)), hasOrgan, registered);
     return {
-      executable: [...retry.executable, ...rest.executable],
+      executable: queue.select(ctx, obs.subjects, [...retry.executable, ...rest.executable], reds, diagnoseRed, loops, stalls,
+        pn('retry_max_age_h') * 3_600_000, cases, target => relaunch(target, ctx).ok),
       skipped: [...retry.skipped, ...rest.skipped],
       canSubstitute: (action: string, target: string) => registered(action) && hasOrgan({ action, target, why: '' }),
       warning,
@@ -1155,6 +1189,16 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     if ((r.ok || s.kind === 'zombie-working') && ctx.state) (ctx.state.marks ??= {})[elanMark(s, action)] = ctx.now.toISOString();
     return r;
   };
+  function relaunch(target: string, ctx: BodyCtx): ActionResult {
+    const f = loops.get(target);
+    if (!f || !deps.loops) return { ok: false, line: `${target}: 방금 관측에서 예외 루프가 아니다` };
+    const r = deps.loops.retry(f.graphId, f.window);
+    const c = cases.find(x => x.id === target);
+    // DEAD-LOOP-DEPUTY: an escalated case does not move back to acting — the deputy's retry is a note (its clock · deadLoopDeputyDue)
+    if (r.ok && c?.state === 'escalated') noteCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, { by: env.card.address, why: `${DEPUTY_PREFIX}: dead loop retried through the registry door · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
+    else if (r.ok) moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'acting', { by: env.card.address, why: `normalize ${(c ? attemptsOf(c) : 0) + 1}: registry retry · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
+    return { ok: r.ok, line: r.line, ref: `loop:${f.graphId}`, ...(r.ok ? { undo: '없음 — 창을 다시 무장해 한 번 돌린 것뿐 · 정상(done)은 다음 관측에서 확인' } : {}) };
+  }
   const actions: Record<string, AgentBody['actions'][string]> = {
     'probe-zombie': {
       describe: 'Ask the hand to acknowledge its assignment and check for progress on the next observation.',
@@ -1312,14 +1356,7 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
     'retry-loop': {
       describe: '정상화: 예외로 끝난 루프(트리거) 창을 레지스트리로 다시 무장하고 한 번 돌린다(eln loop trigger tick --only) — ① 레일 재기동 창·첫 실패 ② 이유를 잡은 두 번째까지(loop_normalize_attempts) · 정상(done)은 다음 관측에서 확인 · 되돌릴 것 없음(깨움)',
       run(target, ctx): ActionResult {
-        const f = loops.get(target);
-        if (!f || !deps.loops) return { ok: false, line: `${target}: 방금 관측에서 예외 루프가 아니다` };
-        const r = deps.loops.retry(f.graphId, f.window);
-        const c = cases.find(x => x.id === target);
-        // DEAD-LOOP-DEPUTY: an escalated case does not move back to acting — the deputy's retry is a note (its clock · deadLoopDeputyDue)
-        if (r.ok && c?.state === 'escalated') noteCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, { by: env.card.address, why: `${DEPUTY_PREFIX}: dead loop retried through the registry door · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
-        else if (r.ok) moveCase(deps.loops.caseRoot, LOOP_CASE_DOMAIN, target, 'acting', { by: env.card.address, why: `normalize ${(c ? attemptsOf(c) : 0) + 1}: registry retry · failed run ${f.runId ?? '?'} node ${f.node ?? '?'} · ${f.tail ? f.tail.slice(-200) : 'no-reason'}`, ...(f.runId ? { refs: [`run:${f.runId}`] } : {}) }, ctx.now);
-        return { ok: r.ok, line: r.line, ref: `loop:${f.graphId}`, ...(r.ok ? { undo: '없음 — 창을 다시 무장해 한 번 돌린 것뿐 · 정상(done)은 다음 관측에서 확인' } : {}) };
+        return deps.desk ? { ok: false, line: 'Use run-relaunch' } : relaunch(target, ctx);
       },
     },
     'card-loop-owner': {
@@ -1430,7 +1467,12 @@ export function createBody(env: BodyEnv, deps: RunDoctorDeps = liveDeps(env.stat
       return withTickBudget(repair, () => action.run(target, ctx));
     } };
   }
-  return { observe, actions,
+  for (const action of doctorDoors) actions[action] = {
+    describe: 'Execute an observed repair under RUN-DOCTOR authority',
+    cooldownMin: () => 0,
+    run: (target, ctx) => queue.run(action, target, ctx),
+  };
+  return { observe, actions, slotLimitedActions: doctorDoors,
     plan: (obs, ctx) => (plans.get(ctx) ?? select(obs, ctx)).executable,
     canSubstitute: (action, target, ctx) => plans.get(ctx)?.canSubstitute(action, target) ?? true,
     planHandoff(ctx) {

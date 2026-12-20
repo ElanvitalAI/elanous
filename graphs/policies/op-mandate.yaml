@@ -52,6 +52,18 @@ doors:   # argv for the installed eln · placeholders {to} {from} {due_min} {bod
   flap-card: ['msg', 'post', '--from', '{from}', '--to', '{to}', '--kind', 'alert', '--body', '[OP · 기관 재사망] {body}']
   decide: []   # OP's own decision step (kit/op-decide) — never a mail
   crown-card: ['msg', 'post', '--from', '{from}', '--to', 'CROWN', '--kind', 'decision', '--body', '[OP · 비가역 결정 요청] {body}']
+# GUARDIAN · eln elan knob set op-mandate.order_due_min 15 "shorten order deadline"
+ledger_ranges:
+  order_due_min: [1, 120]
+  revival.readback_sec: [1, 3]
+  revival.op_stale_min: [15, 120]
+  revival.nexus_attempts: [1, 3]
+  hq_overload.top: [1, 3]
+  hq_overload.reissue.cooldown_min: [15, 720]
+  hq_overload.reissue.decline_hold_min: [60, 1440]
+  inputs.guardian_diagnosis.fresh_min: [15, 120]
+  inputs.hq_health.fresh_min: [5, 60]
+  inputs.elan_reports.fresh_min: [15, 120]
 order_due_min: 30
 # ── cognize: symptom → power → owner (first match per symptom · the largest deviation first) ──
 # severity orders the deviations (lower = first). A symptom seen on the previous tick and not cleared = L4 repeat → the order goes to

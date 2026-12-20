@@ -1,0 +1,8 @@
+# Within the guardian host baseline's per-command budget.
+max_age_hours: 24
+drain_ms: 4000
+bootstrap_attempts: 3
+poll_ms: 250
+verify_ms: 6000
+probe_ms: 500
+launchctl_ms: 1500

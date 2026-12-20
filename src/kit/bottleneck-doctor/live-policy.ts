@@ -32,7 +32,7 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
   }
   const risk = parseRiskPolicy(read('risk-phase.yaml'));
   const map = read('liaison-map.yaml') as { actors?: Record<string, { primary_kpi?: unknown; sla_min?: unknown }>; rnr: { domains: Record<string, { A: string }> } };
-  // BD-LADDER-EXHAUSTED-ESCALATES: the exhausted ladder asks the metric's primary_kpi owner (liaison-map), not COS.
+  // BD-LADDER-EXHAUSTED-ESCALATES: keep the KPI mailbox SLA as context for the door owner.
   const kpiOwners: NonNullable<DoctorPolicy['kpi_owners']> = {};
   for (const [address, actor] of Object.entries(map.actors ?? {})) {
     if (typeof actor?.primary_kpi !== 'string' || !actor.primary_kpi) continue;
@@ -41,7 +41,7 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
     if (kpiOwners[actor.primary_kpi]) throw new Error(`liaison-map primary_kpi ${actor.primary_kpi} has two owners`);
     kpiOwners[actor.primary_kpi] = { address, sla_min: sla };
   }
-  // Refusal counts still route exhausted prescriptions to the land KPI owner.
+  // Refusal counts share the land KPI mailbox.
   for (const [id, threshold] of Object.entries(policy.refusal_at_least ?? {})) {
     const cause = risk.bottlenecks.find(row => row.id === id);
     if (cause?.dist?.source !== 'land' || cause.dist.name !== 'refusals' || !cause.key || !Number.isInteger(threshold) || threshold <= 0)
@@ -50,8 +50,8 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
   }
   policy.kpi_owners = kpiOwners;
   const ladder = policy.escalation;
-  if (ladder && (typeof ladder.exhausted_request_owner !== 'string' || !ladder.exhausted_request_owner || typeof ladder.action_ledger !== 'string' || !ladder.action_ledger)) {
-    throw new Error('Invalid bottleneck doctor escalation: exhausted_request_owner and action_ledger required');
+  if (ladder && (!ladder.no_door_owner?.trim() || typeof ladder.exhausted_request_owner !== 'string' || !ladder.exhausted_request_owner || typeof ladder.action_ledger !== 'string' || !ladder.action_ledger)) {
+    throw new Error('Invalid bottleneck doctor escalation: no_door_owner, exhausted_request_owner and action_ledger required');
   }
   const owners = Object.fromEntries(Object.entries(map.rnr.domains).filter(([, row]) => typeof row.A === 'string').map(([key, row]) => [key, row.A]));
   for (const [organ, receiver] of Object.entries(policy.receivers ?? {})) {

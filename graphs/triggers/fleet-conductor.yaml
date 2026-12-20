@@ -1,14 +1,13 @@
 graph_id: fleet-conductor
 version: 1
 # FLEET-CONDUCTOR-AS-ELAN (0.4.5 P0 · 대표 12-04 «지휘자를 엘란으로 — 상주 · 그래프 · 시뮬 먼저 · 그다음 바로 live»).
-# KPI-OWNERS: DSP (graphs/loop-agents/dsp/agent.yaml supervises: names this graph back) — the conductor turns ready board cells
-# into fleet capsule goals, so idle hands with ready cells is the KPI it moves.
+# KPI-OWNERS: FLEET-LEAD supervises repair through harvest. DSP supplies work.
 # Node kinds: code (agent) = read · place · harvest · pregate · pass · notify · report · decision = route · llm (prompt) = write
 # (authoring door) · verify (gate) = goal contract · autopsy = failed envelope classes · human (hitl) = decompose / design cards.
 # Code: src/kit/fleet-conductor/ (pure verbs index.ts · node bodies graph-nodes.ts) · numbers: graphs/policies/fleet-conductor.yaml.
 # Sim: eln sim run fleet/FLEET-CONDUCTOR-AS-ELAN --cell FLEET-CONDUCTOR-AS-ELAN.
 supervisors:
-  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:fleet-lead@1', role: primary, scope: run, authority: [repair, hitl] }
 loop:
   title: Fleet conductor — board cells → capsule goals → fleet batch → light pregate → ready ⊕ evidence (resident · live)
   root: 조율자
@@ -21,7 +20,7 @@ loop:
     queue · no slots → the next host · failures → autopsy — then runs light pregates on gate hosts (timeout → the next host), and on
     LIGHT_PASS readies the PR at the same head, writes the cell's evidence command onto the board and tells the landing lane.
     Every number lives in graphs/policies/fleet-conductor.yaml. Live by default — no shadow mode.
-  owner: DSP
+  owner: FLEET-LEAD
   trigger:
     cron: '3-59/10 * * * *'
   goal:

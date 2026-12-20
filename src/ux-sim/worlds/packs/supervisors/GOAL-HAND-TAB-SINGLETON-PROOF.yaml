@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-HAND-TAB-SINGLETON-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-HAND-TAB-SINGLETON-PROOF.ts }

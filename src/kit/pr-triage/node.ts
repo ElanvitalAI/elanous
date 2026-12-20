@@ -18,10 +18,12 @@ export const missionHome = (stateRoot: string): string => join(stateRoot, 'loop-
 
 const factsPath = (root: string) => join(missionHome(root), 'facts.json');
 
+type DoorResult = { ok: boolean; why?: string; stdout?: string };
+
 export interface Ports {
   readonly facts: (stateRoot: string, nowMs: number) => Promise<PrFacts[]>;
   /** run one eln argv door · ok = the door took it */
-  readonly door: (argv: readonly string[]) => { ok: boolean; why?: string; stdout?: string };
+  readonly door: (argv: readonly string[]) => DoorResult | Promise<DoorResult>;
   readonly repairHosts?: () => string[];
   /** close through the governed gh door (never deletes the branch) */
   readonly close: (pr: number, comment: string) => { ok: boolean; why?: string };
@@ -58,12 +60,44 @@ function loadLedger(path: string): DoorLedger {
   return { ...old, jobs: Object.fromEntries(Object.entries(old.jobs).filter(([k]) => !/^[ABC]:/.test(k))), repairs: {}, mergedHeads: {} };
 }
 
-async function dispatch(j: JobEffect, io: Ports, pol: PrTriagePolicy, root: string, at: string, merged: Record<string, string>) {
+export type JobPorts = Pick<Ports, 'door' | 'repairHosts'>;
+
+export async function liveJobPorts(run?: typeof import('../../cli/land-graph-cli.js').spawnLand, repo?: string): Promise<JobPorts> {
+  const cli = await import('../../cli/land-graph-cli.js');
+  const { elanousInvocation } = await import('../../instance/spawn-elanous.js');
+  return {
+    repairHosts() {
+      const lane = require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js');
+      return cli.repairFocusedHosts(lane.loadRepairPolicy()?.focusedRoute ?? 'test-run');
+    },
+    async door(argv) {
+      // Match repair-one's focused + merge/push allowance. Smart merge runs several git operations.
+      const timeoutMs = argv[1] === 'repair' ? 15 * 60_000 : argv[1] === 'smart-merge' ? 10 * 60_000 : 120_000;
+      const inv = elanousInvocation(argv);
+      const r = await (run ?? cli.spawnLand)(inv.command, inv.args, { cwd: process.cwd(), env: inv.env, timeoutMs });
+      if (r.status === null && argv[1] === 'repair' && argv[2] === 'one') {
+        const attempt = /^repair-push (\d+) ([a-f0-9]{40}) ([a-f0-9]{40})$/m.exec(r.stderr);
+        const head = argv[argv.indexOf('--head') + 1];
+        const branch = argv[argv.indexOf('--branch') + 1];
+        const newHead = attempt?.[3];
+        if (newHead && attempt?.[1] === argv[3] && attempt?.[2] === head && newHead !== head
+          && branch && cli.repairPushConfirmed(branch, newHead, repo)) {
+          return { ok: true, stdout: JSON.stringify({ pr: Number(argv[3]), head, newHead, result: 'repaired',
+            why: 'Confirmed remote repair push after child interruption' }) };
+        }
+      }
+      if (r.status === null) return { ok: false, why: `Door interrupted or timed out (limit ${timeoutMs}ms): ${r.stderr.trim().slice(0, 100)}` };
+      return r.status === 0 ? { ok: true, stdout: r.stdout } : { ok: false, why: r.stderr.trim().slice(0, 160) };
+    },
+  };
+}
+
+async function dispatch(j: JobEffect, io: JobPorts, pol: PrTriagePolicy, root: string, at: string, merged: Record<string, string>) {
   if (!j.argv) return null;
   try {
     if (!merged[j.key]) {
       const argv = j.argv.map(a => a === '{hosts}' ? io.repairHosts?.().join(',') || '-' : a);
-      const r = io.door(argv);
+      const r = await io.door(argv);
       if (!r.ok) return r;
       const answer = JSON.parse(r.stdout?.trim().split('\n').at(-1) ?? '');
       if (j.cls === 'A') {
@@ -83,10 +117,48 @@ async function dispatch(j: JobEffect, io: Ports, pol: PrTriagePolicy, root: stri
       merged[j.key] = head;
     }
     if (!pol.afterMerge) return { ok: false, why: 'Missing post-merge gate door' };
-    const gate = io.door(fill(pol.afterMerge, { ...j, head: merged[j.key]! }));
+    const gate = await io.door(fill(pol.afterMerge, { ...j, head: merged[j.key]! }));
+    const gatedHead = merged[j.key];
     if (gate.ok) delete merged[j.key];
-    return gate;
+    return { ...gate, gatedHead };
   } catch (error) { return { ok: false, why: String(error).slice(0, 160) }; }
+}
+
+// The standing triage already owns the snapshot, lock and protected close.
+// Reuse the mission's job keys and repair counts without replaying ready, mail or close.
+export function standingJobs(root: string, now: Date, io: JobPorts, policy = loadPolicy()) {
+  const file = join(missionHome(root), 'ledger.json');
+  const ledger = loadLedger(file);
+  const jobs = { ...ledger.jobs }, repairs = { ...ledger.repairs }, mergedHeads = { ...ledger.mergedHeads };
+  const at = now.toISOString();
+  return {
+    policy, repairs,
+    gated(pr: number, head: string) { return !!jobs[`B:${pr}:${head}`]; },
+    pendingGate(pr: number, head: string) {
+      return Object.entries(mergedHeads).find(([key, sha]) => key.startsWith(`B:${pr}:`) && sha === head)?.[0];
+    },
+    async send(row: TriageRow) {
+      const plan = planEffects([row], policy, { ...ledger, jobs, repairs }, now);
+      const job = plan.jobs[0];
+      if (!job) return { state: 'launched-before' as const, why: row.why };
+      const previous = job.cls === 'B' && this.pendingGate(job.pr, job.head);
+      if (previous) mergedHeads[job.key] = job.head;
+      const result = await dispatch(job, io, policy, root, at, mergedHeads);
+      if (result?.ok) {
+        if (previous) {
+          jobs[previous] = at;
+          delete mergedHeads[previous];
+        }
+        jobs[job.key] = at;
+        if (job.cls === 'C') repairs[job.pr] = (repairs[job.pr] ?? 0) + 1;
+        // A refreshed snapshot can already see the merged head on the next tick.
+        if (job.cls === 'B' && 'gatedHead' in result && result.gatedHead) jobs[`B:${job.pr}:${result.gatedHead}`] = at;
+      }
+      writeJson(file, { ...ledger, jobs, repairs, mergedHeads });
+      return result?.ok ? { state: 'launched' as const, why: row.why }
+        : { state: 'failed' as const, why: result?.why || 'Triage door unavailable' };
+    },
+  };
 }
 
 /** One graph node. `ports` = live by default · the sim test passes its own world. */
@@ -133,7 +205,10 @@ export async function runPrTriageNode(context: Context, ports?: Ports, pol: PrTr
       const mergedHeads = { ...ledger.mergedHeads };
       const repairs = { ...ledger.repairs };
       for (const j of p.jobs) {
-        const r = await dispatch(j, io, pol, root, at, mergedHeads);
+        // Leave the last admitted repair its full window and time to persist the batch.
+        const r = io.now() - now.getTime() >= 13 * 60_000
+          ? { ok: false, why: 'Door budget reached; retry next run' }
+          : await dispatch(j, io, pol, root, at, mergedHeads);
         if (j.cls === 'C' && r?.ok) repairs[j.pr] = (repairs[j.pr] ?? 0) + 1;
         outbox.push({ at, key: j.key, cls: j.cls, pr: j.pr, head: j.head, door: j.argv ?? null, state: r === null ? 'outbox' : r.ok ? 'sent' : 'failed', ...(r?.why ? { why: r.why } : {}) });
       }
@@ -201,7 +276,6 @@ export async function livePorts(
   const { listChecklist } = await import('../../release-loop/checklist.js');
   const { openMsgStore } = await import('../../msg/msg-store.js');
   const { appendOnce } = await import('../../msg/append-once.js');
-  const { spawnElanousSync } = await import('../../instance/spawn-elanous.js');
   const deps = cli.defaultLandDeps(over);
   return {
     now: () => Date.now(),
@@ -231,14 +305,7 @@ export async function livePorts(
         };
       });
     },
-    repairHosts() {
-      const lane = require('../smart-merge/repair-lane.js') as typeof import('../smart-merge/repair-lane.js');
-      return cli.repairFocusedHosts(lane.loadRepairPolicy()?.focusedRoute ?? 'test-run');
-    },
-    door(argv) {
-      const r = spawnElanousSync(argv, { encoding: 'utf8', timeout: 120_000 });
-      return r.status === 0 ? { ok: true, stdout: String(r.stdout) } : { ok: false, why: String(r.stderr ?? '').trim().slice(0, 160) };
-    },
+    ...await liveJobPorts(),
     close(pr, comment) {
       if (!deps.closePr) return { ok: false, why: 'no close door' };
       return deps.closePr({ number: pr } as Parameters<NonNullable<typeof deps.closePr>>[0], comment);

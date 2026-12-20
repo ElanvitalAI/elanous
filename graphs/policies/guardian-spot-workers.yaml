@@ -46,6 +46,7 @@ launch_when:
 # (slots_per_worker × drain_target_min)⌉ — gate_min = mean minutes of the light pregates that went green in the last window_h
 # (RES evidence PREGATE-GREEN/*/SUMMARY.json). When changed-tsc drops to 25–40 s (#42586) the same queue wants fewer workers.
 demand:
+  relay_status_timeout_ms: 8000  # same probe window as brain relay status
   wait_per_slot_target: 2
   # With impl on, outstanding fleet repairs keep one spot warm until ta-launch has a spot.
   # Then use slots_per_worker for the queue. A hand-proof request expires at launch_when.max_fact_age_min.
@@ -64,6 +65,7 @@ demand:
     fallback_min: 3                  # no green receipt in the window → this (12-04 06:5x receipts ≈ 1.7–3.1 min)
   stages:
     - { stage: test, on: true }
+    - { stage: judge, on: true }
     - { stage: land, on: true }
     # SPOT-IMPLEMENT-ROLE (대표 12-04 22:17 «spot 을 구현 역할로도 써주세요»): fleet supply was capped by the three permanent ta-launch
     # hosts (all holding batches · one stuck ~4 h) and the conductor's capacity ask (#42763 · kpi-capacity/spot-ask.json) added no
@@ -74,7 +76,10 @@ demand:
     # `hand` workers take fleet capsules beside it, so «ceiling» is a block more hosts relieve. blocked = the stage-slots reasons
     # that count as demand (default [host-room]).
     - { stage: impl, on: true, blocked: [host-room, ceiling] }
-    - { stage: review, on: false }   # review needs LLM leases on the host — same gate as impl
+    - { stage: review, on: true } # shares remaining relay slots with impl
+    - { stage: pregate, on: true }
+    - { stage: tsc, on: true }
+    - { stage: ratchet, on: true }
 
 # The 30-min status (대표 06:41 «30분마다 보고»): spot count · spot $/h vs on-demand $/h · month pace vs budget · landed/h now vs the
 # baseline before. From the guardian to the coordinator (mail · info).
@@ -175,6 +180,9 @@ replace_offers:
 # Provider plumbing shared by every offer of a provider (no per-host literal in code). ssh_key = the HQ key the workers already
 # trust (HQ ~/.ssh/config Host aws2 · gcp4 IdentityFile) — a spot worker gets its public half at join.
 providers:
+  # Reusable, ephemeral, pre-approved and restricted to the spot ACL. Rotate in the vault before expiry.
+  join_key_secret: TAILSCALE_SPOT_AUTHKEY
+  tailnet_tag: tag:spot
   # SPOT-JOIN-HQ-KEY (12-06): the cloud HQ's res-gcp-transfer-1112 key does not exist on the local HQ (mshq) — every join since the
   # 12-05 HQ return died «tailnet ssh failed (3 min)» (18 launches · 0 joins). The local HQ trusts workers with its own id_ed25519
   # (~/.ssh/config Host aws2 · aws3). The actuator now refuses a launch whose key file is missing (no paid VM that can never join).

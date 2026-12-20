@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: REMOTE-CHILD-TEST-UNIVERSE-4
+    module: src/ux-sim/sim-world/worker/remote-child-test-universe-4.ts

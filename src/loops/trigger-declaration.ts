@@ -27,6 +27,8 @@ export interface ConditionDecl {
   edgeRecheckMin?: number;
   expiresAt?: string;
   cooldownMin: number;
+  cooldownFile?: string;
+  coalescePending?: boolean;
   maxWaitMin?: number;
   maxWaitAt?: string;
   onMaxWait: 'fire' | 'card';
@@ -181,6 +183,8 @@ export function readTriggerDecl(file: string, root: string, source?: ReturnType<
     // multi-edge trigger (release-traffic: reserve edge → publish edge → restore) never saw its later edges — a new branch key
     // must be evaluated on the next tick. `recheck` stays opt-in: only an explicitly declared recheck throttles (#40956).
     condition = { ...(c.recheck !== undefined ? { edgeRecheckMin: c.recheck as number } : {}), ...(typeof c.expires === 'string' ? { expiresAt: c.expires } : {}), predicate: c.when !== undefined ? parseWhen(c.when, `trigger ${doc.graph_id}: condition.when`) : parsePredicate(c.predicate, `trigger ${doc.graph_id}: condition.predicate`), cooldownMin: num(c.cooldown_min, 0),
+      ...(typeof c.cooldown_file === 'string' && c.cooldown_file ? { cooldownFile: c.cooldown_file } : {}),
+      ...(c.coalesce_pending === true ? { coalescePending: true } : {}),
       ...(typeof c.max_wait_min === 'number' ? { maxWaitMin: num(c.max_wait_min, 0) } : {}),
       ...(typeof c.max_wait_at === 'string' ? { maxWaitAt: c.max_wait_at } : {}),
       onMaxWait: c.on_max_wait === 'card' ? 'card' : 'fire' };

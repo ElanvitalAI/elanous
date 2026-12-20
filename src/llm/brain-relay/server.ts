@@ -13,6 +13,7 @@
 //       POST /v1/brain/relay/close {capsule} → ends that capsule's parked turns (the spot was drained / preempted).
 //       GET  /v1/brain/relay/status → slots per backend (no content, no ids of other capsules).
 // Every request writes one audit row (`record`): capsule · peer · backend · ref · outcome · ms · tokens · tool calls.
+import { isQuotaWording, parseResetAt } from '../quota-reset.js';
 import { timingSafeEqual } from 'node:crypto';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.js';
 import type { LLMUsage } from '../../prompt-cache/types.js';
@@ -41,9 +42,13 @@ export interface RelayAuditRow {
   parkedEnded?: number;
   /** HQ-side only (never sent to the capsule): the upstream failure, secrets redacted, first 200 chars */
   error?: string;
+  /** a refused mission shipment's failed step (fetch · push · pr create), credentials redacted — also sent to the shipping spot */
+  detail?: string;
 }
 
 export interface BrainRelayDeps {
+  start?: import('./resident.js').RelayStart;
+  draining?: () => boolean;
   policy(): RelayPolicy;
   admission: RelayAdmission;
   /** the bearer this relay accepts (an `eln secret lease brain-relay` copy on the spot host) · null = relay refuses everything */
@@ -58,7 +63,7 @@ export interface BrainRelayDeps {
   endSession(sessionId: string, reason: string): number;
   record(row: RelayAuditRow): void;
   shipMission?(peer: string, body: Record<string, unknown>, signal: AbortSignal): Promise<
-    { ok: true; head: string; url: string } | { ok: false; code: string; status: number }>;
+    { ok: true; head: string; url: string } | { ok: false; code: string; status: number; detail?: string }>;
   now?: () => number;
 }
 
@@ -143,7 +148,7 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     if (url.pathname === `${BRAIN_RELAY_PATH}/status` && request.method === 'GET') {
       const p = deps.policy();
       deps.record({ event: 'brain-relay', at: new Date(now()).toISOString(), capsule: '-', peer, backend: null, ref: null, outcome: 'ok', code: 'status', ms: 0 });
-      return json({ enabled: p.enabled, order: p.order, slots: deps.admission.snapshot() });
+      return json({ ...deps.start, enabled: p.enabled, order: p.order, slots: deps.admission.snapshot() });
     }
     if (request.method !== 'POST') return refuse('method-not-allowed', 405);
     let body: Record<string, unknown> | null;
@@ -157,15 +162,20 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
     const capsuleKey = `${peer}/${capsule}`;
     const sessionKey = relaySessionId(peer, capsule, conversation);
 
+    if (deps.draining?.() && !parkedLeases.has(sessionKey) && url.pathname !== `${BRAIN_RELAY_PATH}/close`)
+      return refuse('draining', 503, capsule);
     if (url.pathname === `${BRAIN_RELAY_PATH}/ship-mission`) {
       if (!deps.shipMission) return refuse('not-found', 404, capsule);
       if (!deps.policy().enabled) return refuse('disabled', 503, capsule);
       let result: Awaited<ReturnType<NonNullable<BrainRelayDeps['shipMission']>>>;
       try { result = await deps.shipMission(peer, body, request.signal); }
       catch { result = { ok: false, code: 'shipment-failed', status: 502 }; }
+      // RELAY-SHIP-STAGE-FAIL: the failed step (fetch · push · pr create) is in the audit row and the spot's answer — 12-21 five
+      // «shipment-worker-failed» rows carried no reason, and the worker's stderr went only to a debug channel nothing kept.
+      const detail = !result.ok && result.detail ? { detail: result.detail } : {};
       deps.record({ ...base, backend: null, ref: null, outcome: result.ok ? 'ok' : 'error',
-        code: result.ok ? 'mission-shipped' : result.code, ms: now() - started });
-      return result.ok ? json({ head: result.head, url: result.url }) : json({ error: { code: result.code } }, result.status);
+        code: result.ok ? 'mission-shipped' : result.code, ms: now() - started, ...detail });
+      return result.ok ? json({ head: result.head, url: result.url }) : json({ error: { code: result.code, ...detail } }, result.status);
     }
 
     if (url.pathname === `${BRAIN_RELAY_PATH}/close`) {
@@ -303,15 +313,29 @@ export function makeBrainRelayHandler(deps: BrainRelayDeps): { handle(request: R
         try {
           const provider = deps.provider(ref, route.provider);
           if (!provider.streamChat) throw Object.assign(new Error(`${provider.name} cannot stream tool calls`), { status: 501 });
+          let reply = '';
           for await (const event of provider.streamChat(messages as LLMMessage[], { ...opts, onUsage: (u) => Object.assign(usage, u) }) as AsyncIterable<LLMStreamEvent>) {
             if (upstream.signal.aborted) break;
             if (event.type === 'usage') Object.assign(usage, event.usage);
             if (event.type === 'tool_call') toolCalls++;
+            if (!toolCalls && event.type === 'text') reply += event.delta;
             send({ event });
           }
           if (upstream.signal.aborted) {
             end('aborted', 'capsule-gone');   // a timeout already ended the turn (end is once)
           } else {
+            // Only a standalone warning with a provider reset is evidence. Ordinary quota
+            // discussion and turns with tool calls must never close a payer's window.
+            const at = now();
+            const resetAt = !toolCalls && reply.trimStart().startsWith('⚠') && isQuotaWording(reply)
+              ? parseResetAt(reply, new Date(at)) : undefined;
+            if (resetAt && Date.parse(resetAt) > at) {
+              deps.admission.exhaust(backend, resetAt);
+              upstreamError = `Provider quota exhausted until ${resetAt}`;
+              send({ error: { code: 'quota', status: 429, retryable: pinned, detail: upstreamError } });
+              end('error', 'quota');
+              return;
+            }
             send({ done: { usage, ms: now() - started } });
             end('ok');
           }

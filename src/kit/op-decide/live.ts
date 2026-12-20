@@ -2,6 +2,7 @@
 // OP-DECIDE ⊕ the decide inbox (super-cover cards · structured asks) → classify (op-decide.yaml · fail closed) → act through the door
 // at once (선 수습) · critical → one Director card · no door → a proposal row → one decisions.jsonl row each → the digest mail every
 // digest.every_min (후 보고). Live by default (no shadow mode) · a null door = plan only (nothing written).
+import { opKnobs } from './knobs.js';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,6 +18,7 @@ import {
 
 export type Door = (argv: readonly string[]) => { rc: number | null; out: string };
 export interface OpDecidePorts {
+  readonly policy?: OpDecidePolicy;
   /** crown conflict for a kind in critical.crown_read · null = unreadable (→ critical) */
   readonly crownConflict: (d: Decision) => boolean | null;
   /** liaison deputy of an address (order target of an inbox case) */
@@ -65,7 +67,7 @@ export function resolveCoverCard(root: string, from: string, caseKey: string, af
 export interface DecideResult { readonly rows: readonly DecisionRow[]; readonly digest: { readonly sent: boolean; readonly n: number } | null; readonly deferred: number }
 
 export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | null; dev?: { readonly detail: string; readonly owner?: string }; door: Door | null; ports: OpDecidePorts; policy?: OpDecidePolicy }): DecideResult {
-  const p = o.policy ?? loadOpDecide();
+  const p = o.policy ?? o.ports.policy ?? loadOpDecide(undefined, opKnobs(o.root));
   const at = new Date(o.nowMs).toISOString();
   // inbox after the cursor (a byte offset · a row is read once · the rest waits when per_tick_max is spent)
   const inboxPath = p0(o.root, p.paths.inbox); const cursorPath = p0(o.root, p.paths.cursor);
@@ -75,11 +77,13 @@ export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | n
   const buf = existsSync(inboxPath) ? readFileSync(inboxPath) : Buffer.alloc(0);
   const fresh: { line: string; bytes: number }[] = [];
   for (let s0 = Math.min(cursor, buf.length), nl = buf.indexOf(0x0a, s0); nl !== -1; s0 = nl + 1, nl = buf.indexOf(0x0a, s0)) fresh.push({ line: buf.subarray(s0, nl).toString('utf8'), bytes: nl + 1 - s0 });
-  const tickDecisions = decisionsFromHeal(o.heal, o.dev, p);
+  const allTickDecisions = decisionsFromHeal(o.heal, o.dev, p);
+  const tickDecisions = allTickDecisions.slice(0, p.per_tick_max);
+  const deferTick = allTickDecisions.slice(p.per_tick_max);
   const rows: DecisionRow[] = [];
   let budget = Math.max(0, p.per_tick_max - tickDecisions.length);
   let consumed = cursor;
-  let deferred = 0;
+  let deferred = deferTick.length;
   const inboxDecisions: Decision[][] = [];
   for (const { line, bytes } of fresh) {
     if (budget <= 0) { deferred++; continue; }
@@ -151,6 +155,15 @@ export function runOpDecide(o: { root: string; nowMs: number; heal: HealLike | n
     const ledger = p0(o.root, p.paths.ledger);
     for (const r of rows) append(ledger, r);
     if (consumed !== cursor) { mkdirSync(dirname(cursorPath), { recursive: true }); writeFileSync(cursorPath, String(consumed)); }
+    for (const d of deferTick) {
+      postToDecideInbox(o.root, {
+        at,
+        from: p.self,
+        key: d.key,
+        body: `${d.why}${d.evidence ? ` · ${d.evidence}` : ''}`.slice(0, 900),
+        ask: { kind: d.kind, subject: d.subject, ...(d.tags ? { tags: d.tags } : {}), ...(d.vars ? { vars: d.vars } : {}) },
+      }, p);
+    }
     // 후 보고: every decision since the last digest, once per every_min (none since → no mail)
     const dp = p0(o.root, p.paths.digest);
     const last = existsSync(dp) ? (JSON.parse(readFileSync(dp, 'utf8')) as { at?: string }).at ?? null : null;
@@ -195,6 +208,7 @@ function run(r: DecisionRow, door: Door | null): DecisionRow {
 }
 
 function sweep(d: Decision, p: OpDecidePolicy, o: { nowMs: number; door: Door | null; ports: OpDecidePorts }, at: string, reason: string, undo: string): DecisionRow[] {
+  if (!p.worktree_sweep.enabled) return [{ ...d, at, tier: 'act', reason: 'Worktree sweep disabled by GUARDIAN', argv: [], undo: 'nothing executed', rc: 0 }];
   const w = o.ports.worktrees(d.subject);
   if (!w) return [{ ...d, at, tier: 'act', reason: `${reason} · worktrees unreadable — nothing removed`, argv: [], undo, rc: null }];
   const plan = planWorktreeSweep(w.list, p, o.nowMs);

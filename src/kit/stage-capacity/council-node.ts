@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow } from '../elan-ledger/index.js';
+import { convergeSnapshotPath } from '../hand-spawn/converge-tick.js';
+import type { BrainHealth } from '../hand-spawn/spawn-health.js';
 import { councilMinutes, tableLine, type MinutesRow, type StageCapacityPolicy, type StageTable } from './index.js';
 import { loadStageCapacity, readLatestTable, stageCapacityHome, stageCapacityTick, type DoctorBase } from './live.js';
 
@@ -45,6 +47,8 @@ export const liveCouncilIo: CouncilIo = {
       if (!existsSync(path)) return empty;
       const { tailSince } = require('./live.js') as typeof import('./live.js');
       const last = tailSince(path, 262_144, 0)?.rows.at(-1) as { metrics?: Record<string, number | null> } | undefined; // not-policy: last row fits in 256 KB
+      const age = Date.now() - Date.parse(String((last as { at?: string })?.at));
+      if (!(age >= 0 && age <= loadStageCapacity().sources.maxSnapshotAgeMin * MIN)) return empty;
       const m = last?.metrics ?? {};
       return { idleWithWork: m.idle_with_work ?? null, pregateWaiting: m.pregate_waiting ?? null, pregateRoom: m.pregate_desk_room ?? null, landsPerHour: m.lands_per_hour ?? null,
         trainQueue: m.land_queue_depth ?? null, reviewWaiting: [m.review_waiting ?? null, m.review_train_waiting ?? null, m.review_held_prs ?? null] };
@@ -71,7 +75,36 @@ function writeRows(root: string, rows: readonly MinutesRow[], p: StageCapacityPo
   return opened;
 }
 
-export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo = liveCouncilIo, policy: StageCapacityPolicy = loadStageCapacity()) {
+type Board = Pick<StageTable, 'stages' | 'at'>;
+type Order = { stage: string | null; owner: string; action: string; due: string } | { stage: string; action: 'no action'; reason: string };
+export function closeAgenda(root: string, chair: string, at: string, board: Board | null, orders: readonly Order[], signals: string[] = []) {
+  const stages = board?.stages.filter(s => s.red) ?? [];
+  const red = [...stages, ...signals.filter(id => !stages.some(s => s.id === id)).map(id => ({ id, owner: null }))];
+  const decisions = red.length ? orders : [{ stage: null, reason: !board ? 'Board unavailable' : board.stages.some(s => s.red === null)
+    ? 'No measured red stages. Some readings unavailable.' : 'All stages green', action: 'no action' }];
+  const missing = red.filter(s => !orders.some(r => r.stage === s.id && ('reason' in r
+    ? r.action === 'no action' && r.reason?.trim() : !!r.owner && (!s.owner || r.owner === s.owner) && r.action?.trim() && Number.isFinite(Date.parse(r.due)))));
+  if (missing.length) {
+    const ledger = loadElanLedgerPolicy();
+    const path = rxPath(root, 'op', {}, ledger);
+    const due = new Date(Date.parse(at) + loadStageCapacity().council.dueMin * MIN).toISOString();
+    appendRxOnce(path, [rxRow({ id: `agenda:${chair}@${at}`, elan: 'council-audit', actor: chair, kpi: 'council_missing_decisions',
+      symptom: `Missing decisions for ${missing.map(s => s.id).join(', ')}`, door: 'Reconvene and record an order or reason for each red stage',
+      due, verify: `probe:file:${chair === 'COS' ? 'cos' : 'stage-capacity'}/council/last-tick.json#council_missing_decisions==0` }, new Date(at), ledger)]);
+  }
+  return { decisions, council_missing_decisions: missing.length };
+}
+
+function handHealth(root: string, now: number, policy: StageCapacityPolicy): { brains?: Record<string, BrainHealth>; observedAt?: string } {
+  try {
+    const snap = JSON.parse(readFileSync(convergeSnapshotPath(root), 'utf8'));
+    const age = now - Date.parse(snap.at);
+    if (age >= 0 && age <= policy.sources.maxSnapshotAgeMin * MIN) return { brains: snap.brains ?? {}, observedAt: snap.at };
+  } catch { /* no measured sample */ }
+  return {};
+}
+
+export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo = liveCouncilIo, policy: StageCapacityPolicy = loadStageCapacity(undefined, undefined, context.input?.vars?.stateRoot)) {
   const root = context.input?.vars?.stateRoot ?? elanousStateRoot();
   const home = councilHomeOf(root);
   mkdirSync(home, { recursive: true });
@@ -83,26 +116,35 @@ export async function runCapacityCouncil(context: CouncilContext, io: CouncilIo 
       const last = lastMeetingAt(root);
       const due = last === null || nowMs - last >= (policy.council.everyMin - policy.council.slackMin) * MIN;
       if (!due) return { outcome: 'ok', due: 0, line: `직전 회의 ${Math.round((nowMs - last!) / MIN)}분 전 — 주기 ${policy.council.everyMin}분 안` };
-      const table = readLatestTable(root, nowMs, policy.council.tableMaxAgeMin)
-        ?? stageCapacityTick(root, nowMs, io.landTarget(), io.doctorBase(root), policy);
-      writeFileSync(join(home, 'agenda.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda, table }));
+      const saved = readLatestTable(root, nowMs, policy.council.tableMaxAgeMin);
+      const table = saved?.stages.every(s => s.lever) ? saved : stageCapacityTick(root, nowMs, io.landTarget(), io.doctorBase(root), policy);
+      writeFileSync(join(home, 'agenda.json'), JSON.stringify({ at: new Date(nowMs).toISOString(), chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda, ...handHealth(root, nowMs, policy), table }));
       return { outcome: 'ok', due: 1, red_stages: table.stages.filter(s => s.red).length, front: table.verdict.front ?? '', line: tableLine(table) };
     }
-    const agenda = JSON.parse(readFileSync(join(home, 'agenda.json'), 'utf8')) as { at: string; table: StageTable };
+    const agenda = JSON.parse(readFileSync(join(home, 'agenda.json'), 'utf8')) as { at: string; table: StageTable; observedAt?: string; brains?: Record<string, BrainHealth> };
     if (op === 'act') {
       const meetingMs = Date.parse(agenda.at);
       const rows = councilMinutes(agenda.table, policy, meetingMs);
+      for (const [brain, health] of Object.entries(agenda.brains ?? {})) {
+        if (!health.violated) continue;
+        rows.push({ key: `zero-hands:${brain}`, stage: 'hands', owner: policy.requests.resourceTo, next: [policy.owner],
+          cause: `${brain}: observed ${agenda.observedAt ?? agenda.at}, no live hands since ${new Date(health.zeroSince!).toISOString()}, spawns ${health.successes}/${health.total}`,
+          action: `Check CLI version and canary outcome before restoring a ${brain} hand`, kpi: 'brain_zero_hands',
+          verify: `probe:file:loop-agents/guardian/hand-converge.json#brains.${brain}.live>=1`,
+          due: new Date(meetingMs + policy.council.dueMin * MIN).toISOString() });
+      }
       const opened = writeRows(root, rows, policy, meetingMs, agenda.at.slice(0, 16));
-      return { outcome: 'ok', rows: rows.length, opened, owners: [...new Set(rows.map(r => r.owner))] };
+      return { outcome: 'ok', rows: rows.length, orders: rows.filter(r => r.key.startsWith('stage:')), opened, owners: [...new Set(rows.map(r => r.owner))] };
     }
     if (op === 'minutes') {
       const act = context.outputs.act ?? {};
-      const row = { at: agenda.at, chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda,
+      const coverage = closeAgenda(root, policy.council.chair, agenda.at, agenda.table, (act.orders ?? []) as Order[]);
+      const row = { ...coverage, at: agenda.at, chair: policy.council.chair, attendees: policy.council.attendees, agenda: policy.council.agenda,
         line: tableLine(agenda.table), front: agenda.table.verdict.front, verdict: agenda.table.verdict.state,
-        rates: agenda.table.rates, organs_breached: agenda.table.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`),
-        requests: agenda.table.requests, opened: act.opened ?? [], rows: act.rows ?? 0 };
+        brains: agenda.brains, rates: agenda.table.rates, organs_breached: agenda.table.organs.filter(o => o.breached).map(o => `${o.actor}.${o.kpi}`),
+        requests: agenda.table.requests, opened: act.opened ?? [], rows: act.rows || coverage.decisions.length };
       appendFileSync(join(home, 'minutes.jsonl'), `${JSON.stringify(row)}\n`);
-      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: row.at, line: row.line, front: row.front, opened: row.opened }));
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ ...coverage, at: row.at, line: row.line, front: row.front, opened: row.opened }));
       return { outcome: 'ok', minutes: row.line };
     }
     throw new Error(`capacity council: unknown operation ${op}`);

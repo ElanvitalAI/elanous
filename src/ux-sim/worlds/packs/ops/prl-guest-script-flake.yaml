@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: PRL-GUEST-SCRIPT-FLAKE
+    module: src/ux-sim/sim-world/ops/prl-guest-script-flake.ts

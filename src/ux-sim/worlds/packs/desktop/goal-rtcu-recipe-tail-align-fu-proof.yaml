@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: GOAL-RTCU-RECIPE-TAIL-ALIGN-FU-PROOF
+    module: src/ux-sim/sim-world/desktop/goal-rtcu-recipe-tail-align-fu-proof.ts

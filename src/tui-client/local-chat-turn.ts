@@ -599,7 +599,7 @@ class LocalChatSession {
     return response;
   }
 
-  async close(): Promise<void> {
+  async close(passiveExit = false): Promise<void> {
     if (!this.closing) {
       this.closing = (async () => {
         if (!this.closed) {
@@ -617,7 +617,9 @@ class LocalChatSession {
           // A201 — a wedged child (blocked loop or a SIGTERM handler that never runs) must not
           // hold «응답 취소 중» forever: shared terminateTree = SIGTERM, then SIGKILL on this exact
           // child pid (not a group — the REPL child is not detached) after the grace (KILL-TREE-ONE).
-          void terminateTree(this.child as unknown as Parameters<typeof terminateTree>[0], { group: false, graceMs: SHELL_KILL_GRACE_MS });
+          const terminating = terminateTree(this.child as unknown as Parameters<typeof terminateTree>[0],
+            { group: false, descendants: passiveExit, graceMs: SHELL_KILL_GRACE_MS });
+          if (passiveExit) await terminating;
         }
         await this.exited;
       })();
@@ -823,11 +825,11 @@ export async function closeLocalChatSession(sessionId: string): Promise<void> {
 }
 
 /** ELN-DEFUNCT-REAP — close and reap every sticky REPL child held by this TUI before exit or execve. */
-export async function closeAllLocalChatSessions(): Promise<void> {
+export async function closeAllLocalChatSessions(passiveExit = false): Promise<void> {
   const entries = [...sessions.entries()];
   sessions.clear();
   for (const [sessionId] of entries) lastModels.delete(sessionId);
-  await Promise.allSettled(entries.map(([, session]) => session.close()));
+  await Promise.allSettled(entries.map(([, session]) => session.close(passiveExit)));
 }
 
 export function requestLocalChatShellActivitySnapshot(sessionId: string): boolean {

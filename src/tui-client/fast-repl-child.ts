@@ -9,6 +9,7 @@ if (!sessionId || !configDir) {
   process.exit(2);
 }
 
+if (process.env.ELANOUS_SEAT_PASSIVE) (await import('../tui/defunct-reaper.js')).adoptPassiveDescendants();
 setElanousConfigDir(configDir);
 const { getUserConfig, reloadUserConfig } = await import('../user-config.js');
 const cfg = getUserConfig();

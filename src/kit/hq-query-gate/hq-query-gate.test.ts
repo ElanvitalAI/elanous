@@ -17,7 +17,7 @@ describe('policy', () => {
     expect(p.ledgerMaxAgeMs).toBe(30000);
     expect(p.queryTimeoutMs).toBe(5000);
     expect(p.workerWedgeMs).toBe(120000);
-    expect([...p.queries].sort()).toEqual(['hq-tool', 'msg-list', 'work-next']);
+    expect([...p.queries].sort()).toEqual(['checklist-status', 'hq-tool', 'msg-list', 'side-ls', 'work-next']);
     expect([...p.hqToolRefuse]).toEqual(['msg_ask']);
   });
   test('an unknown query or a bad number is refused · an unreadable file keeps the guard numbers', () => {
@@ -82,12 +82,12 @@ describe('createHqGate — one computation per identical question', () => {
       expect(await r.text()).toBe('일감 0\n');
     }
   });
-  test('stderr travels base64 · claim → 409 · not a gate query → 400 · a failed run → 503', async () => {
+  test('stderr travels base64 · claim → 409 · writes → 409 · a failed run → 503', async () => {
     const gate = createHqGate({
       policy: () => FALLBACK_HQ_GATE_POLICY,
       run: async (q: HqQuery) => {
         if (q.query === 'msg-list') return { kind: 'answered', code: 0, stdout: '[]\n', stderr: '+3 더 · --after 9\n', ageMs: 0, source: 'ledger' };
-        if (q.seat === 'HAND-01') return { kind: 'needs-cli', why: 'work next: claimable C-1 — the claim runs in the CLI', ageMs: 5 };
+        if (q.query === 'work-next' && q.seat === 'HAND-01') return { kind: 'needs-cli', why: 'work next: claimable C-1 — the claim runs in the CLI', ageMs: 5 };
         throw new Error('no answer in 5000 ms');
       },
     });
@@ -95,7 +95,7 @@ describe('createHqGate — one computation per identical question', () => {
     expect(m.status).toBe(200);
     expect(Buffer.from(m.headers.get('x-eln-stderr-b64') ?? '', 'base64').toString('utf8')).toBe('+3 더 · --after 9\n');
     expect((await gate.handle(req('HAND-01', 'work', 'next'))).status).toBe(409);
-    expect((await gate.handle(req('HAND-01', 'work', 'claim', 'C-1'))).status).toBe(400);
+    expect((await gate.handle(req('HAND-01', 'work', 'claim', 'C-1'))).status).toBe(409);
     const busy = await gate.handle(req('HAND-02', 'work', 'next'));
     expect(busy.status).toBe(503);
     expect(await busy.text()).toBe('hq gate: no answer in 5000 ms\n');

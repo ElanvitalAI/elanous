@@ -92,29 +92,29 @@
       "reason": "A feed that never answers ends at the policy check bound (client_check_timeout_ms) as kind timeout with one status; no install."
     },
     "desktop/DRC-AU-GUIDANCE-ONE-LINE": {
-      "expect": "red",
-      "reason": "ENOSPC/EBUSY/EACCES collapse to error and cert to network; the menu shows one generic line for every cause.",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos scene passes against the wired implementation; regression is not baseline-red."
     },
     "desktop/DRC-REMEDY-MANIFEST": {
-      "expect": "red",
-      "reason": "No signed parts-manifest verifier on main yet (port verifyManifest not wired).",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos scene passes against the wired implementation; regression is not baseline-red."
     },
     "desktop/DRC-REMEDY-MIRRORS": {
-      "expect": "red",
-      "reason": "No multi-mirror part fetcher on main yet (port fetchPart not wired).",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos scene passes against the wired implementation; regression is not baseline-red."
     },
     "desktop/DRC-REMEDY-PREFLIGHT": {
-      "expect": "red",
-      "reason": "No network preflight on main yet (port preflight not wired).",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos scene passes against the wired implementation; regression is not baseline-red."
     },
     "desktop/DRC-REMEDY-OFFLINE-KIT": {
-      "expect": "red",
-      "reason": "No offline repair kit reader on main yet (port openOfflineKit not wired).",
-      "redReason": "baseline-red"
+      "expect": "green",
+      "greenSince": "DOCTOR-REMEDY-CHAOS",
+      "reason": "Chaos scene passes against the wired implementation; regression is not baseline-red."
     }
   }
 }

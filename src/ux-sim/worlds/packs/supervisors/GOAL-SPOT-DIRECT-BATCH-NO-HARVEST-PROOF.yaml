@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SPOT-DIRECT-BATCH-NO-HARVEST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-DIRECT-BATCH-NO-HARVEST-PROOF.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-REVIEW-LOOP-SIM-SCENES-PROOF": {
+      "expect": "green",
+      "reason": "All six review scenes pass against the shipped routing policy and tick scheduler.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

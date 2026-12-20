@@ -451,6 +451,14 @@ export function lintAgentYaml(text: string, dir: string, env: LintEnv = {}): Lin
       catch (error) { errors.push(`policies.${k}: ${String(error)}`); }
       continue;
     }
+    if (typeof v === 'string' && v.startsWith('$stage.')) {
+      const { loadLiaisonMap } = require('../../kit/liaison/index.js') as typeof import('../../kit/liaison/index.js');
+      const want = loadLiaisonMap()?.kpiTree.stages.find(s => s.kpi === v.slice('$stage.'.length))?.want;
+      const target = want && 'at_most' in want ? want.at_most : undefined;
+      if (typeof target !== 'number' || !Number.isFinite(target)) errors.push(`policies.${k}: missing upper bound for ${v}`);
+      else policies[k] = Math.max(0, target);
+      continue;
+    }
     const tm = TARGET_REF_RE.exec(str(v));
     if (tm) {
       const got = standingThroughputTarget(tm[1]!);

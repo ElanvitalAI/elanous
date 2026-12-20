@@ -31,9 +31,6 @@ type Emit = (event: string, ...args: unknown[]) => void;
 
 /** Scenes whose red is today's known gap (expect red · redReason baseline-red). Anything else red = regression. */
 export const BASELINE_RED = new Set<string>([
-  // AU-TLS-INTERCEPT-AND-CHECK-TIMEOUT: DRC-AU-NET-MITM-CERT (tls-intercepted) and DRC-AU-NET-SLOW-HANG (policy check bound) are green.
-  'DRC-AU-GUIDANCE-ONE-LINE',
-  'DRC-REMEDY-MANIFEST', 'DRC-REMEDY-MIRRORS', 'DRC-REMEDY-PREFLIGHT', 'DRC-REMEDY-OFFLINE-KIT',
 ]);
 
 function verdict(id: string, checks: Checks, rec: { event(n: string, d: unknown): void }): SimWorldScenarioOutcome {
@@ -85,8 +82,8 @@ function rig(o: RigOptions): Rig {
     clearIntervalImpl: () => {},
     ...(o.ready ? {} : { firstCheckAfter: new Promise(() => {}) }), // default: the scene drives checkNow itself
     now: o.now ?? (() => T0),
-    ...(o.checkTimeoutMs !== undefined ? { checkTimeoutMs: o.checkTimeoutMs } : {}),
     onCheckStatus: (s) => statuses.push(s),
+    checkTimeoutMs: o.checkTimeoutMs,
   } as Parameters<typeof startDesktopAutoUpdater>[0]);
   return { dir: o.dir, handle, calls, statuses, tick: () => tickFn() };
 }

@@ -5,7 +5,8 @@ import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { HOST_ROLES, type HostRole, type ResourceFacts } from '../kit/resource-facts/types.js';
 import { readRemoteHosts } from '../nexus/host-registry/remote-hosts.js';
 
-export const WORKER_MESH_POLICY_PATH = 'graphs/policies/guardian-spot-workers.yaml';
+import { SPOT_POLICY_PATH as WORKER_MESH_POLICY_PATH } from '../kit/resource-facts/spot-tailnet.js';
+export { WORKER_MESH_POLICY_PATH };
 
 export interface WorkerMeshPolicy {
   readonly world_roles: readonly HostRole[];

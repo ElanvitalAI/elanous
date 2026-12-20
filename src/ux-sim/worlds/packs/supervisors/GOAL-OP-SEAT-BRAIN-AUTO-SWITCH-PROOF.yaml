@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-OP-SEAT-BRAIN-AUTO-SWITCH-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-OP-SEAT-BRAIN-AUTO-SWITCH-PROOF.ts

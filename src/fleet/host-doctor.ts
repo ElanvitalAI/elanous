@@ -1,3 +1,4 @@
+import { spawnTailnetStatus } from '../kit/tailnet-status.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -403,6 +404,7 @@ export async function defaultHostDoctorRemote(host: string, probe: string): Prom
     }
     return hostDoctorRunFromSpawn({ status: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error ? new Error(result.error) : undefined }, true);
   }
+  if (probe === 'tailscale status --json') return hostDoctorRunFromSpawn(spawnTailnetStatus({ timeout: 15_000 }), false);
   return hostDoctorRunFromSpawn(spawnSync('bash', ['-c', probe], { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] }), false);
 }
 

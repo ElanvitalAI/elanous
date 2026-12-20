@@ -4,3 +4,4 @@ allowlist: scripts/ratchets/test-interference-patterns.allowlist.txt
 baseline: scripts/ratchets/policy-constants.baseline.json
 fixtureDir: fixtures
 rules: .rules
+mainRedOwner: OP

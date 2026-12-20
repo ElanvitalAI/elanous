@@ -3,6 +3,10 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/llm/brain-relay/serve.ts
+    count: 1
+    status: registered
+    reason: HQ-RELAY-SESSIONS-OPS-VALUE — sample admission counters once per minute while serving, unref and clear on stop.
   - file: src/loops/tick-load.ts
     count: 1
     status: registered

@@ -1,0 +1,44 @@
+// cell: HQ-BACKUP-INCR-SCHEDULE-RPO-GAP — 백업 증분 일정이 RPO 기준(incr_min 300) 안에 들어온다.
+// 관측: graphs/policies/hq-backup-chain.yaml 의 crons(정책 하나 소스) · 판정: 세 구간의 최대 간격 < incr_min.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import type { SimWorldScenario } from '../types.js';
+
+const repo = join(import.meta.dir, '../../../..');
+
+const cronMin = (cron: string): number[] => {
+  const [m, h] = cron.trim().split(/\s+/);
+  return h.split(',').map((x) => Number(x) * 60 + Number(m)).sort((a, b) => a - b);
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'HQ-BACKUP-INCR-SCHEDULE-RPO-GAP',
+  title: 'Every backup incr gap — full→first incr · incr-to-incr · last incr→next full — stays under incr_min',
+  async run(ctx) {
+    const policy = parse(readFileSync(join(repo, 'graphs/policies/hq-backup-chain.yaml'), 'utf8')) as any;
+    const trigger = parse(readFileSync(join(repo, 'graphs/triggers/hq-backup-chain-incr.yaml'), 'utf8')) as any;
+    const fullTrigger = parse(readFileSync(join(repo, 'graphs/triggers/hq-backup-chain-full.yaml'), 'utf8')) as any;
+
+    const fullCron: string = policy.schedule.full_cron;
+    const incrCron: string = policy.schedule.incr_cron;
+    const incrMin: number = policy.rpo.incr_min;
+
+    // one source: the triggers carry the policy crons
+    const oneSource = trigger.loop.trigger.cron === incrCron && fullTrigger.loop.trigger.cron === fullCron;
+
+    const full = cronMin(fullCron)[0];
+    const incr = cronMin(incrCron);
+    const day = 24 * 60;
+    const wrap = (a: number, b: number) => (b > a ? b - a : b + day - a);
+    const gaps = [wrap(full, incr[0])];
+    for (let i = 1; i < incr.length; i++) gaps.push(incr[i] - incr[i - 1]);
+    gaps.push(wrap(incr[incr.length - 1], full)); // last incr → next day's full
+    const maxGap = Math.max(...gaps);
+    const ok = oneSource && maxGap < incrMin;
+    ctx.recorder.event('backup-incr-rpo', { incrCron, fullCron, incrMin, gaps, maxGap, oneSource });
+    return ok
+      ? { ok: true }
+      : { ok: false, diff: `max gap ${maxGap}min ≥ incr_min ${incrMin}min (gaps=${JSON.stringify(gaps)}${oneSource ? '' : ' · trigger/policy cron mismatch'})` };
+  },
+}];

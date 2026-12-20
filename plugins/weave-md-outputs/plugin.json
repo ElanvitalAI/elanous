@@ -1,0 +1,22 @@
+{
+  "id": "weave-md-outputs",
+  "name": "S16 · Markdown outputs",
+  "version": "1.0.0",
+  "description": "Render Markdown with a cover to PDF and web, then publish the web artifact to tailnet.",
+  "requires": { "tools": ["typst"] },
+  "inputs": { "markdown": "Original Markdown text", "title": "Cover title" },
+  "outputs": { "pdf": "PDF path", "web": "HTML path", "url": "Tailnet publication URL" },
+  "extensions": {
+    "ai.elanous": {
+      "capabilities": ["document", "app-publish"],
+      "graphs": ["./graph/md-outputs.yaml"],
+      "graphProviders": {
+        "graph/md-outputs.yaml": {
+          "module": "src/graph-runner/capability-providers/md-outputs.ts",
+          "factory": "createMdOutputsRegistry",
+          "withGraphRoot": true
+        }
+      }
+    }
+  }
+}

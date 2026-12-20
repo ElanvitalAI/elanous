@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-NATIVE-PERMISSIONS-WIN": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "Injected Windows detection values drive the desktop doctor rows and the run gate: broker conditions, version mismatch, secure desktop and pre-WGC builds."
+    }
+  }
+}

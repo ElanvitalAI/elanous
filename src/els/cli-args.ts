@@ -1,6 +1,7 @@
 // els CLI argument rules (pure, tested without a process): defaults for `new`, and the «options go before --» hint.
 
-import { userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
+import { elsShellCommand } from '../platform/win-cli-shell.js';
+import type { ShellAdapterDeps } from '../platform/default-shell.js';
 import { basename } from 'node:path';
 
 export interface NewArgs {
@@ -31,17 +32,11 @@ export function misplacedOptionHint(args: NewArgs): string | undefined {
 }
 
 export function newShellCommand(deps: ShellAdapterDeps = {}): string[] {
-  if ((deps.platform ?? process.platform) === 'win32') {
-    const shell = userShell(deps);
-    return [shell.path, ...shell.args];
-  }
-  return [(deps.env ?? process.env).SHELL?.trim() || '/bin/sh'];
+  return elsShellCommand(deps, 'new');
 }
 
 export function sideShellCommand(deps: ShellAdapterDeps = {}): string[] {
-  const platform = deps.platform ?? process.platform;
-  if (platform === 'win32') return newShellCommand(deps);
-  return [(deps.env ?? process.env).SHELL?.trim() || (platform === 'darwin' ? '/bin/zsh' : '/bin/sh')];
+  return elsShellCommand(deps, 'side');
 }
 
 export function popupShellCommand(deps: ShellAdapterDeps = {}): string[] {

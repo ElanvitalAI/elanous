@@ -45,6 +45,11 @@ describe('carry binding (sim-evidence kit)', () => {
     expect(n.need === 'missing' && n.why).toBe('시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary)');
     expect(n.need === 'missing' && n.request).toBe(`eln --test sim world run supervisors --seed 1..5 --engine both --only JB-CRIT-EMPTY --run-id 40700-${H.slice(0, 12)}-s1..5-JB-CRIT-EMPTY`);
   });
+  test('JUDGE-UP-NO-SCENE: a passing receipt with no sourceAt is met, not «no source reader»', () => {
+    const r = assessSimEvidence({ cellId: 'CELL-CORE-PROOF-AT-READY', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(H), index });
+    expect(r.need).toBe('met');
+    expect(JSON.stringify(r)).not.toContain('no source reader');
+  });
   test('another PR number never asks the carry port', () => {
     let asked = 0;
     const r = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs: [{ pr: 40701, head: H, scenes: [] }] }, { summaries: on(O), index, carries: () => { asked++; return { ok: true }; } });

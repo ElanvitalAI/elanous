@@ -92,7 +92,7 @@ export async function runCarryFixture(root: string, mode: 'delta' | 'full' | 'mi
         'DELTA-FINDING 5: FIXED', 'DELTA-FINDING 6: FIXED', 'DELTA-FINDING 7: FIXED',
       ] : [],
     } });
-    if (stale) h.deps.git = stale.git;
+    if (stale) h.deps.git = (args, timeout) => args[0] === 'ls-remote' ? ok(`${head}\trefs/heads/feature/review\n`) : stale.git(args, timeout);
     const gh = h.deps.gh;
     h.deps.gh = (args, timeout) => {
       if (args[0] === 'api' && args[1]?.includes('/compare/')) {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HETERO-UNION-ON-CELL
+    module: src/ux-sim/sim-world/supervisors/HETERO-UNION-ON-CELL.ts

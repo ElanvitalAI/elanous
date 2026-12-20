@@ -68,7 +68,7 @@ export function failedRunReason(nodes: readonly FailureNodeRecord[], terminal: s
 }
 
 /** Outcomes that put a run on its failure path (a node that exits 0 but says so in its JSON). */
-const FAILURE_OUTCOMES: ReadonlySet<string> = new Set(['fail', 'failed', 'error', 'refused', 'timeout', 'exhausted']);
+const FAILURE_OUTCOMES: ReadonlySet<string> = new Set(['fail', 'failed', 'error', 'refused', 'partial', 'denied', 'timeout', 'exhausted']);
 
 const isJsonLine = (line: string): boolean => {
   if (!line.startsWith('{') && !line.startsWith('[')) return false;

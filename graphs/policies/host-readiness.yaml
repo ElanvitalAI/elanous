@@ -38,6 +38,7 @@ checks:
   node: { required: true, min_major: 25 }
   git: { required: true }
   # 저장소 체크아웃: 이 중 처음으로 있는 것 (HOME 기준)
+  repo_fresh: { required: true, max_lag_h: 72 }
   repo: { required: true, paths: [source/elanous-agent, source/elanous-ready, elanous-hq/repo.git] }
   # node_modules: 위에서 고른 그 체크아웃의 node_modules 에서 node 로 네이티브 모듈을 로드한다(다른 디렉터리 것은 세지 않는다)
   # SPOT-IMAGE-NODE-PTY-MISSING (12-19): some spot images lacked node-pty AND bufferutil (websocket ← telegram · bun build resolves it)

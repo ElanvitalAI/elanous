@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-UP-SCENE-RED-0-4-22": {
+      "expect": "green",
+      "greenSince": "2026-12-20 JUDGE-UP-SCENE-RED-0-4-22",
+      "reason": "The judge's scene-red on JUDGE-SIGN-ORDER-REASON-CODE came from a pack scene shipped without an expect entry (graded unlisted, RED); with the entry the judged verdict is pass while a failing run stays a regression, and the changed-pack guard names any scene registered without its expect entry."
+    }
+  }
+}

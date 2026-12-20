@@ -422,7 +422,7 @@ export async function playWeave(input: PlayWeaveInput): Promise<PlayWeaveOutcome
   const clockStart = prior ? new Date(prior.clockMs).toISOString() : set.clock === 'now' ? new Date().toISOString() : set.clock ?? policy.sim.defaultClock;
   const clock = createFakeClock(clockStart);
   const contracts = template.nodes.map(n => (n as { requires?: string }).requires).filter((c): c is string => typeof c === 'string');
-  const world: SimWorld = createSimWorld({ set, policy, clock, contracts, ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}),
+  const world: SimWorld = createSimWorld({ set, policy, clock, contracts, stateRoot, ...(input.cassettePath ? { cassettePath: input.cassettePath } : {}),
     ...(input.screenRecordings ? { screenRecordings: input.screenRecordings } : {}) });
   const by = input.by ?? 'canvas';
 

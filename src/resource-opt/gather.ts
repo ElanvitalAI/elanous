@@ -30,8 +30,11 @@ export async function gatherMatchingTable(opts: { seat: string; hqRoot?: string;
   let hqSeat = opts.seat;
   try {
     const { elanousInvocation } = await import('../instance/spawn-elanous.js');
-    const inv = elanousInvocation(['side', 'ls', '--json']);
-    const listed = JSON.parse(await run(inv.command, inv.args, 30_000, inv.env)) as { hqCoordinatorSeat?: unknown; panes?: Array<{ seat?: unknown; status?: unknown }> };
+    const args = ['side', 'ls', '--json'];
+    const inv = elanousInvocation(args);
+    const hit = await (await import('../kit/hq-query-gate/client.js')).hubRead(args, inv.env);
+    if (hit?.status) throw new Error(hit.stderr);
+    const listed = JSON.parse(hit?.stdout ?? await run(inv.command, inv.args, 30_000, inv.env)) as { hqCoordinatorSeat?: unknown; panes?: Array<{ seat?: unknown; status?: unknown }> };
     if (typeof listed.hqCoordinatorSeat === 'string' && listed.hqCoordinatorSeat.trim()) hqSeat = listed.hqCoordinatorSeat.trim().toUpperCase();
     panes = (listed.panes ?? []).flatMap((pane) => {
       const status = pane.status && typeof pane.status === 'object' ? pane.status as { state?: unknown; since?: unknown } : null;

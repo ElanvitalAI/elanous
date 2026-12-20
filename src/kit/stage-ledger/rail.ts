@@ -21,7 +21,7 @@ export const RAIL_STAGE = 'rail';
 export const NO_ACTOR = 'NO-ACTOR';
 
 export type KpiAgg = 'count' | 'last_age_min';
-export type RailOutcome = 'ok' | 'failed' | 'refused';
+export type RailOutcome = 'up-to-date' | 'ok' | 'failed' | 'refused';
 export interface RailKpi { readonly name: string; readonly kinds: readonly string[] | null; readonly outcome: RailOutcome | null; readonly agg: KpiAgg; readonly windowH: number }
 export interface RailPolicy extends StagePolicyBase {
   readonly title: string;
@@ -43,7 +43,7 @@ const strs = (v: unknown): string[] | null => (Array.isArray(v) && v.every(x => 
 const SLUG_RE = /^[a-z][a-z0-9-]{0,62}$/u;
 const ADDR_RE = /^[A-Z][A-Z0-9_-]{0,63}$/u;
 const ENV_RE = /^[A-Z][A-Z0-9_]{0,63}$/u;
-const OUTCOMES: readonly RailOutcome[] = ['ok', 'failed', 'refused'];
+const OUTCOMES: readonly RailOutcome[] = ['up-to-date', 'ok', 'failed', 'refused'];
 
 export function parseRailPolicy(doc: unknown): { policy: RailPolicy | null; errors: string[] } {
   const base = parseStagePolicy(doc, RAIL_STAGE);
@@ -154,7 +154,7 @@ export function openRequest(io: RailIo, input: RailRequestInput, now: Date = new
 export function closeRequest(io: Pick<RailIo, 'stateRoot' | 'policy' | 'host'>, req: { id: string; kind: string; door: string; actor: string }, r: { rc: number | null; outcome?: RailOutcome; detail?: string | null; target?: string | null; patchPaths?: readonly { host: string; patchPath: string }[]; isolatedHosts?: readonly RailIsolatedHost[]; failedHosts?: readonly RailFailedHost[] }, now: Date = new Date()): boolean {
   const outcome: RailOutcome = r.outcome ?? (r.rc === 0 ? 'ok' : 'failed');
   return appendStage(io.stateRoot, { stage: RAIL_STAGE, id: req.id, phase: 'result', at: now.toISOString(), actor: req.actor, reason: `rc=${r.rc ?? 'none'}`,
-    path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
+    path: pathOf(io.policy.paths, { kind: req.kind }), subject: io.host, outcome: outcome === 'up-to-date' ? 'same' : outcome === 'ok' ? 'done' : outcome === 'refused' ? 'refused' : 'lost',
     meta: { rc: r.rc, ...(clip(r.detail, 400) ? { detail: clip(r.detail, 400) } : {}), ...(clip(r.target, 64) ? { target: clip(r.target, 64) } : {}), ...(r.patchPaths?.length ? { patchPaths: r.patchPaths } : {}),
       ...(r.isolatedHosts?.length ? { isolatedHosts: r.isolatedHosts } : {}), ...(r.failedHosts?.length ? { failedHosts: r.failedHosts } : {}) } });
 }
@@ -209,7 +209,7 @@ export function projectRail(rows: readonly StageRow[], filter: { host?: string |
     return { id: l.id, kind: str(m.kind) ?? l.path, host: str(m.host) ?? l.subject, door: str(m.door) ?? '?',
       actor: l.actor === NO_ACTOR ? null : l.actor, why: l.reason === NO_REASON ? null : l.reason, approval: l.approval ?? null, target: str(m.target),
       requestedAt: l.at, endedAt: l.doneAt ?? null, rc: typeof m.rc === 'number' ? m.rc : null,
-      outcome: l.outcome === 'done' ? 'ok' : l.outcome === 'refused' ? 'refused' : l.outcome ? 'failed' : 'open', detail: str(m.detail),
+      outcome: l.outcome === 'same' ? 'up-to-date' : l.outcome === 'done' ? 'ok' : l.outcome === 'refused' ? 'refused' : l.outcome ? 'failed' : 'open', detail: str(m.detail),
       ...(Array.isArray(m.patchPaths) ? { patchPaths: m.patchPaths.filter((p): p is { host: string; patchPath: string } => isObj(p) && typeof p.host === 'string' && typeof p.patchPath === 'string') } : {}),
       ...(Array.isArray(m.isolatedHosts) ? { isolatedHosts: m.isolatedHosts.filter((h): h is RailIsolatedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string' && typeof h.pinnedSha === 'string') } : {}),
       ...(Array.isArray(m.failedHosts) ? { failedHosts: m.failedHosts.filter((h): h is RailFailedHost => isObj(h) && typeof h.host === 'string' && typeof h.detail === 'string') } : {}) };

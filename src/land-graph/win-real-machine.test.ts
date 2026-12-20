@@ -1,10 +1,17 @@
 import { expect, test } from 'bun:test';
 import { reviewIsolation } from '../ux-sim/sim-world/land/win-real-machine-gate.js';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mergeFixture } from '../ux-sim/sim-world/land/smart-receipt-common.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLiveReviewHold } from './review-hold.js';
 import { winPolicy, winStore } from './win-real-machine.js';
+import { winPolicy as directWinPolicy } from './win-real-machine-policy.js';
+
+test('legacy policy export shares the extracted cached policy', () => {
+  expect(winPolicy).toBe(directWinPolicy);
+  expect(winPolicy()).toBe(directWinPolicy());
+});
 
 const head = 'a'.repeat(40);
 const pr = { number: 123, head, title: 'native', files: ['scripts/win/install.ps1'] };
@@ -169,5 +176,24 @@ test('review request throws: Windows PR stays queued and the next unrelated PR b
     const { holds, queued, boarded, events, first } = await reviewIsolation(root);
     expect({ holds, queued, boarded }).toEqual({ holds: [46741], queued: true, boarded: [46742] });
     expect(events).toEqual([{ event: 'train.review-ask-ahead', pr: 46741, head: first, state: 'failed', why: 'review-request-failed' }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('real-machine pass carries across a docs-only descendant, not a Windows descendant', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-descendant-'));
+  try {
+    const f = mergeFixture(root);
+    f.git('checkout', '-q', '--detach', f.oldHead);
+    mkdirSync(join(f.repo, 'docs/conductor'), { recursive: true });
+    const docs = f.commit('docs/conductor/notes.md', 'docs only\n');
+    const windows = f.commit('setup.ps1', 'echo changed\n');
+    const store = winStore(root, f.patch, undefined, f.repo);
+    store.write({ ...pass, head: f.oldHead });
+    expect(store.decide({ ...pr, head: docs })).toBe('receipt-pass');
+    expect(store.decide({ ...pr, head: windows })).toBe('missing');
+    store.write({ ...pass, head: f.oldHead, result: 'fail', summary: '2 pass · 1 fail' });
+    expect(store.decide({ ...pr, head: docs })).toBe('receipt-fail');
+    store.write({ ...waiver, head: f.oldHead });
+    expect(store.decide({ ...pr, head: docs })).toBe('missing');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

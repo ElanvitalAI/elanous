@@ -50,8 +50,8 @@ describe('HANDS-ACTIVE-POOL-WIRE (hands.yaml active_pool enforced in DSP hand-st
     expect(typeof pool!.models['grok']).toBe('number');
     expect(pool!.models['grok']).not.toBe(0);
     // Current hands.yaml caps; GUARDIAN zeroes them when codex runs out.
-    expect(pool!.models['terra']).toBe(28);
-    expect(pool!.models['luna']).toBe(12);
+    expect(pool!.paced).toBe(true);
+    expect(pool!.models['luna']).toBe(pool!.size);
     expect(pool!.others).toBe('no-new-cell');
     expect(pool!.spread).toBe('per-host');
   });
@@ -59,7 +59,7 @@ describe('HANDS-ACTIVE-POOL-WIRE (hands.yaml active_pool enforced in DSP hand-st
   test('IDLE terra/codex hands get 0 assignments; eln tabs obey active_pool caps (per-host spread); CC/agy main hands bypass cap', async () => {
     const livePool = llmActivePool()!;
     const perModelSlots = 2;
-    const pool = { ...livePool, size: perModelSlots * 2, models: { grok: perModelSlots, 'or-glm': perModelSlots } };
+    const pool = { ...livePool, paced: false, size: perModelSlots * 2, models: { grok: perModelSlots, 'or-glm': perModelSlots } };
     const t0 = Date.UTC(2026, 11, 1, 12, 0, 0);
     const terraModel = livePool.modelSpecs['terra']?.model ?? 'terra';
     const grokModel = livePool.modelSpecs['grok']?.model ?? 'grok';

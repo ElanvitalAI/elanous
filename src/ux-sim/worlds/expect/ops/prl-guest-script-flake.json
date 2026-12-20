@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PRL-GUEST-SCRIPT-FLAKE": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Readiness recovers before a single guest script execution; ambiguous execution is not retried."
+    }
+  }
+}

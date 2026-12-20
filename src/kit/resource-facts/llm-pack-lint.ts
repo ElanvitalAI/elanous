@@ -134,10 +134,19 @@ export function useSteps(p: LlmPackRaw, use: LlmUse, routes: Readonly<Record<str
     case 'op-seat':
       // ROLE-MODEL-TIERS-MIX (대표 12-01 18:1x «최상이면 codex sol»): primary roles = the eln OP's roles.yaml tier, subscription
       // column then no-subscription column (sol on the subscription · then sol on codex credits — the one credit exception).
+      // A ledger order (tiers.top.subscription.order) that leaves an alias out drops that alias and its credit twin.
       if (u.primary === 'roles') {
+        const orderRaw = isObj(p.roles?.tiers) && isObj((p.roles.tiers as Obj).top) && isObj(((p.roles.tiers as Obj).top as Obj).subscription)
+          ? (((p.roles.tiers as Obj).top as Obj).subscription as Obj).order : undefined;
+        const kept = new Set(typeof orderRaw === 'string' ? orderRaw.split(',').map(s => s.trim()).filter(Boolean) : strs(orderRaw));
         const out: UseStep[] = [];
-        for (const ph of PHASES) for (const m of [...(modelForIn(p, { address: 'OP', kind: 'seat' }, ph, { routes })?.order ?? []), ...(modelForIn(p, { address: 'OP', kind: 'seat' }, ph, { routes })?.fallback ?? [])]) {
-          if (!out.some(x => x.id === m.alias)) out.push({ id: m.alias, payer: m.provider === '?' ? '?' : routeProviderToPayer[m.provider] ?? m.provider, credits: m.pays === 'credits' });
+        for (const ph of PHASES) for (const m of [...(modelForIn(p, { use: 'op-seat' }, ph, { routes })?.order ?? []), ...(modelForIn(p, { use: 'op-seat' }, ph, { routes })?.fallback ?? [])]) {
+          const base = m.alias.replace(/-credits$/, '');
+          if (kept.size && !kept.has(m.alias) && !kept.has(base)) continue;
+          if (!out.some(x => x.id === m.alias)) {
+            const payer = m.provider === '?' ? '?' : m.provider === 'agy' ? `agy:${agyGroupOf(p, m.model) ?? '?'}` : routeProviderToPayer[m.provider] ?? m.provider;
+            out.push({ id: m.alias, payer, credits: m.pays === 'credits' });
+          }
         }
         return out.length ? out : [{ id: 'roles', payer: '?', credits: false }];
       }
@@ -145,6 +154,39 @@ export function useSteps(p: LlmPackRaw, use: LlmUse, routes: Readonly<Record<str
     case 'loop-voice':
       return [String(u.primary ?? '?'), ...strs(fb)].map(s => (s.startsWith('route:') ? routeStep(s.slice(6), routes, p) : null) ?? { id: s, payer: '?', credits: false });
   }
+}
+
+export type AgySeatUsage = { peak: number; five_hour?: number; weekly?: number };
+
+/** OP-SEAT-BRAIN-AUTO-SWITCH · the OP seat evaluates the ledger order at turn boundaries.
+ *  used = each payer's used share of its tightest SUBSCRIPTION window (0–1 · `claude` · `agy:<group>` · `openai-codex` · absent =
+ *  unmeasured = usable). A subscription step is out at used ≥ roles.yaml tiers.top.pace_out_at (a ledger value) or, for agy, its
+ *  group's own stop line. A CREDIT step (sol-credits) is not judged by the subscription window — a spent subscription is exactly
+ *  its turn — it is out only when its payer is in creditsOut (no credits left · the credit door's own signal). The order is the
+ *  roles pack as read (ledger overlay included) — a ledger change reorders (or narrows) this pick with no PR. */
+export function opSeatBrainPick(
+  p: LlmPackRaw,
+  usage: { readonly used: Readonly<Record<string, number | AgySeatUsage>>; readonly creditsOut?: readonly string[] },
+  routes?: Readonly<Record<string, { provider: string; model: string; cost: string }>>,
+) {
+  const tiers = p.roles?.tiers;
+  const top = isObj(tiers) && isObj(tiers.top) ? tiers.top : {};
+  const outAt = typeof top.pace_out_at === 'number' && top.pace_out_at > 0 && top.pace_out_at <= 1 ? top.pace_out_at : 1;
+  const out = (s: UseStep) => {
+    if (s.credits) return (usage.creditsOut ?? []).includes(s.payer) ? `${s.payer} credits out` : null;
+    const sample = usage.used[s.payer];
+    if (sample === undefined) return null;
+    const u = typeof sample === 'number' ? sample : sample.peak;
+    if (s.payer.startsWith('agy:')) {
+      const blocked = agyGroupBlocked(p, s.payer.slice(4), typeof sample === 'number' ? { five_hour: u, weekly: u } : sample);
+      if (blocked) return blocked;
+    }
+    // Floor is inclusive: 95% used at pace_out_at 0.95 is out. A strict `>` would keep the spent step (mutation RED).
+    return u >= outAt ? `${s.payer} ${Math.round(u * 100)}% ≥ ${Math.round(outAt * 100)}%` : null;
+  };
+  const result = walkUse(p, 'op-seat', out, routes);
+  // A manual selection may be later than the winning step, outside the walk's short-circuited trail.
+  return { ...result, out, effort: typeof top.effort === 'string' ? top.effort : null };
 }
 
 /** Walk a use's chain: the first step `out` does not refuse wins · every step out → the use's on_exhausted. */
@@ -330,9 +372,12 @@ export function lintLlmPack(p: LlmPackRaw, input: LlmPackLintInput = {}): string
     const size = ap.size; const models = isObj(ap.models) ? ap.models : {};
     const sum = Object.values(models).reduce<number>((a, n) => a + (typeof n === 'number' ? n : 0), 0);
     // HANDS-POOL-DYNAMIC: size = max seats · models = per-brain caps (Σ ≥ size) — the live pool is GUARDIAN's state record
-    if (typeof size !== 'number' || size <= 0 || sum < size) at('hands', 'active_pool', `model caps must cover size (size ${String(size)} · caps ${sum})`);
+    if (typeof size !== 'number' || size <= 0 || (ap.paced !== true && sum < size)) at('hands', 'active_pool', `model caps must cover size (size ${String(size)} · caps ${sum})`);
     if (ap.paid !== undefined && ap.paid !== 'off' && ap.paid !== 'allow') at('hands', 'active_pool.paid', 'off | allow');
     const tierIds = new Set([...Object.values(isObj(p.hands.tiers) ? p.hands.tiers : {}), ...PHASES.flatMap(ph => Object.values(derivedHandTiers(p, ph) ?? {}))].flatMap(strs));
+    if (ap.paced === true) {
+      for (const id of [...Object.keys(isObj(p.hands.models) ? p.hands.models : {}), ...strs(ap.acp)]) tierIds.add(id);
+    }
     for (const id of Object.keys(models)) {
       if (!tierIds.has(id)) at('hands', `active_pool.models.${id}`, 'not in any hands tier');
       if (terraish(id) && terraHandsWhen === 'never') at('hands', `active_pool.models.${id}`, `terra is the eln OP seat's only (uses.yaml terra.hands_when: never)`);

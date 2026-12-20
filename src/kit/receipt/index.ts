@@ -448,7 +448,7 @@ const carryRefusal = 'carry rows require receipt-carry';
 function validCarryAudit(row: Record<string, unknown>): boolean {
   const sha = (s: unknown) => typeof s === 'string' && /^[a-f0-9]{40}$/u.test(s);
   return row.writer === 'receipt-carry' && row.goal === null && isValidPr(row.pr) &&
-    sha(row.odi) && sha(row.head) && sha(row.ref) && (row.status === 'carry' || row.status === 'rerun') &&
+    sha(row.odi) && sha(row.head) && sha(row.ref) && (row.status === 'carry' || row.status === 'rerun' || row.status === 'rerun-same-head-suppressed') &&
     typeof row.why === 'string' && !!row.why.trim() && !/[\r\n]/u.test(row.why) &&
     typeof row.at === 'string' && Number.isFinite(Date.parse(row.at));
 }
@@ -520,7 +520,7 @@ export interface ReceiptPutOutcome { readonly id: string; readonly written: bool
 /** The one write door of receipts.jsonl (`eln receipt put` · pregate · review): kinds from graphs/policies/receipt-ledger.yaml,
  *  twin receipts of one PR fold into one row, another PR on the same own diff is recorded as `dupOf`. */
 export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: string | null; pr: number; odi: string; head: string; status?: string; ref?: string } & Record<string, unknown>,
-  shape: { readonly kinds: readonly string[]; readonly rowFields: readonly string[] }): ReceiptPutOutcome {
+  shape: { readonly kinds: readonly string[]; readonly rowFields: readonly string[] }, carryBudget?: { limit: number; windowMs: number }): ReceiptPutOutcome {
   if (!shape.kinds.includes(row.kind)) throw new Error(`receipt kind ${row.kind} is not declared in receipt-ledger.yaml (${shape.kinds.join(', ')})`);
   if (typeof row.head !== 'string' || !/^[a-f0-9]{7,40}$/u.test(row.head)) throw new Error('receipt put requires the head it measured');
   const stamped = { ...row, at: row.at ?? new Date().toISOString() };
@@ -535,7 +535,12 @@ export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: str
   let twin = false;
   let heldDup: number[] = [];
   const out = appendReceiptRowInternal(ledgerPath, stamped, (previous) => {
-    const held = previous.find(item => item.kind === row.kind && item.pr === row.pr && item.odi === row.odi && (item.status ?? null) === (row.status ?? null) && typeof item.id === 'string');
+    // Count and reserve in the same ledger lock, including across competing processes.
+    const budget = row.kind === 'carry' && row.status === 'rerun' ? carryBudget : undefined;
+    const cutoff = budget ? Date.now() - budget.windowMs : 0;
+    let count = 0;
+    const held = previous.find(item => item.kind === row.kind && item.pr === row.pr && item.odi === row.odi && (item.status ?? null) === (row.status ?? null) && typeof item.id === 'string' &&
+      (!budget || (Date.parse(String(item.at)) >= cutoff && ++count >= budget.limit)));
     if (!held) return undefined;
     twin = true;
     // a twin still reports the other PRs on its own diff (the held row's dupOf ⊕ any PR that put the same odi since)

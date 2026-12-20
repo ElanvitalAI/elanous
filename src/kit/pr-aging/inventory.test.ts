@@ -36,8 +36,8 @@ describe('PR-INVENTORY-KPI', () => {
   });
 
   test('the fed kpi line shows 미측정 per null and UNMEASURED when all are null', () => {
-    expect(prInventoryLine(NO_INVENTORY)).toMatch(/^PR 재고 \(TC\): UNMEASURED/);
+    expect(prInventoryLine(NO_INVENTORY)).toMatch(/^PR 재고 \(PR-LEAD\): UNMEASURED/);
     expect(prInventoryLine({ openPrInventory: 819, prAgeP90H: null, draftStale24h: 3, redFailUntouched4h: 2 }, { openPrInventory: '≤150' }))
-      .toBe('PR 재고 (TC): 열린 819/≤150 · 나이 p90 미측정 · 24h 묵은 draft 3 · RED/FAIL 4h 방치 2');
+      .toBe('PR 재고 (PR-LEAD): 열린 819/≤150 · 나이 p90 미측정 · 24h 묵은 draft 3 · RED/FAIL 4h 방치 2');
   });
 });

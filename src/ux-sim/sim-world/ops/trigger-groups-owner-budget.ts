@@ -38,10 +38,11 @@ function setup(ctx: SimWorldScenarioContext, name: string, policy: RunTimeoutPol
   const t0 = Date.parse('2026-12-19T04:00:00Z') + (ctx.seed - 1) * 10 * minute;  // not-policy: the 12-19 13:00 KST minute · seeds 10 min apart
   let clock = t0;
   if (knob !== undefined) {
-    appendKnob(knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy()), [knobChange({
+    const ledgerPolicy = loadElanLedgerPolicy();
+    appendKnob(knobPath(stateRoot, 'GUARDIAN', ledgerPolicy), [knobChange({
       elan: 'GUARDIAN', knob: `trigger.group_budget.${GROUP_A}`, from: policy.startRate!.groups!.defaultBudget, to: knob, clamp: [-10, 10],
       reason: 'sim-group-budget', verify_at: new Date(t0 + minute).toISOString(), revert_if: 'waiting > 0',
-    }, [], new Date(t0 - minute))]);
+    }, [], new Date(t0 - minute), ledgerPolicy.knob.freezeTtlMin)]);
   }
   const db = openTriggerRegistry(stateRoot);
   let pid = 4000; // not-policy: fake pid seed

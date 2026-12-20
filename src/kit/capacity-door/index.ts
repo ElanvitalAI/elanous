@@ -18,12 +18,13 @@
 //   policy YAML ⊕ the ledger (RES ceiling · pool counts) — never the LLM / 수복과 인계 = a failed admission releases the lease and
 //   refuses with the reason (the asker re-asks or RES acts) · a port that throws → null (the voice answers as before).
 
+export interface PoolRule { kind: string; poolPurpose: string; maxStep: number; opsKey?: string; pattern: RegExp }
 export interface CapacityDoorPolicy {
   readonly version: string;
   readonly answerSlaMs: number;
   readonly requesters: readonly string[];
-  readonly request: { readonly kind: string; readonly poolPurpose: string; readonly maxStep: number; readonly leaseTtlMs: number;
-    readonly phrasings: readonly RegExp[]; readonly refPrefix: string; readonly keyRefPrefix: string };
+  readonly pools: readonly PoolRule[];
+  readonly request: { readonly leaseTtlMs: number; readonly phrasings: readonly RegExp[]; readonly keyRefPrefix: string };
   readonly status: { readonly phrasings: readonly string[]; readonly ref: string };
 }
 
@@ -51,32 +52,45 @@ export function parseCapacityDoorPolicy(raw: unknown): CapacityDoorPolicy {
   const r = raw as Record<string, unknown>;
   const req = (r.request ?? {}) as Record<string, unknown>;
   const st = (r.status ?? {}) as Record<string, unknown>;
-  const maxStep = posNum(req.max_step, 'request.max_step');
-  if (!Number.isInteger(maxStep)) throw new Error('capacity-door policy: request.max_step must be an integer');
+  const pools = ['gate-slot', 'review-slot', 'train-slot', 'hand', 'spot'].map(kind => {
+    const row = (r.pools as Record<string, Record<string, unknown>>)?.[kind];
+    const maxStep = posNum(row?.max_step, 'pools.max_step');
+    if (!Number.isSafeInteger(maxStep)) throw new Error('invalid max_step');
+    const poolPurpose = kind.endsWith('-slot') ? text(row!.pool_purpose, 'pool_purpose') : kind;
+    const opsKey = kind === 'hand' || kind === 'train-slot' ? text(row!.ops_key, 'ops_key') : undefined;
+    return { kind, maxStep, poolPurpose, opsKey, pattern: phrasingPattern(text(req.phrasing, 'phrasing').replace('{pool}', kind)) };
+  });
   return {
     version: `guardian-capacity-door@${String(r.version ?? '?')}`,
     answerSlaMs: posNum(r.answer_sla_min, 'answer_sla_min') * MINUTE,
     requesters: list(r.requesters, 'requesters').map(s => s.toUpperCase()),
-    request: { kind: text(req.kind, 'request.kind'), poolPurpose: text(req.pool_purpose, 'request.pool_purpose'), maxStep,
+    pools, request: {
       leaseTtlMs: posNum(req.lease_ttl_min, 'request.lease_ttl_min') * MINUTE,
       phrasings: list(req.phrasings, 'request.phrasings').map(phrasingPattern),
-      refPrefix: text(req.ref_prefix, 'request.ref_prefix'), keyRefPrefix: text(req.key_ref_prefix, 'request.key_ref_prefix') },
+      keyRefPrefix: text(req.key_ref_prefix, 'request.key_ref_prefix') },
     status: { phrasings: list(st.phrasings, 'status.phrasings').map(normalizeAsk), ref: text(st.ref, 'status.ref') },
   };
 }
 
-export type CapacityAsk = { kind: 'status' } | { kind: 'increase'; n: number };
+export type CapacityAsk = { kind: 'status' } | { kind: 'increase'; pool: string; n: number };
 
 /** What the mail asks — structured ref first, then the whole-body phrasing. null = not this door (the voice answers). Pure. */
 export function classifyAsk(body: string, refs: readonly string[], p: CapacityDoorPolicy): CapacityAsk | null {
   for (const ref of refs) {
     if (ref === p.status.ref) return { kind: 'status' };
-    if (ref.startsWith(p.request.refPrefix)) { const n = Number(ref.slice(p.request.refPrefix.length)); if (Number.isInteger(n)) return { kind: 'increase', n }; }
+    for (const { kind } of p.pools) {
+      const prefix = `capacity:${kind}:+`;
+      if (ref.startsWith(prefix) && /^\d+$/u.test(ref.slice(prefix.length))) return { kind: 'increase', pool: kind, n: Number(ref.slice(prefix.length)) };
+    }
   }
   const b = normalizeAsk(body);
   if (!b) return null;
   if (p.status.phrasings.includes(b)) return { kind: 'status' };
-  for (const re of p.request.phrasings) { const m = re.exec(b); if (m) return { kind: 'increase', n: Number(m[1]) }; }
+  for (const pool of p.pools) {
+    const m = pool.pattern.exec(b);
+    if (m) return { kind: 'increase', pool: pool.kind, n: Number(m[1]) };
+  }
+  for (const re of p.request.phrasings) { const m = re.exec(b); if (m) return { kind: 'increase', pool: 'gate-slot', n: Number(m[1]) }; }
   return null;
 }
 
@@ -92,9 +106,10 @@ export interface CapacityDoorPorts {
   findReceipt(key: string): DoorReceipt | null;
   recordReceipt(r: DoorReceipt): void;
   /** Hosts that may take more slots of the policy's kind (RES ceiling rows ⊕ the pool's counts). */
-  rooms(): readonly HostRoom[];
-  lease(req: { requestId: string; host: string; n: number; requestedBy: string; runId: string; expiresAt: string }): LeaseResult;
-  admit(req: { host: string; n: number; leaseId: string }): AdmitResult;
+  scale(pool: PoolRule, n: number, key: string, from: string, expiresAt: string): Promise<AdmitResult>;
+  rooms(pool: PoolRule): readonly HostRoom[];
+  lease(req: { pool: PoolRule; requestId: string; host: string; n: number; requestedBy: string; runId: string; expiresAt: string }): LeaseResult;
+  admit(req: { pool: PoolRule; host: string; n: number; leaseId: string }): AdmitResult | Promise<AdmitResult>;
   release(leaseId: string, reason: string): void;
   /** The status lines (ledger ⊕ world) — one answer. */
   status(): readonly string[];
@@ -119,13 +134,13 @@ const secs = (ms: number): string => `${Math.max(0, Math.round(ms / 1000))}초`;
 
 /** The door on one mail. null = not a capacity / status ask (the caller's voice answers). Never throws for a port failure on the
  *  read side (null → the voice); an effect that throws mid-request refuses with the reason. */
-export function capacityDoor(mail: CapacityDoorMail, p: CapacityDoorPolicy, ports: CapacityDoorPorts, now: Date): CapacityDoorAnswer | null {
+export async function capacityDoor(mail: CapacityDoorMail, p: CapacityDoorPolicy, ports: CapacityDoorPorts, now: Date): Promise<CapacityDoorAnswer | null> {
   const refs = mail.refs ?? [];
   const ask = classifyAsk(mail.body, refs, p);
   if (!ask) return null;
   const from = mail.from.trim().toUpperCase();
-  const keyRef = refs.find(r => r.startsWith(p.request.keyRefPrefix) && r.length > p.request.keyRefPrefix.length);
-  const key = `capacity-door:${keyRef ? `key:${keyRef.slice(p.request.keyRefPrefix.length)}` : `msg:${String(mail.id)}`}`;
+  const keyRef = ask.kind === 'increase' && p.requesters.includes(from) && refs.find(r => r.startsWith(p.request.keyRefPrefix) && r.length > p.request.keyRefPrefix.length);
+  const key = `capacity-door:${keyRef ? `key:${keyRef.slice(p.request.keyRefPrefix.length).replace(/\s+/gu, '-')}` : `msg:${String(mail.id)}`}`;
   const atMs = Date.parse(mail.at);
   const elapsedMs = Number.isFinite(atMs) ? now.getTime() - atMs : 0;
   const withinSla = elapsedMs <= p.answerSlaMs;
@@ -134,9 +149,11 @@ export function capacityDoor(mail: CapacityDoorMail, p: CapacityDoorPolicy, port
   const outRefs = (...more: string[]): string[] => [`msg:${String(mail.id)}`, key, ...more];
 
   let prior: DoorReceipt | null;
-  try { prior = ports.findReceipt(key); } catch { return null; }
+  try { prior = ports.findReceipt(key); } catch {
+    return { ...base, outcome: 'refused', reason: 'ledger-unavailable', reply: `[GUARDIAN declined] receipt ledger unavailable · ${key}`, refs: outRefs() };
+  }
   if (prior) {
-    return { ...base, outcome: 'replayed', reply: `[수호자 · 같은 요청] ${prior.reply} · 이미 처리(${key}) — 다시 하지 않음`, refs: outRefs() };
+    return { ...base, outcome: 'replayed', reply: `[GUARDIAN replay] ${prior.reply} · already handled (${key})`, refs: outRefs() };
   }
   const finish = (a: Omit<CapacityDoorAnswer, 'ask' | 'key' | 'elapsedMs' | 'withinSla'>, row: Omit<DoorReceipt, 'key' | 'reply'>): CapacityDoorAnswer => {
     ports.recordReceipt({ ...row, key, rule: `${row.rule}${withinSla ? '' : ' late'}`, reply: a.reply });
@@ -150,37 +167,49 @@ export function capacityDoor(mail: CapacityDoorMail, p: CapacityDoorPolicy, port
     return finish({ outcome: 'status', reply, refs: outRefs() }, { action: 'status', host: 'all', decision: 'allow', rule: 'capacity-door:status' });
   }
 
-  const what = `게이트 슬롯 +${ask.n}`;
+  const pool = p.pools.find(row => row.kind === ask.pool)!;
+  const what = `${pool.kind} +${ask.n}`;
+  const timing = `${Math.max(0, Math.round(elapsedMs / 1000))}s (SLA ${p.answerSlaMs / MINUTE}m${withinSla ? '' : ' exceeded'})`;
   const refuse = (reason: string, why: string, host = 'none', extra: Partial<CapacityDoorAnswer> = {}): CapacityDoorAnswer =>
-    finish({ outcome: 'refused', reason, reply: `[수호자 · 증설 거절] ${what} — ${why} · ${sla} · 영수 ${key}`, refs: outRefs(), ...extra },
-      { action: `${p.request.kind}+${ask.n}`, host, decision: 'deny', rule: `capacity-door:refused:${reason}` });
+    finish({ outcome: 'refused', reason, reply: `[GUARDIAN declined] ${what} — ${why.replace(/\s+/gu, ' ')} · ${timing} · ${key}`, refs: outRefs(), ...extra },
+      { action: `${pool.kind}+${ask.n}`, host, decision: 'deny', rule: `capacity-door:refused:${reason}` });
 
-  if (!p.requesters.includes(from)) return refuse('not-authorised', `${from} 는 증설 요청 권한 없음(정책 요청자 ${p.requesters.join('·')}) · 현황은 누구나`);
-  if (!Number.isInteger(ask.n) || ask.n < 1 || ask.n > p.request.maxStep) return refuse('over-step', `한 번에 1~${p.request.maxStep} 슬롯(정책 max_step)`);
+  if (!p.requesters.includes(from)) return refuse('not-authorised', `${from} is not authorised`);
+  if (!Number.isInteger(ask.n) || ask.n < 1 || ask.n > pool.maxStep) return refuse('over-step', `max_step is ${pool.maxStep}`);
 
+  const expiresAt = new Date((Number.isFinite(atMs) ? atMs : now.getTime()) + p.request.leaseTtlMs).toISOString();
+  if (Date.parse(expiresAt) <= now.getTime()) return refuse('expired', 'request expired');
+  if (pool.kind === 'hand' || pool.kind === 'spot') {
+    let admit: AdmitResult;
+    try { admit = await ports.scale(pool, ask.n, key, from, expiresAt); }
+    catch (e) { return refuse('scale-failed', String(e)); }
+    if (!admit.ok) return refuse('budget', admit.reason);
+    const rule = `capacity-door:granted ${admit.pool} ${admit.before}->${admit.after}`;
+    return finish({ outcome: 'granted', reply: `${what} (${admit.before}→${admit.after}) · ${timing} · ${key}`, refs: outRefs(), admit },
+      { action: `${pool.kind}+${ask.n}`, host: 'all', decision: 'allow', rule });
+  }
   let rooms: readonly HostRoom[];
-  try { rooms = ports.rooms(); } catch (e) { return refuse('ledger-unavailable', `자원 원장을 못 읽음 (${e instanceof Error ? e.message : String(e)})`); }
+  try { rooms = ports.rooms(pool); } catch (e) { return refuse('ledger-unavailable', `ledger unavailable (${e instanceof Error ? e.message : String(e)})`); }
   const ranked = [...rooms].map(r => ({ ...r, free: r.capacity - r.used })).sort((a, b) => b.free - a.free || a.host.localeCompare(b.host));
   const pick = ranked.find(r => r.free >= ask.n);
   if (!pick) {
     const best = ranked[0];
-    return refuse('no-capacity', best ? `여유 부족 — 최대 ${best.host} ${Math.max(0, best.free)}칸(${best.used}/${best.capacity}) · RES 상한을 올려야 함` : 'RES 상한(slot-capacity-policy)이 있는 게이트 호스트 없음');
+    return refuse('no-capacity', best ? `insufficient budget on ${best.host} (${best.used}/${best.capacity})` : 'no RES host budget');
   }
 
-  const expiresAt = new Date((Number.isFinite(atMs) ? atMs : now.getTime()) + p.request.leaseTtlMs).toISOString();
   let lease: LeaseResult;
-  try { lease = ports.lease({ requestId: key.replace(/[^A-Za-z0-9._-]/gu, '-'), host: pick.host, n: ask.n, requestedBy: from, runId: `msg:${String(mail.id)}`, expiresAt }); }
-  catch (e) { return refuse('lease-failed', `임대 실패 (${e instanceof Error ? e.message : String(e)})`, pick.host); }
-  if (lease.state !== 'active') return refuse(`lease-${lease.state}`, `임대 ${lease.state}${lease.reason ? `: ${lease.reason}` : ''}`, pick.host, { lease });
+  try { lease = ports.lease({ pool, requestId: key.replace(/[^A-Za-z0-9._-]/gu, '-'), host: pick.host, n: ask.n, requestedBy: from, runId: `msg:${String(mail.id)}`, expiresAt }); }
+  catch (e) { return refuse('lease-failed', `lease failed (${e instanceof Error ? e.message : String(e)})`, pick.host); }
+  if (lease.state !== 'active') return refuse(`lease-${lease.state}`, `lease ${lease.state}${lease.reason ? `: ${lease.reason}` : ''}`, pick.host, { lease });
 
   let admit: AdmitResult;
-  try { admit = ports.admit({ host: pick.host, n: ask.n, leaseId: lease.leaseId }); }
+  try { admit = await ports.admit({ pool, host: pick.host, n: ask.n, leaseId: lease.leaseId }); }
   catch (e) { admit = { ok: false, reason: e instanceof Error ? e.message : String(e) }; }
   if (!admit.ok) {
     try { ports.release(lease.leaseId, `capacity-door admission failed: ${admit.reason}`); } catch { /* the lease TTL ends it */ }
-    return refuse('admission-failed', `풀 편입 실패 (${admit.reason}) · 임대 ${lease.leaseId} 반납`, pick.host, { lease, admit });
+    return refuse('admission-failed', `admission failed (${admit.reason})`, pick.host, { lease, admit });
   }
-  const reply = `[수호자 · 증설] ${what} → ${pick.host} (${admit.before}→${admit.after}) · 임대 ${lease.leaseId} (~${hhmm(lease.expiresAt)}Z) · 풀 편입 ${admit.pool} · ${sla} · 영수 ${key}`;
+  const reply = `[GUARDIAN] ${what} → ${pick.host} (${admit.before}→${admit.after}) · lease ${lease.leaseId} (~${hhmm(lease.expiresAt)}Z) · pool ${admit.pool} · ${timing} · ${key}`;
   return finish({ outcome: 'granted', reply, refs: outRefs(`lease:${lease.leaseId}`, `pool:${admit.pool}`), lease, admit },
-    { action: `${p.request.kind}+${ask.n}`, host: pick.host, decision: 'allow', rule: `capacity-door:granted lease=${lease.leaseId} pool=${admit.pool} ${admit.before}->${admit.after}` });
+    { action: `${pool.kind}+${ask.n}`, host: pick.host, decision: 'allow', rule: `capacity-door:granted lease=${lease.leaseId} pool=${admit.pool} ${admit.before}->${admit.after}` });
 }
