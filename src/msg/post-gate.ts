@@ -18,6 +18,7 @@ import { cancelProxyLane, commitProxyLane, proxyDedupeKey, proxyLaneBatches, pro
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isFirstClassMail } from '../kit/first-class-lane/index.js';
+import { doorsFor, orderRef } from './order-doors.js';
 import { readPrescriptionMailPolicy, requestDuty, type PrescriptionMailPolicy } from '../kit/mail-door/prescription-mail.js';
 
 export interface PostGateDeps {
@@ -95,6 +96,19 @@ export function gatePost(input: PostGateInput, deps: PostGateDeps): PostGateOutc
     env = { ...env, intent: duty.intent, deadlineAt: duty.deadlineAt };
     Object.assign(shapeIn, { intent: duty.intent, deadlineAt: duty.deadlineAt, needsReply: true });
     log('msg.post.request-duty', { from: env.from, to: env.to, kind: resolved.kind, deadlineAt: duty.deadlineAt });
+  }
+  if (resolved.cls === 'request' || env.intent === 'request') {
+    const ref = orderRef(env.to, env.refs ?? []);
+    const doors = doorsFor(env.to);
+    const strict = (deps.prescription !== undefined ? deps.prescription : readPrescriptionMailPolicy())?.requestDuty.senders.includes(env.from.trim().toUpperCase());
+    if (ref ? !ref.owned : strict && doors) {
+      const list = [...(doors ?? [])].sort().join(', ');
+      const error = ref
+        ? `no-act-door: ${env.to} has no door ${ref.id} · doors: ${list}`
+        : `no-act-door: ${env.to} acts only through doors [${list}] — add --ref act:<id>, or send it as --intent info / to a seat`;
+      log('msg.post.refused', { from: env.from, to: env.to, entrance: input.entrance, reason: 'no-act-door' });
+      return { action: 'refuse', error };
+    }
   }
   const shape: GateShape = { kind: resolved.kind, cls: resolved.cls, needsReply: duty ? true : resolved.needsReply, rule: resolved.rule };
   // RAIL30 ① — a result answering the receiver's own ask (replyTo its mail · result/pr/receipt for its cell) is urgent.

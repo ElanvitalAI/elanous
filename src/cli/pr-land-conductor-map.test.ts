@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { needsConductorMapRefresh, openConductorMapRefreshPr } from './pr-land-conductor-map.js';
+import { needsConductorMapRefresh, openConductorMapRefreshPr, requireOpenConductorRepair } from './pr-land-conductor-map.js';
 
 test('post-land map refresh is only scheduled for fragment-only PRs', () => {
   expect(needsConductorMapRefresh(['docs/conductor/cells/release-loop.md'])).toBe(true);
@@ -43,4 +43,11 @@ test('post-land generated map PR is Terra-reviewed and pinned into the serialize
     expect(calls[review]?.args).not.toContain('--model'); // the review-mix policy picks the reviewer
     expect(calls[enqueue]?.args).toEqual(['bin/elanous.mjs', 'graph', 'run', 'graphs/land/op-emergency-enqueue.yaml', '--input', JSON.stringify({ pr: 99, head, by: 'OP' })]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('repair revival requires a response for the precise open PR', () => {
+  expect(requireOpenConductorRepair(17, pr => pr === 17 ? { state: 'OPEN', head: 'b'.repeat(40) } : null))
+    .toBe('b'.repeat(40));
+  expect(() => requireOpenConductorRepair(17, () => null)).toThrow('PR #17 did not respond');
+  expect(() => requireOpenConductorRepair(17, () => ({ state: 'CLOSED', head: 'b'.repeat(40) }))).toThrow('PR #17 is CLOSED');
 });

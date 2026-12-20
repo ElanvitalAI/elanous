@@ -6,7 +6,9 @@ import type { OutcomePorts } from '../kit/outcome-check/index.js';
 import type { ElanMemoryWriteHookResult, NonCompliantElanReport } from '../kit/elan-memory/index.js';
 
 export interface Subject { readonly id: string; readonly kind: string; readonly summary: string; readonly ageMin?: number }
+export interface CardCounts { readonly due_cards: number; readonly rejected_cards: number }
 export interface Observation {
+  readonly cardCounts?: CardCounts;
   /** Elapsed milliseconds per body phase, including actions completed after observe. */
   readonly phaseMs?: Readonly<Record<string, number>>;
   /** The observation has budget-deferred work. Its KPI is provisional. */
@@ -106,7 +108,7 @@ export interface ActSteps {
   closedLoop: number; raiseObserved: number; plan: number; actions: number; incidentReads: number; incidentReadSec: number; slowestAction?: string;
 }
 
-export interface TickReport {
+export interface TickReport extends Partial<CardCounts> {
   readonly phaseMs?: Readonly<Record<string, number>>;
   readonly partial?: true;
   readonly budget?: { readonly phases: Record<string, number>; readonly deferred: readonly string[]; readonly actSteps?: ActSteps };

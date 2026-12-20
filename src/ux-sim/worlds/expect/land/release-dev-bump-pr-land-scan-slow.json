@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/RELEASE-DEV-BUMP-PR-LAND-SCAN-SLOW": {
+      "expect": "green",
+      "reason": "Only a verified held dev bump avoids the per-PR forecast scan.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-TRIGGER-START-RATE-DEFERS-GATE-DESK-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-trigger-start-rate-defers-gate-desk.ts

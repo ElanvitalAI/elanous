@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-SALVAGE-PUSH-4-PROOF": {
+      "expect": "green",
+      "reason": "A crashed child leaves recoverable work after a restarted driver sweeps its expired checkout.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

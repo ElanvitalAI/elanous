@@ -54,6 +54,9 @@ bodies:
   # claude-acp = the Claude subscription through ACP (claude-agent-acp) · child-harness = the fleet child-harness driver (a work graph)
   claude-acp: { via: structured, supply: claude, bin: claude-agent-acp, fit: { code: 0.9, doc: 0.9, data: 0.8, research: 0.85, design: 0.85, ops: 0.75 } }
   child-harness: { via: native, supply: null, bin: eln, fit: { code: 0.85, doc: 0.85, data: 0.85, research: 0.8, design: 0.7, ops: 0.8 } }
+  # HETERO-BODY-DOOR-GROK-SUBAGENT: a subagent inside this eln process (door subagent · no new process). Provisional fit (short analysis ·
+  # lookup · one-file work is its strength, a long code change is not); measured yield is a follow-up like grok's.
+  subagent: { via: native, supply: null, bin: eln, fit: { code: 0.7, doc: 0.8, data: 0.8, research: 0.85, design: 0.65, ops: 0.75 } }
 
 modes:
   # which bodies a run may use (the parity scene runs the same goals in `elanous` and `mixed`)

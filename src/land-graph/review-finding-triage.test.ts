@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { loadInterRoundPolicy, sameFinding } from '../kit/review-loop/inter-round.js';
 import { SAMPLES_1212, SECURITY_ONLY } from '../ux-sim/sim-world/supervisors/review-fail-auto-classify.js';
 import { EDGE_ONLY, fakeBrain, FULL_REREVIEW_45735, PRIOR_45735, RECHECK_EDGE_42908, SAMPLES_1214, UNMATCHED_46166 } from '../ux-sim/sim-world/supervisors/review-triage-default-not-edge.js';
+import { CLAIM_47446, MUST_47446 } from '../ux-sim/sim-world/supervisors/GOAL-REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED-PROOF.js';
 
 const policy = loadReviewTriagePolicy();
 
@@ -357,5 +358,67 @@ describe('R1-EDGE-JUDGEMENT-HONORED — the reviewer row is read before the engi
     expect(t.findings[0]?.cls).toBe('security-post');
     expect(t.findings[0]?.reviewerRow).toBeUndefined();
     expect(t.verdict).toBe('delegate');
+  });
+});
+
+describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — a reviewer [core …] must is never lowered by a periphery marker (#47446)', () => {
+  test('the #47446 must (label ⊕ the edge marker word «주석») is core · the bare claim still meets edge#14.0', async () => {
+    expect(classifyFinding(MUST_47446, policy)).toMatchObject({ cls: 'core', rule: 'reviewer-core-label' });
+    expect(classifyFinding(CLAIM_47446, policy).rule).toBe('edge#14.0');
+    const t = triageFindings({ findings: [MUST_47446] }, policy);
+    expect([t.verdict, t.blocking.length]).toEqual(['repair', 1]);
+    // a contract E line sharing the words does not lower it either
+    expect(classifyFinding(MUST_47446, policy, { core: ['C1 순수 이동 허용'], edges: ['E1 moveKey 문자열 주석 정규화 이동 오인 회귀시험'] }).cls).toBe('core');
+  });
+
+  test('a security class rule keeps its post-landing path · a reviewer-seat row with a reason may still lower the label', () => {
+    const sec = SECURITY_ONLY.findings[0]!;
+    expect(classifyFinding(`[core scene=x/Y] ${sec}`, policy).cls).toBe(classifyFinding(sec, policy).cls);
+    const head = 'a'.repeat(40);
+    const t = triageFindings({ findings: ['[core scene=x/Y] 로그 문구가 틀렸다.'], reviewer: { head, by: 'OP', lines: [{ cls: 'edge', reason: '문구만' }] }, reviewerHead: head }, policy);
+    expect(t.verdict).toBe('delegate');
+  });
+
+  test('the section is required and must name a blocking class (fail closed)', () => {
+    const text = readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8');
+    expect(() => parseReviewTriagePolicy(text.replace(/\nreviewer_core_label:\n {2}class: core\n/, '\nreviewer_core_label:\n  class: edge\n'))).toThrow(/reviewer_core_label.class must be a blocking class/);
+    expect(() => parseReviewTriagePolicy(text.replace(/\nreviewer_core_label:\n/, '\nreviewer_core_label_off:\n'))).toThrow(/reviewer_core_label section missing/);
+  });
+});
+
+describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — carried with an r1 evaluation (#47468 r1)', () => {
+  test('a re-raised [core …] must r1 never judged stays core · one r1 really rejected as edge keeps the r1 class', async () => {
+    const carried = `앞 지적(직전 head must #1): ${MUST_47446}`;
+    const unjudged = { isCore: () => false, edgeCls: () => null };
+    expect(classifyFinding(carried, policy, null, true, unjudged)).toMatchObject({ cls: 'core', rule: 'reviewer-core-label' });
+    expect(triageFindings({ findings: [carried], r1: unjudged }, policy).verdict).toBe('repair');
+    const rejected = { isCore: () => false, edgeCls: () => 'edge' };
+    expect(classifyFinding(carried, policy, null, true, rejected)).toMatchObject({ cls: 'edge', rule: 'carry-r1-edge' });
+  });
+});
+
+describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — structured first · label anywhere · carried inherits (OP 12-17 #47468 r1 ⊕ neon)', () => {
+  const PROOF = '장면을 추가하라. 시험은 실제 진입점을 검증하지 않는다.';
+  test('a carried [core …] must whose words fall to a keep class (proof-request) is not lowered — no r1 needed', () => {
+    expect(classifyFinding(PROOF, policy).cls).toBe('proof-request');
+    const carried = `앞 지적(직전 head must #2): [core scene=x/Y] ${PROOF}`;
+    expect(classifyFinding(carried, policy)).toMatchObject({ cls: 'core', rule: 'reviewer-core-label' });
+    expect(triageFindings({ findings: [carried] }, policy).verdict).toBe('repair');
+  });
+  test('the label anywhere in the text counts · an r1 core (structured) is core without any label', () => {
+    expect(classifyFinding(`1) [core scene=x/Y] ${PROOF}`, policy).cls).toBe('core');
+    expect(classifyFinding(PROOF, policy, null, false, { isCore: () => true, edgeCls: () => null })).toMatchObject({ cls: 'core', rule: 'r1-core' });
+  });
+  test('a full re-review repeating a labelled earlier must without the label inherits its core-ness', () => {
+    const earlier = `[core scene=x/Y] ${PROOF}`;
+    const t = triageFindings({ findings: [PROOF], prior: { must: [earlier], same: () => true } }, policy);
+    expect(t.findings[0]).toMatchObject({ cls: 'core', rule: 'carry-inherited-core' });
+    expect(t.verdict).toBe('repair');
+  });
+  test('reviewer_core_label.markers: [] is refused at load', () => {
+    const text = readFileSync(REVIEW_TRIAGE_POLICY_FILE, 'utf8');
+    const empty = text.replace(/\nreviewer_core_label:\n {2}class: core\n {2}markers:\n(?: {4}#.*\n)*(?: {4}- .*\n)+/, '\nreviewer_core_label:\n  class: core\n  markers: []\n');
+    expect(empty).toContain('markers: []');
+    expect(() => parseReviewTriagePolicy(empty)).toThrow(/reviewer_core_label.markers must be non-empty/);
   });
 });

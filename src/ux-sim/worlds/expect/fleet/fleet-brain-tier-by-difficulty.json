@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-BRAIN-TIER-BY-DIFFICULTY": {
+      "expect": "green",
+      "reason": "Difficulty and subscription usage select the brain tier.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

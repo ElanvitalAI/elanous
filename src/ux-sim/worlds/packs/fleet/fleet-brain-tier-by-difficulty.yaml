@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FLEET-BRAIN-TIER-BY-DIFFICULTY
+    module: src/ux-sim/sim-world/fleet/fleet-brain-tier-by-difficulty.ts

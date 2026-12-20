@@ -121,8 +121,8 @@ describe('expandScenarioShorthand · tree walk', () => {
       ],
     };
     const out = expandScenarioShorthand(tree) as typeof tree;
-    const log = out.layout[0] as { style: { decoration: { border: Record<string, unknown> } } };
-    const list = out.layout[1] as { style: { decoration: { padding: Record<string, unknown> } } };
+    const log = out.layout[0] as unknown as { style: { decoration: { border: Record<string, unknown> } } };
+    const list = out.layout[1] as unknown as { style: { decoration: { padding: Record<string, unknown> } } };
     expect(log.style.decoration.border.top).toEqual({ color: 'text' });
     expect(list.style.decoration.padding).toEqual({ top: 2, right: 2, bottom: 2, left: 2 });
   });

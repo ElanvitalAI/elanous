@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname as osHostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import type { Fact } from '../../fed-state/ledger.js';
 import { resolveSeatIdentity, type SeatIdentityEnv, type SeatIdentityInput } from '../../seat/seat-identity.js';
 
@@ -55,6 +56,7 @@ export interface LandAttributionSummary {
   readonly unidentified: number;
   readonly mixed: number;
   readonly byBucket: Readonly<Record<AuthorBucket, number>>;
+  readonly contributions?: readonly LandContribution[];
   readonly warnings: readonly { readonly ref: string | null; readonly warning: string; readonly mixedAuthors?: readonly string[] }[];
 }
 
@@ -363,7 +365,7 @@ function collectDistinct(text: string, re: RegExp, norm: (v: string) => string |
 export function parseAttributionSignals(subject: string, body = '', prBody = ''): ParsedAttribution {
   const combined = [subject, body, prBody].filter(Boolean).join('\n');
   const seatValues = [
-    ...collectDistinct(combined, /^Seat:\s*([A-Za-z0-9._:/-]+)\s*$/gm, (v) => v.trim().toUpperCase()),
+    ...collectDistinct(combined, /^Seat:\s*([A-Za-z0-9._:/-]+)\s*$/gm, (v) => safeToken(v)?.toUpperCase() ?? null),
     ...collectDistinct(combined, /^작성:\s*([A-Za-z0-9._:/-]+)(?:\s+\(|$)/gm, (v) => {
       const t = v.trim();
       if (!t || t === '미식별') return null;
@@ -396,7 +398,8 @@ export function parseAttributionSignals(subject: string, body = '', prBody = '')
   ];
   const distinctHosts = [...new Set(hosts)];
 
-  const mixed = distinctSeats.length > 1 || distinctRuntimes.length > 1 || distinctRuns.length > 1;
+  const mixed = distinctSeats.length > 1 || distinctRuntimes.length > 1 || distinctRuns.length > 1
+    || /^Land-Author-Mixed:[ \t]*true[ \t]*\r?$/gmi.test(body);
   const seat = mixed ? null : (distinctSeats[0] ?? null);
   const runtime = mixed ? null : (distinctRuntimes[0] ?? null);
   const model = distinctModels.length === 1 ? distinctModels[0]! : null;
@@ -460,6 +463,79 @@ export function evaluatePushAttribution(commitBody: string, nowMs: number = Date
   return { allowed: true, warn: false, code: 'ok', message: null, parsed };
 }
 
+type LandingLane = 'direct' | 'train';
+
+interface LandAttributionPolicy {
+  readonly paths: Readonly<Record<LandingLane, string>>;
+  readonly unmeasured: string;
+  readonly direct_pr_body: string;
+}
+
+let landPolicy: LandAttributionPolicy | undefined;
+function landingPolicy(): LandAttributionPolicy {
+  return landPolicy ??= parseYaml(readFileSync(join(import.meta.dir, '../../../graphs/policies/land-attribution.yaml'), 'utf8')) as LandAttributionPolicy;
+}
+
+export function readStagedLandingPrBody(runDir: string): string | undefined {
+  try { return readFileSync(join(runDir, landingPolicy().direct_pr_body), 'utf8').trim() || undefined; }
+  catch { return undefined; }
+}
+
+function trailerValues(body: string, key: string): string[] {
+  return collectDistinct(body, new RegExp(`^${key}:[ \t]*(\\S+)[ \t]*\r?$`, 'gmi'), clean);
+}
+
+function isoDate(value: string | undefined | null): string | null {
+  const ms = value ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+/** Preserve an existing commit fingerprint, filling its gaps from PR metadata. */
+export function withLandingTrailers(body: string, pr: {
+  readonly body?: string | null;
+  readonly createdAt?: string | null;
+}, lane: LandingLane | undefined, permits: (value: string) => boolean = () => true): string {
+  const policy = landingPolicy();
+  const fromPr = parseAttributionSignals('', pr.body ?? '');
+  const measured = (key: string, fallback: string | null) => {
+    const values = trailerValues(body, key).map(safeToken).filter((v): v is string => v !== null);
+    const value = values.length === 1 ? values[0]! : values.length === 0 ? fallback : null;
+    return value && permits(value) ? value : policy.unmeasured;
+  };
+  const existing = parseAttributionSignals('', body);
+  const authorTrailers = (key: string, fallback: string | null, conflicts: readonly string[]) => {
+    const values = conflicts.filter(value => safeToken(value) && permits(value));
+    return (values.length ? values : [measured(key, fallback)]).map(value => `${key}: ${value}`);
+  };
+  const cleanBody = body.replace(/^(?:Seat|Runtime|Model|Run|Land-Author-Mixed|Land-Path|PR-Created-At):[^\n]*(?:\n|$)/gmi, '').trimEnd();
+  const created = isoDate(pr.createdAt);
+  const run = measured('Run', fromPr.run);
+  const trailers = [
+    ...authorTrailers('Seat', fromPr.seat, existing.conflictSeats),
+    ...authorTrailers('Runtime', fromPr.runtime, existing.conflictRuntimes),
+    `Model: ${measured('Model', fromPr.model)}`,
+    ...(run === policy.unmeasured ? [] : [`Run: ${run}`]),
+    ...(existing.mixed || fromPr.mixed ? ['Land-Author-Mixed: true'] : []),
+    `Land-Path: ${lane === undefined ? policy.unmeasured : policy.paths[lane]}`,
+    ...(created ? [`PR-Created-At: ${created}`] : []),
+  ];
+  return [cleanBody, trailers.join('\n')].filter(Boolean).join('\n\n');
+}
+
+interface LandFactMetadata {
+  readonly landingPath?: string;
+  readonly prAgeMs?: number;
+}
+
+function landFactMetadata(body: string, ts: string | undefined): LandFactMetadata {
+  const paths = trailerValues(body, 'Land-Path');
+  const path = paths.length === 1 && Object.values(landingPolicy().paths).includes(paths[0]!) ? paths[0] : undefined;
+  const dates = trailerValues(body, 'PR-Created-At');
+  const created = dates.length === 1 ? isoDate(dates[0]) : null;
+  const age = ts && created ? Date.parse(ts) - Date.parse(created) : NaN;
+  return { ...(path ? { landingPath: path } : {}), ...(age >= 0 ? { prAgeMs: age } : {}) };
+}
+
 /** Build a canonical `type: 'land'` fed-state fact preserving parsed author attribution. */
 export function buildAttributedLandFact(input: {
   readonly ts?: string;
@@ -469,12 +545,13 @@ export function buildAttributedLandFact(input: {
   readonly subject: string;
   readonly commitBody?: string;
   readonly prBody?: string;
-}): Omit<Fact, 'ts'> & { ts?: string } {
+}): Omit<Fact, 'ts'> & LandFactMetadata & { ts?: string } {
   const parsed = parseAttributionSignals(input.subject, input.commitBody ?? '', input.prBody ?? '');
   const mixedList = [...parsed.conflictSeats, ...parsed.conflictRuntimes];
   return {
     ...(input.ts ? { ts: input.ts } : {}),
     type: 'land',
+    ...landFactMetadata(input.commitBody ?? '', input.ts),
     ...(input.pr !== undefined && input.pr !== null ? { ref: String(input.pr) } : {}),
     ...(input.cell ? { cell: input.cell } : {}),
     source: input.source,
@@ -490,7 +567,7 @@ export function buildAttributedLandFact(input: {
 }
 
 /** Aggregate deduplicated land facts by author bucket (`hand`, `tc`, `harness-ta`, `claude-op`, `bot`, `unidentified`). */
-export function aggregateLandAttribution(landFacts: readonly Fact[]): LandAttributionSummary {
+export function aggregateLandAttribution(landFacts: readonly (Fact & LandFactMetadata)[]): LandAttributionSummary {
   const byBucket: Record<AuthorBucket, number> = {
     hand: 0,
     tc: 0,
@@ -499,8 +576,8 @@ export function aggregateLandAttribution(landFacts: readonly Fact[]): LandAttrib
     bot: 0,
     unidentified: 0,
   };
-  const deduped: Fact[] = [];
-  const byRef = new Map<string, Fact>();
+  const deduped: (Fact & LandFactMetadata)[] = [];
+  const byRef = new Map<string, Fact & LandFactMetadata>();
   for (const f of landFacts) {
     if (f.type !== 'land') continue;
     if (!f.ref) {
@@ -514,12 +591,16 @@ export function aggregateLandAttribution(landFacts: readonly Fact[]): LandAttrib
       // Prefer the record carrying richer attribution (or mixed warning) when merging duplicate PR land rows.
       const prevScore = (prev.authorBucket && prev.authorBucket !== 'unidentified' ? 2 : 0) + (prev.mixedAuthors?.length ? 3 : 0) + (prev.seat ? 1 : 0);
       const nextScore = (f.authorBucket && f.authorBucket !== 'unidentified' ? 2 : 0) + (f.mixedAuthors?.length ? 3 : 0) + (f.seat ? 1 : 0);
-      if (nextScore > prevScore) byRef.set(f.ref, f);
+      const richer = nextScore > prevScore ? f : prev;
+      const landingPath = prev.landingPath ?? f.landingPath;
+      const prAgeMs = prev.prAgeMs ?? f.prAgeMs;
+      byRef.set(f.ref, { ...richer, ...(landingPath ? { landingPath } : {}), ...(prAgeMs !== undefined ? { prAgeMs } : {}) });
     }
   }
   const all = [...byRef.values(), ...deduped];
   const warnings: Array<{ readonly ref: string | null; readonly warning: string; readonly mixedAuthors?: readonly string[] }> = [];
   let mixed = 0;
+  const groups = new Map<string, { bucket: AuthorBucket; path: string | null; count: number; aged: number; ageMs: number }>();
   for (const f of all) {
     const isMixed = Boolean(f.mixedAuthors && f.mixedAuthors.length > 0) || Boolean(f.attributionWarning?.startsWith('mixed-author'));
     const bucket: AuthorBucket = isMixed
@@ -528,6 +609,15 @@ export function aggregateLandAttribution(landFacts: readonly Fact[]): LandAttrib
         ? (f.authorBucket as AuthorBucket)
         : classifyAuthorBucket({ seat: f.seat ?? null, runtime: f.runtime ?? null, run: f.run ?? null }));
     byBucket[bucket]++;
+    const path = f.landingPath ?? null;
+    const key = JSON.stringify([bucket, path]);
+    const group = groups.get(key) ?? { bucket, path, count: 0, aged: 0, ageMs: 0 };
+    group.count++;
+    if (f.prAgeMs !== undefined) {
+      group.aged++;
+      group.ageMs += f.prAgeMs;
+    }
+    groups.set(key, group);
     if (isMixed) mixed++;
     const warn = f.attributionWarning ?? (bucket === 'unidentified' ? 'missing-attribution' : null);
     if (warn) {
@@ -546,6 +636,36 @@ export function aggregateLandAttribution(landFacts: readonly Fact[]): LandAttrib
     unidentified,
     mixed,
     byBucket,
+    ...(all.some(f => f.landingPath || f.prAgeMs !== undefined) ? {
+      contributions: [...groups.values()].map(({ bucket, path, count, aged, ageMs }) => ({
+        bucket, path, count, ageSamples: aged, meanPrAgeMs: aged ? ageMs / aged : null,
+      })).sort((a, b) => a.bucket.localeCompare(b.bucket) || (a.path ?? '').localeCompare(b.path ?? '')),
+    } : {}),
     warnings,
   };
+}
+
+
+export interface LandContribution {
+  readonly bucket: AuthorBucket;
+  readonly path: string | null;
+  readonly count: number;
+  readonly ageSamples: number;
+  readonly meanPrAgeMs: number | null;
+}
+
+export function formatLandContributions(summary: LandAttributionSummary): string {
+  const rows = summary.contributions ?? Object.entries(summary.byBucket)
+    .filter(([, count]) => count > 0)
+    .map(([bucket, count]) => ({ bucket, path: null, count, meanPrAgeMs: null, ageSamples: 0 }));
+  return [
+    'Landing contributions',
+    '| Author kind | Path | Landings | Mean PR age |',
+    '| --- | --- | ---: | ---: |',
+    ...rows.map(row => {
+      const age = row.meanPrAgeMs === null ? 'Unmeasured' : `${(row.meanPrAgeMs / 60_000).toFixed(1)} min`; // unit conversion
+      const coverage = row.ageSamples > 0 && row.ageSamples < row.count ? ` (${row.ageSamples}/${row.count})` : '';
+      return `| ${row.bucket} | ${row.path ?? 'Unmeasured'} | ${row.count} | ${age}${coverage} |`;
+    }),
+  ].join('\n');
 }

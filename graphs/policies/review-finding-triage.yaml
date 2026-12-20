@@ -70,6 +70,19 @@ carry_over:
   # `r1_non_core_class` — never blocking, whatever families it names. A PR without r1Eval keeps the rule above.
   r1_non_core_class: edge
 
+# REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (0.4.18 P0 · OP 12-17 · #47446): the reviewer's own core label on a must («[core scene=…] …» ·
+# tested on the raw text) is `class` — a periphery marker rule below never lowers it. S: #47446's terra must «[core scene=land/STALE-
+# BASE-REVERT-STRING-LITERAL-COLLISION] … 문자열·주석 내부도 정규화하므로 … 이동으로 오인한다» matched the edge marker «주석» (edge#14.0)
+# → delegate → the over-strict delegation waived it → the train landed the FAIL head (12-17 09:14Z). A security class rule that
+# matches first keeps its post-landing path (대표 12-07 21:5x) · a reviewer-seat row (OP · CLAUDE-OP · NIGHT-SHEPHERD with a reason)
+# and r1's own rejection of the claim as an edge still decide. The structured r1 core (r1Eval.core) is read before this label and a
+# carried claim inherits the core-ness of the earlier must it repeats (src/land-graph/review-finding-triage.ts). An unreadable section fails the load (the judge then keeps the comment path).
+reviewer_core_label:
+  class: core
+  markers:
+    # anywhere in the text (a carry prefix «앞 지적(직전 head must #N): [core …]» included) — one-way fail closed (OP 12-17 #47468 r1).
+    - '\[core\b'
+
 # Ordered classes: the first class whose markers match wins (security · periphery · core families · core · scope · proof · edge) ·
 # none = default_class (`unclassified` · blocks).
 rules:

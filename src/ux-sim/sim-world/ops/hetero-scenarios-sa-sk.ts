@@ -221,11 +221,11 @@ export const simWorldDevices: readonly SimWorldDeviceDef<StagedHeteroUniverse>[]
 
       const packYaml = readFileSync(join(repoRoot, 'src/ux-sim/worlds/packs/union/worker-hetero.yaml'), 'utf8');
       const expectJson = readFileSync(join(repoRoot, 'src/ux-sim/worlds/expect/union/worker-hetero.json'), 'utf8');
-      const docMd = readFileSync(join(repoRoot, 'docs/conductor/WORKER-UNIFY.md'), 'utf8');
+      const docMd = readFileSync(join(repoRoot, 'docs/conductor/WORKER-UNIFY-SCENARIOS.md'), 'utf8');
 
       const packFile = join(packsDir, 'worker-hetero.yaml');
       const expectFile = join(expectDir, 'worker-hetero.json');
-      const docFile = join(docsDir, 'WORKER-UNIFY.md');
+      const docFile = join(docsDir, 'WORKER-UNIFY-SCENARIOS.md');
       writeFileSync(packFile, packYaml, 'utf8');
       writeFileSync(expectFile, expectJson, 'utf8');
       writeFileSync(docFile, docMd, 'utf8');
@@ -239,41 +239,41 @@ export const simWorldDevices: readonly SimWorldDeviceDef<StagedHeteroUniverse>[]
   },
 ];
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
-  {
-    id: 'HETERO-SCENARIOS-SA-SK',
-    title: 'Integrated scenarios S-A through S-K and H-1 through H-6 pass simulation with measured test-universe rows',
-    devices: ['hetero-scenarios-universe'],
-    async run(ctx) {
-      const staged = ctx.device<StagedHeteroUniverse>('hetero-scenarios-universe');
-      const packYamlText = readFileSync(staged.packFile, 'utf8');
-      const expectTable = readSimWorldExpectTable(staged.expectLegacyFile);
-      const workerUnifyMarkdown = readFileSync(staged.docFile, 'utf8');
+export const heteroScenarioMatrix: SimWorldScenario = {
+  id: 'HETERO-SCENARIOS-SA-SK',
+  title: 'Integrated scenarios S-A through S-K and H-1 through H-6 pass simulation with measured test-universe rows',
+  devices: ['hetero-scenarios-universe'],
+  async run(ctx) {
+    const staged = ctx.device<StagedHeteroUniverse>('hetero-scenarios-universe');
+    const packYamlText = readFileSync(staged.packFile, 'utf8');
+    const expectTable = readSimWorldExpectTable(staged.expectLegacyFile);
+    const workerUnifyMarkdown = readFileSync(staged.docFile, 'utf8');
 
-      const result = evaluateHeteroScenariosMatrix({
-        packYamlText,
-        packFileLabel: 'union/worker-hetero.yaml',
-        expectTable,
-        workerUnifyMarkdown,
-      });
+    const result = evaluateHeteroScenariosMatrix({
+      packYamlText,
+      packFileLabel: 'union/worker-hetero.yaml',
+      expectTable,
+      workerUnifyMarkdown,
+    });
 
-      ctx.recorder.event('simkit.metric', { key: 'rows_required', value: result.totalRequiredRows });
-      ctx.recorder.event('simkit.metric', { key: 'rows_sim_green', value: result.coveredSimRows });
-      ctx.recorder.event('simkit.metric', { key: 'rows_test_measured', value: result.measuredTestUniverseRows });
-      ctx.recorder.event('simkit.metric', { key: 'union_pack_scenes', value: result.packScenarioCount });
-      ctx.recorder.event('hetero_scenarios.evaluated', {
-        ok: result.ok,
-        totalRequiredRows: result.totalRequiredRows,
-        coveredSimRows: result.coveredSimRows,
-        measuredTestUniverseRows: result.measuredTestUniverseRows,
-        packScenarioCount: result.packScenarioCount,
-      });
+    ctx.recorder.event('simkit.metric', { key: 'rows_required', value: result.totalRequiredRows });
+    ctx.recorder.event('simkit.metric', { key: 'rows_sim_green', value: result.coveredSimRows });
+    ctx.recorder.event('simkit.metric', { key: 'rows_test_measured', value: result.measuredTestUniverseRows });
+    ctx.recorder.event('simkit.metric', { key: 'union_pack_scenes', value: result.packScenarioCount });
+    ctx.recorder.event('hetero_scenarios.evaluated', {
+      ok: result.ok,
+      totalRequiredRows: result.totalRequiredRows,
+      coveredSimRows: result.coveredSimRows,
+      measuredTestUniverseRows: result.measuredTestUniverseRows,
+      packScenarioCount: result.packScenarioCount,
+    });
 
-      if (!result.ok || result.coveredSimRows !== 17 || result.measuredTestUniverseRows !== 17) {
-        const diff = `expected 17/17 sim-green and 17/17 measured test-universe rows; got sim=${result.coveredSimRows}/17 test=${result.measuredTestUniverseRows}/17 (${result.failures.slice(0, 3).join(' | ')})`;
-        return { ok: false, diff, reason: result.failures[0] ?? 'hetero-scenarios-incomplete' };
-      }
-      return { ok: true };
-    },
+    if (!result.ok || result.coveredSimRows !== 17 || result.measuredTestUniverseRows !== 17) {
+      const diff = `expected 17/17 sim-green and 17/17 measured test-universe rows; got sim=${result.coveredSimRows}/17 test=${result.measuredTestUniverseRows}/17 (${result.failures.slice(0, 3).join(' | ')})`;
+      return { ok: false, diff, reason: result.failures[0] ?? 'hetero-scenarios-incomplete' };
+    }
+    return { ok: true };
   },
-];
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [heteroScenarioMatrix];

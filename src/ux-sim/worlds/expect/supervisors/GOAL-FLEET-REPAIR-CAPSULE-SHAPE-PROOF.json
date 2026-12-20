@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FLEET-REPAIR-CAPSULE-SHAPE-PROOF": {
+      "expect": "green",
+      "reason": "Fleet respects the hard tier and explicit brains.",
+      "greenSince": "2026-12-20"
+    }
+  }
+}

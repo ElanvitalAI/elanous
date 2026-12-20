@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-TM-ORDER-COMMITMENT-CLOSE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 TM-ORDER-COMMITMENT-CLOSE",
+      "reason": "Three OP orders with a reply-duty deadline and no done condition reach TRAIN-MANAGER through the real own-inbox door: each gets one threaded reply and one open commitment row owned by TM whose done condition names the done/blocked reply contract and the deadline; the next tick owes nothing, and the pre-fix rule writes no row."
+    }
+  }
+}

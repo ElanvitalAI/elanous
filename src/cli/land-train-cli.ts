@@ -132,18 +132,8 @@ export function registerLandTrainCommand(land: Command, statusIo: {
   train.command('status').option('--json').description('Count same-head GREEN PRs outside the queue in the receipt window')
     .action(async (o: { json?: boolean }) => {
       try {
-        const live = await import('../land-graph/train/live.js');
-        const { greenOutsideQueue } = await import('../land-graph/train/green-intake.js');
-        const { fileQueueStore, landTrainQueuePath } = await import('../land-graph/train/queue.js');
-        const { parseLandTrainPolicy } = await import('../land-graph/train/plan.js');
-        const paths = statusIo.paths?.() ?? live.livePaths();
-        const policy = parseLandTrainPolicy(live.loadLandTrainPolicyFile());
-        const source = live.liveGreenSource(paths, statusIo.github, statusIo.env, policy.check.timeoutSec * 1000);
-        const queue = fileQueueStore(landTrainQueuePath(paths.stateRoot, statusIo.env));
-        const since = (statusIo.now ?? Date.now)() - policy.train.receiptMaxAgeMin * 60_000;
-        const lookbackH = policy.intake.greenOrphanLookbackH;
-        const count = await greenOutsideQueue({ ...source, queue }, since,
-          lookbackH === undefined ? -Infinity : (statusIo.now ?? Date.now)() - lookbackH * HOUR_MS);
+        const { readGreenOutsideQueue } = await import('../land-graph/train/green-status.js');
+        const count = await readGreenOutsideQueue(statusIo);
         (statusIo.print ?? console.log)(o.json ? JSON.stringify({ greenOutsideQueue: count }) : `GREEN PRs outside the queue: ${count}`);
       } catch (e) { console.error(`land train status: ${String(e)}`); process.exitCode = 1; }
     });

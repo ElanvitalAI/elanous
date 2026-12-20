@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseLiaisonMap } from '../liaison/index.js';
 import { capsuleHealth, capsuleIncidentStep, decideStageCapacity, foldPipelineBoard, landableCoverage, parsePipelineContract, stageStateOf, type BoardSources, type PipelineContract } from './index.js';
-import { pipelineLintFindings } from './live.js';
+import { deskLaneDemand, pipelineLintFindings } from './live.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 const contract = (): PipelineContract => {
@@ -102,6 +102,58 @@ describe('COS stage capacity decision', () => {
   test('saturated for only 10 minutes → no decision yet', () => {
     const c = contract(); const src = sources([-10, -5].map(m => cap('REVIEW-LOOP', m, { queue: 30, running: 8, executed: 8, failed: 0 })));
     expect(decideStageCapacity(c, foldPipelineBoard(c, src), src, ctx(16)).filter(d => d.stage === 'review')).toEqual([]);
+  });
+});
+
+// COS-CAP-CARD-LANE-MIX (12-18 22:33Z): the GATE-DESK capacity row sums every desk lane (pregate 21 ⊕ pr-facts 44 ⊕ sim-scene 26 = 91)
+// and the OP card read that as pregate demand. The pregate stage reads its own desk lane (last-scale.json · needSlots 2.5).
+describe('COS stage capacity — the pregate stage reads its own desk lane', () => {
+  const lastScale = (atMin: number) => ({ at: at(atMin), lanes: [
+    { lane: 'pregate', queued: 21, running: 7, room: 1, needSlots: 2.5, over: true },
+    { lane: 'pregate', jobKind: 'pregate-light', queued: 21, running: 7, room: 1, needSlots: 2.5, over: true },
+    { lane: 'pr-facts', queued: 44, running: 1, room: 3, needSlots: 0, over: false },
+    { lane: 'sim-scene', queued: 26, running: 0, room: 2, needSlots: 0, over: false },
+  ] });
+  // 출처: graphs/loop-agents/gate-desk/agent.yaml scale_slots_max NORMAL 8 · stage-slots test cap 8 (the knob in force = the cap)
+  const sources = (laneAtMin: number | null): BoardSources => ({
+    now: T0, phase: 'NORMAL', slots: { at: at(0), stages: { test: { cap: 8 }, review: { cap: 8 }, land: { cap: 16 } } },
+    rows: [-35, -25, -15, -5].map(m => cap('GATE-DESK', m, { queue: 91, running: 8, executed: 10, failed: 0 })),
+    knob: (actor, name) => (actor === 'GATE-DESK' && name === 'scale_slots_max' ? { value: 8, desiredId: null, desiredAt: null } : null),
+    ...(laneAtMin === null ? {} : { lane: (actor: string, stage: string) => (actor === 'GATE-DESK' ? deskLaneDemand(lastScale(laneAtMin), stage) : null) }),
+  });
+  const ctx = { baseOf: () => 8, signedCapOf: () => null, lastDecidedAt: () => null };
+
+  test('the desk lane parse skips the per-jobKind sub-row and other lanes', () => {
+    expect(deskLaneDemand(lastScale(-1), 'pregate')).toEqual({ queued: 21, running: 7, needSlots: 2.5, at: at(-1) });
+    expect(deskLaneDemand(lastScale(-1), 'review')).toBeNull();
+    expect(deskLaneDemand(null, 'pregate')).toBeNull();
+  });
+  test('the board shows the lane queue 21, not the desk total 91', () => {
+    const c = contract(); const b = foldPipelineBoard(c, sources(-1)).stages.find(s => s.id === 'pregate')!;
+    expect(b.demand?.queue).toBe(21);
+    expect(b.derived.state).toBe('saturated');
+    expect(b.derived.why).not.toContain('91');
+  });
+  test('the OP card names the lane need (+2.5 · within ±3 of the lane) — never the desk-queue need', () => {
+    const c = contract(); const src = sources(-1);
+    const ds = decideStageCapacity(c, foldPipelineBoard(c, src), src, ctx).filter(d => d.stage === 'pregate');
+    expect(ds.map(d => `${d.route}:${'from' in d ? d.from : ''}→${'to' in d ? d.to : ''}`)).toEqual(['op:8→11']);
+    const d = ds[0] as { needSlots?: number; why: string };
+    expect(Math.abs(d.needSlots! - 2.5)).toBeLessThanOrEqual(3);
+    expect(d.why).toContain('필요 슬롯 +2.5');
+    expect(d.why).not.toMatch(/\b(91|46)\b/u);
+  });
+  test('without a lane (or a stale one) the capacity row stands — the old desk-queue need (the mutation this cell removes)', () => {
+    const c = contract();
+    for (const src of [sources(null), sources(-40)]) {
+      const ds = decideStageCapacity(c, foldPipelineBoard(c, src), src, ctx).filter(d => d.stage === 'pregate');
+      expect(ds.map(d => 'to' in d ? d.to : null)).toEqual([46]);
+    }
+  });
+  test('a lane inside its target (needSlots 0) → no raise even when the desk total is long', () => {
+    const c = contract();
+    const src: BoardSources = { ...sources(-1), lane: () => ({ queued: 21, running: 8, needSlots: 0, at: at(-1) }) };
+    expect(decideStageCapacity(c, foldPipelineBoard(c, src), src, ctx).filter(d => d.stage === 'pregate')).toEqual([]);
   });
 });
 

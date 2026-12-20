@@ -38,6 +38,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       reopened.refresh();
       check(!reopened.state().goal, 'cleared goal resurrected');
       check(!reopened.observeMail([clearMail]), 'cleared goal replayed');
+      ctx.recorder.event('goal.clear-result', { processExit: run.exitCode, goalId, diskGoal: readAutopilotState(clearFile)?.goal ?? null, replayApplied: false });
+
+      // Block the atomic state writer's temporary path, without relying on OS permissions.
+      // Observe the failure signal, live state and disk state, then recreate the controller.
+      const failDir = join(root, 'write-failure'); mkdirSync(failDir, { recursive: true });
+      const failFile = join(failDir, 'state.json');
+      const failures: string[] = [];
+      const failing = createAutopilot({ file: failFile, now: () => 1795582800000, coordinator: true,
+        log: event => failures.push(event) });
+      failing.refresh();
+      const failureMail = { msgId: 300, sender: 'OP', goal: 'write failure goal' };
+      mkdirSync(`${failFile}.${process.pid}.tmp`);
+      check(failing.observeMail([failureMail]), 'failure injection did not reach goal write');
+      check(failures.includes('persist-failed'), 'state write failure was not reported');
+      check(!failing.state().goal, 'failed write unexpectedly left goal in memory');
+      check(!readAutopilotState(failFile)?.goal, 'failed write unexpectedly persisted goal');
+      const afterFailure = createAutopilot({ file: failFile, now: () => 1795582800000, coordinator: true });
+      afterFailure.refresh();
+      check(!afterFailure.state().goal, 'failed write unexpectedly survived restart');
+      ctx.recorder.event('goal.state-write-failure', { reported: true, memoryGoal: failing.state().goal,
+        diskGoal: readAutopilotState(failFile)?.goal ?? null, restartedGoal: afterFailure.state().goal ?? null });
 
       const dir = join(root, 'pilot'); mkdirSync(dir, { recursive: true });
       const file = join(dir, 'state.json'), config = join(dir, 'crown-goal-config.json');
@@ -50,6 +71,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check(!pilot.state().goal && !(readAutopilotState(file)?.firstClass?.length), 'disabled goal persisted');
       const restarted = makePilot(); restarted.refresh();
       check(!restarted.observeMail([structured, legacy]), 'disabled switch lost on restart');
+      // A separate process, not merely a new controller, reads both persisted decisions.
+      const modulePath = join(import.meta.dir, '../../../session-autopilot/autopilot.ts');
+      const code = `import { createAutopilot, readAutopilotState } from ${JSON.stringify(modulePath)};
+        const clearFile = ${JSON.stringify(clearFile)}, file = ${JSON.stringify(file)};
+        const start = f => { const p = createAutopilot({file:f, now:()=>1795582800000, coordinator:true}); p.refresh(); return p; };
+        const c = start(clearFile), p = start(file);
+        console.log(JSON.stringify({pid:process.pid, clearGoal:c.state().goal ?? null, clearReplay:c.observeMail([${JSON.stringify(clearMail)}]), closed:readAutopilotState(clearFile)?.closedFirstClass ?? [], switchApplied:p.observeMail(${JSON.stringify([structured, legacy])}), switchGoal:p.state().goal ?? null}));`;
+      const child = Bun.spawnSync([process.execPath, '-e', code], { stdout: 'pipe', stderr: 'pipe' });
+      check(child.exitCode === 0, `restart process failed: ${child.stderr.toString()}`);
+      const observation = JSON.parse(child.stdout.toString());
+      check(observation.pid !== process.pid && observation.clearGoal === null && observation.clearReplay === false && observation.closed.includes(goalId), 'clear did not survive process restart');
+      check(observation.switchApplied === false && observation.switchGoal === null, 'disabled switch did not survive process restart');
+      ctx.recorder.event('goal.process-restart', observation);
       writeFileSync(config, 'invalid');
       check(!restarted.observeMail([structured, legacy]), 'invalid switch did not fail closed');
       writeFileSync(config, '{"autoApply":true}');

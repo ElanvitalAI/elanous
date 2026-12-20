@@ -46,8 +46,8 @@ export async function studioFixture<T>(run: (fixture: {
   atelierCommand: string;
   desktopDeps: CodexConnectDeps;
   atelierDeps: CodexConnectDeps;
-}) => Promise<T>): Promise<T> {
-  const cwd = await mkdtemp(join(tmpdir(), 'studio-mcp-'));
+}) => Promise<T>, root = tmpdir()): Promise<T> {
+  const cwd = await mkdtemp(join(root, 'studio-mcp-'));
   try {
     const codexHome = join(cwd, 'Users', 'student', 'AppData', 'Local', 'Codex');
     await mkdir(codexHome, { recursive: true });

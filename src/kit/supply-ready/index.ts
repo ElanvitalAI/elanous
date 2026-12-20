@@ -9,7 +9,11 @@ export function isSupplyExcludedKind(dispatchKind?: string | null): boolean {
   return SUPPLY_EXCLUDED_DISPATCH_KINDS.has((dispatchKind ?? '').trim().toLowerCase());
 }
 
+export const waitingForOrder = (cell: { readonly evidence?: string }): boolean =>
+  /^waiting-order:msg#\d+$/m.test(cell.evidence ?? '');
+
 export interface SupplyCellInput {
+  readonly evidence?: string;
   readonly id: string;
   readonly status: string;
   readonly owner?: string | null;
@@ -38,7 +42,7 @@ const isUnowned = (owner: string | null | undefined): boolean => {
 
 /** Single canonical predicate for whether a checklist cell is a ready supply cell. */
 export function isSupplyReadyCell(cell: SupplyCellInput, opts: SupplyReadyOptions = {}): boolean {
-  if (cell.status !== 'yellow') return false;
+  if (cell.status !== 'yellow' || waitingForOrder(cell)) return false;
   if (isSupplyExcludedKind(cell.dispatchKind)) return false;
 
   const lane = cell.lane ?? opts.lanes?.get(cell.id) ?? null;

@@ -2,7 +2,7 @@
 // Builds an isolated synthetic universe driving both the capsule self-host pregate driver (src/worker/capsule-pregate.ts)
 // and the RES pregate launcher/worker (seat-state/RES/tools/pregate.py) for gcp4, gcp3, and aws1, plus injected SSH
 // and receipt-ledger write failures.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -13,6 +13,7 @@ import {
   capsulePregateTool, loadCapsulePregatePolicy, runCapsulePregate,
   type CapsulePregateOutcome, type CapsulePregatePorts,
 } from '../../../worker/capsule-pregate.js';
+import { spawnSceneChild } from '../scene-children.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 export const CELL = 'CHILD-HARNESS-PREGATE-FROM-HOST';
@@ -182,17 +183,11 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     join(bunBinDir, 'bun'),
     [
       '#!/bin/sh',
-      'if [ "$1" = "-e" ]; then exec "$SIM_REAL_BUN" "$@"; fi',
-      'if [ "$1" = "--version" ]; then',
-      "  printf '1.4.2\\n'",
-      '  exit 0',
-      'fi',
       'if [ "$1" = "install" ]; then',
       '  mkdir -p node_modules',
       '  exit 0',
       'fi',
-      "printf '1 pass\\n0 fail\\n'",
-      'exit 0',
+      'exec "$SIM_REAL_BUN" "$@"',
       '',
     ].join('\n'),
   );
@@ -325,6 +320,7 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
     ELANOUS_STATE_DIR: hostHome,
     ELANOUS_STATE_DIR_SOURCE: 'explicit',
     SIM_REAL_BUN: process.execPath,
+    TMPDIR: root,
     PATH: `${fakeBin}:${bunBinDir}:${baseEnv.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'}`,
     RES_HOST_LEDGER: ledgerPath,
     RES_INFLIGHT_DIR: inflightDir,
@@ -349,6 +345,10 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   runGit(seedRepo, baseEnv, 'remote', 'add', 'origin', remoteGit);
   mkdirSync(join(seedRepo, 'test'), { recursive: true });
   mkdirSync(join(seedRepo, 'graphs', 'policies'), { recursive: true });
+  mkdirSync(join(seedRepo, 'scripts/ratchets'), { recursive: true });
+  for (const file of ['scripts/ratchets/always-ratchets.ts', 'graphs/policies/pregate-light.yaml']) {
+    copyFileSync(join(repoRoot, file), join(seedRepo, file));
+  }
   writeFileSync(join(seedRepo, 'bun.lock'), '{}\n');
   writeFileSync(
     join(seedRepo, 'test', 'rules-contract.test.ts'),
@@ -389,7 +389,7 @@ function createPrFixture(layout: UniverseLayout, tag: string, pr: number): PrFix
   runGit(layout.seedRepo, layout.baseEnv, 'add', changedFile);
   runGit(layout.seedRepo, layout.baseEnv, 'commit', '-qm', `commit-${tag}-${pr}`);
   const head = runGit(layout.seedRepo, layout.baseEnv, 'rev-parse', 'HEAD');
-  runGit(layout.seedRepo, layout.baseEnv, 'push', '-q', 'origin', branch);
+  runGit(layout.seedRepo, layout.baseEnv, 'push', '-q', 'origin', branch, `HEAD:refs/pull/${pr}/head`);
   runGit(layout.seedRepo, layout.baseEnv, 'checkout', '-q', 'main');
 
   execFileSync('git', ['clone', '-q', '--branch', branch, layout.remoteGit, checkout], {
@@ -480,13 +480,21 @@ function runPythonEntry(
     'mod = importlib.util.module_from_spec(spec)',
     'spec.loader.exec_module(mod)',
     'mod.aws1_window_open = lambda now=None: True',
+    'mod.RECEIPT_SYNC_DELAYS = (0,) * len(mod.RECEIPT_SYNC_DELAYS)',
+    // The launcher starts another interpreter. Carry the same simulated window into that worker.
+    'worker_argv = mod.worker_argv',
+    'def simulated_worker(remote, admitted):',
+    '    argv = worker_argv(remote, admitted)',
+    '    index = argv.index(remote)',
+    '    return argv[:index] + ["-c", sys.orig_argv[2]] + argv[index:]',
+    'mod.worker_argv = simulated_worker',
     'sys.argv = [script_path, *sys.argv[2:]]',
     'raise SystemExit(mod.main())',
   ].join('\n');
   return new Promise((resolveRun) => {
     let stdout = '';
     let stderr = '';
-    const child = spawn('python3', ['-c', bootstrap, ...argv.slice(1)], {
+    const child = spawnSceneChild('python3', ['-c', bootstrap, ...argv.slice(1)], {
       cwd,
       env: { ...env } as NodeJS.ProcessEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -756,8 +764,16 @@ export async function runChildHarnessPregateScene(
     ctx.recorder.event('injected-failure', { cell: CELL, seed: ctx.seed, ...sshFailure });
 
     const ledgerFixture = createPrFixture(layout, 'ledger-fail', basePr + 9);
+    const digest = (path: string | null) => {
+      if (!path) return null;
+      try { return sha256Hex(readFileSync(path)); } catch { return null; }
+    };
+    const prior = executions.map(row => digest(row.greenReceiptPath));
+    if (prior.includes(null)) return { ok: false, diff: 'Cannot snapshot an existing receipt before ledger failure' };
+    const receiptsPreserved = () => executions.every((row, i) => digest(row.greenReceiptPath) === prior[i]);
     const ledgerWriteFailure = await runInjectedFailure(layout, 'ledger-write-failure', simGcp4, ledgerFixture, policy);
-    ctx.recorder.event('injected-failure', { cell: CELL, seed: ctx.seed, ...ledgerWriteFailure });
+    const preservedAfterFailure = receiptsPreserved();
+    ctx.recorder.event('injected-failure', { cell: CELL, seed: ctx.seed, ...ledgerWriteFailure, preservedAfterFailure });
 
     const observation: ChildHarnessPregateObservation = {
       seed: ctx.seed,
@@ -766,8 +782,22 @@ export async function runChildHarnessPregateScene(
       sshFailure,
       ledgerWriteFailure,
     };
+    if (!preservedAfterFailure) return { ok: false, diff: 'Ledger write failure changed or removed an existing receipt', observation };
     const verdict = validateObservation(observation);
-    return verdict.ok ? { ok: true, observation } : { ...verdict, observation };
+    if (!verdict.ok) return { ...verdict, observation };
+
+    // The failed launcher has exited. Its replacement must acquire the same head and keep prior receipts.
+    const lock = join(layout.inflightDir, ledgerFixture.head.slice(0, 12) + '-light.lock');
+    if (existsSync(lock)) return { ok: false, diff: 'Failed launcher left an inflight lock', observation };
+    const retry = await executeChildHost(layout, ledgerWriteFailure.host, ledgerFixture, policy);
+    const preserved = receiptsPreserved();
+    ctx.recorder.event('child-host-restart', { ...retry, preserved, locked: existsSync(lock) });
+    if (retry.exitCode !== 0 || retry.outcome.state !== 'ready' || retry.prDraftAfter || retry.sshInvoked ||
+        retry.receiptHead !== ledgerFixture.head || retry.receiptPr !== ledgerFixture.pr ||
+        retry.receiptHost !== ledgerWriteFailure.host || !retry.receiptSha256Matches || !preserved || existsSync(lock)) {
+      return { ok: false, diff: 'Child restart failed to recover the same head cleanly: ' + JSON.stringify(retry), observation };
+    }
+    return { ok: true, observation };
   } finally {
     const greenRoot = join(layout.evidenceDir, 'PREGATE-GREEN');
     if (existsSync(greenRoot)) {

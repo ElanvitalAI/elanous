@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign as edSign } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { parse } from 'yaml';
@@ -56,7 +56,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ELANOUS_WINDOWS_SIGNING_PUBLISHER: publisher, [policy.feed_signing_kid_env]: 'scene',
       [policy.feed_signing_key_env]: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
     const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
-    const run: WinSignCommandRunner = (program, args) => {
+    // Synthetic vault behind `eln secret desktop-update-key`: the stage signs through it and never reads the private key.
+    const feedPrivate = createPrivateKey(env[policy.feed_signing_key_env]);
+    const feedSpki = createPublicKey(feedPrivate).export({ type: 'spki', format: 'der' });
+    const feedKid = createHash('sha256').update(feedSpki).digest('hex');
+    const trustedKeys = [{ kid: feedKid, spki: feedSpki.toString('base64') }];
+    const run: WinSignCommandRunner = (program, args, _cwd, _timeout, input) => {
+      if (program === 'eln' && args[1] === 'desktop-update-key') return ok(args.includes('--lookup')
+        ? JSON.stringify({ secretId: 'desktop-update-signing-' + feedKid, publicKey: createPublicKey(feedPrivate).export({ type: 'spki', format: 'pem' }), manifest: { kid: feedKid }, verified: true })
+        : JSON.stringify({ kid: feedKid, signature: edSign(null, Buffer.from(input!), feedPrivate).toString('base64') }));
       if (program === 'eln') return ok(renderSecretEnvExports(env, args.at(-1)!.split(',')));
       if (program === 'git') writeFileSync(args[args.indexOf('-o') + 1]!, 'archive');
       if (program === 'scp') fakeScp(args.at(-1)!, bytes);
@@ -133,7 +141,7 @@ Succeeded`) };
         source: 'sim-world', loadedAt: now.toISOString(),
       } as unknown as import('../../../kit/resource-facts/types.js').ResourceFacts }),
       // The REAL feed node for both stage and publish (runWindowsFeedNode) → the REAL publish graph (route included).
-      feed: (context, options) => runWindowsFeedNode(context, { ...options, run, fetchFeed: cdn, verifier, publishGraphDeps: publishGraph(feed) }),
+      feed: (context, options) => runWindowsFeedNode(context, { ...options, run, trustedKeys, fetchFeed: cdn, verifier, publishGraphDeps: publishGraph(feed) }),
     };
     const jobs: Array<() => Promise<void>> = [];
     const executor: ExecDeps = {
@@ -161,7 +169,7 @@ Succeeded`) };
             const sideReceipt = join(side, step.id + '.receipt.json');
             let blocked: Record<string, unknown> = {};
             await assert.rejects(runDailyDesktop(args, sideReceipt, { ...deps, feed: (context, options) => runWindowsFeedNode(context, {
-              ...options, run, verifier, fetchFeed: cdn, publishGraphDeps: publishGraph(noGrant),
+              ...options, run, trustedKeys, verifier, fetchFeed: cdn, publishGraphDeps: publishGraph(noGrant),
               finish: (node, v, value) => { blocked = value; return options!.finish!(node, v, value); } }) }), /Incomplete desktop visit/);
             assert.equal(objects.size, 0, 'no feed write without the standing approval');
             // Without the grant the real plan node fails («No Windows signing grant») and the graph's own route refuses → autopsy →

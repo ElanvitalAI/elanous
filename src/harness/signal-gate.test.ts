@@ -2,6 +2,10 @@
 import { describe, test, expect } from 'bun:test';
 import { extractSymbolCandidates, buildAttractivenessSignal } from './signal-gate.js';
 import type { AttractivenessVerdict } from '../domains/attractiveness-read.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runSignalUnknownScene } from '../ux-sim/sim-world/supervisors/signal-unknown-is-alarm.js';
 
 describe('extractSymbolCandidates', () => {
   test('6자리 코드 → .KO/.KS/raw 변형 후보', () => {
@@ -56,4 +60,13 @@ describe('buildAttractivenessSignal', () => {
     expect(r!.block).toContain('005930.KO: SELL');
     expect(r!.block).not.toContain('z ');
   });
+});
+
+test('FED-AUDITOR cards an unreadable tick and an absent KPI after the grace period', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'signal-unknown-'));
+  try {
+    expect(await runSignalUnknownScene(root, new Date('2026-12-11T00:00:00Z'))).toEqual({ ok: true });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

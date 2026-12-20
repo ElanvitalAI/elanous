@@ -38,6 +38,7 @@ export interface LandStagePolicy {
   preempt_after: string[];
 }
 export interface DoctorPolicy {
+  refusal_at_least?: Record<string, number>;
   order: string[];
   stage_aliases: Record<string, string>;
   due_min: number;
@@ -97,8 +98,16 @@ export interface DoctorPolicy {
   land_stage?: LandStagePolicy;
   /** BOTTLENECK-DOCTOR-INCOMPLETE-NOT-CLEAR: a tick whose `required` metrics are null is «unmeasured», never «clear» ·
    *  a probe slower than `slow_probe_ms` is named in the report */
-  probe_limits?: Partial<Record<'idle' | 'job_kind_zero_success', { timeout_ms: number; ttl_min: number; fail_ttl_min?: number }>>;
+  probe_limits?: Partial<Record<'idle' | 'job_kind_zero_success' | 'green_outside_queue', { timeout_ms: number; ttl_min: number; fail_ttl_min?: number }>>;
   measure?: { required: string[]; slow_probe_ms: number };
+  /** BOTTLENECK-DOCTOR-STALE-CAUSE-FU ①: an open case whose cause evidence (its risk row's dist key · field) reads 0 on this many
+   *  consecutive ticks is closed as «symptom gone» — 12-17 land-ratchet 41 h · land-merge-conflict 42 h stayed open with 0 rows.
+   *  Absent = never closes on symptom. */
+  symptom_gone_ticks?: number;
+  /** BOTTLENECK-DOCTOR-STALE-CAUSE-FU ②: a standing park counts in `land.parks` only when its newest park/park-renew row is this fresh
+   *  (live cars renew every train pass) — 12-17 161 conflict parks from 12-04 never got an unpark row and ranked land-park-conflict #1
+   *  while the last hour parked review-hold only. Absent = every standing park counts. */
+  park_fresh_min?: number;
 }
 
 /** The required metrics the tick could not read (null) — non-empty = the tick cannot call the pipeline clear. */
@@ -157,6 +166,16 @@ export interface Draft extends Candidate {
   verify: string;
 }
 
+/** BOTTLENECK-DOCTOR-STALE-CAUSE-FU ①: the cause's own evidence count now — its dist key (0 when the dist was read without it) or
+ *  its field · null = the source was not read this tick (unmeasured never closes a case). */
+export function symptomCount(row: Bottleneck, snapshot: Snapshot): number | null {
+  if (row.dist && row.key !== null) {
+    const counts = distOf(snapshot, row.dist);
+    return counts ? counts[row.key] ?? 0 : null;
+  }
+  return row.field ? numField(snapshot, row.field) : null;
+}
+
 function share(row: Bottleneck, snapshot: Snapshot): number {
   if (row.dist && row.key !== null) {
     const counts = distOf(snapshot, row.dist) ?? {};
@@ -208,6 +227,7 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
   candidates: Candidate[]; ignite: boolean; nonBinding?: NonBindingRed;
 } {
   const { metrics } = facts;
+  targets = { ...targets, landsPerHour: metrics['target:lands_per_hour'] ?? targets.landsPerHour };
   const readings = doctorReadings(facts);
   const measuredRed = Object.entries(policy.checks).flatMap(([metric, check]) => {
     const value = facts.metrics[metric];
@@ -287,6 +307,8 @@ export function decide(facts: Facts, policy: DoctorPolicy, risk: RiskPolicy, tar
   if (named.length) return reasoned(named, named.length > 1 || !named[0]!.owner);
   const ranked = risk.bottlenecks.flatMap(row => {
     if ((policy.stage_aliases[row.stage] ?? row.stage) !== stage) return [];
+    const threshold = policy.refusal_at_least?.[row.id];
+    if (threshold !== undefined && row.id in metrics && (metrics[row.id] ?? -Infinity) < threshold) return [];
     const score = share(row, facts.risk);
     if (score <= 0) return [];
     // a check that names its own cause (train-stall · review-hold) is matched only by the risk row of that id — an unrelated row of the
@@ -313,11 +335,20 @@ export function capacityCandidate(facts: Facts): Candidate | null {
     cause_reason: `가장 앞 빨강 = ${row.id}(${row.why}) · 단계 표 ${chain} · 전환율 ${Object.entries(t.rates).map(([k, r]) => `${k}=${r.value}${r.source === 'default' ? '(기본)' : ''}`).join(' ')}` };
 }
 
+/** Apply current evidence to persisted prescriptions too, including pre-migration failed rungs. */
+export function verification(row: Candidate, policy: DoctorPolicy, facts?: Facts) {
+  const threshold = policy.refusal_at_least?.[row.cause_key];
+  if (threshold !== undefined) return { metric: row.cause_key, below: false, inclusive: true,
+    bound: threshold, verify: `${row.cause_key}<${threshold}` };
+  const bound = row.below ? facts?.metrics[`target:${row.metric}`] ?? row.bound : row.bound;
+  const operator = row.below ? '>=' : row.inclusive ? '<' : bound === 0 ? '==' : '<=';
+  return { metric: row.metric, below: row.below, bound, verify: `${row.metric}${operator}${bound}` };
+}
+
 export function draft(candidate: Candidate | undefined, now: number, policy: DoctorPolicy): Draft | null {
   if (!candidate?.owner || candidate.owner === 'OP') return null;
-  const operator = candidate.below ? '>=' : candidate.inclusive ? '<' : candidate.bound === 0 ? '==' : '<=';
-  return { ...candidate, owner: candidate.owner, due_at: new Date(now + policy.due_min * MINUTE).toISOString(),
-    verify: `${candidate.metric}${operator}${candidate.bound}` };
+  return { ...candidate, ...verification(candidate, policy), owner: candidate.owner,
+    due_at: new Date(now + policy.due_min * MINUTE).toISOString() };
 }
 
 export function recovered(row: Candidate, facts: Facts): boolean {

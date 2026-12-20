@@ -81,6 +81,9 @@ export interface PickInput {
   readonly pace: Readonly<Record<string, { readonly pace: number | null; readonly state: string }>>;
   /** AUTHORING-PAYS-CREDITS: the per-use payment rule (author) · absent = the ordinary rule. */
   readonly payment?: (provider: string, use: LlmUse) => UsePaymentRoute;
+  /** LLM-CURVE-BYPASS-PATHS: the usage-curve factor of a payer now (0 = the step is never chosen · absent = no gate; the live
+   *  wrapper `livePick` always passes the live curve). */
+  readonly payerCurve?: (payer: string) => number;
 }
 
 const isLocal = (host: string | null): boolean => host === null || host === '' || host === 'local';
@@ -129,6 +132,10 @@ export function pickLlm(input: PickInput): PickResult {
   for (const step of steps) {
     const p = payerOf(step);
     const runtime = step.payer && packProvider(step.provider) !== p ? { runtimeProvider: step.provider } : {};
+    if ((input.payerCurve?.(p) ?? 1) <= 0) { // LLM-CURVE-BYPASS-PATHS: a payer the usage curve turned off is skipped (with or without an account table)
+      candidates.push({ provider: p, account: null, model: step.model, verdict: 'refused', why: `${p} — usage curve ×0 (mix.yaml usage_curve)`, usedPercent: null, signalAge: null, signalState: 'none' });
+      continue;
+    }
     const accountsOf = d.accounts.filter(a => a.provider === p);
     if (!accountsOf.length) {
       // A route with no account table (ACP channels · a CLI with its own login): the roles order is the whole answer.
@@ -239,7 +246,8 @@ export function livePick(o: LivePickOptions): PickResult {
     }
     return pickLlm({ use: o.use, tier, provider: o.provider ?? null, account: o.account ?? null, host: o.host ?? null, decision, phase, order,
       homes, signals, remoteHome: (p, a) => (p === 'openai-codex' ? remoteMirrorHome(a) : null), pace,
-      payment: (p, u) => dec.decideUsePayment(decision, { provider: p, use: u }) });
+      payment: (p, u) => dec.decideUsePayment(decision, { provider: p, use: u }),
+      payerCurve: (p) => { try { return (require('./llm-mix.js') as typeof import('./llm-mix.js')).livePayerCurve(p, now.getTime()); } catch { return 1; } } });
   } catch (e) {
     return { use: o.use, roleUse: roleUseOf(o.use, tier), phase: 'subscription', host: o.host ?? null, provider: o.provider ?? null, account: o.account ?? null, home: null, homes: [], model: null, alias: null,
       verdict: 'refused', why: `pick failed — ${String(e).slice(0, 200)}`, usedPercent: null, capPercent: null, signalAge: null, signalState: 'none', pace: null, candidates: [] };

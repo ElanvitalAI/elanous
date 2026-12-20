@@ -185,6 +185,7 @@ classes:
 # TRAIN-BUNDLE-FIRST KPI (`eln fed kpi` «land train» line · train.jsonl green checks of the window): cars per landing train target.
 kpi:
   cars_per_landing_min: 8
+  flow_min_takes: 3 # Minimum take count for the flow sample (LAND-TRAIN-BATCH-ZERO).
 
 # LAND-DECIDE-FANOUT: PR-level fact gathering maps onto gate-desk jobs (fleet and HQ excluded) ·
 # HQ tick executes pure decide(facts) reduce + land submission only · p0 first · tick budget = distribute + collect.

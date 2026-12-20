@@ -202,6 +202,9 @@ export interface RoutedReviewDeps {
   err(line: string): void;
 }
 
+/** The refusal line when review.yaml gives no reviewer rows (unreadable · an invalid / empty reviewer row). */
+export const REVIEWER_ROWS_UNREADABLE = '[review route] review.yaml reviewer rows unreadable';
+
 /** One `eln review <PR>` over the routes — the exit code (0 = a recorded verdict · 3 = waiver path · 75 = requeue). */
 export function runRoutedReview(n: string, extra: readonly string[], dep: RoutedReviewDeps): number {
   const head = dep.prHead(n);
@@ -210,6 +213,10 @@ export function runRoutedReview(n: string, extra: readonly string[], dep: Routed
   const ref = `${n}@${head.slice(0, 12)}`;
   dep.err(mix.line);
   if (!mix.reviewer) { dep.err(`[review route] no reviewer — waiver path (#${n} ${head.slice(0, 12)})`); return 3; }
+  // REVIEW-ROUTE-ENGINE-ARGS failure paths: review.yaml unreadable or a reviewer row without an engine (the parse refuses the whole
+  // table) leaves no reviewer rows — every route would fall to `--model` and an ACP-only reviewer would run on whatever answers
+  // (the #47130 shape). No rows = no route (fail-closed · waiver path) — nothing is spawned, no verdict is recorded.
+  if (!dep.engines || !Object.keys(dep.engines).length) { dep.err(`${REVIEWER_ROWS_UNREADABLE} — no route · waiver path (#${n} ${head.slice(0, 12)})`); return 3; }
   const blockedRoutes = Object.entries(ports.policy.routes).filter(([, r]) => Object.hasOwn(mix.blocked, r.engine)).map(([id]) => id);
   const tried: string[] = [...blockedRoutes]; let fullTried = extra.includes('--full'); let fullWhy = '';
   for (let attempt = 0; attempt < MAX_ROUTES_PER_REVIEW; attempt++) {
@@ -222,7 +229,7 @@ export function runRoutedReview(n: string, extra: readonly string[], dep: Routed
     if (d.alarm) dep.err(d.alarm);
     if (!d.route || !d.def) { dep.err(`[review route] no route — ${d.via === 'wait' ? 'waiver path' : 'no candidate'} (#${n} ${head.slice(0, 12)})`); return 3; }
     dep.err(`[review route] #${n} ${head.slice(0, 12)} → ${d.route} (${d.def.provider}/${d.def.model}) via ${d.via}`);
-    const args = ['self', 'review', n, ...selfReviewArgsFor(d.def), '--json', ...withoutSave(extra), ...(fullTried && !extra.includes('--full') ? ['--full'] : [])];
+    const args = ['self', 'review', n, ...selfReviewArgsFor(d.def, dep.engines), '--json', ...withoutSave(extra), ...(fullTried && !extra.includes('--full') ? ['--full'] : [])];
     // REVIEW-NO-HARDCODED-REVIEWERS: the mix decision's account env rides every route (the route's own env wins — its account) ·
     // ELANOUS_REVIEW_TERRA_ALLOWED is no longer sent: no reader in src (rg 12-17 — a dead flag)
     // SMART-RECEIPT-GAPS-REVIEW: a --full this router added names itself (an inherited adder · the caller's --full keeps its own).
@@ -266,8 +273,14 @@ export function registerReviewCommand(program: Command): void {
       // routes are never tried. No reviewer at all → the waiver path (never GLM).
       const { liveReviewDecision } = require('../kit/review-mix/live.js') as typeof import('../kit/review-mix/live.js');
       const engines = (() => { try { return (require('../kit/review-mix/index.js') as typeof import('../kit/review-mix/index.js')).loadReviewMixPolicy().reviewers; } catch { return null; } })();
+      // the mix decision reads the same review.yaml — unreadable = the same refusal line, not a crash
+      let mix: ReturnType<typeof liveReviewDecision>;
+      try { mix = liveReviewDecision(Number(n), { stateRoot: stateRoot() }); } catch (e) {
+        console.error(`${REVIEWER_ROWS_UNREADABLE} — no route · waiver path (#${n} · ${(e instanceof Error ? e.message : String(e)).slice(0, 160)})`);
+        process.exitCode = 3; return;
+      }
       process.exitCode = runRoutedReview(n, extra, {
-        prHead, ports: liveRouterPorts(stateRoot()), mix: liveReviewDecision(Number(n), { stateRoot: stateRoot() }), engines,
+        prHead, ports: liveRouterPorts(stateRoot()), mix, engines,
         spawn: (args, env) => {
           const r = spawnSync(process.execPath, [process.argv[1]!, ...args], { encoding: 'utf8', env: { ...process.env, ...env }, maxBuffer: 32 * 1024 * 1024 });
           return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status };

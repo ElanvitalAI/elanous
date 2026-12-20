@@ -1,3 +1,4 @@
+import { preserveBuildNotes } from './desktop-user-notes.js';
 import { createHash } from 'node:crypto';
 import { createReadStream, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -96,7 +97,9 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
     mkdirSync(join(tree, policy.cli_dir), { recursive: true });
     copyFileSync(join(manifest.distDir, policy.cli_package), join(tree, policy.cli_dir, policy.cli_package));
     const buildEnv = ['-u', policy.feed_signing_key_env, '-u', policy.feed_signing_kid_env];
-    desktopCommand(run, 'env', [...buildEnv, 'bun', 'install', '--no-save'], app, policy.install_timeout_ms);
+    // Both installers are built in this tree; include cross-platform optional native packages
+    // (notably sharp-win32-x64) as well as the host's macOS packages.
+    desktopCommand(run, 'env', [...buildEnv, 'bun', 'install', '--no-save', '--os=*', '--cpu=*'], app, policy.install_timeout_ms);
     // MAC-SIGN-NOTARIZE-DESKTOP — Developer ID sign + notarize + staple (electron-builder hooks) or fail: no ad-hoc release build.
     const signing = resolveMacSigning(policy.mac_sign, run, deps.elnBin ?? 'eln', policy.command_timeout_ms);
     // RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK: a release-only keychain (never the GUI-only login one) · unlocked each run · probed
@@ -137,7 +140,8 @@ export async function runDesktopBuild(context: GraphContext, run = runCommand, d
     writeFileSync(join(targetDir, policy.feed_manifest), stringify({
       version: manifest.version, files: [{ url: zip, sha512, size: lstatSync(zipPath).size }], path: zip, sha512,
     }));
-    return { outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version,
+    const notesErrors = preserveBuildNotes(tree, stagedDir);
+    return { ...(notesErrors.length ? { notesErrors } : {}), outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version,
       commit: manifest.sourceCommit, assetsDir, stagedDir, assets, signing: 'mac-developer-id-notarized/windows-unsigned', macSign, macHelper,
       summary: 'Desktop installers and macOS update staged with signing notice' };
   } catch (error) {

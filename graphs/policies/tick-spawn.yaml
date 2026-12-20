@@ -1,0 +1,5 @@
+# Shared by isolated trigger passes and detached graph runners across all lanes.
+max_children: 6
+idle_cpu_percent: 15
+idle_window_sec: 300
+sample_sec: 30

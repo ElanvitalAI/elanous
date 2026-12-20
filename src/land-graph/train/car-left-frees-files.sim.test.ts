@@ -41,7 +41,7 @@ async function scene(policy: LandTrainPolicy, failDepartureLedger = false) {
       const res = emptyTrainResult(); res.status = 'done';
       try {
         if (name === '1,2') {
-          try { hooks?.onCarLeft?.(1); } catch { /* runLandTrain's outcome hook contains callback errors */ } // #1 leaves; #2 continues
+          try { hooks?.onCarLeft?.(1, 'diverted'); } catch { /* runLandTrain's outcome hook contains callback errors */ } // #1 leaves; #2 continues
           await A.p;
           res.landed.push({ pr: 2, head: train[1]!.head, train: 1 });
           return res;
@@ -63,7 +63,7 @@ test('a diverted car frees its files: #3 boards while the run that diverted #1 s
   expect(live.intake.releaseLeftCars).toBe(true);
   const { order, events } = await scene(live);
   expect(order).toEqual(['start 1,2', 'start 3 while 1,2', 'end 1,2', 'end 3', 'start 4', 'end 4']);
-  expect(events.filter((e) => e.event === 'train.car-left')).toEqual([{ event: 'train.car-left', pr: 1, freed: 1, aboard: [2] }]);
+  expect(events.filter((e) => e.event === 'train.car-left')).toEqual([{ event: 'train.car-left', pr: 1, outcome: 'diverted', reason: 'diverted', freed: 1, aboard: [2] }]);
 });
 
 test('departure ledger failure does not leave a file locked or free the next train’s lock', async () => {
@@ -90,12 +90,12 @@ test('shared-only departure has no row; last car releases both files once', asyn
     ledger: (e) => { events.push(e); },
     runTrain: async (train, hooks) => {
       expect(train.map((c) => c.pr)).toEqual([1, 2]);
-      hooks?.onCarLeft?.(1);
+      hooks?.onCarLeft?.(1, 'landed');
       expect(events.filter((e) => e.event === 'train.car-left')).toEqual([]);
-      hooks?.onCarLeft?.(1); // duplicate outcome must not change aboard
-      hooks?.onCarLeft?.(999); // unknown car must not change aboard
-      hooks?.onCarLeft?.(2);
-      hooks?.onCarLeft?.(2); // duplicate release must not produce another row
+      hooks?.onCarLeft?.(1, 'landed'); // duplicate outcome must not change aboard
+      hooks?.onCarLeft?.(999, 'landed'); // unknown car must not change aboard
+      hooks?.onCarLeft?.(2, 'landed');
+      hooks?.onCarLeft?.(2, 'landed'); // duplicate release must not produce another row
       const res = emptyTrainResult(); res.status = 'done';
       res.landed.push(...train.map((c) => ({ pr: c.pr, head: c.head, train: 1 })));
       return res;
@@ -104,7 +104,7 @@ test('shared-only departure has no row; last car releases both files once', asyn
     stop: () => lines.length === 0,
   };
   await serveQueue(deps, live);
-  expect(events.filter((e) => e.event === 'train.car-left')).toEqual([{ event: 'train.car-left', pr: 2, freed: 2, aboard: [] }]);
+  expect(events.filter((e) => e.event === 'train.car-left')).toEqual([{ event: 'train.car-left', pr: 2, outcome: 'landed', reason: 'landed', freed: 2, aboard: [] }]);
 });
 
 test('the real train graph tells onCarLeft at each outcome, before the run ends (1 RED of 4 → the culprit · 3 land)', async () => {
@@ -218,7 +218,7 @@ for (const outcome of ['diverted', 'held'] as const) for (const release of [true
       expect(injected).toBe(true);
       expect(order).toContain('start 3');
       expect(order.indexOf('start 3') < order.indexOf('end 1,2')).toBe(release);
-      expect(events.some(e => e.event === 'train.car-left' && e.pr === 1)).toBe(release);
+      expect(events.some(e => e.event === 'train.car-left' && e.pr === 1 && e.outcome === outcome)).toBe(release);
     } finally { blocked.open(); rmSync(root, { recursive: true, force: true }); }
   }, 20000);
 }
@@ -285,7 +285,7 @@ for (const outcome of ['landed', 'culprit'] as const) for (const release of [tru
       expect(order).toContain('start 3');
       expect(blockedAtStart3).toBe(release);
       expect(order.indexOf('start 3') < order.indexOf('end 1,2')).toBe(release);
-      expect(events.some(e => e.event === 'train.car-left' && e.pr === departed)).toBe(release);
+      expect(events.some(e => e.event === 'train.car-left' && e.pr === departed && e.outcome === outcome)).toBe(release);
     } finally { blocked.open(); rmSync(root, { recursive: true, force: true }); }
   }, 20000);
 }

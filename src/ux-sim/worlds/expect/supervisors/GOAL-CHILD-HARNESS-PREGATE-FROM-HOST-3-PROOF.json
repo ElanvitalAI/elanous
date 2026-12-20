@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-PREGATE-FROM-HOST-3-PROOF": {
+      "expect": "green",
+      "reason": "The registered land scene retries the same head after a failed receipt write and preserves earlier receipts.",
+      "greenSince": "2026-12-19 GOAL-CHILD-HARNESS-PREGATE-FROM-HOST-3-PROOF"
+    }
+  }
+}

@@ -27,12 +27,13 @@ import type { Message, MsgStore } from '../msg/msg-store.js';
 import type { HandLadderDeps } from '../msg/hand-raise-ladder.js';
 import type { SeatBusSpace } from '../op-context-bus/spaces.js';
 import {
-  answerOwnInbox,
+  answerOwnInbox, recordInboxSeen,
   disposeInboxBacklog,
   isCrownOriginInboxMail,
   isCrownProtectedInboxMail,
   isReplyDutyRequest,
   replyDutyUnableLine,
+  viaAlias,
   inboxIdPage,
   inboxPageFrom,
   type InboxIdPage,
@@ -107,7 +108,10 @@ export async function answerOwnHands(d: OwnHandsDeps): Promise<OwnHandsReport> {
         out.escalated.push(h.id);
       }
       // a tab that gave the outcome has read the ✋ — the same receipts (delivered → seen = ack) for the loop
-      for (const state of ['delivered', 'seen'] as const) { try { d.store.recordReceipt({ messageId: h.id, recipient: up(d.address), state, source: 'loop-agent' }); } catch { /* receipt is context */ } }
+      try {
+        d.store.recordReceipt({ messageId: h.id, recipient: up(d.address), state: 'delivered', source: 'loop-agent' });
+        recordInboxSeen(d.store, h.id, up(d.address));
+      } catch { /* receipt is context */ }
     } catch { out.failed.push(h.id); /* stays open — the ladder's timer still moves it */ }
   }
   return out;
@@ -180,7 +184,7 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
   const seen = (id: number, recipient: string): boolean => {
     try {
       d.store.recordReceipt({ messageId: id, recipient, state: 'delivered', source: 'loop-agent', reason });
-      return d.store.recordReceipt({ messageId: id, recipient, state: 'seen', source: 'loop-agent', reason }).recorded;
+      return recordInboxSeen(d.store, id, recipient, { reason });
     } catch { return false; }
   };
   const bySender = new Map<string, number[]>();
@@ -233,7 +237,7 @@ export function foldOwnBacklog(d: FoldDeps): FoldReport {
     if (!tickHasTime()) { out.deferred = true; break; }
     try {
       const id = d.store.post({ from: up(d.address), to: x.mail.from, kind: 'reply', replyTo: x.id, refs: [`msg:${x.id}`, `own-inbox-fold:${run}`],
-        body: replyDutyUnableLine(d.address, x.mail, d.now.getTime()) }, { dedupe: false }).id;
+        body: viaAlias(d.address, x.mail, d.aliases) + replyDutyUnableLine(d.address, x.mail, d.now.getTime()) }, { dedupe: false }).id;
       if (typeof id === 'number') out.notes.push(id);
     } catch { continue; /* the request stays unread — the next tick replies once */ }
     if (seen(x.id, x.recipient)) out.seen += 1;
@@ -422,8 +426,6 @@ export interface OwnInboxPassReport extends OwnInboxReport {
 }
 export interface OwnInboxPassDeps extends Omit<OwnInboxDeps, 'context'> {
   readonly stateRoot: string;
-  /** agent.yaml identity.voices (old addresses). */
-  readonly aliases?: readonly string[];
   /** The member space (bus reads) — absent = the L0 seat's space. */
   readonly space?: string;
   /** The ✋ ladder (absent = no ✋ step · tests of the mail step alone). */
@@ -550,7 +552,7 @@ export function recipeVoiceMessage(m: VoiceMessage, dir?: string): VoiceMessage 
   } catch { return m; }
 }
 
-export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** DSP-INBOX-DEAD-SINCE-1213 sim switch — the pre-fix pager and no fold cursor (scenes prove the RED). */ legacyPager?: boolean; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
+export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: Date; voice: (m: VoiceMessage) => Promise<OwnInboxVoice>; fallback: { address: string; l0: string }; max?: number; foldMax?: number; dbBusyMs?: number; phases?: PhaseClock; answerAfterId?: boolean; answerOnly?: boolean; acts?: boolean; /** DSP-INBOX-DEAD-SINCE-1213 sim switch — the pre-fix pager and no fold cursor (scenes prove the RED). */ legacyPager?: boolean; requestCells?: false; /** The runtime's L0 (the card's supervisor) — wins over the membership's. */ l0?: string; openStore?: () => { store: MsgStore; close(): void } }): Promise<OwnInboxPassReport | null> {
   try {
     if (!tickHasTime()) return null;
     const a = ownInboxAgent(id, o.fallback);
@@ -590,6 +592,9 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
         const r = pm.fanoutDoor(store, a.address, { id: m.id, from: m.from, body: m.body, refs: m.refs ?? [], deadlineAt: m.deadlineAt ?? null }, pm.liveKnownAddresses(), pmPolicy, o.now);
         return r ? { reply: r.reply, refs: r.refs, ...(r.retry ? { retry: true } : {}) } : null;
       } : undefined;
+      const supply = o.acts === false || o.requestCells === false ? null
+        : (require('../kit/request-cells/index.js') as typeof import('../kit/request-cells/index.js'))
+          .requestCellsDoor(a.address, o.stateRoot, o.now);
       const door = o.acts !== false ? async (m: Message) => {
         if (a.address === 'BRD' && m.refs?.some(ref => ref === 'needs-contract' || ref.startsWith('contract-undo:'))) {
           const intake = require('../kit/contract-intake/index.js') as typeof import('../kit/contract-intake/index.js');
@@ -598,6 +603,8 @@ export async function liveOwnInboxPass(id: string, o: { stateRoot: string; now: 
           try { return intake.contractMail(id, a.address, o.stateRoot, o.now, m) ?? retry; }
           catch { return retry; }
         }
+        const order = supply?.(m);
+        if (order) return order;
         const spread = fanout ? fanout(m) : null;
         if (spread) return spread;
         return argvDoor ? await argvDoor(m) : null;

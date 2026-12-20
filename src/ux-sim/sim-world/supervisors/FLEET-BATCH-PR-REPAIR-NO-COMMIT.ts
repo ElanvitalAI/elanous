@@ -1,3 +1,4 @@
+import { repairPushStage } from '../../../worker/capsule-repair-target.js';
 // FLEET-BATCH-PR-REPAIR-NO-COMMIT (0.4.17 P0 · OP decision 03:1x · night shepherd 03:05: minim5 batch-49319 · 4 of 5 «no commit reached»).
 // 12-15 02:42: five PR-repair goals (pr fields) ran as capsules. run-4625c7ec (REPAIR-45910-CORE) walked implement → gate → review
 // (agy ACP cancelled at 44 s · 0 chars · unobserved) → main-sync, which answered «worktree-completed» — si-pipeline had no main-sync
@@ -19,6 +20,7 @@
 //   r1 ②     (#46595 r1) no repair of this run and the owner moved the PR head → «not this repair» · never done · no CHILD_RESULT pr ·
 //            (r2) the same with the owner's commit fetched into this repo (present here · above the PR head) → still not done.
 import { execFileSync } from 'node:child_process';
+import type { RepairRecovery } from '../../../worker/repair-recovery.js';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,7 +33,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const REPLAY = [45814, 45857, 45910, 45934, 45959] as const;
 type FinishedChild = (checkout: string, base: string) => Promise<{ stage: string; ok: boolean }>;
-type Mode = FinishedChild | 'repair' | 'failed' | 'moved' | 'merged' | 'commit-fails' | 'foreign-move' | 'foreign-fetched';
+type Mode = FinishedChild | 'detached-failed' | 'push-refused' | 'repair' | 'failed' | 'moved' | 'merged' | 'commit-fails' | 'foreign-move' | 'foreign-fetched';
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   env: { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim@example.invalid', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim@example.invalid' } }).trim();
 
@@ -60,7 +62,9 @@ export interface RepairWorld {
   readonly states: Map<number, string>;
   readonly starts: number;
   readonly heads: Map<number, string>;
-  spawn(pr: number | null, mode: Mode): Promise<{ state: string; reason: string; last: string; argv: readonly string[] }>;
+  spawn(pr: number | null, mode: Mode, recovery?: RepairRecovery): Promise<{ state: string; reason: string; last: string; argv: readonly string[] }>;
+  refusedTip(): string;
+  gateEnv(): Readonly<Record<string, string>>;
   remoteHead(pr: number): string;
   parentOf(sha: string): string;
   has(sha: string, path: string): boolean;
@@ -75,6 +79,11 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
   const remote = join(root, 'remote.git'); const repo = join(root, 'repo'); const owner = join(root, 'owner');
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, repo], { stdio: 'ignore' });
+  for (const n of prs) {
+    writeFileSync(join(repo, `pr-${n}.test.ts`), 'test("adjacent", () => {});');
+    writeFileSync(join(repo, `consumer-${n}.test.ts`), `import './pr-${n}.js'; test("imports", () => {});`);
+  }
+  writeFileSync(join(repo, 'other.test.ts'), 'throw Error("unrelated test ran")');
   writeFileSync(join(repo, 'base.txt'), 'base\n');
   // HAND-PR-CHANGED-TSC-RED (#48306): a capsule push runs the repo's changed-TypeScript gate in a pre-push hook. The fixture repo
   // carries a passing stand-in for that gate so the repair push is judged like the real repo's (a repo without it refuses TS pushes).
@@ -91,16 +100,27 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
   git(repo, 'checkout', '-q', '--detach', 'origin/main');
   execFileSync('git', ['clone', '-q', remote, owner], { stdio: 'ignore' });
   const remoteHead = (n: number) => git(repo, 'ls-remote', 'origin', `refs/heads/OP/sim-pr-${n}`).split(/\s+/)[0] ?? '';
+  const base = git(repo, 'rev-parse', 'origin/main');
+  let gateEnv: Readonly<Record<string, string>> = {};
   const states = new Map<number, string>();
   let starts = 0;
   let mode: Mode = 'repair'; let argvSeen: readonly string[] = [];
+  let refused = '';
+  const workers = new Map([['hand-source', repo]]);
   const host: ChildHarnessHost = {
-    git: realChildHarnessHost.git,
+    git(cwd, args) {
+      if (mode === 'push-refused' && args.includes('push')) {
+        refused = git(cwd, 'rev-parse', 'HEAD');
+        throw new Error('simulated refusal');
+      }
+      return realChildHarnessHost.git(cwd, args);
+    },
     rssBytes: () => null,
     prExists: () => true,
     openDraftPr: () => { throw new Error('a repair never opens a PR'); },
-    prHead: (n) => (heads.has(n) ? { branch: `OP/sim-pr-${n}`, head: remoteHead(n), state: states.get(n) ?? 'OPEN', crossRepository: false } : null),
-    start(argv, cwd) {
+    prHead: (n) => (heads.has(n) ? { base, branch: `OP/sim-pr-${n}`, head: remoteHead(n), state: states.get(n) ?? 'OPEN', crossRepository: false } : null),
+    start(argv, cwd, env) {
+      gateEnv = env;
       starts++;
       argvSeen = argv;
       const b = argv.indexOf('--base'); const base = b >= 0 ? argv[b + 1]! : '';
@@ -138,6 +158,8 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
             writeFileSync(join(at, `pr-${pr}.ts`), `export const pr${pr} = 3; // the rest of the fix\n`);
             writeFileSync(join(git(at, 'rev-parse', '--absolute-git-dir'), 'index.lock'), '');
           }
+          if (mode === 'detached-failed') git(at, 'checkout', '-q', '--detach');
+          if (mode === 'detached-failed') { stage = 'gate-failed'; ok = false; }
           if (mode === 'failed') { stage = 'aborted'; ok = false; }
           if (mode === 'moved') {
             git(owner, 'fetch', '-q', 'origin'); git(owner, 'checkout', '-q', '-B', `OP/sim-pr-${pr}`, `origin/OP/sim-pr-${pr}`);
@@ -152,14 +174,28 @@ export function repairWorld(root: string, prs: readonly number[]): RepairWorld {
       return child as unknown as ChildProcess;
     },
   };
-  const d = createChildHarnessFleetDriver(host, { afterDone: null });
+  const d = createChildHarnessFleetDriver(host, { afterDone: null, recoverySource: host => {
+    const path = workers.get(host);
+    if (!path) throw new Error('Unknown fixture host ' + host);
+    return path;
+  },
+    // Replay the historical gate refusal even though current policy can push gate failures.
+    repairPushDecision: (end, policy) => mode !== 'detached-failed' && repairPushStage(end, policy) !== null });
   const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
   return {
     heads, states, get starts() { return starts; },
-    async spawn(pr, m) {
+    refusedTip: () => refused,
+    gateEnv: () => gateEnv,
+    async spawn(pr, m, recovery) {
+      let worker = repo;
+      if (recovery || (pr && m === 'repair' && this.checkout(pr))) {
+        worker = mkdtempSync(join(root, 'other-worker-'));
+        execFileSync('git', ['clone', '-q', remote, worker]);
+      }
+      if (m === 'push-refused') workers.set('hand-free', worker);
       mode = m;
       const s = await d.spawn({ goal: pr ? `LAND-REPAIR-${pr} — fix the r1 core findings` : 'SIM-PLAIN-GOAL — a goal without a pr field', owner: 'sim',
-        params: { repo, goalId: pr ? `LAND-REPAIR-${pr}` : 'SIM-PLAIN-GOAL', ...(pr ? { repairPr: pr } : {}) } }, policy, () => {});
+        params: { repo: worker, recovery, goalId: pr ? `LAND-REPAIR-${pr}` : 'SIM-PLAIN-GOAL', ...(pr ? { repairPr: pr } : {}) } }, policy, () => {});
       await d.cleanup!(s.ref, policy);
       const e = d.end(s.ref)!;
       return { state: e.state, reason: e.reason, last: e.reply.split('\n').at(-1) ?? '', argv: argvSeen };

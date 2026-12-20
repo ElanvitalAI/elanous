@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { brain, livePorts, loadDoctor, observe } from './live.js';
-import { chooseWithin, decide, draft, type BrainVerdict, type Candidate, type Draft, type Facts, type NonBindingRed } from './index.js';
+import { chooseWithin, decide, draft, symptomCount, type BrainVerdict, type Candidate, type Draft, type Facts, type NonBindingRed } from './index.js';
 import { cycle, doctorHome, handoff, ongoingCandidate, verify, type Episode } from './cycle.js';
 
 interface Context {
@@ -93,7 +93,11 @@ export async function runDoctorNode(context: Context, io = { observe, brain }, c
     }
     case 'verify': {
       // Each registered tick observes again. Due dates do not keep an execution open between ticks.
-      const failed = verify(root, facts, policy, ports);
+      const symptom = (cause: string) => {
+        const row = config.risk.bottlenecks.find(candidate => candidate.id === cause);
+        return row ? symptomCount(row, facts.risk) : null;
+      };
+      const failed = verify(root, facts, policy, ports, symptom);
       const report = context.outputs.act?.report;
       if (!report) throw new Error('Prescription cycle report is missing');
       const open = openExhausted(root, facts.at);

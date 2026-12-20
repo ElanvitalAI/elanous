@@ -209,7 +209,10 @@ export function pickHandModel(tier: DifficultyTier, usedShare: (provider: string
   const headroom = (m: HandPlanModel): 'yes' | 'unknown' | 'no' => {
     const used = shareOf(m.provider);
     if (used === null) return 'unknown';
-    if (used < cap) return 'yes';
+    // LLM-CURVE-BYPASS-PATHS: under the account cap but turned off by the usage curve = no headroom.
+    const curve = (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).curveFactorFor(m.provider, used * 100);
+    if (used < cap && curve > 0) return 'yes';
+    if (used < cap) { say(`${m.provider} at ${Math.round(used * 100)}% — usage curve ×0`); return 'no'; }
     say(`${m.provider} at ${Math.round(used * 100)}% (cap ${Math.round(cap * 100)}%)`);
     return 'no';
   };

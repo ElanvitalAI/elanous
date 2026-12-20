@@ -14,7 +14,7 @@ import { createClassifyFailureHandler } from '../../graph-runner/classify-failur
 import type { ShardCarry } from '../no-spin/verdict-carry.js';
 import { createTrainCheck } from './check.js';
 import { adaptPolicy, ledgerSignals, signalSince, type TrainSituations } from './adapt.js';
-import { actDetail, classify, refusalWindow, superviseRefusals, type SuperviseAct } from './refusals.js';
+import { actDetail, applyTaxonomyRemedies, classify, refusalWindow, superviseRefusals, type SuperviseAct, type TaxonomyRemedyPorts } from './refusals.js';
 import { carClass, carRisk, composeTrain, infraRedOf, isolateRed, prefixLengths, prefixOutcome, staleReason, trainKpis, trainSkipsIsolation, type Car, type Deferred, type LandTrainPolicy, type Probe, type ShardKind } from './plan.js';
 
 import type { FreshnessFacts, FreshnessReason, StaleDivert } from './plan.js';
@@ -125,7 +125,7 @@ export interface TrainPorts {
   slimLedgerRun?(): { record(event: Record<string, unknown>): void; finish(): void };
   // ── v2 ──
   /** Map-reduce check shards: the pool and one shard run on one host. Absent = the combined check() port. */
-  shards?: { pool(): Promise<PoolHost[]>; run(shard: ShardKind, host: PoolHost, commit: string, main: string, cars: readonly Car[], signal?: AbortSignal): Promise<ShardResult> };
+  shards?: { pool(): Promise<PoolHost[]>; ratchetPool?(cars: readonly Car[]): PoolHost[]; run(shard: ShardKind, host: PoolHost, commit: string, main: string, cars: readonly Car[], signal?: AbortSignal, gates?: readonly string[]): Promise<ShardResult> };
   /** Same tree (speculation is reused only when main moved to exactly the train it was built on). Absent = no speculation. */
   sameTree?(a: string, b: string): Promise<boolean>;
   /** The LLM brain for classify-red (graph runner deps.callLLM). Absent = the deterministic heuristic. */
@@ -176,7 +176,9 @@ export interface TrainPorts {
    * tail (receipt · decision refusals) next to this run ledger · `post` = one signal-board line to the act's address (repair · hitl ·
    * reroute) · `upOf` = liaison-map actors.<id>.up · `kpi` = the supervision KPI file the train manager's agent.yaml reads.
    */
-  supervise?: { readonly accountable: string; rows(): readonly Record<string, unknown>[]; post(act: SuperviseAct, detail: string): string; upOf(id: string): string | null; kpi(k: Record<string, number>, line: string): void };
+  supervise?: { readonly accountable: string; rows(): readonly Record<string, unknown>[]; post(act: SuperviseAct, detail: string): string; upOf(id: string): string | null; kpi(k: Record<string, number>, line: string): void;
+    /** TM-LEVERS-FROM-REFUSAL-TAXONOMY: the universe the taxonomy remedy writes into ⊕ the three levers. Absent = the signal line only (the old door). */
+    remedy?: Pick<TaxonomyRemedyPorts, 'stateRoot' | 'levers' | 'policy'>; };
   /** KNOB-LEDGER (ELAN-V2 · knob-gate.ts): the one knob ledger of the train manager — a change is one row, verified at verify_at,
    *  frozen after the policy's no-effect count (its situation stops moving the knob) ⊕ one Rx to the parent. Absent = no gate. */
   knobs?: { readonly elan: string; parent(): string; policy(): ElanLedgerPolicy; read(): KnobRow[]; append(rows: readonly KnobRow[]): void; escalate(rows: readonly RxRow[]): void };
@@ -362,7 +364,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       // 12-04 08:1x live lesson: a car that conflicts with main itself was requeued and rebuilt 7× in 3 min (checks 0). It parks
       // until a new head (merged main · smart merge or the author) with a GREEN receipt; a conflict only with another car still requeues.
       out.sentBack.push({ pr: c.car.pr, why: rep?.requested ? `smart merge requested: ${rep.note}` : `conflict in train: ${c.why}`, ...(c.withMain ? { park: { head: c.car.head } } : {}) });
-      ports.ledger({ event: 'train.conflict', pr: c.car.pr, why: c.why, ...(rep ? { repair: rep } : {}) });
+      ports.ledger({ event: 'train.conflict', pr: c.car.pr, head: c.car.head, why: c.why, ...(rep ? { repair: rep } : {}) });
     }
   };
   const divert = (car: Car, facts: FreshnessFacts, why: FreshnessReason, detail: string): void => {
@@ -539,6 +541,13 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
             if (act.to && act.act !== 'cleared' && act.act !== 'learn') { try { key = sv.post(act, actDetail(act, sv.accountable, s.now, t.topN)); } catch (e) { key = `refused: ${String(e).slice(0, 120)}`; } }
             ports.ledger({ event: 'train.supervise', supervisor: situations.supervisor, ...act, ...(key ? { key } : {}) });
             acts++;
+          }
+          // TM-LEVERS-FROM-REFUSAL-TAXONOMY: every open pattern pulls its own lever or leaves one Rx row (cause · due · verify).
+          if (sv.remedy) {
+            try {
+              const remedies = applyTaxonomyRemedies(s.acts, { ...sv.remedy, history, now: new Date(nowMs) });
+              for (const r of remedies) ports.ledger({ event: 'train.taxonomy', code: r.code, category: r.category, owner: r.owner, lever: r.lever, pulled: r.pulled, why: r.why.slice(0, 300), ...(r.rx ? { rx: r.rx } : {}) });
+            } catch (e) { ports.ledger({ event: 'train.taxonomy', act: 'error', reason: String(e).slice(0, 200) }); }
           }
           const lead = s.now.top[0];
           sv.kpi({ ...s.kpi }, `열차 감독: 1h 거절 ${s.now.total} · 1위 ${lead ? `${lead.code} ${lead.count}` : '-'} · 행동 ${s.acts.map(x => `${x.act}→${x.to ?? '-'}`).join(' · ') || '없음'}`
@@ -1038,15 +1047,17 @@ export interface RunLandTrainOptions {
    * hour isolating the rest (run mxj8crb2: 45423 diverted 17:05 Z · run ended 18:23 Z · 8 canvas PRs on its files skipped the whole
    * time). The serve frees that car's files for other trains then, not at the run's end. Absent = the old run-end release.
    */
-  onCarLeft?(pr: number): void;
+  onCarLeft?(pr: number, outcome: CarOutcome): void;
 }
 
+export type CarOutcome = 'landed' | 'diverted' | 'held' | 'culprit' | 'dropped' | 'requeued';
+
 /** A result list whose every push tells `left` which car has its outcome (TRAIN-CAR-LEFT-FREES-FILES). */
-function leaving<T extends { pr: number }>(left: (pr: number) => void, rows: T[] = []): T[] {
+function leaving<T extends { pr: number }>(left: (pr: number, outcome: CarOutcome) => void, outcome: CarOutcome, rows: T[] = []): T[] {
   const push = rows.push.bind(rows);
   rows.push = (...xs: T[]) => {
     const n = push(...xs);
-    for (const x of xs) { try { left(x.pr); } catch { /* a release hook never fails the run */ } }
+    for (const x of xs) { try { left(x.pr, outcome === 'requeued' && 'park' in x && x.park ? 'held' : outcome); } catch { /* a release hook never fails the run */ } }
     return n;
   };
   return rows;
@@ -1070,8 +1081,8 @@ export async function runLandTrain(queue: readonly Car[], ports: TrainPorts, pol
   const out = emptyTrainResult();
   if (opts.onCarLeft) {
     const left = opts.onCarLeft;
-    out.landed = leaving(left, out.landed); out.refused = leaving(left, out.refused); out.culprits = leaving(left, out.culprits);
-    out.sentBack = leaving(left, out.sentBack); out.staleDiverts = leaving(left, out.staleDiverts ?? []);
+    out.landed = leaving(left, 'landed', out.landed); out.refused = leaving(left, 'dropped', out.refused); out.culprits = leaving(left, 'culprit', out.culprits);
+    out.sentBack = leaving(left, 'requeued', out.sentBack); out.staleDiverts = leaving(left, 'diverted', out.staleDiverts ?? []);
   }
   const slim = ports.slimLedgerRun?.();
   const runPorts: TrainPorts = slim ? new Proxy(ports, {

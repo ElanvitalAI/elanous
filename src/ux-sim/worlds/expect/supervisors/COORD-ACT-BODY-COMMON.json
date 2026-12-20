@@ -4,6 +4,7 @@
     "supervisors/COORD-ACT-BODY-COMMON": {
       "expect": "green",
       "greenSince": "2026-12-17 COORD-ACT-BODY-COMMON",
+      "cell": "COORD-ACT-BODY-COMMON",
       "reason": "A coordinator whose own flow KPI is breached (target in force) pulls its own lever on its own tick under the act-door contract: the undo snapshot is written before the pull, intent before result, the pull is verified on the same KPI after its settle window, a settling / capped / refused / crashed / unauthorized / unwired lever hands the tick to the next lever, and with none left ONE Rx row per hour climbs TC → COS → OP with every reason. A torn self ledger is an incident with act 0; an unmeasured or met KPI acts 0; the TC-row hook's pull of the same door shares its settle window; the shared tick door prints the line and stays fail-open."
     }
   }

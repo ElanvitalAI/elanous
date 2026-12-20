@@ -74,8 +74,9 @@ export function readRxStrict(path: string): { rows: RxRow[]; why: string | null 
   return bad ? { rows: [], why: `${bad} unparsable line(s) (first at line ${first})` } : { rows: [...latest.values()], why: null };
 }
 
-/** Live: the rows `actor` still owes (open · assigned · handoff) on every declared organ's Rx ledger. */
-export function owedRx(stateRoot: string, actor: string, organIds?: readonly string[]): OwedRxRead {
+/** Live: the rows `actor` still owes (open · assigned · handoff) on every declared organ's Rx ledger.
+ * The sub hook can also inspect spent rows for structural cards without reopening them for other readers. */
+export function owedRx(stateRoot: string, actor: string, organIds?: readonly string[], options: { includeEscalated?: boolean } = {}): OwedRxRead {
   // ELAN-BODYLESS-ORGAN-RUNTIME: the resident runtime's own ladder ledger (kit/elan-resident/ladder.ts LADDER_ORGAN) is read with the organs
   const ids = organIds ?? [...loadOrgans().flatMap(o => (o.spec ? [o.spec.id] : [])), 'elan-contract'];
   const p = loadElanLedgerPolicy();
@@ -84,7 +85,7 @@ export function owedRx(stateRoot: string, actor: string, organIds?: readonly str
   for (const organ of ids) {
     const r = readRxStrict(rxPath(stateRoot, 'organ', { organ }, p));
     if (r.why) { unreadable.push({ organ, why: r.why }); continue; }
-    for (const x of r.rows) if (x.actor.toUpperCase() === who && OWED.has(x.status)) rows.push({ ...x, organ });
+    for (const x of r.rows) if (x.actor.toUpperCase() === who && (OWED.has(x.status) || (options.includeEscalated && x.status === 'escalated'))) rows.push({ ...x, organ });
   }
   return { rows, unreadable };
 }

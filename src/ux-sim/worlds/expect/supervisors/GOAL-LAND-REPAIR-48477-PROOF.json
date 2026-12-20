@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48477-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 LAND-REPAIR-48477",
+      "reason": "PR #48477 keeps goal clear persistence and restart green and the landing tick lands the repaired head once with a same-head green receipt."
+    }
+  }
+}

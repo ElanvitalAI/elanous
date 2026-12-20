@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { resourceFacts, type HostHealth, type ResourceFacts } from '../kit/resource-facts/index.js';
+import { curveFactorFor } from '../kit/resource-facts/llm-mix.js';
 
 export type MidrunTier = 'hard' | 'medium' | 'easy';
 export type MidrunRebindTrigger = 'ttl-expired' | 'heartbeat-stale' | 'host-down' | 'brain-exhausted';
@@ -283,6 +284,7 @@ export function rebindMidrunLease(
       const acctName = route.accounts[0] ?? 'default';
       const used = usage.get(`${route.provider}:${acctName}`.toLowerCase()) ?? usage.get(acctName.toLowerCase());
       if (route.cost === 'subscription' && used !== undefined && used >= capPct) continue;
+      if (route.cost === 'subscription' && curveFactorFor(route.provider, used ?? null) <= 0) continue; // LLM-CURVE-BYPASS-PATHS
       found = {
         routeId,
         provider: route.provider,

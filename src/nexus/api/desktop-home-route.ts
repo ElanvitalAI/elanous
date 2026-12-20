@@ -90,6 +90,7 @@ export interface DesktopHomeBody {
   readonly needsYou: Panel<DesktopHomeCard> & { readonly otherOpen?: number };
   readonly working: { readonly workers: Panel<DesktopHomeWork>; readonly elans: Panel<DesktopHomeWork>; readonly organs?: Panel<DesktopHomeWork> };
   readonly noticed: Panel<DesktopHomeNoticed>;
+  readonly graphKindUsage?: { readonly unreadable: number; readonly error?: string; readonly runs: readonly { readonly graphId: string; readonly runId: string; readonly kindUsage: NonNullable<import('../../graph-runner/runner-types.js').GraphRunState['kindUsage']>; readonly kindDistribution: import('../../graph-runner/runner-types.js').GraphRunState['kindDistribution'] }[] };
 }
 
 /** Closed, actionable alternatives only. Generic permission prompts are not decision cards. */
@@ -204,9 +205,20 @@ export async function desktopHomeBody(deps: DesktopHomeDeps): Promise<DesktopHom
     }
   }
 
+  let graphKindUsage: DesktopHomeBody['graphKindUsage'];
+  if (deps.stateRoot) {
+    try {
+      const { listGraphRuns } = await import('../../graph-runner/runner.js');
+      const ledger = listGraphRuns(deps.stateRoot);
+      graphKindUsage = { unreadable: ledger.unreadable, runs: ledger.runs.flatMap(run => run.kindUsage ? [{ graphId: run.graphId, runId: run.runId, kindUsage: run.kindUsage, kindDistribution: run.kindDistribution }] : []) };
+    } catch {
+      graphKindUsage = { unreadable: 0, runs: [], error: 'graph run source unavailable' };
+    }
+  }
   return {
     ok: true,
     at: now.toISOString(),
+    ...(graphKindUsage ? { graphKindUsage } : {}),
     needsYou,
     working: { workers, elans, ...(organs ? { organs } : {}) },
     noticed,

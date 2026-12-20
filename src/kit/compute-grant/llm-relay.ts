@@ -61,12 +61,23 @@ export function seatTokenOf(request: Request): string | null {
 const PASS_HEADERS = ['content-type', 'accept', 'anthropic-version', 'anthropic-beta', 'openai-beta', 'x-stainless-helper-method'];
 const PASS_BACK = ['content-type', 'cache-control', 'retry-after', 'request-id', 'x-request-id', 'openai-processing-ms'];
 
+// Direct-key grants keep their existing key and brain handoff. Only the Responses route
+// may use it, and only against the same provider origin as the issuing policy.
+export function classResponsesSurface(policy: GrantPolicy, provider: string) {
+  const spec = policy.llmKeys[provider];
+  const surface = policy.llmKeys['openrouter-relay']?.surfaces.openai;
+  if (provider === 'openrouter' && spec?.delivery === 'key' && surface?.maxOutputTokens &&
+      surface.pinModel && surface.upstream + '/v1' === spec.apiBase) return surface;
+  return undefined;
+}
+
 export function makeLlmRelay(deps: LlmRelayDeps) {
   const doFetch: Fetch = deps.fetch ?? ((u, i) => fetch(u, i));
   const now = deps.now ?? Date.now;
   const maxBody = deps.maxBodyBytes ?? 16 * 1024 * 1024;
   /** seat id → its key, in memory only · a mint in flight is shared so two first calls never mint twice */
   const keys = new Map<string, { key: string; keyId: string }>();
+  const creditBlocked = new Set<string>();
   const minting = new Map<string, Promise<{ ok: true; key: string } | { ok: false; code: string }>>();
   const audit = (row: LlmRelayAudit) => { try { deps.record(row); } catch { /* audit never blocks a call */ } };
 
@@ -111,7 +122,8 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       return r.ok ? { ok: true } : r;
     },
     /** Forget the seat's key (the seat was given back / revoked — its key is switched off by the caller). */
-    forget(seatId: string): void { keys.delete(seatId); },
+    forget(seatId: string): void { keys.delete(seatId); creditBlocked.delete(seatId); },
+    creditBlocked(seatId: string): boolean { return creditBlocked.has(seatId); },
 
     async handle(request: Request): Promise<Response | null> {
       const url = new URL(request.url);
@@ -121,13 +133,17 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       const surfaceId = m[1]!;
       const path = m[2]!;
       const token = seatTokenOf(request);
-      const seat = token ? deps.store.seatByToken(token) : null;
+      const responses = surfaceId === 'openai' && path === 'v1/responses' && request.method === 'POST';
+      const direct = !token && responses ? /^Bearer\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1] : undefined;
+      const seat = token ? deps.store.seatByToken(token) : direct ? deps.store.seatByLiveKey(direct) : null;
       const grant = seat ? deps.store.grant(seat.grant_id) : null;
       const no = (code: string, status?: number) => { audit({ event: 'llm', grant: grant?.id, seat: seat?.id, surface: surfaceId, outcome: 'refused', code, ms: now() - started }); return refuse(surfaceId, code, status); };
       const refusal = seatRefusal(grant, seat);
       if (refusal) return no(refusal);
-      const spec = deps.policy().llmKeys[grant!.provider];
-      const surface: LlmSurfaceSpec | undefined = spec?.delivery === 'relay' ? spec.surfaces[surfaceId] : undefined;
+      const policy = deps.policy();
+      const spec = policy.llmKeys[grant!.provider];
+      const surface: LlmSurfaceSpec | undefined = direct ? classResponsesSurface(policy, grant!.provider)
+        : spec?.delivery === 'relay' ? spec.surfaces[surfaceId] : undefined;
       if (!spec || !surface) return no('not-relayed');
       const imagePath = !!surface.image && path === surface.image.path;
       if (!imagePath && !surface.paths.some((re) => new RegExp(`^(?:${re})$`).test(path))) return no('path-not-allowed');
@@ -169,7 +185,8 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
           if (!surface.pinModel && surface.models.length && (typeof parsed?.model !== 'string' || !surface.models.includes(parsed.model))) return no('model-not-allowed');
         }
       }
-      const k = await seatKey(grant!, seat!, spec);
+      const k = direct ? { ok: true as const, key: direct } : await seatKey(grant!, seat!, spec);
+      if (responses && !k.ok && ['seat-cap-reached', 'budget-exhausted'].includes(k.code)) creditBlocked.add(seat!.id);
       if (!k.ok) return no(k.code, k.code === 'provider-error' ? 502 : undefined);
 
       const headers = new Headers();
@@ -182,6 +199,8 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
         audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', code: 'provider-error', ms: now() - started, detail: maskKey((e as Error)?.message ?? String(e), k.key), ...(pinned ? { model: pinned } : {}) });
         return refuse(surfaceId, 'provider-error', 502);
       }
+      if (responses && res.status === 402) creditBlocked.add(seat!.id);
+      if (responses && res.ok) creditBlocked.delete(seat!.id);
       // the provider refused the key (switched off by a sync / revoke): forget it — the next call re-checks the seat and mints anew
       if (res.status === 401 || res.status === 403) keys.delete(seat!.id);
       const back = new Headers({ 'cache-control': 'no-store' });
@@ -197,7 +216,8 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       if (!res.ok) {
         // an error text is read whole and masked (a provider may echo what it was given) — never streamed raw
         const text = maskKey(await res.text().catch(() => ''), k.key, 4000);
-        audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', status: res.status, ms: now() - started, detail: text.slice(0, 200), ...(pinned ? { model: pinned } : {}) });
+        if (responses && res.status === 403 && /key limit exceeded/i.test(text)) creditBlocked.add(seat!.id);
+        audit({ event: 'llm', grant: grant!.id, seat: seat!.id, surface: surfaceId, outcome: 'error', status: res.status, ms: now() - started, detail: res.status === 402 ? 'class-credit' : text.slice(0, 200), ...(pinned ? { model: pinned } : {}) });
         if ((res.status === 402 || res.status === 403) && /key limit exceeded/i.test(text)) return refuse(surfaceId, 'seat-cap-reached');
         if (res.status === 401 && /user not found/i.test(text)) return refuse(surfaceId, 'seat-revoked');
         return new Response(text, { status: res.status, headers: back });

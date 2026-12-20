@@ -190,6 +190,10 @@ function failuresFor(health: HealthBook, policy: RoutePolicy, engine: string, cl
   return n;
 }
 
+/** LLM-CURVE-BYPASS-PATHS: the injected curve, else the live mix.yaml one (lazy — this module stays import-free). */
+const curveOf = (f?: (provider: string, usedPct: number | null) => number) => f
+  ?? ((provider: string, usedPct: number | null) => (require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js')).curveFactorFor(provider, usedPct));
+
 /** Pick the route for a use. `ref` (e.g. `40386@abcdef12`) scopes failure-count rules to one job. `exclude` = routes
  *  already tried by this caller (switch account / engine). */
 let vetoErrorLogged = false;
@@ -197,7 +201,9 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
   /** LLM-ACCOUNT-POLICY-YAML — the account decision's veto (credits OFF on a credits route · every account skipped): a reason, or null. */
   veto?: (def: RouteDef) => string | null;
   /** REVIEW-MIX-CLAUDE-ACP-HALF — engines to try first, in this order (the review-mix decision); the rest keep policy order. */
-  prefer?: readonly string[] }): Pick {
+  prefer?: readonly string[];
+  /** LLM-CURVE-BYPASS-PATHS — the usage-curve factor of a provider at a used % (absent = the live mix.yaml curve). */
+  curve?: (provider: string, usedPct: number | null) => number }): Pick {
   const { policy, use, nowMs } = input;
   const up = policy.uses[use];
   if (!up) return { use, route: null, def: null, skipped: [], via: 'none', alarm: `no routing policy for use «${use}»` };
@@ -205,6 +211,7 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
   const skipped: { route: string; reason: string }[] = [];
   type C = { id: string; def: RouteDef; used: number | null; healthy: boolean };
   const allowed: C[] = [];
+  const curveOff = new Set<string>();
   const rank = (id: string) => { const e = policy.routes[id]?.engine; const i = e && input.prefer ? input.prefer.indexOf(e) : -1; return i < 0 ? input.prefer?.length ?? 0 : i; };
   const order = input.prefer?.length ? [...up.order].sort((a, b) => rank(a) - rank(b)) : up.order;
   for (const id of order) {
@@ -227,6 +234,7 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
     allowed.push({ id, def, used: u.usedPct, healthy: h.healthy });
     if (!h.healthy) { skipped.push({ route: id, reason: `unhealthy: ${h.why}` }); continue; }
     if (u.usedPct !== null && u.usedPct >= policy.capPct) { skipped.push({ route: id, reason: `${u.usedPct}% used ≥ cap ${policy.capPct}%` }); continue; }
+    if (curveOf(input.curve)(def.provider, u.usedPct) <= 0) { skipped.push({ route: id, reason: `${u.usedPct}% used — usage curve ×0 (mix.yaml usage_curve)` }); curveOff.add(id); continue; }
     const rule = up.rules?.[id];
     if (rule?.maxUsedPct !== undefined && u.usedPct !== null && u.usedPct >= rule.maxUsedPct) { skipped.push({ route: id, reason: `${u.usedPct}% used ≥ rule max ${rule.maxUsedPct}%` }); continue; }
     // REVIEW-ROUTE-HONORS-MIX (대표 12-17 02:4x «grok 도 리뷰에 참여 가능» · OP 승인): the «fallback only after N× overload» rule is for a
@@ -248,8 +256,9 @@ export function pickRoute(input: { policy: RoutePolicy; use: string; usage: read
   }
   const reasons = skipped.map(s => `${s.route}: ${s.reason}`).join(' · ');
   if (up.whenAllDown === 'wait') return { use, route: null, def: null, skipped, via: 'wait', alarm: `🚨 [route ${use}] no candidate passed the policy — waiting (waiver path), not falling back · ${reasons}` };
-  const healthy = allowed.filter(c => c.healthy).sort(byCost);
-  const pick = healthy[0] ?? [...allowed].sort(byCost)[0];
+  const choosable = allowed.filter(c => !curveOff.has(c.id)); // LLM-CURVE-BYPASS-PATHS: the fallback never revives a curve-off payer
+  const healthy = choosable.filter(c => c.healthy).sort(byCost);
+  const pick = healthy[0] ?? [...choosable].sort(byCost)[0];
   if (!pick) return { use, route: null, def: null, skipped, via: 'none', alarm: `🚨 [route ${use}] no allowed candidate at all — ${reasons || 'empty order'}` };
   return { use, route: pick.id, def: pick.def, skipped, via: 'fallback',
     alarm: `🚨 [route ${use}] nothing passed the policy — using ${healthy[0] ? 'cheapest healthy' : 'cheapest allowed (none healthy)'} ${pick.id} (${pick.def.provider}/${pick.def.model}) · ${reasons}` };

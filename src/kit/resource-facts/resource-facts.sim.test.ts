@@ -2,23 +2,27 @@
 // A temp lease ledger + policy file; each seed writes one guardian/OP line (or policy edit) and asks every caller again
 // after the cache TTL. Callers = CALLERS below (the kit's own faces; migrated call sites join this list).
 // Seeds: ① guardian marks msb1 unhealthy → gone everywhere; marked healthy again → back · ② an owner declares minim5 off
-// in the world registry → gone · ③ OP reserves mbp in the policy file → gone until the policy clears it (a ledger «healthy» does not lift it)
+// in the world registry → gone · ③ OP reserves a capacity host in the policy file → gone until the policy clears it (a ledger «healthy» does not lift it)
 // · ④ a paid VM approved in the ledger becomes a gate host, revoked → gone.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
+import { retryHosts } from '../../cli/land-graph-cli.js';
+import { defaultRetryHosts, tscHostsFor } from '../../land-graph/red-receipt.js';
 import type { HostProbe } from '../../guardian-agent/hosts.js';
-import { FACTS_TTL_MS, resetResourceFactsCache, resourceFacts } from './facts.js';
+import { FACTS_TTL_MS, resetResourceFactsCache, resolveFacts, resourceFacts } from './facts.js';
 import { factGet } from './get.js';
-import { hostsFor, pickHost, type RoutePurpose } from './route.js';
+import { filterRoutable, hostsFor, pickHost, type RoutePurpose } from './route.js';
 
 let dir = ''; let ledger = ''; let policy = ''; let clock = 0;
 const T0 = Date.parse('2026-11-27T02:00:00.000Z');
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'resource-facts-sim-')); ledger = join(dir, 'events.jsonl'); policy = join(dir, 'policy.json');
   clock = T0; resetResourceFactsCache();
+  // Routing requires measured registry health; defaults alone are deliberately unmeasured.
+  recordWorldEvents(['msb1', 'minim5', 'minih'].map(host => line(host, 'loop:guardian', { meta: { health: 'healthy' } })), ledger);
 });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFactsCache(); });
 
@@ -26,7 +30,7 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFa
 const tick = () => { clock += FACTS_TTL_MS + 1_000; };
 const facts = () => resourceFacts({ policyFile: policy, ledgerPath: ledger, now: new Date(clock) });
 // msb1 is the least loaded so it wins whenever it is eligible — the hardest case for «stops picking it».
-const LOAD: Record<string, number> = { 'msb1': 0.5, minim5: 3, mbp: 4, 'minih': 5, gcp2: 0.1 }; // Source: R-TST36 synthetic per-host load fixture
+const LOAD: Record<string, number> = { 'msb1': 0.5, minim5: 3, 'cap-host': 4, 'minih': 5, gcp2: 0.1 }; // Source: R-TST36 synthetic per-host load fixture
 const probe = (h: string): HostProbe => ({ host: h, reachable: true, load1: LOAD[h] ?? 6, ncpu: 10, diskFreeMb: 30000 });
 
 const CALLERS: Record<string, (p: RoutePurpose) => readonly string[]> = {
@@ -70,25 +74,87 @@ test('seed ② an owner declares minim5 off in the world registry → every call
   expect(Object.entries(everyCallerSees('minim5')).filter(([, v]) => v)).toEqual([]);
 });
 
-test('seed ③ OP reserves mbp in the policy file → dropped; a guardian «healthy» line does not lift the reservation; clearing the policy does', () => {
-  writeFileSync(policy, JSON.stringify({ hosts: { mbp: { health: 'reserved', note: 'demo rehearsal' } } }));
+test('seed ③ OP reserves a capacity host in the policy file → dropped; a guardian «healthy» line does not lift the reservation; clearing the policy does', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { 'cap-host': { roles: ['test', 'gate', 'review', 'hand'], health: 'reserved', note: 'demo rehearsal' } } }));
   tick();
-  expect(Object.entries(everyCallerSees('mbp')).filter(([, v]) => v)).toEqual([]);
-  recordWorldEvents([line('mbp', 'loop:guardian', { meta: { health: 'healthy' } })], ledger);
+  expect(Object.entries(everyCallerSees('cap-host')).filter(([, v]) => v)).toEqual([]);
+  recordWorldEvents([line('cap-host', 'loop:guardian', { meta: { health: 'healthy', roles: ['test', 'gate', 'review', 'hand'] } })], ledger);
   tick();
-  expect(CALLERS.hostsFor!('pregate')).not.toContain('mbp');
+  expect(CALLERS.hostsFor!('pregate')).not.toContain('cap-host');
   writeFileSync(policy, JSON.stringify({}));
   tick();
-  expect(CALLERS.hostsFor!('pregate')).toContain('mbp');
+  expect(CALLERS.hostsFor!('pregate')).toContain('cap-host');
 });
 
 test('seed ④ a paid VM approved in the ledger becomes a gate host; approval revoked → gone', () => {
   expect(CALLERS.hostsFor!('pregate')).not.toContain('gcp2');
-  recordWorldEvents([line('gcp2', 'OP', { meta: { roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true } })], ledger);
+  recordWorldEvents([line('gcp2', 'OP', { meta: { registryHealth: 'ready', roles: ['test', 'gate', 'burst'], paid: true, paidApproved: true } })], ledger);
   tick();
   expect(CALLERS.pickHost!('pregate')).toEqual(['msb1']); // local before paid even when the VM is idler
   expect(CALLERS.hostsFor!('pregate')).toContain('gcp2');
   recordWorldEvents([line('gcp2', 'OP', { meta: { paidApproved: false } })], ledger);
   tick();
   expect(all(everyCallerSees('gcp2'), false)).toBe(true);
+});
+
+test('seed ⑤ configured retry hosts exclude retired and removed registry rows, including user@HOST', () => {
+  recordWorldEvents([
+    line('retired-box', 'GUARDIAN', { meta: { health: 'healthy', registryState: 'retired', roles: ['test', 'gate'] } }),
+    line('removed-box', 'GUARDIAN', { meta: { health: 'healthy', registryState: 'removed', roles: ['test', 'gate'] } }),
+  ], ledger);
+  const retryHosts = ['msb1', 'retired-box', 'worker@RETIRED-BOX', 'removed-box', 'worker@REMOVED-BOX', 'external'];
+  writeFileSync(policy, JSON.stringify({ retryHosts }));
+  const f = facts();
+  expect(f.hosts.map(h => h.host)).not.toContain('retired-box');
+  expect(f.hosts.map(h => h.host)).not.toContain('removed-box');
+  expect(f.retiredHosts?.map(h => [h.host, h.state])).toEqual([
+    ['removed-box', 'removed'], ['retired-box', 'retired'],
+  ]);
+  expect(defaultRetryHosts(f)).toEqual(['msb1', 'external']);
+  expect(f).toMatchObject({ registryRead: true });
+  for (const purpose of HEAVY) {
+    expect(filterRoutable(f.retryHosts, purpose, f, probe)).toEqual(['msb1', 'external']);
+  }
+});
+
+const retryPolicy = {
+  hosts: { msb1: { registryHealth: 'ready' } },
+  retryHosts: ['msb1', 'retired-box', 'worker@RETIRED-BOX'],
+} as const;
+
+test('seed ⑥ an unreadable ledger fails closed for all configured retry hosts', () => {
+  writeFileSync(policy, JSON.stringify(retryPolicy));
+  // A directory in place of the ledger deterministically exercises the real read failure (EISDIR).
+  const f = resourceFacts({ policyFile: policy, ledgerPath: dir, now: new Date(clock) });
+  expect(f.warnings.some(w => w.startsWith('world ledger unreadable'))).toBe(true);
+  expect(f.retiredHosts).toEqual([]);
+  expect(defaultRetryHosts(f)).toEqual([]);
+  for (const purpose of HEAVY) {
+    expect(filterRoutable(f.retryHosts, purpose, f, probe)).toEqual([]);
+  }
+  expect(f).toMatchObject({ registryRead: false });
+  const retries = retryHosts({ retryHosts: f.retryHosts }, f.retryHosts[0], f);
+  expect(retries).toEqual([]);
+  expect(tscHostsFor(0, retries)).toBe('');
+});
+
+test('seed ⑧ a synthetic ledger read failure fails closed without relying on warning text', () => {
+  const f = resolveFacts({ actors: null, policy: retryPolicy });
+  expect(f.registryRead).toBe(false);
+  expect(f.retiredHosts).toEqual([]);
+  expect(f.warnings.some(w => w.startsWith('world ledger'))).toBe(false);
+  expect(defaultRetryHosts(f)).toEqual([]);
+  for (const purpose of HEAVY) {
+    expect(filterRoutable(f.retryHosts, purpose, f, probe)).toEqual([]);
+  }
+});
+
+test('seed ⑦ a facts snapshot without retirement information fails closed for all hosts', () => {
+  const ready = resolveFacts({ actors: [], policy: retryPolicy });
+  expect(defaultRetryHosts(ready)).toContain(retryPolicy.retryHosts[0]);
+  const f = { ...ready, retiredHosts: undefined };
+  expect(defaultRetryHosts(f)).toEqual([]);
+  for (const purpose of HEAVY) {
+    expect(filterRoutable(f.retryHosts, purpose, f, probe)).toEqual([]);
+  }
 });

@@ -1,0 +1,16 @@
+schema: 1
+rules:
+  - id: fleet-capsule-chain
+    paths:
+      - src/worker/
+      - src/self-implement/
+      - src/kit/fleet-conductor/
+      - src/cli/universe-flags.ts
+      - src/llm/brain-relay/
+      - src/kit/brain-supply/
+      - src/git-fs/worktree.ts
+      - graphs/policies/fleet-conductor.yaml
+      - graphs/policies/remote-universe.yaml
+    scenes:
+      - src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts
+      - src/ux-sim/sim-world/fleet/capsule-e2e-repair.sim.test.ts

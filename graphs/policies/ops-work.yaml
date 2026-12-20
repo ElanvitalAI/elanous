@@ -39,7 +39,7 @@ step:
     text: '^[^\x00\n]{1,600}$'
     path: '^[A-Za-z0-9_./~-]{1,512}$'
     label: '^[A-Za-z0-9_.-]{1,64}$'
-    actor: '^[A-Za-z0-9:_.-]{1,64}$'
+    actor: '^(?:[A-Za-z0-9:_.-]{1,64}|graph:rail-on-landing/GUARDIAN)$'
 
 # ARG 구조 변경 상한(GRAPH-CAP-ENFORCE · effectiveCap = min(부모, 그래프, 노드)) — 변경 종류 → 요구 등급 · 처분.
 arg:

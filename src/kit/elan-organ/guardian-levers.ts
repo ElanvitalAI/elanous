@@ -27,7 +27,7 @@ import type { ReviewSwapState } from './rx-levers-bodies.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 export const GUARDIAN_ORGAN = 'guardian';
-export const GUARDIAN_LEVERS = ['rail-downgrade-guard', 'review-bin-supply'] as const;
+export const GUARDIAN_LEVERS = ['rail-downgrade-guard', 'review-bin-supply', 'harness-pod-pool-gate'] as const;
 /** #47535 r1f (OP 22:0x scope cut): the Pod pool is OBSERVE-only here — measured and proposed, never written (no act door · no write ·
  *  no undo · no lock). The write joins GUARDIAN-POD-POOL-GATE-WIRE with a shared atomic config door. */
 export const GUARDIAN_OBSERVE = ['harness-pod-pool-resize'] as const;
@@ -286,7 +286,7 @@ export function writeAppliedRecord(path: string, now: Date, door: string, applie
 /** #47535 r1d: the ONE undo door for a guardian pull (`eln guardian lever undo <undo-file>`) — by the door named in the undo file:
  *  review-bin-supply = undoReviewBin(its in-lock applied record · no record = refused) · harness-pod-pool-resize = the recorded `before`
  *  spec back through the same write port, only while the spec is still the recorded `wrote` · rail-downgrade-guard = nothing to undo. */
-export function undoGuardianPull(undo: string, ports: { readonly mix: () => ReviewMixPorts }): { readonly ok: boolean; readonly why: string } {
+export function undoGuardianPull(undo: string, ports: { readonly mix: () => ReviewMixPorts; readonly gate?: () => Pick<import('./guardian-pod-pool-gate.js').PoolGatePorts, 'casSpec'> }): { readonly ok: boolean; readonly why: string } {
   const a = readAppliedRecord(undo);
   if (!a.ok) {
     // no in-lock record: only a pull that never needed one (rail.now · a request) is «nothing to undo» — anything else is refused
@@ -295,6 +295,12 @@ export function undoGuardianPull(undo: string, ports: { readonly mix: () => Revi
     return { ok: false, why: a.why };
   }
   if (a.door === 'review-bin-supply') return undoReviewBin(ports.mix(), a.applied as ReviewBinApplied);
+  // GUARDIAN-POD-POOL-GATE-WIRE: CAS back to `before` only while the spec is still `wrote` (the shared config lock)
+  if (a.door === 'harness-pod-pool-gate') {
+    if (!ports.gate) return { ok: false, why: 'no pool gate port — not restored' };
+    const g = require('./guardian-pod-pool-gate.js') as typeof import('./guardian-pod-pool-gate.js');
+    return g.undoPoolGate(ports.gate(), a.applied as { before?: unknown; wrote?: unknown });
+  }
   return { ok: false, why: `unknown door ${String(a.door)} in the applied record` };
 }
 
@@ -380,6 +386,11 @@ export function liveRailPorts(): RailPorts {
 /** The lever body by id (live ports) · null = no body. */
 export function liveGuardianLever(id: string, arg: string | null, why: string, now: Date, stateRoot: string, pol: GuardianLeverPolicy = loadGuardianLeverPolicy()): GuardianLever | null {
   if (id === 'rail-downgrade-guard') return railDowngradeLever(liveRailPorts(), pol.rail, now, why);
+  if (id === 'harness-pod-pool-gate') {
+    const g = require('./guardian-pod-pool-gate.js') as typeof import('./guardian-pod-pool-gate.js');
+    const { userConfigPath } = require('../../user-config/path.js') as typeof import('../../user-config/path.js');
+    return g.podPoolGateLever(g.livePoolGatePorts(stateRoot, userConfigPath()), now);
+  }
   if (id === 'review-bin-supply') {
     return reviewBinLever(liveReviewMixPorts(stateRoot), arg, now);
   }

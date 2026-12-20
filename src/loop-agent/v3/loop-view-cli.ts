@@ -4,6 +4,7 @@
 // LOOP-TAB-TALK (대표 12-01 09:5x): the live tab is also a conversation — a «대화» section (the thread with the agent) and an input
 // line; Enter sends the person's line through the agent's own doors (loop-tab-talk.ts sayToLoopAgent · the speaker proof is
 // tabSpeakerVerdict) and the agent's reply joins the thread on its next tick. `--once` / `--json` stay read-only.
+import { watchIdleCpu } from '../../loops/tick-load.js';
 import { statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ALL_SEAT_BELL, seatBellDir, seatBellFile } from '../../msg/seat-bell.js';
@@ -297,6 +298,7 @@ export function registerViewCommand(loop: Command): void {
         const { runBoardTerminal } = await import('../../tui/board-terminal.js');
         const { decl } = resolveLoopTarget(cardsRoot(), target, org);
         const visibilityDir = process.env[LOOP_VIEW_VISIBILITY_DIR];
+        if (visibilityDir) close = watchView(stateRoot, visibilityDir, close);
         await runBoardTerminal(session, {
           ...loopViewBoardOptions(policy, () => agentHome(stateRoot, decl.id), msgPath, [decl.address, ...(decl.voices ?? [])]),
           ...(width ? { width } : {}), ...(height ? { height } : {}), mouse: true,
@@ -394,6 +396,7 @@ async function runOrganView(decl: OrganViewDecl, o: { once?: boolean; json?: boo
     const { runBoardTerminal } = await import('../../tui/board-terminal.js');
     const base = loopViewBoardOptions(policy, () => agentHome(stateRoot, captain.id), msgPath, [captain.address, ...(captain.voices ?? [])]);
     const visibilityDir = process.env[LOOP_VIEW_VISIBILITY_DIR];
+    if (visibilityDir) close = watchView(stateRoot, visibilityDir, close);
     await runBoardTerminal(session, {
       ...base,
       // the members' ledger dirs redraw the organ tab too (a member's row · a doctor episode)
@@ -403,4 +406,11 @@ async function runOrganView(decl: OrganViewDecl, o: { once?: boolean; json?: boo
       ...(visibilityDir ? { visibility: loopViewVisibility(visibilityDir) } : {}),
       colorize: colorizeLoopView });
   } catch (e) { console.error(`loop view: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { close(); }
+}
+
+function watchView(root: string, dir: string, close: () => void) {
+  let attached = true;
+  const unsubscribe = loopViewVisibility(dir).subscribe(visible => { attached = visible; });
+  const stop = watchIdleCpu('loop view', root, () => attached);
+  return () => { stop(); unsubscribe(); close(); };
 }

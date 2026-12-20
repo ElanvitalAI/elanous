@@ -281,11 +281,22 @@ export function liveRecoveryHold(stateRoot?: string, now = Date.now()): Recovery
 
 // ── cards (incident kit · owner OP → the crown ladder) ─────────────────────────────────────────────────────────────────────
 
-export function raiseCard(stateRoot: string, key: string, owner: string, by: string, detail: string, now: Date): string {
+export function raiseCard(
+  stateRoot: string,
+  key: string,
+  owner: string,
+  by: string,
+  detail: string,
+  now: Date,
+  postMail?: (from: string, key: string, to: string, body: string) => unknown,
+): string {
   try {
     const k = require('../incident/index.js') as typeof import('../incident/index.js');
     const live = require('../incident/live.js') as typeof import('../incident/live.js');
-    const io = live.liveIncidentIo(stateRoot, live.msgStoreMail(by));
+    const mail = postMail
+      ? (mailKey: string, to: string, body: string) => postMail(by, mailKey, to, body)
+      : live.msgStoreMail(by);
+    const io = live.liveIncidentIo(stateRoot, mail, { now: () => now });
     if (!io) return '사건 정책 없음 — 카드 미발행';
     const r = k.raise(io, { key, owner, by, detail }, now);
     return `카드 ${key} ${r.outcome}`;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-BG-SUBAGENT-WAIT-2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "The capsule waits for a managed child and hands off its result once. After process restart the session retains the receipt and no turn is replayed."
+    }
+  }
+}

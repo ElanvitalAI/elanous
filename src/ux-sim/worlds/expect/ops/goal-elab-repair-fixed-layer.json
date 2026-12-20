@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GOAL-ELAB-REPAIR-FIXED-LAYER": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-ELAB-REPAIR-FIXED-LAYER",
+      "reason": "Repair guidance and proof rows stay in scope; isolated providers remain fake."
+    }
+  }
+}

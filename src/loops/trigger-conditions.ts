@@ -802,7 +802,7 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
     case 'fact': {
       const f = facts(); const v = f[pred.fact];
       const met = v !== undefined && v !== null && (pred.equals !== undefined ? v === pred.equals : pred.in!.includes(v as Scalar));
-      const scope = pred.fact.startsWith('release.') ? `@${String(f['release.version'] ?? 'none')}` : '';
+      const scope = pred.fact.startsWith('rail.') && f['rail.edge'] ? `@${f['rail.edge']}` : pred.fact.startsWith('release.') ? `@${String(f['release.version'] ?? 'none')}` : '';
       const want = pred.equals !== undefined ? `=${String(pred.equals)}` : `∈{${pred.in!.join(',')}}`;
       return { met, key: `fact:${pred.fact}${want}${scope}`, evidence: `${pred.fact}=${JSON.stringify(v) ?? 'undefined'} (want ${want.slice(1)})` };
     }

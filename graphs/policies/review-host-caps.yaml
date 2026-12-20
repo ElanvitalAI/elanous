@@ -42,6 +42,7 @@ placement:
   remote_entry: '$HOME/.local/share/elanous/bin/elanous'   # the remote install (same install layout on every hand host)
   remote_config_dir: '$HOME/.elanous'                      # the remote operating universe (its own LLM sign-ins)
   # the remote checkout the review body diffs in = the host's HQ bare repo (resource-facts DEFAULT_HQ_REPO_SEGMENTS · not here)
+  loop_body_limit_sec: 390      # one deadline shared by both attempts, SSH waits and transfers
   ssh_connect_timeout_sec: 5
   hosts_tried_max: 3            # one review tries at most this many hosts per round (load order) before it waits
   wait_poll_sec: 60             # every host refused / unreachable → re-read the hosts after this long

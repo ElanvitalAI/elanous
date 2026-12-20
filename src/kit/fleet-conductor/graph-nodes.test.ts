@@ -6,7 +6,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodePass, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { capsuleLaunchEnv, dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodePass, nodeHarvest, nodePlace, nodeRead, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
 import { classifyEnvelope, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
 import { measureGoalTimeout } from './execution-yield.js';
@@ -18,6 +18,15 @@ import { simWorldScenarios as skipContractlessCells } from '../../ux-sim/sim-wor
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { simWorldScenarios as mergedDoneScene } from '../../ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.js';
 import { pregateVerdict } from './index.js';
+
+test('a conductor pin carries the brain but cannot stamp the remote capsule root', () => {
+  const policy = loadFleetConductorPolicy();
+  const brain = { ELANOUS_LLM_MODEL: 'hq:fixture', ELANOUS_LLM_PROVIDER: 'auto',
+    ELANOUS_BRAIN_RELAY_URL: 'https://relay.invalid', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture:fallback' };
+  const pin = { account: null, why: 'fixture', env: { ...brain, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+    ELANOUS_STATE_DIR: '/fixture/.elanous-test', ELANOUS_STATE_DIR_SOURCE: 'derived' } };
+  expect(capsuleLaunchEnv(policy, pin, true)).toEqual({ ...brain, ...policy.ship.env });
+});
 
 test('FLEET-GOAL-TIMEOUT-90-YIELD: the dominant phase of a 90-minute capsule is cut and boundary timings are not', () => {
   const timedOut = measureGoalTimeout([

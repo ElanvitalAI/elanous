@@ -46,6 +46,8 @@ export function planPodProvider(input: {
   codexCreditsStep?: boolean;
   /** grok «잔량» — `exhausted` 일 때만 grok 을 건너뛴다(「모른다」는 종전대로 grok · 돈을 쓰는 쪽으로 기울지 않는다). */
   grokQuota?: 'usable' | 'exhausted' | 'unknown';
+  /** LLM-CURVE-BYPASS-PATHS — grok's usage-curve factor now (0 = never the pod provider · absent = no gate). */
+  grokCurve?: number;
 }): PodProviderPlan {
   const accounts = planPodAccounts(input.codexCandidates, {
     excludeAt: input.excludeAt,
@@ -57,7 +59,7 @@ export function planPodProvider(input: {
   if (accounts.usable.length) return { provider: 'openai-codex', accounts: accounts.usable, excluded: accounts.excluded, grokSubscriptionEligible: input.grokSubscription, ...(accounts.creditAccounts ? { creditAccounts: accounts.creditAccounts } : {}) };
   const grokEligible = input.grokSubscription || (input.grokApiKey && input.grokApiKeyOptIn);
   const grokSkippedAsExhausted = input.codexCreditsStep === true && input.grokQuota === 'exhausted';
-  if (grokEligible && !grokSkippedAsExhausted) return { provider: 'grok', excluded: accounts.excluded, grokSubscriptionEligible: input.grokSubscription };
+  if (grokEligible && !grokSkippedAsExhausted && (input.grokCurve ?? 1) > 0) return { provider: 'grok', excluded: accounts.excluded, grokSubscriptionEligible: input.grokSubscription };
   if (input.codexCreditsStep === true) {
     // 체인 마지막 칸 — 크레딧 잔액이 «확인된» 계정만, 많은 순(모르면 안 쓴다 · 돈이라 fail-closed).
     const credit = creditCandidatesByBalance(input.codexCandidates, input.creditReserve ?? CODEX_CREDIT_RESERVE_DEFAULT, input.creditAccounts).map((c) => c.name);   // 회전 수집기와 같은 자

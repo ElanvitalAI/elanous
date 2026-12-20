@@ -16,13 +16,15 @@ import { maskKey, sanitizeOutput } from './providers.js';
 import type { GrantRow, GrantStore, RefusalCode, SeatRow } from './store.js';
 import { issueSeatKey, llmSetup, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import { ClassBundles, type MissingBenefit } from './class-bundle.js';
-import { relayToolSetup, type makeLlmRelay } from './llm-relay.js';
+import { lt } from 'semver';
+import { criticalFor, desktopFeed, desktopReport, type FeedFetch } from './desktop-hint.js';
+import { classResponsesSurface, seatTokenOf, relayToolSetup, type makeLlmRelay } from './llm-relay.js';
 
 function acceptsGrantProvider(job: GrantJobSpec, provider: string): boolean {
   return job.provider === provider || job.acceptsGrantProviders?.includes(provider) === true;
 }
 
-export interface GrantAuditRow { event: 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
+export interface GrantAuditRow { event: 'desktop' | 'preview' | 'redeem' | 'run' | 'me' | 'release' | 'file' | 'recover'; grant?: string; seat?: string; job?: string; outcome: 'ok' | 'refused' | 'error'; code?: string; costMicros?: number; seconds?: number; ms?: number; peer?: string | null; detail?: string; request_id?: string }
 
 export interface GrantRelayDeps {
   store: GrantStore;
@@ -38,6 +40,7 @@ export interface GrantRelayDeps {
   /** GRANT-CLASS-LLM-ALL-TOOLS — the class LLM relay (`/llm/…`): a `delivery: relay` grant's seats get a seat token, not a key */
   llm?: ReturnType<typeof makeLlmRelay>;
   now?: () => number;
+  feedFetch?: FeedFetch;
   /** GRANT-MESHY-GLB-KEEP — result files copied to this machine after settle (files.ts) · absent = provider links as given */
   files?: GrantFiles;
 }
@@ -228,8 +231,33 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
   };
   const audit = (row: GrantAuditRow) => { try { deps.record(row); } catch { /* audit never blocks a run */ } };
 
+  const feed = desktopFeed(deps.feedFetch, now);
   return {
     async handle(request, onLongRun) {
+      const path = new URL(request.url).pathname;
+      const hello = path === '/v1/desktop/hello' && request.method === 'GET';
+      const report = desktopReport(request);
+      if (!report && !hello) return route(request, onLongRun);
+      const token = path.startsWith('/llm/') ? seatTokenOf(request) : bearer(request);
+      const seat = token ? deps.store.seatByToken(token) : null;
+      const hint = deps.policy().desktopHint;
+      if (report && seat && !seat.revoked_at && !seat.released_at) {
+        try { deps.store.recordDesktop(seat, report, hint.recordMinIntervalMs); }
+        catch { audit({ event: 'desktop', outcome: 'error', seat: seat.id, grant: seat.grant_id }); }
+      }
+      const latest = report ? feed.cached(hint.pointerCacheMs)?.[report.platform] ?? null : null;
+      const response = hello ? null : await route(request, onLongRun);
+      const critical = !!report && criticalFor(report.version, hint.criticalMinConfig);
+      const result = response ?? (!seat ? refuse('unknown-seat')
+        : seat.revoked_at || seat.released_at ? refuse('seat-revoked') : json({ latest, critical }));
+      if (report && latest && lt(report.version, latest)) {
+        result.headers.set('x-elanous-desktop-latest', latest + (critical ? '; critical' : ''));
+      }
+      return result;
+    },
+  };
+
+  async function route(request: Request, onLongRun?: () => void): Promise<Response> {
       const url = new URL(request.url);
       const policy = deps.policy();
       const peer = deps.peer(request);
@@ -371,7 +399,9 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat, policy.jobs),
               // what the code gives, named by the server — the device picks the handler by `kind` (code-benefits.ts)
               benefit: { kind: 'provider-credential', name: grant.label, until: issued.issued.expiresAt },
-              llm: { ...llmSetup(spec, grant), key: issued.issued.key, limit: usd(issued.issued.limitMicros), expiresAt: issued.issued.expiresAt } });
+              llm: { ...llmSetup(spec, grant),
+                ...(deps.llm && classResponsesSurface(policy, grant.provider) ? { codexRelay: true } : {}),
+                key: issued.issued.key, limit: usd(issued.issued.limitMicros), expiresAt: issued.issued.expiresAt } });
           }
           audit({ event, grant: grant.id, seat: r.seat.id, outcome: 'ok', peer });
           return json({ seat: r.seat.id, grant: grant.id, token: r.token, badge: badge(deps.store, grant, r.seat, policy.jobs), benefit: { kind: 'credits', name: grant.label, until: grant.expires_at } });
@@ -449,7 +479,8 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
             for (const k of live) { const i = k.provider_hash && client ? await client.get(k.provider_hash) : null; if (i) deps.store.keyUsage(k.id, Math.round(i.usageUsd * 1e6)); }
           } catch { /* last known usage */ }
         }
-        return json({ badge: badge(deps.store, g, seat, policy.jobs) });
+        return json({ badge: { ...badge(deps.store, g, seat, policy.jobs),
+          ...(deps.llm?.creditBlocked(seat.id) ? { creditBlocked: true } : {}) } });
       }
 
       // the holder gives the seat back (e.g. «I have a paid ChatGPT account»): seat stops · its key is disabled · place freed
@@ -650,6 +681,5 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
       if (file && request.method === 'GET' && deps.files) { const t = bearer(request); return deps.files.serve(file[1]!, t ? deps.store.seatByToken(t)?.id ?? null : null); }
 
       return refuseError('not-found', 404);
-    },
-  };
+  }
 }

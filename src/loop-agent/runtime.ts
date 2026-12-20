@@ -650,7 +650,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     if (r.ctx && r.obs) {
       try { body.onTickEnd?.(r.ctx, r.acted); } catch { /* accountability must not interrupt the tick */ }
     }
-    const base = { id: card.id, at, level: r.lvl, candidates: r.candidates, promoted: r.promoted };
+    const base = { ...r.obs?.cardCounts, id: card.id, at, level: r.lvl, candidates: r.candidates, promoted: r.promoted };
     if (r.lvl === 'off') return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false };
     if (r.err !== null) return { ...base, subjects: 0, planned: 0, acted: [], refused: [], failed: [], kpi: null, kpiOk: null, kpiLine: kpiLine(card.kpi, null), breach: null, escalated: false, error: r.err, ...(r.subjectLost ? { subjectLost: true } : {}) };
     const kpi = r.obs?.kpi ?? null;

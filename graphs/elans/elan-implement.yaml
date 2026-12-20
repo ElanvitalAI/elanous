@@ -1,0 +1,26 @@
+# ELAN-IMPLEMENTS-VIA-BODY — one supervise tick of an Elan that carries «implement / repair» prescriptions through borrowed bodies
+# (graphs/policies/elan-implement.yaml · src/kit/elan-implement). Run in process by `runElanImplementTick` (live.ts) — the handlers
+# close over the Elan's world ports (board · open PRs · body doors · ledger); nothing here names a host, a model or a seat.
+#   observe (agent)  = the board cells ⊕ the open PRs ⊕ every live lease's body status ⊕ commits since its start head ⊕ pace weights
+#   decide  (gate)   = elanImplementTick (pure): keep · harvest · relet · yield · giveup · lease
+#   act     (agent)  = the body doors: start (main thread = seat assign · harness child = the conductor's repair goal · subagent = a CLI
+#                      child in its own worktree) · stop the old body on relet / yield / giveup · cleanup
+#   verify  (judge)  = every action has its ledger row and the new state holds exactly the live leases
+graph_id: elan-implement
+version: 1
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [hitl] }
+entry_node: observe
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: observe, kind: agent, recipe: 'handler:elan-implement-observe', max_visits: 1 }
+  - { node_id: decide, kind: gate, recipe: 'handler:elan-implement-decide', max_visits: 1 }
+  - { node_id: act, kind: agent, recipe: 'handler:elan-implement-act', max_visits: 1 }
+  - { node_id: verify, kind: judge, recipe: 'handler:elan-implement-verify', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: 'handler:elan-implement-end', max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: 'handler:elan-implement-end', max_visits: 1 }
+edges:
+  - { from: observe, on: outcome, map: { ok: decide, fail: failed } }
+  - { from: decide, on: outcome, map: { act: act, idle: done, fail: failed } }
+  - { from: act, on: outcome, map: { ok: verify, fail: failed } }
+  - { from: verify, on: outcome, map: { ok: done, fail: failed } }

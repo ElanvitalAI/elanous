@@ -1,3 +1,4 @@
+import { signOrders, signOrderSql } from '../kit/judge-standards/sign-orders.js';
 import { landTrainQueuePath, parseQueue } from '../land-graph/train/queue.js';
 import { TickBudgetExpired, tickTimeoutMs } from '../kit/tick-clock/index.js';
 import { contractReviewAtLanded, reviewCarryDoor } from '../kit/requirement-judge/contract-review.js';
@@ -236,6 +237,7 @@ export function liveContext(now: Date = new Date(), opts: LiveContextOpts = {}):
     return w.fresh ? w.mail.id : null;
   };
   const ports: ButlerPorts = {
+    signOrders: signOrders(store, BUTLER_SEAT),
     memory, merged: new Set(triage.merged.keys()),
     sign: checklist.sign,
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
@@ -423,6 +425,7 @@ export function mailVoiceInbox(store: MsgStore, lookbackMs = 24 * 3_600_000): Vo
   return {
     pending(nowMs) {
       const rows = store.db.query(`SELECT id, sender, body, created_at, refs_json FROM msg_messages m WHERE recipient = ? AND sender != ? AND created_at >= ?
+        AND NOT COALESCE((${signOrderSql}), 0)
         AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.sender = ? AND r.reply_to = m.id) ORDER BY id ASC LIMIT 20`)
         .all(BUTLER_SEAT, BUTLER_SEAT, new Date(nowMs - lookbackMs).toISOString(), BUTLER_SEAT) as Array<{ id: number; sender: string; body: string; created_at: string; refs_json: string | null }>;
       return rows.filter(r => !/"block:/u.test(r.refs_json ?? '')).map(r => ({ id: r.id, from: r.sender, body: r.body, at: r.created_at, channel: 'mail' }) satisfies VoiceMessage);

@@ -118,6 +118,15 @@ mail_route:
         접근·권한 또는 정상화 증거가 없으면 누락 근거, 책임자와 다음 단계를 남기고 미결로 유지한다.
         접수나 위임, 문서의 존재만으로 해결을 주장하지 않는다.
     - sender: COS
+      body_pattern: 'c-9ecc4909.*cell-status:APP-BUILD-NODE-LOGIC-INTO-PLUGIN=green'
+      text: >-
+        msg:424357과 원문 msg:423797, 약속 c-9ecc4909의 현재 상태·주인·기한을 확인한다.
+        APP-BUILD-NODE-LOGIC-INTO-PLUGIN 칸의 현재 상태와 green 판정의 검증 가능한 증거를 확인한다.
+        증거가 약속의 완료를 입증하고 권한이 있으면 eln commitment done c-9ecc4909 --evidence <증거>로 닫는다.
+        완료할 수 없으면 구체적인 사유와 확인 가능한 근거를 담아 eln commitment blocked c-9ecc4909 --evidence <사유와_근거>로 기록한다.
+        이미 닫힌 약속은 중복 변경하지 않고 상태와 증거를 확인한다. 원장이나 증거에 접근할 수 없거나 권한이 없으면
+        누락된 근거, 책임자와 다음 단계를 남기고 미결로 유지한다. 접수나 위임만으로 완료를 주장하지 않는다.
+    - sender: COS
       body_pattern: 'c-f0c7c175.*hand-05-desktop-env-402810\.md'
       text: >-
         msg:403852 원문과 약속 c-f0c7c175의 현재 상태·주인·기한 및 원문에 지정된 OP 증거 파일을 확인한다.

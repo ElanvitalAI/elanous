@@ -112,6 +112,7 @@ async function emitLandingRail(args: readonly string[], cwd: string): Promise<bo
 }
 
 export interface RailLedgerCliDeps extends RailSeams {
+  readonly afterInstall?: (id: string) => Promise<void>;
   readonly readWorldFacts?: () => ResourceFacts;
   readonly installHost?: (call: HostInstallCall) => Promise<RailInstallOutcome>;
   /** RAIL-INSTALL-FAIL-NO-REASON: report an isolated host's transport failure to the guardian's stream (live = host observation). */
@@ -192,6 +193,8 @@ export async function railLedgerRun(
   const env = deps.env ?? process.env;
   const { liveHost, liveRailDoor, liveStateRoot } = await import('../kit/stage-ledger/rail-live.js');
   const stateRoot = deps.stateRoot ?? liveStateRoot();
+  const landingRun = env.ELANOUS_ACTOR === 'graph:rail-on-landing/GUARDIAN' && !!opts.pinRepo
+    && opts.pin === undefined && !opts.useDesired && env.RAIL_USE_DESIRED !== '1';
   const emergencyRepairCell = opts.cell ?? env.ELANOUS_EMERGENCY_CELL;
   const freeze = checkIncidentFreeze(
     stateRoot,
@@ -211,8 +214,11 @@ export async function railLedgerRun(
     try {
       // WORLD-PHASE-PRODUCER-MISSING: the refusal names its cause — no world.phase fact (and the producer door) or the phase
       // that forbids rail — instead of one line for both (graph:rail read «no reason given» on 59 of 60 runs since 12-02)
+      const phase = deps.railAllowed ? null : (deps.worldPhase ?? (() => readWorldPhase({ root: stateRoot })))();
+      // The release cut is pinned. Only a landing validated under the pin lock below may cross this window.
+      const releaseLanding = landingRun && phase?.source === 'ledger' && !phase.unreadable && (phase.phase === 'gate-window' || phase.phase === 'publish');
       const refusal = deps.railAllowed ? (deps.railAllowed() ? null : 'current world phase does not allow rail installation')
-        : worldPhaseRailRefusal((deps.worldPhase ?? (() => readWorldPhase({ root: stateRoot })))());
+        : releaseLanding ? null : worldPhaseRailRefusal(phase!);
       if (refusal) {
         err(`rail run: refused — ${refusal}`);
         return 78;
@@ -321,6 +327,18 @@ export async function railLedgerRun(
           err(`rail run: ${detail}`);
           return RAIL_OLD_TARGET_RC;
         }
+        // Recheck fetched main under the lock. A risky landing cannot ride an earlier event or the 2h clock.
+        if (landingRun || (installed && actor === 'graph:rail' && env.ELANOUS_WHY === 'rail: regular')) {
+          const { inspectLanding, verdict } = await import('../loops/rail-landing.js');
+          let range;
+          try { range = inspectLanding(repo, installed ?? '', normalized); }
+          catch { err('rail run: cannot measure fetched operations range'); return 2; }
+          const decision = verdict(stateRoot, range);
+          if ((landingRun || range.risks.length) && !['auto', 'council-approve', 'council-timeout-default'].includes(decision ?? '')) {
+            err('rail run: waiting for a landing decision on fetched main');
+            return RAIL_OLD_TARGET_RC;
+          }
+        }
       }
       // Check under the run lock before overwriting DESIRED or starting a scoped install.
       if (readDesiredRecord(join(railDir, DESIRED_FILENAME))?.rolledBackFrom === normalized) {
@@ -415,7 +433,7 @@ export async function railLedgerRun(
         worldVerdict = verdict.line;
         const failed = failures.length;
         const rc = verdict.systemic ? 1 : 0;
-        return { value: rc, rc, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}${isolated.length ? ` · isolated ${isolated.map(f => f.host).join(',')}` : ''}`, ...(patches.length ? { patchPaths: patches } : {}),
+        return { value: rc, rc, target: sha, detail: `world-host install ${results.length - failed}/${results.length} verified at ${sha}${isolated.length ? ` · isolated ${isolated.map(f => f.host).join(',')}` : ''}`, ...(patches.length ? { patchPaths: patches } : {}),
           // r1b m1: the failing hosts and why stay in the ledger whatever the verdict (systemic included)
           ...(failures.length ? { failedHosts: failures.map(f => ({ host: f.host, detail: f.detail })) } : {}),
           ...(isolated.length ? { isolatedHosts: isolated.map(f => ({ host: f.host, detail: f.detail, pinnedSha: sha, installedSha: f.installedSha,
@@ -433,6 +451,20 @@ export async function railLedgerRun(
     }
     if (worldVerdict) err(worldVerdict);
     if (r.refused) { err(`rail run: refused — ${r.reason}${r.incidentKey ? ` · incident ${r.incidentKey}` : ''}`); return 78; }
+    if (worldInstall && exitCode === 0 && (deps.afterInstall || !deps.installHost)) {
+      const { queueCanary } = await import('../worker/fleet-canary-ledger.js');
+      const { loadFleetConductorPolicy } = await import('../kit/fleet-conductor/graph-nodes.js');
+      if (!queueCanary(stateRoot, r.id, loadFleetConductorPolicy().placement.launchTimeoutSec)) return exitCode;
+      if (deps.afterInstall) await deps.afterInstall(r.id);
+      else {
+        const { spawnElanous } = await import('../instance/spawn-elanous.js');
+        const child = spawnElanous(['rail', 'canary', r.id], { stateDir: stateRoot, detached: true, stdio: 'ignore' });
+        await new Promise<void>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('spawn', () => { child.unref(); resolve(); });
+        });
+      }
+    }
     return exitCode;
   } finally {
     lock.release();
@@ -565,6 +597,12 @@ export function railDesiredRollback(
 
 export function registerRailLedgerCommand(program: Command): void {
   const cmd = program.command('rail').description('rail stage ledger — every install · rollback · self-update · update-all as one request row (actor · why · host) and one result row');
+  cmd.command('canary <request>').description('Harvest the fleet canary for a verified rail request')
+    .action(async (id: string) => {
+      const { liveStateRoot } = await import('../kit/stage-ledger/rail-live.js');
+      const { afterRail } = await import('../worker/fleet-canary.js');
+      await afterRail(liveStateRoot(), id);
+    });
   cmd.command('ledger').description('rail stage ledger — who asked · why · what · rc (graphs/policies/stage-ledger/rail.yaml)')
     .option('--host <host>', 'only this host')
     .option('--json', 'machine-readable projection (last · lastByHost · lastByKind · kpis · entries)')

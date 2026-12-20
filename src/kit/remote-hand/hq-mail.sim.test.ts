@@ -39,6 +39,7 @@ async function until(check: () => boolean, limitMs: number): Promise<number | nu
 
 // Fast numbers for the sim (the live ones are hq-mail.yaml's).
 const SIM_POLICY: HqMailPolicy = {
+  holderTtlSeconds: 1, holderAskMinMs: 50,
   keepaliveMs: 200, silenceMs: 1_000, bellDebounceMs: 20, reconnectInitialMs: 50, reconnectMaxMs: 200,
   connectTimeoutMs: 1_000, offlineReadMs: 150, writeBatchMs: 20, outboxMaxItems: 100, trappedReplayMaxAgeMs: 3_600_000,
 };

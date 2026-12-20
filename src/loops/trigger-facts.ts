@@ -10,7 +10,7 @@
  * instead of a hard-coded wall clock. Pure reads; a missing source = the fact is undefined (never guessed).
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { inspectLanding, landingFacts, mainHead, type Landing } from './rail-landing.js';
 import { currentInstallInfo } from '../version/install-info.js';
 import { dirname, join } from 'node:path';
 import { dueReleaseCutEvents, hasReleaseRunForEvent } from '../release-loop/release-schedule.js';
@@ -108,13 +108,14 @@ export function resFacts(resRoot: string, now: Date): Facts {
  * Landing already verified the commit (receipt ⊕ focused set), so the rail asks no second gate — an unknown side is
  * `undefined` (never guessed ahead), which keeps the trigger closed.
  */
-export interface RailFactInputs { installedSha?: string | null; mainSha?: string | null; lastRailAt?: string | null }
-export function railFacts(i: RailFactInputs): Facts {
+export interface RailFactInputs { landing?: Landing; installedSha?: string | null; mainSha?: string | null; lastRailAt?: string | null }
+export function railFacts(i: RailFactInputs, now = new Date(), root?: string): Facts {
   const inst = i.installedSha?.trim().toLowerCase() || null;
   const main = i.mainSha?.trim().toLowerCase() || null;
   const known = !!inst && !!main;
   const same = known && (main!.startsWith(inst!) || inst!.startsWith(main!)); // installed may be a short (7+) sha
   return {
+    ...(known && i.landing ? landingFacts(i.landing, now, root) : {}),
     'rail.installedSha': inst,
     'rail.mainSha': main,
     'rail.mainAhead': known ? !same : undefined,
@@ -123,18 +124,22 @@ export function railFacts(i: RailFactInputs): Facts {
 }
 
 /** Live rail inputs: installed commit + time from the current install, main from the canonical bare repo next to seat-state. Unreadable → unknown side. */
-export function liveRailInputs(seatState: string): RailFactInputs {
-  const info = currentInstallInfo();
+export function liveRailInputs(seatState: string, info = currentInstallInfo()): RailFactInputs {
   const out: RailFactInputs = { installedSha: info.commit, lastRailAt: info.installedAt };
   try {
-    out.mainSha = execFileSync('git', ['--git-dir', join(dirname(seatState), 'repo.git'), 'rev-parse', 'refs/heads/main'], { encoding: 'utf8', timeout: 5000 }).trim();
+    const repo = join(dirname(seatState), 'repo.git');
+    out.mainSha = mainHead(repo);
+    if (info.commit && out.mainSha && !out.mainSha.startsWith(info.commit)) out.landing = inspectLanding(repo, info.commit, out.mainSha);
   } catch { /* unknown */ }
   return out;
 }
 
 export function liveFacts(stateRoot: string, seatState: string, now: Date, rail: RailFactInputs = liveRailInputs(seatState), absorbHost: () => string | null = registryAbsorbHost): Facts {
   const res = resFacts(join(seatState, 'RES', 'graph-state'), now);
-  return { ...releaseFacts(stateRoot, now), ...absentCutScheduleFacts(stateRoot, now), ...res, ...roleLeaseFacts(res, absorbHost()), ...railFacts(rail) };
+  let measured: Facts;
+  try { measured = railFacts(rail, now, stateRoot); }
+  catch { measured = {}; } // An unreadable landing ledger must not disable unrelated release and lease clocks.
+  return { ...releaseFacts(stateRoot, now), ...absentCutScheduleFacts(stateRoot, now), ...res, ...roleLeaseFacts(res, absorbHost()), ...measured };
 }
 
 /** Pure: `res.lease.absorb.live` = the per-host lease fact of the registry's absorb host — undefined when no host carries the tag

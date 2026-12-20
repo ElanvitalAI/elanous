@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GUARDIAN-SPOT-DECISION-STALL-PROOF": {
+      "expect": "green",
+      "reason": "A no-candidate refusal wakes the actual trigger off-cron, yields one guarded spot launch and receipt, and respects approval, budget, quota, zero-need and step boundaries.",
+      "greenSince": "2026-12-15"
+    }
+  }
+}

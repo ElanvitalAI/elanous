@@ -9,6 +9,7 @@ import type { AllocAmount, AllocBudgetPolicy, AllocGrantMode, AllocIdentity, All
 import { identityKey } from './identity.js';
 import { budgetView, isHolding, providerOf, providerResetsIn, providerUsedPct, since, topConsumers, type AllocRow, type AllocUsageSnapshot } from './fold.js';
 import { inCutWindow, isUrgent, kstDay, normalizeProvider } from './policy.js';
+import { curveFactorFor } from '../kit/resource-facts/llm-mix.js';
 
 export interface AllocRequest { readonly who: AllocIdentity; readonly purpose: AllocPurpose; readonly resource: AllocResource; readonly amount: AllocAmount; readonly ttlMs: number }
 export type AllocDecision =
@@ -37,6 +38,8 @@ function llmBlock(provider: string, req: AllocRequest, rows: readonly AllocRow[]
   const reserve = !urgent && inCutWindow(policy, now) ? policy.cutWindow.reservePct : 0;
   const ceiling = round(cap * Math.max(0, ceilPct - reserve) / 100);
   if (used !== null && used >= cap) return { reason: `${provider} 창 ${round(used)}% ≥ 상한 ${cap}%`, hard: true };
+  // LLM-CURVE-BYPASS-PATHS: the usage curve can turn the payer off below windowCapPct (claude · grok at 80 %).
+  if (curveFactorFor(provider, used) <= 0) return { reason: `${provider} 창 ${round(used ?? 0)}% — 사용률 곡선 ×0 (mix.yaml usage_curve)`, hard: true };
   if (used !== null && used >= ceiling) return { reason: `${provider} 창 ${round(used)}% ≥ ${req.purpose.kind} 상한 ${ceiling}%${reserve ? ` (컷 창 예비 ${reserve}%)` : ''}`, hard: false };
   const view = budgetView(rows, policy, snap, now);
   const est = req.amount.usd ?? 0;

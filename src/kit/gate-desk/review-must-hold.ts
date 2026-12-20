@@ -20,17 +20,21 @@ export function reviewMustOpen(pr: number, head: string, root: string) {
       : f && typeof f === 'object' && !f.disposition && !f.fixed).length : 0;
   const { pregateHold, notify } = loadReviewRoundsPolicy();
   if (!pregateHold.always.includes(verdict) && !(must > 0 && pregateHold.withOpenMust.includes(verdict))) return null;
-  // FAIL holds even at zero. Only a complete disposition of the classified row releases it.
+  // FAIL holds even at zero. Release only when the stamp covers every classified FAIL on this head.
   const stamp = core?.length && readOpCoreWaiver(root, pr, latest.head);
   if (stamp && core) {
-    const { loadReviewHoldPolicy, savedReviewCountUnknown } = require('../../land-graph/review-hold.js') as typeof import('../../land-graph/review-hold.js');
-    let policy;
-    try { policy = loadReviewHoldPolicy(); } catch { /* keep the hold if the grant cannot be read */ }
-    if (policy?.opCoreScope && policy.failVerdicts.includes(verdict.toLowerCase()) &&
-      judgeOpCoreWaiver(stamp, { pr, head: latest.head, policy: policy.opCoreScope, fails: [{
-        head: latest.head, at: latest.at, count: must, musts: core.map(f => f.text),
-        security: legacyReviewSecurityCount(row), unknown: savedReviewCountUnknown(row, policy),
-      }] }).ok) return null;
+    const { createReviewIndex, loadReviewHoldPolicy, opCoreFailOf, findingsUnreadable } = require('../../land-graph/review-hold.js') as typeof import('../../land-graph/review-hold.js');
+    const policy = (() => { try { return loadReviewHoldPolicy(); } catch { return null; } })();
+    if (policy?.opCoreScope && policy.failVerdicts.includes(verdict.toLowerCase())) {
+      // The round reader excludes scoped files. Land indexes their FAILs beside the full review.
+      const reviews = createReviewIndex(root, () => true, () => policy.legacyPairMin, () => policy.failVerdicts)(pr);
+      const fails = reviews.filter(r => r.head === latest.head && policy.failVerdicts.includes(r.verdict.toLowerCase()))
+        .map(r => opCoreFailOf(r, policy));
+      // Keep the triggering round even for legacy filenames outside the index. The judge deduplicates texts.
+      fails.push(opCoreFailOf({ head: latest.head, at: latest.at, verdict, reviewer: String(row.model ?? '?'),
+        proof, must, security: legacyReviewSecurityCount(row), ...(findingsUnreadable(row) ? { unknownCount: true } : {}) }, policy));
+      if (judgeOpCoreWaiver(stamp, { pr, head: latest.head, policy: policy.opCoreScope, fails }).ok) return null;
+    }
   }
   const rounds = row.reviewRounds as { owner?: unknown; round?: unknown } | undefined;
   const owner = rounds?.owner;

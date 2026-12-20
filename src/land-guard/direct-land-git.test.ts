@@ -46,7 +46,7 @@ afterEach(() => {
 const git = (cwd: string, args: readonly string[]): string =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
-function setupPrRepo(pr: number): { remote: string; repo: string; mainSha: string; headSha: string } {
+function setupPrRepo(pr: number, syncMain = false): { remote: string; repo: string; mainSha: string; headSha: string } {
   const root = mkTemp('dl-git-');
   const remote = join(root, 'remote.git');
   const work = join(root, 'work');
@@ -61,12 +61,19 @@ function setupPrRepo(pr: number): { remote: string; repo: string; mainSha: strin
   git(work, ['add', 'README.md']);
   git(work, ['commit', '-q', '-m', 'init']);
   git(work, ['push', '-q', '-u', 'origin', 'main']);
-  const mainSha = git(work, ['rev-parse', 'HEAD']);
 
   git(work, ['checkout', '-q', '-b', `feat/pr-${pr}`, 'origin/main']);
   writeFileSync(join(work, 'feature.ts'), `export const prId = ${pr};\n`);
   git(work, ['add', 'feature.ts']);
   git(work, ['commit', '-q', '-m', `feat: add pr ${pr}`]);
+  if (syncMain) {
+    git(work, ['checkout', '-q', 'main']);
+    git(work, ['commit', '-q', '--allow-empty', '-m', 'Advance main']);
+    git(work, ['push', '-q', 'origin', 'main']);
+    git(work, ['checkout', '-q', `feat/pr-${pr}`]);
+    git(work, ['merge', '-q', '--no-ff', '-m', 'Sync branch with main', 'origin/main']);
+  }
+  const mainSha = git(work, ['rev-parse', 'origin/main']);
   const headSha = git(work, ['rev-parse', 'HEAD']);
   git(work, ['push', '-q', 'origin', `HEAD:refs/heads/feat/pr-${pr}`, `HEAD:refs/pull/${pr}/head`]);
 
@@ -87,7 +94,7 @@ function holderDeps(): HqDeps {
 
 describe('direct land execution boundary', () => {
   test('direct landing follows the valid lease holder after headquarters relocation', () => {
-    const { repo, headSha } = setupPrRepo(41807);
+    const { repo, headSha } = setupPrRepo(41807, true);
     const root = mkTemp('dl-lease-');
     const leasePath = join(root, 'lease.json');
     writeFileSync(leasePath, JSON.stringify({ holder: 'old-hq', generation: 1, acquiredAt: 50, renewedAt: 50, ttlSeconds: 1500 }));
@@ -109,7 +116,23 @@ describe('direct land execution boundary', () => {
     expect(calls).toEqual([]);
     const current = executeDirectLandGitFirst({ ...common, hqDeps: deps('new-hq') });
     expect(current.outcome).toBe('landed');
-    expect(calls).toEqual([`pr merge 41807 --squash --match-head-commit ${headSha}`]);
+    expect(calls).toEqual([`pr merge 41807 --squash --match-head-commit ${headSha} --body feat: add pr 41807\n\nPR: #41807\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`]);
+    const titled = executeDirectLandGitFirst({
+      ...common, hqDeps: deps('new-hq'),
+      snapshotRow: { number: 41807, headRefOid: headSha, files: [], title: 'Actual PR title', body: 'Preserve this PR summary.' },
+    });
+    expect(titled.outcome).toBe('landed');
+    expect(calls[1]).toBe(`pr merge 41807 --squash --match-head-commit ${headSha} --subject Actual PR title (#41807) --body Preserve this PR summary.\n\nPR: #41807\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`);
+
+    const stateRoot = mkTemp('dl-names-');
+    mkdirSync(join(stateRoot, 'land-graph'));
+    writeFileSync(join(stateRoot, 'land-graph', 'customer-names.txt'), 'Acmeco\n');
+    const scrubbed = executeDirectLandGitFirst({
+      ...common, hqDeps: deps('new-hq'), stateRoot,
+      snapshotRow: { number: 41807, headRefOid: headSha, files: [], title: 'Acmeco rehearsal', body: 'Preserve this PR summary.' },
+    });
+    expect(scrubbed.outcome).toBe('landed');
+    expect(calls[2]).toBe(`pr merge 41807 --squash --match-head-commit ${headSha} --subject Pull request (#41807) --body Preserve this PR summary.\n\nPR: #41807\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`);
   });
 
   test('expired, released, absent or unreadable leases refuse without writes', () => {
@@ -224,7 +247,7 @@ describe('direct land execution boundary', () => {
       if (failing === null) {
         expect(result.status).toBe('done');
         expect(calls).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'merge', 'post-fetch']);
-        expect(writes).toEqual([`pr merge 41811 --squash --match-head-commit ${headSha}`]);
+        expect(writes).toEqual([`pr merge 41811 --squash --match-head-commit ${headSha} --body feat: add pr 41811\n\nPR: #41811\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`]);
       } else {
         expect(result.status).toBe('failed');
         expect(calls).toContain(failing);
@@ -288,7 +311,7 @@ describe('GH-BUDGET-DIRECT-LAND-GIT', () => {
     expect(res.diffFiles).toEqual(['feature.ts']);
     expect(res.ghCalls).toBe(1);
     expect(res.ghCalls).toBeLessThanOrEqual(2);
-    expect(seenGh).toEqual([['pr', 'merge', '41801', '--squash', '--match-head-commit', headSha]]);
+    expect(seenGh).toEqual([['pr', 'merge', '41801', '--squash', '--match-head-commit', headSha, '--body', 'feat: add pr 41801\n\nPR: #41801\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -']]);
 
     // Draft PR path: ready + merge = 2 gh calls (still <= 2).
     const draftSeen: string[][] = [];

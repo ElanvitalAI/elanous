@@ -67,6 +67,7 @@ export function registerGuardianCommands(loop: Command): void {
       try {
         const t0 = Date.now();
         const { livePulseDeps, runResidentPulse } = await import('./pulse.js');
+        const { wakeSpotWorkers } = await import('../kit/gate-desk/spot-wake.js');
         // GUARDIAN-PULSE-BUDGET: a brain turn (≤ brain_timeout_sec each) starts only inside pulse_budget_sec — past it the turn waits
         // for the next pulse (named in the report), so the trigger node (600 s) always sees the pulse end
         const pastBudget = async (): Promise<boolean> => Date.now() - t0 > (await import('./def.js')).gp('pulse_budget_sec') * 1000;
@@ -122,8 +123,8 @@ export function registerGuardianCommands(loop: Command): void {
           // GATE-DESK 2b (내부 문서 `GATE-INTAKE` §6): answer the desk's scale requests — signed resource plan ⊕ res-budget.yaml ⊕
           // flap cooldown → lease / release → one room row (kit/gate-desk capacity.ts decideCapacity) · never blocks the pulse
           try {
-            const c = (await import('../kit/gate-desk/live.js')).liveGuardianCapacity(stateRoot());
-            if (c?.responses.length || c?.cooldowns.length) Object.assign(r, { gateDesk: { responses: c.responses.map(x => `${x.requestId} ${x.decision} ${x.grantedSlots} ${x.hosts.join(',')}`), cooldowns: c.cooldowns.map(x => `${x.host} → ${x.until}`) } });
+            const c = (await import('../kit/gate-desk/live.js')).liveGuardianCapacity(d.stateRoot);
+            if (c?.responses.length || c?.cooldowns.length) Object.assign(r, { gateDesk: { spot: wakeSpotWorkers(d.stateRoot, c.responses, new Date()), responses: c.responses.map(x => `${x.requestId} ${x.decision} ${x.grantedSlots} ${x.hosts.join(',')}`), cooldowns: c.cooldowns.map(x => `${x.host} → ${x.until}`) } });
           } catch (e) { Object.assign(r, { gateDesk: { error: e instanceof Error ? e.message : String(e) } }); }
           // LOOP-TAB-PARITY step 2: the pulse is the guardian's only live tick (graphs/triggers/guardian.yaml) — its own mail, ✋ and
           // bus pass ride it (the voice's view is built only when something waits). 11-30: 3 of 85 questions answered — the voice ran

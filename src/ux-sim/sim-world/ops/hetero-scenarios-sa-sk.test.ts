@@ -12,7 +12,7 @@ const REPO_ROOT = join(import.meta.dir, '../../../..');
 function loadRepoInputs() {
   const packYamlText = readFileSync(join(REPO_ROOT, 'src/ux-sim/worlds/packs/union/worker-hetero.yaml'), 'utf8');
   const expectTable = readSimWorldExpectTable(join(REPO_ROOT, 'src/ux-sim/worlds/sim-world-expect.json'));
-  const workerUnifyMarkdown = readFileSync(join(REPO_ROOT, 'docs/conductor/WORKER-UNIFY.md'), 'utf8');
+  const workerUnifyMarkdown = readFileSync(join(REPO_ROOT, 'docs/conductor/WORKER-UNIFY-SCENARIOS.md'), 'utf8');
   return { packYamlText, expectTable, workerUnifyMarkdown };
 }
 

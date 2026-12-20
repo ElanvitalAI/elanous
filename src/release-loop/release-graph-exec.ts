@@ -1,6 +1,7 @@
 import { activateRoster, readRoster, rosterOffBoard } from '../kit/work-pull/index.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
+import { DEFAULT_RELEASE_PAGES_HOST } from '../kit/resource-facts/defaults.js';
 /**
  * Release graph executor — the rocket-launch countdown (내부 문서 `release-loop-agent` §A7 · RELEASE-ROCKET L-0…L-9)
  * as a DAG that REPLAYS the manual quick-pass REL actually walked (0.3.30/0.3.31 QP-01…QP-09 · 0.3.35 critpath + rail).
@@ -231,7 +232,7 @@ export function releaseCutVersionBumpCommand(version: string, files: readonly st
 /**
  * RELEASE-GRAPH-TAIL-STEPS-FIX (대표 12-02 «0.4.4 = 클라우드 본부 gcp1»): the hosts the tail steps reach are config values
  * (`release.graph.pregateHost` · `release.graph.pagesHost` · `release.graph.railHosts`), never literals — an office host
- * (minim5 · msb1 · mbp) may be off while a Linux cloud HQ publishes. `pagesHost: 'local'` builds the docs on this host.
+ * (minim5 · msb1) may be off while a Linux cloud HQ publishes. `pagesHost: 'local'` builds the docs on this host.
  */
 export interface PlanOptions {
   cli?: string; seatState?: string; uid?: number; publicRepo?: string; cadence?: ReleaseCadencePolicy;
@@ -246,10 +247,10 @@ export interface PlanOptions {
   /** Active HQ from resource facts. Null represents a local plan without a known HQ identity. */
   railHqHost?: string | null;
 }
-/** Release tail defaults (kept = the Mac HQ shape; a Linux HQ sets the config keys).
- *  `railHosts` is no longer read: the rail step targets the active HQ (resource facts) plus release.graph.railHosts (#43408).
- *  The line stays byte-identical to main so the host-literal ratchet sees no new literal. */
-export const RELEASE_TAIL_DEFAULTS = { pagesHost: 'minim5', railHosts: 'local mbp msb1 minim5' } as const;
+/** Release tail defaults (a Linux HQ sets the config keys). The rail step targets the active HQ (resource facts) plus
+ *  release.graph.railHosts (#43408) — there is no default rail list (SOLD-HOST-MBP-IN-CODE-DEFAULTS: the old one named a sold host).
+ *  The pages host is the resource-facts seed (defaults.ts), not a literal here. */
+export const RELEASE_TAIL_DEFAULTS = { pagesHost: DEFAULT_RELEASE_PAGES_HOST } as const;
 // Preserve historical run layouts before the first stable Windows feed.
 const { windows_first_stable } = parseYaml(readFileSync(new URL('../../graphs/policies/desktop-update-feed.yaml', import.meta.url), 'utf8'));
 const desktopPlan = parseYaml(readFileSync(new URL('../../graphs/policies/release-desktop-steps.yaml', import.meta.url), 'utf8')) as {

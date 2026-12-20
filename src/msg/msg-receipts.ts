@@ -202,7 +202,7 @@ export function recordReceiptOn(db: Database, input: ReceiptInput, now: () => Da
   // §4a 불변식 9 — 근거 없는 done 은 done 이 아니다.
   if (input.state === 'done' && !input.evidence?.trim()) throw new Error('done needs evidence');
   // MSG-LEDGER-LOCK-CONTENTION — a BEGIN that met a locked ledger is retried (jittered · logged) before the receipt is lost.
-  const outcome = immediateWithLockRetry(db, 'msg.receipt', (): { outcome: ReceiptRecordOutcome; message?: ReceiptMessage } => {
+  const write = (): { outcome: ReceiptRecordOutcome; message?: ReceiptMessage } => {
     const row0 = readReceiptMessage(db, input.messageId);
     const message: ReceiptMessage | null = row0 === null ? null : { recipient: row0.recipient, kind: row0.kind, intent: row0.intent ?? null };
     if (message === null) return { outcome: { recorded: false, reason: 'unknown-message', current: null } };
@@ -231,7 +231,8 @@ export function recordReceiptOn(db: Database, input: ReceiptInput, now: () => Da
     // ANNOUNCE-UPTAKE — a forward receipt on an announce leaves its uptake event (delivered · turn) in the same transaction.
     if (message.kind === 'announce') noteAnnounceReceipt(db, input, now);
     return { outcome: { recorded: true, receipt: fromReceiptRow(row) }, message };
-  });
+  };
+  const outcome = db.inTransaction ? write() : immediateWithLockRetry(db, 'msg.receipt', write);
   if (outcome.outcome.recorded && outcome.message) {
     const { receipt } = outcome.outcome;
     const message = outcome.message;

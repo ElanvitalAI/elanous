@@ -1,0 +1,7 @@
+# Only these request routes can create repair work or release coordinator holds.
+actors: [DSP]
+senders: [OP]
+clear_owners: [OP, DSP, TC, COS]
+cell_prefix: LAND-REPAIR-
+priority: P1
+tsv_max_bytes: 1048576

@@ -78,7 +78,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
         if (program === 'env') {
           assert.ok(args.includes(policy.feed_signing_key_env));
-          if (args.includes('install')) return ok();
+          if (args.includes('install')) {
+            assert.ok(args.includes('--os=*') && args.includes('--cpu=*'), 'install both host and Windows native dependencies');
+            return ok();
+          }
           assert.ok(args.includes('--publish') && args.includes('never'));
           assert.ok(args.includes('CSC_IDENTITY_AUTO_DISCOVERY=false'));
           built.push(args.includes('dist:mac') ? 'mac' : 'win');

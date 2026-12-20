@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-SPLIT-INDEX-2C1345, module: src/ux-sim/sim-world/supervisors/hot-file-split-index-2c1345.ts }

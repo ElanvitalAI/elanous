@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LAND-ORGAN-CAPTAIN-1": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "DSP delegates a stale-head repair with free local slots and leaves green and train-owned heads alone."
+    }
+  }
+}

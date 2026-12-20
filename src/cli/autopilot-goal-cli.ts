@@ -4,9 +4,12 @@
 // OP / CLAUDE-OP may set any seat's goal; a space coordinator its own hands' (federation ladder); any seat with --crown-directive <id>.
 import type { Command } from 'commander';
 import { defaultMsgStorePath, openMsgStore } from '../msg/msg-store.js';
-import { goalSetEnvelope, type GoalLadder } from '../session-autopilot/crown-goal-apply.js';
+import { goalSetEnvelope, goalSetterVerdict, type GoalLadder } from '../session-autopilot/crown-goal-apply.js';
+
+import { reviveConductorGoal } from './pr-land-conductor-map.js';
 
 export interface AutopilotGoalCliDeps {
+  revive?: (id: string, by: string) => void;
   msgPath?: () => string;
   /** The seat running the CLI when --from is omitted (default ELANOUS_TRACK). */
   callerSeat?: () => string | null;
@@ -17,6 +20,8 @@ export interface AutopilotGoalCliDeps {
 
 export function registerAutopilotGoalCommands(program: Command, deps: AutopilotGoalCliDeps = {}): void {
   const out = deps.out ?? { log: (line: string) => console.log(line), error: (line: string) => console.error(line) };
+  const callerSeat = deps.callerSeat ?? (() => process.env.ELANOUS_TRACK?.trim() || null);
+  const ladder = deps.ladder ?? (() => (require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js')).loadFederationLadder());
   const autopilot = program.commands.find((c) => c.name() === 'autopilot') ?? program.command('autopilot').description('Session autopilot (seat goal)');
   const goal = autopilot.command('goal').description('Seat autopilot goal');
   goal.command('set <goal>').description('Set a seat\'s autopilot goal chip (posts one structured goal mail; the seat\'s TUI applies it)')
@@ -28,9 +33,8 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
     .option('--json')
     .action((text: string, opts: { seat: string; from?: string; crownDirective?: string; done?: string; task?: boolean; json?: boolean }) => {
       try {
-        const from = opts.from ?? (deps.callerSeat ?? (() => process.env.ELANOUS_TRACK?.trim() || null))() ?? '';
+        const from = opts.from ?? callerSeat() ?? '';
         if (!from.trim()) throw new Error('--from is required (OP / CLAUDE-OP or a space coordinator)');
-        const ladder = deps.ladder ?? (() => (require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js')).loadFederationLadder());
         const envelope = { ...goalSetEnvelope({ from, seat: opts.seat, goal: text, ladder, ...(opts.crownDirective ? { crownDirective: opts.crownDirective } : {}) }),
           ...(opts.done?.trim() ? { doneWhen: opts.done.trim() } : {}), ...(opts.task ? { refs: ['goal:task'] } : {}) };
         const store = openMsgStore((deps.msgPath ?? defaultMsgStorePath)());
@@ -40,6 +44,20 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
         else out.log(`goal mail #${id} → ${envelope.to}: ${envelope.goal} (applied by the seat's TUI on arrival)`);
       } catch (error) {
         out.error(`autopilot goal set: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 2;
+      }
+    });
+  goal.command('revive <id>').description('Reroute one carded fleet conductor goal for a fresh attempt')
+    .action((id: string) => {
+      try {
+        const by = callerSeat()?.trim().toUpperCase() ?? '';
+        const verdict = goalSetterVerdict({ sender: by, ladder });
+        if (!verdict.ok || verdict.by !== 'hq') throw new Error('HQ seat permission required');
+        (deps.revive ?? reviveConductorGoal)(id, by);
+        out.log(`${id} → routed`);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        out.error(`autopilot goal revive: ${reason.replace(/\s+/g, ' ')}`);
         process.exitCode = 2;
       }
     });

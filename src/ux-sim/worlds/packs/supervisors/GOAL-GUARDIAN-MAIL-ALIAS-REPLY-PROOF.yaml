@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-GUARDIAN-MAIL-ALIAS-REPLY-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-GUARDIAN-MAIL-ALIAS-REPLY-PROOF.ts }

@@ -109,21 +109,24 @@ classes:
 # itself (it goes down with the HQ); it keeps the standby ready. One line on the board ⊕ one blocked row per item out of its bound.
 # tsv = a ledger under the seat-state root (newest matching row) · remote = the source lives off this host (dream · GCS · tailnet) and
 # is measured independently. Bounds: seat-state/OP/dr-1213/DR-READINESS-1219.md (liveness limits) — YAML literals,
-# no world-ledger key (listed as cells). ladder = the repair the item names (not a guardian world door → one OP line).
+# no world-ledger key (listed as cells). repair_graph = registry door. Other items keep their manual ladder.
 # LATEST is refreshed on tail checks. Use the chain's RPO rather than copying its limit.
 remote_timeout_ms: 4000
 backup_rpo_key: tail_min
+dr_daily_cap: 2  # per graph, KST calendar day
+dr_card_after: 2  # consecutive failed attempts
+backup_receipt: RES/evidence/hq-backup/CHAIN.tsv
 broken_days: 3
 liveness_history_rows: 24
 max_name_claims: 1
 dr:
   - { id: golden-image, label: 골든 이미지, tsv: OP/dr-1213/golden-ledger.tsv, time: ts_kst, ok: { col: boot_test, prefix: ok }, version: eln_version, max_age_min: 1560,
-      ladder: '골든 재굽기 — hq-golden-daily revive ⊕ scripts/dr/hq-golden-bake.sh --apply --boot-test (OP 확인 · tailnet 이름 먼저)' }
+      repair_graph: hq-golden-daily }
   - { id: cred-bundle, label: 금고 cred 번들, tsv: OP/dr-1213/cred-ledger.tsv, time: ts_kst, where: { col: class, eq: cred }, ok: { col: rc, prefix: '0' }, max_age_min: 60,
       ladder: 'scripts/dr/cred-snapshot.sh 재실행' }
   - { id: config-bundle, label: 금고 config 번들, tsv: OP/dr-1213/cred-ledger.tsv, time: ts_kst, where: { col: class, eq: config }, ok: { col: rc, prefix: '0' }, max_age_min: 1560,
       ladder: 'scripts/dr/cred-snapshot.sh config 재실행' }
-  - { id: backup-rpo, label: Backup RPO, remote: LATEST.json, ladder: 'Check hq-backup-chain status and restore the backup schedule' }
+  - { id: backup-rpo, label: Backup RPO, remote: LATEST.json, repair_graph: hq-backup-chain-tail }
   - { id: tailnet-name, label: Standby name, remote: tailscale, ladder: 'Review competing standby nodes in the tailnet console' }
   - { id: liveness, label: Arbiter liveness, remote: ledger, max_age_min: 1800, ladder: 'Run hq-failover liveness on the arbiter and inspect failed rings' }
   - { id: canary, label: 마지막 카나리, remote: 'world actor meta.readiness.canary (EDGE RESOURCE-ADMISSION-LIFECYCLE)' }

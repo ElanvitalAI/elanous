@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-HOT-FILE-SPLIT-WORKER-UNIFY-768D93-PROOF
+    module: src/ux-sim/sim-world/supervisors/worker-unify-scenarios.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/FLEET-IMPLEMENT-BUDGET-RETRY": {
+      "expect": "green",
+      "reason": "Implement retries and classified aborts are exercised through the real pipeline.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

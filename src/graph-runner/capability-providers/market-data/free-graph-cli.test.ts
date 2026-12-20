@@ -35,7 +35,8 @@ test('graph tick installs the default market registry for a scheduled market con
   const root = mkdtempSync(join(tmpdir(), 'market-graph-tick-sim-'));
   const originalFetch = globalThis.fetch;
   let requests = 0;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (input) => {
+    if (!String(input).startsWith('https://api.upbit.com/v1/ticker?')) throw new Error('unexpected_network_request');
     requests += 1;
     return Response.json([{ market: 'KRW-BTC', trade_price: 90000000, timestamp: 1794182400000 }]);
   }) as typeof fetch;

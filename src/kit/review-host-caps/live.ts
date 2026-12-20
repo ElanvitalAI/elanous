@@ -15,7 +15,7 @@ const readJson = (p: string): unknown => { try { return JSON.parse(readFileSync(
 export interface ReviewHostCapsInputs { readonly policy: ReviewHostCapsPolicy; readonly waitP50: number | null; readonly hosts: readonly ReviewHostIn[] }
 
 /** The live inputs · null = the policy is unreadable (no plan this pulse — never a guessed one). */
-export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot()): ReviewHostCapsInputs | null {
+export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot(), route?: 'review'): ReviewHostCapsInputs | null {
   let policy: ReviewHostCapsPolicy;
   try { policy = loadReviewHostCapsPolicy(); } catch { return null; }
   const snap = readJson(join(stateRoot, 'loop-agents', 'guardian', 'stage-slots.json')) as { stages?: { review?: { kpi?: { waitP50?: unknown } } } } | null;
@@ -25,7 +25,8 @@ export function liveReviewHostCapsInputs(stateRoot = elanousStateRoot()): Review
   try {
     const rf = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');
     const facts = rf.resourceFacts();
-    const purpose = rf.isRoutePurpose(policy.routePurpose) ? policy.routePurpose : null;
+    // Review placement follows the review registry. Guardian rebalancing keeps its own route.
+    const purpose = route ?? (rf.isRoutePurpose(policy.routePurpose) ? policy.routePurpose : null);
     const names = purpose ? rf.hostsFor(purpose, { facts }) : [];
     const catalog = (() => {
       try {

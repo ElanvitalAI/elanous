@@ -139,34 +139,34 @@ describe('silence-watch windowless recipients', () => {
     const h = harness(3);
     const policy = join(h.root, 'silence-watch-sources.yaml');
     writeFileSync(policy, policyYaml);
-    h.deps.overdue = () => ['OP', 'GATE-DESK', 'CAPSULE/abc', 'SAMPLE-SEAT'].map((to, index) => ({
+    h.deps.overdue = () => ['SAMPLE-READER', 'GATE-DESK', 'CAPSULE/abc', 'SAMPLE-SEAT'].map((to, index) => ({
       id: index + 1, from: 'TC', to, ageMin: 90, summary: 'Please decide',
     }));
-    h.deps.readers = (_now, addrs) => new Map(addrs.map(to => [to, to === 'OP']));
+    h.deps.readers = (_now, addrs) => new Map(addrs.map(to => [to, to === 'SAMPLE-READER']));
     const body = createBody({ stateRoot: h.root, card: h.card }, h.deps, policy);
     return { report: await tickAgent(h.card, body, h.ports, T0), rung: h.rung };
   }
 
-  test('only OP and SAMPLE-SEAT are counted and acted on', async () => {
+  test('only SAMPLE-READER and SAMPLE-SEAT are counted and acted on', async () => {
     const { report, rung } = await tick(deployedPolicy);
     expect(report.kpi).toBe(2);
-    expect(report.acted).toEqual(['bounce:SAMPLE-SEAT', 'redeliver:OP']);
-    expect(rung).toEqual([['OP', 1]]);
+    expect(report.acted).toEqual(['bounce:SAMPLE-SEAT', 'redeliver:SAMPLE-READER']);
+    expect(rung).toEqual([['SAMPLE-READER', 1]]);
     expect(report.kpiLine).toEndWith('skipped windowless 2');
   });
 
   test('system_senders: false restores GATE-DESK to the watch', async () => {
     const { report } = await tick(deployedPolicy.replace('system_senders: true', 'system_senders: false'));
     expect(report.kpi).toBe(3);
-    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:SAMPLE-SEAT', 'redeliver:OP']);
+    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:SAMPLE-SEAT', 'redeliver:SAMPLE-READER']);
     expect(report.kpiLine).toEndWith('skipped windowless 1');
   });
 
   test('version 1 without skip_recipients watches every recipient and warns once', async () => {
     const { report, rung } = await tick('version: 1\n');
     expect(report.kpi).toBe(4);
-    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:CAPSULE/abc', 'bounce:SAMPLE-SEAT', 'redeliver:OP']);
-    expect(rung).toEqual([['OP', 1]]);
+    expect(report.acted).toEqual(['bounce:GATE-DESK', 'bounce:CAPSULE/abc', 'bounce:SAMPLE-SEAT', 'redeliver:SAMPLE-READER']);
+    expect(rung).toEqual([['SAMPLE-READER', 1]]);
     expect(report.kpiLine.split(' · ').slice(1)).toEqual([
       'skipped windowless 0',
       'Warning: windowless recipient policy unavailable, using legacy behavior (skip_recipients requires globs and extra string lists and a system_senders boolean)',
@@ -178,7 +178,7 @@ describe('silence-watch card', () => {
   test('graph body card loads (LOOP-AGENT-DEMOTE · no identity · escalation seat = trigger owner)', () => {
     const c = graphCard('silence-watch-agent');
     expect(c).toMatchObject({ id: 'silence-watch', address: 'SILENCE-WATCH', supervisor: 'OP', kpi: { name: 'unanswered_mail_past_sla', target: 0, dir: 'at_most' } });
-    expect(c.rights.actions).toEqual(['redeliver', 'bounce', 'reroute', 'settle', 'close-notice', 'reopen-notice']);
+    expect(c.rights.actions).toEqual(['succession-cards', 'redeliver', 'bounce', 'reroute', 'settle', 'close-notice', 'reopen-notice']);
     expect(c.soulText).toBe('');
     expect(c.voice.perHourMax).toBe(0);
   });
@@ -244,7 +244,7 @@ describe('silence-watch settle: a request its cell ledger already answered gets 
     expect(r2.refused).toEqual([]);
     expect(r2.deferred).toEqual(['redeliver:REL: 60분 쿨다운 안 (마지막 10:00Z)']);
     const tick = h.memory.cases(50).filter(c => c.kind === 'tick').at(-1)!;
-    expect(tick.why).toContain('행동 0/1 · 대기 1(쿨다운 1 — redeliver:REL: 60분 쿨다운 안 (마지막 10:00Z))');
+    expect(tick.why).toContain('행동 0/0 · 대기 1(쿨다운 1 — redeliver:REL: 60분 쿨다운 안 (마지막 10:00Z))');
     expect(tick.why).not.toContain('거절');
   });
 });

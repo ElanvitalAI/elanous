@@ -35,10 +35,31 @@ function context(): Context {
   return ctx as Context;
 }
 
+// The runner retains the last output per stage. A third identical rejection means
+// two repairs have already been checked, including the second repair's chance to pass.
+type StageOutput = Record<string, unknown>;
+
+function reason(output: StageOutput): string {
+  const fixes = output['must-fix'];
+  return Array.isArray(fixes) && fixes.length
+    ? JSON.stringify(fixes.map(item => JSON.stringify(item)).sort())
+    : String(output['gate-log'] || output['review-summary'] || output.verdict || '').trim();
+}
+
+export function limitRework(output: StageOutput, previous?: StageOutput): StageOutput {
+  if (output.outcome !== 'fail') return output;
+  const repairs = previous?.outcome === 'fail' && reason(previous) === reason(output)
+    ? Number(previous.repairs ?? 0) + 1 : 0;
+  return { ...output, repairs, outcome: repairs >= 2 ? 'rework' : 'fail' };
+}
+
 async function run(): Promise<void> {
   const stage = process.argv[2];
   const ctx = context();
   const prepared = ctx.outputs.prepare ?? {};
+  const emit = (output: StageOutput) => {
+    process.stdout.write(`${JSON.stringify(limitRework(output, ctx.outputs[ctx.nodeId]))}\n`);
+  };
   // HETERO-M1-VERB-PLAIN-DIR: a plain folder has no diff — gate = receiveHandoff (handoff@1 · sha256) · review = the native body
   // reading the handed-over copies (scripts/graph-units/verbs/plain-dir.ts). A worktree keeps the code path below untouched.
   if (plainWorkdir(ctx)) {
@@ -47,7 +68,7 @@ async function run(): Promise<void> {
     const intent = required(prepared['review-intent'] ?? ctx.input.ask, 'review-intent');
     const out = stage === 'gate' ? plainGate(ctx) : await plainReview(ctx, intent, { brain: nativeBrain });
     const { root: _root, ...line } = out;
-    process.stdout.write(`${JSON.stringify(line)}\n`);
+    emit(line);
     return;
   }
   const cwd = required(prepared.worktree ?? ctx.input.worktree, 'worktree');
@@ -60,8 +81,8 @@ async function run(): Promise<void> {
   if (stage === 'gate') {
     if (ctx.nodeId !== 'gate') throw new Error(`verb verify node mismatch: ${ctx.nodeId} / gate`);
     const result = await seams.gate(cwd, { runId: ctx.runId });
-    process.stdout.write(`${JSON.stringify({ outcome: result.passed ? 'pass' : 'fail', passed: result.passed,
-      'gate-log': result.log ?? '' })}\n`);
+    emit({ outcome: result.passed ? 'pass' : 'fail', passed: result.passed,
+      'gate-log': result.log ?? '' });
     return;
   }
   if (stage === 'review') {
@@ -71,9 +92,9 @@ async function run(): Promise<void> {
     const result = await seams.reviewDiff(cwd, { runId: ctx.runId, goal: intent,
       gateEvidenceNote: typeof ctx.outputs.gate?.['gate-log'] === 'string' ? ctx.outputs.gate['gate-log'] : undefined });
     const outcome = reviewOutcome(result);
-    process.stdout.write(`${JSON.stringify({ outcome, verdict: result.verdict, reviewed: result.reviewed,
+    emit({ outcome, verdict: result.verdict, reviewed: result.reviewed,
       ...(result.failureReason ? { 'failure-reason': result.failureReason } : {}),
-      'must-fix': result.mustFix, 'review-summary': result.summary })}\n`);
+      'must-fix': result.mustFix, 'review-summary': result.summary });
     return;
   }
   throw new Error(`unknown verb verify stage: ${stage ?? '<missing>'}`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/CHILD-HARNESS-SALVAGE-PUSH-1": {
+      "expect": "green",
+      "reason": "The existing pack defines and exercises push success and failed-push handoff across both exit axes.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

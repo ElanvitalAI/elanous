@@ -52,10 +52,12 @@ export function planConverge(input: { desired: number; live: readonly LiveHand[]
   return { desired: input.desired, live, gap: 0, spawn: 0, stop: [], why: `${live} = ${input.desired}` };
 }
 
-/** Weighted draw of a model word (mix weights limited to the allowed words · seeded) · no weights → the first allowed word. */
-export function pickModel(weights: Readonly<Record<string, number>> | null, allowed: readonly string[], seed: string): string {
+/** Weighted draw of a model word (mix weights limited to the allowed words · seeded) · no mix row (null) → the first allowed
+ *  word · LLM-CURVE-BYPASS-PATHS: a mix row whose every allowed word weighs 0 (the usage curve turned them off) → null, never a
+ *  silent first-word spawn. */
+export function pickModel(weights: Readonly<Record<string, number>> | null, allowed: readonly string[], seed: string): string | null {
   const w = allowed.map((m) => [m, Math.max(0, weights?.[m] ?? 0)] as const).filter(([, x]) => x > 0);
-  if (!w.length) return allowed[0]!;
+  if (!w.length) return weights === null ? allowed[0]! : null;
   let h = 2166136261; for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
   let r = (h / 4294967296) * w.reduce((n, [, x]) => n + x, 0);
   for (const [m, x] of w) { if ((r -= x) < 0) return m; }
@@ -99,6 +101,7 @@ export async function runConverge(policy: ConvergePolicy, deps: ConvergeDeps): P
   const placed: LiveHand[] = [...live];
   for (let i = 0; i < plan.spawn; i++) {
     const model = pickModel(deps.weights(), allowed, `${at}#${i}`);
+    if (model === null) { refused.push(`every allowed model weighs 0 in the mix (usage curve) — ${allowed.join(' · ')}`); break; }
     let opened = false;
     for (const host of hostOrder(deps.hosts(), placed)) {
       const r = await deps.spawn(host, model);

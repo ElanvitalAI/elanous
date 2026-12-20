@@ -67,13 +67,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         actual.push(`${door}:${id}`);
         ctx.recorder.event('worker-watch.door', { event, door, id });
       };
+      let release!: () => void;
+      let entered!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const started = new Promise<void>(resolve => { entered = resolve; });
       const deps: WorkerWatchDeps = {
         census: async () => census,
-        doors: { restart: record('restart'), stop: record('stop'), card: record('card') },
+        doors: { restart: async id => { await record('restart')(id); entered(); await gate; }, stop: record('stop'), card: record('card') },
       };
       const at = new Date(now);
+      const first = supervisorTick(doctor, base, ports(doctor), at, cardsRoot(), undefined, undefined, deps);
+      let concurrent;
+      if (incident) {
+        // A policy regression can finish the tick without ever opening the door.
+        if (!await Promise.race([started.then(() => true), first.then(() => false)])) {
+          return { ok: false, reason: 'run-doctor did not start the stalled worker restart', diff: JSON.stringify((await first).report) };
+        }
+        try {
+          concurrent = (await supervisorTick(doctor, base, ports(doctor), at, cardsRoot(), undefined, undefined, deps)).report;
+        } finally { release(); }
+      } else { release(); }
+      const doctorReport = (await first).report;
+      if (incident) {
+        ctx.recorder.event('worker-watch.concurrent', { actual: [...actual], failed: concurrent!.failed });
+        if (JSON.stringify(actual) !== JSON.stringify(['restart:SIM-PANE']) || concurrent!.failed.length !== 1) {
+          return { ok: false, reason: 'concurrent restart not suppressed', diff: JSON.stringify({ actual, concurrent }) };
+        }
+      }
       const reports = [
-        (await supervisorTick(doctor, base, ports(doctor), at, cardsRoot(), undefined, undefined, deps)).report,
+        doctorReport,
         (await graphBodyTick('macrophage-agent', { stateRoot: ctx.universeRoot, now: at, ports: ports(macrophage), workerWatch: deps })).report,
         (await supervisorTick(admin, base, ports(admin), at, cardsRoot(), undefined, undefined, deps)).report,
       ];

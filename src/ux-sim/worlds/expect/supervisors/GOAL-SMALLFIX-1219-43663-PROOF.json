@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SMALLFIX-1219-43663-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "PR #43663 no-lease without holder relays split registration to the unique HQ in world facts and aborts registration and launch when 0 or multiple HQs are present."
+    }
+  }
+}

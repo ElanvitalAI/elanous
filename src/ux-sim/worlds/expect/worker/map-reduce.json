@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/MAP-REDUCE-30-SHARDS": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: 30 shards over 11 local slots place local 11 · worker-b 10 · worker-a 9, fan in 30 ok with 0 leases, reduce in shard order, decision pass, 31 progress events",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-HOST-DIES": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: worker-b dies mid-shard, its 10 shards re-dispatch (pod-a 5 · local 5), every shard answered once (byHost local 16 · worker-a 9 · pod-a 5), 0 leases",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-SHARD-FAILS": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: shard s7 always fails, is retried once, the run fans in 29 ok · 1 failed and decides fallback naming s7",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-DUPLICATE": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: an early out-of-band result for s12 wins, the in-flight attempt and a late copy are dropped (1 counted inside the run), 0 leases",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    },
+    "worker/MAP-REDUCE-CANCEL": {
+      "expect": "green",
+      "reason": "MAP-REDUCE@1: cancel mid-run answers every shard once (3 ok · 37 cancelled), releases every lease, drops 35 late answers (35 were running · no remote live cap since UNIFIED-FLEET-POOL) and decides cancelled",
+      "greenSince": "2026-12-04 SUBAGENT-SCALE-OUT map-reduce@1"
+    }
+  }
+}

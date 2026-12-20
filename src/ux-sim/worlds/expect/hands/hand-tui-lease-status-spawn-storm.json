@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "hands/HAND-TUI-LEASE-STATUS-SPAWN-STORM": {
+      "expect": "green",
+      "greenSince": "2026-12-19 HAND-TUI-LEASE-STATUS-SPAWN-STORM",
+      "reason": "Six stale wrappers refresh and route through the gate while sharing one host lease query."
+    }
+  }
+}

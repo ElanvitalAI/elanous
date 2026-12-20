@@ -67,7 +67,7 @@ test('R2 the child committed on the PR head → pushed to the PR branch (no forc
   expect(g.calls).toEqual([
     '/wt.worktrees/self-1: rev-parse HEAD',
     `/wt.worktrees/self-1: merge-base --is-ancestor ${HEAD0} ${HEAD1}`,
-    `/wt.worktrees/self-1: push -q origin ${HEAD1}:refs/heads/${T.branch}`,
+    `/wt.worktrees/self-1: push -q origin ${HEAD1}:refs/heads/${T.branch} --force-with-lease=refs/heads/${T.branch}:${HEAD0}`,
     `/repo: ls-remote origin refs/heads/${T.branch}`,
   ]);
   const e = endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568');
@@ -152,7 +152,7 @@ test('R6 real driver (graph engine): starts on the PR head · --base <PR branch>
     expect(argvSeen.slice(i, i + 6)).toEqual(['self', 'implement', '--no-open-pr', '--json', '--base', T.branch]);
     expect(goalSeen.startsWith(`This capsule repairs open PR #40568 on its own branch \`${T.branch}\`. Your worktree already starts at that PR's head (aaaaaaaaaaaa)`)).toBe(true);
     expect(goalSeen.includes('LAND-REPAIR-40568 — repair the PR named by this cell')).toBe(true);
-    expect(pushes).toEqual([`self-impl-repair-r6 -q origin ${HEAD1}:refs/heads/${T.branch}`]);
+    expect(pushes).toEqual([`self-impl-repair-r6 -q origin ${HEAD1}:refs/heads/${T.branch} --force-with-lease=refs/heads/${T.branch}:${HEAD0}`]);
     expect(e.state).toBe('done');
     expect(e.reply.split('\n').at(-1)).toBe(`CHILD_RESULT LAND-REPAIR-40568 pr=40568 head=bbbbbbbbbbbb tests=gate repair pushed to ${T.branch}: aaaaaaaaaaaa → bbbbbbbbbbbb (run: terminal worktree-completed (done))`);
     expect(clean.removed.length).toBe(1);
@@ -206,9 +206,9 @@ test('C1 a done run whose repair is uncommitted in its self-impl checkout → co
   expect(g.calls.filter(c => / (add|commit|push) /.test(c) || c.endsWith(' -A'))).toEqual([
     '/wt.worktrees/self-impl-1: add -A',
     `/wt.worktrees/self-impl-1: -c user.name=elanous-capsule -c user.email=capsule@elanous.invalid commit -q --no-verify -m ${MSG}`,
-    `/wt.worktrees/self-impl-1: push -q origin ${HEAD1}:refs/heads/${T.branch}`,
+    `/wt.worktrees/self-impl-1: push -q origin ${HEAD1}:refs/heads/${T.branch} --force-with-lease=refs/heads/${T.branch}:${HEAD0}`,
   ]);
-  expect(g.calls.some(c => c.includes('--force') || / push .*\+/.test(c))).toBe(false);
+  expect(g.calls.some(c => /(?:^| )--force(?: |$)/.test(c) || / push .*\+/.test(c))).toBe(false);
   expect(endAfterRepair(end('done', 'terminal worktree-completed (done)'), T, r, 'LAND-REPAIR-40568').state).toBe('done');
   // the old rule (no commit message) is the 12-15 failure: the dirty work is never seen
   const old = dirtyGit({ remote: HEAD0 });
@@ -271,7 +271,7 @@ test('TRAIN-MANAGER-REVIEW-FAIL-REPAIR-LEVER ①: a gate-failed run pushes its c
   expect(repairPushStage(end('blocked', 'terminal gate-failed (failed)'), { pushOnTerminal: [] })).toBeNull(); // the old rule
   const g = fakeGit({ remote: HEAD0, heads: { '/wt.worktrees/self-1': HEAD1 } });
   const r = repairPushBack({ target: T, checkouts: ['/wt.worktrees/self-1'], remote: 'origin', repo: '/repo', push: repairPushStage(end('blocked', 'terminal gate-failed (failed)'), policy) !== null, ops: g.ops });
-  expect([r.reached, r.stranded, g.calls.filter((c) => c.includes(' push '))]).toEqual([true, null, [`/wt.worktrees/self-1: push -q origin ${HEAD1}:refs/heads/${T.branch}`]]);
+  expect([r.reached, r.stranded, g.calls.filter((c) => c.includes(' push '))]).toEqual([true, null, [`/wt.worktrees/self-1: push -q origin ${HEAD1}:refs/heads/${T.branch} --force-with-lease=refs/heads/${T.branch}:${HEAD0}`]]);
   const e = endAfterRepair(end('blocked', 'terminal gate-failed (failed)'), T, r, 'LAND-REPAIR-40568');
   expect([e.state, e.reply.split('\n').at(-1)!.startsWith('CHILD_RESULT LAND-REPAIR-40568 pr=40568 head=bbbbbbbbbbbb tests=red ')]).toEqual(['done', true]);
   expect(parseRepairTargetPolicy({ runtime: 'r', remote: 'o', note: 'n', commit_message: 'm', push_on_terminal: ['Bad Stage'] }).errors[0]).toContain('push_on_terminal');

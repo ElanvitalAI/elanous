@@ -69,7 +69,7 @@ export interface LandTrainPolicy {
    *  many seconds apart, before the car goes back · absent = 0 (the old one-read rule). */
   verify?: { readRetries: number; readRetrySec: number; outageMinPrs?: number };
   /** TRAIN-BUNDLE-FIRST KPI (fed kpi line): cars per landing train ≥ this is the target. */
-  kpi?: { carsPerLandingMin: number };
+  kpi?: { carsPerLandingMin: number; flowMinTakes?: number };
   /** LAND-DECIDE-FANOUT: PR-level fact gathering on gate-desk (excluding fleet & HQ) + pure decide reduce in HQ tick. */
   decide?: LandDecidePolicy;
   /** DIRECT-LAND-GRAPH-UNIFY: `reguardMax` = guard re-runs after «main moved on this PR's files» (graphs/ops/direct-land.yaml merge node's
@@ -248,7 +248,10 @@ export function parseLandTrainPolicy(source: string): LandTrainPolicy {
         windowMin: need(d.check.host_unmeasured_bench?.window_min, 'check.host_unmeasured_bench.window_min', 1) } }) },
     ...(d.verify === undefined ? {} : { verify: { readRetries: need(d.verify?.read_retries, 'verify.read_retries'), readRetrySec: need(d.verify?.read_retry_sec, 'verify.read_retry_sec'), ...(d.verify?.outage_min_prs === undefined ? {} : { outageMinPrs: need(d.verify.outage_min_prs, 'verify.outage_min_prs') }) } }),
     // no target in the policy = no target named (the fed kpi line prints «?»), never an invented 1
-    ...(d.kpi?.cars_per_landing_min === undefined ? {} : { kpi: { carsPerLandingMin: need(d.kpi?.cars_per_landing_min, 'kpi.cars_per_landing_min', 1) } }),
+    ...(d.kpi?.cars_per_landing_min === undefined ? {} : { kpi: {
+      carsPerLandingMin: need(d.kpi.cars_per_landing_min, 'kpi.cars_per_landing_min', 1),
+      ...(Number.isFinite(d.kpi.flow_min_takes) ? { flowMinTakes: Math.max(1, Math.floor(d.kpi.flow_min_takes)) } : {}),
+    } }),
     ...(d.decide === undefined ? {} : { decide: parseDecidePolicy(d.decide) }),
     ...(d.land === undefined ? {} : { land: { reguardMax: need(d.land?.reguard_max, 'land.reguard_max', 0) } }),
     classes: {
@@ -483,6 +486,55 @@ export function trainBundleKpi(rows: readonly Record<string, unknown>[], sinceMs
   const sum = sizes.reduce((a, b) => a + b, 0);
   return { landingTrains: sizes.length, carsPerLanding: sizes.length ? Math.round((sum / sizes.length) * 100) / 100 : null,
     soloShare: sizes.length ? Math.round((sizes.filter((x) => x === 1).length / sizes.length) * 100) / 100 : null, checks: checks.length };
+}
+
+/**
+ * LAND-TRAIN-BATCH-ZERO (12-19 15:2x KST · train.jsonl 6h): landed trains 35 = all one car, read as «bundling broken» — but
+ * green-intake 39 (6.5/h) · green → take p50 11 s · trains busy 43 % of the window. The KPI line showed only the one-car share.
+ * These are the observed numbers next to it (no verdict — follow-up LAND-TRAIN-SUPPLY-VERDICT):
+ * takes · cars per take · one-car take share · green intakes per hour · idle share = the window minus the union of
+ * [train.take → the next train.serve-done carrying any of its cars] (a take with no serve-done yet is busy until `nowMs`).
+ * Count starts in the window only. A completed run that crosses the boundary also contributes busy time.
+ * An unmatched older take alone cannot establish activity in this window.
+ */
+export function trainFlowKpi(rows: readonly Record<string, unknown>[], sinceMs: number, nowMs: number):
+  { takes: number; carsPerTake: number | null; oneCarTakeShare: number | null; greenIntakePerHour: number | null; idleShare: number | null } {
+  const at = (r: Record<string, unknown>) => Date.parse(String(r.at ?? r.ts ?? ''));
+  const inWindow = (r: Record<string, unknown>) => { const t = at(r); return !Number.isNaN(t) && t >= sinceMs && t <= nowMs; };
+  const spans: [number, number][] = []; const takes: number[] = [];
+  // Reverse append order keeps same-ms pairs ordered and avoids rescanning the ledger for each old take.
+  const nextDone = new Map<number, { index: number; time: number }>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    const time = at(row);
+    if (!Number.isFinite(time)) continue;
+    if (row.event === 'train.serve-done' && Array.isArray(row.cars)) {
+      for (const car of row.cars) nextDone.set(Number(car), { index: i, time });
+      continue;
+    }
+    if (row.event !== 'train.take' || !Array.isArray(row.prs) || !row.prs.length || time > nowMs) continue;
+    const prs = new Set(row.prs.map(Number));
+    if (time >= sinceMs) takes.push(prs.size);
+    let done: { index: number; time: number } | undefined;
+    for (const pr of prs) {
+      const candidate = nextDone.get(pr);
+      if (candidate && (!done || candidate.index < done.index)) done = candidate;
+    }
+    if (!done && time < sinceMs) continue;
+    const start = Math.max(time, sinceMs);
+    const end = Math.min(done?.time ?? nowMs, nowMs);
+    if (end > start) spans.push([start, end]);
+  }
+  spans.sort((p, q) => p[0] - q[0]);
+  let busy = 0; let cur: [number, number] | null = null;
+  for (const sp of spans) { if (cur && sp[0] <= cur[1]) cur[1] = Math.max(cur[1], sp[1]); else { if (cur) busy += cur[1] - cur[0]; cur = [sp[0], sp[1]]; } }
+  if (cur) busy += cur[1] - cur[0];
+  const windowMs = nowMs - sinceMs; const r2 = (x: number) => Math.round(x * 100) / 100;
+  const intakes = rows.filter((r) => r.event === 'train.green-intake' && inWindow(r)).length;
+  return { takes: takes.length, carsPerTake: takes.length ? r2(takes.reduce((p, q) => p + q, 0) / takes.length) : null,
+    oneCarTakeShare: takes.length ? r2(takes.filter((n) => n === 1).length / takes.length) : null,
+    greenIntakePerHour: windowMs > 0 ? Math.round((intakes / (windowMs / 3_600_000)) * 10) / 10 : null,
+    idleShare: (takes.length || spans.length) && windowMs > 0 ? r2(Math.max(0, 1 - busy / windowMs)) : null };
 }
 
 /** Run KPIs (run ledger): checks per landing, wasted checks (checks that landed nothing), train green rate. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/ORDER-DECISION-WAIT-RELEASE": {
+      "expect": "green",
+      "reason": "An overdue decision releases the cell once without mail, then acceptance restores the idle hand.",
+      "greenSince": "2026-12-20 ORDER-DECISION-WAIT-RELEASE"
+    }
+  }
+}

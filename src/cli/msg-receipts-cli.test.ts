@@ -50,8 +50,8 @@ function fixture(options: { withServer?: boolean } = {}) {
     handleSignals: false,
     reconnectMs: 1,
     discoverUrl: async () => url,
-    // A217 overdue clock — 20분 뒤(원장 created_at 은 실제 시각이라 상대값으로 둔다).
-    now: () => new Date(Date.now() + 20 * 60_000),
+    // A217 overdue clock follows the same clock as the writer.
+    now: () => new Date(FIXED.getTime() + 20 * 60_000),
   };
   // 매 호출마다 새 commander — 앞 호출의 옵션 값이 다음 호출로 새지 않게.
   const run = (...args: string[]) => {
@@ -220,7 +220,7 @@ test('#38198 REVIEW-2 ① — old requests to a retired seat (outside --within) 
   const f = fixture();
   const stale = f.writer.post({ from: 'OP', to: 'RETIRED', body: 'x', intent: 'request' });
   // 이틀 전 우편 — 퇴역 자리 앞 미확인 요청(창 밖).
-  f.writer.db.query('UPDATE msg_messages SET created_at = ? WHERE id = ?').run(new Date(Date.now() - 2 * 86_400_000).toISOString(), stale.id);
+  f.writer.db.query('UPDATE msg_messages SET created_at = ? WHERE id = ?').run(new Date(FIXED.getTime() - 2 * 86_400_000).toISOString(), stale.id);
   const fresh = f.writer.post({ from: 'OP', to: 'TC', body: 'x', intent: 'request' });
   await f.run('overdue', '--json');
   expect(f.lines.map(line => (JSON.parse(line) as { id: string }).id)).toEqual([`MSG${fresh.id}-TC`]);

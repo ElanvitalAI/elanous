@@ -156,6 +156,15 @@ export function registerElanCommands(program: Command): void {
       if (o.json) { console.log(JSON.stringify(rows)); return; }
       if (!rows.length) console.log('no resident Elans (no agent.yaml with an elan: block)');
       else for (const l of elanStatusLines(rows, Date.now())) console.log(l);
+      const graphRuns = (await import('../../graph-runner/runner.js')).listGraphRuns(liveStateRoot());
+      if (graphRuns.unreadable) console.log(`graph runs unreadable: ${graphRuns.unreadable}`);
+      for (const run of graphRuns.runs) {
+        if (!run.kindUsage) continue;
+        const counts = run.kindDistribution ? Object.entries(run.kindDistribution.counts).map(([kind, count]) => `${kind} ${count}`).join(' · ') : 'kind distribution unavailable';
+        const other = run.kindDistribution ? Object.entries(run.kindDistribution.other).map(([kind, count]) => `${kind} ${count}`).join(', ') : '';
+        const branches = run.kindUsage.hiddenDecision.branches.map(branch => `${branch.from} → ${branch.to}`).join(', ');
+        console.log(`graph ${run.graphId}/${run.runId}: ${counts} · total ${run.kindUsage.total}${other ? ` · other: ${other}` : ''}${run.kindUsage.hiddenDecision.detected ? ` · conditional branch without decision node (${branches})` : ''}`);
+      }
       // SUBAGENT-SCALE-OUT KPI — concurrent background subagents per session ⊕ outputs/hour (src/worker/subagent-kpi.ts)
       const kpi = await import('../../worker/subagent-kpi.js');
       const { loadSubagentScaleOutPolicy } = await import('../../worker/subagent-scale-out.js');

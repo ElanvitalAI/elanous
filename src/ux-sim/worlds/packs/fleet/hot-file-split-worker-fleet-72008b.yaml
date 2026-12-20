@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HOT-FILE-SPLIT-WORKER-FLEET-72008B
+    module: src/ux-sim/sim-world/fleet/hot-file-split-worker-fleet-72008b.ts

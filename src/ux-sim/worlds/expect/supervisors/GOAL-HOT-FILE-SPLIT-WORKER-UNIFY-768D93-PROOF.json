@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-HOT-FILE-SPLIT-WORKER-UNIFY-768D93-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "The isolated matrix reads the separate evidence table and supervision preserves child exit across restart."
+    }
+  }
+}

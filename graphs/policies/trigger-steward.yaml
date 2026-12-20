@@ -61,7 +61,7 @@ reassign:
   - { from: OP, to: GUARDIAN, domain: 자원·위생, ids: [cond-host-baseline-drift, cron-hq-retire-old-daily, disk-exhaustion-forecast, gh-budget-exhaustion-forecast, gh-budget-forecast, gh-mirror, guardian, hand-converge, hand-model-enforce, hand-pool, hq-standby, hq-standby-drill, macrophage-agent, quota-exhaustion-forecast, res-patrol, res-planner, stage-slots, vm-roster, world-guide-refresh, world-sweep] }   # 20
   - { from: OP, to: FED-AUDITOR, domain: 연방 항상성 진단(관측·감사), ids: [cond-watch-sweep, elan-sim-fed-sweep, fed-analyst-agent, fed-auditor-agent, fed-observe, host-liveness-absent, hq-input-sync-mismatch, loop-status-notify-absent, mirror-fresh-mismatch, op-silence-absent, ops-script-census, outcome-kpi-breach-unacted, outcome-mail-unseen-absent, outcome-wake-unconfirmed, queue-mirror-mismatch, receipt-ledger-rollup, silence-watch-agent, supervisor-auditor-agent, watchers-check-agent] }   # 19
   - { from: OP, to: COS, domain: 알림·국면·회고(OP 입구), ids: [op-bulletin, op-ceo-tick, op-hourly-retro, op-phase-calibrate, op-pulse, org-change-notify, qa-retro, risk-phase, steward-mail] }   # 9
-  - { from: OP, to: RELEASE-ROCKET, domain: 발행·레일, ids: [feed-sync-absent, rail, rail-on-condition, release-rocket, release-rocket-agent, release-traffic] }   # 6
+  - { from: OP, to: RELEASE-ROCKET, domain: 발행·레일, ids: [feed-sync-absent, rail, release-rocket, release-rocket-agent, release-traffic] }   # 5
   - { from: OP, to: RUN-DOCTOR, domain: 응급·수호자 대리, ids: [autopsy-agent, hand-tab-health, homeostasis-drill, homeostasis-outer-op] }   # 4
   # 기관 자기 틱 트리거(OP 12-17 결정): 기관 생존(틱 정지) = RUN-DOCTOR 몫 · 감독이 자기 틱 트리거의 주인인 꼴 금지(homeostasis-outer-guardian 과 같은 원칙)
   - { from: OP, to: RUN-DOCTOR, domain: 기관 생존(자기 틱), ids: [trigger-steward-agent] }   # 1

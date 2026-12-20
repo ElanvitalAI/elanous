@@ -16,6 +16,10 @@ import { hqFenceDecision, readHqLease, type HqDeps } from '../hq/hq.js';
 import { detectRateLimit, GOVERNOR_EXIT } from '../kit/gh-governor/index.js';
 import { readOpenPrSnapshotFile, type OpenPrRecord } from '../kit/gh-governor/open-pr-snapshot.js';
 
+import { parseDenylist, scanForNames } from '../kit/customer-name-guard/index.js';
+import { trainSquashMessage } from '../kit/customer-name-guard/squash-message.js';
+import { readStagedLandingPrBody, withLandingTrailers } from '../kit/land-attribution/index.js';
+
 const sha40Pattern = /^[0-9a-f]{40}$/i;
 
 export interface CmdResult {
@@ -134,6 +138,8 @@ export interface PrGitMetaOk {
   /** the open-PR snapshot title (empty when the PR is not in it) — the squash-message node reads it. */
   readonly title: string;
   readonly body: string;
+  readonly commitBody?: string;
+  readonly createdAt?: string;
   readonly diffFiles: readonly string[];
   readonly ghCalls: 0;
 }
@@ -250,11 +256,9 @@ export function readPrMetaViaGit(opts: ReadPrMetaViaGitOpts): PrGitMetaResult {
   }
   const diffFiles = diffNames.stdout.split('\n').map(l => l.trim()).filter(Boolean);
 
-  let body = typeof snapRow?.body === 'string' ? snapRow.body : '';
-  if (!body) {
-    const commitMsgs = git(opts.repo, ['log', `${mergeBase}..${liveHead}`, '--format=%B'], timeoutMs);
-    if (commitMsgs.ok) body = commitMsgs.stdout.trim();
-  }
+  const commitMsgs = git(opts.repo, ['log', '--no-merges', `${mergeBase}..${liveHead}`, '--format=%B'], timeoutMs);
+  const commitBody = commitMsgs.ok ? commitMsgs.stdout.trim() : '';
+  const body = (typeof snapRow?.body === 'string' && snapRow.body) ? snapRow.body : commitBody;
 
   return {
     ok: true,
@@ -267,6 +271,8 @@ export function readPrMetaViaGit(opts: ReadPrMetaViaGitOpts): PrGitMetaResult {
     isDraft: Boolean(snapRow?.isDraft),
     title: typeof snapRow?.title === 'string' ? snapRow.title : '',
     body,
+    ...(commitBody ? { commitBody } : {}),
+    ...(snapRow?.createdAt ? { createdAt: snapRow.createdAt } : {}),
     diffFiles,
     ghCalls: 0,
   };
@@ -274,7 +280,9 @@ export function readPrMetaViaGit(opts: ReadPrMetaViaGitOpts): PrGitMetaResult {
 
 export interface DirectLandGitFirstOpts extends ReadPrMetaViaGitOpts {
   readonly expectedHead: string;
-  /** CUSTOMER-NAME-SCRUB: the train-written squash message (subject ⊕ body) — absent = GitHub's default (callers that have one pass it). */
+  readonly fromTrain?: boolean;
+  readonly prBody?: string;
+  /** CUSTOMER-NAME-SCRUB: the train-written squash message (subject ⊕ body) — absent = use the PR title and a scrubbed summary from available metadata. */
   readonly subject?: string;
   readonly body?: string;
   /** DIRECT-LAND-GRAPH-UNIFY in-lock recheck: the main the guards measured (graph fetch-main) — main moved since on any of this PR's files
@@ -453,8 +461,21 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     if (!ready.ok) return ready.fail;
   }
 
+  let names: string[] = [];
+  if (opts.stateRoot) {
+    try { names = parseDenylist(readFileSync(join(opts.stateRoot, 'land-graph', 'customer-names.txt'), 'utf8')); }
+    catch { /* use the same optional denylist as the squash-message node */ }
+  }
+  const lane = opts.fromTrain === undefined ? undefined : opts.fromTrain ? 'train' : 'direct';
+  const prBody = opts.prBody ?? meta.body;
+  const title = scanForNames({ title: meta.title, added: [] }, names).length ? 'Pull request' : meta.title;
+  const subject = opts.subject || (title ? `${title.replace(/\s+\(#\d+\)\s*$/u, '')} (#${meta.pr})` : '');
+  const squashBody = opts.body ?? trainSquashMessage({ number: meta.pr, title: meta.title, body: prBody }, names).body;
+  const attributionBody = [prBody, meta.commitBody].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i).join('\n');
+  const body = withLandingTrailers(squashBody, { ...meta, body: attributionBody }, lane,
+    value => scanForNames({ title: value, added: [] }, names).length === 0);
   const merge = runGhWrite('pr-merge', ['pr', 'merge', String(opts.pr), '--squash', '--match-head-commit', meta.head,
-    ...(opts.subject ? ['--subject', opts.subject] : []), ...(opts.subject || opts.body ? ['--body', opts.body ?? ''] : [])]);
+    ...(subject ? ['--subject', subject] : []), '--body', body]);
   if (!merge.ok) return merge.fail;
 
   if (opts.comment && ghCommands.length < maxDirectLandGhCalls) {
@@ -490,7 +511,7 @@ function runCli(argv: readonly string[]): number {
     return 2;
   }
   let repo = process.cwd();
-  let stateRoot = (() => { try { return effectiveInstanceRoot(); } catch { return ''; } })();
+  let stateRoot = process.env.OPS_STATE_ROOT || (() => { try { return effectiveInstanceRoot(); } catch { return ''; } })();
   let slug: string | null = (process.env.GH_REPO ?? '').trim() || 'joosung80/elanous-agent';
   let bodyOut = '';
   let readyIfDraft = false;
@@ -527,7 +548,11 @@ function runCli(argv: readonly string[]): number {
     return res.code === 'base-not-main' ? 4 : res.code === 'head-mismatch' ? 9 : 3;
   }
 
+  const runDir = process.env.OPS_RUN_DIR;
+  const prBody = runDir ? readStagedLandingPrBody(runDir) : undefined;
   const res = executeDirectLandGitFirst({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug, readyIfDraft,
+    ...(prBody ? { prBody } : {}),
+    fromTrain: Boolean(process.env.OPS_IN_BATCH_RECEIPT || process.env.LAND_BATCH_RECEIPT),
     ...(subject ? { subject } : {}), ...(bodyFile ? { body: readFileSync(bodyFile, 'utf8').trim() } : {}),
     ...(guardMain ? { guardMain, visit: Number.isInteger(visit) && visit > 0 ? visit : 1, reguardMax: landReguardMax() } : {}) });
   if (jsonOut) process.stdout.write(`${JSON.stringify(res)}\n`);

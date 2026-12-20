@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GH-SECONDARY-RATE-LIMIT-1218
+    module: src/ux-sim/sim-world/ops/gh-secondary-rate-limit-1218.ts

@@ -14,6 +14,7 @@ export type CrownClass = 'security-4-dispute' | 'irreversible-external';
 const CROWN_CLASSES: readonly CrownClass[] = ['security-4-dispute', 'irreversible-external'];
 
 export interface JudgeStandardsPolicy {
+  readonly signRefusal?: { threshold: number; windowMs: number; codes: [string, RegExp][] };
   readonly version: number;
   readonly criteriaTables: readonly string[];
   readonly vetoClasses: readonly VetoClass[];
@@ -90,7 +91,16 @@ export function parseJudgeStandards(doc: unknown): JudgeStandardsPolicy {
   if (word(rv.merged_cell, 'receipt_validity.merged_cell') !== 'merge-commit-diff-equal') fail('receipt_validity.merged_cell must be merge-commit-diff-equal');
   if (word(rv.unknown, 'receipt_validity.unknown') !== 'delta-focused') fail('receipt_validity.unknown must be delta-focused');
   const receipt: ReceiptValidityPolicy = { lightChecks: words(mo.light_checks, 'receipt_validity.main_merges_only.light_checks'), fullRegate: false };
+  const refusal = sec(d, 'sign_refusal');
+  const threshold = Number(refusal.threshold);
+  const windowMs = ttl(word(refusal.window, 'sign_refusal.window'), 'sign_refusal.window');
+  const codes = Object.entries(sec(refusal, 'codes')).map(([code, pattern]): [string, RegExp] => {
+    if (!/^[a-z][a-z0-9-]*$/u.test(code)) fail('invalid sign refusal code');
+    return [code, new RegExp(word(pattern, code), 'iu')];
+  });
+  if (!Number.isSafeInteger(threshold) || threshold < 1 || !windowMs || codes.at(-1)?.[0] !== 'other') fail('invalid sign_refusal policy');
   return {
+    signRefusal: { threshold, windowMs, codes },
     version: d.version as number,
     criteriaTables: words(c.tables, 'criteria.tables'),
     vetoClasses: classes as VetoClass[],

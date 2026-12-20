@@ -353,6 +353,14 @@ export function reviewCountUnknown(r: Pick<ReviewRecord, 'verdict' | 'security' 
   return policy.failVerdicts.includes(r.verdict.toLowerCase()) && (r.unknownCount === true || (!r.proof && r.security === undefined));
 }
 
+/** Both submission and landing bind the stamp to the same open texts, counts and review times. */
+export function opCoreFailOf(r: ReviewRecord, policy: Pick<ReviewHoldPolicy, 'failVerdicts'>) {
+  const proof = r.proof?.findings && r.proof.invalidFindings !== true ? r.proof : undefined;
+  const musts = proof ? openCore(proof).map(f => f.text) : undefined;
+  const count = musts?.length || (r.must ?? proof?.findings?.length ?? null);
+  return { security: r.security, count, unknown: reviewCountUnknown(r, policy), at: r.at, head: r.head, musts };
+}
+
 /** REVIEW-UNKNOWN-COUNT-FAIL-CLOSED: the same judgement on one saved review file (the review door must read such a head again, never
  *  reuse or carry its verdict). An unreadable policy = false (the door keeps its reuse · the admission itself fails closed). */
 export function savedReviewCountUnknown(saved: Record<string, unknown>, policy?: Pick<ReviewHoldPolicy, 'failVerdicts'>): boolean {
@@ -753,12 +761,8 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
     let stamp: unknown = null;
     try { stamp = f.opCoreWaiver(); } catch { stamp = null; }
     if (stamp) {
-      const coreCount = (r: ReviewRecord): number | null => r.proof?.findings && r.proof.invalidFindings !== true
-        ? r.proof.findings.filter(x => x.class === 'core' && x.fixed !== true).length || (typeof r.must === 'number' ? r.must : r.proof.findings.length)
-        : typeof r.must === 'number' ? r.must : null;
       const j = judgeOpCoreWaiver(stamp, { pr: f.pr, head: f.head, policy: policy.opCoreScope,
-        fails: fails.map(r => ({ security: r.security, count: coreCount(r), unknown: unknown(r), at: r.at, head: r.head,
-          musts: r.proof?.findings && r.proof.invalidFindings !== true ? r.proof.findings.filter(x => x.class === 'core' && x.fixed !== true).map(x => x.text) : undefined })) });
+        fails: fails.map(r => opCoreFailOf(r, policy)) });
       if (j.ok) return { admit: true, via: 'waiver', opCoreWaiver: j.row,
         why: `${need ?? 'review'} · OP core waiver on this head (${dispositionSummary(j.row.dispositions)}${j.row.security ? ' · security → post-land FU' : ''}) · ${j.row.approvedBy}`.slice(0, 240) };
       opCoreRefused = j.why;

@@ -8,6 +8,11 @@ schema: 1
 open_pr_snapshot:
   ttl_sec: 60                 # a reader within this age reads the file, never GitHub
   stale_max_sec: 900          # refresh failed / cooldown / budget → serve a snapshot up to this old (older = the read fails)
+  # WORK-NEXT-STALE-PR-SNAPSHOT-CLAIMABLE-ZERO (12-19 15:56 KST · every hand «일감 0», board 1288 · claimable 0 while GraphQL was
+  # rate-limited and the file aged past ttl_sec): `eln work next` reads the last snapshot FILE up to this old when the governor read
+  # fails — a cell whose declared paths a listed PR touches stays awaiting-verdict, the rest stay claimable (kit/work-pull/stale-pr-facts.ts).
+  # 21600 = 6 h: longer than the longest GraphQL reset window (1 h) plus a night of failed refreshes; 0 = off (the pre-fix fail-closed rule).
+  work_pull_unverified_max_sec: 21600
   wait_for_refresher_sec: 20  # a reader that lost the lock waits this long for the refresher's file
   lock_stale_sec: 120         # a lock older than this (or of a dead pid) is taken over
   list_limit: 1000            # gh pr list --limit (gh pages by 100 itself)

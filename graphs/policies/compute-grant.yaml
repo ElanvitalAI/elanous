@@ -3,6 +3,11 @@
 # v1 = person to person (대표 12-06 20:0x) — the relay runs on the sharer's own machine. No space, no members server.
 version: 1
 
+desktop_hint:
+  pointer_cache_ms: 60000
+  record_min_interval_ms: 60000
+  critical_min_config: grant.desktopUpdate.criticalMin
+
 relay:
   # The relay listens here. Loopback by default — the sharer chooses how people reach it (tailnet address, a funnel).
   bind: 127.0.0.1
@@ -126,6 +131,7 @@ jobs:
 # is listed here mints one official key per seat through the provider's provisioning API: hard credit limit = the seat's share,
 # expiry = the end of the class day. The management key lives only in `eln secret` on the sharer's machine. Two fences: the
 # per-key limit ⊕ the provider workspace's own budget cap (set by the sharer in the provider console). 🔗 COMPUTE-GRANT.md §9
+class_default_provider: openrouter-relay
 llm_keys:
   openrouter:
     management_secret: OPENROUTER_PROVISIONING_KEY # the SSOT name the HQ and relay VMs store it under (`eln secret set OPENROUTER_PROVISIONING_KEY`) · per class: `eln grant class --secret <id>`
@@ -166,10 +172,9 @@ llm_keys:
       openai: # Codex — Responses API only (wire_api = responses)
         upstream: https://openrouter.ai/api
         paths: ['v1/responses', 'v1/models']
-        # Codex desktop (Windows ChatGPT app) ignores config.toml `model` / `model_max_output_tokens` and sends its own picker model
-        # (default Astra · $8/$40 per M) with max_output_tokens 65536 — the provider then refuses a small seat key up front (402,
-        # live 12-14). So the relay sends every Responses call with the grant's class model and caps max_output_tokens: the seat
-        # key's limit then holds only cap × output price back (terra 16384 × $5/M ≈ $0.08) instead of 65536 × the app's model.
+        # CLASS-CODEX-402-MAXTOKENS: the 402 came from the app's own model (Astra · $40/M out) × 65536. The relay pins the class
+        # model, so the hold is cap × class-model price (luna $0.5/M → 16384 ≈ $0.008 · terra $5/M ≈ $0.08). 2048 cut real class
+        # work (a one-file three.js booth page ended «Incomplete response · max_output_tokens», 12-20 rehearsal) — keep 16384.
         pin_model: true
         max_output_tokens: 16384 # clamp 256–131072
         # CLASS-IMAGE-RELAY — the seat's «image» command (elanous-studio) posts here: OpenRouter Images API · one image · base64.

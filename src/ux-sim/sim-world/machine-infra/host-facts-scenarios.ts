@@ -25,10 +25,10 @@ const routedByFacts: SimWorldScenario = {
   id: 'HOSTFACTS-ROUTED', title: 'host facts written each pulse route pregate through resource-facts (an unreachable host is gone, the HQ host never)',
   async run(ctx) {
     const cases = [
-      { probes: [up('minim5', 2, 16), up('mbp', 3, 18), up('msb1', 4, 32), up('minih', 1, 14), up('mshq', 0, 24)], want: ['minim5', 'mbp', 'msb1', 'minih'] },
-      { probes: [up('minim5', 2, 16), up('mbp', 3, 18), down('msb1'), up('minih', 1, 14)], want: ['minim5', 'mbp', 'minih'] },
-      { probes: [down('minim5'), up('mbp', 3, 18), up('msb1', 4, 32), down('minih')], want: ['mbp', 'msb1'] },
-      { probes: [down('minim5'), down('mbp'), down('msb1'), down('minih')], want: [] },
+      { probes: [up('minim5', 2, 16), up('msb1', 4, 32), up('minih', 1, 14), up('mshq', 0, 24)], want: ['minim5', 'msb1', 'minih'] },
+      { probes: [up('minim5', 2, 16), down('msb1'), up('minih', 1, 14)], want: ['minim5', 'minih'] },
+      { probes: [down('minim5'), up('msb1', 4, 32), down('minih')], want: ['msb1'] },
+      { probes: [down('minim5'), down('msb1'), down('minih')], want: [] },
     ] as const;
     const c = pick(ctx.random, cases);
     const path = ledgerIn(ctx.universeRoot); const at = new Date('2026-11-27T10:00:00.000Z');
@@ -43,15 +43,15 @@ const routedByFacts: SimWorldScenario = {
 const maintReserved: SimWorldScenario = {
   id: 'HOSTFACTS-MAINT-RESERVED', title: 'a host in a maintenance window is written reserved (out of routing) although its probe is healthy; back in pool → healthy',
   async run(ctx) {
-    const host = pick(ctx.random, ['minim5', 'mbp', 'msb1'] as const);
+    const host = pick(ctx.random, ['minim5', 'msb1', 'minih'] as const);
     const path = ledgerIn(ctx.universeRoot);
     const t0 = new Date('2026-11-27T10:00:00.000Z'); const t1 = new Date('2026-11-27T10:02:00.000Z'); const t2 = new Date('2026-11-27T10:04:00.000Z');
-    const probes = [up('minim5', 2, 16), up('mbp', 3, 18), up('msb1', 4, 32)];
+    const probes = [up('minim5', 2, 16), up('msb1', 4, 32), up('minih', 3, 18)];
     writeHostFacts(probes, t0, path);
     recordWorldEvents([{ event: 'world-actor', at: t0.toISOString(), by: 'loop:guardian/lease', actor: { id: `host:${host}`, kind: 'host', mode: 'owner', host, meta: { maintenance: { phase: 'draining', defers: 0 } } } }], path);
     writeHostFacts(probes, t1, path);
-    const all = ['minim5', 'mbp', 'msb1'];
-    // only the hosts this scenario wrote — minih (and any other default host) still routes from the resource-facts defaults
+    const all = ['minim5', 'msb1', 'minih'];
+    // only the hosts this scenario wrote — any other default host still routes from the resource-facts defaults
     const during = routed(path, t1).filter(h => all.includes(h));
     recordWorldEvents([{ event: 'world-actor', at: t1.toISOString(), by: 'loop:guardian/lease', actor: { id: `host:${host}`, kind: 'host', mode: 'owner', host, meta: { maintenance: { phase: 'pool', defers: 0 } } } }], path);
     writeHostFacts(probes, t2, path);
@@ -77,7 +77,7 @@ const ledgerFault: SimWorldScenario = {
     try { actors = foldWorld(readResourceLedger(path), new Date()).actors; } catch { actors = null; }
     const got = hostsFor('pregate', { probe: diskProbe, facts: resolveFacts({ actors: f === 'missing' ? null : actors, policy: null }) });
     ctx.recorder.event('hostfacts-fault', { fault: f, rows, threw, got });
-    return threw === '' && rows === 0 && JSON.stringify(got) === JSON.stringify(['minim5', 'mbp', 'msb1', 'minih'])
+    return threw === '' && rows === 0 && JSON.stringify(got) === JSON.stringify(['minim5', 'msb1', 'minih'])
       ? { ok: true } : fail('a ledger fault leaked into the pulse or routing', { fault: f, rows, threw, got });
   },
 };

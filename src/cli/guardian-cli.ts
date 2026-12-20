@@ -124,7 +124,9 @@ export function registerGuardianCommands(program: Command): void {
       const g = await import('../kit/elan-organ/guardian-levers.js');
       const { elanousStateRoot } = await import('../autopilot/state-paths.js');
       const stateRoot = elanousStateRoot();
-      const r = g.undoGuardianPull(file, { mix: () => g.liveReviewMixPorts(stateRoot) });
+      const pg = await import('../kit/elan-organ/guardian-pod-pool-gate.js');
+      const { userConfigPath } = await import('../user-config/path.js');
+      const r = g.undoGuardianPull(file, { mix: () => g.liveReviewMixPorts(stateRoot), gate: () => pg.livePoolGatePorts(stateRoot, userConfigPath()) });
       console.log(`${r.ok ? '■ 되돌림' : '✗ 되돌림 거절'} — ${r.why}`);
       if (!r.ok) process.exitCode = 1;
     });

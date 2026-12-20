@@ -429,7 +429,7 @@ function changesOwnership(entry: ChecklistHistory, id: string): boolean {
 }
 
 /** Ownership-affecting entries are append-only and scoped to this cell and board. */
-function ownershipRevision(history: readonly ChecklistHistory[], id: string): number {
+export function ownershipRevision(history: readonly ChecklistHistory[], id: string): number {
   return history.filter((entry) => changesOwnership(entry, id)).length;
 }
 
@@ -1012,6 +1012,13 @@ function validateDrafted(drafted: { input: ChecklistAddInput; needs?: string }):
   }
 }
 
+// Roster recovery uses the same validation and item builder inside its fenced batch.
+export function recoveredRosterItem(id: string, title: string, body: string, by: string, at: string): ChecklistItem {
+  const input: ChecklistAddInput = { id, title, body, source: 'roster-reconcile', disposition: 'block',
+    dispatchKind: 'decision', origin: { by: 'generator', generator: 'roster-reconcile', purpose: 'work' } };
+  return buildAddedItem(input, validateAddInput(input), by, at);
+}
+
 export function addItem(v: string, raw: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
   const drafted = draftContractAtDoor(raw);
   const input = drafted.input;
@@ -1577,7 +1584,7 @@ export interface UnassignItemResult {
  * CELL-OWNER-RELEASE-VERB — explicit audited verb to clear a cell's owner (replacing empty `--owner ""`).
  * Idempotent when the cell already has no owner; throws and preserves the existing owner if the ledger write fails.
  */
-export function unassignItem(v: string, id: string, options: { actor?: string; reason?: string; expectedYellow?: { owner: string; updatedAt: string } } = {}): UnassignItemResult {
+export function unassignItem(v: string, id: string, options: { actor?: string; reason?: string; decisionOrder?: { id: number; revision: number; seat: string; unanswered: () => boolean }; expectedWriterlessOwner?: string; expectedYellow?: { owner: string; updatedAt: string } } = {}): UnassignItemResult {
   assertNoOuterWhitespaceCellId(id);
   const actor = (options.actor ?? process.env.ELANOUS_TRACK ?? '').trim() || 'cli';
   const reason = options.reason?.trim() || 'explicit unassign';
@@ -1590,12 +1597,25 @@ export function unassignItem(v: string, id: string, options: { actor?: string; r
       state.previousOwner = null;
       return false;
     }
+    if (options.expectedWriterlessOwner !== undefined && (item.owner !== options.expectedWriterlessOwner || writerOf(data.history, id).has(id))) {
+      throw new CliUserError(`Cell ${id} changed before release`, 'Refresh the checklist before retrying.');
+    }
     const expected = options.expectedYellow;
     if (expected && (item.status !== 'yellow' || item.owner !== expected.owner || item.updatedAt !== expected.updatedAt)) {
       throw new CliUserError(`Cell ${id} changed before release`, 'Refresh the checklist before retrying.');
     }
     state.previousOwner = item.owner;
     const at = new Date().toISOString();
+    const order = options.decisionOrder;
+    if (order) {
+      const writer = writerOf(data.history, id).get(id);
+      if (item.status !== 'yellow' || !ownerMatches(item.owner, order.seat) || (writer && writer.seat !== order.seat)
+        || ownershipRevision(data.history, id) !== order.revision || !order.unanswered()) return false;
+      change(data, id, `decision-wake:${order.id}`, null, 'released', actor, at);
+      const evidence = [item.evidence, `waiting-order:msg#${order.id}`].filter(Boolean).join('\n');
+      change(data, id, 'evidence', item.evidence, evidence, actor, at, reason);
+      item.evidence = evidence;
+    }
     delete item.owner;
     item.updatedAt = at;
     item.updatedBy = actor;
@@ -1752,7 +1772,7 @@ export function assignItem(v: string, id: string, seat: string, options: { actor
  * seats racing for one cell: the first commit wins, the second sees a changed owner and gets `lost`. History keeps a
  * `claim` row (actor ⊕ reason) like a forced claim.
  */
-export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard; selfWriter?: boolean; parkedAt?: string; parkedRevision?: number; parkedClaim?: { by: string; on: string; reason?: string }; captureParkedRevision?: boolean }):
+export function swapOwnerIf(v: string, id: string, input: { expectedOwner: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard; selfWriter?: boolean; answeredOrder?: { id: number; revision: number }; parkedAt?: string; parkedRevision?: number; parkedClaim?: { by: string; on: string; reason?: string }; captureParkedRevision?: boolean }):
   { outcome: 'swapped' | 'lost' | 'missing'; owner: string | null; wipConflict?: string; parkedRevision?: number; ambiguousPark?: true } {
   if (input.to !== null) parseOwner(input.to);
   let outcome: 'swapped' | 'lost' | 'missing' = 'missing';
@@ -1799,6 +1819,25 @@ export function swapOwnerIf(v: string, id: string, input: { expectedOwner: strin
       if (conflict) { outcome = 'lost'; wipConflict = conflict; return false; }
     }
     const at = new Date().toISOString();
+    if (input.answeredOrder) {
+      const { id: order, revision } = input.answeredOrder;
+      const marker = `waiting-order:msg#${order}`;
+      const lines = item.evidence?.split('\n') ?? [];
+      if (owner || ownershipRevision(data.history, id) !== revision || !lines.includes(marker) || writerOf(data.history, id).has(id)) {
+        outcome = 'lost'; return false;
+      }
+      const pending = decisionWake(data, id, order);
+      if (input.to || pending === 'released') {
+        change(data, id, `decision-wake:${order}`, pending, input.to ? 'reclaimed' : 'reoffered', input.actor, at);
+      }
+      const evidence = lines.map(line => line === marker ? `answered-order:msg#${order}` : line).join('\n');
+      change(data, id, 'evidence', item.evidence, evidence, input.actor, at, input.reason);
+      item.evidence = evidence;
+      if (input.to === null) {
+        change(data, id, 'priority', item.priority, 'P0', input.actor, at, input.reason);
+        item.priority = 'P0';
+      }
+    }
     if (input.to === null) delete item.owner; else item.owner = input.to;
     item.updatedAt = at;
     item.updatedBy = input.actor;
@@ -1817,6 +1856,40 @@ export function swapOwnerIf(v: string, id: string, input: { expectedOwner: strin
   debug.log('release-loop.checklist', 'swap-owner', { version: v, id, expected: input.expectedOwner, to: input.to, actor: input.actor, outcome, ...(wipConflict ? { wipConflict } : {}) });
   atDoor({ version: v, cell: id, via: 'swap', field: 'owner', actor: input.actor, reason: input.reason, from: input.expectedOwner, to: input.to, ...(priority ? { priority } : {}) }, outcome);
   return { outcome, owner, ...(wipConflict ? { wipConflict } : {}), ...(parkedRevision !== undefined ? { parkedRevision } : {}), ...(ambiguousPark ? { ambiguousPark: true } : {}) };
+}
+
+// Keep the wake in the same ledger transaction as its claim. A late acknowledgement
+// must never consume a newer wake for the same order.
+export function decisionWake(board: Checklist, cell: string, order: number) {
+  const field = `decision-wake:${order}`;
+  for (let i = board.history.length - 1; i >= 0; i--) {
+    const row = board.history[i]!;
+    if (row.id === cell && row.field === field) return row.to;
+  }
+  return null;
+}
+
+export function acknowledgeDecisionWake(version: string, cell: string, order: number, seat: string, action: string) {
+  return mutate(version, data => {
+    if (decisionWake(data, cell, order) !== action) return false;
+    change(data, cell, `decision-wake:${order}`, action, null, seat, new Date().toISOString());
+    return true;
+  });
+}
+
+export function clearStaleDecisionWait(version: string, cell: string, order: number, releasedRevision: number, seat: string) {
+  return mutate(version, data => {
+    const item = data.items.find(i => i.id === cell);
+    const marker = `waiting-order:msg#${order}`;
+    const lines = item?.evidence?.split('\n') ?? [];
+    if (!item || !lines.includes(marker) || ownershipRevision(data.history, cell) <= releasedRevision) return false;
+    const evidence = lines.filter(line => line !== marker).join('\n');
+    const at = new Date().toISOString();
+    change(data, cell, 'evidence', item.evidence, evidence, seat, at, 'Superseded decision wait');
+    item.evidence = evidence;
+    if (decisionWake(data, cell, order) === 'released') change(data, cell, `decision-wake:${order}`, 'released', null, seat, at);
+    return true;
+  });
 }
 
 export function removeItem(v: string, id: string, by: string): Checklist {

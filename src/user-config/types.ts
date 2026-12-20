@@ -77,7 +77,7 @@ export interface LLMConfig {
   apiKey?: string;
   model?: string;
   baseUrl?: string;
-  /** Host that owns Codex OAuth refresh authority. Defaults to the HQ's mbp host. */
+  /** Host that owns Codex OAuth refresh authority. No host-name default: ownership is resolved from this setting or the HQ lease. */
   codexTokenOwnerHost?: string;
   /** Override the text stream idle watchdog in milliseconds. Omitted keeps provider/family defaults. */
   streamIdleTimeoutMs?: number;

@@ -65,10 +65,19 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   /** A failed pre/post dispatch barrier may only be resumed by explicitly rerunning its node. */
   preconditionBarrier?: { nodeId: string; reason: string; effectStatus: 'none' | 'unknown' };
   path: string[];
+  /** Catalog-group distribution; null means the shipped catalog was unavailable. */
+  kindDistribution?: { counts: { llm: number; code: number; decision: number; verify: number; human: number }; other: Record<string, number>; catalog: string } | null;
+  /** Node-kind counts and conditional routes actually visited in this run. */
+  kindUsage?: {
+    counts: { llm: number; code: number; decision: number; verify: number; human: number };
+    unclassified: Record<string, number>;
+    total: number;
+    hiddenDecision: { detected: boolean; branches: Array<{ from: string; to: string }> };
+  };
   /** Dry-run path with each fan-out branch's planned writes expanded before its join. */
   plannedPath?: string[];
   /** startedAt/endedAt (ISO) and seconds are written when the node runs; ledgers before GRAPH-NODE-TIMES (0.2.19) have none. */
-  nodes: Array<{ nodeId: string; executionId?: string; /** K5 unit child launch key, copied from currentNode. */ launchKey?: string; ok: boolean; exit: number | null; executed: boolean; output?: unknown; error?: string; reason?: string;
+  nodes: Array<{ nodeId: string; kind?: string; shellBranch?: boolean; executionId?: string; /** K5 unit child launch key, copied from currentNode. */ launchKey?: string; ok: boolean; exit: number | null; executed: boolean; output?: unknown; error?: string; reason?: string;
     /** Safe destination selected before output redaction; preserves resume routing without storing the outcome value. */
     resumeNextNode?: string;
     /** Legacy destination field written by the previous secret-binding revision. */

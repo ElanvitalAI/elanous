@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47732-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Fresh demand raises the land cap from one to two only when the second lease is free."
+    }
+  }
+}

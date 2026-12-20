@@ -49,8 +49,8 @@ import {
 } from './land-graph.js';
 import { nextAction, type NextAction } from './red-receipt.js';
 
-// Recompute decisions written before the shared review admission could clear a legacy functional refusal.
-export const DECIDE_CACHE_SCHEMA = 'land-decide-cache/2';
+// Recompute decisions made before the contract scene check was enforced.
+export const DECIDE_CACHE_SCHEMA = 'land-decide-cache/3';
 export const DECIDE_CACHE_FILENAME = 'decide-cache.json';
 
 export type DirtyReason =

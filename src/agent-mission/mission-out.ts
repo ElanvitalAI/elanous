@@ -3,7 +3,7 @@ import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import { findElanousRepoRoot } from '../code-edit/system-file-guard.js';
 import { inferHqRoot } from '../instance/work-root.js';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
@@ -85,8 +85,8 @@ export function missionChildEnv(root: string, missionId: string, base: Readonly<
   return childEnv as NodeJS.ProcessEnv;
 }
 
-/** Mission hands. codex/claude are CLI children; agy is an ACP hand (`agy acp` · acp-hand-runner). */
-const missionAgents = ['codex', 'claude', 'agy', 'acp-hq-relay'] as const;
+/** Mission hands. codex/claude/grok are CLI children (grok = `grok -p` headless on the subscription login · MISSION-AGENT-GROK); agy is an ACP hand (`agy acp` · acp-hand-runner). */
+const missionAgents = ['codex', 'claude', 'agy', 'grok', 'acp-hq-relay'] as const;
 export type MissionAgent = typeof missionAgents[number];
 
 function missionLineAgent(agent: MissionAgent): 'codex' | 'claude' | undefined {
@@ -595,15 +595,29 @@ async function createObservedMissionOutStore(root: string, category = 'agent-mis
 /** The mission body order: the same policy rows `handler:body` reads (copilot-goal bodies × mix body_fallback live weights) — first = the asked body. */
 export type MissionBodyOrder = (first: MissionAgent) => MissionAgent[];
 async function policyBodyOrder(first: MissionAgent): Promise<MissionAgent[]> {
+  // MISSION-AGENT-GROK (no shadow): a grok mission ends on grok or fails — a failed login must never read as a grok completion by running codex.
+  if (first === 'grok') return ['grok'];
   const { loadBodyHandlerPolicy, nextBodies, liveFallbackWeights } = await import('../graph-runner/body-handler.js');
   const { loadHeteroBodyContract } = await import('../kit/hetero-body/contract.js');
   return nextBodies(loadBodyHandlerPolicy(), loadHeteroBodyContract(), 'code', first, liveFallbackWeights())
     .filter((body): body is MissionAgent => body === 'agy' || body === 'claude' || body === 'codex');
 }
 
+/** MISSION-BODY-ROTATE-ON-NO-PROGRESS — what a body left in the mission's folder: its git HEAD and whether the tree has edits. */
+export type MissionProgressProbe = (cwd: string) => { readonly head: string; readonly dirty: boolean } | null;
+const gitProgress: MissionProgressProbe = (cwd) => {
+  const git = (...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 10_000 }); // not-policy: a local git read bound
+  const head = git('rev-parse', 'HEAD');
+  if (head.status !== 0) return null;
+  const status = git('status', '--porcelain');
+  return { head: head.stdout.trim(), dirty: status.status === 0 ? status.stdout.trim() !== '' : true };
+};
+
 /** Worker seams: the body order, plus the HQ relay mission's own deps (env · slots · relay client) when the agent is acp-hq-relay. */
 export type MissionWorkerDeps = {
   bodyOrder?: MissionBodyOrder;
+  /** MISSION-BODY-ROTATE-ON-NO-PROGRESS: the work tree's HEAD and whether it has edits (null = not a git work tree) — default: git. */
+  progress?: MissionProgressProbe;
   relay?: Parameters<typeof import('./hq-relay-mission.js').prepareHqRelayMission>[1];
 };
 export async function runMissionOutWorker(root: string, missionId: string, runAgent?: MissionAgentRunner, deps: MissionWorkerDeps = {}): Promise<void> {
@@ -679,19 +693,26 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     };
     // MISSION-AUTO-HARVEST-FU2 (#46686 r2 edge 2): EVERY run — a body try and a headless-correction rerun alike — appends its structural
     // end, so the last `tried` row is the last run (the harvester judges the mission from that row only).
-    const recordTry = async (body: MissionAgent, attempt: MissionAgentResult): Promise<string | undefined> => {
-      const failureClass = startupClass(attempt);
+    const recordTry = async (body: MissionAgent, attempt: MissionAgentResult, noProgress = false): Promise<string | undefined> => {
+      const failureClass = noProgress ? 'no-progress' : startupClass(attempt);
       const why = redactSecretText(attempt.stderr?.trim() || (attempt.code === 0 ? 'completed' : `exit ${String(attempt.code)}`));
       const output = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
-      await store.appendTry(missionId, { body, class: attempt.code === 0 ? 'completed' : failureClass ?? attempt.failureClass ?? 'failed', why,
+      await store.appendTry(missionId, { body, class: noProgress ? 'no-progress' : attempt.code === 0 ? 'completed' : failureClass ?? attempt.failureClass ?? 'failed', why,
         code: attempt.code, items: attempt.items ?? null, output });
       return failureClass;
     };
+    const probe = deps.progress ?? gitProgress;
     for (let i = 0; i < bodies.length; i++) {
       if (store.read(missionId)?.status !== 'running') return;
       currentRecord = { ...record, agent: bodies[i]! };
+      const before = probe(record.cwd);
       result = await attemptBody(currentRecord, currentPrompt);
-      const failureClass = await recordTry(currentRecord.agent, result);
+      // MISSION-BODY-ROTATE-ON-NO-PROGRESS: a body that ended its turn «completed» with no commit, no edit and no answer made no
+      // progress — the next body in the policy order tries (the order is the cap). The last body's empty turn stays «completed».
+      const after = before && result.code === 0 && i + 1 < bodies.length ? probe(record.cwd) : null;
+      const answered = existsSync(record.outputPath) && statSync(record.outputPath).size > 0;
+      const noProgress = !!before && !!after && after.head === before.head && !after.dirty && !answered && startupClass(result) === undefined;
+      const failureClass = await recordTry(currentRecord.agent, result, noProgress);
       const why = redactSecretText(result.stderr?.trim() || (result.code === 0 ? 'completed' : `exit ${String(result.code)}`));
       if (failureClass && i + 1 >= bodies.length) bodiesExhausted = true;
       if (!failureClass || bodiesExhausted || store.read(missionId)?.status !== 'running') break;
@@ -794,6 +815,14 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
 const PROVIDER_WORK_FRAMES: ReadonlySet<string> = new Set(['assistant', 'stream_event', 'item.started', 'item.completed']);
 const KNOWN_NON_WORK_FRAMES: ReadonlySet<string> = new Set(['system', 'user', 'result', 'thread.started', 'turn.started', 'turn.completed', 'turn.failed', 'item.updated', 'error']);
 
+/** MISSION-AGENT-GROK: headless single-turn on the subscription login · prompt arrives on stdin · every tool auto-approved like the PTY backend. */
+export const GROK_MISSION_ARGS = ['-p', '--output-format', 'stream-json', '--always-approve'] as const;
+/** The xAI API-key door stays shut: key vars removed and the CLI told to ignore any key auth (same as grokBackend). */
+export function scrubGrokBillingEnv(env: Record<string, string | undefined>): void {
+  for (const key of ['XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY']) delete env[key];
+  env.GROK_DISABLE_API_KEY_AUTH = '1';
+}
+
 export function createProcessAgentRunner(root: string, spawnProcess: typeof spawn = spawn, baseEnv: Readonly<Record<string, string | undefined>> = process.env, codexHomePorts?: LiveCodexHomePorts): MissionAgentRunner {
   return async (record, prompt, line) => {
     if (record.agent === 'acp-hq-relay') throw new Error('HQ relay requires the mission worker');
@@ -801,7 +830,9 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     // --skip-git-repo-check: a mission folder may be a plain folder (대표 12-04 09:53) — codex refuses it otherwise
     const backend = record.agent === 'codex'
       ? { command: 'codex', args: ['exec', '--json', '--skip-git-repo-check', '--approve-for-me', '--output-last-message', record.outputPath, '-'] }
-      : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
+      : record.agent === 'grok'
+        ? { command: 'grok', args: [...GROK_MISSION_ARGS] }
+        : { command: 'claude', args: ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'] };
     const env = missionChildEnv(root, record.missionId, baseEnv, line, record.agent);
     // CODEX-CLI-BODY-ACCOUNT-HOME: the account (pin · else lowest pace) → its CODEX_HOME (llm/accounts.yaml homes) before the login probe.
     if (record.agent === 'codex') applyCodexCliHome(env as Record<string, string | undefined>, baseEnv, codexHomePorts);
@@ -812,6 +843,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
       missionId: record.missionId, agent: record.agent, source: auth.kind,
       ...(auth.kind === 'lease' ? { leaseId: auth.lease.leaseId } : { probe: auth.probe }),
     });
+    if (record.agent === 'grok') scrubGrokBillingEnv(env);
     const secret = auth.kind === 'lease' ? auth.value : undefined;
     const jsonCredential = secret ? JSON.stringify(secret).slice(1, -1) : '';
     const redactCredential = (text: string): string => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/DOCTOR-REMEDY-CLI-RUNTIME-MATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "December 18 Windows x64 reproduction selects pinned Bun without --package and rejects an empty pin."
+    }
+  }
+}

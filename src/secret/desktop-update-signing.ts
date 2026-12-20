@@ -68,3 +68,25 @@ export async function proveDesktopUpdateSigning(
     verified: true,
   };
 }
+
+const keyIdPattern = /^desktop-update-signing-[a-f0-9]{64}$/;
+
+/** Existing vault key slots only. Never issues: an empty result means the key has not been issued yet. */
+export function findDesktopUpdateKeyId(ids: readonly string[]): string | undefined {
+  return ids.filter((id) => keyIdPattern.test(id)).sort()[0];
+}
+
+/** Sign pointer bytes inside the vault boundary. The private key never leaves; callers get kid and signature only. */
+export async function signDesktopUpdatePointer(
+  vault: Pick<DesktopUpdateSigningVault, 'get'>,
+  secretId: string,
+  bytes: Buffer,
+): Promise<{ kid: string; signature: string }> {
+  if (!keyIdPattern.test(secretId)) throw new Error('Invalid desktop update signing key ID');
+  const stored = await vault.get(secretId);
+  if (!stored) throw new Error('Desktop update signing key is unavailable');
+  const privateKey = createPrivateKey({ key: Buffer.from(stored, 'base64'), type: 'pkcs8', format: 'der' });
+  const kid = createHash('sha256').update(createPublicKey(privateKey).export({ type: 'spki', format: 'der' })).digest('hex');
+  if (privateKey.asymmetricKeyType !== 'ed25519' || secretId !== secretPrefix + kid) throw new Error('Stored desktop update signing key does not match its ID');
+  return { kid, signature: sign(null, bytes, privateKey).toString('base64') };
+}

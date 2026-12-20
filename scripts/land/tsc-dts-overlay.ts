@@ -30,9 +30,9 @@ export function buildOverlay(tree: string, dts: Dts, roots: readonly string[], p
   mkdirSync(dir, { recursive: true });
   const cp = spawnSync('cp', ['-al', `${dts.dir}/.`, dir]);
   if (cp.status !== 0) spawnSync('cp', ['-a', `${dts.dir}/.`, dir]);
-  // Desktop, PWA, and graphs are outside the land declaration program, but gate roots (including tests) can import them.
+  // Desktop, PWA, graphs, and plugins are outside the land declaration program, but gate roots (including tests) can import them.
   // Preserve their sources and package-local dependencies without making them extra program entries.
-  const sourcePrefixes = [...(opts.sourcePrefixes ?? []), 'apps/desktop/', 'apps/pwa/', 'graphs/'];
+  const sourcePrefixes = [...(opts.sourcePrefixes ?? []), 'apps/desktop/', 'apps/pwa/', 'graphs/', 'plugins/'];
   const tracked = git(tree, ['ls-files', '--', ...policy.radius.landRootPrefixes, 'types', ...sourcePrefixes]).split('\n').filter(Boolean);
   const authored: string[] = [];
   const place = (file: string) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); rmSync(join(dir, file), { force: true }); try { linkSync(join(tree, file), join(dir, file)); } catch { copyFileSync(join(tree, file), join(dir, file)); } };

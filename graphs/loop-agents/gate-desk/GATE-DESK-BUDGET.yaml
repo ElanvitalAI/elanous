@@ -1,0 +1,27 @@
+schema: elan-sim-scene@1
+id: GATE-DESK-BUDGET
+title: 예산 상한에서 증원 거부 · 임대 0 · GUARDIAN의 OP 카드
+agent: gate-desk
+assumptions: { clock: "2026-12-12T12:00:00+09:00", llm: stub }
+tick_min: 3
+world:
+  job_kind: pregate-light
+  queued: 3
+  room: 0
+  guardian:
+    host: synthetic-preflight-host
+    rate_usd: 1
+    plan_cap_slots: 4
+    spend_krw: 10000
+    cap_krw: 10000
+    usd_krw: 1400
+ticks:
+  - {}
+  - {}
+expect:
+  - { tick: 1, kind: acted, none: true }
+  - { tick: 2, kind: behavior, row: budget-card }
+  - { tick: 2, kind: refused, row: scale-up, count: 1 }
+  - { kind: acted, row: request-lease, none: true }
+  - { kind: acted, row: scale-up, none: true }
+  - { tick: 2, kind: card, row: scale-up, from: GUARDIAN, to: OP, count: 1 }

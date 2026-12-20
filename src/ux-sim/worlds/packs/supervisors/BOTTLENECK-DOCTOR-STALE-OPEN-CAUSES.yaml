@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: BOTTLENECK-DOCTOR-STALE-OPEN-CAUSES, module: src/ux-sim/sim-world/supervisors/BOTTLENECK-DOCTOR-STALE-OPEN-CAUSES.ts }

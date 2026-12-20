@@ -294,6 +294,11 @@ NODE_BOOT
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
     fi
+    # A fresh spot may have no checkout for the native package loop yet.
+    checkout=$(j '.checkout')
+    if [[ -n $checkout ]]; then
+      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$checkout" || die 1 "fleet checkout failed on $host"
+    fi
     # SPOT-APT-PACKAGES: a worker without the gate tools is not caught up (rg missing = every .rules disproof fails · zsh missing = every
     # zsh-script test reads FileNotFoundError). SPOT-GATE-TOOLS-ZSH: a fresh Ubuntu boot runs unattended-upgrades holding the dpkg lock
     # (12-14: one of 7 spots refused «packages missing» for it) — apt waits for the lock instead of failing the onboarding.

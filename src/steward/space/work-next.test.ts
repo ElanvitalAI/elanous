@@ -3,10 +3,11 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+import { getElanousConfigDir, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { addItem, listChecklist, setItem, setWriterIf, swapOwnerIf } from '../../release-loop/checklist.js';
 import { workNext, readyCells, poolCandidates, type BoardCell, type WorkNextDeps } from './work-next.js';
 import { setSeatAliasReader } from '../../msg/msg-store.js';
+import { closedRepairDeps } from '../../kit/work-pull/closed-repair-live.js';
 import { freshPullHint, legacyPullPolicy } from '../../kit/work-pull/index.js';
 
 const V = '9.9.9';
@@ -27,6 +28,49 @@ function deps(over: Partial<WorkNextDeps> = {}, rows: Record<string, unknown>[] 
     ...over,
   };
 }
+
+describe('LAND-REPAIR-CLOSED-PR-CLAIMABLE with claims frozen', () => {
+  function frozenPull(successor = false) {
+    const reads: number[] = [];
+    const rows: Record<string, unknown>[] = [];
+    const result = workNext('HAND-01', deps({
+      claimFreeze: () => ({ on: true, repairLanes: ['LAND-REPAIR-*'] }),
+      prMerged: () => false,
+      ...closedRepairDeps({
+        pullKey: {}, version: V, seat: 'HAND-01', now: NOW, cachePath: join(getElanousConfigDir(), 'closed.json'),
+        openPrs: () => successor
+          ? [{ number: 905, title: 'Rebuild', branch: 'hand/01/land-repair-901' }]
+          : [{ number: 904, title: 'Open', branch: 'feature/open' }],
+        stateOf: (pr) => { reads.push(pr); return [901, 902, 903].includes(pr) ? 'CLOSED' : 'OPEN'; },
+      }),
+    }, rows));
+    return { result, rows, reads };
+  }
+
+  test('only the open repair is claimed, even with closed WIP and higher priority frozen work', () => {
+    ledger();
+    addItem(V, { id: 'NEW-WORK', title: 'Frozen', priority: 'P0' });
+    for (const pr of [901, 902, 903, 904]) addItem(V, { id: `LAND-REPAIR-${pr}`, title: `Repair #${pr}`, priority: 'P1' });
+    setItem(V, 'LAND-REPAIR-901', { owner: 'HAND-01' }, 'test');
+    const { result, rows, reads } = frozenPull();
+    expect(reads.slice(0, 2)).toEqual([901, 901]);
+    expect(result.code === 0 && result.cell.id).toBe('LAND-REPAIR-904');
+    expect(rows.find(r => r.outcome === 'claimed')).toMatchObject({
+      freeze: 'land-repair', skipped: { 'merged-repair': ['LAND-REPAIR-901', 'LAND-REPAIR-902', 'LAND-REPAIR-903'] },
+    });
+    expect(rows.find(r => r.outcome === 'obsolete-repair-release')?.cells).toEqual(['LAND-REPAIR-901:#901:closed']);
+    expect(listChecklist(V).items.filter(c => c.status === 'done').map(c => c.id).sort())
+      .toEqual(['LAND-REPAIR-901', 'LAND-REPAIR-902', 'LAND-REPAIR-903']);
+  });
+
+  test('an open rebuild naming the closed repair on its branch keeps the author’s WIP', () => {
+    ledger();
+    addItem(V, { id: 'LAND-REPAIR-901', title: 'Repair #901', owner: 'HAND-01', priority: 'P0' });
+    const { result } = frozenPull(true);
+    expect(result.code === 4 && result.cell.id).toBe('LAND-REPAIR-901');
+    expect(listChecklist(V).items[0]).toMatchObject({ owner: 'HAND-01', status: 'yellow' });
+  });
+});
 
 describe('pool candidate safety', () => {
   test('a ready-PR cell is excluded; if the PR protection lookup errors, it fails closed too', () => {

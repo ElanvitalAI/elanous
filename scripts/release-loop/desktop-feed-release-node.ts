@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { lt } from 'semver';
 import { desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
-import { executeFeedPublish, gcloudIdentityArgs, gcloudUpload, loadFeedPolicy, planFeedPublish, readLivePointer, reportUploadIdentity, resolveUploadIdentity, verifyUntilVisible } from './desktop-feed-publish.js';
+import { executeFeedPublish, gcloudIdentityArgs, gcloudUpload, loadFeedPolicy, planFeedPublish, readLiveNotesIndex, readLivePointer, reportUploadIdentity, resolveUploadIdentity, verifyUntilVisible } from './desktop-feed-publish.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, runCommand, type GraphContext } from './node-verdict.js';
 
 function canonicalJson(value: unknown): string {
@@ -46,7 +46,10 @@ export async function runDesktopFeedRelease(context: GraphContext, {
   };
   const pointer = { ...unsigned, signature: sign(null, Buffer.from(canonicalJson(unsigned)), key).toString('base64') };
   writeFileSync(join(stagedDir, 'pointer.json'), JSON.stringify(pointer));
-  const plan = planFeedPublish(stagedDir, policy, live);
+  const repoNotes = join(stagedDir, 'desktop-notes');
+  const index = await readLiveNotesIndex(stagedDir, policy, fetchFeed, repoNotes);
+  const plan = planFeedPublish(stagedDir, policy, live, {}, 'elanous', index, repoNotes);
+  if (Array.isArray(build.notesErrors)) (plan.notesErrors ??= []).push(...build.notesErrors);
   if (plan.rollback || plan.stable) throw new Error('Feed changes require the desktop feed approval graph');
 
   const identity = resolveUploadIdentity(policy, env);
@@ -54,6 +57,7 @@ export async function runDesktopFeedRelease(context: GraphContext, {
   await executeFeedPublish(plan, object => gcloudUpload(policy, object, run, identity));
   await verifyUntilVisible(policy, plan, fetchFeed);
   return { outcome: 'ok' as const, verdict: 'pass' as const, channel, version: manifest.version,
+    ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}),
     uploadArgs: gcloudIdentityArgs(identity), identityWarnings: identity.warnings,
     summary: 'Desktop dev pointer and macOS feed verified through the CDN' };
 }

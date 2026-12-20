@@ -28,7 +28,7 @@ import { isTestUniverseFakeProviderName, testFakeLlmDefaultSelected, testFakeLlm
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { globalAnchorPath } from './prompt-library/universal-preamble.js';
-import { isSolarPro4Model, solarOptimizationEnabled } from './prompt-library/providers/solar.js';
+import { isSolarPro4Model, solarOptimizationEnabled, solarOutputBudget } from './prompt-library/providers/solar.js';
 import type { LLMUsage } from './prompt-cache/types.js';
 import { applyOpenRouterCacheControl, openRouterPromptCacheFamily } from './prompt-cache/openrouter.js';
 import { detectLocale, type Locale } from './expression/locale.js';
@@ -4966,9 +4966,7 @@ async function streamLLMCore(
       throw err;
     }
     if (err instanceof OverloadFailoverError && !opts.provider && !testFakeLlmDefaultSelected()) {
-      const switched = activeProvider.name === 'openai-codex'
-        ? firstAvailableFallbackProvider(attemptedProviders, opts)
-        : providerByName('grok');
+      const switched = firstAvailableFallbackProvider(attemptedProviders, opts);
       if (switched && !attemptedProviders.has(switched.name)
         && overloadFallbackStillAvailable(activeProvider.name, switched) && full.length === 0) {
         debug.log('llm.router', 'overload-failover', {
@@ -9697,9 +9695,7 @@ export async function streamLLMWithTools(
           streamIter = undefined;
         }
         if (err instanceof OverloadFailoverError && !opts.provider && !testFakeLlmDefaultSelected()) {
-          const switched = activeProvider.name === 'openai-codex'
-            ? firstAvailableFallbackProvider(attemptedProviders, opts)
-            : providerByName('grok');
+          const switched = firstAvailableFallbackProvider(attemptedProviders, opts);
           if (switched && !attemptedProviders.has(switched.name)
             && overloadFallbackStillAvailable(activeProvider.name, switched) && evCount === 0) {
             (circuit ?? await import('./session-runtime/provider-circuit.js')).recordProviderFailure(activeProvider.name, 'overload-failover', Date.now());
@@ -12654,6 +12650,11 @@ function makeOpenAICompatProvider(
         name === 'openrouter' && openRouterNeedsKimiToolSchema(wireModel),
         name === 'openrouter' && isOpenRouterGrokModel(wireModel),
       );
+      // strictifyToolSchema created fresh parameter objects. JSON Schema comments
+      // are author notes, not tool instructions or validation constraints.
+      if (solar && tools) {
+        for (const tool of tools) delete tool.function.parameters?.$comment;
+      }
       const deepSeek = name === 'openrouter' && isOpenRouterDeepSeekWireModel(openRouterWireModel(activeModel));
       // OR-TOOLCHOICE-PASS (2026-10-10) — OpenRouter 경로만 호출자 toolChoice 를 싣는다.
       //   ⛔ grok/openai 호환 경로는 손대지 않는다(무회귀). toolChoice 가 없거나 tools 가 없으면 키 자체를 안 싣는다.
@@ -12730,9 +12731,12 @@ function makeOpenAICompatProvider(
             //   hermes 는 kimi 에 temperature 를 «아예» 안 보내고(게이트웨이가 thinking 1.0 / 비thinking 0.6 을 고름),
             //   openclaw 는 always-thinking(kimi-k3 등)에서 sampling 칸을 지운다. ⇒ 호출자가 «명시»할 때만 싣는다.
             if (wire.omitDefaultTemperature && profiledTemperature === undefined) delete (fields as Record<string, number>).temperature;
-            // Solar honors an explicit caller budget. Other OpenRouter models retain their
-            // existing unbounded output behavior; absent Solar budgets remain unbounded too.
-            if (wire.omitMaxTokens && !(solar && opts.maxTokens !== undefined)) {
+            if (solar && opts.maxTokens !== undefined) {
+              fields.max_tokens = solarOutputBudget(wireModel, opts.maxTokens, wireMessages, tools, opts.responseFormat);
+              if (fields.max_tokens !== opts.maxTokens) {
+                debug.log('llm.openrouter', 'solar-budget', { model: wireModel, requested: opts.maxTokens, sent: fields.max_tokens });
+              }
+            } else if (wire.omitMaxTokens) {
               delete (fields as Record<string, number>).max_tokens;
               delete (fields as Record<string, number>).max_completion_tokens;
             }
@@ -12759,7 +12763,7 @@ function makeOpenAICompatProvider(
         },
         opts.signal,
         useSub ? useSub.headers : (sticky ? { ...wire.headers, 'x-session-id': sticky.key } : wire.headers),
-        undefined,
+        solar ? opts.remainingFallbacks : undefined,
         allowAutomaticContinuation(opts),
         opts.streamHeaderTimeoutMs,
         wire.redirect,

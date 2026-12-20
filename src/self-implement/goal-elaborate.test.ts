@@ -119,6 +119,77 @@ describe('checkCardAgainstFixedLayer — a missing firstTest is a new file', () 
   });
 });
 
+describe('contract sim proof grounding', () => {
+  const planned = 'supervisors/GOAL-SMALLFIX-1219-48175-PROOF';
+  const existing = 'supervisors/REPAIR-EDGE';
+  const goal = [GOAL, '## CONTRACT', '```yaml', `
+contract: goal-contract@1
+core:
+  - id: C1
+    claim: repair the capsule
+    security4: unknown
+    proof: { kind: sim, ref: ${planned}, status: new }
+  - id: C2
+    claim: check the source
+    security4: none
+    proof: { kind: test, ref: src/invented.test.ts, status: new }
+edges:
+  - id: E1
+    case: retry
+    expect: pinned
+    proof: { kind: sim, ref: ${existing}, status: exists }
+universe:
+  - id: U1
+    universe: test
+    event: launch
+    proof: { kind: sim, ref: supervisors/LAUNCH, status: new }
+sim: { device: supervisors, status: exists }
+`, '```'].join('\n');
+
+  function arrive(files: string[], present = '') {
+    const proposal = card({ files, newFiles: [] });
+    return elaborateGoalOnArrival({ goal, fileExists: path => exists(path) || path === present },
+      { callLLM: scripted([proposal, CONSISTENT]) });
+  }
+
+  test('new sim refs pass on the first card without newFiles', async () => {
+    const result = await arrive([planned, 'supervisors/LAUNCH']);
+    expect(result.status).toBe('elaborated');
+    expect(result.attempts).toBe(1); // No repair turn for a declared new scene (run-dc618c48).
+  });
+
+  test('existing sim refs resolve to their module or companion test', async () => {
+    for (const file of ['REPAIR-EDGE.ts', 'REPAIR-EDGE.sim.test.ts', 'repair-edge.ts']) {
+      const result = await arrive([existing], `src/ux-sim/sim-world/supervisors/${file}`);
+      expect(result.status).toBe('elaborated');
+      expect(result.attempts).toBe(1);
+    }
+  });
+
+  test('newFiles cannot override an exists proof for a missing scene', async () => {
+    const proposal = card({ files: [existing], newFiles: [existing] });
+    const callLLM = scripted([proposal, proposal]);
+    const result = await elaborateGoalOnArrival({ goal, fileExists: exists }, { callLLM });
+    const diagnosis = `ungrounded path: ${existing} does not exist and is not listed in newFiles`;
+    expect(result).toMatchObject({
+      status: 'needs-human', reason: 'goal-elaboration-ungrounded-path', attempts: 2,
+      violations: [diagnosis],
+    });
+    expect(callLLM.prompts).toHaveLength(2);
+    expect(callLLM.prompts[1]).toContain(diagnosis);
+  });
+
+  test('missing scenes, undeclared refs and invented files stay ungrounded', async () => {
+    const files = [existing, planned + '-OTHER', 'src/invented.ts', 'src/invented.test.ts'];
+    const proposal = card({ files, newFiles: [] });
+    const result = await elaborateGoalOnArrival({ goal, fileExists: exists }, { callLLM: scripted([proposal, proposal]) });
+    expect(result.status).toBe('needs-human');
+    if (result.status === 'needs-human') {
+      expect(result.violations).toEqual(files.map(path => `ungrounded path: ${path} does not exist and is not listed in newFiles`));
+    }
+  });
+});
+
 describe('elaborateGoalOnArrival', () => {
   test('KPI 안 카드 → 한 번에 elaborated · 카드 해시·파일 수·층', async () => {
     const llm = scripted([card(), CONSISTENT]);

@@ -5,7 +5,7 @@ import type { ExpectKind, SceneCell, SceneMail } from './scene.js';
 
 export const MIN_MS = 60_000;
 
-export interface ElanSimEvent { readonly tick: number; readonly kind: ExpectKind | 'diagnosis'; readonly row?: string; readonly to?: string; readonly alarm?: AlarmKind; readonly detail: string }
+export interface ElanSimEvent { readonly tick: number; readonly kind: ExpectKind | 'diagnosis'; readonly row?: string; readonly from?: string; readonly to?: string; readonly alarm?: AlarmKind; readonly detail: string }
 
 export interface World {
   measures: Record<string, number | null>;

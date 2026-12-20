@@ -216,7 +216,9 @@ export function readGraphRunFailure(stateRoot: string, graphId: string, graphRun
     const run = JSON.parse(readFileSync(join(stateRoot, 'graph-runs', graphId, `${graphRunId}.json`), 'utf8')) as { nodes?: FailureNodeRecord[]; reason?: string };
     const node = Array.isArray(run.nodes) ? [...run.nodes].reverse().find((n) => n && n.ok === false && typeof n.nodeId === 'string') : undefined;
     if (!node) return null;
-    const why = (nodeFailureText(node) || run.reason || 'no error recorded').split('\n')[0]!.trim();
+    const message = nodeFailureText(node) || run.reason || 'no error recorded';
+    // open-pr wraps the PR manager's cause below a checkout location. Retain the operation without Git stderr.
+    const why = message.match(/^self-implement PR push 실패:/m)?.[0] ?? message.split('\n')[0]!.trim();
     return `failed node ${node.nodeId} (${kinds[node.nodeId] ?? 'unknown'}): ${why}`;
   } catch { return null; }
 }

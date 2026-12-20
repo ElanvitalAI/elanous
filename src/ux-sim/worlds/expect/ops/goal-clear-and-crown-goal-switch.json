@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GOAL-CLEAR-AND-CROWN-GOAL-SWITCH": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-CLEAR-AND-CROWN-GOAL-SWITCH",
+      "reason": "A cleared crown goal stays closed across restart and replay. New crown mail applies only after re-enabling auto-apply."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/LAND-GRAPH-ALERTS-AS-EVENTS": {
+      "expect": "green",
+      "reason": "Both alerts are response-required requests and duplicate triggers are suppressed.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

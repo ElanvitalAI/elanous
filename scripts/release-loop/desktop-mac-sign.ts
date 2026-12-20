@@ -11,8 +11,8 @@
 // - 수복과 인계: any failure throws → desktop-build fails → the release graph's failure edge; OP fixes the keychain/profile on the
 //   build host (`eln secret set …`) and re-runs. Never «signed» without the receipt.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { CommandRunner } from './node-verdict.js';
 import { macHandDrGate, parseDrRecord, type MacHandDrRecord, type MacHandDrVerdict } from '../../apps/desktop/scripts/mac-hand-dr.js';
 
@@ -105,20 +105,47 @@ export function unlockMacKeychain(signing: MacSigning, runInput: InputRunner, ti
 /** RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK (12-18: the HQ Developer ID identity was there, yet background codesign — SSH · agents ·
  *  the release graph — failed errSecInternalComponent): the login keychain is GUI-only (its partition list prompts) — a release
  *  build signs from a release-only keychain the node unlocks itself on every run (reboot-proof). Names only in the message. */
+const LOGIN_KEYCHAIN = /^login\.keychain(?:-db)?$/u;
+
+function isLoginKeychainName(path: string): boolean {
+  return LOGIN_KEYCHAIN.test(basename(path));
+}
+
+/** The path codesign and `security` will open. A symlink is followed; a missing path stays as given. */
+export function resolveSigningKeychainPath(keychainPath: string): string {
+  try {
+    if (lstatSync(keychainPath).isSymbolicLink()) return realpathSync(keychainPath);
+  } catch { /* absent in a synthetic scene — the literal path is what the command receives */ }
+  return keychainPath;
+}
+
+/** RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK, plus POST-LAND-CORE-48270: the last path segment is not enough — a differently named
+ *  symlink to the login keychain is the login keychain. Refused before unlock. Names only. */
 export function assertDedicatedSigningKeychain(signing: MacSigning, policy: MacSignPolicy): void {
-  const base = signing.keychainPath.split('/').pop() ?? '';
-  if (/^login\.keychain(?:-db)?$/u.test(base)) {
+  const target = resolveSigningKeychainPath(signing.keychainPath);
+  if (isLoginKeychainName(signing.keychainPath) || isLoginKeychainName(target)) {
     throw new Error(`Mac signing keychain is the login keychain (GUI-only — background codesign fails errSecInternalComponent): set ${policy.keychain_secret} and ${policy.keychain_password_secret} to a release-only signing keychain`);
   }
 }
 
-/** After the unlock: one real signature with the identity from the signing keychain on a scratch file — the exact key access
- *  electron-builder needs (a locked keychain or a missing partition list fails here, seconds in, not inside the build). */
+/** `security find-identity -v -p codesigning <keychain>` lists only that file. A hit is the named identity in that keychain. */
+export function signingIdentityInKeychain(text: string, identity: string): boolean {
+  const want = identity.trim();
+  return text.split(/\r?\n/u).some(line => /^\s*\d+\)\s+/u.test(line) && line.includes(`"${want}"`));
+}
+
+/** After the unlock: the identity must be inside the named keychain, then one signature from that keychain. `codesign --keychain`
+ *  does not confine the identity search (POST-LAND-CORE-48270), so a login-keychain copy of the same name must not pass. */
 export function probeMacSigning(signing: MacSigning, policy: MacSignPolicy, run: CommandRunner, scratchDir: string, timeoutMs: number): void {
+  const keychain = resolveSigningKeychainPath(signing.keychainPath);
+  const listed = run('security', ['find-identity', '-v', '-p', 'codesigning', keychain], undefined, timeoutMs);
+  if (listed.status !== 0 || !signingIdentityInKeychain(`${listed.stdout}\n${listed.stderr}`, signing.identity)) {
+    throw new Error(`Mac signing probe failed: the identity is not in the signing keychain — check ${policy.keychain_secret}`);
+  }
   mkdirSync(scratchDir, { recursive: true });
   const probe = join(scratchDir, '.elanous-sign-probe');
   writeFileSync(probe, 'elanous signing probe\n');
-  const r = run('codesign', ['--force', '--sign', signing.identity, '--keychain', signing.keychainPath, probe], undefined, timeoutMs);
+  const r = run('codesign', ['--force', '--sign', signing.identity, '--keychain', keychain, probe], undefined, timeoutMs);
   if (r.status !== 0) {
     const internal = /errSecInternalComponent/u.test(`${r.stdout}\n${r.stderr}`) ? ' (errSecInternalComponent)' : '';
     throw new Error(`Mac signing probe failed${internal}: the identity is not usable from the signing keychain after unlock — check ${policy.keychain_secret} · ${policy.keychain_password_secret} (set-key-partition-list)`);

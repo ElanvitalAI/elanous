@@ -172,6 +172,73 @@ test('the shipped tick entry points use their compiled workers policies', async 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('concurrent run-doctor ticks do not restart the same stalled worker twice', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'worker-concurrent-'));
+  try {
+    const card = loadCard('run-doctor');
+    const calls: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const firstEntered = new Promise<void>(resolve => { entered = resolve; });
+    const deps = { census: async () => census(), doors: {
+      restart: async (id: string) => { calls.push(id); entered(); await gate; },
+      stop: async () => {}, card: async () => {},
+    } };
+    const body = (): AgentBody => ({ observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} });
+    const ports = (): AgentPorts => ({ memory: fileAgentMemory(root, card.id, card.supervisor), post: () => null, beat: () => {} });
+    const first = supervisorTick(card, body(), ports(), new Date(now), cardsRoot(), undefined, undefined, deps);
+    await firstEntered;
+    const second = supervisorTick(card, body(), ports(), new Date(now), cardsRoot(), undefined, undefined, deps);
+    try {
+      await second;
+      expect(calls).toEqual(['stalled']);
+    } finally {
+      release();
+      await first;
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('body and injected runner share the seat reservation', async () => {
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const calls: string[] = [];
+  const doors = { restart: async (id: string) => { calls.push(id); entered(); await gate; }, stop: async () => {}, card: async () => {} };
+  const target = { kind: ['pane-agent'], state: ['stalled'], after_min: 15, door: 'restart' as const, act: 'retry-loop' };
+  const base: AgentBody = { observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} };
+  const body = createWorkerWatchBody(base, target, { census: async () => census(), doors });
+  const ctx = { now: new Date(now) } as Parameters<AgentBody['observe']>[0];
+  const obs = await body.observe(ctx);
+  const first = body.actions['retry-loop']!.run('worker:stalled', { ...ctx, obs, by: 'test' });
+  await started;
+  try {
+    const snapshot = census();
+    const stalled = snapshot.profiles.find(p => p.id === 'stalled')!;
+    const concurrent = await runWorkerWatch({
+      census: async () => ({ ...snapshot, profiles: [
+        { ...stalled, id: 'alias' },
+        { ...stalled, id: 'other', seat: 'HAND-2', address: 'w2/t1/p1' },
+      ] }),
+      now, target, doors: { ...doors, restart: async id => { calls.push(id); } },
+    });
+    expect(concurrent.map(p => p.id)).toEqual(['other']);
+    expect(calls).toEqual(['stalled', 'other']);
+  } finally { release(); await first; }
+});
+
+test('failed restart releases the shared reservation and permits retry', async () => {
+  let calls = 0;
+  const target = { kind: ['pane-agent'], state: ['stalled'], after_min: 15, door: 'restart' as const };
+  const doors = { restart: async () => { if (++calls === 1) throw new Error('restart failed'); }, stop: async () => {}, card: async () => {} };
+  const input = { census: async () => census(), now, target, doors };
+  await expect(runWorkerWatch(input)).rejects.toThrow('restart failed');
+  expect((await runWorkerWatch(input)).map(p => p.id)).toEqual(['stalled']);
+  expect(calls).toBe(2);
+});
+
 test('invalid workers policy is refused by the real YAML compiler', () => {
   const dir = join(cardsRoot(), 'admin');
   const text = readFileSync(join(dir, 'agent.yaml'), 'utf8').replace('door: card, act: overdue-card', 'door: kill, act: overdue-card');

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-TM-LEVERS-SUPPRESS-WHEN-MAIN-RED-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-tm-levers-suppress-when-main-red.ts

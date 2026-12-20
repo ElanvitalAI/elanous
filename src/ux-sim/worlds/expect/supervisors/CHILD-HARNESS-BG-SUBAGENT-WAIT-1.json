@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-BG-SUBAGENT-WAIT-1": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "The scene records the head, command and results for three seeds: a representative turn end (terminal done+error subagents), multiple concurrent background children settling by poll, and a wait-spent handover naming the still-running subagent."
+    }
+  }
+}

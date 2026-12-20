@@ -8,7 +8,18 @@ import { seatOfFolder } from '../seat/seat-identity.js';
 import { HERDR_HOST_NAME } from './herdr-host.js';
 import { detectRuntime, executableOf } from './runtime-adapters/index.js';
 import { REGISTRY_HEALTH } from '../kit/resource-facts/host-tags.js';
-import { isOpFaceSeat } from '../seat/director-seat.js';
+import { retiredSeats } from '../nexus/world/guide/adapters/federation.js';
+import { crownSeat, isOpFaceSeat, OP_ORGAN } from '../seat/director-seat.js';
+
+// Use the same retirement evidence for target selection, local-only SSH children and reporting.
+export function updateAllRetiredSeats(stateRoot: string): ReadonlySet<string> {
+  let text: string | null = null;
+  try { text = readFileSync(join(stateRoot, 'federation.yaml'), 'utf8'); } catch { /* no explicit retirements */ }
+  const seats = retiredSeats(text);
+  // After the registry cutover the former console address names only the organ.
+  if (crownSeat() !== OP_ORGAN) seats.add(OP_ORGAN);
+  return seats;
+}
 
 export interface UpdateAllPolicy {
   readonly unreachableHostHealth: readonly string[];
@@ -165,6 +176,7 @@ export interface UpdateAllDeps {
   readonly list: () => Promise<{ panes: readonly UpdatePane[]; hosts: readonly { name: string; reach: string }[];
     hostsProblem?: string; rejectedHosts?: readonly string[]; noElsUrlHosts?: readonly string[] }>;
   readonly seats: () => readonly UpdateSeatRow[];
+  readonly retiredSeats?: () => ReadonlySet<string>;
   /** Federation-declared runtime for a seat (e.g. agy · claude · codex · eln · unknown). */
   readonly seatRuntime?: (seat: string) => string | undefined;
   /** pid → ppid snapshot of this host's process table. After a turn-boundary migration the live TUI
@@ -722,6 +734,36 @@ export interface UpdateAllResult {
   readonly waits?: Record<string, CarriedWait>;
 }
 
+export function livePaneRows(deps: UpdateAllDeps, pane: UpdatePane, seats: readonly UpdateSeatRow[]) {
+  // OP P1 #134152 (ELS-UPDATE-ALL-SECOND-RUN-OWNERPID): a second update-all run after a migration
+  // finds the seat TUI relaunched as a child under the pane, so the pane covers the seat row when
+  // the ownerPid is the pane pid or an ancestor-chain walk from ownerPid reaches the pane pid.
+  // No process table means exact-pid matching only.
+  const paneCoversOwner = (ownerPid: number, panePid: number): boolean => {
+    if (ownerPid === panePid) return true;
+    const tree = deps.processTree?.();
+    if (!tree) return false;
+    const seen = new Set<number>([ownerPid]);
+    let parent = tree.get(ownerPid);
+    const initPid = 1;
+    while (parent !== undefined && parent > initPid && !seen.has(parent)) {
+      if (parent === panePid) return true;
+      seen.add(parent);
+      parent = tree.get(parent);
+    }
+    return false;
+  };
+  // SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓒ (11-30 HAND-03·04·11·13·16): a live TUI in this pane whose row carries no seat (it booted
+  // when identity still needed the seat-state folder) is named by its own folder (identity door · env-free).
+  return isPositiveInt(pane.pid)
+    ? seats.filter(row => row.kind === 'tui' && row.alive && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!)) : [];
+}
+
+export function inferredPaneSeat(live: readonly UpdateSeatRow[]): string {
+  const named = [...new Set(live.map(row => row.seat || seatOfFolder(row.workdir ?? '') || ''))];
+  return named.length === 1 ? named[0]! : '';
+}
+
 /** A request returning "waiting" only means the running TUI accepted the turn-boundary wait. */
 export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllResult> {
   const policy = loadUpdateAllPolicy();
@@ -794,28 +836,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     if (outcome.requested === undefined) requestedKnown = false; else requested += outcome.requested;
     if (outcome.retry) remoteRetries.push(outcome.retry);
   }
-  // OP P1 #134152 (ELS-UPDATE-ALL-SECOND-RUN-OWNERPID): a second update-all run after a migration
-  // finds the seat TUI relaunched as a child under the pane, so the pane covers the seat row when
-  // the ownerPid is the pane pid or an ancestor-chain walk from ownerPid reaches the pane pid.
-  // No process table means exact-pid matching only.
-  const paneCoversOwner = (ownerPid: number, panePid: number): boolean => {
-    if (ownerPid === panePid) return true;
-    const tree = deps.processTree?.();
-    if (!tree) return false;
-    const seen = new Set<number>([ownerPid]);
-    let parent = tree.get(ownerPid);
-    const initPid = 1;
-    while (parent !== undefined && parent > initPid && !seen.has(parent)) {
-      if (parent === panePid) return true;
-      seen.add(parent);
-      parent = tree.get(parent);
-    }
-    return false;
-  };
-  // SEAT-IDENTITY-WITHOUT-SEAT-STATE ⓒ (11-30 HAND-03·04·11·13·16): a live TUI in this pane whose row carries no seat (it booted
-  // when identity still needed the seat-state folder) is named by its own folder (identity door · env-free).
-  const liveRowsOf = (pane: UpdatePane) => isPositiveInt(pane.pid)
-    ? seats.filter(row => row.kind === 'tui' && row.alive && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!)) : [];
+  const liveRowsOf = (pane: UpdatePane) => livePaneRows(deps, pane, seats);
   const requestPane = async (pane: UpdatePane): Promise<void> => {
     let seat = pane.seat ?? '';
     const index = rows.length;
@@ -893,8 +914,11 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     }
     if (!seat) {
       const live = liveRowsOf(pane);
-      const named = [...new Set(live.map(row => row.seat || seatOfFolder(row.workdir ?? '') || ''))];
-      seat = named.length === 1 ? named[0]! : '';
+      seat = inferredPaneSeat(live);
+      if (seat && retired?.has(seat.trim().toUpperCase())) {
+        rows.push({ tab: pane.address, seat, result: 'skipped', detail: 'seat retired' });
+        return;
+      }
       // An eln TUI not on the desired build that no fact names is listed (row + summary line), never skipped silently — but it is
       // not a failed update (12-01 01:49: 14 such tabs turned a good rail into rc 1). It is escalated as `unidentified-tab-stale`
       // to GUARDIAN for restart or cleanup; update-all itself never deletes or restarts it, and the rc stays 0.
@@ -909,7 +933,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     if (!SEAT.test(seat)) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'invalid seat identity' }); return; }
     if (!isPositiveInt(pane.pid)) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'pane process identity unavailable' }); return; }
     if (!authorizeSeatControl({ sender, target: seat, sameHost: true })) { rows.push({ tab: pane.address, seat, result: 'failed', detail: 'seat control denied' }); return; }
-    let matches = seats.filter(row => row.kind === 'tui' && row.alive && row.seat === seat && row.workdir === pane.cwd && paneCoversOwner(row.ownerPid, pane.pid!));
+    let matches = liveRowsOf(pane).filter(row => row.seat === seat);
     if (matches.length === 0) {
       const seatless = liveRowsOf(pane).filter(row => !row.seat && seatOfFolder(row.workdir ?? '') === seat);
       if (seatless.length === 1) {
@@ -1003,12 +1027,16 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     }
   };
   // OP and its acting seat are never down together: OP waits until the acting seat's own migration is verified.
+  const retired = deps.retiredSeats?.();
   const deferredOp: UpdatePane[] = [];
   for (const pane of listing.panes) {
     const before = rows.length;
     if (pane.reach === 'local' && pane.state !== 'exited' && isTriggersMonitor(pane)) {
       rows.push({ tab: pane.address, seat: pane.seat ?? '', result: 'skipped',
         detail: 'read-only triggers monitor', cause: 'triggers-monitor' });
+    } else if (pane.reach === 'local' && pane.state !== 'exited' && pane.seat && retired?.has(pane.seat.trim().toUpperCase())
+      && !nonElnRuntimes.includes(pane.kind ?? '')) {
+      rows.push({ tab: pane.address, seat: pane.seat, result: 'skipped', detail: 'seat retired' });
     } else if (deps.baton && isOpFaceSeat(pane.seat) && pane.reach === 'local' && pane.state !== 'exited'
       && !nonElnRuntimes.includes(pane.kind ?? '')) {
       deferredOp.push(pane);
@@ -1030,7 +1058,7 @@ export async function updateAllElsTabs(deps: UpdateAllDeps): Promise<UpdateAllRe
     const baton = deps.baton!;
     const candidates = [baton.acting, ...(baton.fallbacks ?? []).filter(seat => seat !== baton.acting && seat !== 'OP')];
     // Healthy = not restarting, no failed/waiting row, and a live eln TUI row (or a live codex/claude/grok local pane).
-    const healthy = (seat: string): boolean => !pending.has(seat)
+    const healthy = (seat: string): boolean => !retired?.has(seat.toUpperCase()) && !pending.has(seat)
       && !rows.some(row => row.seat === seat && !row.tab.endsWith(':*') && (row.result === 'failed' || row.result === 'waiting'))
       && (current.some(row => row.kind === 'tui' && row.alive && row.seat === seat)
         || listing.panes.some(pane => pane.seat === seat && pane.reach === 'local' && pane.state !== 'exited'

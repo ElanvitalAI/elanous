@@ -10,6 +10,11 @@ knowledge:
   - "영수는 main 병합으로 head 가 바뀌어도 자기 diff 가 같으면 유효하다"
   - "리뷰 지적은 보안 네 경로의 실결함만 구속한다 · 나머지는 근거를 적고 넘긴다"
 recipes:
+  - id: stale-receipt
+    when: [" — refused stale-head:", " — refused stale-receipt:"]
+    delegate: fleet-conductor
+    steps: ["read the refused head's receipt", "repair the failing checks", "obtain a green light pregate receipt and mark ready"]
+    rung: child-harness
   - id: stale-base
     when: [stale-base, stale base, stale-head, stale head, behind main]
     steps: ["fetch the default branch", "merge it into the PR head (never force)", "re-run pregate light at the gate", "mark the PR ready"]

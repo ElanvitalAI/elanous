@@ -35,10 +35,12 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { loadLeases, markReady, resRoot, unregisterBurstHost, type Lease } from './burst.js';
 import { loadLandChecksPolicy, memFloorGb } from '../land-graph/land-checks-remote.js';
+import { latestRoom } from '../kit/gate-desk/capacity.js';
+import { monthSpend, readResBudget } from './spend.js';
 import { readSpotAsk } from './kpi-capacity.js';
 import type { Job } from '../kit/gate-desk/index.js';
 import type { CapRow, RequestRow, ResponseRow } from '../kit/gate-desk/capacity.js';
-import { childResultOf, parseBatchOut } from '../kit/fleet-conductor/index.js';
+import { childResultOf, fleetCheckoutScript, parseBatchOut, remoteHomePath } from '../kit/fleet-conductor/index.js';
 import { pregateLaneDir } from '../kit/receipt/index.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
 import { GUARDIAN_SPOT_NOTE, policyPath, resourceFacts } from '../kit/resource-facts/facts.js';
@@ -399,7 +401,8 @@ export function spotDaySpendUsd(fleet: SpotFleet, now: Date): number {
 
 export type StageSlots = { at?: string; stages?: Record<string, { cap?: number; requestedCap?: number; localRoom?: number; localUnknown?: true; queueDepth?: number; waitP50Min?: number | null; signalAgeMin?: number; blocked?: string | null; kpi?: { waitPerSlot?: number | null } }> } | null;
 export interface SpotDemand { repairs?: number; repairWorkers?: number; extra: number; why: string; stageLocal?: true; hold?: true; tscDemand?: true; minMemGb?: number; desk?: DeskAsk }
-type DeskAsk = { workers: number; why: string; tscDemand?: true; sustained?: true;
+type StandingAsk = { requestIds: string[]; slots: number; held: number; at: string };
+type DeskAsk = { standing?: StandingAsk; workers: number; why: string; tscDemand?: true; sustained?: true;
   /** SPOT-WANT-FROM-QUEUE-DEPTH r1: the oldest queue-depth ask counted — its need already subtracted the room/running of then; spots
    *  that turned ready after it are NOT added on top (else every new ready spot lifts the target again for the ask's 45 min) */
   needAskedAt?: string };
@@ -440,6 +443,7 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
   }
   const triedL1 = new Set([...settled].filter(([, v]) => v.unfilled).map(([lane]) => lane));
   let slots = 0; const why: string[] = [];
+  let standing: StandingAsk | undefined;
   let needAskedAt: string | undefined;
   let tscDemand: true | undefined;
   let sustained: true | undefined;
@@ -452,19 +456,30 @@ export function deskAsk(rows: readonly CapRow[], now: Date, pol: SpotPolicy): De
     // (reason.needSlots = ⌈queued × est ÷ target⌉ − room − running) — what drains the lane inside its wait target. max_workers · budget
     // pace · stage daily cap · quota still bound it; idle_min still retires what the queue no longer needs.
     const need = pol.demand.deskNeedFromQueue && Number.isFinite(req.reason?.needSlots) ? Math.ceil(req.reason.needSlots) : 0;
-    const wanted = Math.max(req.slots, need);
+    const noCandidate = a?.decision === 'refused' && a.lane === lane && a.requestKind === 'scale-up'
+      && (a.noCandidateNeed !== undefined || pol.demand.deskNeedFromQueue && a.why.startsWith('빈 후보 호스트 없음'));
+    if (noCandidate) {
+      const answered = parseTs(a.at);
+      if (!answered || answered < at || answered > now || !(Number.isFinite(req.reason?.needSlots) && req.reason.needSlots > 0)) continue;
+      standing ??= { requestIds: [], slots: 0, at: req.at,
+        held: Object.values(latestRoom(rows)?.lanes ?? {}).flat().reduce((sum, entry) => sum + entry.slots, 0) };
+      standing.requestIds.push(req.id);
+      standing.slots += Math.ceil(req.reason.needSlots);
+      if (req.at < standing.at) standing.at = req.at;
+    }
+    const wanted = noCandidate ? Math.ceil(req.reason.needSlots) : Math.max(req.slots, need);
     // approved = the lease pool filled this ask — the desk re-asks with its fresh need if the lane is still short (no residual here)
     const granted = !a ? 0 : a.decision === 'approved' ? wanted : a.decision === 'partial' ? a.grantedSlots : 0;
     const unfilled = Math.max(0, wanted - granted);
     if (unfilled <= 0) continue;
     slots += unfilled;
-    if (wanted > req.slots && (!needAskedAt || req.at < needAskedAt)) needAskedAt = req.at;
+    if ((noCandidate || wanted > req.slots) && (!needAskedAt || req.at < needAskedAt)) needAskedAt = req.at;
     const ttlOver = (parseTs(req.expiresAt)?.getTime() ?? Infinity) <= now.getTime();
     if (a || ttlOver || triedL1.has(lane)) sustained = true;
     if (lane === 'pregate' || lane === 'land') tscDemand = true;
     why.push(`${lane} +${unfilled}${wanted > req.slots ? ` (need ${need} > ask ${req.slots})` : ''} (queue ${req.reason?.queued ?? '?'} · room ${req.reason?.room ?? '?'} · ${a ? `${a.decision}: ${a.why.slice(0, 60)}` : triedL1.has(lane) ? 'unanswered · earlier ask unfilled' : 'unanswered'})`);
   }
-  return slots > 0 ? { workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}), ...(sustained ? { sustained } : {}), ...(needAskedAt ? { needAskedAt } : {}) } : null;
+  return slots > 0 ? { ...(standing ? { standing } : {}), workers: Math.ceil(slots / pol.demand.slotsPerWorker), why: `desk ask ${why.join(' · ')}`, ...(tscDemand ? { tscDemand } : {}), ...(sustained ? { sustained } : {}), ...(needAskedAt ? { needAskedAt } : {}) } : null;
 }
 /** The desk ask rides on the stage demand (never replaces it) · a stage hold does not mute a desk that is starving now. */
 export function withDeskAsk(demand: SpotDemand | null, ask: DeskAsk | null): SpotDemand | null {
@@ -924,6 +939,7 @@ export interface SpotDeps {
   stageSlots?(): StageSlots;
   /** GUARDIAN-SCALE-ON-DESK-REQUEST: the gate desk's capacity ledger rows ({stateRoot}/gate-desk/capacity.jsonl) · absent = no desk */
   deskRows?(): CapRow[];
+  askOp?(key: string, detail: string): void;
   /** SPOT-IDLE-BY-DESK-JOBS (12-09): running gate-desk jobs per host — a spot running desk work is busy whatever its load sample says
    *  (pr-facts jobs are gh / network bound: load ≈ 0 while the desk queue holds 332 → «idle spot» denied every scale-up) · absent = load only */
   deskRunning?(): Record<string, number>;
@@ -1007,11 +1023,13 @@ const sleepMs = (ms: number): void => { Atomics.wait(new Int32Array(new SharedAr
 function withFleetLock<T>(d: Pick<SpotDeps, 'root'>, fn: () => T): T {
   mkdirSync(dirOf(d), { recursive: true });
   const lock = join(dirOf(d), 'fleet.lock');
-  for (let i = 0; ; i++) {
+  const deadline = performance.now() + 20_000;
+  for (let attempted = false; ; attempted = true) {
+    if (attempted && performance.now() >= deadline) throw new Error('spot fleet ledger lock held > 20 s');
     try { closeSync(openSync(lock, 'wx')); break; }
     catch {
+      if (performance.now() >= deadline) throw new Error('spot fleet ledger lock held > 20 s');
       try { if (Date.now() - statSync(lock).mtimeMs > 30_000) { rmSync(lock, { force: true }); continue; } } catch { continue; }
-      if (i > 400) throw new Error('spot fleet ledger lock held > 20 s');
       sleepMs(50);
     }
   }
@@ -1229,6 +1247,39 @@ function dueQuarantine(d: SpotDeps, fleet: SpotFleet): SpotWorker[] {
   });
 }
 
+// The desk signs leased slots. Charge whole spot workers against the remaining ACCEL slots,
+// including launches in flight. Pin the target to the ready fleet at request time across retries.
+function standingPolicy(d: SpotDeps, facts: SpotFacts, fleet: SpotFleet, policy: SpotPolicy) {
+  const ask = facts.demand?.desk?.standing;
+  if (!ask) return { policy };
+  const budget = readResBudget();
+  let cap: number | undefined;
+  try {
+    const agent = parseYaml(readFileSync(resolve(HERE, '../../graphs/loop-agents/gate-desk/agent.yaml'), 'utf8'));
+    cap = agent.phase.knobs.scale_slots_max.ACCEL;
+  } catch { /* unreadable approval fails closed */ }
+  if (!budget || typeof cap !== 'number' || !Number.isSafeInteger(cap) || cap < 0 || !Number.isSafeInteger(ask.held) || ask.held < 0)
+    return { policy, deny: 'standing policy unknown' };
+  const per = policy.demand.slotsPerWorker;
+  const base = fleet.workers.filter(w => w.state === 'ready' && Date.parse(w.stateAt) <= Date.parse(ask.at)).length;
+  const target = base + Math.ceil(ask.slots / per);
+  const total = ask.held + target * per;
+  if (total > cap) return { policy, deny: `ACCEL scale_slots_max: ${total} > ${cap}` };
+  // Roster and lease estimates overlap. Use the higher observation and add the separate spot ledger.
+  facts.monthSpendUsd = Math.max(facts.monthSpendUsd, monthSpend(facts.leases, d.now, budget).estUsd);
+  const usd = Math.min(budgetUsd(policy), budget.monthlyCapKrw / budget.usdKrw);
+  return { policy: { ...policy, offers: policy.offers.filter(o => o.market === 'spot'),
+    budget: { ...policy.budget, monthlyKrw: usd * policy.budget.krwPerUsd },
+    fleet: { ...policy.fleet, maxWorkers: Math.min(policy.fleet.maxWorkers, target) } } };
+}
+
+function standingDenied(d: SpotDeps, ask: StandingAsk, why: string): void {
+  const reason = why.includes('scale_slots_max') ? 'slots' : 'budget';
+  const key = `guardian-spot-${reason}-${kstDay(d.now)}`;
+  d.askOp?.(key, `[수호자 · 스팟 승인 범위 밖] ${ask.requestIds.join(', ')} · need ${ask.slots} · ${why} · 증설 보류, 상한 조정 여부를 결정해 주세요.`);
+  event(d, { kind: 'standing-deny', key, why, ...ask });
+}
+
 export function nodeGuard(d: SpotDeps): Out {
   const facts = readJson<SpotFacts | null>(join(dirOf(d), 'facts.json'), null);
   if (!facts) return { outcome: 'none', why: 'no facts' };
@@ -1241,14 +1292,24 @@ export function nodeGuard(d: SpotDeps): Out {
       return quarantined.map(w => ({ action: 'retire', host: w.host, allowed: true, quarantine: true,
         why: `declared off and observed running for at least ${d.policy.fleet.quarantineRunningMin} min` }));
     }
-    const candidates = guardSpot(fleet, facts, policy, d.now);
+    const scope = standingPolicy(d, facts, fleet, policy);
+    const candidates = guardSpot(fleet, facts, scope.policy, d.now);
     saveFleetLocked(d, fleet);
+    if (scope.deny) {
+      return [...candidates.filter(c => c.action !== 'launch'), { action: 'launch', host: null, allowed: false, deny: scope.deny, why: 'standing approval' }];
+    }
     return candidates;
   });
   writeJson(join(dirOf(d), 'candidates.json'), { ts: d.now.toISOString(), candidates });
   for (const c of candidates) if (c.deny) {
     event(d, { kind: 'guard-deny', action: c.action, host: c.host, deny: c.deny, why: c.why });
-    if (facts.demand?.stageLocal && c.action === 'launch' && /budget/i.test(c.deny)) stageBudgetCard(d, c.deny);
+    if (facts.demand?.desk?.standing && c.action === 'launch' && /budget|scale_slots_max|standing policy/i.test(c.deny))
+      standingDenied(d, facts.demand.desk.standing, c.deny);
+    else if (facts.demand?.stageLocal && c.action === 'launch' && /budget/i.test(c.deny)) stageBudgetCard(d, c.deny);
+  }
+  if (facts.demand?.desk?.standing && ruleSpot(candidates).choice === 'launch') {
+    writeJson(join(dirOf(d), 'decision.json'), { ts: d.now.toISOString(), choice: 'launch', host: null, decidedBy: 'standing', ...facts.demand.desk.standing });
+    return { outcome: 'standing' };
   }
   return { outcome: candidates.some(c => c.allowed) ? 'candidates' : 'none', allowed: candidates.filter(c => c.allowed).map(c => `${c.action}:${c.host ?? '-'}`) };
 }
@@ -1290,7 +1351,10 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
     return { outcome: 'none', why: 'no fresh launch facts' };
   }
   const policy = phasePolicy(d.policy, facts.phase, facts.step);
-  const pol = only ? { ...policy, offers: [only] } : policy;
+  const ask = only ? undefined : facts.demand?.desk?.standing;
+  const scope = ask ? standingPolicy(d, facts, loadFleet(d.root), policy) : { policy };
+  if (scope.deny) return { outcome: 'none', why: scope.deny };
+  const pol = only ? { ...policy, offers: [only] } : scope.policy;
   const slots = !only && facts.demand?.tscDemand ? loadLandChecksPolicy().slots : null;
   if (!only && facts.demand?.tscDemand && !slots) return { outcome: 'none', why: 'tsc memory floor unavailable' };
   // HOST-KIND-MEM-RESERVE: a new spot is gate-only until its image's capsule proof — the floor an offer must clear is the gate-spot one.
@@ -1386,7 +1450,7 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
           if (!loggedSkips.has(key)) { loggedSkips.add(key); event(d, { kind: 'offer-skip', ...skip }); }
         }
         const floor = !only && count + i < pol.fleet.minWorkers;
-        let budgetSkip: string | undefined;
+        let budgetSkip = ranked.skipped.find(s => s.why.startsWith('budget:'))?.why;
         const usable = ranked.usable.find(({ offer, hourlyUsd }) => {
           if (only) return true;
           const quota = quotas.get(offer.id);
@@ -1424,6 +1488,7 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
       return { fleet, wave };
     });
     const { fleet, wave } = reservation;
+    if (ask && budgetDenial) { standingDenied(d, ask, budgetDenial); budgetDenial = undefined; }
     if (facts.demand?.stageLocal && budgetDenial) { stageBudgetCard(d, budgetDenial); budgetDenial = undefined; }
     if (!wave.length) break;
     const peers = d.meshPeers?.() ?? [];
@@ -1438,7 +1503,7 @@ export async function nodeLaunch(d: SpotDeps, only?: SpotOffer): Promise<Out> {
         fleet.lastLaunchAt = d.now.toISOString();
         saveFleet(d, fleet);
         meterRow(d, w, 'start', `spot launch ${offer.id}`);
-        event(d, { kind: 'launch', host: w.host, offer: offer.id, market: offer.market, hourlyUsd: w.hourlyUsd, instanceId: w.instanceId });
+        event(d, { kind: 'launch', ...(ask ? { decidedBy: 'standing', ...ask } : {}), host: w.host, offer: offer.id, market: offer.market, hourlyUsd: w.hourlyUsd, instanceId: w.instanceId });
         hosts.push(w.host);
         return;
       }
@@ -1731,7 +1796,14 @@ export async function catchupStep(d: SpotDeps, host: string): Promise<ActResult>
   try { mirror = d.gateMirror ? d.gateMirror() : null; }
   catch (error) { return { status: 1, stdout: '', stderr: `gate mirror config unreadable: ${error instanceof Error ? error.message : String(error)}` }; }
   // SPOT-GATE-MIRROR-SEED: the worker's golden checkout seeds an empty gate mirror (spot-actuator version) — main only, once
-  return actuateSpot(d, 'version', host, { ...catchupArg(d.policy, d.hqSha?.() ?? null, mirror), ...(mirror ? { repoDir: workerRepoDir(d.policy) } : {}) });
+  const { loadFleetConductorPolicy } = await import('../kit/fleet-conductor/graph-nodes.js');
+  const policy = loadFleetConductorPolicy();
+  // Repeated catchup must leave an existing fleet checkout alone.
+  const checkout = `test -e ${remoteHomePath(policy.placement.remoteRepo)}/.git || {\n${fleetCheckoutScript(policy)}\n}`;
+  const args = catchupArg(d.policy, d.hqSha?.() ?? null, mirror);
+  // The fleet checkout may be the only working tree on a fresh image.
+  const repoPaths = [...new Set([...args.repoPaths, policy.placement.remoteRepo.replace(/^~\//, '')])];
+  return actuateSpot(d, 'version', host, { checkout, ...args, repoPaths, ...(mirror ? { repoDir: workerRepoDir(d.policy) } : {}) });
 }
 
 /** CLI dispatch uses the guardian ledger so an untracked hostname keeps the generic onboarding path. */
@@ -2194,6 +2266,10 @@ export function liveDeps(ctx: NodeContext = {}): SpotDeps {
     res: (step, host, tag) => run(process.env.ELANOUS_RES_ACTUATOR || DEFAULT_RES_ACTUATOR, [step, host, tag], step === 'signal' ? 30_000 : 900_000),
     leases: () => loadLeases(root),
     meshPeers: () => meshPeersFromWorld(policy.meshPeerRoles),
+    askOp: (key, detail) => {
+      const op = require('../kit/op-phase/live.js') as typeof import('../kit/op-phase/live.js');
+      op.raiseCard(stateRoot, key, 'OP', 'GUARDIAN', detail, new Date());
+    },
     deskRows: () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { capacityLedgerPath, readCapRows } = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAC-NOTARY-INVALID-HELPER-SIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Nested signature failure stops submission and Invalid retains the job log."
+    }
+  }
+}

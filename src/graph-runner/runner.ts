@@ -11,6 +11,41 @@ import { hostname, tmpdir } from 'node:os';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { debug as debugSink, redactSecretText } from '../debug/log.js';
+/** Extract only shell syntax outside quotes, comments and here-document bodies. */
+function shellHasBranch(source: string): boolean {
+  let syntax = '';
+  let quote = '';
+  let heredoc: string | undefined;
+  let pending: string | undefined;
+  for (const line of source.split('\n')) {
+    if (heredoc) {
+      if (line.trim() === heredoc) heredoc = undefined;
+      syntax += '\n';
+      continue;
+    }
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (quote) {
+        if (ch === '\\' && quote === '"') i++;
+        else if (ch === quote) quote = '';
+        syntax += ' ';
+        continue;
+      }
+      if (ch === '\\') { syntax += '  '; i++; continue; }
+      if (ch === "'" || ch === '"' || ch === '`') { quote = ch; syntax += ' '; continue; }
+      if (ch === '#' && (i === 0 || /[\s;|&]/.test(line[i - 1]!))) break;
+      if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+        const match = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z_0-9]*)\1/.exec(line.slice(i));
+        if (match) { pending = match[2]; i += match[0].length - 1; syntax += ' '; continue; }
+      }
+      syntax += ch;
+    }
+    syntax += '\n';
+    if (pending) { heredoc = pending; pending = undefined; }
+  }
+  return /(?:^|[;\n(]\s*)(?:if|case)\s|(?:&&|\|\|)/.test(syntax);
+}
+
 /** Observation is fail-soft: a throwing debug sink must never kill a graph run (HARNESS-TO-GRAPH-COMPLETE 3b — with the
  *  graph as the default self-implement engine, a sink that throws used to end the run at the next node start). */
 const debug = {
@@ -65,6 +100,7 @@ import { executeBashNode } from '../workflow-runtime/nodes/bash.js';
 import { executeClassifyNode } from '../workflow-runtime/nodes/classify.js';
 import { executeDecisionNodeStep, decisionNodeContext } from './decision-node.js';
 import { getNodeKind } from '../graph-kinds/registry.js';
+import { shippedNodeKindCatalog } from '../graph-kinds/catalog.js';
 import { executeGraphToolNode } from './tool-node.js';
 import {
   computeEffectiveAllowedPacks,
@@ -2102,7 +2138,46 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
   // the policy the supervisor node applies if it runs, not a record that it already refused.
   if (s2BudgetAbsent) s2Log('s2-correction-budget-absent', { graphId, runId,
     phase: options.resumeRunId ? 'resume' : 'start', maxCorrections: 0, expectedRefusal: 'TRUSTED_BUDGET_MISSING' });
+  const kindCatalog = (() => {
+    try {
+      const { catalog } = shippedNodeKindCatalog();
+      if (!catalog) return null;
+      const groups = new Map<string, string>();
+      for (const row of catalog.kinds) {
+        if (row.source !== 'pattern') groups.set(row.kind, row.group);
+      }
+      return { path: catalog.path, groups };
+    } catch { return null; }
+  })();
   const persist = () => {
+    const counts = { llm: 0, code: 0, decision: 0, verify: 0, human: 0 };
+    const groups = { llm: 0, code: 0, decision: 0, verify: 0, human: 0 };
+    const unclassified: Record<string, number> = Object.create(null);
+    const other: Record<string, number> = Object.create(null);
+    for (const nodeId of state.path) {
+      const kind = graph.nodes.find(node => node.nodeId === nodeId)?.kind;
+      if (!kind) continue;
+      if (Object.hasOwn(counts, kind)) counts[kind as keyof typeof counts]++;
+      else unclassified[kind] = (unclassified[kind] ?? 0) + 1;
+      const group = kindCatalog?.groups.get(kind);
+      const category = group === 'check' ? 'verify' : group;
+      if (category && Object.hasOwn(groups, category)) groups[category as keyof typeof groups]++;
+      else other[kind] = (other[kind] ?? 0) + 1;
+    }
+    state.kindDistribution = kindCatalog ? { counts: groups, other, catalog: kindCatalog.path } : null;
+    const branches = counts.decision === 0 ? state.path.slice(1).flatMap((to, index) => {
+      const from = state.path[index]!;
+      const conditional = graph.edges.some(edge => edge.from === from && edge.when) && graph.edges.some(edge => edge.from === from && edge.to === to);
+      const outcome = graph.edges.some(edge => edge.from === from && edge.map && new Set(Object.values(edge.map)).size > 1 && Object.values(edge.map).includes(to));
+      return conditional || outcome ? [{ from, to }] : [];
+    }) : [];
+    if (counts.decision === 0) for (const record of state.nodes) {
+      if (record.shellBranch && !branches.some(branch => branch.from === record.nodeId)) {
+        const index = state.nodes.indexOf(record);
+        branches.push({ from: record.nodeId, to: state.path[index + 1] ?? record.nodeId });
+      }
+    }
+    state.kindUsage = { counts, unclassified, total: Object.values(counts).reduce((a, b) => a + b, 0) + Object.values(unclassified).reduce((a, b) => a + b, 0), hiddenDecision: { detected: branches.length > 0, branches } };
     if (state.status === 'done' || state.status === 'failed' || state.status === 'cancelled' || state.status === 'budget-exceeded') state.finishedAt ??= new Date().toISOString();
     persistEventState(state, runnerOwner);
   };
@@ -3046,6 +3121,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         warningBranches.includes(branchId)) : true;
     let exit: number | null = null;
     let error: string | undefined;
+    let shellBranch = false;
     let commandFailureReason: string | undefined;
     let commandReportedOutcome: unknown;
     let output: unknown;
@@ -3773,7 +3849,10 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
         ? command.timeout_ms ?? DEFAULT_BASH_TIMEOUT_MS
         : Math.max(1, Math.min(command.timeout_ms ?? DEFAULT_BASH_TIMEOUT_MS, remainingCloudLeaseMs));
       const result = await executeBashNode({ id: current, type: 'bash', bash: state.dryRun ? command.dry_run_command! : command.command,
-        idle_timeout: nodeTimeoutMs } as BashNode, ctx, { runBash } as WorkflowDeps);
+        idle_timeout: nodeTimeoutMs } as BashNode, ctx, { runBash: async (body, opts) => {
+          shellBranch = shellHasBranch(body);
+          return runBash(body, opts);
+        } } as WorkflowDeps);
       const rawCommandOutput = result.output;
       commandReportedOutcome = lastJsonObject(rawCommandOutput)?.outcome;
       output = typeof rawCommandOutput === 'string' ? redactCommandOutput(rawCommandOutput)
@@ -4430,7 +4509,7 @@ export async function runGraph(path: string, options: GraphRunOptions & { shellD
       const completionReceipt = ok && receiptCommit !== undefined && artifactSnapshot.valid
         ? { inputSha256: nodeCompletionInputSha256, commit: receiptCommit, artifactSha256: artifactSnapshot.sha256 }
         : undefined;
-      state.nodes.push({ nodeId: current, executionId, ...(unitLaunchKey === undefined ? {} : { launchKey: unitLaunchKey }), ok, exit, executed: !waiving && (handlerExecuted || (!!joinedFanout && !state.dryRun) || (!!command && (!state.dryRun || !!command.dry_run_command)) || (!!prompt && !state.dryRun) || ((node.kind === 'classify' || (node.kind === 'decision' && node.decision)) && !state.dryRun) || unitExecuted), ...(storedOutput === undefined ? {} : { output: storedOutput }), ...(completionReceipt === undefined ? {} : { completionReceipt }), ...(error ? { error } : {}),
+      state.nodes.push({ nodeId: current, kind: node.kind, ...(shellBranch ? { shellBranch: true } : {}), executionId, ...(unitLaunchKey === undefined ? {} : { launchKey: unitLaunchKey }), ok, exit, executed: !waiving && (handlerExecuted || (!!joinedFanout && !state.dryRun) || (!!command && (!state.dryRun || !!command.dry_run_command)) || (!!prompt && !state.dryRun) || ((node.kind === 'classify' || (node.kind === 'decision' && node.decision)) && !state.dryRun) || unitExecuted), ...(storedOutput === undefined ? {} : { output: storedOutput }), ...(completionReceipt === undefined ? {} : { completionReceipt }), ...(error ? { error } : {}),
         ...(failure ? { reason: failure.message, failure } : {}), ...(commandFailureReason && !failure ? { reason: commandFailureReason } : {}),
         ...(waiving ? { waiver: { reason: options.releaseWaiver!.reason, at: nodeEndedAt, ...(options.releaseWaiver!.approvedBy === undefined ? {} : { approvedBy: options.releaseWaiver!.approvedBy }), ...(options.releaseWaiver!.ownerWaived ? { ownerWaived: true } : {}), ...(options.releaseWaiver!.introducedIds === undefined ? {} : { introducedIds: options.releaseWaiver!.introducedIds }), ...(options.releaseWaiver!.unmeasured === undefined ? {} : { unmeasured: options.releaseWaiver!.unmeasured }), ...(options.releaseWaiver!.carriedSweep === undefined ? {} : { carriedSweep: options.releaseWaiver!.carriedSweep }), original: { exit: waivedRecord!.exit, ...(waivedRecord!.output === undefined ? {} : { output: waivedRecord!.output }), ...(waivedRecord!.error === undefined ? {} : { error: waivedRecord!.error }) } } } : {}),
         ...(approval && state.pending ? { ...(state.pending.decidedBy === undefined ? {} : { decidedBy: state.pending.decidedBy }), decidedAt: state.pending.decidedAt } : {}),

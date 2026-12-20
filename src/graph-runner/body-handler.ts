@@ -481,6 +481,35 @@ const fleetDoor: BodyDoor = async (req) => {
   return { ended: end?.state === 'done' ? 'ok' : 'error', text: end?.reply ?? 'no end', handoff: driver.handoff(ref) };
 };
 
-export const liveDoors: Record<HeteroDoor, BodyDoor> = { mission: copilotDoor, native: copilotDoor, acp: acpDoor, 'fleet-child-harness': fleetDoor };
+/** HETERO-BODY-DOOR-GROK-SUBAGENT — the mission door under the usage-cap policy: a body whose own quota reads `exhausted`
+ *  (grok: llm/accounts.yaml grok.weekly_cap_percent via readCachedGrokQuota) is not opened — `rate-limit` → the next body by fit.
+ *  `unknown` passes (an unreadable quota is never folded into «exhausted» — the same rule as every grok reader). */
+export function capGuardedMissionDoor(door: BodyDoor, quota: (body: string) => 'usable' | 'exhausted' | 'unknown'): BodyDoor {
+  return async (req) => quota(req.body) === 'exhausted'
+    ? { ended: 'rate-limit', text: `${req.body} usage cap reached (llm/accounts.yaml ${req.body}.weekly_cap_percent) — not opened` }
+    : door(req);
+}
+
+const liveQuota = (body: string): 'usable' | 'exhausted' | 'unknown' => {
+  if (body !== 'grok') return 'unknown';
+  try { return (require('../oauth/codex-account-store.js') as typeof import('../oauth/codex-account-store.js')).readCachedGrokQuota(); }
+  catch { return 'unknown'; }
+};
+
+/** subagent = an Agent inside this eln process — the same dispatchAgent the graph's map-reduce runs local shards with. It works in the
+ *  node's folder (the brief names it) and writes its files and envelopes under ELANOUS_ELAN_ARTIFACTS like every body. */
+const subagentDoor: BodyDoor = async (req) => {
+  const { dispatchAgent } = await import('../skills/tools/agent.js');
+  try {
+    const r = await dispatchAgent({ description: `${req.node} (${req.runId})`, prompt: handoffBrief(req), run_in_background: false },
+      { awaitResult: true, ...(req.signal ? { signal: req.signal } : {}) });
+    return { ended: 'ok', text: String(r.output ?? '') };
+  } catch (e) {
+    return { ended: 'error', text: e instanceof Error ? e.message : String(e) };
+  }
+};
+
+export const liveDoors: Record<HeteroDoor, BodyDoor> = { mission: capGuardedMissionDoor(copilotDoor, liveQuota), native: copilotDoor, acp: acpDoor,
+  'fleet-child-harness': fleetDoor, subagent: subagentDoor };
 
 export const bodyHandler: InProcessHandler = createBodyHandler();

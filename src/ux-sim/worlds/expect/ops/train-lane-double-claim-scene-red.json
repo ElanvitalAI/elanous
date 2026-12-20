@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TRAIN-LANE-DOUBLE-CLAIM-SCENE-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "The original double-claim reproduction holds an in-flight graph claim and boards unclaimed work."
+    }
+  }
+}

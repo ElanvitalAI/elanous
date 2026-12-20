@@ -103,17 +103,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const serialized = ['start 1,2', 'end 1,2', 'start 3', 'end 3', 'start 4', 'end 4'];
     for (const [variant, policy, shared, order, departures] of [
       ['enabled', enabled, false, overlapping, [
-        { event: 'train.car-left', pr: 1, freed: 1, aboard: [2] },
-        { event: 'train.car-left', pr: 2, freed: 1, aboard: [] },
-        { event: 'train.car-left', pr: 3, freed: 1, aboard: [] },
-        { event: 'train.car-left', pr: 4, freed: 1, aboard: [] },
+        { event: 'train.car-left', pr: 1, outcome: 'diverted', reason: 'diverted', freed: 1, aboard: [2] },
+        { event: 'train.car-left', pr: 2, outcome: 'landed', reason: 'landed', freed: 1, aboard: [] },
+        { event: 'train.car-left', pr: 3, outcome: 'landed', reason: 'landed', freed: 1, aboard: [] },
+        { event: 'train.car-left', pr: 4, outcome: 'landed', reason: 'landed', freed: 1, aboard: [] },
       ]],
       ['disabled', disabled, false, serialized, []],
       ['shared', enabled, true, serialized, [
-        { event: 'train.car-left', pr: 1, freed: 0, aboard: [2] },
-        { event: 'train.car-left', pr: 2, freed: 2, aboard: [] },
-        { event: 'train.car-left', pr: 3, freed: 1, aboard: [] },
-        { event: 'train.car-left', pr: 4, freed: 1, aboard: [] },
+        { event: 'train.car-left', pr: 2, outcome: 'landed', reason: 'landed', freed: 2, aboard: [] },
+        { event: 'train.car-left', pr: 3, outcome: 'landed', reason: 'landed', freed: 1, aboard: [] },
+        { event: 'train.car-left', pr: 4, outcome: 'landed', reason: 'landed', freed: 1, aboard: [] },
       ]],
     ] as const) {
       const actual = await runQueue(join(ctx.universeRoot, variant), policy, shared);

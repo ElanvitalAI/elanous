@@ -42,9 +42,17 @@ doctor:
   ongoing_min: 240
   remeasure_min: 0
   max_fact_age_min: 90
+  # Doctor refusal window = max_fact_age_min. Board replay: 3–4 ratchet refusals in 2h were residual noise.
+  refusal_at_least: { land-ratchet: 5, land-merge-conflict: 5 }
   missed_after_min: 5
   owner_window_min: 30
   failures_before_card: 2
+  # BOTTLENECK-DOCTOR-STALE-CAUSE-FU (12-17): a case whose own evidence (risk row dist key · field) reads 0 this many ticks running closes
+  # as «symptom gone» — land-ratchet 41 h · land-merge-conflict 42 h stayed open on 0 rows. A standing park counts in land.parks only
+  # when its newest park/park-renew row is ≤ park_fresh_min old: 12-17 24 h renew gaps p50 29 · p99 134 · max 134 min, while 161
+  # conflict parks from 12-04 never got an unpark row and ranked land-park-conflict #1 (last hour: review-hold 36 · conflict 0).
+  symptom_gone_ticks: 3
+  park_fresh_min: 240
   storm_stop_after: 3
   brain_attempts: 2
   brain_grades: [brain-high, brain-base]
@@ -76,6 +84,7 @@ doctor:
     # minutes since the last train.landed row while cars wait — red preempts every upstream stage (main still first) · P0 mail.
     # Source of 40: liaison-map «착지 40분 정지가 관계자 누구에게도 안 감» (the stop line the R&R map was written against).
     train_stall_min: { stage: land, max: 40, liaison: 착지, cause: train-stall, preempt: true, mail_priority: 1, action: 'Train stall (P0) — cars wait but nothing landed: read train.jsonl tail (serve-stall · parked · upgrade handoff), drain-restart the serve via the #43688 door (no kickstart) and land the queue' }
+    green_outside_queue: { stage: land, max: 10, liaison: 착지, cause: train-green-backlog, preempt: true, action: 'Inspect GREEN intake skips and holds in train.jsonl, restore boarding of eligible PRs and verify with eln land train status' }
     host_load_per_cpu: { stage: resources, max: 1, liaison: 자원-부하, action: Reduce overloaded host pressure and defer delegation }
   review: { waiting_max: 0, tick_gap_min: 10, backoff_sec: 600 }
   # the landing audit class whose PRs are review_held_prs — window and ledger tail are the audit's own (op-landing-audit.yaml)
@@ -101,6 +110,7 @@ doctor:
   # with the missing names · each observation source is one probe row (ms · ok · error) and a probe past slow_probe_ms is named.
   probe_limits:
     idle: { timeout_ms: 8000, ttl_min: 5, fail_ttl_min: 15 }   # BOTTLENECK-DOCTOR-PROBE-FAIL-CACHE: a failed idle read is not retried for 15 min (12-16: 8 s timeout every tick)
+    green_outside_queue: { timeout_ms: 8000, ttl_min: 1 }
     job_kind_zero_success: { timeout_ms: 5000, ttl_min: 5 }
   measure:
     required: [lands_per_hour, greens_per_hour]   # the KPI-tree roots (throughput-targets.yaml) — no reading, no «clear»

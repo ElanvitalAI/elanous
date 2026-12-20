@@ -10,6 +10,10 @@
 # tool (agy 1.5.27 MCP call shape · #44546). A text-only ping would have passed; the ping must call a tool.
 version: 1
 
+fleet:
+  tier_rules:
+    hard: [p0, structural, implement, implementation]
+
 # A ladder names LLM catalog ROUTES (graphs/policies/llm/catalog.yaml — the one place a model id lives): the route says the
 # provider, the channel and the billing (account pinning of a codex route = follow-up). billing = subscription is the only billing a receipt is ever issued for (the
 # paid «credits» path is never a fallback).

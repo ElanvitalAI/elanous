@@ -327,7 +327,11 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   const slots = batchSlots(world.host ?? liveBatchHost(), loadFleetBatchPolicy(), null, spec.organs.deliverable ?? 'code');
   // ELAN-CODE-BODY-PLACEMENT: a code Elan on a world host with no slot (the HQ) hands its organs to the fleet conductor's placement
   // (minim5 · spot capsules · the HQ relay brain) — one placement door; a non-code body or no conductor port = refused as before
-  const overflow = slots.slots < 1 && (spec.organs.deliverable ?? 'code') === 'code' && deps.overflowFleet ? deps.overflowFleet : null;
+  // Only the declared base pack can delegate placement, never a learned recipe.
+  const delegate = recipesFor(base, goal.split('\n')[0]!).find(r => r.delegate === 'fleet-conductor');
+  const code = (spec.organs.deliverable ?? 'code') === 'code';
+  if (delegate && (!code || !deps.overflowFleet)) return { refused: 'fleet-conductor placement unavailable' };
+  const overflow = (delegate || slots.slots < 1) && code && deps.overflowFleet ? deps.overflowFleet : null;
   if (slots.slots < 1 && !overflow) return { refused: `no organ capacity on world host (${slots.limitedBy}: 0 slots)`, busy: true };
   const fleet = overflow ?? deps.fleet;
   const area = areaOf(spec.memory.areaKey, world, req.area ?? {});
@@ -654,6 +658,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
             // params.repo» → budget suicide): the world's repo location is the organ's repo (the driver's own key).
             // ELAN-WORKDIR-CONTRACT: the run contract rides along — the organ's body derives its own dirs from it, never from PATH/HOME
             params: { env, leases: leases.map(l => ({ name: l.name, leaseId: l.leaseId })), locations: world.locations, weight, elan: id, deliverable: spec.organs.deliverable,
+              ...(delegate ? { delegatedByRecipe: delegate.id } : {}),
               ...(world.locations.repo ? { repo: world.locations.repo } : {}), ...(workdir ? { workdir } : {}),
               ...(rung === 'hand' && world.locations.handWorkspace ? { ws: world.locations.handWorkspace } : {}),
               ...(rung === 'ta' && world.locations.taGraph ? { graph: world.locations.taGraph } : {}) } });

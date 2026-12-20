@@ -11,8 +11,7 @@
 //    pushed. Numbers / names: graphs/policies/worker-fleet.yaml drivers.child-harness.salvage_push.
 // 세 얼굴: 관측 = the end reason «salvaged to PR N» ⊕ the PR itself · 판단 근거 = commits after the base ⊕ `git status` ⊕ the end
 //          state · 수복과 인계 = a push/PR failure is named in the reason and the worktree stays for autopsy (nothing removed unsalvaged).
-import { existsSync, readFileSync } from 'node:fs';
-import { parse as parseYaml } from 'yaml';
+import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 
 export interface SalvagePushPolicy {
@@ -36,9 +35,7 @@ export function parseSalvagePushPolicy(raw: unknown): { policy: SalvagePushPolic
 }
 
 export function loadSalvagePushPolicy(path: string): SalvagePushPolicy {
-  if (!existsSync(path)) throw new Error(`worker-fleet policy missing: ${path}`);
-  const doc = parseYaml(readFileSync(path, 'utf8')) as { drivers?: Record<string, { salvage_push?: unknown } | undefined> } | null;
-  const parsed = parseSalvagePushPolicy(doc?.drivers?.['child-harness']?.salvage_push);
+  const parsed = parseSalvagePushPolicy(readCapsulePolicyBlock(path, 'salvage_push'));
   if (!parsed.policy) throw new Error(parsed.errors.join('; '));
   return parsed.policy;
 }

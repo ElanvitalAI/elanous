@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-COUNCIL-MUST-DECIDE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 COUNCIL-MUST-DECIDE",
+      "reason": "Two meetings of the same claim red through runCouncilNode: the first prescribes nothing, the second writes one chair line (DSP, the assign action, due 2026-12-19T08:08:00Z) and opens with the previous result. The same meetings with same_red_decide pushed to 3 prescribe nothing. A red whose domain names no owner writes one cannot-decide line and one OP card. A different red in between resets the streak. Seeds 1 and 2."
+    }
+  }
+}

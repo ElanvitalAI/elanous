@@ -10,6 +10,7 @@ import { parse as parseYaml } from 'yaml';
 import { resourceFacts, type HostFact, type ResourceFacts } from '../kit/resource-facts/index.js';
 import type { AutoSubstrateSignals, HarnessPoolCheck, HarnessSubstrate } from './harness-substrate-default.js';
 import { routeAutoSubstrate } from './harness-substrate-default.js';
+import { curveFactorFor } from '../kit/resource-facts/llm-mix.js';
 
 export type AllocatorTier = 'hard' | 'medium' | 'easy';
 export type AllocatorOutcome = 'done' | 'rework' | 'needs-human' | 'failed';
@@ -193,6 +194,11 @@ export function allocateBrain(
     }
     if (policy.requireWithinQuota && route.cost === 'subscription' && worstUsage !== null && worstUsage >= capPct) {
       skipped.push({ routeId, reason: `quota-at-cap:${worstUsage}` });
+      continue;
+    }
+    // LLM-CURVE-BYPASS-PATHS: a subscription payer the usage curve turned off (below accountCap) is not leased either.
+    if (route.cost === 'subscription' && curveFactorFor(route.provider, worstUsage) <= 0) {
+      skipped.push({ routeId, reason: `usage-curve-zero:${worstUsage}` });
       continue;
     }
     return {

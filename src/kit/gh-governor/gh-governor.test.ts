@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, governorActor, governorSeat, graphqlUsedLastHour,
-  graphRunActor, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
+  graphRunActor, observeGhCall, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
 } from './index.js';
+import { readRateWindowFile, writeRateWindowFile } from './rate-window.js';
 import { invalidateOpenPrSnapshot, readOpenPrSnapshot, snapshotPath, type SnapshotDeps, type SnapshotRun } from './open-pr-snapshot.js';
 
 const roots: string[] = [];
@@ -83,6 +84,24 @@ describe('global cooldown', () => {
     expect(governGhRun(gov(root, 'JUD', () => now), ['pr', 'view', '1'], () => ok('{}')).status).toBe(0);
     const rows = readFileSync(ledgerPath(root, T0), 'utf8').trim().split('\n').map(l => JSON.parse(l).o);
     expect(rows).toEqual(['rate-limited', 'cooldown', 'ok']);
+  });
+  test('ambiguous GraphQL wording with an exhausted primary counter holds only GraphQL until reset', () => {
+    const root = tmp();
+    // 출처: 내부 문서 `AGENT-PLUGIN-GRAPH-WORKFLOW-full-1129` synthetic quota fixture
+    const quota = { at: T0, core: { remaining: 4000, reset: T0 / 1000 + 1800,
+      // 출처: 내부 문서 `AGENT-PLUGIN-GRAPH-WORKFLOW-full-1129` synthetic quota fixture
+      limit: 5000 }, graphql: { remaining: 0, reset: T0 / 1000 + 1800,
+      // 출처: 내부 문서 `AGENT-PLUGIN-GRAPH-WORKFLOW-full-1129` synthetic quota fixture
+      limit: 5000 } };
+    writeRateWindowFile(root, quota);
+    const d = { ...gov(root, 'HQ', () => T0), rateWindow: () => readRateWindowFile(root), refreshRateWindow: () => writeRateWindowFile(root, quota) };
+    expect(governGhRun(d, ['pr', 'view', '47799'], () => ({ status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from(LIMIT) })).refused).toBe('cooldown');
+    // Observe the hit directly: preflight normally prevents reaching an already exhausted quota.
+    const fresh = { ...d, rateWindow: () => quota, refreshRateWindow: () => writeRateWindowFile(root, quota) };
+    observeGhCall(fresh, classifyGhCall(['pr', 'view', '47799']), { exitCode: 1, output: LIMIT });
+    expect(existsSync(cooldownPath(root))).toBe(false);
+    expect(readRateWindowFile(root)?.graphql?.remaining).toBe(0);
+    expect(governGhRun(d, ['api', 'repos/o/r'], () => ok('{}')).status).toBe(0);
   });
   test('records the first observer and shows the gap between quota consumption and the ledger', () => {
     const root = tmp();

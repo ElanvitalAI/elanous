@@ -32,6 +32,16 @@ export function fakeMacSigning(policy: MacSignPolicy, options: { missing?: strin
   return {
     argv, unlocks,
     handle(program, args) {
+      if (program === 'security' && args[0] === 'find-identity') {
+        argv.push([program, ...args]);
+        const identity = values[policy.identity_secret];
+        const keychain = args.at(-1);
+        // The dedicated keychain lists the identity. Any other file, including the login keychain, does not.
+        if (identity && keychain === values[policy.keychain_secret] && !/login\.keychain/u.test(keychain)) {
+          return ok(`  1) DEADBEEF "${identity}"\n     1 valid identities found\n`);
+        }
+        return ok('     0 valid identities found\n');
+      }
       if (!['eln', 'codesign', 'xcrun', 'spctl'].includes(program)) return null;
       argv.push([program, ...args]);
       if (program === 'eln') {

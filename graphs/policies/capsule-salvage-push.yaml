@@ -1,0 +1,12 @@
+# CHILD-HARNESS-SALVAGE-PUSH (fleet 12-04: #40781 ×3 «197/0 · staged, not pushed» · #42432 · #42166 · #42108 — verified
+# changes vanished with the capsule). At the capsule's end, BEFORE cleanup: a capsule that did not finish with its PR but
+# left commits or uncommitted changes is committed and pushed to `branch_prefix<id>` and opened as a DRAFT PR (the landing
+# train still needs its pregate) — the end then names that PR (done → done with the PR · otherwise its reason says
+# «salvaged to PR N — continue there»). Stopped capsules (a supervisor's stop) are not pushed.
+salvage_push:
+  remote: origin
+  branch_prefix: capsule/
+  title_prefix: 'capsule salvage:'   # the title is «<prefix> <goal's first line>»
+# CHILD-HARNESS-TIMEOUT-SALVAGE (fleet 12-04: 3 capsules past batch.goal_timeout_min ended «timeout», work never pushed): the
+# batch's timeout stop is «goal timeout: …» — salvaged like a budget end (above); the batch envelope is then `done` with a
+# CHILD_RESULT line. Only a supervisor's / the batch's abort stop is not pushed.

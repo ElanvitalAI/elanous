@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { loadRepairTargetPolicy } from './capsule-repair-target.js';
+import { loadRemoteUniversePolicy } from './remote-universe.js';
 import { workerFleetPolicyPath } from './fleet-policy.js';
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
@@ -14,14 +16,19 @@ export const ratchetGuides = {
 };
 
 export function capsulePushSetup(): string {
-  const policy = parse(readFileSync(workerFleetPolicyPath(), 'utf8')).drivers['child-harness'];
+  const path = workerFleetPolicyPath();
+  const policy = parse(readFileSync(path, 'utf8')).drivers['child-harness'];
   const ceiling = policy.pre_push_tsc.ceiling;
   if (!Number.isSafeInteger(ceiling) || ceiling < 1) throw new Error('Invalid capsule push ceiling');
   const limit = (n: number) => {
     if (!Number.isSafeInteger(n)) throw new Error('Invalid capsule push policy');
     return Math.max(1, Math.min(n, ceiling));
   };
-  const settings = { ratchetGuides, errors: limit(policy.pre_push_tsc.errors), repairs: limit(policy.continue.max_continues) };
+  const { repoUrl, fetchTimeoutS } = loadRemoteUniversePolicy();
+  const settings = {
+    repairRemote: loadRepairTargetPolicy(path).remote, repoUrl, fetchTimeoutS,
+    ratchetGuides, errors: limit(policy.pre_push_tsc.errors), repairs: limit(policy.continue.max_continues),
+  };
   const source = readFileSync(join(import.meta.dir, 'pre-push-hook.ts'), 'utf8');
   return [
     'meta=$(git rev-parse --absolute-git-dir) || exit 1',

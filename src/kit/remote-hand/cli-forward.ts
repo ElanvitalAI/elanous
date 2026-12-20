@@ -84,6 +84,19 @@ export function adoptRemoteHandMark(env: NodeJS.ProcessEnv = process.env, cwd: s
     if (!found) return null;
     env.ELANOUS_HQ_ELN = found.hqEln;
     if (!env.ELANOUS_TRACK?.trim()) env.ELANOUS_TRACK = found.seat;
+    refreshAdoptedWrapper(found.hqEln);
     return found;
   } catch { return null; }
+}
+
+const checked = new Set<string>();
+/** Discovery and explicit tab marks converge once per path, even when both boot hooks run. */
+export function refreshAdoptedWrapper(path: string): void {
+  if (checked.has(path)) return;
+  checked.add(path);
+  try {
+    const { refreshHandWrapper } = require('./wrapper-refresh.js') as typeof import('./wrapper-refresh.js');
+    const result = refreshHandWrapper(path);
+    (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('remote-hand.wrapper', 'refresh', result);
+  } catch { /* boot must still use the existing wrapper */ }
 }

@@ -221,7 +221,8 @@ export interface DoctorOptions extends Pick<DoctorFixDeps, 'home' | 'lstat'> {
   claudeDesktop?: ClaudeDesktopProbeDeps | ClaudeDesktopProbeResult | null;
 }
 
-export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'readdir' | 'appendFile' | 'writeFile' | 'mkdir' | 'chmod' | 'rename' | 'remove' | 'temporaryPath' | 'installStaticTool' | 'smokeCheck' | 'pythonSetup' | 'recheckPythonEnv' | 'runCommand' | 'verifyNodePty' | 'runWindowsPython'> {
+export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'arch' | 'readdir' | 'appendFile' | 'writeFile' | 'mkdir' | 'chmod' | 'rename' | 'remove' | 'temporaryPath' | 'installStaticTool' | 'smokeCheck' | 'pythonSetup' | 'recheckPythonEnv' | 'runCommand' | 'verifyNodePty' | 'runWindowsPython'> {
+  remedyDeps?: Pick<import('../../apps/desktop/src/doctor-remedy.js').FindDeps, 'policy' | 'fetchImpl'>;
   queryWslService?: import('../../apps/desktop/src/daemon-probe.js').ServiceQuery;
   /** NETWORK-PREFLIGHT-CHECK seam — tests inject the report. */
   networkPreflight?: () => Promise<import('./network-preflight.js').PreflightReport>;
@@ -1566,7 +1567,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       const remedy = await import('../../apps/desktop/src/doctor-remedy.js');
       // review r1 ④: the app ships with the same release as this CLI — a guessed 0.0.0 would hide parts gated by min_app_version
       const appVersion = opts.appVersion ?? (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../package.json'), 'utf8')) as { version: string }).version;
-      const policy = remedy.repairPolicy();
+      const policy = deps.remedyDeps?.policy ?? remedy.repairPolicy();
       // the app's own store on Windows (policy store_dir under %LOCALAPPDATA%) · elsewhere under the isolated state root
       const store = opts.store ?? (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, ...policy.storeDir.split('\\'))
         : join((await import('../autopilot/state-paths.js')).elanousStateRoot(), 'parts'));
@@ -1591,7 +1592,13 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       }
       const packageSha256 = opts.package ? await remedy.sha256File(resolve(opts.package)) : undefined;
       const lines: string[] = [];
-      const found = await remedy.findPart({ symptom: opts.symptom, packageSha256, appVersion }, { store, policy, onLine: (l) => lines.push(l) });
+      // The Windows Bun archive is keyed by the installer pin and architecture.
+      const version = opts.symptom === 'BUN_RUNTIME_MISSING' && (deps.platform ?? process.platform) === 'win32'
+        ? readBunPin(deps.repositoryRoot ?? repositoryRoot) : null;
+      const match = version ? { version, arch: deps.arch ?? process.arch } : undefined;
+      const found = await remedy.findPart({ symptom: opts.symptom, packageSha256, appVersion, match }, {
+        store, policy, fetchImpl: deps.remedyDeps?.fetchImpl, onLine: (l) => lines.push(l),
+      });
       await out.log(json ? JSON.stringify({ ...found, lines }, null, 2) : [...lines, found.ok ? `ok: ${found.path}` : remedy.repairMissLine(found, policy)].join('\n'));
       if (!found.ok) setExitCode(1);
     });
@@ -1612,6 +1619,29 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       }
       await out.log(json ? JSON.stringify(report, null, 2) : text);
       if (report.results.some((r) => r.required && r.status === 'blocked')) setExitCode(1);
+    });
+  // PREGATE-RUNTIME-DRIFT-P0: the running pregate (hand copy under ~/elanous-hq) vs main — exit 1 drift/missing · 2 unmeasured.
+  doctor.command('pregate-runtime')
+    .description('Pregate runtime drift: each runtime tools file (pregate.py · promise-check.py) sha256 vs the same path on main — drift · runtime-missing · unmeasured (an unread main is never ok)')
+    .option('--runtime-dir <dir>', 'the running tools folder (default ${hq.root}/seat-state/RES/tools)')
+    .option('--repo <dir>', 'git repo holding main (default ${hq.root}/repo.git)')
+    .option('--ref <ref>', 'compare against this ref (default: origin main tip by ls-remote · fetched when absent)')
+    .option('--file <name...>', 'tools files to compare (add promise-check.py once it is on main · #47238)', ['pregate.py'])
+    .option('--json', 'structured output')
+    .action(async (opts: { runtimeDir?: string; repo?: string; ref?: string; file: string[]; json?: boolean }, command: Command) => {
+      const json = opts.json === true || command.parent?.opts().json === true;
+      const { gitMainReader, originMainSha, pregateRuntimeDrift } = await import('../kit/pregate-runtime/drift.js');
+      // HOST-PATH-LITERALS: the HQ root comes from the host-path roots (config paths.hqRoot ⊕ ELANOUS_HQ_ROOT), never a home literal
+      const { liveHostPaths } = await import('../kit/host-paths/live.js');
+      const hqRoot = liveHostPaths().roots.hqRoot;
+      const repo = opts.repo ?? join(hqRoot, 'repo.git');
+      const runtimeDir = opts.runtimeDir ?? join(hqRoot, 'seat-state', 'RES', 'tools');
+      let readMain: (file: string) => Buffer | null;
+      try { readMain = gitMainReader(repo, opts.ref ?? originMainSha(repo)); }
+      catch (e) { const why = e instanceof Error ? e.message : String(e); readMain = () => { throw new Error(why); }; }
+      const report = pregateRuntimeDrift({ runtimeDir, files: opts.file, readMain });
+      await out.log(json ? JSON.stringify(report, null, 2) : report.line);
+      if (!report.ok) setExitCode(report.rows.some((r) => r.state === 'drift' || r.state === 'runtime-missing') ? 1 : 2);
     });
   doctor.command('host')
     .description('Check fleet host readiness (membership needs a repository checkout and a named remote worker)')

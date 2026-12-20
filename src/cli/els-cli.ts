@@ -58,7 +58,7 @@ import { grepScreens, type GrepHit, type GrepScreen } from '../els/pane-grep.js'
 import type { ElsResult } from '../els/core.js';
 import { tabBadge } from '../els/tab-badge.js';
 import { proxyAwareSender } from '../proxy/proxy-identity.js';
-import { updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress, type UpdateAllDeps, type UpdatePane } from '../els/update-all.js';
+import { updateAllRetiredSeats, updateAllElsTabs, updateAllReasonText, updateResultsTable, updatePreview, updateSummary, updateInstallProgress, type UpdateAllDeps, type UpdatePane } from '../els/update-all.js';
 import { clearSeatUpdateHold, readSeatUpdateHold, seatUpdateHoldLine, writeSeatUpdateHold } from '../els/seat-update-hold.js';
 import { remoteUpdateActor, runRemoteUpdate, type RemoteUpdateTransport } from '../els/remote-update.js';
 import { runSeatControl, runSeatProvider, runSeatProviderBatch } from './seat-control-cli.js';
@@ -211,6 +211,7 @@ export function buildUpdateAllDeps(o: {
       return o.localOnly ? { ...all, panes: all.panes.filter(pane => pane.reach === 'local'), hosts: all.hosts.filter(host => host.reach === 'local') } : all;
     },
     seats: listPtyManifestRowsStrict,
+    retiredSeats: () => updateAllRetiredSeats(elanousStateRoot()),
     seatRuntime: (seat) => {
       if (declaredSeatRuntimes === null) {
         const map: Record<string, string> = {};

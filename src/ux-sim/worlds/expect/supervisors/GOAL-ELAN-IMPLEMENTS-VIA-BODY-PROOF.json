@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-IMPLEMENTS-VIA-BODY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-19 ELAN-IMPLEMENTS-VIA-BODY",
+      "reason": "The DSP Elan leases a tab's main thread for an unpulled LAND-REPAIR cell, sees the hand end its turn with no commit, re-leases a harness child, and harvests exactly one commit into its ledger; an empty hand pool moves the next cell to the capsule tier, a hand that claims a cell wins (yield), a fresh cell stays with hands, a brain at pace 0 never starts — and with re-leasing off the cell is given up with 0 commits."
+    }
+  }
+}

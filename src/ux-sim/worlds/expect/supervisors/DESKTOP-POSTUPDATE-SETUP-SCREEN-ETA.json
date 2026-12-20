@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-POSTUPDATE-SETUP-SCREEN-ETA": {
+      "expect": "green",
+      "greenSince": "2026-12-20 DESKTOP-POSTUPDATE-SETUP-SCREEN-ETA",
+      "reason": "Applied updates use the measured estimate and fresh installations keep their steps."
+    }
+  }
+}

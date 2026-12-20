@@ -15,6 +15,18 @@
 # 필수/엣지 분리 · 과한 리뷰 지적 = 리젝 후 머지 · 보안 4종 실결함만 구속.
 version: 1
 
+# Source: ORDER-LEDGER-RECEIPT-SLA §⑤. Match the original fingerprint before adding request text.
+sign_refusal:
+  threshold: 3
+  window: 4h
+  codes:
+    no-scene: '영수 없음|장면 (미등록|부재)|no.scene|missing scene|scene.*(missing|unregistered)'
+    scene-red: 'regression|시뮬 영수 미충족|scene.red'
+    no-pr: 'no (merged )?PR|merged PR declaring'
+    stale-head: 'receipt head|older receipt|stale.head|landed head unknown|≠ landed'
+    contract-missing: 'contract|계약|doneCriterion|완료조건 누락'
+    other: '.*'
+
 # 기준 표 — 정본은 아래 파일들. 바꾸는 길은 PR 하나뿐(자리 결정·우편 합의로 기준이 바뀌지 않는다).
 criteria:
   tables: [graphs/policies/judging.yaml, graphs/policies/security4-paths.yaml, graphs/policies/judge-standards.yaml]

@@ -1,4 +1,8 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runGraph } from '../../graph-runner/runner';
 import { desktopHomeBody, handleDesktopHome, isClosedChoice } from './desktop-home-route';
 import type { WorkerRegistrySnapshot, WorkerRow } from '../worker-registry/types';
 
@@ -97,6 +101,35 @@ test('the route needs the owner and answers GET only', async () => {
   const ok = await handleDesktopHome(new Request('http://x/v1/desktop/home'), { ...deps, authorize: () => true });
   expect(ok.status).toBe(200);
   expect(ok.headers.get('cache-control')).toBe('no-store');
+});
+
+test('Home route returns graph usage from a real persisted run', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'home-kind-usage-'));
+  try {
+    const path = join(root, 'graph.yaml');
+    writeFileSync(path, [
+      'graph_id: home-kind',
+      'version: 1',
+      'entry_node: choose',
+      'terminal_nodes: [done, failed]',
+      'nodes:',
+      '  - { node_id: choose, kind: agent, recipe: "cmd:choose", max_visits: 1, contract: { inputs: [], tools: none, outputs: [score] } }',
+      '  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }',
+      '  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }',
+      'edges:',
+      '  - { from: choose, to: done, when: "score >= 50" }',
+      '  - { from: choose, to: failed }',
+      '',
+    ].join('\n'));
+    writeFileSync(join(root, 'recipes.yaml'), 'choose:\n  command: choose\n');
+    const run = await runGraph(path, { quiet: true, deps: { root, runBash: async () => ({ stdout: '{"score":74}', stderr: '', exitCode: 0 }) } });
+    const response = await handleDesktopHome(new Request('http://x/v1/desktop/home'), { stateRoot: root, listOpenDecisions: async () => [], authorize: () => true });
+    expect(response.status).toBe(200);
+    const body = await response.json() as Awaited<ReturnType<typeof desktopHomeBody>>;
+    expect(body.graphKindUsage?.runs).toEqual([{ graphId: run.graphId, runId: run.runId, kindUsage: run.kindUsage!, kindDistribution: run.kindDistribution }]);
+    expect(body.graphKindUsage?.runs[0]?.kindDistribution?.counts).toEqual({ llm: 1, code: 0, decision: 0, verify: 1, human: 0 });
+    expect(body.graphKindUsage?.runs[0]?.kindUsage.hiddenDecision).toEqual({ detected: true, branches: [{ from: 'choose', to: 'done' }] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('DESKTOP-ORGAN-WATCH-VIEW — organs at work join Working now with a Watch route', async () => {

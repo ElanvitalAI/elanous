@@ -13,7 +13,7 @@ import { parse as parseYaml } from 'yaml';
 import { parseGraphTemplateYaml, type GraphTemplateSpec } from '../../self-implement/graph-yaml.js';
 import { resolveVerb, shippedVerbCatalog } from '../../graph-runner/verb-catalog.js';
 
-export interface ElanRecipe { readonly id: string; readonly when: readonly string[]; readonly steps: readonly string[]; readonly rung: string | null }
+export interface ElanRecipe { readonly id: string; readonly when: readonly string[]; readonly steps: readonly string[]; readonly rung: string | null; readonly delegate?: 'fleet-conductor' }
 export interface ElanJudge {
   readonly describe: string;
   readonly resultContains: string | null;
@@ -62,7 +62,9 @@ export function parseElanPack(text: string, domain: string): { pack: ElanPackBas
     const when = strs(r.when); const steps = strs(r.steps);
     if (!when.length) errors.push(`recipes ${id}: when needs at least one word (what the goal says)`);
     if (!steps.length) errors.push(`recipes ${id}: steps needs at least one step`);
-    recipes.push({ id, when, steps, rung: str(r.rung) || null });
+    if (r.delegate !== undefined && r.delegate !== 'fleet-conductor') errors.push(`recipes ${id}: unknown delegate`);
+    recipes.push({ id, when, steps, rung: str(r.rung) || null,
+      ...(r.delegate === 'fleet-conductor' ? { delegate: 'fleet-conductor' as const } : {}) });
   });
   const judges: Record<string, ElanJudge> = {};
   if (isObj(j.judges)) for (const [k, v] of Object.entries(j.judges)) {

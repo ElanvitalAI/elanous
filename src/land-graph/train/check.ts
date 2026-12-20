@@ -24,8 +24,8 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
     const kinds = policy.check.shards.filter((k) => k !== 'isolation' || isolation);
     const all = await ports.shards.pool();
     const hosts = all.filter((h) => !policy.check.avoidHosts.includes(h.host));
-    const pool = hosts.length ? hosts : all;
-    if (!pool.length) return { verdict: 'unmeasured', detail: 'no pool host', signature: 'pool:empty' };
+    const generalPool = hosts.length ? hosts : all;
+    if (!generalPool.length) return { verdict: 'unmeasured', detail: 'no pool host', signature: 'pool:empty' };
     const rows = await Promise.all(kinds.map(async (kind, i) => {
       // LAND-NO-SPIN (a): the same cars (same PR-own diff) on a main whose change since the verdict misses its deps = that verdict.
       const hit = (() => { try { return allowCarry ? ports.shardCarry?.lookup(kind, main, cars, ports.now()) ?? null : null; } catch { return null; } })();
@@ -34,10 +34,13 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
         ports.ledger({ event: 'train.shard-carried', shard: kind, verdict: r.verdict, commit, main, from_main: hit.row.main, from_commit: hit.row.commit, via: hit.via, cars: head(cars) });
         return { kind, host: { host: 'carried', spot: false } as PoolHost, r };
       }
+      const gates = kind === 'ratchet' ? ports.shards!.ratchetPool?.(cars) : undefined;
+      const pool = gates ?? generalPool;
+      const run = (target: PoolHost) => ports.shards!.run(kind, target, commit, main, cars, signal, gates?.map(h => h.host));
       // a moved check (re-check · prefix) whose offset wraps onto the same placement shifts one more host (#43689 review: 3 hosts × 3 shards)
-      const shift = offset > 0 && offset % pool.length === 0 ? offset + 1 : offset;
-      let host = pool[(i + shift) % pool.length]!;
-      let r = await ports.shards!.run(kind, host, commit, main, cars, signal);
+      const shift = pool.length > 0 && offset > 0 && offset % pool.length === 0 ? offset + 1 : offset;
+      let host = pool.length ? pool[(i + shift) % pool.length]! : { host: '', spot: false };
+      let r = await run(host);
       if (signal?.aborted) return { kind, host, r: cancelled };
       ports.ledger({ event: 'train.shard', shard: kind, host: host.host, spot: host.spot, verdict: r.verdict, commit, detail: r.detail.slice(0, 200) });
       // TRAIN-BUNDLE-FIRST: a red that is a host / infra fact (policy check.infra_red: a signal kill · a timeout · ssh · disk) is no
@@ -57,7 +60,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
       if (streak && pool.length > 1) {
         const other = pool.find((h) => h.host !== host.host && !hostRedStreak(kind, h.host, (policy.check.hostRedStreak ?? 0))) ?? pool[(i + offset + 1) % pool.length]!;
         if (other.host !== host.host) {
-          const c2 = await ports.shards!.run(kind, other, commit, main, cars, signal);
+          const c2 = await run(other);
           if (signal?.aborted) return { kind, host: other, r: cancelled };
           shardTrail.push({ shard: kind, host: other.host, verdict: c2.verdict });
           ports.ledger({ event: 'train.shard-confirm', shard: kind, from: host.host, to: other.host, commit, verdict: c2.verdict, cars: head(cars), detail: c2.detail.slice(0, 200) });
@@ -75,7 +78,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
         if (other.host !== host.host) {
           ports.ledger({ event: 'train.shard-rehost', shard: kind, from: host.host, to: other.host, commit, why: r.detail.slice(0, 160) });
           host = other;
-          r = await ports.shards!.run(kind, host, commit, main, cars, signal);
+          r = await run(host);
           if (signal?.aborted) return { kind, host, r: cancelled };
           ports.ledger({ event: 'train.shard', shard: kind, host: host.host, spot: host.spot, verdict: r.verdict, commit, detail: r.detail.slice(0, 200), rehost: true });
         }
@@ -83,6 +86,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
       try { if (r.verdict !== 'preempted') ports.shardCarry?.record(kind, main, commit, cars, { verdict: r.verdict, detail: r.detail }, ports.now()); } catch { /* observation only */ }
       return { kind, host, r };
     }));
+    const missing = rows.find(x => x.r.signature === 'ratchet:no-gate-host');
     const detail = rows.map((x) => `${x.kind}@${x.host.host}=${x.r.verdict}`).join(' ');
     const red = rows.filter((x) => x.r.verdict === 'red');
     if (red.length) {
@@ -92,6 +96,7 @@ export function createTrainCheck(ports: TrainCheckPorts, policy: LandTrainPolicy
           ? Object.fromEntries(red.map(({ kind, host, r }) => [kind, r.measuredHost ?? host.host])) : {},
         failingFiles: [...new Set(red.flatMap((x) => x.r.failingFiles ?? []))] };
     }
+    if (missing) return { verdict: 'unmeasured', detail: missing.r.detail, signature: missing.r.signature };
     if (rows.some((x) => x.r.verdict !== 'green')) return { verdict: 'unmeasured', detail, signature: JSON.stringify(rows.filter((x) => x.r.verdict !== 'green').map((x) => [x.kind, x.r.verdict])) };
     return { verdict: 'green', detail, signature: '' };
   };

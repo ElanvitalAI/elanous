@@ -101,6 +101,10 @@ wake:
       max_wait_min: 1
       on_max_wait: fire
   failure: { goal_deadline_min: 5, max_attempts: 2, backoff_sec: [30] }
+# Default simulation uses the same graph with synthetic desk and guardian ports.
+simulation:
+  behavior: behavior.yaml
+  scenes: [GATE-DESK-IDLE.yaml, GATE-DESK-ROOM-ZERO.yaml, GATE-DESK-BUDGET.yaml]
 body:
   entry_node: scale
   terminal_nodes: [done, failed]

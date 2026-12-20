@@ -213,12 +213,18 @@ print('HANDSPAWN-PROBE ' + json.dumps(out))`;
 export function prepScript(input: { dir: string; hqRoot: string; ensure: string; wrapper: string; launch: string; files: ReadonlyArray<{ name: string; text: string }>;
   runtime: SpawnRuntime; home: string; claudeCfg?: string; agyTrustFile?: string; codexSeatHome?: { readonly dir: string; readonly account: string; readonly links: readonly string[] } }): string {
   const d = input.dir;
+  const { liveHqMailPolicy } = require('../remote-hand/hq-mail-policy.js') as typeof import('../remote-hand/hq-mail-policy.js');
   const lines = [
     `D=${shq(d)}`,
     'mkdir -p "$D/.hq-bin" || { echo "HANDSPAWN-PREP-ERROR seat folder"; exit 3; }',
     `${input.ensure} || { echo "HANDSPAWN-PREP-ERROR hand workspace ensure"; exit 3; }`,
     'cd "$D/.hq-bin" || exit 3',
     `printf '%s' ${shq(input.wrapper)} > .eln.new && chmod 755 .eln.new && mv -f .eln.new eln && cp -p eln elanous || { echo "HANDSPAWN-PREP-ERROR wrapper"; exit 4; }`,
+    // python3 is also used for runtime trust below. Older installations may lack this command.
+    `python3 - "$HOME/.local/share/elanous/bin/eln" "\${D%/*}" <<'PY' >/dev/null 2>&1 || true`,
+    'import subprocess, sys',
+    `subprocess.run([sys.argv[1], 'hand', 'wrapper-refresh', '--seats-root', sys.argv[2]], timeout=${liveHqMailPolicy().connectTimeoutMs / 1000})`,
+    'PY',
     `printf '%s' ${shq(input.launch)} > launch.sh && chmod 755 launch.sh || { echo "HANDSPAWN-PREP-ERROR launch"; exit 4; }`,
     'rm -f spawn-gate',
     ...input.files.map((f) => `printf '%s' ${shq(f.text)} > "$D"/${shq(f.name)} || { echo "HANDSPAWN-PREP-ERROR ${f.name}"; exit 4; }`),

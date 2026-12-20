@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-WIN-RECEIPT-AUTO-RUNNER-9F8372
+    module: src/ux-sim/sim-world/supervisors/HOT-FILE-SPLIT-WIN-RECEIPT-AUTO-RUNNER-9F8372.ts

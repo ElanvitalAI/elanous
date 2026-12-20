@@ -28,6 +28,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { BodyEnv } from '../registry.js';
+import type { REVIEW_HANDLERS, HandlerTable } from '../registry.js';
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
 import type { ElanObservation } from '../../kit/elan-resident/index.js';
 import { agentHome } from '../memory.js';
@@ -613,7 +614,7 @@ export function createReviewLoopBody(env: BodyEnv, deps: ReviewLoopDeps = liveRe
     chargeSameHeadRun(st, run.runKey ?? runKey(run.pr, run.head), at, reviewLoopPolicy(pn).sameHeadRunMax);
     return true;
   };
-  const actions: AgentBody['actions'] = {
+  const actions: HandlerTable<typeof REVIEW_HANDLERS> = {
     review: {
       describe: '리뷰 슬롯 하나를 잡고 혼합 정책이 고른 리뷰어로 `eln self review <PR> --json` 을 띄운다(분리 실행 · 결과 = review-results/pr-<PR>-<head12>.json · 착지 그래프가 읽는다 · 슬롯/계정 막힘 시 스톨 반납 및 복구 요청)',
       run: (target, ctx): ActionResult => {
@@ -962,7 +963,7 @@ export interface ReviewLoopLiveIo {
   runGh?: (args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => { ok: boolean; stdout: Buffer | string };
   spawnReview?: (
     args: readonly string[],
-    opts: { cwd?: string; detached: boolean; stdio: ['ignore', number, number]; env: NodeJS.ProcessEnv },
+    opts: { bin?: string; cwd?: string; detached: boolean; stdio: ['ignore', number, number]; env: NodeJS.ProcessEnv },
   ) => { pid?: number; unref: () => void };
 }
 
@@ -1281,10 +1282,11 @@ export function liveReviewLoopDeps(env: BodyEnv, io: ReviewLoopLiveIo = {}): Rev
           return { ok: false, why };
         }
         const spawnOpts = {
+          bin: join(import.meta.dir, '../../agent-substrate/review-body.ts'),
           detached: true,
           stdio: ['ignore', fd, fd] as ['ignore', number, number],
           ...(repo.root ? { cwd: repo.root } : {}),
-          env: { ...process.env, ...extraEnv, ...(repo.slug ? { GH_REPO: repo.slug } : {}), ELANOUS_REVIEW_SLOT_TOKEN: a.token, [REVIEW_LOOP_MIX_ENV]: '1' },
+          env: { ...process.env, ...extraEnv, ...(repo.slug ? { GH_REPO: repo.slug } : {}), ELANOUS_REVIEW_SLOT_TOKEN: a.token, ELANOUS_REVIEW_LOOP_HEAD: head, [REVIEW_LOOP_MIX_ENV]: '1' },
         };
         const child = io.spawnReview
           ? io.spawnReview(['self', 'review', String(pr), '--json', ...args], spawnOpts)

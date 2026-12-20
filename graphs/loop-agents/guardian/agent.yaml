@@ -416,6 +416,7 @@ soul:   # 영혼 (lint requires it) — the pulse plan and the voice load it · 
 # for each; every graph names loop:guardian@1 back in its supervisors: (lint checks the pair). The KPI values are read by the
 # subs' kpi_rollup (patrol · post) from each graph's own goal file — one owner per outcome.
 supervises:
+  - { graph: rail-on-condition, kpis: [] }
   - { graph: spot-checkpoint, kpis: [] }
   - { graph: cos-capacity, file: ops/cos-capacity.yaml, kpis: [] } # Registers the COS inspector if absent.
   - { graph: receipt-ledger-rollup, kpis: [] } # daily receipt retention
@@ -482,6 +483,7 @@ supervises:
   - { graph: host-liveness-recovered, kpis: [unnormalized_cases] }   # HOST-RECOVERED-TRIGGER · 기기 복귀 → 대기 실험 시작 ⊕ 관제 한 줄(대표 12-16)
   - { graph: res-patrol, file: ops/res-patrol.yaml, kpis: [unnormalized_cases] }   # RES 순찰 (RES 자리 없음 → 수호자 · 카드 OP)
   - { graph: brain-supply, file: ops/brain-supply.yaml, kpis: [unnormalized_cases] }   # BODY-SIGNIN-PROBE (12-06) · 몸별 로그인 사실(claude·agy·codex·grok × 호스트) → 두뇌 문 · 한 번도 등록 안 돼 원격 호스트 사실 0
+  - { graph: guardian-pod-pool-gate, file: ops/guardian-pod-pool-gate.yaml, kpis: [unnormalized_cases] }   # GUARDIAN-POD-POOL-GATE-WIRE (12-17) · 은퇴한 pool-gate.py 대체 · RED 멤버 :0 · 초록 복귀 · 공유 config 잠금 CAS
   # ── HQ-STANDBY-READINESS-GRAPH (대표 12-01 08:4x «본부 이사 점검 태세») — 대기 본부 준비도 ⊕ 주간 전환 연습 (each graph names loop:guardian@1 back) ──
   - { graph: hq-standby, kpis: [subs_kpi_breached] }                 # 대기 본부 준비도 6칸 → 상황판 «대기 본부» ⊕ 사건 hq-standby-not-ready
   - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv

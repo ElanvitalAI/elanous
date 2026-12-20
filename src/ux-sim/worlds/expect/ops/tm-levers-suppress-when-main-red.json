@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TM-LEVERS-SUPPRESS-WHEN-MAIN-RED": {
+      "expect": "green",
+      "greenSince": "2026-12-20 TM-LEVERS-SUPPRESS-WHEN-MAIN-RED",
+      "reason": "Only repair runs on main RED. A duplicate tick during settlement stays idle. After recovery a refused pin falls through to stack rebind."
+    }
+  }
+}

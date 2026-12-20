@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 export interface HqMailPolicy {
+  readonly holderTtlSeconds: number;
+  readonly holderAskMinMs: number;
   readonly keepaliveMs: number;
   readonly silenceMs: number;
   readonly bellDebounceMs: number;
@@ -18,6 +20,7 @@ export interface HqMailPolicy {
 
 /** The guard numbers when the YAML is unreadable — the same as hq-mail.yaml (never «no limit»). */
 export const FALLBACK_HQ_MAIL_POLICY: HqMailPolicy = {
+  holderTtlSeconds: 60, holderAskMinMs: 5_000,
   keepaliveMs: 15_000, silenceMs: 45_000, bellDebounceMs: 250, reconnectInitialMs: 1_000, reconnectMaxMs: 60_000,
   connectTimeoutMs: 8_000, offlineReadMs: 60_000, writeBatchMs: 1_000, outboxMaxItems: 2_000, trappedReplayMaxAgeMs: 48 * 3_600_000,
 };
@@ -38,6 +41,8 @@ export function parseHqMailPolicy(text: string): HqMailPolicy {
   const reconnectMaxMs = positive(raw.reconnectMaxMs, 'reconnectMaxMs');
   if (reconnectMaxMs < reconnectInitialMs) throw new Error('hq-mail.yaml: reconnectMaxMs must be >= reconnectInitialMs');
   return {
+    holderTtlSeconds: Math.max(1, Math.min(3600, Math.floor(positive(raw.holderTtlSeconds, 'holderTtlSeconds')))),
+    holderAskMinMs: Math.max(1, Math.min(reconnectMaxMs, positive(raw.holderAskMinMs, 'holderAskMinMs'))),
     keepaliveMs, silenceMs, reconnectInitialMs, reconnectMaxMs,
     bellDebounceMs: positive(raw.bellDebounceMs, 'bellDebounceMs'),
     connectTimeoutMs: positive(raw.connectTimeoutMs, 'connectTimeoutMs'),

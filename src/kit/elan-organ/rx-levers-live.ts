@@ -90,8 +90,12 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
   try {
     const { subRxTick, loadRxLeverPolicy } = require('./rx-sub-hook.js') as typeof import('./rx-sub-hook.js');
     const policy = loadRxLeverPolicy();
-    if (!policy.levers[address.toUpperCase()]) return { result: null, why: null };
-    return { result: subRxTick({ stateRoot, actor: address, now, levers: liveLevers(address, stateRoot), policy }), why: null };
+    const governed = !!policy.levers[address.trim().toUpperCase()];
+    const result = subRxTick({ stateRoot, actor: address, now, policy,
+      levers: governed ? liveLevers(address, stateRoot) : {},
+      organIds: governed ? undefined : [policy.organ] });
+    // Keep idle mail-only actors silent while still inspecting their TC prescriptions.
+    return { result: governed || result.carded?.length || result.incidents.length ? result : null, why: null };
   } catch (e) { return { result: null, why: `rx hook failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
 }
 
@@ -116,7 +120,7 @@ export function subRxAtDoor(stateRoot: string, agentId: string, home: string, no
   coverHook: (stateRoot: string, agentId: string, now: Date) => { results: CoverTickResult[]; why: string | null } = liveSuperCoverLazy): DoorSummary {
   let r: { result: SubRxResult | null; why: string | null };
   try { r = hook(stateRoot, agentId, now); } catch (e) { r = { result: null, why: `rx hook failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
-  const said = r.result && (r.result.pulled.length || r.result.handedUp.length || r.result.held.length || r.result.incidents.length);
+  const said = r.result && (r.result.carded?.length || r.result.pulled.length || r.result.handedUp.length || r.result.held.length || r.result.incidents.length);
   const summary: DoorSummary = said ? { rxLevers: r.result! } : r.why ? { rxLevers: { error: r.why } } : {};
   let sb: { result: SelfBreachResult | null; why: string | null };
   try { sb = selfHook(stateRoot, agentId, now); } catch (e) { sb = { result: null, why: `self-breach door failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }

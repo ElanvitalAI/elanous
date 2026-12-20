@@ -308,6 +308,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     ...(input.hqHost ? { activeHqHost: input.hqHost } : {}),
     hosts: active,
     retiredHosts: retired,
+    registryRead: input.actors !== null,
     ...(reserved.length ? { activeReservations: reserved } : {}),
     warmPoolQuotas: Object.fromEntries(Object.keys(DEFAULT_WARM_POOL_QUOTAS).map(host => [host, {
       ...DEFAULT_WARM_POOL_QUOTAS[host], ...pol.warmPoolQuotas?.[host],

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-COORD-REQUEST-TO-CELLS-CORE-SPLIT-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-COORD-REQUEST-TO-CELLS-CORE-SPLIT-PROOF.ts }

@@ -51,3 +51,9 @@ export function buildAttractivenessSignal(
   const block = `[규율 신호 — asset-attractiveness ±1σ · 판단 참고(집행 아님)]\n${lines.join('\n')}`;
   return { block, verdicts };
 }
+
+/** Elapsed minutes for a continuously unmeasured signal after its policy grace period. */
+export function overdueUnknownSignal(nowMs: number, since: string, graceMin: number): number | null {
+  const ageMin = (nowMs - Date.parse(since)) / 60_000;
+  return ageMin > graceMin ? ageMin : null;
+}

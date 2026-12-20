@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LLM-CURVE-BYPASS-PATHS": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "The real router skips a curve-off payer and the static registry reports no bypasses."
+    }
+  }
+}

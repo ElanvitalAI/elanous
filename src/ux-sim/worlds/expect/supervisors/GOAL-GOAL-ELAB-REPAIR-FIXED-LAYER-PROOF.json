@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GOAL-ELAB-REPAIR-FIXED-LAYER-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 GOAL-ELAB-REPAIR-FIXED-LAYER",
+      "reason": "The child goal authorizes the merge and proof scene. An unrelated refactor still parks."
+    }
+  }
+}

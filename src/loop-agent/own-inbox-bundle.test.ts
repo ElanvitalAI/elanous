@@ -24,11 +24,11 @@ function fakeStore(): { store: MsgStore; rows: Row[]; replies: Reply[]; receipts
   const replies: Reply[] = [];
   const receipts: Array<{ id: number; state: string }> = [];
   let next = 1;
-  const pendingOf = (address: string, cutoff: string | null, limit: number): Row[] => {
-    const answered = (id: number): boolean => replies.some(rep => rep.from === address && rep.replyTo === id) || receipts.some(x => x.id === id && x.state === 'seen'); // DSP-INBOX-BACKLOG-38: seen (= acked) mails are not pending
-    return rows.filter(r => r.to === address && r.from !== address
+  const pendingOf = (addresses: string[], cutoff: string | null, limit: number): Row[] => {
+    const answered = (id: number): boolean => replies.some(rep => addresses.includes(rep.from) && rep.replyTo === id) || receipts.some(x => x.id === id && x.state === 'seen'); // DSP-INBOX-BACKLOG-38: seen (= acked) mails are not pending
+    return rows.filter(r => addresses.includes(r.to) && !addresses.includes(r.from)
         && (cutoff === null || r.createdAt >= cutoff)
-        && !(r.kind === 'reply' && r.replyTo !== null && rows.some(o => o.id === r.replyTo && o.from === address))
+        && !(r.kind === 'reply' && r.replyTo !== null && rows.some(o => o.id === r.replyTo && addresses.includes(o.from)))
         && !answered(r.id)
         && !(r.refs ?? []).some(x => x.startsWith('block:') || x.startsWith('door-tier:')))
       .sort((a, b) => {
@@ -40,10 +40,10 @@ function fakeStore(): { store: MsgStore; rows: Row[]; replies: Reply[]; receipts
     db: { query: (sql: string): { all: (...params: unknown[]) => Array<{ id: number }> } => ({
       all: (...params: unknown[]): Array<{ id: number }> => {
         if (sql.includes('ORDER BY m.id ASC')) return []; // ackInboundReplies: no inbound tab replies in the sim
-        const address = String(params[0]); // pendingOwnMail: recipient is the first parameter
+        const addresses = JSON.parse(String(params[0])) as string[]; // pendingOwnMail binds the complete recipient set
         const cutoff = String(params[2]);
         const max = Number(params.at(-1)); // the final SQL parameter is the LIMIT, after any policy parameters
-        return pendingOf(address, cutoff, max).map(r => ({ id: r.id }));
+        return pendingOf(addresses, cutoff, max).map(r => ({ id: r.id }));
       },
     }) },
     getMessage: (id: number): Message | null => {

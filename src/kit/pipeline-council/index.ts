@@ -39,7 +39,9 @@ export interface Signal extends SelectionSignal { id: string; stage: string; dom
 export interface SourceSpec { kind: 'cli' | 'file' | 'last' | 'jsonl' | 'mtime'; argv?: string[]; path?: string }
 export interface CouncilPolicy {
   meeting: { every_min: number; due_min: number; improve_ratio: number; hold_when_improving: number; autopsy_after_steps: number;
-    unmeasured_notice_to: string; source_timeout_ms: number; tail_bytes: number };
+    unmeasured_notice_to: string; source_timeout_ms: number; tail_bytes: number;
+    /** COUNCIL-MUST-DECIDE: the same front red this many meetings in a row forces one chair line (owner · action · due). */
+    same_red_decide: number; chair: string; undecided_to: string };
   ladder: string[];
   stages: { id: string; label: string }[];
   sources: Record<string, SourceSpec>;
@@ -75,6 +77,14 @@ export function parseCouncilPolicy(doc: unknown, rnrDomains?: ReadonlySet<string
   const m = isObj(doc.meeting) ? doc.meeting : {};
   for (const k of ['every_min', 'due_min', 'improve_ratio', 'hold_when_improving', 'autopsy_after_steps', 'source_timeout_ms', 'tail_bytes'])
     if (typeof m[k] !== 'number' || !Number.isFinite(m[k] as number) || (m[k] as number) < 0) errors.push(`meeting.${k} must be a number ≥ 0`);
+  // COUNCIL-MUST-DECIDE: absent = the shipped rule (2). A present value that is not an integer ≥ 2 is refused, never defaulted.
+  if (m.same_red_decide === undefined) m.same_red_decide = 2;
+  else if (typeof m.same_red_decide !== 'number' || !Number.isInteger(m.same_red_decide) || (m.same_red_decide as number) < 2)
+    errors.push('meeting.same_red_decide must be an integer ≥ 2');
+  if (m.chair === undefined) m.chair = 'TC';
+  else if (typeof m.chair !== 'string' || !m.chair.trim()) errors.push('meeting.chair must name a seat');
+  if (m.undecided_to === undefined) m.undecided_to = 'OP';
+  else if (typeof m.undecided_to !== 'string' || !m.undecided_to.trim()) errors.push('meeting.undecided_to must name a seat');
   const ladder = Array.isArray(doc.ladder) ? doc.ladder.map(String) : [];
   if (ladder[0] !== 'owner' || ladder.length < 2) errors.push('ladder must start with owner and name at least one more holder');
   const stages = Array.isArray(doc.stages) ? doc.stages as { id: string; label: string }[] : [];
@@ -400,8 +410,65 @@ export function prescribe(state: CouncilState, p: CouncilPolicy, stage: StageRow
   return { state: { ...state, rx: [...state.rx, rx] }, opened: rx, folded: null };
 }
 
-/** The minutes line (one per meeting) — the table in stage order. */
-export function minutesLine(table: readonly StageRow[]): string {
+/** One earlier meeting, as the minutes row stored it (COUNCIL-MUST-DECIDE reads `red` · the line is the fallback). */
+export interface PriorMeeting { readonly red?: string; readonly line?: string }
+
+/** What the chair must put on the minutes when the same front red has repeated (COUNCIL-MUST-DECIDE). */
+export interface ChairDecision {
+  /** decided = owner · action · due · blocked = the reason no owner could be named, plus who gets the OP card */
+  readonly kind: 'decided' | 'blocked';
+  readonly line: string;
+  readonly owner: string;
+  readonly action: string;
+  readonly due: string;
+  readonly stage: string;
+  readonly signal: string;
+  /** meetings in a row that carried this same red line, this one included */
+  readonly streak: number;
+  /** blocked only: who receives the one card */
+  readonly cardTo?: string;
+}
+
+/** The red identity of one meeting: the front stage and its red signals in declared order. Empty = no front red. */
+export function redLineOf(table: readonly StageRow[]): string {
+  const front = frontRed(table);
+  return front ? `${front.id}:${front.red.join('+')}` : '';
+}
+
+/**
+ * COUNCIL-MUST-DECIDE (0.4.21 P0 · 대표 12-19 06:0x «카운슬은 하나 · 주최자가 똑똑해서 정리되어야»).
+ * The same front red on `same_red_decide` meetings in a row (this one included) is one chair line — the owner, the
+ * action, and the due — or, when no owner can be named, one «cannot decide» reason and who gets the OP card. A
+ * different red, a green table, or a shorter streak decides nothing. Pure: the caller holds the earlier lines.
+ */
+export function chairDecision(p: CouncilPolicy, table: readonly StageRow[], prior: readonly PriorMeeting[], now: number): ChairDecision | null {
+  const front = frontRed(table);
+  const line = redLineOf(table);
+  if (!front || !line) return null;
+  const need = p.meeting.same_red_decide;
+  let streak = 1;
+  for (let i = prior.length - 1; i >= 0 && streak < need; i--) {
+    const earlier = prior[i]!.red ?? '';
+    if (earlier !== line) break;
+    streak++;
+  }
+  if (streak < need) return null;
+  const sig = p.signals.find(s => s.id === front.red[0]);
+  const due = new Date(now + p.meeting.due_min * MINUTE).toISOString();
+  if (!front.owner || !sig) {
+    const why = !front.owner ? `no owner for stage ${front.id}` : `no action declared for ${front.red[0]}`;
+    return { kind: 'blocked', stage: front.id, signal: front.red[0] ?? '', owner: '', action: '', due: '', streak,
+      cardTo: p.meeting.undecided_to,
+      line: `cannot decide: ${why} (${line} x${streak}) — card ${p.meeting.undecided_to}` };
+  }
+  return { kind: 'decided', stage: front.id, signal: sig.id, owner: front.owner, action: sig.action, due, streak,
+    line: `${p.meeting.chair}: ${front.owner} | ${sig.action} | due ${due}` };
+}
+
+/** The minutes line (one per meeting) — the table in stage order, then the chair line when one was forced. */
+export function minutesLine(table: readonly StageRow[], decision?: ChairDecision | null): string {
+
   const mark = { red: '🔴', green: '🟢', unmeasured: '⚪', none: '·' } as const;
-  return table.map(r => `${mark[r.state]}${r.label}${r.red.length ? `(${r.red.join(',')}→${r.owner ?? '?'})` : ''}${r.unmeasured.length ? `(unmeasured: ${r.unmeasured.join(',')})` : ''}`).join(' → ');
+  const tableLine = table.map(r => `${mark[r.state]}${r.label}${r.red.length ? `(${r.red.join(',')}→${r.owner ?? '?'})` : ''}${r.unmeasured.length ? `(unmeasured: ${r.unmeasured.join(',')})` : ''}`).join(' → ');
+  return decision ? `${tableLine} | ${decision.line}` : tableLine;
 }

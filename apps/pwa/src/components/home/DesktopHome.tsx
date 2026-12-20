@@ -35,13 +35,28 @@ import {
 } from '@/lib/desktop-home';
 
 const HOME = DESKTOP_MENU_TREE.home;
+type HomeWithGraphUsage = HomeBody & { graphKindUsage?: { unreadable: number; error?: string; runs: { graphId: string; runId: string; kindDistribution?: { counts: Record<string, number>; other: Record<string, number> } | null; kindUsage: { total: number; hiddenDecision: { detected: boolean; branches: { from: string; to: string }[] } } }[] } };
+
+export function GraphKindUsagePanel({ usage }: { usage?: HomeWithGraphUsage['graphKindUsage'] }) {
+  if (!usage) return null;
+  return <section aria-label="Graph node kinds">
+    <h2>Graph node kinds</h2>
+    {usage.error && <p>Graph run source unavailable.</p>}
+    {usage.unreadable > 0 && <p>Some graph runs could not be read.</p>}
+    <ul>{usage.runs.map(({ graphId, runId, kindUsage, kindDistribution }) => <li key={`${graphId}/${runId}`}>
+      {graphId} / {runId}: {kindDistribution ? Object.entries(kindDistribution.counts).map(([kind, count]) => `${kind} ${count}`).join(' · ') : 'kind distribution unavailable'} · total {kindUsage.total}
+      {kindDistribution && Object.keys(kindDistribution.other).length > 0 && ` · other: ${Object.entries(kindDistribution.other).map(([kind, count]) => `${kind} ${count}`).join(', ')}`}
+      {kindUsage.hiddenDecision.detected && ` · conditional branch without decision node (${kindUsage.hiddenDecision.branches.map(branch => `${branch.from} → ${branch.to}`).join(', ')})`}
+    </li>)}</ul>
+  </section>;
+}
 
 export function DesktopHome() {
   const { client, config, daemonAvailable, setSessionId } = useDaemon();
   const [doctorState, setDoctorState] = useState<DoctorState>('healthy');
   const wasAvailable = useRef(false);
   const doctor = useMemo(() => new DesktopHealthDoctor(requestDesktopDoctor, setDoctorState), []);
-  const [body, setBody] = useState<HomeBody | null>(null);
+  const [body, setBody] = useState<HomeWithGraphUsage | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [usage, setUsage] = useState<UsageRow[] | null>(null);
   const [projects, setProjects] = useState<RouteProject[]>([]);
@@ -75,7 +90,7 @@ export function DesktopHome() {
     const projectList = proj.status === 'fulfilled' && Array.isArray(proj.value.projects) ? proj.value.projects : [];
     const sessionList = store.status === 'fulfilled' ? (store.value.sessions ?? []).map((s) => ({ id: s.id, ...(s.projectId ? { projectId: s.projectId } : {}), updatedAt: s.updatedAt })) : [];
     const open = routeHint(projectList, sessionList, pickedRef.current, Date.now(), HOME.routeRecentMs, active).projectId;
-    const home = await client.fetchJson<HomeBody>(homePath(open)).then((value) => ({ ok: true as const, value }), (reason: unknown) => ({ ok: false as const, reason }));
+    const home = await client.fetchJson<HomeWithGraphUsage>(homePath(open)).then((value) => ({ ok: true as const, value }), (reason: unknown) => ({ ok: false as const, reason }));
     if (seq !== loadSeq.current) return; // a newer read superseded this one
     if (home.ok) { setBody(home.value); setLoadError(null); } else { setBody(null); setLoadError(String(home.reason)); }
     setUsage(use.status === 'fulfilled' && use.value.ok !== false ? use.value.rows ?? [] : null);
@@ -287,6 +302,8 @@ export function DesktopHome() {
           </ul>
         )}
       </section>
+
+      <GraphKindUsagePanel usage={body?.graphKindUsage} />
 
       {body && <NoticedPanel items={body.noticed.items} source={body.noticed.source} ok={body.noticed.ok} busy={busy} error={noticedError}
         used={noticedUsed} onUse={(id) => void actNoticed(id, 'use')} onIgnore={(id) => void actNoticed(id, 'ignore')} />}

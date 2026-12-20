@@ -61,6 +61,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const attempt = async (fake: FakeMacSigning, o: { usable?: boolean } = {}) => {
       const builds: string[][] = []; const probes: string[][] = [];
       const run: CommandRunner = (program, args, cwd) => {
+        if (program === 'security' && args[0] === 'find-identity') return fake.handle(program, args)!;
         if (program === 'codesign' && args.includes('--sign')) { probes.push(args); return o.usable === false ? INTERNAL : world.sign(args)!; }
         const signed = fake.handle(program, args);
         if (signed) return signed;

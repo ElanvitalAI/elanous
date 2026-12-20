@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PRE-PUSH-HOOK-MAIN-REF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "Real capsule hook resolves tracking and fetched main before checking pushes."
+    }
+  }
+}

@@ -1,0 +1,53 @@
+schema: capsule-stage@1
+owner_by_stage: { S1: OP, S2: GUARDIAN, S3: TC, S4: TC, S5: TC, S6: TC, S7: TC, S8: OP, S9: OP, S10: GUARDIAN }
+known_open: []
+# Ordered by specificity. Explicit causes precede downstream symptoms.
+codes:
+  S1:
+    place/conductor-off: 'conductor (off|disabled)'
+    place/claim-freeze: 'claim[-_ ]freeze|claims frozen'
+    place/brain-unresolved: 'unknown brain|no brain supplied|brain.*unresolved'
+    place/no-room: 'no (remote )?slot|waiting for room|no room'
+    place/not-eligible: 'not eligible|no eligible|not claimed|no assignment door'
+  S2:
+    host/workrepo-mismatch: 'work repo origin mismatch'
+    host/workrepo-missing: 'repo_dir|work repo missing|cd: .*No such file|fleet checkout:'  # #48326: a missing checkout the worker could not prepare
+    host/shell-env-missing: 'eln: command not found|command not found: eln|REMOTE_CODEX_ACCESS_ONLY missing'
+    host/native-module: 'native module|NODE_MODULE_VERSION'
+    host/git-identity: 'author identity unknown|unable to auto-detect email'
+    host/disk: 'ENOSPC|no space left'
+    host/fetch-lock: 'fetch lock|shallow\.lock|cannot lock ref'
+    host/unreachable: 'not[- ]ready|unreachable or unavailable'
+  S3:
+    launch/entrance-missing: 'ELANOUS_HARNESS_ENTRANCE missing'
+    launch/env-dropped: 'env dropped'
+    launch/universe-not-derived: 'universe not derived'
+  S4:
+    brain/relay-unreachable: 'relay.*(unreachable|URL missing)'
+    brain/fake-pinned: 'fake-llm'
+    brain/account-gate: 'account .* paced|auth_rejected'
+    brain/tier-unavailable: 'tier unavailable|brain-call-failed'
+  S5:
+    implement/elaboration-park: 'goal-elaboration-ungrounded-path'
+    implement/tool-budget-no-change: 'tool-budget-no-change'
+    implement/agent-exit: 'agent exited|child exited'
+  S6:
+    verify/tsc-crash: 'SIGABRT|heap out of memory|heap limit'
+    verify/tsc-red: 'typecheck failed|tsc failed|error TS[0-9]+'
+    verify/focused-red: 'focused tests? failed'
+    verify/wall-timeout: 'wallclock|wall-clock'
+  S7:
+    commit/nothing-to-commit: 'nothing to commit|nothing-to-commit'
+    commit/git-failed: 'commit-unmerged|git commit failed'
+  S8:
+    ship/push-refused: 'push (refused|failed|실패)|non-fast-forward'
+    ship/public-export: 'public[- ]export'
+    ship/hq-ship-failed: 'repair bundle import failed|ship-to-hq failed|repair: stranded|HQ repair receipt|HQ ship failed'
+  S9:
+    pr/open-failed: 'PR open failed|pr create failed'
+    pr/head-mismatch: 'head[- ]mismatch|head-moved|PR/head could not be verified'
+  S10:
+    harvest/connection-closed: 'connection closed'
+    harvest/lease-expired: 'lease expired:'
+    harvest/receipt-unparsed: 'without a valid receipt|receipt exceeded|failed before receipt'
+    ok: ''

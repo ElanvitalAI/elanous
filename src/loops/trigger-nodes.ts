@@ -656,6 +656,7 @@ if (import.meta.main) {
   try {
     const ctx = readContext();
     if (command === 'wake') emit(wake(ctx));
+    else if (command === 'rail-on-landing') emit((await import('./rail-landing-node.js')).runLanding(ctx.input as TriggerRunInput));
     else if (command === 'idle-probe') emit(idleProbe(ctx));
     else if (command === 'idle-wake') emit(await idleWake(ctx));
     else if (command === 'pulse-measure') emit(await pulseMeasure(ctx));

@@ -15,8 +15,8 @@ loop:
     guardian-vm-autoscale pressure, month VM spend and the load of each ready spot worker. The bottleneck stage's local shortfall drives spot supply;
     after a mass-preemption hold it is re-evaluated on the next tick. The policy's stage daily and monthly budget caps guard leases and trigger
     a Telegram decision card on budget denial. Legacy snapshots use the existing autoscale path. The graph guards launch (fleet cap · failed launch backoff ·
-    budget) and retire (idle · max life · drained · stuck); asks Jev one closed question (launch · retire · keep) only when a guard
-    allowed something; reserves a demand-sized batch within budget and cloud vCPU quota, then launches it in parallel (live price · no stock → next ·
+    budget) and retire (idle · max life · drained · stuck); routes a guarded positive desk shortfall with no lease candidate directly to spot launch within
+    res-budget and ACCEL scale_slots_max, recording the result after launch. Other candidates go to Jev. The graph reserves a demand-sized batch within budget and cloud vCPU quota, then launches it in parallel (live price · no stock → next ·
     spot out → on-demand within budget); joins each worker to the tailnet and the worker mesh with its preemption watcher; and admits it
     only after the onboarding door's sanitize ⊕ one real task PASS. The ledger and guardian KPI expose the scale-up inspector. Policy lives in graphs/policies/guardian-spot-workers.yaml.
     Live by default — safety = guards ⊕ budget ⊕ the owner mark ⊕ a one-line revert PR (no shadow).
@@ -49,7 +49,7 @@ nodes:
   - { node_id: failed, kind: gate, max_visits: 1 }
 edges:
   - { from: facts, on: outcome, map: { ok: guard, error: failed } }
-  - { from: guard, on: outcome, map: { candidates: decide, none: report, error: failed } }
+  - { from: guard, on: outcome, map: { standing: launch, candidates: decide, none: report, error: failed } }
   - { from: decide, on: outcome, map: { launch: launch, retire: retire, keep: report, error: failed } }
   - { from: launch, on: outcome, map: { ok: join, none: report, fail: retire, error: retire } }      # fail = not a stock answer → clean up
   - { from: join, on: outcome, map: { ok: onboard, fail: retire, error: retire } }                    # a worker that never joined is terminated

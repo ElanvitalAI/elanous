@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ATELIER-INSTALLER-STUDIO-MCP-OPS": {
+      "expect": "green",
+      "reason": "Installed Atelier locates the packaged server, connects Codex as atelier, lists Studio tools and restores config bytes.",
+      "greenSince": "2026-12-18 ATELIER-INSTALLER-STUDIO-MCP"
+    }
+  }
+}

@@ -16,6 +16,11 @@ door:
       describe: "하니스 Pod 풀 — observe 만(측정 ⊕ 제안 한 줄 · 쓰기 없음 · 쓰기는 GUARDIAN-POD-POOL-GATE-WIRE)"
       run:
         - { label: Pod 풀 제안, argv: [eln, guardian, pod-pool-plan] }
+    harness-pod-pool-gate:
+      ref: 'lever:harness-pod-pool-gate'
+      describe: "Pod 풀 게이트 — 멤버 프로브(레지스트리·이미지 태그·자격) → RED 멤버 :0 만 · 초록은 복구 제안 카드(자동 복구 없음) · 공유 config 잠금 CAS 로만 씀"
+      run:
+        - { label: Pod 풀 게이트, argv: [eln, guardian, lever, harness-pod-pool-gate, --from, '{from}', --msg, '{id}', --reason, '{reason}'] }
     rail-downgrade-guard:
       ref: 'lever:rail-downgrade-guard'
       describe: "레일 옛 판 대상 거부(rail run) 뒤 main 최신 재당김(rail.now) — pin 없음"

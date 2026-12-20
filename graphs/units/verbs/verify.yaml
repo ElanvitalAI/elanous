@@ -51,7 +51,7 @@ edges:
     map: { pass: review, fail: rework-loop, rework: rework, needs-human: needs-human, failed: failed }
   - from: review
     on: outcome
-    map: { pass: done, fail: rework-loop, needs-human: needs-human, failed: failed }
+    map: { pass: done, fail: rework-loop, rework: rework, needs-human: needs-human, failed: failed }
   - from: rework-loop
     on: outcome
     map: { done: gate, needs-human: needs-human, failed: rework }

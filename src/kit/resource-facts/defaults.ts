@@ -10,7 +10,6 @@ type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' 
  *  capacity hosts; whether one answers is the guardian's probe (host-availability.yaml), not this list (CLOUD-HQ-FORMAL). */
 export const DEFAULT_HOSTS: readonly DefaultHost[] = [
   { host: 'minim5', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 1 },
-  { host: 'mbp', roles: ['gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 2 },
   { host: 'msb1', roles: ['test', 'gate', 'review', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 3 },
   { host: 'minih', roles: ['test', 'gate', 'hand'], paid: false, paidApproved: false, hq: false, health: 'unknown', priority: 4 },
   // CLOUD-HQ-FORMAL (대표 12-03): no host is the HQ by default — the HQ is the lease holder ⊕ federation.yaml hq.authorityLocation
@@ -25,7 +24,7 @@ export const DEFAULT_HOSTS: readonly DefaultHost[] = [
 export const DEFAULT_WARM_POOL_QUOTAS: Readonly<Record<string, Readonly<Partial<Record<'lite' | 'standard', number>>>>> = {
   'msb1': { standard: 16 }, 'minih': { standard: 4 }, 'elangram-wsl': { standard: 5 },
   'elanainuc-wsl': { standard: 5 }, 'gcp1': { standard: 2 }, 'aws1': { standard: 2 },
-  'aws2': { standard: 2 }, 'mbp': { lite: 7 },
+  'aws2': { standard: 2 },
 };
 
 /** CEO 11-11 16:4x: Terra first · grok after 2 overload failures on the same head · grok not at ≥70 % · never GLM.
@@ -103,6 +102,9 @@ export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
   'harness-legacy-idle-event-wake': '2026-12-10',
   'harness-legacy-progress-frame': '2026-12-10',
 };
+
+/** Release docs build host (`deploy-pages --remote <h>`) when release.graph.pagesHost is unset — the seed, not a consumer literal. */
+export const DEFAULT_RELEASE_PAGES_HOST = 'minim5';
 
 /** tsc-timeout re-run order (land.graph.retryHosts default). Empty = derive from hostsFor('tsc'). */
 export const DEFAULT_RETRY_HOSTS: readonly string[] = [];

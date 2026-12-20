@@ -67,14 +67,19 @@ salvage:
 
 # (4) 몸 → 문. 몸 행(fit · supply · bin)은 graphs/policies/copilot-goal.yaml bodies 한 곳에만 있다 — 여기는 «어느 문으로 가나»만.
 #   mission = `eln mission run --agent <body>` (src/copilot/live.ts drive 재사용) · acp = ACP LLM 공급자(구독) ·
-#   fleet-child-harness = src/worker/fleet-child-harness.ts 드라이버 · native = Elanous 자기 몸(eln agent --json)
+#   fleet-child-harness = src/worker/fleet-child-harness.ts 드라이버 · native = Elanous 자기 몸(eln agent --json) ·
+#   subagent = 이 eln 프로세스 안의 서브에이전트(그래프 map-reduce 가 쓰는 그 dispatchAgent · 탭 안 캡슐 · 새 프로세스 없음)
+# HETERO-BODY-DOOR-GROK-SUBAGENT (0.4.21): grok = mission 문(`eln mission run --agent grok` · MISSION-AGENT-GROK) — 단 grok 주간 사용량이
+#   상한(llm/accounts.yaml grok.weekly_cap_percent · readCachedGrokQuota 'exhausted')이면 문을 열지 않고 rate-limit 으로 답해 다음 몸으로 간다.
 doors:
   codex: mission
   claude: mission
   agy: mission
+  grok: mission
   claude-acp: acp
   child-harness: fleet-child-harness
   elanous: native
+  subagent: subagent
 # (4b) 봉투 대행 — 몸이 산출물은 썼는데 봉투(<id>.artifact.json)를 안 썼으면 하니스가 산출물마다 봉투를 써서 인계한다
 #   (HETERO-ENVELOPE-FALLBACK · 12-06 HQ agy launch-6795f5c3: 골 «Write only that file» 을 글자 그대로 따라 brief.md 만 쓰고 봉투를 빼
 #   인계가 거절됐다 · codex·claude 는 같은 골에서 봉투를 썼다). 산출물 계약이 골 문구보다 위다 — 브리프 머리에도 그 문장을 먼저 둔다.

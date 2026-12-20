@@ -24,4 +24,6 @@ test('HETERO-M2-BODY-ADAPTER-4 proves dispatch, review verdicts and child failur
   } finally {
     rmSync(runDir, { recursive: true, force: true });
   }
-});
+// Source: HETERO-BODY-DOOR-GROK-SUBAGENT — the pack now drives five doors (subagent added) through the real handler; on msb1 under
+// load it runs past bun's 5000 ms default, so the test names its own ceiling like the other in-process sim pack tests.
+}, 120_000);

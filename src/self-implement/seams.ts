@@ -37,8 +37,9 @@ import { recordHarnessWorktreeGoalMetadata, recordHarnessWorktreeProvenance, typ
 import { runGitCommand } from '../git-fs/runner.js';
 import { BENCH_LABEL, BENCH_LOG_CATEGORY, benchIdFromBase, parseBenchArmBranch } from '../bench/bench.js';
 import { provisionDerivedUniverse } from '../instance/provision.js';
+import { BRAIN_NAMES, capsuleProvenance, RELAY_PIN_NAMES } from '../worker/fleet-capsule-brain.js';
 import { CAPSULE_CODEX_PATH_ENV_KEYS } from '../agent/identity-env.js';
-import { DEFAULT_GATE_STEPS, runIntegrityGate, type GateResult, type GateStepName } from '../autopilot/build/integrity-gate.js';
+import { defaultRunCmd, type RunCmd, DEFAULT_GATE_STEPS, runIntegrityGate, type GateResult, type GateStepName } from '../autopilot/build/integrity-gate.js';
 import { androidFilesIn, runAndroidUnitTestGate } from '../../scripts/ci-android-unit-tests.js';
 import { iosFilesIn, runIosUnitTestGate } from '../../scripts/ci-ios-unit-tests.js';
 import { detectGateCommand } from './detect-gate.js';
@@ -83,7 +84,7 @@ import { OFF_DIFF_EVIDENCE_PROMPT, requiredEvidenceFromGoal, renderRequiredEvide
 import { fetchAppliedReviewItemsForBranch } from '../agent-mission/review-loop.js';
 import { GoalRunStore, type GoalPriorRuns } from './goal-run-store.js';
 import { addedExportedFunctionParameters, removedExportedSymbols, requiredExportFieldsAdded } from '../../scripts/ci-typecheck-changed.js';
-import { assessTypecheckExecution, classifyTypecheckErrors, diffTypecheckDiagnostics, promotedConsumersFromDiff, readTestTypecheckBaseline, resolveTypecheckConfig, type MissingTypecheckGateConfig, type ResolvedTypecheckConfig, type TypecheckError, type TypecheckExecutionResult, type TypecheckNoInspectionReason } from '../typecheck-ratchet.js';
+import { TSC_HEAP_MB, assessTypecheckExecution, classifyTypecheckErrors, diffTypecheckDiagnostics, promotedConsumersFromDiff, readTestTypecheckBaseline, resolveTypecheckConfig, type MissingTypecheckGateConfig, type ResolvedTypecheckConfig, type TypecheckError, type TypecheckExecutionResult, type TypecheckNoInspectionReason } from '../typecheck-ratchet.js';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool.js';
 import { withTscSlot } from '../kit/tsc-radius/live.js';
 import { nestCapReached, childNestEnv, nestInfo } from '../agent/nest-depth.js';
@@ -522,8 +523,8 @@ export function changedFiles(cwd: string): string[] {
  *    (`--no-renames`) — a moved import target must still be seen as deleted.
  *    `null` when main or the merge-base cannot be read — the caller keeps its wider list (never narrows on unknown).
  */
-export function prOwnChangedFiles(cwd: string, run: GitRun = gitAt(cwd)): { files: string[]; mergeBase: string } | { files: null; reason: string } {
-  const mainRef = defaultBranchRef(cwd);
+export function prOwnChangedFiles(cwd: string, run: GitRun = gitAt(cwd), base?: string): { files: string[]; mergeBase: string } | { files: null; reason: string } {
+  const mainRef = base ?? defaultBranchRef(cwd);
   if (!mainRef) return { files: null, reason: 'default-branch-missing' };
   const delta = prDelta(run, 'HEAD', mainRef);
   if ('error' in delta) return { files: null, reason: delta.error };
@@ -713,6 +714,38 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
   return commit;
 }
 
+// A repair already has a PR. Its pre-push hook checks changed types and the PR runs pregate.
+// Keep a single test invocation here so baseline replays cannot restart the wallclock.
+async function repairGate(cwd: string, marker: string, run: RunCmd = defaultRunCmd) {
+  const started = Date.now();
+  const { base, capMs } = JSON.parse(readFileSync(marker, 'utf8'));
+  const fail = (log: string) => ({ passed: false, testStepExecuted: false, log });
+  if (!Number.isSafeInteger(capMs) || capMs <= 0 || !/^[a-f0-9]{40}$/.test(base)) return fail('Invalid repair gate scope');
+  const delta = prOwnChangedFiles(cwd, gitAt(cwd), base);
+  if (!delta.files) return fail(delta.reason);
+  const tracked = git(cwd, ['ls-files', '-z']);
+  if (!tracked.ok) return fail('Repair test inventory unavailable');
+  const paths = [...new Set([...tracked.stdout.split('\0'), ...delta.files])];
+  const tests = paths.filter(p => isTestPath(p) && existsSync(join(cwd, p)));
+  const index = buildImporterTestIndex(cwd, tests, paths);
+  if (!index) return fail('Repair importer index unavailable');
+  const stems = new Set(delta.files.map(f => f.replace(/\.[cm]?[jt]sx?$/, '')));
+  const focused = new Set(delta.files.flatMap(f => index.testsBySource.get(f) ?? []));
+  for (const t of tests) {
+    if (delta.files.includes(t) || stems.has(t.replace(/\.(test|spec)\.[cm]?[jt]sx?$/, ''))) focused.add(t);
+  }
+  const testArgs = [...focused].sort().map(t => './' + t);
+  const remaining = capMs - (Date.now() - started);
+  debug.log('self-implement', 'gate.repair', { capMs, remaining, testArgs, base: delta.mergeBase });
+  if (!testArgs.length) return fail('No focused repair tests found');
+  if (remaining <= 0) return fail('Repair test wallclock exhausted during selection');
+  const result = await runIntegrityGate(cwd, { steps: ['test'], testArgs,
+    runCmd: (cmd, args, dir) => run(cmd, args, dir, remaining) });
+  const executed = result.steps.some(step => step.name === 'test' && !step.skipped);
+  return { passed: result.passed && executed, log: result.log, testStepExecuted: executed,
+    scopeReason: 'repair-focused', measuredFileCount: delta.files.length, comparisonBase: delta.mergeBase };
+}
+
 /** worktree 의 변경 파일 목록(tracked HEAD diff + untracked·exclude-standard). gate 와 `elanous self typecheck`
  *  CLI 가 공유 — 모델의 자가 타입검사가 gate 와 **동일 파일집합**을 보게(B2 선제↔A 게이트 수렴 보장). */
 export function gitChangedFiles(cwd: string): string[] {
@@ -724,11 +757,18 @@ export function gitChangedFiles(cwd: string): string[] {
 type ChangedFileTypecheckRunner = (cmd: string, args: string[]) => TypecheckExecutionResult;
 type BaseDiagnostics = (cwd: string, config: string, files?: readonly string[]) => TypecheckError[] | null;
 
-function runChildTypecheck(cwd: string, cmd: string, args: string[]): TypecheckExecutionResult {
+/** FLEET-CHILD-TSC-HEAP (12-20 05:0x: spot canaries ended «gate-failed: typecheck SIGABRT ~4s» twice): the child's typecheck heap is
+ *  the repo typecheck heap (TSC_HEAP_MB — the cap the changed-files gate gives the compiler), never the capsule body's RSS budget
+ *  (900 MB = a V8 heap-limit abort on this repo). The body budget still sizes the host slot reservation. */
+export function childTypecheckEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const nodeOptions = (base.NODE_OPTIONS ?? '').replace(/--max[-_]old[-_]space[-_]size(?:=|\s+)\d+/g, '').trim();
+  return { ...base, NODE_OPTIONS: `${nodeOptions} --max-old-space-size=${TSC_HEAP_MB}`.trim() };
+}
+
+export function runChildTypecheck(cwd: string, cmd: string, args: string[]): TypecheckExecutionResult {
   const startedAt = Date.now();
   const budgetMb = loadFleetPoolPolicy().bodies['child-harness'].rssMb;
-  const nodeOptions = (process.env.NODE_OPTIONS ?? '').replace(/--max[-_]old[-_]space[-_]size(?:=|\s+)\d+/g, '').trim();
-  const env = { ...process.env, NODE_OPTIONS: `${nodeOptions} --max-old-space-size=${budgetMb}`.trim() };
+  const env = childTypecheckEnv();
   const log = (line: string) => debug.log('typecheck.gate', 'slot', { line });
   const result = withTscSlot('affected', 'child-harness', () => {
     const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 32 * 1024 * 1024, env });
@@ -1083,6 +1123,9 @@ export interface DefaultSeamsOptions {
   // ⚠️ 유니온 유지(리뷰 should-fix) — 동기 seam 구현을 깨지 않는다. 소비부는 `await` 라 양쪽 동작 동일.
   //    선례: `harness/review-adapter.ts` 의 `runGate: (cwd) => GateLike | Promise<GateLike>`.
   runIntegrityGate?: (cwd: string, opts: { steps?: GateStepName[]; testArgs?: string[] }) => GateResult | Promise<GateResult>;
+  /** Capsule simulation supplies the environment the driver gave its child and records the actual test command. */
+  repairGateEnv?: Readonly<Record<string, string | undefined>>;
+  repairRunCmd?: RunCmd;
   /** Existing platform gate runners; injected only by focused seam tests. */
   runAndroidUnitTestGate?: (io: { args: readonly string[]; cwd: string }) => number;
   runIosUnitTestGate?: (io: { args: readonly string[]; cwd: string }) => number;
@@ -1993,18 +2036,28 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       provisionDerivedUniverse(cwd, { explicitRoot: o.configDir ?? o.stateDir });
       // Fleet supplies its derived capsule as --config-dir, which loses provenance
       // at the flag boundary. Restore it for both implement transports.
-      const capsuleRoot = process.env.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
-        && process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1'
-        && o.configDir && basename(o.configDir) === '.elanous-test'
-        && (!o.stateDir || resolve(o.stateDir) === resolve(o.configDir))
-        ? resolve(o.configDir) : undefined;
+      const capsuleRoot = capsuleProvenance({
+        stage: 'implement', env: process.env, configDir: o.configDir, stateDir: o.stateDir,
+      })?.root;
       const stateDir = capsuleRoot ?? o.stateDir;
       const stateDirSource = capsuleRoot ? 'derived' : o.stateDirSource;
       // PTY launch can rebuild its environment from the login shell. Pass
-      // the capsule entrance and the parent's LLM mode controls explicitly.
+      // the capsule entrance, brain selection and sim exclusions explicitly.
       const budgetEnv = implementChildOptions(retryMultiplier);
+      const brainEnv: Record<string, string> = {};
+      if (capsuleRoot) {
+        for (const key of [
+          ...BRAIN_NAMES, ...RELAY_PIN_NAMES,
+          'ELANOUS_REMOTE_CODEX_ACCESS_ONLY',
+          'ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID',
+        ]) {
+          const value = process.env[key];
+          if (value !== undefined) brainEnv[key] = value;
+        }
+      }
       const ptyChildEnv = capsuleRoot ? {
         ...o.childEnv,
+        ...brainEnv,
         ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
         ...(process.env.ELANOUS_LLM_MODE ? { ELANOUS_LLM_MODE: process.env.ELANOUS_LLM_MODE } : {}),
         ...(process.env.ELANOUS_TEST_FAKE_LLM === '1' ? { ELANOUS_TEST_FAKE_LLM: '1' } : {}),
@@ -2247,6 +2300,10 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
     },
 
     gate: async (cwd, ctx) => {
+      const env = o.repairGateEnv ?? process.env;
+      const marker = env.ELANOUS_ELAN_BODY && env.TMPDIR && join(env.TMPDIR, 'repair-gate.json');
+      if (marker && existsSync(marker)) return repairGate(cwd, marker, o.repairRunCmd);
+      if (env.ELANOUS_REPAIR_PR) return { passed: false, testStepExecuted: false, log: 'Missing repair gate scope' };
       // ★ #25 P3(2026-07-21) — config/dotfile(file) 타겟은 manifest 테스트가 없다 → syntax gate.
       //   그림자(cwd) 안 파일(=basename(targetPath))의 문법을 검사(zsh -n·JSON.parse 등). fail=적용 차단.
       if (o.targetKind === 'file' && o.targetPath) {

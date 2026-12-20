@@ -9,7 +9,9 @@
 # Q: how does COS hold one meeting an hour over the whole pipeline, prescribe the front-most red stage to its owner, and check it
 #    at the next meeting — with every number and every signal in one file?
 # A: this file is the only source: the stage order · where each number is read (sources) · which reading is red (signals) · the
-#    ladder. Owners are never written here — a signal names a liaison-map rnr domain and its A is the owner (lint: the domain
+#    ladder. COUNCIL-MUST-DECIDE (0.4.21): the same front red on `same_red_decide` meetings in a row is one chair line
+#    (owner · action · due) — or one «cannot decide» reason and one card to `undecided_to` when no owner can be named.
+#    Owners are never written here — a signal names a liaison-map rnr domain and its A is the owner (lint: the domain
 #    exists). The doctor's own metrics ride in through its observation row (no second reader of the same file).
 #    Reader = src/kit/pipeline-council (pure fold · node.ts = the graph's cmd node).
 schema: pipeline-council@1
@@ -24,6 +26,9 @@ meeting:
   unmeasured_notice_to: COS    # a source that cannot be read → one notice per source per day (never green, never red)
   source_timeout_ms: 45000     # one cli source (fed kpi · job capacity) — the whole gather stays under the recipe timeout
   tail_bytes: 4000000          # jsonl sources read their tail only (the train ledger: 60 min ≈ 1 MB at HQ · 12-10)
+  same_red_decide: 2           # COUNCIL-MUST-DECIDE: the same front red this many meetings in a row forces one chair line
+  chair: TC                    # the chair who must name owner · action · due (liaison-map: TC chairs the stage meeting)
+  undecided_to: OP             # no owner to name → one «cannot decide» line and one card here
 
 # The ladder: who holds an Rx on each step. owner = the stage's rnr A (filled at run time) · the next two are fixed seats by the
 # 대표 order «주인 → COS → OP». A step change = one mail to the new holder; the OP step is one first-class card (human node).

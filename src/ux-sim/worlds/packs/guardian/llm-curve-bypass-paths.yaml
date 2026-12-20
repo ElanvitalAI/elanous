@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: LLM-CURVE-BYPASS-PATHS
+    module: src/ux-sim/sim-world/guardian/llm-curve-bypass-paths.ts

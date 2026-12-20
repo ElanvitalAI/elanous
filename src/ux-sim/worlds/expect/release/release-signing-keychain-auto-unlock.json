@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK": {
+      "expect": "green",
+      "reason": "Each boot requires a vault-backed stdin unlock and partition list before the Developer ID probe and build. Empty passwords and failed probes stop signing.",
+      "greenSince": "RELEASE-SIGNING-KEYCHAIN-AUTO-UNLOCK"
+    }
+  }
+}

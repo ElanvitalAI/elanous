@@ -15,6 +15,7 @@
 //   failing sign · prescription per sign) / 수복과 인계 = desired-state rows for GUARDIAN (prescriptions.jsonl) ⊕ one card per new finding to
 //   the owner (liaison map) ⊕ one COS digest per cycle ⊕ escalation card to OP when a prescription passes its deadline still failing.
 import { parse } from 'yaml';
+import { overdueUnknownSignal } from '../../harness/signal-gate.js';
 import type { AgentDump } from '../../loop-agent/v3/loop-dump.js';
 
 export const SIGNS = ['alive', 'wired', 'responsive', 'acting', 'honest_kpi', 'promises', 'brain', 'escalation_route'] as const;
@@ -30,7 +31,7 @@ export const SIGN_KO: Readonly<Record<Sign, string>> = { alive: '살아있음', 
 
 export interface SignPolicy { readonly means: string; readonly onFail: Grade; readonly prescribe: string; readonly deadlineMin: number; readonly n: Readonly<Record<string, number>>; readonly words: readonly string[] }
 export interface HomeostasisPolicy {
-  readonly windowMin: number; readonly rollupEveryMin: number; readonly cardsPerCycleMax: number; readonly drillsPerCycleMax: number;
+  readonly unknownAlarmMin: number; readonly windowMin: number; readonly rollupEveryMin: number; readonly cardsPerCycleMax: number; readonly drillsPerCycleMax: number;
   readonly drillCases: number; readonly drillMailRows: number; readonly drillKpiPoints: number; readonly drillLessons: number;
   readonly lightBudgetMs: number; readonly lightBudgetReadBytes: number; readonly cardCooldownMin: number; readonly stormMin: number; readonly renotifyEveryMin: number; readonly lockStaleMin: number;
   readonly digestTo: string; readonly escalateTo: string; readonly restorer: string; readonly deputy: string; readonly neverCard: readonly string[];
@@ -48,7 +49,7 @@ export const INFRA_KO: Readonly<Record<InfraClass, string>> = { reach: '도달',
 export interface InfraClassPolicy { readonly means: string; readonly measured: boolean; readonly onFail: Grade; readonly prescribe: string; readonly deadlineMin: number; readonly n: Readonly<Record<string, number>>; readonly failStatus: readonly string[]; readonly warnStatus: readonly string[]; readonly okStatus: readonly string[] }
 export interface InfraPolicy { readonly source: string; readonly maxAgeMin: number; readonly flapCycles: number; readonly flapChanges: number; readonly classes: Readonly<Record<InfraClass, InfraClassPolicy>> }
 const INFRA_NUMS: Readonly<Partial<Record<InfraClass, readonly string[]>>> = { load: ['warn_ratio', 'fail_ratio'], disk: ['warn_free_mb', 'fail_free_mb'] };
-const CYCLE_FIELDS = [['windowMin', 'window_min'], ['rollupEveryMin', 'rollup_every_min'], ['cardsPerCycleMax', 'cards_per_cycle_max'], ['drillsPerCycleMax', 'drills_per_cycle_max'],
+const CYCLE_FIELDS = [['unknownAlarmMin', 'unknown_alarm_min'], ['windowMin', 'window_min'], ['rollupEveryMin', 'rollup_every_min'], ['cardsPerCycleMax', 'cards_per_cycle_max'], ['drillsPerCycleMax', 'drills_per_cycle_max'],
   ['drillCases', 'drill_cases'], ['drillMailRows', 'drill_mail_rows'], ['drillKpiPoints', 'drill_kpi_points'], ['drillLessons', 'drill_lessons'],
   ['lightBudgetMs', 'light_budget_ms'], ['lightBudgetReadBytes', 'light_budget_read_bytes'], ['cardCooldownMin', 'card_cooldown_min'], ['stormMin', 'storm_min'], ['renotifyEveryMin', 'renotify_every_min'], ['lockStaleMin', 'lock_stale_min']] as const;
 const SIGN_NUMS: Readonly<Record<Sign, readonly string[]>> = {
@@ -312,6 +313,8 @@ export interface Prescription {
 export const rxKey = (p: Pick<Prescription, 'finding' | 'key'>): string => p.key ?? p.finding;
 export interface CycleState {
   readonly v: 1; readonly at: string | null;
+  /** First unmeasured reading per coordinator sign, persisted across cycles. */
+  readonly unknownSince?: Readonly<Record<string, string>>;
   /** finding key → first seen (the episode) · the state it had */
   readonly open: Readonly<Record<string, { readonly since: string; readonly state: 'warn' | 'fail' }>>;
   /** finding key → last carded (the cooldown) */
@@ -408,8 +411,25 @@ export function prescribedAction(action: string, agent: string, policy: Homeosta
 export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: HomeostasisPolicy, now: Date, fleet: FleetOutcome | null, infraSrc: InfraSource | null = null,
   consumed: ConsumedRead | null = null, retiredHosts: ReadonlySet<string> = new Set(), hasDeputy: ((agent: string) => boolean | null) | null = null): Diagnosis {
   const at = now.toISOString(); const nowMs = now.getTime();
+  const unknownSince = { ...prev.unknownSince };
+  const measured = new Map<string, SignState>();
+  // The alarm is a warning in the outbox. Verification still reads the raw measurement.
+  function assessSignal<T extends { readonly state: SignState; readonly why: string }>(key: string, reading: T): T {
+    measured.set(key, reading.state);
+    if (reading.state !== 'unknown') {
+      delete unknownSince[key];
+      return reading;
+    }
+    const prior = unknownSince[key];
+    const since = prior && Date.parse(prior) <= nowMs ? prior : at;
+    unknownSince[key] = since;
+    const ageMin = overdueUnknownSignal(nowMs, since, policy.unknownAlarmMin);
+    if (ageMin === null) return reading;
+    return { ...reading, state: 'warn', why: `미측정 ${Math.floor(ageMin)}분 (기준 ${policy.unknownAlarmMin}분) · ${reading.why}` };
+  }
   const infra = (infraSrc ? infraOf(infraSrc, policy, now, prev.reach) : []).filter(r =>
-    !(r.kind === 'host' && r.cls === 'reach' && policy.infra.classes.reach.prescribe === 'hold-out-of-placement' && retiredHosts.has(r.subject)));
+    !(r.kind === 'host' && r.cls === 'reach' && policy.infra.classes.reach.prescribe === 'hold-out-of-placement' && retiredHosts.has(r.subject)))
+    .map(r => assessSignal(`${r.kind}:${r.subject}:${r.cls}`, r));
   const subjectKeys = [...new Set(infra.map(r => `${r.kind}\u0000${r.subject}`))];
   const hosts: HostHealth[] = subjectKeys.map(k => {
     const [kind, subject] = k.split('\u0000') as ['host' | 'account' | 'source', string];
@@ -421,7 +441,8 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     sign: r.cls, state: r.state, why: r.why, grade: hosts.find(h => h.subject === r.subject && h.kind === r.kind)?.grade ?? null, causes: [], ...(r.flapping ? { flapping: true } : {}) }));
   const badHost = (h: string): string[] => infraFindings.filter(f => f.host && shortHost(f.host) === shortHost(h) && f.state === 'fail').map(f => `${f.id} ${INFRA_KO[f.sign as InfraClass]} ${f.why}`);
   const health: AgentHealth[] = rows.map(v => {
-    const signs = signsOf(v, policy, prev.unread[v.id] ?? null, fleet);
+    const signs = signsOf(v, policy, prev.unread[v.id] ?? null, fleet)
+      .map(reading => assessSignal(`${v.id}:${reading.sign}`, reading));
     return { id: v.id, address: v.address, owner: v.owner, host: v.host, grade: gradeOf(signs, policy), signs, unread: v.unread };
   });
   const coordFindings: Finding[] = health.flatMap(h => h.signs.filter((s): s is SignReading & { state: 'warn' | 'fail' } => s.state === 'warn' || s.state === 'fail')
@@ -431,12 +452,15 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
   const nowKeys = new Set(findingsNow.map(f => f.key));
   // what was actually MEASURED this cycle, by finding key (review fix 2): ok · warn · fail · unknown — absent = not measured at all.
   // Only ok/warn heals or clears; unknown / absent (dump row missing · ledger unreadable · host down so its disk is not read) keeps it open.
-  const measured = new Map<string, SignState>();
-  for (const h of health) for (const s of h.signs) measured.set(`${h.id}:${s.sign}`, s.state);
-  for (const r of infra) measured.set(`${r.kind}:${r.subject}:${r.cls}`, r.state);
   // accounts are only listed when bad — an account row read ok this cycle reads as keys ok
   const sourceFresh = infra.some(r => r.kind === 'source' && r.state === 'ok');
-  if (infraSrc?.ok && sourceFresh) for (const r of infraSrc.rows) if ((r.kind === 'account' || r.kind === 'credential') && !measured.has(`account:${r.kind}:${r.id}:keys`)) measured.set(`account:${r.kind}:${r.id}:keys`, policy.infra.classes.keys.okStatus.includes(r.status.toLowerCase()) ? 'ok' : 'unknown');
+  if (infraSrc?.ok && sourceFresh) for (const r of infraSrc.rows) {
+    const key = `account:${r.kind}:${r.id}:keys`;
+    if ((r.kind !== 'account' && r.kind !== 'credential') || measured.has(key)) continue;
+    const state = policy.infra.classes.keys.okStatus.includes(r.status.toLowerCase()) ? 'ok' : 'unknown';
+    measured.set(key, state);
+    if (state === 'ok') delete unknownSince[key];
+  }
   const healedNow = (key: string): boolean => { const m = measured.get(key); return m === 'ok' || m === 'warn'; };
   // a warn that becomes a fail is a new episode (worse) — the key stays, the state is remembered · a flapping host's swing is not
   const newFindings = findingsNow.filter(f => !prev.open[f.key] || (prev.open[f.key]!.state === 'warn' && f.state === 'fail' && !f.flapping));
@@ -486,7 +510,7 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     if (healedNow(key)) { rx.push({ ...p, ...cx, state: 'verified', at, verifyWhy: `${f ? `경고로 내려옴 — ${f.why}` : '징후 정상'}${c ? by : ''}` }); continue; }
     // GUARDIAN could not execute it (unsupported playbook) → re-route to escalate_to now, no waiting for the deadline
     if (c && !c.executed) { const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `수호자 집행 불가 — ${trailLine(c)} · 다른 주인 필요` }; rx.push(row); escalated[key] = row; continue; }
-    if (!f) {   // unknown / not measured this cycle — never «healed» · past the deadline it goes to OP once, saying it could not be verified
+    if (!f || measured.get(key) === 'unknown') {   // unknown / not measured this cycle — never «healed» · past the deadline it goes to OP once, saying it could not be verified
       if (Date.parse(p.deadline) <= nowMs) { const row: Prescription = { ...p, ...cx, state: 'escalated', at, verifyWhy: `기한 지남 · 검증 불가(미측정 — ${measured.get(key) === 'unknown' ? '징후 모름' : '대상 관측 없음'})${by}` }; rx.push(row); escalated[key] = row; continue; }
       open[key] = p; continue;
     }
@@ -539,16 +563,21 @@ export function diagnose(rows: readonly Vitals[], prev: CycleState, policy: Home
     ...hosts.filter(h => h.grade !== null && h.grade !== 'healthy').map(h => ({ name: h.subject, grade: h.grade! }))]
     .sort((a, b) => GRADE_RANK[b.grade] - GRADE_RANK[a.grade] || a.name.localeCompare(b.name));
   const openMap: Record<string, { since: string; state: 'warn' | 'fail' }> = {};
-  for (const f of findingsNow) openMap[f.key] = { since: prev.open[f.key]?.since ?? at, state: f.state };
+  for (const f of findingsNow) {
+    const prior = prev.open[f.key];
+    const state = measured.get(f.key) === 'unknown' && prior ? prior.state : f.state;
+    openMap[f.key] = { since: prior?.since ?? at, state };
+  }
   const retiredReachKeys = new Set(policy.infra.classes.reach.prescribe === 'hold-out-of-placement'
     ? [...retiredHosts].map(host => `host:${host}:reach`) : []);
+  for (const k of retiredReachKeys) delete unknownSince[k];
   // Retirement closes this placement episode, not the host's other unknown findings.
   for (const [k, o] of Object.entries(prev.open)) if (!openMap[k] && !retiredReachKeys.has(k) && measured.get(k) !== 'ok') openMap[k] = o;   // not measured ok → no false «cleared»
   const reach: Record<string, readonly boolean[]> = { ...prev.reach };
   const reachKnown = (st: string): boolean => policy.infra.classes.reach.okStatus.includes(st.toLowerCase()) || policy.infra.classes.reach.failStatus.includes(st.toLowerCase());
   if (infraSrc?.ok && sourceFresh) for (const r of infraSrc.rows) if (r.kind === 'host' && reachKnown(r.status)) reach[r.id] = [...(prev.reach[r.id] ?? []), policy.infra.classes.reach.okStatus.includes(r.status.toLowerCase())].slice(-policy.infra.flapCycles);
   const state: CycleState = {
-    v: 1, at, open: openMap, carded,
+    v: 1, at, open: openMap, carded, unknownSince,
     unread: { ...prev.unread, ...Object.fromEntries(health.map(h => [h.id, h.unread])) },
     grades: { ...prev.grades, ...Object.fromEntries(health.map(h => [h.id, h.grade])), ...Object.fromEntries(hosts.map(h => [`${h.kind}:${h.subject}`, h.grade])) },
     reach, prescriptions: { ...open, ...escalated }, lastRollupAt: prev.lastRollupAt,

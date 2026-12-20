@@ -97,6 +97,14 @@ export function registerHandCommands(program: Command): void {
   const hand = program.command('hand').description('Hand folders (kit hand-workspace · graphs/policies/hand-workspace.yaml): one root per host, <root>/<SEAT>/{work,tmp,logs,worktrees}');
   // HAND-SPAWN-CLI: `eln hand spawn | stop` (kit hand-spawn · graphs/policies/hand-spawn.yaml).
   (require('../hand-spawn/cli.js') as typeof import('../hand-spawn/cli.js')).registerHandSpawnCommands(hand);
+  hand.command('wrapper-refresh').description('Update remote hand wrappers on this host')
+    .option('--seats-root <dir>').option('--json')
+    .action(async (o: { seatsRoot?: string; json?: boolean }) => {
+      const { dirname, join } = await import('node:path');
+      const root = o.seatsRoot ?? join(dirname((await import('../../loops/msg-wake.js')).resolveSeatStateRoot()), 'seats');
+      const rows = (await import('../remote-hand/wrapper-refresh.js')).refreshHandWrappers(root);
+      out(o.json, rows, () => rows.map(r => [r.seat, r.changed ? 'changed' : 'skip', r.reason].join(' ')).join('\n'));
+    });
   const ws = hand.command('workspace').description('ensure · status · path · gc — the only maker of hand folders');
   ws.command('ensure').description('Make (idempotent) this host\'s hand folders for a seat and print them')
     .requiredOption('--seat <seat>').option('--kind <kind>', `hand kind (${HAND_KINDS.join(' · ')})`, 'job').option('--hq-root <dir>', 'HQ folder (default ~/elanous-hq)').option('--json')

@@ -24,7 +24,7 @@ import { parse as parseYaml } from 'yaml';
 export const HAND_STUCK_POLICY_FILE = join(import.meta.dir, '../../../graphs/policies/hand-stuck.yaml');
 
 export interface HandStuckPolicy {
-  readonly decision: { readonly ttlH: number; readonly maxH: number; readonly lookbackH: number; readonly reviewHandsMin: number; readonly deciderDepthMax: number; readonly sender: string };
+  readonly decision: { readonly decisionWaitMin: number; readonly ttlH: number; readonly maxH: number; readonly lookbackH: number; readonly reviewHandsMin: number; readonly deciderDepthMax: number; readonly sender: string };
   readonly supply: { readonly reasons: readonly string[]; readonly margin: number; readonly space: string };
   readonly detection?: { readonly cardHandsMin: number; readonly cardWindowMin: number; readonly escalateUnansweredMin: number; readonly recentBlockWindowMin: number };
 }
@@ -38,7 +38,11 @@ export function handStuckPolicyFrom(doc: unknown): HandStuckPolicy {
   const reasons = Array.isArray(s.reasons) && s.reasons.every((r) => typeof r === 'string') ? (s.reasons as string[]).map((r) => r.trim().toUpperCase()) : null;
   if (!reasons?.length) throw new Error('hand-stuck.yaml: supply.reasons must list block codes');
   return {
-    decision: { ttlH: num(d.ttl_h, 'decision.ttl_h'), maxH: num(d.max_h, 'decision.max_h'), lookbackH: num(d.lookback_h, 'decision.lookback_h'),
+    decision: {
+      decisionWaitMin: Math.max(1, Math.min(num(d.ttl_h, 'decision.ttl_h') * 60,
+        typeof d.decision_wait_min === 'number' && Number.isFinite(d.decision_wait_min)
+          ? Math.trunc(d.decision_wait_min) : num(det.escalate_unanswered_min, 'detection.escalate_unanswered_min'))),
+      ttlH: num(d.ttl_h, 'decision.ttl_h'), maxH: num(d.max_h, 'decision.max_h'), lookbackH: num(d.lookback_h, 'decision.lookback_h'),
       reviewHandsMin: num(d.review_hands_min, 'decision.review_hands_min'), deciderDepthMax: num(d.decider_depth_max, 'decision.decider_depth_max'), sender: str(d.sender, 'decision.sender').toUpperCase() },
     supply: { reasons, margin: num(s.margin, 'supply.margin', 0), space: str(s.space, 'supply.space') },
     detection: {

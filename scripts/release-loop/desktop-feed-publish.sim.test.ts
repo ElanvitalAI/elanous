@@ -1,3 +1,5 @@
+import { stageUserNotes } from './desktop-notes-stage.js';
+import { preserveBuildNotes, validateUserNotes } from './desktop-user-notes.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +9,7 @@ import { executeDecisionNodeStep } from '../../src/graph-runner/decision-node.js
 import { assertReleaseGraphSourceAllowed, loadReleaseGraphManifest } from '../../src/graph-runner/release-graph-manifest.js';
 import { loadGraphPluginFromDir } from '../../src/graph-runner/graph-manifest-loader.js';
 import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
-import { executeFeedPublish, gcloudIdentityArgs, gcloudUpload, loadFeedPolicy, planFeedPublish, readConfigPath, reportUploadIdentity, resolveUploadIdentity, runDesktopFeedGraphNode, verifyLiveFeed } from './desktop-feed-publish.js';
+import { executeFeedPublish, gcloudIdentityArgs, gcloudUpload, loadFeedPolicy, planFeedPublish, readLiveNotesIndex, readConfigPath, reportUploadIdentity, resolveUploadIdentity, runDesktopFeedGraphNode, verifyLiveFeed } from './desktop-feed-publish.js';
 
 const policy = loadFeedPolicy();
 const roots: string[] = [];
@@ -56,7 +58,7 @@ test('publishes the Windows installer and manifest alongside macOS assets', () =
 test('uploads staged artifacts to both prefixes before metadata and the root pointer', async () => {
   const { root, folder, ymlPath } = fixture();
   writeFileSync(join(root, 'notices.json'), '{}');
-  const plan = planFeedPublish(root, policy);
+  const plan = planFeedPublish(root, policy, undefined, {}, 'elanous', undefined, join(root, 'empty'));
   const written: typeof plan.uploads = [];
   await executeFeedPublish(plan, async object => { written.push(object); });
   expect(written.map(item => item.object)).toEqual([
@@ -339,4 +341,155 @@ test('scene: graph plan receipt carries the principal and the upload runs as the
   expect(await simulate('upload')).toBe(1);
   expect(outputs.upload?.failureClass).toBe('plan-changed');
   expect(commands).toHaveLength(0);
+});
+
+// desktop/GOAL-DESKTOP-UPDATE-PUSH-HINT-C-PROOF
+const version = '0.4.21';
+const source = join(import.meta.dir, '../../docs/desktop-notes/0.4.21.json');
+const notes = JSON.parse(readFileSync(source, 'utf8'));
+
+test('no notes preserves the complete feed plan and makes no index request', async () => {
+  const { root, pointer, folder, ymlPath } = fixture({ version });
+  const repo = join(root, 'empty');
+  let requests = 0;
+  const live = await readLiveNotesIndex(root, policy, async () => { requests++; return new Response(); }, repo);
+  const plan = planFeedPublish(root, policy, undefined, {}, 'elanous', live, repo);
+  expect(requests).toBe(0);
+  const cacheControl = policy.cache_control.metadata;
+  expect(plan).toEqual({
+    pointer, stable: false, rollback: false, manifests: [{ version, path: ymlPath, zip }],
+    uploads: [
+      ...[zip, zip + '.blockmap'].flatMap(name =>
+        [policy.releases_prefix + version + '/', policy.feed_prefix + folder].map(prefix => ({
+          file: join(root, folder, name), object: prefix + name, cacheControl: policy.cache_control.artifact, immutable: true,
+        }))),
+      { file: join(root, ymlPath), object: policy.feed_prefix + ymlPath, cacheControl },
+      { file: join(root, 'pointer.json'), object: policy.feed_prefix + 'pointer.json', cacheControl, generation: '0' },
+    ],
+  });
+});
+
+test.each([null, '42x'])('notes index with generation %p skips notes and preserves pointer delivery', async generation => {
+  const { root } = fixture({ version });
+  stageUserNotes(source, root);
+  const headers = new Headers();
+  if (generation !== null) headers.set('x-goog-generation', generation);
+  const live = await readLiveNotesIndex(root, policy, async () => Response.json({ v: 1, versions: [] }, { headers }));
+  const plan = planFeedPublish(root, policy, undefined, {}, 'elanous', live);
+  expect(plan.notesErrors).toEqual(['The CDN notes index has no GCS generation']);
+  const written: string[] = [];
+  await executeFeedPublish(plan, async item => { written.push(item.object); });
+  expect(written.some(path => path.includes('/notes/'))).toBe(false);
+  expect(written.at(-1)).toBe(policy.feed_prefix + 'pointer.json');
+});
+
+test('staged notes merge live history, dedupe, cap and upload before pointer', async () => {
+  const { root } = fixture({ version });
+  const file = stageUserNotes(source, root);
+  const older = { version: '0.4.20', date: notes.date };
+  const live = await readLiveNotesIndex(root, policy, async url => {
+    expect(url.href).toBe(policy.public_feed_base + 'notes/index.json');
+    return Response.json({ v: 1, versions: [
+      older, { version, date: '2026-01-01' }, older,
+      ...Array.from({ length: 51 }, (_, i) => ({ version: '0.3.' + i, date: '2026-01-01' })),
+    ] }, { headers: { 'x-goog-generation': '42' } });
+  });
+  const plan = planFeedPublish(root, policy, undefined, {}, 'elanous', live);
+  const cacheControl = policy.cache_control.metadata;
+  expect(plan.uploads.slice(-3, -1)).toEqual([
+    { file, object: policy.feed_prefix + 'notes/0.4.21.json', cacheControl, notes: true },
+    { file: join(root, 'notes/index.json'), object: policy.feed_prefix + 'notes/index.json',
+      cacheControl, notes: true, generation: '42' },
+  ]);
+  const index = JSON.parse(readFileSync(plan.uploads.at(-2)!.file, 'utf8'));
+  expect(index.v).toBe(1);
+  expect(index.versions).toHaveLength(50);
+  expect(index.versions.slice(0, 3)).toEqual([{ version, date: notes.date }, older, { version: '0.3.50', date: '2026-01-01' }]);
+  const written: string[] = [];
+  await executeFeedPublish(plan, async item => {
+    if (item.file === file) throw new Error('copy failed');
+    written.push(item.object);
+  });
+  expect(written).not.toContain(policy.feed_prefix + 'notes/index.json');
+  expect(written.at(-1)).toBe(policy.feed_prefix + 'pointer.json');
+  expect(plan.notesErrors?.[0]).toContain('upload failed');
+});
+
+test('invalid staged PR reference skips both uploads with a receipt and identical release plan', () => {
+  const { root } = fixture({ version });
+  const repo = join(root, 'empty');
+  const before = planFeedPublish(root, policy, undefined, {}, 'elanous', undefined, repo);
+  const file = stageUserNotes(source, root);
+  writeFileSync(file, JSON.stringify({ ...notes, items: [{ en: 'Fixed #48123', ko: '수정' }] }));
+  const { notesErrors, ...after } = planFeedPublish(root, policy, undefined, {}, 'elanous', undefined, repo);
+  expect(notesErrors).toEqual(['0.4.21 skipped: items[0].en contains an internal reference']);
+  expect(after).toEqual(before);
+  expect(() => stageUserNotes(file, root)).toThrow('internal reference');
+});
+
+test('user notes reject private identifiers, bad dates, extra fields and malformed translations', () => {
+  for (const en of ['ABC-DEF', 'deadbee', 'a.internal', 'tailnet', 'a.ts.net', ' ', 'a'.repeat(201)])
+    expect(validateUserNotes({ ...notes, summary: { en, ko: '내용' } }).ok).toBe(false);
+  for (const change of [{ date: '2026-02-30' }, { critical: 1 }, { extra: '#123' }, { highlights: [] },
+    { highlights: Array(6).fill(notes.summary) }, { items: Array(31).fill(notes.summary) }, { items: [{ en: 'Hi' }] },
+    { items: [{ en: 'a'.repeat(161), ko: '내용' }] }])
+    expect(validateUserNotes({ ...notes, ...change }).ok).toBe(false);
+});
+
+test('graph backfills both checkout notes on an empty index and survives an index outage', async () => {
+  const { root } = fixture({ version });
+  const contextPath = join(root, 'context.json');
+  const outputs: Record<string, Record<string, unknown>> = { route: { choice: 'publish' } };
+  const objects: string[] = [];
+  let status = 404;
+  async function visit(nodeId: string) {
+    writeFileSync(contextPath, JSON.stringify({ graphId: 'desktop-feed-publish', nodeId, input: { stagedDir: root }, outputs }));
+    return runDesktopFeedGraphNode({
+      env: { ELANOUS_GRAPH_CONTEXT: contextPath, [names.service_account_env]: SA },
+      fetchFeed: async url => new Response(null, { status: url.pathname.endsWith('index.json') ? status : 404 }),
+      finish: (_, __, result) => { outputs[nodeId] = result; return result.outcome === 'ok' ? 0 : 1; },
+      run: (_, args) => { objects.push(args.at(-1)!); return { status: 0, stdout: '', stderr: '' }; },
+    });
+  }
+  expect(await visit('plan')).toBe(0);
+  expect(await visit('upload')).toBe(0);
+  const prefix = policy.bucket + '/' + policy.feed_prefix;
+  expect(objects.filter(path => path.includes('/notes/'))).toEqual([
+    prefix + 'notes/0.4.21.json', prefix + 'notes/0.4.20.json', prefix + 'notes/index.json',
+  ]);
+  expect(JSON.parse(readFileSync(join(root, 'notes/index.json'), 'utf8'))).toEqual({
+    v: 1, versions: [{ version, date: '2026-12-20' }, { version: '0.4.20', date: '2026-12-20' }],
+  });
+  for (const v of ['0.4.20', version]) {
+    const staged = JSON.parse(readFileSync(join(root, 'notes', v + '.json'), 'utf8'));
+    expect(validateUserNotes(staged).ok).toBe(true);
+    expect(staged).toEqual(JSON.parse(readFileSync(join(import.meta.dir, '../../docs/desktop-notes', v + '.json'), 'utf8')));
+  }
+  objects.length = 0;
+  status = 503;
+  expect(await visit('upload')).toBe(0);
+  expect(outputs.upload?.notesErrors).toEqual(['Cannot read live notes index']);
+  expect(objects.some(path => path.includes('/notes/'))).toBe(false);
+  expect(objects.at(-1)).toEndWith('/pointer.json');
+});
+
+test('detached checkout survives cleanup, skips invalid, indexed and future notes, and caps backfill', () => {
+  const { root } = fixture({ version });
+  const tree = join(root, 'checkout');
+  const dir = join(tree, 'docs/desktop-notes');
+  mkdirSync(dir, { recursive: true });
+  for (const v of ['0.4.9', '0.4.10', '0.4.19', '0.4.20', version, '0.4.22']) {
+    const summary = v === '0.4.20' ? { en: 'Fixed #123', ko: '수정' } : notes.summary;
+    writeFileSync(join(dir, v + '.json'), JSON.stringify({ ...notes, version: v, summary }));
+  }
+  expect(preserveBuildNotes(tree, root)).toEqual([]);
+  rmSync(tree, { recursive: true });
+  const limited = { ...policy, notes: { ...policy.notes, publish_index_limit: 2 } };
+  const live = { versions: [{ version: '0.4.19', date: notes.date }], generation: '12' };
+  const plan = planFeedPublish(root, limited, undefined, {}, 'elanous', live, join(root, 'desktop-notes'));
+  expect(plan.notesErrors).toEqual(['0.4.20 skipped: summary.en contains an internal reference']);
+  expect(plan.uploads.filter(u => u.notes).map(u => u.object)).toEqual([
+    policy.feed_prefix + 'notes/0.4.21.json', policy.feed_prefix + 'notes/0.4.10.json', policy.feed_prefix + 'notes/index.json',
+  ]);
+  expect(plan.uploads.at(-1)?.object).toBe(policy.feed_prefix + 'pointer.json');
 });

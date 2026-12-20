@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COS-CAP-CARD-LANE-MIX": {
+      "expect": "green",
+      "greenSince": "COS-CAP-CARD-LANE-MIX",
+      "reason": "The COS pipeline card reads the pregate need from GATE-DESK's own pregate lane (needSlots +2.5 · queued 21), not the desk's whole queue (91 = pregate ⊕ pr-facts ⊕ sim-scene)."
+    }
+  }
+}

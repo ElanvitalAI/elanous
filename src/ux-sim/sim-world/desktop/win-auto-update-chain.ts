@@ -4,7 +4,7 @@ import { loadGraphPluginFromDir } from '../../../graph-runner/graph-manifest-loa
 import { executeDecisionNodeStep } from '../../../graph-runner/decision-node.js';
 import type { SimWorldScenario } from '../types.js';
 
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -16,11 +16,13 @@ import { createNativeHost, createWindowsFallbackHost, nativeFallbackPolicy, nati
 import { bundledCli } from '../../../../apps/desktop/src/first-run-host.js';
 import { cliReleasePolicy } from '../../../../apps/desktop/src/first-run-cli-release.js';
 import { dirname, join } from 'node:path';
-import { startDesktopAutoUpdater, type AutoUpdateTimer } from '../../../../apps/desktop/src/auto-update.js';
+import { DESKTOP_AUTO_UPDATE_INTERVAL_MS, startDesktopAutoUpdater, type AutoUpdateTimer } from '../../../../apps/desktop/src/auto-update.js';
 import { runAutoUpdateCheckAndDownload } from '../../../../apps/desktop/src/win-sign-update.js';
 import { loadFeedPolicy, runDesktopFeedGraphNode, type PublishPlan } from '../../../../scripts/release-loop/desktop-feed-publish.js';
 import { parseVerifiedEvidence } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import { stageWindowsFeed, runWindowsFeedNode, type WinReceipt } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
+import { fixtureFeedKey } from '../../../../scripts/release-loop/desktop-win-feed-key.fixture.js';
+import type { WinSignCommandRunner } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import { windowsUpdateRow } from '../../../cli/doctor-onboarding.js';
 import { desktopReleasePolicy } from '../../../../scripts/release-loop/desktop-build-node.js';
 import { renderSecretEnvExports } from '../../../nexus/config/secrets/env-import.js';
@@ -107,20 +109,25 @@ async function chain(root: string) {
   writeFileSync(caBundle, 'fixture CA');
   const verifier = { ...fixtureVerifier, caBundle };
   const context = join(root, 'graph.json');
-  const env = { ELANOUS_WINDOWS_SIGNING_PUBLISHER: publisher, ELANOUS_DESKTOP_FEED_SIGNING_KID: 'fixture',
-    ELANOUS_DESKTOP_FEED_SIGNING_KEY: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() };
-  const runSecret = (command: string, args: string[]) => {
+  // The pointer key lives behind `eln secret desktop-update-key` (fixture vault): the stage signs through it, never a PEM.
+  const feedKey = fixtureFeedKey();
+  const env = { ELANOUS_WINDOWS_SIGNING_PUBLISHER: publisher, ELANOUS_DESKTOP_FEED_SIGNING_KID: feedKey.kid,
+    ELANOUS_DESKTOP_FEED_SIGNING_KEY: feedKey.publicPem };
+  const runSecret: WinSignCommandRunner = (command, args, cwd, timeout, input) => {
     assert.equal(command, 'eln');
+    if (args[1] === 'desktop-update-key') return feedKey.run(command, args, cwd, timeout, input);
     if (args[0] === 'decisions') return { status: 0, stdout: '{"id":"fixture"}', stderr: '' };
-    assert.deepEqual(args, ['secret', 'env', '--names', Object.keys(env).join(',')]);
-    return { status: 0, stdout: renderSecretEnvExports(env, Object.keys(env)), stderr: '' };
+    assert.deepEqual(args.slice(0, 3), ['secret', 'env', '--names']);
+    const names = args[3]!.split(',');
+    assert.ok(names.every(name => name in env));
+    return { status: 0, stdout: renderSecretEnvExports(env, names), stderr: '' };
   };
   const objects = new Map<string, Buffer>();
   const outputs: Record<string, Record<string, unknown>> = {};
   // Keep the staging node's sibling directories inside this scene's disposable root.
   const assets = mkdtempSync(join(root, 'assets-'));
   const previous = await installer(assets, A);
-  const aDir = stageWindowsFeed(previous, policy, 'elanous', env, undefined, undefined, verifier);
+  const aDir = stageWindowsFeed(previous, policy, 'elanous', env, feedKey.signer, undefined, undefined, verifier);
   const live: PublishPlan['pointer'] = JSON.parse(readFileSync(join(aDir, 'pointer.json'), 'utf8'));
   const commit = 'a'.repeat(40);
   const receipt = { ...await installer(assets, B), commit };
@@ -137,7 +144,7 @@ async function chain(root: string) {
     await runWindowsFeedNode({ graphId: release.template.graphId, nodeId: stageNode.nodeId,
       input: { version: B, previousVersion: A, app }, outputs: { verify: { outcome: 'ok' }, prepare: { out: root, commit },
         'version-release': { commit }, 'desktop-win-sign': app === 'atelier' && shared ? atelier : receipt } }, {
-      run, verifier, fetchFeed: async url => {
+      run, trustedKeys: feedKey.trusted, verifier, fetchFeed: async url => {
         const product = url.href === atelierBase + 'pointer.json' ? 'atelier' : 'elanous';
         if (app) assert.equal(product, app);
         assert.equal(url.href, (product === 'atelier' ? atelierBase : policy.public_feed_base) + 'pointer.json');
@@ -148,11 +155,12 @@ async function chain(root: string) {
     return outputs.stage!;
   }
   const missingCalls: string[][] = [];
-  const failed = await stage((command, args) => {
+  const failed = await stage((command, args, cwd, timeout, input) => {
     assert.equal(command, 'eln');
     missingCalls.push(args);
+    if (args[1] === 'desktop-update-key') return feedKey.run(command, args, cwd, timeout, input);
     if (args[0] === 'secret') {
-      assert.deepEqual(args, ['secret', 'env', '--names', Object.keys(env).join(',')]);
+      assert.deepEqual(args.slice(0, 3), ['secret', 'env', '--names']);
       return { status: 1, stdout: '', stderr: 'missing fixture key' };
     }
     assert.equal(args[0], 'decisions');
@@ -161,7 +169,7 @@ async function chain(root: string) {
   }, 'elanous');
   assert.equal(failed.outcome, 'partial');
   assert.equal(failed.warning, true);
-  assert.equal(missingCalls.filter(args => args[0] === 'secret').length, 1);
+  assert.equal(missingCalls.filter(args => args[0] === 'secret' && args[1] === 'env').length, 1);
   assert.equal(missingCalls.filter(args => args[0] === 'decisions').length, 1);
   assert.deepEqual(failed.refused, ['elanous']);
   assert.deepEqual(failed.decisions, [{ app: 'elanous', action: 'reverify', raised: true }]);
@@ -195,7 +203,7 @@ async function chain(root: string) {
   const file = join(assets, receipt.assets[0]!.name);
   const signed = readFileSync(file);
   writeFileSync(file, 'tampered');
-  assert.throws(() => stageWindowsFeed(receipt, policy, 'elanous', env, live), /SHA-256 mismatch/);
+  assert.throws(() => stageWindowsFeed(receipt, policy, 'elanous', env, feedKey.signer, live), /SHA-256 mismatch/);
   writeFileSync(file, signed);
   async function visit(nodeId: string, dir = stagedDir, app: 'elanous' | 'atelier' = 'elanous') {
     writeFileSync(context, JSON.stringify({ graphId: graph.template.graphId, nodeId, input: { stagedDir: dir, app }, outputs }));
@@ -219,7 +227,7 @@ async function chain(root: string) {
     { verification: { ...receipt.verification!, publisherCn: 'Other' } },
     { verification: { ...receipt.verification!, publisherCn: undefined } },
     { verification: { ...receipt.verification!, timestamped: false } }]) {
-    assert.throws(() => stageWindowsFeed({ ...receipt, ...bad } as WinReceipt, policy, 'elanous', env, live), /Invalid Windows signing/);
+    assert.throws(() => stageWindowsFeed({ ...receipt, ...bad } as WinReceipt, policy, 'elanous', env, feedKey.signer, live), /Invalid Windows signing/);
   }
   const pointerFile = join(stagedDir, 'pointer.json');
   const original = readFileSync(pointerFile, 'utf8');
@@ -420,7 +428,8 @@ async function chain(root: string) {
       verifiedFile = file;
       return { valid: true, publisher: signer };
     } };
-  const start = () => startDesktopAutoUpdater({ ...options, platform: 'win32', currentVersion: current, isPackaged: true, updater,
+  let elapsed = 0;
+  const start = () => startDesktopAutoUpdater({ ...options, now: () => new Date(elapsed), platform: 'win32', currentVersion: current, isPackaged: true, updater,
     userDataDir: join(root, 'Elanous'), env: { ELANOUS_DESKTOP_NO_UPDATE_CHECK: '0' },
     setIntervalImpl(fn) { tick = fn; return {} as AutoUpdateTimer; }, clearIntervalImpl() {} });
   let handle: ReturnType<typeof start> | undefined;
@@ -458,13 +467,15 @@ async function chain(root: string) {
     offline = false;
     verifiedFile = undefined;
     const before = attempts;
+    elapsed += DESKTOP_AUTO_UPDATE_INTERVAL_MS;
     tick();
     assert.equal(attempts, before + 1);
     assert.equal(await handle.checkNow(), true);
     assert.equal(handle.getState()?.pendingVersion, '0.4.18');
     assert.equal(handle.getState()?.fromVersion, '0.4.17');
-    if (updater.autoInstallOnAppQuit) assert.equal(handle.applyOnRestart(), true);
-    else assert.equal(verifiedFile, downloaded);
+    assert.equal(verifiedFile, downloaded);
+    assert.equal(installation, undefined);
+    assert.equal(handle.applyOnRestart(), true);
     assert.ok(installation);
     await installation;
     handle.stop();

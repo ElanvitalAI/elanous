@@ -11,6 +11,7 @@
 // 세 얼굴: 관측 = 사건 팬아웃 버스 줄(refs incident:<key> ⊕ seat:<구독자> ⊕ liaison:<kind>) ⊕ `<snapshots>/situation.json` ⊕ WORLD·루프 턴의
 //          «상황» 줄 / 판단 근거 = liaison-map.yaml(answerable · sla_min · up · events · kpi_tree) ⊕ throughput-targets.yaml /
 //          수복과 인계 = answerable=false 상대의 대기는 up 으로(fed-state waiting-missing) · 구독 사건의 답은 예산 밖 · lint 빨강 = eln federation lint.
+import { landingPolicy } from '../../loops/rail-landing-policy.js';
 import { lintFlowKpi, type FlowKpiContract } from '../../federation/flow-kpi.js';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -159,6 +160,7 @@ export function parseLiaisonMap(text: string, path = LIAISON_MAP_PATH): { map: L
     const sign = r.sign === '+' || r.sign === '-' ? r.sign : null;
     if (!r.stage || !sign) { errors.push(`kpi_tree.stages: stage and sign (+|-) required (${JSON.stringify(r.stage ?? '?')})`); continue; }
     const w = obj(r.want);
+    if (w.at_most === '$rail.lag_card_min') w.at_most = landingPolicy().lag_card_min;
     const want: Want | null = 'at_least' in w ? { at_least: w.at_least as number | string } : 'at_most' in w ? { at_most: w.at_most as number | string } : null;
     const ownerDeclared = up(r.owner) || null;
     stages.push({ stage: String(r.stage), owner: ownerDeclared ?? accountableOf(rnr, String(r.stage)) ?? '', ownerDeclared, kpi: typeof r.kpi === 'string' ? r.kpi : '', sign, measure: typeof r.measure === 'string' ? r.measure : null, want });

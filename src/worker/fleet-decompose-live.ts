@@ -13,17 +13,19 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { GoalRow } from '../kit/fleet-conductor/graph-nodes.js';
 import { loadCellDoorPolicy, planSplitProofs } from '../kit/cell-door/index.js';
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, normalize } from 'node:path';
 import type { DecomposeCard, FleetDecomposePorts } from './fleet-decompose-graph.js';
 import {
-  countPastFailures, subcellContractFor, subcellGoalText,
-  type DecomposeGoal, type FleetDecomposePolicy, type SubCell,
+  countPastFailures, subCellVerdict, subcellContractFor, subcellGoalText,
+  type DecomposeGoal, type DecomposePlan, type FleetDecomposePolicy, type SubCell,
 } from './fleet-decompose.js';
+import { waitHostClaim } from './fleet-decompose-host-claim.js';
 import { readOutcomeRows, recordInfraRetry } from './fleet-decompose-ledger.js';
 
 export { appendOutcomeRows, readOutcomeRows } from './fleet-decompose-ledger.js';
-export { waitHostClaim } from './fleet-decompose-host-claim.js';
+export { waitHostClaim };
 
 const graphs = new Map<string, import('../kit/tsc-radius/graph.js').ImportGraph>();
 
@@ -67,9 +69,15 @@ export interface LiveDecomposeOptions {
   readonly repo: string;
   /** argv prefix for «eln …» (the batch's workdir contract eln.argv). */
   readonly eln: readonly string[];
+  /** Extra args for the nested sub-cell batch (e.g. --repo). */
+  readonly batchArgs?: readonly string[];
   readonly signal?: AbortSignal;
   /** Optional ledger-process boundary for isolated simulations. */
   readonly ledger?: (args: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
+  /** Optional `eln fleet batch` process boundary for isolated simulations (argv after `eln` · default = the contract's eln). */
+  readonly batch?: (args: readonly string[]) => Promise<{ ok: boolean; out: string }>;
+  /** Optional host-slot boundary (the guardian's host-claims ledger) for isolated simulations. */
+  readonly hostClaim?: Parameters<typeof waitHostClaim>[3];
   /** Read the conductor on the same HQ that owns the board. */
   readonly conductorRow?: (id: string) => Promise<Pick<GoalRow, 'route' | 'status' | 'pr' | 'why' | 'summary'> | undefined>;
   /** TC-MAIL-403039: the fence · HQ-in-world-facts · process boundaries behind the default ledger route (simulations inject them). */
@@ -83,13 +91,13 @@ export interface DecomposeLedgerPorts {
   readonly run: (argv: readonly string[], stdin?: string) => Promise<{ ok: boolean; out: string }>;
 }
 
-/** Where a board write goes: here (this host may write · or no lease exists) · the lease holder · or — a fenced worker whose lease view
- *  names no holder (lease record unreachable) — the one HQ the world facts name (TC-MAIL-403039: it ran locally and was refused, exit 4).
+/** Where a board write goes: here (this host may write) · the lease holder · or — a fenced worker whose lease view
+ *  names no holder (no lease or lease record unreachable) — the one HQ the world facts name (TC-MAIL-403039).
  *  The receiving CLI still applies its own fence. More or fewer than one HQ in the facts → refused with the count, never guessed. */
 function ledgerTarget(p: Pick<DecomposeLedgerPorts, 'fence' | 'hqHosts'>): { local: true } | { host: string } | { error: string } {
   let d: ReturnType<DecomposeLedgerPorts['fence']> | undefined;
   try { d = p.fence(); } catch { /* the local fence could not name an authority */ }
-  if (d?.run || d?.reason === 'no-lease') return { local: true };
+  if (d?.run) return { local: true };
   if (d?.holder) return { host: d.holder };
   const hq = p.hqHosts();
   return hq.length === 1 ? { host: hq[0]! } : { error: `Cannot route ledger write to HQ: expected one HQ in world facts, found ${hq.length}` };
@@ -161,7 +169,39 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       // a rerun finds its row already on the board — that row is registered
       return { ok: r.ok || /이미 있는 칸|already (?:exists|registered|on the board)/i.test(r.out), detail: r.out.split('\n').at(-1) ?? '' };
     },
-    runSubCell: async (sub) => {
+    runSubCell: async (sub: SubCell, attempt: number, parent: DecomposeGoal, plan: DecomposePlan) => {
+      if (o.batch || o.hostClaim || o.batchArgs !== undefined) {
+        const dir = mkdtempSync(join(tmpdir(), 'decompose-sub-'));
+        try {
+          const file = join(dir, 'goals.json');
+          const contract = subcellContractFor(parent, sub);
+          if (!contract) return { ok: false, pr: null, summary: 'sub-cell contract missing — replan the split' };
+          const proofFiles = planSplitProofs(contract, repo, loadCellDoorPolicy()).files;
+          const files = [...new Set([...sub.files, ...proofFiles])];
+          const goal = `${subcellGoalText(parent, sub, plan)}\n\nThe cell door scaffolds these proof files in your checkout; the implementing PR must include them: ${proofFiles.join(', ') || '(none)'}.`;
+          writeFileSync(file, JSON.stringify([{ contract, id: `${sub.id}#${attempt}`, goal, files, cell: sub.id, parent: parent.cellId ?? parent.id }]));
+          const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000;
+          let r: { ok: boolean; out: string };
+          let env: { state?: string; summary?: string } | undefined;
+          const claim = await waitHostClaim(until, o.signal, policy.fanOut.noSlotWaitSec * 1000, o.hostClaim);
+          if (!claim.granted) return { ok: false, pr: null, summary: `no slot on this host: ${claim.why}` };
+          try {
+            for (;;) {
+              const batchArgv = ['fleet', 'batch', '--goals-file', file, '--json', ...(o.batchArgs ?? [])];
+              r = o.batch ? await o.batch(batchArgv) : await run([...o.eln, ...batchArgv], repo, 0, o.signal);
+              try { env = (JSON.parse(r.out.slice(r.out.indexOf('{'))) as { envelopes?: { state?: string; summary?: string }[] }).envelopes?.[0]; } catch { env = undefined; }
+              if (env?.state !== 'refused' || !/^no slot on /.test(env.summary ?? '') || Date.now() > until || o.signal?.aborted) break;
+              await delay(policy.fanOut.noSlotWaitSec * 1000, undefined, { signal: o.signal }).catch(() => {});
+            }
+            const summary = env?.summary ?? r.out.slice(-600);
+            return { ...subCellVerdict(env?.state, summary, sub.id), summary };
+          } finally {
+            claim.release();
+          }
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
       const until = Date.now() + policy.fanOut.noSlotMaxWaitMin * 60_000;
       let requested = false;
       let last = 'awaiting conductor route';

@@ -1,0 +1,8 @@
+apiVersion: elanous/land-attribution@1
+paths:
+  direct: direct
+  train: train
+# A missing value is explicit and cannot be parsed as an author identity.
+unmeasured: '-'
+# Raw PR body staged by the direct-land graph's squash-message node.
+direct_pr_body: squash/body

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-424357": {
+      "expect": "green",
+      "greenSince": "TC-MAIL-424357",
+      "reason": "COS commitment reminder retains evidence and done or blocked boundaries."
+    }
+  }
+}

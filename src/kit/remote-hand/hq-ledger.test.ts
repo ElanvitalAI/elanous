@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import type { ToolRuntime } from '../../tool-runtime/types.js';
 import { ALL_OPS_LEDGER_RUNTIMES } from '../../tool-runtime/ops-ledger-runtimes.js';
 import { openMsgStore } from '../../msg/msg-store.js';
-import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, HQ_ACCOUNT_PACE_MEMO_MS, hqLlmStateSync, isHqWrite, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
+import { callHqTool, formatHqDoorAnswer, hqAccountPaceSync, hqAccountPaceMemoMs, hqLlmStateSync, isHqWrite, hqBackedRuntime, hqCallTimeoutMs, hqToolArgv, HqLedgerIndeterminate, HqLedgerUnreachable, parseHqDoorAnswer, remoteHandHqEln, type HqDoorRun } from './hq-ledger.js';
 import { hqChecklistCells } from '../../tui/seat-work-pull.js';
 import { runHqToolDoor } from './hq-tool-door.js';
 import { remoteHandCliForward } from './cli-forward.js';
@@ -249,10 +249,12 @@ describe('real processes (HQ test universe)', () => {
   const remote = (id: string, hqEln: string) => hqBackedRuntime(byId(id), { hqEln: () => hqEln, log: () => {} });
 
   test('MsgPost · MsgList · ChecklistAdd · ChecklistList land on HQ · this process\'s universe stays empty · HQ cut → refused', async () => {
-    const posted = await remote('msg_post', wrapper).run({ from: 'HAND-77', to: 'TC', body: 'remote hand reached HQ (sim)' }, { surface: 'tui' }) as { ok: boolean; message?: { id: number; from: string } };
+    // A synthetic mailbox keeps this transport test independent of live reader forwarding.
+    const recipient = 'SIM-READER';
+    const posted = await remote('msg_post', wrapper).run({ from: 'HAND-77', to: recipient, body: 'remote hand reached HQ (sim)' }, { surface: 'tui' }) as { ok: boolean; message?: { id: number; from: string } };
     expect(posted.ok).toBe(true);
     expect(posted.message?.from).toBe('HAND-77');
-    const listed = await remote('msg_list', wrapper).run({ to: 'TC' }, { surface: 'tui' }) as { count: number; messages: { from: string; body: string }[] };
+    const listed = await remote('msg_list', wrapper).run({ to: recipient }, { surface: 'tui' }) as { count: number; messages: { from: string; body: string }[] };
     expect(listed.messages.map((m) => `${m.from}: ${m.body}`)).toEqual(['HAND-77: remote hand reached HQ (sim)']);
     const added = await remote('checklist_add', wrapper).run({ id: 'REMOTE-HQ-CELL', title: 'a cell on HQ', version: '9.9.1', owner: 'HAND-77', dispatchKind: 'ops' }, { surface: 'tui' }) as { ok: boolean };
     expect(added.ok).toBe(true);
@@ -260,24 +262,24 @@ describe('real processes (HQ test universe)', () => {
     expect(board.items.map((i) => `${i.id}:${i.owner}`)).toEqual(['REMOTE-HQ-CELL:HAND-77']);
     // On disk: the HQ universe holds the mail · this (remote) process's own mailbox does not.
     const hqStore = openMsgStore(join(hq, 'msg', 'messages.db'));
-    try { expect(hqStore.list('TC', 0, 10).map((m) => m.body)).toEqual(['remote hand reached HQ (sim)']); } finally { hqStore.close(); }
+    try { expect(hqStore.list(recipient, 0, 10).map((m) => m.body)).toEqual(['remote hand reached HQ (sim)']); } finally { hqStore.close(); }
     const own = openMsgStore();
-    try { expect(own.list('TC', 0, 1000).some((m) => m.body === 'remote hand reached HQ (sim)')).toBe(false); } finally { own.close(); }
+    try { expect(own.list(recipient, 0, 1000).some((m) => m.body === 'remote hand reached HQ (sim)')).toBe(false); } finally { own.close(); }
     // HQ cut: the write is refused, nothing lands here or there.
-    const refused = await remote('msg_post', cut).run({ from: 'HAND-77', to: 'TC', body: 'during the cut' }, { surface: 'tui' }).catch((e: Error) => e.message);
+    const refused = await remote('msg_post', cut).run({ from: 'HAND-77', to: recipient, body: 'during the cut' }, { surface: 'tui' }).catch((e: Error) => e.message);
     expect(refused).toBe('HQ 원장 연결 실패 (msg_post) — 이 호스트의 우편·판에는 읽지도 쓰지도 않았다 (원격 손의 원장 = HQ 하나): exit 255: ssh: connect to host hq-host port 22: Operation timed out');
-    const read = await remote('msg_list', cut).run({ to: 'TC' }, { surface: 'tui' }).catch((e: Error) => e.name);
+    const read = await remote('msg_list', cut).run({ to: recipient }, { surface: 'tui' }).catch((e: Error) => e.name);
     expect(read).toBe('HqLedgerUnreachable');
     const after = openMsgStore(join(hq, 'msg', 'messages.db'));
-    try { expect(after.list('TC', 0, 10).length).toBe(1); } finally { after.close(); }
+    try { expect(after.list(recipient, 0, 10).length).toBe(1); } finally { after.close(); }
     // Lost answer: indeterminate (it did land) · the same write again returns HQ's first result — one row, not two.
-    const lostPost = { from: 'HAND-77', to: 'TC', body: 'answer lost on the way back' };
+    const lostPost = { from: 'HAND-77', to: recipient, body: 'answer lost on the way back' };
     const lost = await remote('msg_post', lossy).run(lostPost, { surface: 'tui' }).catch((e: Error) => e);
     expect((lost as Error).name).toBe('HqLedgerIndeterminate');
     const retried = await remote('msg_post', wrapper).run(lostPost, { surface: 'tui' }) as { message?: { body: string } };
     expect(retried.message?.body).toBe('answer lost on the way back');
     const once = openMsgStore(join(hq, 'msg', 'messages.db'));
-    try { expect(once.list('TC', 0, 10).map((m) => m.body)).toEqual(['remote hand reached HQ (sim)', 'answer lost on the way back']); } finally { once.close(); }
+    try { expect(once.list(recipient, 0, 10).map((m) => m.body)).toEqual(['remote hand reached HQ (sim)', 'answer lost on the way back']); } finally { once.close(); }
     expect(existsSync(join(hq, 'remote-hand', 'hq-requests', `${(lost as HqLedgerIndeterminate).requestId}.json`))).toBe(true);
   }, 300_000);
 
@@ -327,10 +329,10 @@ test('ACCOUNT-PACE-REMOTE-MEMO: one HQ call per memo window — an answer and a 
   let calls = 0;
   const ok = () => { calls++; return { status: 0, stdout: formatHqDoorAnswer({ ok: true, result: pace }), stderr: '' }; };
   expect(hqAccountPaceSync('/hq/eln', ok, clock)).toEqual(pace);
-  t = 1_000 + HQ_ACCOUNT_PACE_MEMO_MS - 1;
+  t = 1_000 + hqAccountPaceMemoMs() - 1;
   expect(hqAccountPaceSync('/hq/eln', ok, clock)).toEqual(pace);
   expect(calls).toBe(1);
-  t = 1_000 + HQ_ACCOUNT_PACE_MEMO_MS;
+  t = 1_000 + hqAccountPaceMemoMs();
   expect(hqAccountPaceSync('/hq/eln', ok, clock)).toEqual(pace);
   expect(calls).toBe(2);
   expect(hqAccountPaceSync('/other/eln', ok, clock)).toEqual(pace);
@@ -343,7 +345,7 @@ test('ACCOUNT-PACE-REMOTE-MEMO: a slow failure keeps the full window from when i
   let down = 0;
   const slowFail = () => { down++; t += 20_000; return { status: null, stdout: '', stderr: 'no answer in 20 s' }; };
   expect(() => hqAccountPaceSync('/hq/eln', slowFail, clock)).toThrow('HQ account pace unavailable');
-  t = 20_000 + HQ_ACCOUNT_PACE_MEMO_MS - 1;
+  t = 20_000 + hqAccountPaceMemoMs() - 1;
   expect(() => hqAccountPaceSync('/hq/eln', slowFail, clock)).toThrow('HQ account pace unavailable');
   expect(down).toBe(1);
   let thrown = 0;

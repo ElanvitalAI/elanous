@@ -92,7 +92,8 @@ describe('HAND-SPAWN-CLI PR2 — GUARDIAN convergence', () => {
 
   test('plan, model draw and managed ledger are pure and deterministic', () => {
     expect(planConverge({ desired: 3, live: [], managed: new Set(), openCell: () => null, stepMax: 2 }).spawn).toBe(2);
-    expect(pickModel({ terra: 0, luna: 0, glm: 0, sol: 100 }, ['terra', 'luna', 'glm'], 'x')).toBe('terra');
+    // LLM-CURVE-BYPASS-PATHS: every allowed word at weight 0 (the usage curve turned them off) → no model, not the first word
+    expect(pickModel({ terra: 0, luna: 0, glm: 0, sol: 100 }, ['terra', 'luna', 'glm'], 'x')).toBeNull();
     expect(pickModel(null, ['luna', 'glm'], 'x')).toBe('luna');
     expect(pickModel({ glm: 1 }, ['terra', 'glm'], 'any-seed')).toBe('glm');
     expect([...managedFrom([{ event: 'spawned', seat: 'hand-40' }, { event: 'spawned', seat: 'HAND-41' }, { event: 'stopped', seat: 'HAND-41' }])]).toEqual(['HAND-40']);

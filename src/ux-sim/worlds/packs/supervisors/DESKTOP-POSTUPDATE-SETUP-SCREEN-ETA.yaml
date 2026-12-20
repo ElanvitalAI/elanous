@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: DESKTOP-POSTUPDATE-SETUP-SCREEN-ETA, module: src/ux-sim/sim-world/supervisors/DESKTOP-POSTUPDATE-SETUP-SCREEN-ETA.ts }

@@ -11,7 +11,7 @@ if (process.argv.length > 3 && existsSync(file('previous'))) {
   const prior = spawnSync(file('previous'), process.argv.slice(2), { input: updates, stdio: ['pipe', 'inherit', 'inherit'] });
   if (prior.status !== 0) process.exit(1);
 }
-const { errors, repairs, ratchetGuides } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
+const { errors, repairs, ratchetGuides, repairRemote, repoUrl, fetchTimeoutS } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
 const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const ledger = existsSync(file('ledger-path')) ? readFileSync(file('ledger-path'), 'utf8') : file('events.jsonl');
 const feedback = file('feedback');
@@ -40,6 +40,38 @@ function refuse(head: string, output: string, kind = 'pre-push-tsc-red'): never 
   process.exit(1);
 }
 
+// Pin the common ancestor for both checks. Linked worktrees share the ref namespace.
+function resolveMainBase(head: string): string {
+  const probe = (...args: string[]) => {
+    const run = spawnSync('git', args, { encoding: 'utf8' });
+    return run.status === 0 ? run.stdout.trim() : '';
+  };
+  const tracked = (remote: string) => probe('merge-base', head, 'refs/remotes/' + remote + '/main');
+  const preferred = tracked(repairRemote);
+  if (preferred) return preferred;
+  for (const remote of probe('remote').split('\n')) {
+    if (!remote || remote === repairRemote || probe('config', '--get', 'remote.' + remote + '.url') !== repoUrl) continue;
+    const base = tracked(remote);
+    if (base) return base;
+  }
+
+  const ref = `refs/capsule-hook/main-${process.pid}-${crypto.randomUUID()}`;
+  let fetched = false;
+  try {
+    const fetch = spawnSync('git', ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--', repoUrl, '+refs/heads/main:' + ref], {
+      timeout: fetchTimeoutS * 1000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    fetched = fetch.status === 0;
+    const base = fetched && probe('merge-base', head, ref);
+    if (base) return base;
+  } finally {
+    // refuse() exits the process, so release the ref before reporting failure.
+    git('update-ref', '-d', ref);
+  }
+  refuse(head, fetched ? 'Fetched main has no common base with the proposed commit.'
+    : 'No usable tracking ref. Fetching main from the configured repository failed.', 'main-base-unresolved');
+}
+
 // The hook lives outside the checkout. Load both pregate checks from the checkout it guards.
 async function checkPublicExport(base: string, head: string): Promise<void> {
   const root = process.cwd();
@@ -64,7 +96,7 @@ async function checkPublicExport(base: string, head: string): Promise<void> {
 
 for (const head of heads) {
   try {
-    const base = git('merge-base', head, 'origin/main');
+    const base = resolveMainBase(head);
     // External projects without the repo gate can still push non-TypeScript changes.
     const manifest = 'release/public-export.yaml';
     const hasExport = existsSync(manifest) || Boolean(git('ls-tree', '--name-only', base, '--', manifest));
@@ -72,7 +104,7 @@ for (const head of heads) {
     if (git('rev-parse', 'HEAD') !== head || git('status', '--porcelain', '--untracked-files=all')) {
       refuse(head, 'Check out the proposed commit and clean the working tree before pushing.');
     }
-    // Head is already on or behind origin/main with a clean tree; ci-typecheck-changed fails closed when base === head.
+    // Head is already on or behind main with a clean tree; ci-typecheck-changed fails closed when base === head.
     if (base === head) continue;
     if (hasExport) {
       try { await checkPublicExport(base, head); }

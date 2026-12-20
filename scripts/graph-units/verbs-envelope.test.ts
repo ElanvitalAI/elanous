@@ -26,7 +26,7 @@ test('verb unit YAML declares versioned contracts and all exits without invoking
   expect(verify.unit?.inputs).toEqual(['ask', 'context', 'prior']);
   expect(verify.unit?.outputs).toEqual(['result', 'evidence']);
   expect(verify.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
-  expect(verify.edges.find(edge => edge.from === 'review')?.map).toEqual({ pass: 'done', fail: 'rework-loop', 'needs-human': 'needs-human', failed: 'failed' });
+  expect(verify.edges.find(edge => edge.from === 'review')?.map).toEqual({ pass: 'done', fail: 'rework-loop', rework: 'rework', 'needs-human': 'needs-human', failed: 'failed' });
   expect(readFileSync(new URL('verify.yaml', dir), 'utf8')).toMatch(/node_id: failed, kind: observe, recipe: 'cmd:verify-output-failed'/);
 });
 

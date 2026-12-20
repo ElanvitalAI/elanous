@@ -1,0 +1,5 @@
+# Order refs use decision keys or the guardian mail door's intent keys.
+# Strict senders come from prescription-mail.yaml request_duty.senders.
+act_ref_prefixes: ['act:', 'lever:']
+organ_doors_from: coordinator-authority.yaml
+lever_doors_from: doors/guardian-levers.yaml

@@ -48,6 +48,23 @@ test('#126458 로더 표 == 실제 worlds/expect 조각의 합집합(구조 비�
   expect(loaded.filter((key) => owner.has(key))).toEqual([...owner.keys()].sort()); // 로더 출력 == 조각 합집합(생성 목록 비교)
 });
 
+test('worker responsibility shards resolve unchanged rows through the real loader', () => {
+  const table = readSimWorldExpectTable(join(realWorlds, 'sim-world-expect.json'));
+  const cases = [
+    ['audit', 'worker/KIT-AUDIT-APPEND'],
+    ['subagents', 'worker/SUBAGENT-FANOUT-30'],
+    ['map-reduce', 'worker/MAP-REDUCE-30-SHARDS'],
+    ['remote', 'worker/RTU-SAME-SHA'],
+    ['decompose', 'worker/DECOMPOSE-BIG-FIVE'],
+    ['fleet', 'worker/FLEET-POOL-60-MIXED'],
+  ];
+  for (const [shard, key] of cases) {
+    const fragment = JSON.parse(readFileSync(join(realWorlds, 'expect', 'worker', `${shard}.json`), 'utf8'));
+    expect(fragment.entries[key]).toBeDefined();
+    expect(table.entries[key]).toEqual(fragment.entries[key]);
+  }
+});
+
 test('#126458 두 조각이 같은 키를 주장 → 로드 실패(공용 키 중복이 러드로 잡힌다)', () => {
   const root = scratch();
   mkdirSync(join(root, 'expect'));

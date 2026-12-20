@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-AGENT-GROK
+    module: src/ux-sim/sim-world/supervisors/mission-agent-grok.ts

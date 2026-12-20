@@ -9,7 +9,7 @@ import { listMockDeviceRequests } from '../ux-sim/mock-device-requests.js';
 import { simWorldFailure, simWorldId } from '../ux-sim/sim-world/types.js';
 import { createWorld, destroyWorldById, executeWorldScenario, loadWorld } from '../ux-sim/world.js';
 import { appendSimWorldWatchEvents } from '../ux-sim/world-watch.js';
-import { runSimWorlds, SIM_WORLD_PACK_ROOT } from '../ux-sim/sim-world/kernel.js';
+import { runPackInSandbox, runSimWorlds, SIM_WORLD_PACK_ROOT } from '../ux-sim/sim-world/kernel.js';
 import { loadSimAtLandPolicy } from '../kit/sim-at-land/index.js';
 
 const roots: string[] = [];
@@ -691,3 +691,32 @@ test('supervisors proves changed pack collisions and moves in a test universe', 
   expect(summary.scenarios.map(row => row.verdict)).toEqual(['pass']);
   expect(summary.ok).toBe(true);
 });
+
+// The pack process itself must not inherit an operational queue (simCli is a later boundary).
+test('simulation kernel strips inherited train paths before starting a pack', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'sim-kernel-train-'));
+  roots.push(root);
+  const queue = join(root, 'operational-queue');
+  const runner = join(root, 'probe.ts');
+  writeFileSync(queue, 'marker');
+  writeFileSync(runner, `import { writeFileSync } from 'node:fs';
+if (process.env.LAND_TRAIN_QUEUE === ${JSON.stringify(queue)}) writeFileSync(process.env.LAND_TRAIN_QUEUE, 'overwritten');
+const keys = Object.keys(process.env).filter(key => key.startsWith('LAND_TRAIN_'));
+console.log(JSON.stringify({ rows: [], events: [{ kind: 'probe', detail: JSON.stringify(keys) }] }));`);
+  const old = process.env.LAND_TRAIN_QUEUE;
+  try {
+    process.env.LAND_TRAIN_QUEUE = queue;
+    for (const value of [undefined, queue, '', 'x'.repeat(8192)]) {
+      const env: Record<string, string> = value === undefined ? {} : {
+        LAND_TRAIN_QUEUE: value, LAND_TRAIN_QUEUE_LOCK: value, LAND_TRAIN_FUTURE_PATH: value,
+      };
+      const result = await runPackInSandbox({
+        world: 'graph', seed: 1, engine: 'graph', only: null, runDir: root, packRoot: SIM_WORLD_PACK_ROOT,
+        expectFile: join(SIM_WORLD_PACK_ROOT, 'sim-world-expect.json'), expectBaseFile: null,
+      }, root, env, 30000, runner);
+      expect(result.events[0]?.detail).toBe('[]');
+      expect(process.env.LAND_TRAIN_QUEUE).toBe(queue);
+    }
+    expect(readFileSync(queue, 'utf8')).toBe('marker');
+  } finally { if (old === undefined) delete process.env.LAND_TRAIN_QUEUE; else process.env.LAND_TRAIN_QUEUE = old; }
+}, 40000);

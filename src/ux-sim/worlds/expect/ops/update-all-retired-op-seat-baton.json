@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/UPDATE-ALL-RETIRED-OP-SEAT-BATON": {
+      "expect": "green",
+      "reason": "Retired OP tabs never request baton recovery. Active OP still checks the acting seat.",
+      "greenSince": "2026-12-20 UPDATE-ALL-RETIRED-OP-SEAT-BATON"
+    }
+  }
+}

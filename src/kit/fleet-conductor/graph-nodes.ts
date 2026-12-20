@@ -24,16 +24,18 @@
 // 세 얼굴: 관측 = ledger.json (goals · batches · pregates) ⊕ events.jsonl ⊕ last.json / 판단 근거 = the policy ⊕ the board ⊕
 //          the envelopes ⊕ the pregate receipts / 수복과 인계 = a held lock → busy (no second conductor) · host down → next host ·
 //          an unknown failure → a card · a moved head → pregate again.
+import { loadCapsuleStageCodes } from '../../worker/capsule-stage.js';
 import { capsulePushSetup } from '../../worker/capsule-pre-push.js';
 import { queueAgeMinutes } from '../stage-slots/index.js';
 import { liveAuthorSlots, recordStageSignal, stageSignalsPath } from '../stage-slots/live.js';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { appendRunLedgerEntry, loadRunLedger, runLedgerDir } from '../../self-implement/run-ledger.js';
 import { batchYield } from '../../self-implement/scaffold-pr-filter.js';
 import { captureCurrentUniverse, loadRemoteUniversePolicy } from '../../worker/remote-universe.js';
 import { fleetBatchScript } from './remote-fleet-batch.js';
+import { capsuleProvenance } from '../../worker/fleet-capsule-brain.js';
 import { accountPinFor, ACP_HQ_RELAY, liveCapsuleDraw, type CapsuleBrain } from './account-pin.js';
 import { readBatchOutcome, readBatchScript } from './batch-read.js';
 import type { PregateRow } from './pregate-ledger.js';
@@ -55,11 +57,13 @@ import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, type SpotCheckpoint
 import { hostPathAbsolute } from '../../worker/host-layout.js';
 import { contractDocumentBlock, contractFromDocument, type GoalContract } from '../goal-contract/index.js';
 import { coreContract, liveCellAdd, loadGoalSizePolicy, planCoreEdgeSplit, type CoreEdgeSplitPolicy, type EdgeCell } from './core-edge-split.js';
+import { bulkHeld, launchIfOpen } from '../../worker/fleet-canary-ledger.js';
 import { liveClaimFreezePolicy } from '../work-pull/claim-freeze-live.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
 import { droppedHeadOf, queueDropFile, queueDropReader } from '../../land-graph/train/queue-drop.js';
 import { appendHarvestRow, claimHarvest, harvestPaths, parseHarvestRoutePolicy, readEnvelope, writeEnvelope, type HarvestPaths, type HarvestRoutePolicy } from '../fleet-harvest-route/index.js';
 import { claimHolds, fillHarvest, harvestVerdict, landedPrOf, lanePriority, loadMissionHarvestPolicy, missionInMainOf, missionTriesOf, openPrNumberOf, pendingLaneWrites, readMissionInbox, relaunchVerdict, type MissionHarvestPolicy, type MissionInMain, type MissionTry } from './mission-harvest.js';
+import { pushProposal } from './proposal-push.js';
 import { sweepProposals, type ProposalSweepPorts, type ProposalSweep, hqLaneHead, prePushHook, proposalComment, proposalGoalText, repairPushRight, type PushRight, type RepairPrFacts } from './foreign-pr.js';
 import { cellBusyWhy, claimsFromHistory, evidencePrNumbers, holdingPr, loadCellBusyPolicy, openPrCellMap, type CellBusyFacts, type CellBusyPolicy, type CellLease, type ClaimHistoryRow, type OpenPrLike } from '../cell-busy/index.js';
 import { liveCellLeases } from '../cell-busy/leases-live.js';
@@ -251,6 +255,7 @@ export interface ShipRow { host: string; branch: string; tries: number; pr?: num
    *  MISSION-HARVEST-LANDED-BY-COMMIT: its goal when not the cell · the commit it ended on · its batch (the stranded report names them) */
   repo?: string; mission?: { seat: string; stackedOn?: number; goal?: string; head?: string; batch?: string; summaryFirstLine?: string; summaryNotices?: string[] } }
 export interface GoalRow {
+  stage?: string; reason?: string; owner?: string;
   external?: true;
   split?: Candidate['split'];
   id: string; version: string; kind: string; world: string; priority: string; title: string; done: string;
@@ -267,6 +272,7 @@ export interface GoalRow {
   /** FLEET-DECOMPOSE-FLEET-FAILURES: the one extra placement a spent goal got to be split by the host's goal-decompose graph */
   splitTried?: string;
   infraRequeues?: number; revived?: { at: string; attempts: number; cls: string | null; host: string | null };
+  revivedHistory?: Array<{ at: string; attempts: number; cls: string | null; host: string | null; by?: string }>;
   failureHistory?: string[] | null; failureHistoryComplete?: boolean;
   /** FLEET-CONDUCTOR-PIN-AND-MISSION-RESULT: the goal's pinned target files (DSP supply-refill writes them) — carried into the
    *  batch goals row so `eln fleet batch` sees the pin (lanes · «launched as is (listed files)» · test-file lint) */
@@ -423,8 +429,96 @@ export function reviveInfraCarded(d: ConductorDeps): Out {
   } finally { releaseLock(d); }
 }
 
+/**
+ * Operator retry of one card. Keep its contract and cumulative authoring budget,
+ * and let the normal read/write/verify nodes prepare the fresh attempt.
+ */
+export function reviveCardedGoal(d: ConductorDeps, id: string, by: string, openRepairHead: (pr: number) => string): void {
+  const read = (): Ledger => readJson<Ledger>(ledgerPath(d), { goals: {}, batches: {}, pregates: {} });
+  const pr = repairPrOf(id, d.policy);
+  const eligible = (ledger: Ledger): { g: GoalRow; pr: number } => {
+    const goals = ledger.goals ?? {};
+    if (!Object.keys(goals).length) throw new Error('conductor ledger is empty');
+    const g = Object.hasOwn(goals, id) ? goals[id] : undefined;
+    if (!g) throw new Error(`unknown conductor goal ${id}`);
+    if (g.status !== 'carded' || g.route !== 'goal') throw new Error(`${id} is not a carded fleet goal`);
+    if (pr === null) throw new Error(`${id} is not a PR repair goal`);
+    if (Object.values(ledger.batches ?? {}).some(b => b.state === 'placed' && b.goals.includes(id)))
+      throw new Error(`${id} still belongs to a placed batch`);
+    const twin = liveRepairRowFor(goals, pr, id.slice(0, id.length - String(pr).length));
+    if (twin) throw new Error(`PR #${pr} is already assigned to ${twin.id}`);
+    const max = d.policy.autopsy.reauthorMax;
+    if (max !== undefined && (g.reauthors ?? 0) >= max) throw new Error(`${id} exhausted its reauthoring budget`);
+    return { g, pr };
+  };
+  const before = eligible(read());
+  const head = openRepairHead(before.pr);
+  const lock = takeLock(d);
+  if (!lock.ok) throw new Error(`conductor ledger is busy (${lock.holder})`);
+  try {
+    const ledger = read();
+    const { g } = eligible(ledger);
+    if (JSON.stringify(g) !== JSON.stringify(before.g)) throw new Error(`${id} changed during revival; retry`);
+    const previousLedger = structuredClone(ledger);
+    const kept = dropGoalText(d, g, true);
+    if (!kept) throw new Error(`${id} exhausted its reauthoring budget`);
+    if (g.summary) {
+      if (!g.failureHistory) {
+        const legacy = legacyTryReasons(g.summary, d.policy.infraFailure.legacyTrySegment);
+        g.failureHistory = legacy.length ? legacy : [g.summary];
+        if (g.failureHistoryComplete === undefined) g.failureHistoryComplete = legacy.length > 0 || g.attempts <= 1;
+      } else if (g.failureHistory[g.failureHistory.length - 1] !== g.summary) {
+        g.failureHistory.push(g.summary);
+      }
+    }
+    const priorRevivals = g.revivedHistory ? [...g.revivedHistory] : [];
+    if (g.revived && !priorRevivals.some(r => r.at === g.revived!.at && r.attempts === g.revived!.attempts)) {
+      priorRevivals.push(g.revived);
+    }
+    const revival = { at: d.now.toISOString(), attempts: g.attempts, cls: g.cls ?? null, host: g.host ?? null };
+    priorRevivals.push({ ...revival, by });
+    g.revived = revival;
+    g.revivedHistory = priorRevivals;
+    g.attempts = 0;
+    g.infraRequeues = 0;
+    g.status = 'routed';
+    g.why = `revived by ${by}`;
+    g.at = d.now.toISOString();
+    g.triedHosts = [];
+    delete g.batch;
+    delete g.host;
+    delete g.cls;
+    delete g.summary;
+    delete g.ship;
+    delete g.resumedFrom;
+    g.repairHead = head;
+    saveLedger(d, ledger);
+    try {
+      event(d, { kind: 'goal-revived', cell: id, by, pr, head, contract: kept.contract, reauthors: g.reauthors, previous: g.revived });
+    } catch (err) {
+      saveLedger(d, previousLedger);
+      throw err;
+    }
+  } finally {
+    releaseLock(d);
+  }
+}
+
 // ── read ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 const lockPath = (d: Pick<ConductorDeps, 'dir'>): string => join(d.dir, 'conductor.lock');
+function tryCreateLock(lock: string, payload: string): boolean {
+  const tmp = `${lock}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  writeFileSync(tmp, payload);
+  try {
+    linkSync(tmp, lock);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') return false;
+    throw err;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
 /** Drop the lock only when this run holds it. */
 function releaseLock(d: ConductorDeps): void {
   const held = readJson<{ run?: string } | null>(lockPath(d), null);
@@ -433,16 +527,40 @@ function releaseLock(d: ConductorDeps): void {
 /** One conductor at a time: the lock names its graph run; another run's lock younger than lock.stale_min = busy. */
 export function takeLock(d: ConductorDeps): { ok: true } | { ok: false; holder: string; ageMin: number } {
   mkdirSync(d.dir, { recursive: true });
-  const held = readJson<{ run?: string; at?: string } | null>(lockPath(d), null);
-  if (held && held.run && held.run !== d.runId) {
+  const lock = lockPath(d);
+  const payload = `${JSON.stringify({ run: d.runId, at: d.now.toISOString() }, null, 1)}\n`;
+  if (tryCreateLock(lock, payload)) return { ok: true };
+  if (!existsSync(lock) && tryCreateLock(lock, payload)) return { ok: true };
+  const held = readJson<{ run?: string; at?: string } | null>(lock, null);
+  if (held?.run === d.runId) {
+    writeJson(lock, { run: d.runId, at: d.now.toISOString() });
+    return { ok: true };
+  }
+  if (held && held.run) {
     const age = minutesSince(d.now, held.at);
     let ended = false;
     try { ended = d.ports.runEnded?.(held.run) === true; } catch { ended = false; }
     if (age < d.policy.lock.staleMin && !ended) return { ok: false, holder: held.run, ageMin: Math.round(age) };
-    event(d, { kind: 'lock-takeover', from: held.run, ageMin: Math.round(age), ...(ended ? { ended: true } : {}) });
+    const takeover = `${lock}.takeover`;
+    if (!tryCreateLock(takeover, payload)) return { ok: false, holder: held.run, ageMin: Math.round(age) };
+    try {
+      const current = readJson<{ run?: string; at?: string } | null>(lock, null);
+      if (!current || !current.run) {
+        if (tryCreateLock(lock, payload)) return { ok: true };
+        const raced = readJson<{ run?: string; at?: string } | null>(lock, null);
+        return { ok: false, holder: raced?.run ?? 'unknown', ageMin: raced?.at ? Math.round(minutesSince(d.now, raced.at)) : 0 };
+      }
+      if (current.run !== held.run || current.at !== held.at) {
+        return { ok: false, holder: current.run, ageMin: Math.round(minutesSince(d.now, current.at)) };
+      }
+      event(d, { kind: 'lock-takeover', from: held.run, ageMin: Math.round(age), ...(ended ? { ended: true } : {}) });
+      writeJson(lock, { run: d.runId, at: d.now.toISOString() });
+      return { ok: true };
+    } finally {
+      rmSync(takeover, { force: true });
+    }
   }
-  writeJson(lockPath(d), { run: d.runId, at: d.now.toISOString() });
-  return { ok: true };
+  return { ok: false, holder: 'unknown', ageMin: 0 };
 }
 
 /** Guardian capacity may include total RAM; retain the uncertainty when only available RAM is known. */
@@ -835,7 +953,10 @@ function tickFreeze(d: Pick<ConductorDeps, 'dir' | 'runId'>): string | undefined
 // Hold pre-freeze board work before authoring and launch. Older external rows predate the marker.
 function tickGoals(d: ConductorDeps, l: Ledger): GoalRow[] {
   const rows = Object.values(l.goals);
-  return tickFreeze(d) ? rows.filter(g => isRepairKind(g.kind, d.policy) || g.external || g.askRunId || g.why?.startsWith('elan overflow — ')) : rows;
+  return tickFreeze(d) || bulkHeld(dirname(dirname(d.dir))) ? rows.filter(g => exemptFromHold(d, g)) : rows;
+}
+function exemptFromHold(d: ConductorDeps, g: GoalRow) {
+  return isRepairKind(g.kind, d.policy) || g.external || g.askRunId || g.why?.startsWith('elan overflow — ');
 }
 
 // ── route (decision) ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1422,8 +1543,8 @@ export function nodePlace(d: ConductorDeps): Out {
       l.batches[batchId] = batch;
       for (const g of goals) { g.status = 'placed'; g.progressAt = d.now.toISOString(); g.batch = batchId; g.host = host; }
     };
-    let r: { ok: boolean; detail: string };
-    try {
+    let r!: { ok: boolean; detail: string };
+    const launch = () => {
       if (mission) {
         reserve();
         saveLedger(d, l); // A process loss after dispatch leaves a recoverable host and receipt locator.
@@ -1452,6 +1573,13 @@ export function nodePlace(d: ConductorDeps): Out {
           return { ...batchGoalFromRow(g, ship ? shipGoalText(text, d.policy) : text, pr),
             ...(!pr && (g.attempts > 0 || g.splitTried) ? { pastFailures: g.splitTried ? Math.max(g.attempts, d.policy.placement.retryMax) : g.attempts } : {}) };
         }), env);
+      }
+    };
+    try {
+      if (goals.every(g => exemptFromHold(d, g))) launch();
+      else if (!launchIfOpen(dirname(dirname(d.dir)), launch)) {
+        remaining = remaining.filter(g => exemptFromHold(d, g));
+        return placeOne(host, budget);
       }
     } catch (e) { r = { ok: false, detail: e instanceof Error ? e.message : String(e) }; }
     if (!r.ok) {
@@ -1916,6 +2044,8 @@ export function nodeHarvest(d: ConductorDeps): Out {
       const prelaunch = died !== null && d.policy.infraFailure.noHoldPatterns.some(pattern => pattern.test(died));
       for (const id of b.goals) {
         const g = l.goals[id]; if (!g) continue;
+        const receipt = out.envelopes.find(e => e.id === id);
+        if (receipt) { g.stage = receipt.stage; g.reason = receipt.reason; g.owner = receipt.owner; }
         if (prelaunch) {
           g.status = 'verified';
           g.why = `batch ${b.id} died before launch on ${b.host}; ready to place again`;
@@ -1939,6 +2069,7 @@ export function nodeHarvest(d: ConductorDeps): Out {
         const raw = rawEnvelopes.find(x => x && typeof x === 'object' && (x as { id?: unknown }).id === e.id);
         recordAskEnvelope(runLedgerDir(dirname(dirname(d.dir))), g, b.id, b.host, (raw ?? e) as Record<string, unknown>);
       }
+      g.stage = e.stage; g.reason = e.reason; g.owner = e.owner;
       g.summary = e.summary.slice(-600);
       const cr = b.executionPath === 'mission'
         ? missionResult(e.summary, b, g.id)
@@ -2031,9 +2162,9 @@ export function nodeAutopsy(d: ConductorDeps): Out {
     // FLEET-INFRA-FAILURE-NO-ATTEMPT: a host fault first — never an attempt, never an autopsy class
     const infra = infraFailureOf(g.summary ?? '', d.policy);
     if (infra) { decided[g.id] = `infra→${infraRequeue(d, l, g, g.host ?? null, infra)}`; continue; }
-    const c = classifyEnvelope(g.summary ?? '', d.policy);
+    const c = classifyEnvelope(g.summary ?? '', d.policy, g);
     g.cls = c.cls;
-    if (c.organ) event(d, { kind: 'organ-evidence', organ: c.organ, cell: g.id, cls: c.cls, summary: (g.summary ?? '').slice(-200) });
+    if (c.organ) event(d, { kind: 'organ-evidence', organ: c.organ, cell: g.id, owner: g.owner, cls: c.cls, summary: (g.summary ?? '').slice(-200) });
     if (c.action === 'repair' && c.pr && handToRepair(d, l, g, c.pr, c.cls)) { decided[g.id] = `${c.cls}→repair #${c.pr}`; continue; }
     // FLEET-DECOMPOSE-FLEET-FAILURES: the child's own «needs-decompose» verdict → the split placement now (never the same goal again)
     if (d.policy.autopsy.splitNow.includes(c.cls) && splitsWhenSpent(d, g, c.cls)) { decided[g.id] = `${c.cls}→split`; continue; }
@@ -2064,7 +2195,12 @@ export function nodeCards(d: ConductorDeps): Out {
   const sent: string[] = [];
   for (const g of Object.values(l.goals).filter(x => x.status === 'card')) {
     const body = `[FLEET-CONDUCTOR] ${g.route === 'goal' ? 'needs a person' : g.route} · ${g.id} (${g.version} · ${g.priority}) — ${g.why}${g.title ? ` · ${g.title.slice(0, 140)}` : ''}`;
-    d.ports.mail(`fleet-card:${g.id}:${g.attempts}`, d.policy.cards.from, d.policy.cards.to, body);
+    let to = d.policy.cards.to;
+    if (g.stage && g.reason && g.reason !== 'ok' && g.owner) {
+      const codes = loadCapsuleStageCodes();
+      if (codes.rules.get(g.reason)?.stage === g.stage && codes.owner_by_stage[g.stage] === g.owner) to = g.owner;
+    }
+    d.ports.mail(`fleet-card:${g.id}:${g.attempts}`, d.policy.cards.from, to, body);
     g.status = 'carded'; sent.push(g.id);
   }
   saveLedger(d, l);
@@ -2537,7 +2673,8 @@ export function liveShipToHq(input: { host: string; branch: string; goalId: stri
     const tip = git(['ls-remote', '--refs', sh.remote, dest]);
     if (tip.status !== 0 || tip.stdout.trim() !== `${repair.head}\t${dest}`)
       return { ok: false, detail: 'head-moved or PR no longer open' };
-    const push = git(['push', '-q', sh.remote, `${head}:${dest}`]);
+    // Ancestry above guarantees a fast-forward. The exact lease also rejects a reset to an ancestor after ls-remote.
+    const push = git(['push', '-q', `--force-with-lease=${dest}:${repair.head}`, sh.remote, `${head}:${dest}`]);
     return push.status === 0 ? { ok: true, pr: repair.pr, head } : { ok: false, detail: why('push', push) };
   }
   const p = git(['push', '-q', sh.remote, `${head}:refs/heads/${input.branch}`]);
@@ -2703,7 +2840,8 @@ export function liveCapsulePin(policy: FleetConductorPolicy, host: string, spot 
 }
 
 export function capsuleLaunchEnv(policy: FleetConductorPolicy, pin: ReturnType<ConductorPorts['accountPin']>, ship: boolean) {
-  return { ...(pin.env ?? (pin.account ? { [policy.placement.account.env]: pin.account } : {})), ...(ship ? policy.ship.env : {}) };
+  const env = { ...(pin.env ?? (pin.account ? { [policy.placement.account.env]: pin.account } : {})), ...(ship ? policy.ship.env : {}) };
+  return capsuleProvenance({ stage: 'launch', env }).env;
 }
 
 /** `override.policy` = the same live ports on another policy (a test swaps placement.ssh_argv for a local fake hop · never a host). */
@@ -2788,6 +2926,13 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
   const cwd = at(policy.ship.cwd);
   let activity: ((seat: string, branch: string) => boolean) | undefined;
   let laneDropped: ConductorPorts['laneDropped'];
+  // git-spawn-allow: one guarded push attempt, never replay after a lock error.
+  const proposalGit = (args: string[], env?: NodeJS.ProcessEnv) =>
+    spawnSync('git', args, { cwd, env, encoding: 'utf8', timeout: policy.ship.timeoutSec * 1000 });
+  const editProposal = (pr: number, field: string) => {
+    const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
+    return runGhCliWithResult(['api', '--method', 'PATCH', 'repos/{owner}/{repo}/pulls/' + pr, '-f', field], { cwd }).ok;
+  };
   const ports: ConductorPorts = {
     prepareActivity: async () => {
       activity = undefined;
@@ -2814,21 +2959,22 @@ export function liveDeps(ctx: NodeContext, override: { readonly policy?: FleetCo
       } catch { /* unknown activity holds adoption */ }
     },
     ownerBusy: (seat, branch) => activity?.(seat, branch) ?? null,
-    openProposals: () => {
-      const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
-      const r = runGhCliWithResult(['pr', 'list', '--state', 'open', '--draft', '--limit', String(policy.foreignPr.openScanLimit),
-        '--json', 'number,headRefName,headRefOid,baseRefName,isDraft,isCrossRepository,createdAt'], { cwd });
-      try {
-        const list = r.ok && JSON.parse(r.stdout.toString('utf8'));
-        return Array.isArray(list) ? list : null;
-      } catch { return null; }
+    proposalSnapshot: () => {
+      const { snapshotOpenPrSource } = require('../work-pull/open-pr-pages.js') as typeof import('../work-pull/open-pr-pages.js');
+      return snapshotOpenPrSource(cwd, policy.ship.timeoutSec * 1000);
     },
-    closeProposal: pr => {
+    endedParents: ids => {
+      const { liveGhGovernorPolicy } = require('../gh-governor/index.js') as typeof import('../gh-governor/index.js');
+      const { endedParents } = require('./proposal-snapshot.js') as typeof import('./proposal-snapshot.js');
       const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
-      return runGhCliWithResult(['pr', 'close', String(pr)], { cwd }).ok;
+      return endedParents(ids, liveGhGovernorPolicy()?.snapshot.filesBatch ?? 0, args => {
+        const r = runGhCliWithResult(args, { cwd });
+        return r.ok ? r.stdout.toString('utf8') : null;
+      });
     },
-    // git-spawn-allow: one guarded fast-forward attempt only, never replay a push after a lock error.
-    proposalGit: args => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: policy.ship.timeoutSec * 1000 }),
+    retargetProposal: (pr, base) => editProposal(pr, 'base=' + base),
+    closeProposal: pr => editProposal(pr, 'state=closed'),
+    proposalGit: (args, expected) => expected ? pushProposal(proposalGit, args, expected) : proposalGit(args),
     ...proposalLedgerPorts(stateRoot, seatState, policy),
     boards: (lookahead) => {
       try { return fleetBoards(lookahead); } catch (e) { return { error: e instanceof Error ? e.message : String(e) }; }

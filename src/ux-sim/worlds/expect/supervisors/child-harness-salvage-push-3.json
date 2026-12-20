@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-SALVAGE-PUSH-3-PROOF": {
+      "expect": "green",
+      "reason": "Fleet collection hands off salvage drafts and preserves terminal registry bindings across restart.",
+      "greenSince": "2026-12-19"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONDUCTOR-REVIVE-CARDED-GOAL-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The tree CLI reroutes exactly one spent card and the conductor writes and verifies its new contract. Refusals preserve the ledger and event stream."
+    }
+  }
+}

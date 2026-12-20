@@ -196,6 +196,26 @@ export function usageCurveFactor(policy: Pick<MixPolicy, 'usageCurve'>, payer: s
   return y;
 }
 
+/** LLM-CURVE-BYPASS-PATHS — the ONE gate every brain / model / provider / account selection consults (#48309 made the curve;
+ *  12 selection paths kept their own fixed caps, so a payer the curve had already turned off — claude · grok from 80 %,
+ *  openai-codex · agy from 95 % — could still be picked). `provider` may be a usage-snapshot name (`codex`), a payer
+ *  (`openai-codex`) or a mix member (`terra` → mix.yaml `payers:`). `usedPercent` is 0–100; unknown → factor 1 (no silent
+ *  block). No mix.yaml → 1 (the reader keeps its own order). The static check `scripts/ratchets/llm-curve-door.ts` holds
+ *  every selection file to this door. */
+export function curvePayerOf(provider: string, policy: Pick<MixPolicy, 'payers'> | null): string {
+  const viaMember = policy?.payers?.[provider];
+  const payer = viaMember && viaMember !== 'mixed' ? viaMember : provider;
+  return SNAPSHOT_PAYER[payer] ?? payer;
+}
+export function curveFactorFor(provider: string, usedPercent: number | null,
+  policy: Pick<MixPolicy, 'usageCurve' | 'payers'> | null = loadMix().policy): number {
+  return policy ? usageCurveFactor(policy, curvePayerOf(provider, policy), usedPercent) : 1;
+}
+/** May this provider still be chosen at this used %? false = the curve gives it 0 participation. */
+export const curveAllows = (provider: string, usedPercent: number | null,
+  policy?: Pick<MixPolicy, 'usageCurve' | 'payers'> | null): boolean =>
+  (policy === undefined ? curveFactorFor(provider, usedPercent) : curveFactorFor(provider, usedPercent, policy)) > 0;
+
 /** Pure: one subscription window's pace. */
 export function paceOf(i: PaceInput, rules: PacingRules, adjust: Readonly<Record<PaceState, number>>): PaceRow {
   const provider = i.id.split(':')[0]!;
@@ -621,6 +641,16 @@ export function liveMixWeights(use: MixUse, nowMs = Date.now()): Record<string, 
   const lp = livePacing(nowMs);
   const base = lp?.policy.mix[use]?.[lp.phase];
   return lp && base ? effectiveMix(base, lp.policy, lp.factors) : null;
+}
+
+/** LLM-CURVE-BYPASS-PATHS: the live usage-curve factor of a provider (its best account's used % → the curve · no live rows or
+ *  unknown used % → 1). The payer stays choosable while ANY of its windows still has curve room. */
+export function livePayerCurve(provider: string, nowMs = Date.now()): number {
+  const lp = livePacing(nowMs);
+  if (!lp) return 1;
+  const payer = curvePayerOf(provider, lp.policy);
+  const used = lp.rows.filter(r => curvePayerOf(r.provider, lp.policy) === payer && r.usedPercent !== null).map(r => r.usedPercent!);
+  return used.length ? usageCurveFactor(lp.policy, payer, Math.min(...used)) : 1;
 }
 
 /** The live pace of a payer (best account) — null = no mix.yaml / no judged account. */

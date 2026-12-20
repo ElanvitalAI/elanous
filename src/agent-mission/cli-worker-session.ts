@@ -187,7 +187,7 @@ export const MISSION_PINNED_ELN_BIN = 'ELANOUS_MISSION_PINNED_ELN_BIN_DIR';
 
 export function applyMissionWorkerPin(env: Record<string, string>, base: Readonly<Record<string, string | undefined>>, agent?: string): void {
   const binDir = base[MISSION_PINNED_ELN_BIN];
-  if (!binDir || (agent !== 'codex' && agent !== 'agy')) return;
+  if (!binDir || (agent !== 'codex' && agent !== 'agy' && agent !== 'grok')) return;
   env.PATH = [binDir, ...(env.PATH ?? '').split(delimiter).filter(dir => dir && dir !== binDir)].join(delimiter);
   env.ELANOUS_ELN_BIN_DIR = binDir;
 }

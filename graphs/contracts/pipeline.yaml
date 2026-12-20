@@ -98,6 +98,7 @@ landable:
   - { id: base-main,           refuse: [base-not-main, waits-on-base], owner: AUTHOR }
   - { id: same-head-receipt,   refuse: [no-receipt, stale-head, receipt-security-repair], owner: GATE-DESK }
   - { id: receipt-green,       refuse: [pregate-red, baseline-failing-focused, no-focused-stage, focused-unreadable, tsc-timeout, ratchet-unmeasured], owner: AUTHOR }
+  - { id: contract-scene,      refuse: [contract-scene-absent], owner: AUTHOR }
   - { id: no-security-finding, refuse: [security-finding],        owner: JUDGE-BUTLER }
   - { id: no-must-fix,         refuse: [review-must-fix],         owner: AUTHOR }
   - { id: security4-reviewed,  refuse: [review-required],         owner: REVIEW-LOOP }

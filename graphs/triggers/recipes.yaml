@@ -670,3 +670,6 @@ job-overrun-node:
 capacity-council-node:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/stage-capacity/council-node.ts"'
   timeout_ms: 60000 # gather: the doctor's table (≤ 15 min old) or one measure over three ledger tails · act/minutes: file writes only.
+rail-on-landing:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/loops/trigger-nodes.ts" rail-on-landing'
+  timeout_ms: 120000

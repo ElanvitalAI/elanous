@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# REMOTE-HAND-TABS · HQ-FOLLOWS-LEASE — written by the hand door (src/kit/remote-hand). Federation stores live on HQ:
+# msg|work|release|checklist go there under this seat's name; everything else (turns · git · tests) runs on this host.
+# HQ = the current lease holder (arbiter) · no holder / HQ write freeze / ssh down → wait and re-resolve, then exit 255.
+SEAT=HAND-OLD
+REAL="$HOME/.local/share/elanous/bin/eln"
+case "${1:-}" in
+  msg|work|release|checklist) ;;
+  *) exec "$REAL" "$@" ;;
+esac
+CACHE="$HOME/.elanous-hq-holder"
+printf -v q '%q ' "$@"
+if [ "${ELANOUS_HQ_FORWARDED:-}" = 1 ]; then budget=${ELANOUS_HQ_WAIT_SECONDS:-40}; else budget=${ELANOUS_HQ_WAIT_SECONDS:-100}; fi
+deadline=$(( $(date +%s) + budget ))
+note() { printf 'eln(remote hand %s): %s\n' "$SEAT" "$*" >&2; }
+resolve_hq() {
+  if [ -n "${ELANOUS_HQ_HOLDER:-}" ]; then printf '%s' "$ELANOUS_HQ_HOLDER"; return; fi
+  local j h
+  j=$("$REAL" hq lease status --json 2>/dev/null | tr -d '\n')
+  if printf '%s' "$j" | grep -q '"ok": *true'; then
+    h=$(printf '%s' "$j" | sed -n 's/.*"holder": *"\([A-Za-z0-9._-]*\)".*/\1/p')
+    if [ -n "$h" ] && printf '%s' "$j" | grep -q '"expired": *false'; then
+      printf '%s\n' "$h" > "$CACHE.tmp.$$" 2>/dev/null && mv -f "$CACHE.tmp.$$" "$CACHE" 2>/dev/null
+      printf '%s' "$h"
+    fi
+    return
+  fi
+  if [ -s "$CACHE" ]; then head -1 "$CACHE"; else printf '%s' maker; fi
+}
+GATE_DOMAIN=gate.example
+gate_try() {
+  local hq=$1; shift
+  case "${1:-} ${2:-}" in "work next"|"msg list") ;; *) return 1 ;; esac
+  [ -z "${ELANOUS_HQ_GATE_OFF:-}" ] || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  local base="${ELANOUS_HQ_GATE_URL:-https://$hq.$GATE_DOMAIN:31415}" d st e a
+  d=$(mktemp -d 2>/dev/null) || return 1
+  local args=(--data-urlencode "seat=$SEAT")
+  for a in "$@"; do args+=(--data-urlencode "a=$a"); done
+  st=$(curl -sS -G --connect-timeout 3 --max-time "${ELANOUS_HQ_GATE_MAX_TIME:-6}" -o "$d/b" -D "$d/h" -w '%{http_code}' "${args[@]}" "$base/hq/q" 2>/dev/null)
+  gate_rc=$(tr -d '\r' < "$d/h" 2>/dev/null | grep -i '^x-eln-exit:' | tail -1 | sed 's/^[^:]*: *//')
+  if [ "$st" != 200 ] || ! printf '%s' "$gate_rc" | grep -qE '^[0-9]+$'; then rm -rf "$d"; return 1; fi
+  e=$(tr -d '\r' < "$d/h" | grep -i '^x-eln-stderr-b64:' | tail -1 | sed 's/^[^:]*: *//')
+  [ -n "${ELANOUS_HQ_WRAPPER_TRACE:-}" ] && note "→ HQ gate $base (age $(tr -d '\r' < "$d/h" | grep -i '^x-eln-age-ms:' | sed 's/^[^:]*: *//') ms)"
+  cat "$d/b"
+  [ -n "$e" ] && { printf '%s' "$e" | base64 -d 2>/dev/null || printf '%s' "$e" | base64 -D 2>/dev/null; } >&2
+  rm -rf "$d"
+  return 0
+}
+while :; do
+  hq=$(resolve_hq)
+  if [ -n "$hq" ]; then
+    [ -n "${ELANOUS_HQ_WRAPPER_TRACE:-}" ] && note "→ HQ $hq"
+    if gate_try "$hq" "$@"; then exit "$gate_rc"; fi
+    ssh -o BatchMode=yes -o ConnectTimeout=8 "$hq" "if [ -e \"\$HOME/.elanous/hq/WRITE-FREEZE\" ]; then echo 'HQ write freeze' >&2; exit 75; fi; mkdir -p /srv/hq/seats/$SEAT && cd /srv/hq/seats/$SEAT && ELANOUS_TRACK=$SEAT ELANOUS_REMOTE_HOST=\$(hostname -s) ~/.local/share/elanous/bin/eln $q"
+    rc=$?
+    [ "$rc" -ne 255 ] && [ "$rc" -ne 75 ] && exit "$rc"
+    why="HQ $hq $([ "$rc" -eq 75 ] && echo 'write freeze' || echo 'ssh down')"
+  else
+    why='no lease holder (HQ moving)'
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    note "HQ not reached ($why · connect to host skipped) — nothing ran, nothing written on this host · HQ may be moving · run the same command again in a few minutes"
+    exit 255
+  fi
+  note "waiting for HQ ($why) — re-resolving in 10 s"
+  sleep 10
+done

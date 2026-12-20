@@ -88,6 +88,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           setMenu(items) {
             const item = items.at(-1)?.submenu?.at(-1);
             retry = item?.click ?? retry;
+            if (item?.label === 'Restart now to update') {
+              item.click?.();
+              if (fault === 'install-failed') return;
+            }
             if (item?.label && item.label !== product.menu.en.check) finish(item.label);
           },
           updates: { verifySigner: updater.verifySigner, currentVersion: a, userDataDir, isPackaged: true, env: {}, loadUpdater: () => updater },

@@ -22,6 +22,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 test('hq-mail.yaml: the shipped numbers (seconds → ms) and the code fallback agree', () => {
   const p = parseHqMailPolicy(readFileSync(hqMailPolicyPath(), 'utf8'));
   expect(p).toEqual({
+    holderTtlSeconds: 60, holderAskMinMs: 5000,
     keepaliveMs: 15000, silenceMs: 45000, bellDebounceMs: 250, reconnectInitialMs: 1000, reconnectMaxMs: 60000,
     connectTimeoutMs: 8000, offlineReadMs: 60000, writeBatchMs: 1000, outboxMaxItems: 2000, trappedReplayMaxAgeMs: 172800000,
   });

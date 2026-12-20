@@ -6,13 +6,13 @@
 // Q: the smallest shared step that makes a sub act on its own row on its own tick, without a second judge?
 // A: one hook at the start of the sub's tick (shared v3 door): owedRx (all organ ledgers · actor = this sub) → the lever table
 //    (graphs/policies/rx-levers.yaml) → authority check (coordinator-authority.yaml decision owner = this sub) → pull ONE lever per row →
-//    closeRx «done». No lever / no authority / lever failed → the row is handed up its succession (COS → OP) in the same tick with the
+//    closeRx «done». No door → one structural card per family and cause. A failed pull follows succession with the
 //    reason. A torn ledger = one incident line, act 0 on that organ. Verification stays the TC sweep's (verify on the row's KPI).
 // 세 얼굴: 관측 = owedRx ⊕ <state>/elan/rx-levers/<ACTOR>.jsonl (each pull / hand-up) ⊕ rx-read-incidents.jsonl / 판단 근거 = the lever
 //   table ⊕ the authority decision ⊕ its per_hour_max / 수복과 인계 = closeRx done → TC sweep verified · hand-up → COS → OP.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { appendRx, closeRx, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
+import { appendRx, cardRx, closeRx, loadElanLedgerPolicy, rxPath, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
 import { owedRx, type OwedRx } from './rx-actor.js';
 import { leverLogPath, leverPullsInHour } from './lever-pulls.js';
 
@@ -21,17 +21,19 @@ const HOUR_MS = 60 * MIN_MS; // not-policy: «per hour» = 60 min
 export const RX_LEVERS_POLICY_PATH = join(import.meta.dir, '../../../graphs/policies/rx-levers.yaml');
 const AUTHORITY_PATH = join(import.meta.dir, '../../../graphs/policies/coordinator-authority.yaml');
 
-/** A table row: a lever ⊕ its authority · or `none` = no lever by design (handed up at once with that declared reason · TC-RX-LEVERS). */
+/** A table row: a lever ⊕ its authority · or `none` = no lever by design (carded once with that declared reason · TC-RX-LEVERS). */
 export type LeverRule = { readonly lever: string; readonly authority: string; readonly none?: undefined } | { readonly none: string; readonly lever?: undefined; readonly authority?: undefined };
-export interface RxLeverPolicy { readonly organ: string; readonly families: readonly string[]; readonly levers: Readonly<Record<string, Readonly<Record<string, LeverRule>>>> }
+export interface RxLeverPolicy { readonly noActDoorTo?: string; readonly organ: string; readonly families: readonly string[]; readonly levers: Readonly<Record<string, Readonly<Record<string, LeverRule>>>> }
 export interface Authority { readonly owner: string; readonly perHourMax: number | null }
 
 /** Parse the lever table (refused with every reason). */
 export function parseRxLeverPolicy(raw: unknown): { policy: RxLeverPolicy | null; errors: string[] } {
   const errors: string[] = [];
-  const doc = raw as { schema?: unknown; organ?: unknown; families?: unknown; levers?: unknown } | null;
+  const doc = raw as { schema?: unknown; no_act_door_to?: unknown; organ?: unknown; families?: unknown; levers?: unknown } | null;
   if (!doc || doc.schema !== 'rx-levers@1') return { policy: null, errors: ['schema must be rx-levers@1'] };
   if (typeof doc.organ !== 'string' || !doc.organ) errors.push('organ required');
+  const target = doc.no_act_door_to;
+  if (typeof target !== 'string' || !/^[A-Z][A-Z0-9-]*$/u.test(target)) errors.push('no_act_door_to: actor address required');
   const families = Array.isArray(doc.families) ? doc.families.filter((f): f is string => typeof f === 'string' && /^[a-z][a-z0-9-]*$/u.test(f)) : [];
   if (!families.length) errors.push('families: at least one row family');
   const levers: Record<string, Record<string, LeverRule>> = {};
@@ -48,7 +50,7 @@ export function parseRxLeverPolicy(raw: unknown): { policy: RxLeverPolicy | null
       levers[actor]![cause] = { lever: r.lever, authority: r.authority };
     }
   }
-  return errors.length ? { policy: null, errors } : { policy: { organ: doc.organ as string, families, levers }, errors };
+  return errors.length ? { policy: null, errors } : { policy: { noActDoorTo: target as string, organ: doc.organ as string, families, levers }, errors };
 }
 export function loadRxLeverPolicy(path = RX_LEVERS_POLICY_PATH): RxLeverPolicy {
   const { parse } = require('yaml') as typeof import('yaml');
@@ -75,13 +77,15 @@ export function rxCauseOf(id: string): { family: string; cause: string } | null 
   // stage-<id> · `tc:stage-capacity:organ:<ACTOR>:<kpi>@…` → <kpi> · `tc:stage-capacity:request:<kind>:<stage>@…` → request-<kind>
   const cs = /^[a-z0-9-]+:stage-capacity:(?:stage:([a-z]+)|organ:[A-Z][A-Z0-9-]*:([a-z_]+)|request:([a-z]+):[a-z]+)@/u.exec(id);
   if (cs) return { family: 'stage-capacity', cause: cs[1] ? `stage-${cs[1]}` : cs[2] ?? `request-${cs[3]}` };
-  return null;
+  const direct = /^[a-z0-9-]+:stage-capacity:([a-z_-]+)@/u.exec(id);
+  return direct ? { family: 'stage-capacity', cause: direct[1]! } : null;
 }
 
 /** A lever the sub's body registers: pull it once for this row · ok = done (the row's verify decides «verified» later). */
 export type Lever = (rx: OwedRx, now: Date) => { readonly ok: boolean; readonly why: string };
 export interface SubRxResult {
   readonly actor: string;
+  readonly carded?: readonly string[];
   readonly pulled: ReadonlyArray<{ readonly rx: string; readonly lever: string; readonly why: string }>;
   readonly handedUp: ReadonlyArray<{ readonly rx: string; readonly to: string | null; readonly why: string }>;
   readonly held: ReadonlyArray<{ readonly rx: string; readonly why: string }>;
@@ -108,12 +112,10 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
   policy?: RxLeverPolicy; authority?: (organ: string, id: string) => Authority | null; organIds?: readonly string[]; ledger?: ElanLedgerPolicy }): SubRxResult {
   const actor = o.actor.trim().toUpperCase();
   const pol = o.policy ?? loadRxLeverPolicy();
-  const empty: SubRxResult = { actor, pulled: [], handedUp: [], held: [], incidents: [] };
   const table = pol.levers[actor];
-  if (!table) return empty; // not a sub this table governs (DSP · others keep their own readers)
   const ledger = o.ledger ?? loadElanLedgerPolicy();
   const auth = o.authority ?? loadAuthority;
-  const read = owedRx(o.stateRoot, actor, o.organIds);
+  const read = owedRx(o.stateRoot, actor, o.organIds, { includeEscalated: true });
   const at = o.now.toISOString(); const day = at.slice(0, 10);
   const incidents: Array<{ organ: string; why: string }> = [];
   for (const u of read.unreadable) {
@@ -138,14 +140,40 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     appendLine(log, { at, rx: r.id, result: 'handed-up', to: next, why });
     handedUp.push({ rx: r.id, to: next, why });
   };
+  const carded: string[] = [];
+  const noDoor = (r: OwedRx, { family, cause }: { family: string; cause: string }, why: string): void => {
+    const to = pol.noActDoorTo ?? ledger.rx.successionTail[0]!;
+    const key = `no-act-door:${family}:${cause}`;
+    try {
+      // No originating mail id. Reserve zero for Rx and namespace the pair independently of row and actor.
+      // Commit mail first. A retry after a crash can finish cardRx without sending another alert.
+      const { openMsgStore, defaultMsgStorePath } = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const store = openMsgStore(defaultMsgStorePath(o.stateRoot));
+      try {
+        store.postSlaAlertOnce({ messageId: 0, recipient: `rx:${family}`, stage: cause, target: to },
+          { from: actor, to, kind: 'alert', intent: 'alert', refs: [`rx:${r.id}`, `cause:${cause}`], body: `no-act-door: ${family}:${cause} — ${why}` });
+      } finally { store.close(); }
+      const closed = cardRx(o.stateRoot, 'organ', { organ: r.organ },
+        { rx: r.id, by: actor, card: key, to, why, no_act_door: why, seen: r }, o.now, ledger);
+      if (closed) {
+        carded.push(r.id);
+        appendLine(log, { at, rx: r.id, result: 'carded', to, why, card: key });
+      }
+    } catch (e) {
+      incidents.push({ organ: r.organ, why: `${r.id}: structural card failed: ${String(e)}` });
+    }
+  };
   for (const r of read.rows) {
     const c = rxCauseOf(r.id);
     if (!c || !pol.families.includes(c.family) || !r.id.startsWith(`${pol.organ}:`)) continue; // not this hook's row
-    const rule = table[c.cause];
-    if (!rule) { handUp(r, `no lever for ${c.cause} in rx-levers.yaml`); continue; }
-    if (rule.none !== undefined) { handUp(r, `no lever by design for ${c.cause}: ${rule.none}`); continue; }
+    const rule = table?.[c.cause];
+    if (!rule) { noDoor(r, c, `no lever for ${c.cause} in rx-levers.yaml`); continue; }
+    if (rule.none !== undefined) { noDoor(r, c, `no lever by design for ${c.cause}: ${rule.none}`); continue; }
     const a = auth(pol.organ, rule.authority);
-    if (!a || a.owner !== actor) { handUp(r, `no authority for ${rule.lever} (coordinator-authority ${pol.organ}.${rule.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
+    if (!a?.owner.trim()) { noDoor(r, c, `no authority owner for ${pol.organ}.${rule.authority}`); continue; }
+    // A spent chain is eligible only for the structural card above. Never retry a pull or handoff.
+    if (r.status === 'escalated') continue;
+    if (a.owner !== actor) { handUp(r, `no authority for ${rule.lever} (coordinator-authority ${pol.organ}.${rule.authority} owner ${a?.owner ?? 'undeclared'})`); continue; }
     const fn = o.levers[rule.lever];
     if (!fn) { handUp(r, `lever ${rule.lever} not wired in ${actor}'s body`); continue; }
     const before = lastLeverResult(log, r.id);
@@ -166,5 +194,5 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     closeRx(o.stateRoot, 'organ', { organ: r.organ }, { rx: r.id, by: actor, outcome: 'done', why: `${rule.lever}: ${res.why}` }, o.now, ledger);
     pulled.push({ rx: r.id, lever: rule.lever, why: res.why });
   }
-  return { actor, pulled, handedUp, held, incidents };
+  return { actor, pulled, handedUp, held, incidents, ...(carded.length ? { carded } : {}) };
 }

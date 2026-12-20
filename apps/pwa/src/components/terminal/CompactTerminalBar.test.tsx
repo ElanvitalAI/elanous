@@ -115,7 +115,7 @@ describe('CompactTerminalBar', () => {
       state: 'OPEN', close: () => {}, onState: () => () => {},
       send: async (method: string) => {
         sent.push(method);
-        if (method === 'terminal/list') return { terminals: [{ terminalId: 'term-1', isAlive: true }, { terminalId: 'term-2', isAlive: false }] };
+        if (method === 'terminal/list') return { terminals: [{ terminalId: 'term-1', isAlive: true, ownerRunUsage: 'running' }, { terminalId: 'term-2', isAlive: false }] };
         if (method === 'terminal/spawn') return { terminalId: 'term-3' };
         return {};
       },
@@ -133,6 +133,8 @@ describe('CompactTerminalBar', () => {
           renderSheet: (value: typeof model) => { model = value; return react.createElement('div', null, value.actions); } })));
     });
     expect(model.tabs).toEqual(['term-1', 'term-2']);
+    expect(tree.root.findAllByType('div').map(row => row.props['data-elanous-terminal-running'])
+      .filter(value => value !== undefined)).toEqual(['true', 'false']);
     expect(model.status).toBe('connected');
     await renderer.act(async () => { model.onSwitch('term-2'); });
     expect(selected).toContain('term-2');

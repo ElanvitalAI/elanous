@@ -6,15 +6,33 @@ import type { AgentBody } from './runtime.js';
 export interface BodyEnv { readonly stateRoot: string; readonly card: AgentCard }
 export type BodyFactory = (env: BodyEnv) => AgentBody | Promise<AgentBody>;
 
-const BODIES = new Map<string, () => Promise<BodyFactory>>();
+interface Registration { readonly load: () => Promise<BodyFactory>; readonly actions: readonly string[] }
+const BODIES = new Map<string, Registration>();
 /** LOOP-AGENTS-AS-PLUGINS (대표 11-28 08:4x «신규 감독 = 플러그인»): a shared executor kind that IS a whole body — any agent.yaml
  *  whose body entry node is that kind runs it (no per-agent TS · no id here). src/loop-agent/v3/node-kinds.ts declares the kind. */
-const KIND_BODIES = new Map<string, () => Promise<BodyFactory>>();
+const KIND_BODIES = new Map<string, Registration>();
+
+// Synchronous contract lint cannot instantiate a lazy body (its factory opens live ports).
+// Native bodies exposing contract organs check their actual handler tables against these keys.
+export const DSP_HANDLERS = [
+  'assign', 'claim-for', 'unclaim', 'unassign', 'release-unhealthy-lease',
+  'requeue-stalled-hand', 'recover-stalled-hand', 'recover-stopped-hand', 'spawn-hand',
+] as const;
+export const REVIEW_HANDLERS = ['review', 'settle', 'over-cap-note', 'slot-reclaim', 'waiver-card'] as const;
+export type HandlerTable<T extends readonly string[]> = Record<T[number], AgentBody['actions'][string]>;
+
+export function registeredBodyActions(id: string, entryKind: string): readonly string[] {
+  return (BODIES.get(id) ?? KIND_BODIES.get(entryKind))?.actions ?? [];
+}
 
 /** Register a body loader (lazy: the import runs only when this agent wakes). */
-export function registerBody(id: string, load: () => Promise<BodyFactory>): void { BODIES.set(id, load); }
+export function registerBody(id: string, load: () => Promise<BodyFactory>, actions: readonly string[] = []): void {
+  BODIES.set(id, { load, actions });
+}
 /** Register the body of a shared executor kind (lazy). */
-export function registerKindBody(kind: string, load: () => Promise<BodyFactory>): void { KIND_BODIES.set(kind, load); }
+export function registerKindBody(kind: string, load: () => Promise<BodyFactory>, actions: readonly string[] = []): void {
+  KIND_BODIES.set(kind, { load, actions });
+}
 
 /** The kind of the body entry node of graphs/loop-agents/<id>/agent.yaml when that kind carries a whole body (null otherwise · unreadable). */
 export function kindBodyOf(id: string): string | null {
@@ -32,7 +50,7 @@ export const bodyIds = (): string[] => [...BODIES.keys()].sort();
 
 export async function loadBodyFactory(id: string): Promise<BodyFactory> {
   const kind = BODIES.has(id) ? null : kindBodyOf(id);
-  const load = BODIES.get(id) ?? (kind ? KIND_BODIES.get(kind) : undefined);
+  const load = (BODIES.get(id) ?? (kind ? KIND_BODIES.get(kind) : undefined))?.load;
   if (!load) throw new Error(`loop agent ${id}: card exists but no body is registered (src/loop-agent/registry.ts)`);
   return load();
 }
@@ -46,7 +64,7 @@ export async function loadBody(id: string, env: BodyEnv): Promise<AgentBody> {
 export async function loadBodyForKind(kind: string, env: BodyEnv): Promise<AgentBody> {
   const shared = KIND_BODIES.get(kind);
   const own = kind.endsWith('.observe') ? BODIES.get(kind.slice(0, -'.observe'.length)) : undefined;
-  const load = shared ?? own;
+  const load = (shared ?? own)?.load;
   if (!load) throw new Error(`graph body kind ${kind}: no body is registered (src/loop-agent/registry.ts)`);
   return (await load())(env);
 }
@@ -67,7 +85,7 @@ export const VOICE_DOORS: Readonly<Record<string, readonly string[]>> = {
 export const SUPERVISOR_BODIES = ['run-supervisor', 'run-doctor', 'autopsy', 'macrophage', 'watchers-check', 'silence-watch', 'train-manager', 'release-rocket', 'dsp', 'fed-analyst'] as const;
 // DSP-RENAME: the DSP body keeps its file name (bodies/hand-steward.ts) — PLUGIN-FIRST ratchet baseline · FU PLUGIN-FIRST-RENAME.
 const BODY_FILE: Readonly<Record<string, string>> = { dsp: 'hand-steward' };
-for (const id of SUPERVISOR_BODIES) registerBody(id, async () => ((await import(`./bodies/${BODY_FILE[id] ?? id}.js`)) as { createBody: BodyFactory }).createBody);
+for (const id of SUPERVISOR_BODIES) registerBody(id, async () => ((await import(`./bodies/${BODY_FILE[id] ?? id}.js`)) as { createBody: BodyFactory }).createBody, id === 'dsp' ? DSP_HANDLERS : []);
 
 // SUPERVISOR-AUDITOR-LOOP — shared executor kinds that carry a whole body (agent.yaml instances only · src/loop-agent/v3/<kind>.ts).
 registerKindBody('fleet-audit.observe', async () => ((await import('./v3/fleet-audit-kind.js')) as { createFleetAuditBody: BodyFactory }).createFleetAuditBody);
@@ -88,7 +106,7 @@ registerKindBody('mail-queue.observe', async () => ((await import('./v3/mail-que
 registerKindBody('obligation-ledger.observe', async () => ((await import('./v3/obligation-kind.js')) as { createObligationBody: BodyFactory }).createObligationBody);
 // JUD-LOOP-REVIEW (대표 11-30 18:4x) — the review loop: review-required PRs inside the slot cap · review-mix reviewer · triage (보안 4종만 구속)
 // (graphs/loop-agents/review-loop · src/loop-agent/v3/review-loop-kind.ts ⊕ kit/review-loop).
-registerKindBody('review-loop.observe', async () => ((await import('./v3/review-loop-kind.js')) as { createReviewLoopBody: BodyFactory }).createReviewLoopBody);
+registerKindBody('review-loop.observe', async () => ((await import('./v3/review-loop-kind.js')) as { createReviewLoopBody: BodyFactory }).createReviewLoopBody, REVIEW_HANDLERS);
 // QA-LEDGER-3H-RETRO (대표 11-30 09:3x «질문은 체계 전체의 신호 · 4시간마다 Bloom 4·5 회고») — the question ledger's retro as ONE shared kind
 // (graphs/triggers/qa-retro.yaml · owner loop:steward-mail = COS · graphs/policies/qa-retro.yaml · src/loop-agent/v3/qa-retro-kind.ts).
 registerKindBody('qa-retro.observe', async () => ((await import('./v3/qa-retro-kind.js')) as { createQaRetroBody: BodyFactory }).createQaRetroBody);

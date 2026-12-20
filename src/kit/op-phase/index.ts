@@ -414,6 +414,8 @@ export function decideSet(req: SetRequest, policy: PhasePolicy, standing: PhaseT
   const def = policy.phases[req.phase];
   if (!def) return { ok: false, row: null, error: `국면 ${req.phase} 없음 — ${Object.keys(policy.phases).join(' · ')}` };
   if (!req.why.trim()) return { ok: false, row: null, error: '--why 필수 — 대표 원문 또는 근거 수치' };
+  if (req.by !== policy.decider && (req.land !== undefined || req.green !== undefined))
+    return { ok: false, row: null, error: 'Only the phase decider may set targets; automatic writers must carry the decision.' };
   const at = now.toISOString();
   const breaches: { key: string; asked: number; cap: number; source: string }[] = [];
   for (const [k, asked] of Object.entries(req.budgets) as [keyof Budgets, number][]) {

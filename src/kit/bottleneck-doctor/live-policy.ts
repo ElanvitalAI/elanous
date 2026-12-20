@@ -17,6 +17,10 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
     }
   }
   if (!policy?.order?.length || !policy.checks || !policy.brain_grades?.length) throw new Error('Invalid cos-capacity doctor policy');
+  const gone = policy.symptom_gone_ticks;
+  if (gone !== undefined && (!Number.isInteger(gone) || gone < 1)) throw new Error('Invalid bottleneck doctor symptom_gone_ticks: an integer >= 1');
+  const parkFresh = policy.park_fresh_min;
+  if (parkFresh !== undefined && (typeof parkFresh !== 'number' || !Number.isFinite(parkFresh) || parkFresh <= 0)) throw new Error('Invalid bottleneck doctor park_fresh_min: a finite number > 0');
   const council = read('pipeline-council.yaml') as { selection: Omit<NonNullable<DoctorPolicy['selection']>, 'signals'>; signals: Signal[] };
   const signalOf = (id: string) => council.signals.find(signal => signal.id === id)!;
   policy.selection = { ...council.selection, signals: Object.fromEntries(council.signals.map(signal => [signal.id, signal])) };
@@ -36,6 +40,13 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
     if (typeof sla !== 'number' || !Number.isFinite(sla) || sla < 0) throw new Error(`liaison-map actor ${address}: sla_min required for primary_kpi ${actor.primary_kpi}`);
     if (kpiOwners[actor.primary_kpi]) throw new Error(`liaison-map primary_kpi ${actor.primary_kpi} has two owners`);
     kpiOwners[actor.primary_kpi] = { address, sla_min: sla };
+  }
+  // Refusal counts still route exhausted prescriptions to the land KPI owner.
+  for (const [id, threshold] of Object.entries(policy.refusal_at_least ?? {})) {
+    const cause = risk.bottlenecks.find(row => row.id === id);
+    if (cause?.dist?.source !== 'land' || cause.dist.name !== 'refusals' || !cause.key || !Number.isInteger(threshold) || threshold <= 0)
+      throw new Error(`Invalid refusal policy: ${id}`);
+    if (kpiOwners.lands_per_hour) kpiOwners[id] = kpiOwners.lands_per_hour;
   }
   policy.kpi_owners = kpiOwners;
   const ladder = policy.escalation;

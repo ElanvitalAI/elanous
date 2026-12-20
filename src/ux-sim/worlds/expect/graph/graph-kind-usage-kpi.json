@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-KIND-USAGE-KPI": {
+      "expect": "green",
+      "greenSince": "2026-12-11",
+      "reason": "A graph run reports visited kinds and conditional routing in status and Home."
+    }
+  }
+}

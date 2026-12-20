@@ -14,7 +14,13 @@
 //
 // 세 얼굴: 관측 = run ledger `train.supervise` 줄 ⊕ <stateRoot>/loop-agents/train-manager/train-supervision.json(KPI) ⊕ 신호판 /
 //   판단 근거 = train-situations.yaml refusals ⊕ 두 창의 분포 / 수복과 인계 = R → A 의 up → 그 위(liaison-map) · 모르는 코드 = 두뇌 한 번.
+import { createHash } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
+import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
+import { join } from 'node:path';
 import type { Adjustment } from './adapt.js';
+import type { SelfLever } from '../../kit/elan-organ/self-breach-act.js';
+import { appendRxOnce, loadElanLedgerPolicy, rxPath, rxRow, type ElanLedgerPolicy } from '../../kit/elan-ledger/index.js';
 
 export type Row = Record<string, unknown>;
 export interface RefusalTable {
@@ -169,6 +175,8 @@ export interface RefusalNext {
   readonly owner: string;
   readonly blocker: string;
   readonly requiredChange: string;
+  /** TM-LEVERS-FROM-REFUSAL-TAXONOMY: the TRAIN-MANAGER lever this class pulls, or null when the row is another owner's Rx. */
+  readonly lever?: string | null;
 }
 
 /** One supervision act (a ledger line `train.supervise` ⊕ for repair/hitl one signal-board line). */
@@ -181,6 +189,21 @@ export interface SuperviseAct {
   /** Identified blocker and required change for actionable refusal acts (repair | reroute | hitl). */
   readonly next?: RefusalNext;
 }
+
+/** TM-LEVERS-FROM-REFUSAL-TAXONOMY: today's five bottlenecks, each a tracked refusal class, and the one TRAIN-MANAGER lever that moves it.
+ *  A class with no row here is another owner's Rx (GATE-DESK · GUARDIAN · JUDGE-BUTLER · REVIEW-LOOP · TC) — never a silent miss.
+ *    train gap              — a train left with no cars (train.check:red) → order the next eligible cars ahead of the hog
+ *    lost bundle            — a bundle that never came back (train.conflict) → the repair lane re-wakes that head
+ *    pregate resubmit orphan — the same head asked for a pregate again and nobody took it (no-receipt) → rebind the stalled stack
+ *    Win real machine       — a Windows receipt the train is waiting on (win-real-machine-missing) → the repair lane
+ *    pre-check capacity     — the pre-tsc pool had no free slot (tsc-timeout:no-free-slot) → order the lane so one car rides */
+export const TAXONOMY_LEVER: Readonly<Record<string, 'land-order-pin' | 'land-repair-lane' | 'land-stack-rebind'>> = {
+  'train.check:red': 'land-order-pin',
+  'train.conflict': 'land-repair-lane',
+  'no-receipt': 'land-stack-rebind',
+  'win-real-machine-missing': 'land-repair-lane',
+  'tsc-timeout:no-free-slot': 'land-order-pin',
+};
 
 const REQUIRED_CHANGE_BY_CATEGORY: Readonly<Record<string, (o: { code: string; hosts: readonly string[]; prSuffix: string; organ?: string | null }) => string>> = {
   host: ({ code, hosts }) => `exclude/reroute host(s) ${hosts.join(',') || '(listed)'} from check placement and restore healthy capacity for ${code}`,
@@ -229,7 +252,8 @@ export function identifyRefusalNext(input: {
   const requiredChange = input.act === 'hitl' && input.category !== 'knob'
     ? `escalate step ${input.step} to ${input.to} (${input.categoryOwner ? `${input.categoryOwner}/` : ''}${input.category} unresolved): ${baseChange}`
     : baseChange;
-  return { owner: input.to, blocker, requiredChange };
+  const lever = TAXONOMY_LEVER[input.code];
+  return { owner: input.to, blocker, requiredChange, ...(lever ? { lever } : {}) };
 }
 export interface Supervision {
   readonly acts: readonly SuperviseAct[];
@@ -298,7 +322,7 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
           ...(prIds ? { prIds } : {}), organ: cat?.organ ?? null, reason,
           ...(c?.sampleWhy ? { sampleWhy: c.sampleWhy } : {}), ...(cat?.r ? { categoryOwner: cat.r } : {}),
         });
-        acts.push({ act: 'hitl', code: open.code, category: open.category, to, step, count: cur, prs: c?.prs ?? 0, hosts, reason, ...(next ? { next } : {}) });
+        acts.push({ act: 'hitl', code: open.code, category: open.category, to, step, count: cur, prs: c?.prs ?? 0, hosts, reason, ...(prIds ? { prIds } : {}), ...(next ? { next } : {}) });
       }
       // reroute holds while its pattern is open (every run · not only the run that opened it) — closed = the hosts come back
       if (open.act === 'reroute') avoidHosts.push(...open.hosts);
@@ -360,6 +384,112 @@ export function superviseRefusals(o: { rows: readonly Row[]; history: readonly R
   const cleared1h = !isPattern(prevTop) || countOf(prevTop.code) <= prevTop.count * t.clearedRatio ? 1 : 0;
   return { acts, avoidHosts, droppedSituations: dropped, now,
     kpi: { land_refusal_top1_cleared_1h: cleared1h, land_regate_same_identity: now.identityRepeats, land_ready_but_zero_ticks: readyButZeroRuns(o.history) } };
+}
+
+/** One taxonomy remedy: the class's own lever pulled, or one Rx row to its owner (cause · due · verify). */
+export interface TaxonomyRemedy {
+  readonly code: string;
+  readonly category: string;
+  readonly owner: string;
+  readonly lever: string | null;
+  readonly pulled: boolean;
+  readonly why: string;
+  readonly rx: string | null;
+}
+
+export interface TaxonomyRemedyPorts {
+  /** the three TRAIN-MANAGER levers, keyed by id · a missing lever is a failed pull (the Rx row still names it) */
+  readonly levers: Readonly<Record<string, SelfLever>>;
+  /** where the Rx ledger is written · the scene passes its universe root */
+  readonly stateRoot: string;
+  readonly now: Date;
+  readonly history?: readonly Row[];
+  /** KPI the verify predicate reads (`<kpi> measured`) — the supervision KPI of the hour */
+  readonly kpi?: string;
+  readonly policy?: ElanLedgerPolicy;
+}
+
+const REMEDY_DUE_MIN = 60; // not-policy: one supervision window (train-situations refusals.window_min)
+
+/** Pull the lever a tracked class names, or write one Rx row to the category owner. An unclassified class is a TC defect row.
+ *  Claim each (code · hour) before any side effect, including across train processes. A lever that throws is a
+ *  failed pull and the row carries the reason. A cleared or learned act is not a bottleneck. */
+export function applyTaxonomyRemedies(acts: readonly SuperviseAct[], ports: TaxonomyRemedyPorts): TaxonomyRemedy[] {
+  const out: TaxonomyRemedy[] = [];
+  const policy = ports.policy ?? loadElanLedgerPolicy();
+  const kpi = ports.kpi ?? 'land_refusal_top1_cleared_1h';
+  const hourKey = ports.now.toISOString().slice(0, 13);
+  const path = rxPath(ports.stateRoot, 'organ', { organ: 'tc' }, policy);
+  const dir = join(ports.stateRoot, 'land-graph', 'taxonomy', hourKey);
+  const claimFor = (code: string) => join(dir, createHash('sha256').update(code).digest('hex'));
+  // A crash after train.supervise leaves an open pattern, so the next tick has no new act.
+  const pending = new Map<string, SuperviseAct>();
+  for (const r of ports.history ?? []) {
+    if (typeof r.code !== 'string' || typeof r.at !== 'string' || !r.at.startsWith(hourKey)) continue;
+    if (r.event === 'train.taxonomy' && (r.pulled || r.rx)) pending.delete(r.code);
+    if (r.event !== 'train.supervise') continue;
+    if (r.act === 'cleared') pending.delete(r.code);
+    if (r.act === 'repair' || r.act === 'reroute' || r.act === 'hitl') {
+      const claim = claimFor(r.code);
+      if (existsSync(claim) && typeof r.category === 'string' && typeof r.count === 'number' && typeof r.prs === 'number'
+        && typeof r.reason === 'string' && (typeof r.to === 'string' || r.to === null)) {
+        pending.set(r.code, { act: r.act, code: r.code, category: r.category, count: r.count, prs: r.prs, reason: r.reason,
+          to: r.to, step: typeof r.step === 'number' ? r.step : 0, hosts: strs(r.hosts),
+          prIds: Array.isArray(r.prIds) ? r.prIds.filter((n): n is number => typeof n === 'number') : [] });
+      }
+    }
+  }
+  for (const act of acts) pending.delete(act.code);
+  for (const act of [...acts, ...pending.values()]) {
+    if (act.act !== 'repair' && act.act !== 'reroute' && act.act !== 'hitl') continue;
+    if (!(act.count >= 1)) continue; // below the pattern bar (or a cleared echo) is not a bottleneck
+    const id = `tm:taxonomy:${act.code}@${hourKey}`;
+    const claim = claimFor(act.code);
+    // The kernel releases the claim on exit. Only a completed effect leaves a durable skip marker.
+    const release = tryAdvisoryFileLock(claim);
+    if (!release) continue;
+    try {
+      if (existsSync(claim + '.done')) continue;
+      const remedy = prescribe(act, id);
+      if (remedy.pulled || remedy.rx) writeFileSync(claim + '.done', id);
+      out.push(remedy);
+    } finally { release(); }
+  }
+  return out;
+
+  function prescribe(act: SuperviseAct, id: string): TaxonomyRemedy {
+    const prIds = act.prIds ?? [];
+    const lever = act.next?.lever ?? TAXONOMY_LEVER[act.code] ?? null;
+    const owner = act.to ?? 'TC';
+    const unclassified = act.category === 'unclassified-refusal' || act.category === 'unknown';
+    // a row never names its own writer (self_owned_rx) — TRAIN-MANAGER's own miss climbs to TC, the same door a spent lever uses
+    const rxOwner = unclassified || owner.toUpperCase() === 'TRAIN-MANAGER' ? 'TC' : owner;
+    let pulled = false;
+    let why = act.reason;
+    if (lever) {
+      const fn = ports.levers[lever];
+      if (!fn) why = `lever ${lever} not wired`;
+      else {
+        try {
+          const res = fn.pull({ prIds, refusalCode: act.code, trainHistory: ports.history, now: ports.now, flow: { kpi, dir: 'at_least', value: act.count, target: 1 }, actor: 'TRAIN-MANAGER' });
+          pulled = res.ok;
+          why = res.why;
+        } catch (e) { why = `lever threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`; }
+      }
+    }
+    let rx: string | null = null;
+    if (!pulled) {
+      try {
+        const due = new Date(ports.now.getTime() + REMEDY_DUE_MIN * 60_000).toISOString();
+        const symptom = `${act.code} · ${act.category} · ${act.count}x/${act.prs}PR · ${prIds.map(n => `#${n}`).join(', ')} · ${why}`.slice(0, 600);
+        const door = (lever ? `lever ${lever} did not move ${act.code}: ${why}` : `${rxOwner} owns ${act.category}: ${act.next?.requiredChange ?? act.reason}`).slice(0, 900);
+        const row = rxRow({ id, elan: 'train-manager', kpi, symptom, actor: rxOwner, door, due, verify: `${kpi} measured` }, ports.now, policy);
+        appendRxOnce(path, [row], () => ({ organ: 'tc', owner: rxOwner, code: act.code, category: act.category, ...(lever ? { lever } : {}) }));
+        rx = id;
+      } catch (e) { why = `${why} · rx write failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 120)}`; }
+    }
+    return { code: act.code, category: act.category, owner: rxOwner, lever, pulled, why, rx };
+  }
 }
 
 /** The board line for a repair / hitl act (data only — the receptor decides what to do). */

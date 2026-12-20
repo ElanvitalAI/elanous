@@ -36,6 +36,7 @@ import {
 import type { PaceFact, ReviewerSupplyRow } from '../review-mix/supply.js';
 import { buildLoaded, type LlmAccountPack, type LoadedPack } from '../resource-facts/llm-accounts.js';
 import type { LlmAccountDecision } from '../resource-facts/llm-decide.js';
+import { curveFactorFor } from '../resource-facts/llm-mix.js';
 
 export type LlmAllocationWriter = 'GUARDIAN';
 export type LlmAllocationConsumer = 'DSP' | 'REVIEW-LOOP';
@@ -201,6 +202,10 @@ function classifyClaudeAccount(
       reason: `seven_day ${Math.round(seven!.used * 100)}% >= stop_at ${Math.round(policy.fuel.stopAt * 100)}%`,
       resetAt,
     };
+  }
+  // LLM-CURVE-BYPASS-PATHS: the usage curve (mix.yaml usage_curve claude) may turn the payer off below stop_at.
+  if (s && live(seven) && curveFactorFor('claude', seven!.used * 100) <= 0) {
+    return { status: 'near-limit', usable: false, reason: `seven_day ${Math.round(seven!.used * 100)}% — usage curve ×0`, resetAt };
   }
   if (s && live(five) && five!.used >= policy.fuel.fiveHourHold) {
     return {

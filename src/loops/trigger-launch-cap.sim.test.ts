@@ -228,7 +228,7 @@ const shippedPolicy = parseRunTimeoutPolicy(readFileSync(join(import.meta.dir, '
 
 /** The shipped pack with synthetic supervisors filling the carve and `ordinary` ordinary starts on top (shed or not). */
 function filledTotal(shedding: boolean, extraOrdinary = 0) {
-  const rate = shippedPolicy.startRate!;
+  const rate = { ...shippedPolicy.startRate!, priorityReserve: undefined };
   const max = shedding ? rate.shed!.max : rate.max;
   const supervisors = ids(Math.min(rate.supervisorMax!, max - 1)).map(id => `supervisor-${id}`);
   const ordinaryIds = ids(max - supervisors.length + extraOrdinary);
@@ -236,6 +236,7 @@ function filledTotal(shedding: boolean, extraOrdinary = 0) {
   const policy = {
     ...shippedPolicy,
     reserve: { ...reserve, graphs: supervisors },
+    startRate: rate,
     // Keep the synthetic supervisors within the shipped batch cutoff.
     perGraph: { ...shippedPolicy.perGraph, ...Object.fromEntries(supervisors.map(id => [id, reserve.batchOverSec!])) },
   };
@@ -319,14 +320,77 @@ test('landing critical reserve counts pending first attempts and does not admit 
   expect(admitLaunch(shippedPolicy, landing, [...ordinary.slice(1), { graphId: waiver, live: true, attempt: 2 }]).ok).toBe(true);
 });
 
+test('desk first attempt takes the supervisor share ahead of the other supervisors; without the key it waits', async () => {
+  const desk = 'gate-desk-agent';
+  const train = 'train-manager';
+  const land = 'land-graph';
+  const others = ids(5);
+  const reserve = { slots: 8, graphs: [...others, desk, train, land], lagMin: 600, shedMax: 2, cardTo: 'SIM-GUARDIAN', mode: 'partition' as const };
+  const base = { windowSec: 60, max: 8, supervisorMax: 5, partition: true };
+  const without = world([...others, desk, train, land], { ...BASE, reserve, startRate: base });
+  try {
+    for (const id of others) expect(launchedIn(await tickTriggers(without.db, without.deps, { only: id }))).toEqual([id]);
+    const held = await tickTriggers(without.db, without.deps, { only: desk });
+    expect(launchedIn(held)).toEqual([]);
+    expect(held.find(e => e.graphId === desk && e.event === 'deferred')?.detail).toContain('supervisor_max=5');
+  } finally { without.db.close(); }
+  const withKey = world([...others, desk, train, land], { ...BASE, reserve, startRate: { ...base, priorityReserve: [desk, train, land] } });
+  try {
+    for (const id of [desk, train, land]) expect(launchedIn(await tickTriggers(withKey.db, withKey.deps, { only: id }))).toEqual([id]);
+    const rest = [];
+    for (const id of others) rest.push(...launchedIn(await tickTriggers(withKey.db, withKey.deps, { only: id })));
+    // Three priority starts use their own share of supervisor_max 5. The two seats left stay open.
+    expect(rest).toHaveLength(2);
+    expect(listLaunches(withKey.db)).toHaveLength(5);
+  } finally { withKey.db.close(); }
+});
+
+test('capacity starts do not consume the supervisor share the priority graphs keep', async () => {
+  const desk = 'gate-desk-agent';
+  const train = 'train-manager';
+  const land = 'land-graph';
+  const spot = 'guardian-spot-workers';
+  const others = ids(7);
+  const reserve = { slots: 12, graphs: [...others, desk, train, land], lagMin: 600, shedMax: 2, cardTo: 'SIM-GUARDIAN', mode: 'partition' as const };
+  const startRate = { windowSec: 60, max: 16, supervisorMax: 10, partition: true, capacityReserve: [spot], priorityReserve: [desk, train, land] };
+  const w = world([...others, spot, desk, train, land], { ...BASE, reserve, startRate });
+  try {
+    for (const id of others) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: spot }))).toEqual([spot]);
+    for (const id of [desk, train, land]) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    // Seven non-priority supervisors plus one capacity start leave the three priority seats open.
+    expect(listLaunches(w.db)).toHaveLength(11);
+  } finally { w.db.close(); }
+});
+
+test('a second desk attempt is not priority and an ordinary trigger defers when its share is full', async () => {
+  const desk = 'gate-desk-agent';
+  const ordinary = ids(3);
+  const reserve = { slots: 8, graphs: [desk], lagMin: 600, shedMax: 2, cardTo: 'SIM-GUARDIAN', mode: 'partition' as const };
+  const startRate = { windowSec: 60, max: 6, supervisorMax: 3, partition: true, priorityReserve: [desk] };
+  const w = world([desk, ...ordinary], { ...BASE, reserve, startRate });
+  w.deps.launcher!.ledgerStatus = () => 'failed';
+  w.deps.launcher!.alive = () => false;
+  try {
+    w.advance(30_000);
+    expect(launchedIn(await tickTriggers(w.db, w.deps, { only: desk }))).toEqual([desk]);
+    for (const id of ordinary) expect(launchedIn(await tickTriggers(w.db, w.deps, { only: id }))).toEqual([id]);
+    w.advance(31_000);
+    const retry = await tickTriggers(w.db, w.deps, { only: desk });
+    expect(launchedIn(retry)).toEqual([]);
+    expect(retry.find(e => e.graphId === desk && e.event === 'deferred')?.detail).toContain('max=6 − supervisor_max 3');
+  } finally { w.db.close(); }
+});
+
 test('judge-butler starts after the supervisor start share fills, within the global cap', async () => {
-  const rate = shippedPolicy.startRate!;
+  const rate = { ...shippedPolicy.startRate!, priorityReserve: undefined };
   const supervisors = ids(rate.supervisorMax!);
   const ordinary = ids(rate.max).slice(supervisors.length, -1);
   const judge = 'judge-butler';
   const policy = {
     ...shippedPolicy,
     reserve: { ...shippedPolicy.reserve!, graphs: [...shippedPolicy.reserve!.graphs, ...supervisors] },
+    startRate: rate,
   };
   const w = world([...supervisors, ...ordinary, judge], policy);
   try {

@@ -36,7 +36,7 @@ function fakeDoors(calls: string[], over: Partial<Record<string, Awaited<ReturnT
     }));
     return { ended: 'ok', text: `wrote ${req.body}.md` };
   };
-  return { mission: door, acp: door, 'fleet-child-harness': door, native: door };
+  return { mission: door, acp: door, 'fleet-child-harness': door, native: door, subagent: door };
 }
 
 async function run(body: string, opts: { calls?: string[]; over?: Partial<Record<string, Awaited<ReturnType<BodyDoor>>>>; installed?: (b: string) => boolean;
@@ -45,7 +45,7 @@ async function run(body: string, opts: { calls?: string[]; over?: Partial<Record
   const dir = opts.dir ?? mkdtempSync(join(tmpdir(), `body-parity-${body}-`));
   const workdir = join(dir, 'work'); mkdirSync(workdir, { recursive: true });
   const calls = opts.calls ?? [];
-  const doors = opts.door ? { mission: opts.door, acp: opts.door, 'fleet-child-harness': opts.door, native: opts.door } : fakeDoors(calls, opts.over);
+  const doors = opts.door ? { mission: opts.door, acp: opts.door, 'fleet-child-harness': opts.door, native: opts.door, subagent: opts.door } : fakeDoors(calls, opts.over);
   const handler = createBodyHandler({ doors, installed: opts.installed ?? (() => true), fallbackWeights: opts.weights ?? (() => mixBodyFallback({})),
     ...(opts.policy ? { policy: () => opts.policy! } : {}) });
   const r = await handler({ graphId: `sim-${body}`, runId: opts.runId ?? `sim-${body}`, nodeId: `make-${body}`, input: { body, ask: 'Write a one-page brief', kind: 'doc',
@@ -76,7 +76,8 @@ export async function bodyParity(): Promise<R> {
   const observed = { registered, bodies, doors: [...doorsSeen].sort(), shapes, problems };
   if (!registered) return { ok: false, reason: 'handler:body is not registered in the production registry', observed };
   if (!bodies.includes('claude-acp') || !bodies.includes('child-harness')) return { ok: false, reason: 'the body list lacks claude-acp / child-harness rows', observed };
-  if (doorsSeen.size !== 4) return { ok: false, reason: `not every door ran: ${[...doorsSeen].join(' ')}`, observed };
+  // HETERO-BODY-DOOR-GROK-SUBAGENT: five doors (mission · acp · fleet-child-harness · native · subagent)
+  if (doorsSeen.size !== 5) return { ok: false, reason: `not every door ran: ${[...doorsSeen].join(' ')}`, observed };
   if (Object.values(shapes).some((s) => s !== full)) return { ok: false, reason: 'the receipt shape differs between bodies', observed };
   if (problems.length) return { ok: false, reason: problems.join('; '), observed };
   return { ok: true, observed };

@@ -14,10 +14,10 @@
 // 세 얼굴: 관측 = debug `remote-hand.mail` (stream-open · inbox · stream-lost · offline · online · outbox-queued · replayed) ⊕ the
 //          header banner · 판단 근거 = ELANOUS_HQ_ELN ⊕ hq-mail.yaml ⊕ the HQ lease holder · 수복과 인계 = outbox ⊕ replay; a write
 //          HQ refused (bad args) is logged and dropped, never retried forever.
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SeatMailMessageRead, SeatReceiptWriter } from '../../tui/seat-message-receipts.js';
-import { FALLBACK_HQ_MAIL_POLICY, type HqMailPolicy } from './hq-mail-policy.js';
+import { liveHqMailPolicy, FALLBACK_HQ_MAIL_POLICY, type HqMailPolicy } from './hq-mail-policy.js';
 import { HQ_SEAT_MAIL_READ, HQ_SEAT_MAIL_RECEIPTS, HqLedgerIndeterminate, HqLedgerUnreachable } from './hq-ledger.js';
 import type { SeatMailOp } from './hq-tool-door.js';
 import { hostPath, hostPathAbsolute } from '../../worker/host-layout.js';
@@ -428,7 +428,7 @@ export function liveHqMailBase(hqEln: string, env: NodeJS.ProcessEnv = process.e
     if (!facts.gateDomain) return null;
     const home = env.HOME?.trim() || homedir();
     let holder: string | null = null;
-    if (attempt >= 2) holder = await askLeaseHolder(join(home, '.local', 'share', 'elanous', 'bin', 'eln'));
+    if (attempt >= 2) holder = await askLeaseHolder(join(home, '.local', 'share', 'elanous', 'bin', 'eln'), home);
     if (!holder) { try { const h = fs.readFileSync(hostPathAbsolute(hostPath('hq', { id: 'holder' }), home), 'utf8').split('\n')[0]!.trim(); if (HOST.test(h)) holder = h; } catch { /* none */ } }
     holder ??= facts.madeBy;
     if (!holder) return null;
@@ -437,21 +437,62 @@ export function liveHqMailBase(hqEln: string, env: NodeJS.ProcessEnv = process.e
   };
 }
 
-function askLeaseHolder(realEln: string): Promise<string | null> {
+// All clients in this process share an ask and retry window for the same host cache.
+type LeaseState = { pending?: Promise<string | null>; retryAt: number; delay: number };
+const leases = new Map<string, LeaseState>();
+
+export function askLeaseHolder(realEln: string, home: string, now = Date.now): Promise<string | null> {
+  const cache = hostPathAbsolute(hostPath('hq', { id: 'holder' }), home);
+  const state: LeaseState = leases.get(cache) ?? { retryAt: 0, delay: 0 };
+  leases.set(cache, state);
+  if (state.pending) return state.pending;
+  const policy = liveHqMailPolicy();
+  try {
+    const age = now() - Math.floor(statSync(cache).mtimeMs);
+    if (age >= 0 && age < policy.holderTtlSeconds * 1000) {
+      const holder = readFileSync(cache, 'utf8').trim();
+      if (HOST.test(holder)) return Promise.resolve(holder);
+    }
+  } catch { /* cold cache */ }
+  const startedAt = now();
+  if (startedAt < state.retryAt) return Promise.resolve(null);
+  state.pending = spawnLeaseAsk(realEln, home).then(holder => {
+    const min = policy.holderAskMinMs;
+    state.delay = holder ? 0 : Math.min(policy.reconnectMaxMs, state.delay ? state.delay * 2 : min);
+    state.retryAt = now() + (state.delay || min);
+    if (holder) {
+      try {
+        mkdirSync(dirname(cache), { recursive: true });
+        const tmp = cache + '.tmp.' + crypto.randomUUID();
+        writeFileSync(tmp, holder + '\n', { flag: 'wx' });
+        // A wrapper can publish while this ask is in flight. Prefer its newer answer.
+        try {
+          const published = statSync(cache, { throwIfNoEntry: false });
+          if (!published || Math.floor(published.mtimeMs) < startedAt || Math.floor(published.mtimeMs) > now()) renameSync(tmp, cache);
+        } finally { rmSync(tmp, { force: true }); }
+      } catch { /* the answer remains usable when the cache is read-only */ }
+    }
+    return holder;
+  }).finally(() => { delete state.pending; });
+  return state.pending;
+}
+
+function spawnLeaseAsk(realEln: string, home: string): Promise<string | null> {
   return new Promise((resolve) => {
     const { spawn } = require('node:child_process') as typeof import('node:child_process');
     let out = '';
     let done = false;
     const finish = (v: string | null): void => { if (!done) { done = true; resolve(v); } };
     try {
-      const child = spawn(realEln, ['hq', 'lease', 'status', '--json'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ELANOUS_HQ_FORWARDED: '1' } });
+      const child = spawn(realEln, ['hq', 'lease', 'status', '--json'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, HOME: home, ELANOUS_HQ_FORWARDED: '1' } });
       // Source: the wrapper's own holder lookup is one arbiter call (ssh ConnectTimeout 8 s) — 20 s bounds it with room.
       const t = setTimeout(() => { try { child.kill('SIGTERM'); } catch { /* gone */ } finish(null); }, 20_000);
       (t as { unref?: () => void }).unref?.();
       child.stdout.on('data', (c: Buffer) => { out += c.toString('utf8'); });
       child.once('error', () => { clearTimeout(t); finish(null); });
-      child.once('close', () => {
+      child.once('close', code => {
         clearTimeout(t);
+        if (code !== 0) return finish(null);
         try {
           const j = JSON.parse(out) as { ok?: boolean; record?: { holder?: string }; expired?: boolean };
           const h = j.ok && j.expired !== true ? j.record?.holder ?? null : null;
@@ -470,7 +511,6 @@ export function setActiveHqMailClient(client: HqMailClient | null): void { activ
 /** Build the live client for a remote seat (wrapper `hqEln`) — callers start() it. */
 export function liveHqMailClient(seat: string, hqEln: string): HqMailClient {
   const { callHqTool } = require('./hq-ledger.js') as typeof import('./hq-ledger.js');
-  const { liveHqMailPolicy } = require('./hq-mail-policy.js') as typeof import('./hq-mail-policy.js');
   const { effectiveInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
   const { join } = require('node:path') as typeof import('node:path');
   return createHqMailClient({
